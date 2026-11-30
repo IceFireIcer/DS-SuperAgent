@@ -227,3 +227,115 @@ test('Main keeps an uploaded attachment across role-card navigation', async cont
   await click(roleCard(document, 'main'))
   assert.match(document.querySelector('.bt-main-attachments').textContent, /note\.txt/u)
 })
+
+test('a completed Worker moves to history and the selected observation stays readable', async context => {
+  let items = [router, worker]
+  const { act, click, document } = await mountProduct(context, {
+    responses: {
+      'work-members': () => ({ workers: [] }),
+      'observe-list': () => ({ items }),
+      'observe-read': payload => {
+        const item = items.find(candidate => candidate.id === payload.observationId) ?? worker
+        return { ...item, historyStatus: 'available', facts: [], generations: [], events: [], hasMore: false }
+      },
+    },
+  })
+  await settle(act)
+  await click(roleCard(document, 'worker'))
+  await settle(act)
+  assert.equal(document.querySelector('.bt-observation-status').textContent, 'Running work')
+
+  items = [router, { ...worker, status: 'success', updatedAt: 100 }]
+  await settle(act, 950)
+  assert.equal(document.querySelector('.bt-role-cards > [data-role-card="worker"]'), null)
+  const history = document.querySelector('.bt-role-card-history')
+  assert.ok(history)
+  assert.equal(history.open, true)
+  assert.match(history.querySelector('summary').textContent, /Ended · 1/u)
+  assert.equal(history.querySelector('[data-role-card="worker"]').getAttribute('aria-current'), 'page')
+  assert.ok(document.querySelector('.bt-observation'))
+  assert.equal(document.querySelector('.bt-observation-status').textContent, 'Work complete')
+})
+
+test('a retained Worker generation is marked historical in the detail view', async context => {
+  const generations = [
+    { assignmentId: 'assignment-one', generation: 'generation-one', sessionId: 'worker-old',
+      state: 'ended', current: false, createdAt: 1 },
+    { assignmentId: 'assignment-two', generation: 'generation-two', sessionId: 'worker-new',
+      state: 'running', current: true, createdAt: 2 },
+  ]
+  const details = {
+    'generation-one': { ...worker, generation: 'generation-one', current: false },
+    'generation-two': { ...worker, generation: 'generation-two', current: true },
+  }
+  const { act, click, document, requests } = await mountProduct(context, {
+    responses: {
+      'work-members': () => ({ workers: [] }),
+      'observe-list': () => ({ items: [worker] }),
+      'observe-read': payload => ({ ...details[payload.generation], id: payload.observationId, generations,
+        historyStatus: 'available', facts: [], events: [], hasMore: false }),
+    },
+  })
+  await settle(act)
+  await click(roleCard(document, 'worker'))
+  await settle(act)
+  assert.equal(document.querySelector('.bt-observation-status').textContent, 'Running work')
+  assert.equal(document.querySelectorAll('.bt-observation-generation').length, 2)
+  assert.match(document.querySelector('.bt-observation-generation[aria-current="true"]').textContent,
+    /generation-two/u)
+  const older = [...document.querySelectorAll('.bt-observation-generation')]
+    .find(button => button.textContent.includes('generation-one'))
+  await click(older)
+  await settle(act)
+  assert.equal(requests.findLast(({ endpoint }) => endpoint === 'observe-read').payload.generation, 'generation-one')
+  assert.match(document.querySelector('.bt-observation-status').textContent, /Historical generation/u)
+})
+
+test('completed Workers start in a collapsed history group', async context => {
+  const ended = [
+    { ...worker, id: 'worker-success', ticketId: 'ticket-success', title: 'Complete work', status: 'success', updatedAt: 100 },
+    { ...worker, id: 'worker-failed', ticketId: 'ticket-failed', title: 'Failed work', status: 'failed', updatedAt: 90 },
+    { ...worker, id: 'worker-stopped', ticketId: 'ticket-stopped', title: 'Stopped work', status: 'stopped', updatedAt: 80 },
+  ]
+  const { act, document } = await mountProduct(context, {
+    responses: {
+      'work-members': () => ({ workers: [] }),
+      'observe-list': () => ({ items: ended }),
+      'observe-read': payload => ({ ...ended.find(item => item.id === payload.observationId),
+        historyStatus: 'available', facts: [], generations: [], events: [], hasMore: false }),
+    },
+  })
+  await settle(act)
+  const history = document.querySelector('.bt-role-card-history')
+  assert.ok(history)
+  assert.equal(history.open, false)
+  assert.equal(history.querySelector('summary').tagName, 'SUMMARY')
+  assert.match(history.querySelector('summary').textContent, /Ended · 3/u)
+  assert.deepEqual([...history.querySelectorAll('.bt-role-card .bt-mark')].map(node => node.dataset.state),
+    ['done', 'alert', 'idle'])
+  assert.deepEqual([...history.querySelectorAll('[data-role-card="worker"]')].map(card => card.getAttribute('aria-label')),
+    ['Worker, Complete work, Work complete', 'Worker, Failed work, Work failed', 'Worker, Stopped work, Stopped work'])
+})
+
+test('the sidebar history is bounded while Activity keeps the full result', async context => {
+  const observations = Array.from({ length: 25 }, (_, index) => ({
+    id: `worker-${index}`, role: 'worker', workBriefId: `brief-${index}`, workItemId: `item-${index}`,
+    ticketId: `ticket-${index}`, title: `Work ${index}`, status: 'success', current: true,
+    createdAt: index, updatedAt: 100 + index,
+  }))
+  const { act, click, document } = await mountProduct(context, {
+    responses: {
+      'work-members': () => ({ workers: [] }),
+      'observe-list': () => ({ items: observations }),
+      'observe-read': payload => {
+        const item = observations.find(candidate => candidate.id === payload.observationId) ?? observations[0]
+        return { ...item, historyStatus: 'available', facts: [], generations: [], events: [], hasMore: false }
+      },
+    },
+  })
+  await settle(act)
+  assert.match(document.querySelector('.bt-role-card-history summary').textContent, /Ended · 20/u)
+  await click([...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Activity'))
+  await settle(act)
+  assert.equal(document.querySelectorAll('.bt-observation-nav-item').length, 25)
+})

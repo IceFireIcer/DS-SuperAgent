@@ -2316,9 +2316,9 @@ export function applyProduct(ctx) {
   }
   function RoleCardList({ wide }) {
     const state = useView()
-    const cards = projectRoleCards({ observations: state.roleObservations, works: state.works,
+    const roleCards = projectRoleCards({ observations: state.roleObservations, works: state.works,
       workerMembers: state.workerMembers })
-    return h(RoleCards, { cards, wide, selectedId: roleCardIdForObservation(state.selectedObservation),
+    return h(RoleCards, { ...roleCards, wide, selectedId: roleCardIdForObservation(state.selectedObservation),
       onOpen: card => shellActions.openRoleCard(card) })
   }
   const shellSteps = []

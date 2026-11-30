@@ -4,6 +4,7 @@ import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { JSDOM } from 'jsdom'
 import { WorkBoard, WorkMemberDock } from '../src/client/work-board.js'
+import { workStatusMark } from '../src/client/work-feedback.js'
 
 function mount(component, props) {
   return new JSDOM(renderToStaticMarkup(h(component, props))).window
@@ -36,4 +37,12 @@ test('Main, Router and Workers display their own activity as text and role marks
     assert.deepEqual(rows.map(row => row.querySelector('[data-role-status]')?.textContent),
       ['Replying', 'Routing work', 'Running work', 'Waiting for an answer'])
   } finally { window.close() }
+})
+
+test('terminal Worker statuses use text and non-working marks', () => {
+  assert.equal(workStatusMark('success'), 'done')
+  assert.equal(workStatusMark('failed'), 'alert')
+  assert.equal(workStatusMark('stopped'), 'idle')
+  assert.equal(workStatusMark('ended'), 'idle')
+  assert.equal(workStatusMark('rejected'), 'idle')
 })

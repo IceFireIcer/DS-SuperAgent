@@ -11138,6 +11138,7 @@ function mergeObservationItems(existing, incoming) {
 var activeWorkerStatuses = /* @__PURE__ */ new Set(["pending", "running", "waiting", "blocked", "stopping", "unknown"]);
 var observationTime = (item) => item.updatedAt ?? item.createdAt ?? 0;
 var newestObservation = (items) => [...items].sort((left, right) => observationTime(right) - observationTime(left) || String(right.id).localeCompare(String(left.id)))[0];
+var ROLE_CARD_HISTORY_LIMIT = 20;
 function roleCardIdForObservation(observation) {
   if (observation?.role === "router") return "router";
   if (observation?.role === "worker" && observation.ticketId) return `worker:${observation.ticketId}`;
@@ -11179,36 +11180,61 @@ function projectRoleCards({ observations = [], workerMembers = [], works = [] } 
   const worksByTicket = new Map(works.map((work) => [workTicketId(work), work]).filter(([ticketId]) => Boolean(ticketId)));
   const workerByTicket = /* @__PURE__ */ new Map();
   for (const item of observations) {
-    if (item?.role !== "worker" || !item.ticketId || !activeTickets.has(item.ticketId)) continue;
+    if (item?.role !== "worker" || !item.ticketId) continue;
     const previous = workerByTicket.get(item.ticketId);
     if (!previous) {
-      workerByTicket.set(item.ticketId, { item, createdAt: item.createdAt });
+      workerByTicket.set(item.ticketId, { item, createdAt: item.createdAt, updatedAt: observationTime(item) });
       continue;
     }
     workerByTicket.set(item.ticketId, {
       item: observationTime(item) >= observationTime(previous.item) ? item : previous.item,
-      createdAt: Math.min(previous.createdAt, item.createdAt)
+      createdAt: Math.min(previous.createdAt, item.createdAt),
+      updatedAt: Math.max(previous.updatedAt, observationTime(item))
     });
   }
   for (const ticketId of activeTickets) {
     if (workerByTicket.has(ticketId)) continue;
-    workerByTicket.set(ticketId, { item: null, createdAt: worksByTicket.get(ticketId)?.brief?.createdAt ?? Number.MAX_SAFE_INTEGER });
+    workerByTicket.set(ticketId, {
+      item: null,
+      createdAt: worksByTicket.get(ticketId)?.brief?.createdAt ?? Number.MAX_SAFE_INTEGER,
+      updatedAt: 0
+    });
   }
-  const workers = [...workerByTicket.entries()].map(([ticketId, { item, createdAt }]) => {
+  for (const work of works) {
+    const ticketId = workTicketId(work);
+    if (!ticketId || workerByTicket.has(ticketId) || activeTickets.has(ticketId) || !["success", "failed", "stopped"].includes(work?.status)) continue;
+    workerByTicket.set(ticketId, {
+      item: null,
+      createdAt: work?.brief?.createdAt ?? 0,
+      updatedAt: work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? work?.brief?.createdAt ?? 0
+    });
+  }
+  const activeWorkers = [];
+  const historyWorkers = [];
+  for (const [ticketId, { item, createdAt, updatedAt }] of workerByTicket) {
     const member = membersByTicket.get(ticketId);
     const work = worksByTicket.get(ticketId);
-    const fallbackStatus = work?.control?.attention?.status === "waiting" ? "waiting" : member?.state ?? (["pending", "running", "waiting", "blocked", "unknown"].includes(work?.status) ? work.status : work?.control?.assignment?.state) ?? "pending";
-    return {
+    const fallbackStatus = work?.control?.attention?.status === "waiting" ? "waiting" : member?.state ?? work?.status ?? work?.control?.assignment?.state ?? "pending";
+    const endedAt = work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? updatedAt;
+    const card = {
       id: `worker:${ticketId}`,
       role: "worker",
       ticketId,
       title: item?.title || member?.item?.goal || work?.brief?.goal || ticketId,
       status: member?.state === "stopping" ? "stopping" : item?.status ?? fallbackStatus,
       observation: item ?? null,
-      createdAt
+      createdAt,
+      updatedAt: endedAt
     };
-  }).sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
-  return [router, ...workers].filter(Boolean);
+    if (activeTickets.has(ticketId)) activeWorkers.push(card);
+    else if (item || work) historyWorkers.push(card);
+  }
+  activeWorkers.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
+  historyWorkers.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id));
+  return {
+    active: [router, ...activeWorkers].filter(Boolean),
+    history: historyWorkers.slice(0, ROLE_CARD_HISTORY_LIMIT)
+  };
 }
 function mergeMessages(existing, incoming) {
   const byId = new Map(existing.map((message) => [message.id, message]));
@@ -16835,6 +16861,7 @@ function workStatusMark(status) {
   if (status === "success" || status === "done") return "done";
   if (["waiting", "blocked", "failed", "unknown"].includes(status)) return "alert";
   if (status === "pending" || status === "stopping") return "waiting";
+  if (status === "stopped" || status === "ended" || status === "rejected") return "idle";
   return "working";
 }
 
@@ -20726,58 +20753,86 @@ function ProductWorkView({ title, view, answer, onSubmit, busy = false }) {
 // src/client/role-cards.js
 var import_react53 = require("react");
 var markState = (card) => card.role === "router" ? card.status === "routing" ? "orbit" : "idle" : workStatusMark(card.status);
-function RoleCards({ cards = [], selectedId = null, wide = true, onOpen }) {
+function RoleCards({ active = [], history = [], selectedId = null, wide = true, onOpen }) {
+  const cards = [...active, ...history];
   const readCardIds = (0, import_react53.useRef)(null);
   if (readCardIds.current === null) readCardIds.current = new Set(cards.map((card) => card.id));
   const [, setReadVersion] = (0, import_react53.useState)(0);
+  const historySelected = Boolean(history.find((card) => card.id === selectedId));
+  const [historyOpen, setHistoryOpen] = (0, import_react53.useState)(historySelected);
+  (0, import_react53.useEffect)(() => {
+    if (historySelected) setHistoryOpen(true);
+  }, [historySelected]);
   if (!cards.length) return null;
+  const markRead = (ids) => {
+    if (!ids.some((id) => !readCardIds.current.has(id))) return;
+    for (const id of ids) readCardIds.current.add(id);
+    setReadVersion((version2) => version2 + 1);
+  };
   const open = (card) => {
-    if (!readCardIds.current.has(card.id)) {
-      readCardIds.current.add(card.id);
-      setReadVersion((version2) => version2 + 1);
-    }
+    markRead([card.id]);
     onOpen(card);
   };
+  const renderCard = (card) => {
+    const status = workStatusCopy(card.status);
+    const unread = !readCardIds.current.has(card.id);
+    const label = `${roleName(card.role)}, ${card.title}, ${status}`;
+    return (0, import_react53.createElement)(
+      "button",
+      {
+        key: card.id,
+        type: "button",
+        className: "bt-role-card",
+        "data-role-card": card.role,
+        "data-card-id": card.id,
+        "aria-label": label,
+        "aria-current": selectedId === card.id ? "page" : void 0,
+        title: wide ? void 0 : label,
+        onClick: () => open(card)
+      },
+      (0, import_react53.createElement)(
+        "span",
+        { className: "bt-role-card-mark" },
+        (0, import_react53.createElement)(BotMark, { bot: { id: card.id }, size: wide ? 28 : 24, state: markState(card) })
+      ),
+      wide ? (0, import_react53.createElement)(
+        "span",
+        { className: "bt-role-card-copy" },
+        (0, import_react53.createElement)(
+          "span",
+          { className: "bt-role-card-head" },
+          (0, import_react53.createElement)("span", { className: "bt-role-card-role" }, roleName(card.role)),
+          (0, import_react53.createElement)("strong", { className: "bt-role-card-title" }, card.title)
+        ),
+        (0, import_react53.createElement)("span", { className: "bt-role-card-status" }, status)
+      ) : null,
+      unread ? (0, import_react53.createElement)("span", { className: "bt-role-card-unread", "data-role-card-unread": "", "aria-label": t("Unread activity") }) : null
+    );
+  };
+  const historyUnread = history.some((card) => !readCardIds.current.has(card.id));
   return (0, import_react53.createElement)(
     "section",
     { className: "bt-role-cards", "aria-label": t("Execution process") },
     (0, import_react53.createElement)("div", { className: "bt-role-cards-head" }, t("Execution process")),
-    cards.map((card) => {
-      const status = workStatusCopy(card.status);
-      const unread = !readCardIds.current.has(card.id);
-      const label = `${roleName(card.role)}, ${card.title}, ${status}`;
-      return (0, import_react53.createElement)(
-        "button",
-        {
-          key: card.id,
-          type: "button",
-          className: "bt-role-card",
-          "data-role-card": card.role,
-          "data-card-id": card.id,
-          "aria-label": label,
-          "aria-current": selectedId === card.id ? "page" : void 0,
-          title: wide ? void 0 : label,
-          onClick: () => open(card)
-        },
-        (0, import_react53.createElement)(
-          "span",
-          { className: "bt-role-card-mark" },
-          (0, import_react53.createElement)(BotMark, { bot: { id: card.id }, size: wide ? 28 : 24, state: markState(card) })
-        ),
-        wide ? (0, import_react53.createElement)(
-          "span",
-          { className: "bt-role-card-copy" },
-          (0, import_react53.createElement)(
-            "span",
-            { className: "bt-role-card-head" },
-            (0, import_react53.createElement)("span", { className: "bt-role-card-role" }, roleName(card.role)),
-            (0, import_react53.createElement)("strong", { className: "bt-role-card-title" }, card.title)
-          ),
-          (0, import_react53.createElement)("span", { className: "bt-role-card-status" }, status)
-        ) : null,
-        unread ? (0, import_react53.createElement)("span", { className: "bt-role-card-unread", "data-role-card-unread": "", "aria-label": t("Unread activity") }) : null
-      );
-    })
+    active.map(renderCard),
+    history.length ? (0, import_react53.createElement)(
+      "details",
+      {
+        className: "bt-role-card-history",
+        open: historyOpen || void 0,
+        onToggle: (event) => {
+          setHistoryOpen(event.currentTarget.open);
+          if (event.currentTarget.open) markRead(history.map((card) => card.id));
+        }
+      },
+      (0, import_react53.createElement)(
+        "summary",
+        { className: "bt-role-card-history-summary", "aria-label": `${t("Ended")} (${history.length})` },
+        (0, import_react53.createElement)("span", null, wide ? `${t("Ended")} · ${history.length}` : String(history.length)),
+        historyUnread ? (0, import_react53.createElement)("span", { className: "bt-role-card-history-unread", "aria-label": t("Unread activity") }) : null
+      ),
+      (0, import_react53.createElement)("div", { className: "bt-role-card-history-list" }, history.map(renderCard))
+    ) : null
   );
 }
 var ROLE_CARDS_CSS = `
@@ -20792,9 +20847,17 @@ var ROLE_CARDS_CSS = `
 .bt-role-card-role{flex:none;color:var(--bt-ink-3);font-size:11px;line-height:16px}
 .bt-role-card-title{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:16px;font-weight:500}
 .bt-role-card-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-size:11px;line-height:16px}
-.bt-role-card-unread{position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
+.bt-role-card-unread,.bt-role-card-history-unread{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-accent)}
+.bt-role-card-unread{position:absolute;top:6px;right:6px}
+.bt-role-card-history{margin-top:2px}
+.bt-role-card-history-summary{display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 8px;border-radius:10px;color:var(--bt-ink-2);font-size:11px;line-height:16px;cursor:pointer}
+.bt-role-card-history-summary:hover,.bt-role-card-history-summary:focus-visible{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-role-card-history-summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-role-card-history-list{display:flex;flex-direction:column;gap:4px;padding-top:4px}
 .bt-product-side.bt-rail .bt-role-cards{padding:0;align-items:center;gap:4px}
 .bt-product-side.bt-rail .bt-role-cards-head{display:none}
+.bt-product-side.bt-rail .bt-role-card-history{width:44px}
+.bt-product-side.bt-rail .bt-role-card-history-summary{width:44px;min-height:32px;justify-content:center;padding:0}
 .bt-product-side.bt-rail .bt-role-card{width:44px;height:44px;min-height:44px;padding:0;justify-content:center}
 .bt-product-side.bt-rail .bt-role-card-unread{top:2px;right:2px}
 `;
@@ -25821,13 +25884,13 @@ function applyProduct(ctx) {
   };
   function RoleCardList({ wide }) {
     const state = useView();
-    const cards = projectRoleCards({
+    const roleCards = projectRoleCards({
       observations: state.roleObservations,
       works: state.works,
       workerMembers: state.workerMembers
     });
     return (0, import_react57.createElement)(RoleCards, {
-      cards,
+      ...roleCards,
       wide,
       selectedId: roleCardIdForObservation(state.selectedObservation),
       onOpen: (card) => shellActions.openRoleCard(card)

@@ -15,5 +15,6 @@ export function workStatusMark(status) {
   if (status === 'success' || status === 'done') return 'done'
   if (['waiting', 'blocked', 'failed', 'unknown'].includes(status)) return 'alert'
   if (status === 'pending' || status === 'stopping') return 'waiting'
+  if (status === 'stopped' || status === 'ended' || status === 'rejected') return 'idle'
   return 'working'
 }

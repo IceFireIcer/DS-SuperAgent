@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mergeMessages, mergeObservationItems, projectRoleCards, rebaseRoleDraft } from '../src/client/product-state.js'
 
 test('role cards keep one Router and one Worker per Ticket with the current generation', () => {
-  const cards = projectRoleCards({
+  const { active, history } = projectRoleCards({
     observations: [
       { id: 'router-old', role: 'router', workBriefId: 'brief-old', title: 'Older brief', status: 'accepted', createdAt: 10, updatedAt: 10 },
       { id: 'router-new', role: 'router', workBriefId: 'brief-new', title: 'Current brief', status: 'routing', createdAt: 20, updatedAt: 20 },
@@ -19,30 +19,94 @@ test('role cards keep one Router and one Worker per Ticket with the current gene
     ],
     workerMembers: [{ sessionId: 'worker-2', state: 'running', item: { ticketId: 'ticket-1', goal: 'Prepare the report' } }],
   })
-  assert.deepEqual(cards.map(card => card.id), ['router', 'worker:ticket-1'])
-  assert.equal(cards[0].status, 'routing')
-  assert.equal(cards[0].title, 'Current brief')
-  assert.equal(cards[1].observation.id, 'worker-new')
-  assert.equal(cards[1].observation.generation, 'generation-2')
+  assert.deepEqual(active.map(card => card.id), ['router', 'worker:ticket-1'])
+  assert.equal(active[0].status, 'routing')
+  assert.equal(active[0].title, 'Current brief')
+  assert.equal(active[1].observation.id, 'worker-new')
+  assert.equal(active[1].observation.generation, 'generation-2')
+  assert.deepEqual(history.map(card => card.id), ['worker:ticket-2'])
 })
 
 test('an active Worker assignment still has a card before its observation page arrives', () => {
-  const cards = projectRoleCards({
+  const { active, history } = projectRoleCards({
     workerMembers: [{ sessionId: 'worker-live', state: 'running',
       item: { id: 'item-live', ticketId: 'ticket-live', goal: 'Live work' } }],
   })
-  assert.deepEqual(cards.map(card => [card.id, card.title, card.status, card.observation]),
+  assert.deepEqual(active.map(card => [card.id, card.title, card.status, card.observation]),
     [['worker:ticket-live', 'Live work', 'running', null]])
+  assert.deepEqual(history, [])
 })
 
 test('a waiting Worker outside the current observation page still has a card', () => {
-  const cards = projectRoleCards({ works: [{
+  const { active } = projectRoleCards({ works: [{
     brief: { goal: 'Waiting work', createdAt: 5 },
     control: { ticketId: 'ticket-waiting', attention: { status: 'waiting' },
       assignment: { state: 'ended' } },
   }] })
-  const worker = cards.find(card => card.id === 'worker:ticket-waiting')
+  const worker = active.find(card => card.id === 'worker:ticket-waiting')
   assert.deepEqual([worker.title, worker.status], ['Waiting work', 'waiting'])
+})
+
+test('Worker history is bounded and keeps the most recently ended Ticket first', () => {
+  const observations = Array.from({ length: 25 }, (_, index) => ({
+    id: `worker-${index}`, role: 'worker', workBriefId: `brief-${index}`, ticketId: `ticket-${index}`,
+    title: `Work ${index}`, status: 'success', current: true, createdAt: index, updatedAt: 100 + index,
+  })).reverse()
+  const { active, history } = projectRoleCards({ observations })
+  assert.deepEqual(active, [])
+  assert.deepEqual(history.map(card => card.id), Array.from({ length: 20 }, (_, index) => `worker:ticket-${24 - index}`))
+})
+
+test('failed and stopped Workers stay in history', () => {
+  const { active, history } = projectRoleCards({ observations: [
+    { id: 'failed', role: 'worker', workBriefId: 'brief-failed', ticketId: 'ticket-failed', title: 'Failed',
+      status: 'failed', createdAt: 1, updatedAt: 30 },
+    { id: 'stopped', role: 'worker', workBriefId: 'brief-stopped', ticketId: 'ticket-stopped', title: 'Stopped',
+      status: 'stopped', createdAt: 2, updatedAt: 20 },
+  ] })
+  assert.deepEqual(active, [])
+  assert.deepEqual(history.map(card => [card.id, card.status]),
+    [['worker:ticket-failed', 'failed'], ['worker:ticket-stopped', 'stopped']])
+})
+
+test('ended Work facts restore a Worker history card outside the observation page', () => {
+  const { history } = projectRoleCards({ works: [{
+    brief: { goal: 'Expired work', createdAt: 5 },
+    receipt: { ticketId: 'ticket-expired', status: 'accepted' },
+    status: 'failed',
+    update: { updatedAt: 50, status: 'failed' },
+  }] })
+  assert.deepEqual(history.map(card => [card.id, card.title, card.status, card.observation]),
+    [['worker:ticket-expired', 'Expired work', 'failed', null]])
+})
+
+test('history ordering uses the recorded end time when it is available', () => {
+  const work = (ticketId, goal, updatedAt) => ({
+    brief: { goal, createdAt: 1 },
+    receipt: { ticketId, status: 'accepted' },
+    status: 'success',
+    outcome: { updatedAt, status: 'success' },
+  })
+  const observation = (ticketId, title, updatedAt) => ({
+    id: ticketId, role: 'worker', workBriefId: `brief-${ticketId}`, ticketId, title,
+    status: 'success', createdAt: 1, updatedAt,
+  })
+  const { history } = projectRoleCards({
+    observations: [observation('ticket-b', 'B', 200), observation('ticket-a', 'A', 100)],
+    works: [work('ticket-b', 'B', 250), work('ticket-a', 'A', 300)],
+  })
+  assert.deepEqual(history.map(card => card.id), ['worker:ticket-a', 'worker:ticket-b'])
+})
+
+test('active Worker cards keep their first-seen order across refreshes', () => {
+  const base = { role: 'worker', status: 'running', current: true }
+  const first = { ...base, id: 'worker-b', workBriefId: 'brief-b', ticketId: 'ticket-b', title: 'B', createdAt: 20, updatedAt: 20 }
+  const second = { ...base, id: 'worker-a', workBriefId: 'brief-a', ticketId: 'ticket-a', title: 'A', createdAt: 10, updatedAt: 10 }
+  const { active } = projectRoleCards({ observations: [first, second] })
+  assert.deepEqual(active.map(card => card.id), ['worker:ticket-a', 'worker:ticket-b'])
+  const refreshed = { ...first, status: 'waiting', updatedAt: 200 }
+  assert.deepEqual(projectRoleCards({ observations: [refreshed, second] }).active.map(card => card.id),
+    ['worker:ticket-a', 'worker:ticket-b'])
 })
 
 test('observation polling merges a new first page without discarding older loaded pages', () => {

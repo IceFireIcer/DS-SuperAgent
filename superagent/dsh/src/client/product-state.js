@@ -9,6 +9,8 @@ const observationTime = item => item.updatedAt ?? item.createdAt ?? 0
 const newestObservation = items => [...items].sort((left, right) =>
   observationTime(right) - observationTime(left) || String(right.id).localeCompare(String(left.id)))[0]
 
+export const ROLE_CARD_HISTORY_LIMIT = 20
+
 export function roleCardIdForObservation(observation) {
   if (observation?.role === 'router') return 'router'
   if (observation?.role === 'worker' && observation.ticketId) return `worker:${observation.ticketId}`
@@ -59,28 +61,39 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
     .filter(([ticketId]) => Boolean(ticketId)))
   const workerByTicket = new Map()
   for (const item of observations) {
-    if (item?.role !== 'worker' || !item.ticketId || !activeTickets.has(item.ticketId)) continue
+    if (item?.role !== 'worker' || !item.ticketId) continue
     const previous = workerByTicket.get(item.ticketId)
     if (!previous) {
-      workerByTicket.set(item.ticketId, { item, createdAt: item.createdAt })
+      workerByTicket.set(item.ticketId, { item, createdAt: item.createdAt, updatedAt: observationTime(item) })
       continue
     }
     workerByTicket.set(item.ticketId, {
       item: observationTime(item) >= observationTime(previous.item) ? item : previous.item,
       createdAt: Math.min(previous.createdAt, item.createdAt),
+      updatedAt: Math.max(previous.updatedAt, observationTime(item)),
     })
   }
   for (const ticketId of activeTickets) {
     if (workerByTicket.has(ticketId)) continue
-    workerByTicket.set(ticketId, { item: null, createdAt: worksByTicket.get(ticketId)?.brief?.createdAt ?? Number.MAX_SAFE_INTEGER })
+    workerByTicket.set(ticketId, { item: null, createdAt: worksByTicket.get(ticketId)?.brief?.createdAt ?? Number.MAX_SAFE_INTEGER,
+      updatedAt: 0 })
   }
-  const workers = [...workerByTicket.entries()].map(([ticketId, { item, createdAt }]) => {
+  for (const work of works) {
+    const ticketId = workTicketId(work)
+    if (!ticketId || workerByTicket.has(ticketId) || activeTickets.has(ticketId)
+      || !['success', 'failed', 'stopped'].includes(work?.status)) continue
+    workerByTicket.set(ticketId, { item: null, createdAt: work?.brief?.createdAt ?? 0,
+      updatedAt: work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? work?.brief?.createdAt ?? 0 })
+  }
+  const activeWorkers = []
+  const historyWorkers = []
+  for (const [ticketId, { item, createdAt, updatedAt }] of workerByTicket) {
     const member = membersByTicket.get(ticketId)
     const work = worksByTicket.get(ticketId)
     const fallbackStatus = work?.control?.attention?.status === 'waiting' ? 'waiting'
-      : member?.state ?? (['pending', 'running', 'waiting', 'blocked', 'unknown'].includes(work?.status)
-        ? work.status : work?.control?.assignment?.state) ?? 'pending'
-    return {
+      : member?.state ?? work?.status ?? work?.control?.assignment?.state ?? 'pending'
+    const endedAt = work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? updatedAt
+    const card = {
       id: `worker:${ticketId}`,
       role: 'worker',
       ticketId,
@@ -88,10 +101,18 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
       status: member?.state === 'stopping' ? 'stopping' : item?.status ?? fallbackStatus,
       observation: item ?? null,
       createdAt,
+      updatedAt: endedAt,
     }
-  }).sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))
+    if (activeTickets.has(ticketId)) activeWorkers.push(card)
+    else if (item || work) historyWorkers.push(card)
+  }
+  activeWorkers.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))
+  historyWorkers.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
 
-  return [router, ...workers].filter(Boolean)
+  return {
+    active: [router, ...activeWorkers].filter(Boolean),
+    history: historyWorkers.slice(0, ROLE_CARD_HISTORY_LIMIT),
+  }
 }
 
 export function mergeMessages(existing, incoming) {
