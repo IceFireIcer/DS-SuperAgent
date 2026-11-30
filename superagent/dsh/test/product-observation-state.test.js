@@ -1,6 +1,49 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mergeMessages, mergeObservationItems, rebaseRoleDraft } from '../src/client/product-state.js'
+import { mergeMessages, mergeObservationItems, projectRoleCards, rebaseRoleDraft } from '../src/client/product-state.js'
+
+test('role cards keep one Router and one Worker per Ticket with the current generation', () => {
+  const cards = projectRoleCards({
+    observations: [
+      { id: 'router-old', role: 'router', workBriefId: 'brief-old', title: 'Older brief', status: 'accepted', createdAt: 10, updatedAt: 10 },
+      { id: 'router-new', role: 'router', workBriefId: 'brief-new', title: 'Current brief', status: 'routing', createdAt: 20, updatedAt: 20 },
+      { id: 'worker-old', role: 'worker', workBriefId: 'brief-new', workItemId: 'item-1', ticketId: 'ticket-1',
+        title: 'Prepare the report', status: 'pending', generation: 'generation-1', sessionId: 'worker-1', current: true,
+        createdAt: 21, updatedAt: 21 },
+      { id: 'worker-new', role: 'worker', workBriefId: 'brief-new', workItemId: 'item-1', ticketId: 'ticket-1',
+        title: 'Prepare the report', status: 'running', generation: 'generation-2', sessionId: 'worker-2', current: true,
+        createdAt: 21, updatedAt: 30 },
+      { id: 'worker-done', role: 'worker', workBriefId: 'brief-old', workItemId: 'item-2', ticketId: 'ticket-2',
+        title: 'Finished work', status: 'success', generation: 'generation-3', sessionId: 'worker-3', current: true,
+        createdAt: 11, updatedAt: 40 },
+    ],
+    workerMembers: [{ sessionId: 'worker-2', state: 'running', item: { ticketId: 'ticket-1', goal: 'Prepare the report' } }],
+  })
+  assert.deepEqual(cards.map(card => card.id), ['router', 'worker:ticket-1'])
+  assert.equal(cards[0].status, 'routing')
+  assert.equal(cards[0].title, 'Current brief')
+  assert.equal(cards[1].observation.id, 'worker-new')
+  assert.equal(cards[1].observation.generation, 'generation-2')
+})
+
+test('an active Worker assignment still has a card before its observation page arrives', () => {
+  const cards = projectRoleCards({
+    workerMembers: [{ sessionId: 'worker-live', state: 'running',
+      item: { id: 'item-live', ticketId: 'ticket-live', goal: 'Live work' } }],
+  })
+  assert.deepEqual(cards.map(card => [card.id, card.title, card.status, card.observation]),
+    [['worker:ticket-live', 'Live work', 'running', null]])
+})
+
+test('a waiting Worker outside the current observation page still has a card', () => {
+  const cards = projectRoleCards({ works: [{
+    brief: { goal: 'Waiting work', createdAt: 5 },
+    control: { ticketId: 'ticket-waiting', attention: { status: 'waiting' },
+      assignment: { state: 'ended' } },
+  }] })
+  const worker = cards.find(card => card.id === 'worker:ticket-waiting')
+  assert.deepEqual([worker.title, worker.status], ['Waiting work', 'waiting'])
+})
 
 test('observation polling merges a new first page without discarding older loaded pages', () => {
   const older = Array.from({ length: 31 }, (_, index) => ({

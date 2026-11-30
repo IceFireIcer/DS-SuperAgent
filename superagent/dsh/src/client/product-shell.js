@@ -34,12 +34,12 @@ export function ProductShellHeader({ activity = false, markState, onMain, onActi
     children)
 }
 
-function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirectory }) {
-  const { activity, markState, preview, pending, unread, connectLabel, settingsAvailable, modalOpen, signIn, classicAvailable } = useShell()
+function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirectory, RoleCards }) {
+  const { activity, roleActive, markState, preview, pending, unread, connectLabel, settingsAvailable, modalOpen, signIn, classicAvailable } = useShell()
   const mainLabel = [roleName('main'), pending ? t('Waiting for your answer') : unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
-  const row = (label, icon, onClick, selected) => h('button', {
+  const row = (label, icon, onClick, selected, extra = {}) => h('button', {
     type: 'button', className: 'bt-row', 'aria-current': selected ? 'page' : undefined,
-    'aria-label': label, title: wide ? undefined : label, onClick,
+    'aria-label': label, title: wide ? undefined : label, onClick, ...extra,
   }, icon, wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, label))) : null)
 
@@ -50,11 +50,14 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirecto
         'aria-keyshortcuts': 'Control+k Meta+k', onClick: openPalette }, h(SearchIcon))),
     h('div', { className: 'bt-list' },
       wide ? h('div', { className: 'bt-tile-wrap' }, h('button', {
-        type: 'button', className: 'bt-tile', 'aria-current': activity ? undefined : 'page',
+        type: 'button', className: 'bt-tile', 'aria-current': activity || roleActive ? undefined : 'page',
+        'data-role-card': 'main', 'data-card-id': 'main',
         'aria-label': mainLabel, title: preview || roleName('main'), onClick: actions.openMain,
       }, h(MainMark, { size: 60, state: markState }), h('span', { className: 'bt-tile-name' }, roleName('main')),
-      (pending || unread) && activity ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null))
-        : row(mainLabel, h(MainMark, { size: 36, state: markState }), actions.openMain, !activity),
+      (pending || unread) && (activity || roleActive) ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null))
+        : row(mainLabel, h(MainMark, { size: 36, state: markState }), actions.openMain, !activity && !roleActive,
+          { 'data-role-card': 'main', 'data-card-id': 'main' }),
+      RoleCards ? h(RoleCards, { wide }) : null,
       actions.openActivity ? row(t('Activity'), h(GaugeIcon), actions.openActivity, activity) : null,
       actions.openConnection && connectLabel ? row(connectLabel, h(GlobeIcon), actions.openConnection) : null),
     actions.openSettings && settingsAvailable !== false
@@ -62,7 +65,7 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirecto
         openClassic: classicAvailable ? actions.openClassic : undefined }) : null)
 }
 
-export function installProductShell(ctx, { useShell, actions, Overlay, overlayChildren, WorkDirectory, collect, settingsInSidebar = true, nativeHeader = false }) {
+export function installProductShell(ctx, { useShell, actions, Overlay, overlayChildren, WorkDirectory, RoleCards, collect, settingsInSidebar = true, nativeHeader = false }) {
   const palette = createSource(false)
   const toast = createSource(null)
   const openPalette = () => palette.set(true)
@@ -70,10 +73,10 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   const showNotice = text => toast.set({ text, tone: 'notice' })
   const shellActions = settingsInSidebar ? actions : { ...actions, openSettings: undefined }
 
-  const Sidebar = props => h(ShellSidebar, { ...props, useShell, actions: shellActions, openPalette, WorkDirectory })
+  const Sidebar = props => h(ShellSidebar, { ...props, useShell, actions: shellActions, openPalette, WorkDirectory, RoleCards })
   const Header = props => {
     const state = useShell()
-    return h(ProductShellHeader, { activity: state.activity, markState: state.markState,
+    return h(ProductShellHeader, { activity: state.observing, markState: state.markState,
       onMain: actions.openMain, onActivity: actions.openActivity, ...props })
   }
   const Overlays = ({ renderSlot }) => {

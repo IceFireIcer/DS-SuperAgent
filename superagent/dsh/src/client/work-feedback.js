@@ -10,3 +10,10 @@ const workStatuses = {
 export function workStatusCopy(status) {
   return Object.hasOwn(workStatuses, status) ? t(workStatuses[status]) : status
 }
+
+export function workStatusMark(status) {
+  if (status === 'success' || status === 'done') return 'done'
+  if (['waiting', 'blocked', 'failed', 'unknown'].includes(status)) return 'alert'
+  if (status === 'pending' || status === 'stopping') return 'waiting'
+  return 'working'
+}
