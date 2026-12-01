@@ -145,6 +145,7 @@ async function workerReply(body, user, id, names) {
       }
       if (completed === 3) {
         await waitFor(alphaAsked, 'preview A to ask its question')
+        await new Promise(done => setTimeout(done, 3000))
         return invoke('report_ready', { result: 'Preview B delivered while A waited.',
           evidence: 'Wrote, read and verified preview-beta.txt with no answer for A.', artifacts: 'preview-beta.txt' }, id)
       }
