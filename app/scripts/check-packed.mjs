@@ -398,17 +398,18 @@ async function checkCoexistence(cdp) {
   await evaluate(`${settingsButton}?.click()`)
   await waitFor("document.querySelector('.bt-superagent-settings[role=dialog]')", 'product Settings')
   for (const [label, selector] of [
-    [/^(Memory|记忆)$/u, '.bt-product-memory'],
-    [/^(Agent presets|智能体预设)$/u, '.bt-product-presets'],
-    [/^(Proactive preparation|主动准备)$/u, '.bt-product-preparations'],
-    [/^(Supervision|监督)$/u, '.bt-product-supervision'],
-    [/^(Feedback|反馈)$/u, 'a[href$="/issues/new"]'],
+    [/^(Roles|角色)$/u, '.bt-product-memory'],
+    [/^(Models|模型)$/u, '.bt-product-presets'],
+    [/^(Work|工作)$/u, '.bt-product-preparations'],
+    [/^(Work|工作)$/u, '.bt-product-supervision'],
+    [/^(About DS SuperAgent|关于 DS SuperAgent)$/u, 'a[href$="/issues/new"]'],
   ]) {
-    await evaluate(`[...document.querySelectorAll('.bt-superagent-settings nav button')].find(button => ${label}.test(button.textContent.trim()))?.click()`)
+    await evaluate(`[...document.querySelectorAll('.bt-superagent-settings .bt-settings-item')]
+      .find(button => ${label}.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
     await waitFor(`document.querySelector(${JSON.stringify('.bt-superagent-settings ' + selector)})`, label.source)
   }
   await evaluate(`[...document.querySelectorAll('.bt-superagent-settings nav button')]
-    .find(button => /^(About|简介)$/u.test(button.textContent.trim()))?.click()`)
+    .find(button => /^(About DS SuperAgent|关于 DS SuperAgent)$/u.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
   await waitFor("document.querySelector('.bt-superagent-settings')?.innerText.includes('DS SuperAgent')", 'product branding in About')
   assert.deepEqual(await evaluate('window.__coexistenceProbe()'), { accesses: 0, unchanged: true })
   assert.equal(await evaluate(`typeof window.dsSuperagentApp?.dataLocation === 'function'
