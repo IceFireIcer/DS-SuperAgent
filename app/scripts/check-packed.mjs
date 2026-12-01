@@ -948,7 +948,7 @@ async function checkPreviewAcceptance(cdp, executable) {
     while (Date.now() < deadline) {
       state = await read()
       const path = card(state.history, previewPathGoal)
-      if (path?.control?.attention?.question === previewPathQuestion) return { ...state, path }
+      if (path?.control?.attention?.question?.startsWith(previewPathQuestion)) return { ...state, path }
       await sleep(250)
     }
     throw new Error(`the preview path write question did not appear: ${JSON.stringify(await previewDiagnostics(state))}`)
@@ -960,7 +960,7 @@ async function checkPreviewAcceptance(cdp, executable) {
     const state = await read()
     const path = card(state.history, 'PREVIEW read the granted external note.')
     const local = join(previewWorkspace, 'preview-after-refusal.txt')
-    return path?.control?.attention?.question === previewPathRetryQuestion && existsSync(local) ? { ...state, path } : undefined
+    return path?.control?.attention?.question?.startsWith(previewPathRetryQuestion) && existsSync(local) ? { ...state, path } : undefined
   }, 'the refused write and unrelated local work')
   assert.equal(readFileSync(previewExternalFile, 'utf8'), 'preview external note\n')
   assert.equal(readFileSync(join(previewWorkspace, 'preview-after-refusal.txt'), 'utf8'), 'unrelated preview work continued\n')

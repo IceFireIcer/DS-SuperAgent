@@ -195,6 +195,7 @@ export async function previewAcceptanceReply(body, user, id) {
   const names = toolNames(body)
   if (names.has('delegate_work')) {
     if (user.includes(previewMainOnly)) return { type: 'text', text: 'Main replied without a project.' }
+    if (completedTools(body, user) > 0) return { type: 'text', text: 'Preview Main recorded the update.' }
     if (user.includes(previewParallel)) {
       return invoke('delegate_work', { items: [
         { goal: previewAlphaGoal, constraints: 'Ask one question and wait for its answer before writing.',
