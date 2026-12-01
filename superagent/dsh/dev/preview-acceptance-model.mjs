@@ -11,18 +11,36 @@ export const previewAlphaGoal = 'PREVIEW wait for A approval.'
 export const previewBetaGoal = 'PREVIEW finish B independently.'
 export const previewPathGoal = 'PREVIEW read the granted external note.'
 
-const toolNames = body => new Set((body.tools ?? []).map(tool => tool.name))
-const blocksOf = body => body.messages.flatMap(message => typeof message.content === 'string'
+const routerToolNames = new Set(['establish_work_plan', 'deliver_result', 'record_work_update', 'assign_worker'])
+const baseToolName = name => name.replace(/_\d+$/u, '')
+const toolNames = body => new Set((body.tools ?? []).map(tool => baseToolName(tool.name)))
+const blocksOfMessage = message => typeof message.content === 'string'
   ? [{ type: 'text', text: message.content }]
-  : message.content ?? [])
+  : message.content ?? []
+const blocksOf = body => body.messages.flatMap(blocksOfMessage)
+const messageText = message => blocksOfMessage(message).filter(block => block.type === 'text')
+  .map(block => block.text).join('\n').trim()
+const repeatReminder = text => /^(You are repeating the exact same tool call|Repeated tool call detected:)/u.test(text)
 
 function completedTools(body, user) {
-  const blocks = blocksOf(body)
+  const messages = body.messages ?? []
+  let prompt = -1
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.role !== 'user') continue
+    const blocks = blocksOfMessage(message)
+    const text = messageText(message)
+    if (blocks.some(block => block.type === 'tool_result') || text === '' || repeatReminder(text)) continue
+    if (text === user.trim()) {
+      prompt = index
+      break
+    }
+    if (prompt < 0) prompt = index
+  }
+  if (prompt < 0) return 0
   let completed = 0
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index]
-    if (block.type === 'text' && block.text === user) break
-    if (block.type === 'tool_result') completed++
+  for (let index = prompt + 1; index < messages.length; index += 1) {
+    for (const block of blocksOfMessage(messages[index])) if (block.type === 'tool_result') completed += 1
   }
   return completed
 }
@@ -79,17 +97,18 @@ async function waitFor(promise, label) {
 }
 
 function routerReply(body, user, id) {
-  const tools = body.tools.filter(tool => /^(establish_work_plan|deliver_result|record_work_update|assign_worker)$/u.test(tool.name))
+  const tools = body.tools.filter(tool => routerToolNames.has(baseToolName(tool.name)))
   const completed = completedTools(body, user)
   const tool = tools[completed]
   if (!tool) return { type: 'text', text: 'The preview work plan is established.' }
   const number = tool.description?.match(/Handle notification (\d+) only\./u)?.[1]
   const text = number ? user.split(`Notification ${number}:\n`)[1]?.split(/\nNotification \d+:\n/u)[0] : user
-  if (tool.name === 'establish_work_plan') {
+  const name = baseToolName(tool.name)
+  if (name === 'establish_work_plan') {
     const brief = firstJsonObject(text)
     return invoke(tool.name, { items: brief.requestedItems ?? [brief] }, id)
   }
-  if (tool.name.startsWith('deliver_result') && text?.startsWith('Ready report:')) {
+  if (name === 'deliver_result' && text?.startsWith('Ready report:')) {
     return invoke(tool.name, { reportId: firstJsonObject(text.slice('Ready report:'.length)).id }, id)
   }
   return invoke(tool.name, {}, id)
@@ -103,28 +122,38 @@ async function workerReply(body, user, id, names) {
       const commands = [
         ['write_file', { path: 'preview-alpha.txt', text: 'A approved and verified\n' }],
         ['read_file', { path: 'preview-alpha.txt' }],
+        ['run_shell', { command: 'node -e "if (!require(\'node:fs\').readFileSync(\'preview-alpha.txt\',\'utf8\').startsWith(\'A approved and verified\')) process.exit(1)"' }],
         ['report_ready', { result: 'Preview A completed after its own answer.',
-          evidence: 'Wrote and read preview-alpha.txt after the approval.', artifacts: 'preview-alpha.txt' }],
+          evidence: 'Wrote, read and verified preview-alpha.txt after the approval.', artifacts: 'preview-alpha.txt' }],
       ]
       const command = commands[completed]
       return command ? invoke(...command, id) : undefined
     }
+    if (completed > 0) return undefined
     startWorker('alpha')
     await waitFor(bothStarted, 'both Workers to start')
     releaseAlphaAsked()
     return invoke('ask_human', { question: previewAlphaQuestion, options: 'Approve A\nDeny A' }, id)
   }
   if (allText.includes(`Goal:\n${previewBetaGoal}`) && names.has('report_ready')) {
+    if (completed > 0) {
+      if (completed === 1) return invoke('read_file', { path: 'preview-beta.txt' }, id)
+      if (completed === 2) {
+        return invoke('run_shell', {
+          command: 'node -e "if (!require(\'node:fs\').readFileSync(\'preview-beta.txt\',\'utf8\').startsWith(\'B completed independently\')) process.exit(1)"',
+        }, id)
+      }
+      if (completed === 3) {
+        await waitFor(alphaAsked, 'preview A to ask its question')
+        await new Promise(done => setTimeout(done, 3000))
+        return invoke('report_ready', { result: 'Preview B delivered while A waited.',
+          evidence: 'Wrote, read and verified preview-beta.txt with no answer for A.', artifacts: 'preview-beta.txt' }, id)
+      }
+      return undefined
+    }
     startWorker('beta')
     await waitFor(bothStarted, 'both Workers to start')
-    if (completed === 0) return invoke('write_file', { path: 'preview-beta.txt', text: 'B completed independently\n' }, id)
-    if (completed === 1) return invoke('read_file', { path: 'preview-beta.txt' }, id)
-    if (completed === 2) {
-      await waitFor(alphaAsked, 'preview A to ask its question')
-      return invoke('report_ready', { result: 'Preview B delivered while A waited.',
-        evidence: 'Wrote and read preview-beta.txt with no answer for A.', artifacts: 'preview-beta.txt' }, id)
-    }
-    return undefined
+    return invoke('write_file', { path: 'preview-beta.txt', text: 'B completed independently\n' }, id)
   }
   if (allText.includes(`Goal:\n${previewPathGoal}`) && names.has('report_ready')) {
     const external = process.env.PREVIEW_EXTERNAL_FILE
@@ -144,8 +173,9 @@ async function workerReply(body, user, id, names) {
       const approved = [
         ['write_file', { path: external, text: 'preview external note\napproved write\n' }],
         ['read_file', { path: external }],
+        ['run_shell', { command: 'node -e "process.exit(0)"' }],
         ['report_ready', { result: 'Preview external write completed after the exact approval.',
-          evidence: 'Wrote and read the authorized external note; unrelated local work had already continued.',
+          evidence: 'Wrote, read and verified the authorized external note; unrelated local work had already continued.',
           artifacts: external }],
       ]
       const command = approved[completed]
@@ -165,6 +195,7 @@ export async function previewAcceptanceReply(body, user, id) {
   const names = toolNames(body)
   if (names.has('delegate_work')) {
     if (user.includes(previewMainOnly)) return { type: 'text', text: 'Main replied without a project.' }
+    if (completedTools(body, user) > 0) return { type: 'text', text: 'Preview Main recorded the update.' }
     if (user.includes(previewParallel)) {
       return invoke('delegate_work', { items: [
         { goal: previewAlphaGoal, constraints: 'Ask one question and wait for its answer before writing.',
@@ -185,7 +216,7 @@ export async function previewAcceptanceReply(body, user, id) {
     }
     return { type: 'text', text: 'Preview Main recorded the update.' }
   }
-  if (names.has('establish_work_plan')) return routerReply(body, user, id)
+  if ([...routerToolNames].some(name => names.has(name))) return routerReply(body, user, id)
   if (names.has('report_ready')) return workerReply(body, user, id, names)
   return undefined
 }

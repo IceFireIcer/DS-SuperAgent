@@ -371,6 +371,23 @@ test('batched effects preserve per-item retries and keep later notices behind an
   assert.deepEqual(calls, [['first', 'second'], ['first'], ['third']])
 })
 
+test('batched effects collect independent scopes into one adapter call', async context => {
+  const calls = []
+  const { effects, enqueue } = await setup(context, { handlers: { notice: {
+    execute: async effect => { calls.push([effect.key]); return { type: 'success' } },
+    batch: { maxSize: 2, execute: async batch => {
+      calls.push(batch.map(effect => effect.key))
+      return batch.map(() => ({ type: 'success' }))
+    } },
+  } } })
+  const alpha = await enqueue({ key: 'alpha', stream: 'notice', scope: 'ticket-alpha', payload: {} })
+  const beta = await enqueue({ key: 'beta', stream: 'notice', scope: 'ticket-beta', payload: {} })
+  await effects.drain()
+  assert.deepEqual(calls, [['alpha', 'beta']])
+  assert.equal((await effects.receipt(alpha.id, alpha.generation)).state, 'done')
+  assert.equal((await effects.receipt(beta.id, beta.generation)).state, 'done')
+})
+
 for (const sparse of [false, true]) test(`${sparse ? 'Sparse' : 'Missing'} batch outcomes remain unknown and late settlement cannot overwrite a replaced item`, async context => {
   let release, entered
   const gate = new Promise(resolve => { release = resolve })

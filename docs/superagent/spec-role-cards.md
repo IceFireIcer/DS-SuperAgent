@@ -29,8 +29,8 @@ Main、Router 和 Worker 已经按三层运行，但当前桌面界面没有把 
 6. 作为用户，我希望卡片直接显示角色名、工作标题和当前状态，以便不打开详情也能判断谁在做什么。
 7. 作为用户，我希望卡片显示 `Main`、`Router`、`Worker`，而不是“主角色 / 路由角色 / 执行角色”，以便产品角色名称始终一致。
 8. 作为用户，我希望点击 Main 卡片回到主对话并保留原草稿、附件、滚动位置和输入焦点，以便切换观察不打断交流。
-9. 作为用户，我希望点击 Router 卡片看到 Router 的只读总览，包括当前 WorkBrief、Ticket 生成、最近路由事实和状态，以便核查调度过程。
-10. 作为用户，我希望从 Router 总览继续打开某次 WorkBrief 的只读路由记录，以便定位一次工作的分解和派发。
+9. 作为用户，我希望点击 Router 卡片看到 Router 的只读总览，包括当前 WorkBrief、汇总状态和最近路由摘要，以便先判断哪些工作需要查看。
+10. 作为用户，我希望从 Router 总览继续打开某次 WorkBrief 的只读路由记录，包括 Ticket 生成、关联和最近路由事实，以便定位一次工作的分解和派发。
 11. 作为用户，我希望点击 Worker 卡片看到该 Ticket 的只读执行上下文，包括 Assignment 代次、工具事实、输出、报告和证据，以便核查执行结果。
 12. 作为用户，我希望 Router/Worker 页面没有输入框或发送按钮，以便我不能误把观察视图当成第二个聊天。
 13. 作为用户，我希望 Router/Worker 页面没有停止、重试、审批或工具重放，以便观察和干预是两个明确分开的动作。
@@ -89,7 +89,9 @@ Main、Router 和 Worker 已经按三层运行，但当前桌面界面没有把 
 
 - Main 使用现有 Main history、健康状态和活动回合。
 - Router 卡片使用持久工作回执、WorkBrief 和现有 Router 观察项；一个 Router 卡片可以汇总多个 WorkBrief。
-- Router 总览先使用现有按 WorkBrief 授权的路由观察投影，按工作分组展示。完整共享 Router Session transcript 不属于本 spec 的第一版范围。
+- Router 总览由客户端把 `observe-list` 的 Router 项与 Main 的持久 WorkBrief/Work 事实按 `workBriefId` 合并，展示当前与最近工作、汇总状态、摘要和下一步；不在客户端重建共享 Router Session transcript。
+- 打开总览中的一项只读取该 WorkBrief 的 Router 观察；返回时回到总览，不再绕回 Activity。观察详情仍只通过 `observe-read`/`observe-detail` 的受权事实读取。
+- 现有 `observe-list` 的分页继续服务 Activity。角色卡与 Router 总览使用已确认的最近观察页加持久 Works，不要求一次读取全部历史，也不新增服务端聚合投影。
 - Worker 活动状态使用现有活跃成员查询，历史使用工作观察列表；两者在客户端按 Ticket 合并，避免把活跃状态和历史状态当成两张卡。
 - 观察列表继续使用稳定游标和增量合并；刷新、重连和轮询只更新卡片事实，不改变当前选中项或页面。
 - 当前角色卡的详情按需读取；打开后增量补读历史，不默认把完整日志写回 Main。

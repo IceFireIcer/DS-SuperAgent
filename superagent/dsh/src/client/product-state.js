@@ -4,6 +4,178 @@ export function mergeObservationItems(existing, incoming) {
   return [...byId.values()].sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
 }
 
+const activeWorkerStatuses = new Set(['pending', 'running', 'waiting', 'blocked', 'stopping', 'unknown'])
+const observationTime = item => item.updatedAt ?? item.createdAt ?? 0
+
+export const ROLE_CARD_HISTORY_LIMIT = 20
+
+export function roleCardIdForObservation(observation) {
+  if (observation?.role === 'router') return 'router'
+  if (observation?.role === 'worker' && observation.ticketId) return `worker:${observation.ticketId}`
+  return null
+}
+
+const routerActiveStatuses = new Set(['routing', 'pending', 'running', 'waiting', 'blocked'])
+const workTimestamp = work => Math.max(work?.outcome?.updatedAt ?? 0, work?.update?.createdAt ?? 0,
+  work?.receipt?.createdAt ?? 0, work?.brief?.createdAt ?? 0)
+const newestWork = works => works.reduce((latest, work) =>
+  !latest || workTimestamp(work) >= workTimestamp(latest) ? work : latest, null)
+const routerStatusForWorks = works => {
+  const receipts = works.map(work => work.receipt?.status).filter(Boolean)
+  if (receipts.includes('rejected')) return 'rejected'
+  if (receipts.includes('routing')
+    || works.some(work => ['pending', 'running', 'waiting', 'blocked'].includes(work.status))) return 'routing'
+  return receipts.length ? 'accepted' : 'routing'
+}
+
+export function projectRouterOverview({ observations = [], works = [] } = {}) {
+  const byBrief = new Map()
+  for (const item of observations) {
+    if (item?.role !== 'router' || !item.workBriefId) continue
+    const previous = byBrief.get(item.workBriefId)
+    byBrief.set(item.workBriefId, {
+      observation: !previous || observationTime(item) >= observationTime(previous.observation) ? item : previous.observation,
+      createdAt: Math.min(previous?.createdAt ?? Number.POSITIVE_INFINITY, item.createdAt ?? Number.POSITIVE_INFINITY),
+    })
+  }
+  for (const work of works) {
+    const workBriefId = work?.brief?.id
+    if (!workBriefId) continue
+    const previous = byBrief.get(workBriefId)
+    byBrief.set(workBriefId, {
+      observation: previous?.observation ?? null,
+      works: [...(previous?.works ?? []), work],
+      createdAt: Math.min(previous?.createdAt ?? Number.POSITIVE_INFINITY,
+        work.brief?.createdAt ?? Number.POSITIVE_INFINITY),
+      updatedAt: Math.max(previous?.updatedAt ?? 0, workTimestamp(work)),
+    })
+  }
+  const items = [...byBrief].map(([workBriefId, entry]) => {
+    const { observation } = entry
+    const works = entry.works ?? []
+    const latestWork = newestWork(works)
+    const status = observation?.status ?? routerStatusForWorks(works)
+    return {
+      id: workBriefId,
+      workBriefId,
+      title: observation?.title || latestWork?.brief?.goal || workBriefId,
+      status,
+      summary: observation?.summary || latestWork?.update?.summary || latestWork?.outcome?.summary || '',
+      nextStep: observation?.nextStep || latestWork?.receipt?.nextStep || latestWork?.outcome?.nextStep || '',
+      observation,
+      createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : 0,
+      updatedAt: Math.max(entry.updatedAt ?? 0, observation ? observationTime(observation) : 0),
+      current: routerActiveStatuses.has(status),
+    }
+  })
+  items.sort((left, right) => Number(right.current) - Number(left.current)
+    || right.updatedAt - left.updatedAt || right.createdAt - left.createdAt || left.id.localeCompare(right.id))
+  const routingCount = items.filter(item => item.status === 'routing').length
+  const acceptedCount = items.filter(item => item.status === 'accepted').length
+  return {
+    status: routingCount ? 'routing' : items[0]?.status ?? 'accepted',
+    routingCount,
+    acceptedCount,
+    total: items.length,
+    items,
+  }
+}
+
+export function projectRoleCards({ observations = [], workerMembers = [], works = [] } = {}) {
+  const routerItems = observations.filter(item => item?.role === 'router')
+  const workTicketId = work => work?.control?.ticketId ?? work?.receipt?.ticketId
+  const routerOverview = projectRouterOverview({ observations: routerItems, works })
+  const currentRouter = routerOverview.items.find(item => item.current) ?? routerOverview.items[0]
+  const router = currentRouter ? {
+    id: 'router',
+    role: 'router',
+    workBriefId: currentRouter.workBriefId,
+    title: currentRouter.title,
+    status: routerOverview.status,
+    observation: currentRouter.observation,
+    createdAt: Math.min(...routerOverview.items.map(item => item.createdAt)),
+  } : null
+
+  const activeTickets = new Set()
+  for (const item of observations) {
+    if (item?.role === 'worker' && item.ticketId && activeWorkerStatuses.has(item.status)) activeTickets.add(item.ticketId)
+  }
+  for (const member of workerMembers) {
+    if (member?.item?.ticketId) activeTickets.add(member.item.ticketId)
+  }
+  for (const work of works) {
+    const ticketId = workTicketId(work)
+    if (!ticketId) continue
+    const assignmentState = work?.control?.assignment?.state
+    if (work?.control?.attention?.status === 'waiting'
+      || ['pending', 'running', 'waiting', 'blocked', 'unknown'].includes(work?.status)
+      || ['pending', 'running', 'stopping'].includes(assignmentState)) {
+      activeTickets.add(ticketId)
+    }
+  }
+
+  const membersByTicket = new Map(workerMembers
+    .filter(member => member?.item?.ticketId)
+    .map(member => [member.item.ticketId, member]))
+  const worksByTicket = new Map(works
+    .map(work => [workTicketId(work), work])
+    .filter(([ticketId]) => Boolean(ticketId)))
+  const workerByTicket = new Map()
+  for (const item of observations) {
+    if (item?.role !== 'worker' || !item.ticketId) continue
+    const previous = workerByTicket.get(item.ticketId)
+    if (!previous) {
+      workerByTicket.set(item.ticketId, { item, createdAt: item.createdAt, updatedAt: observationTime(item) })
+      continue
+    }
+    workerByTicket.set(item.ticketId, {
+      item: observationTime(item) >= observationTime(previous.item) ? item : previous.item,
+      createdAt: Math.min(previous.createdAt, item.createdAt),
+      updatedAt: Math.max(previous.updatedAt, observationTime(item)),
+    })
+  }
+  for (const ticketId of activeTickets) {
+    if (workerByTicket.has(ticketId)) continue
+    workerByTicket.set(ticketId, { item: null, createdAt: worksByTicket.get(ticketId)?.brief?.createdAt ?? Number.MAX_SAFE_INTEGER,
+      updatedAt: 0 })
+  }
+  for (const work of works) {
+    const ticketId = workTicketId(work)
+    if (!ticketId || workerByTicket.has(ticketId) || activeTickets.has(ticketId)
+      || !['success', 'failed', 'stopped'].includes(work?.status)) continue
+    workerByTicket.set(ticketId, { item: null, createdAt: work?.brief?.createdAt ?? 0,
+      updatedAt: work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? work?.brief?.createdAt ?? 0 })
+  }
+  const activeWorkers = []
+  const historyWorkers = []
+  for (const [ticketId, { item, createdAt, updatedAt }] of workerByTicket) {
+    const member = membersByTicket.get(ticketId)
+    const work = worksByTicket.get(ticketId)
+    const fallbackStatus = work?.control?.attention?.status === 'waiting' ? 'waiting'
+      : member?.state ?? work?.status ?? work?.control?.assignment?.state ?? 'pending'
+    const endedAt = work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? updatedAt
+    const card = {
+      id: `worker:${ticketId}`,
+      role: 'worker',
+      ticketId,
+      title: item?.title || member?.item?.goal || work?.brief?.goal || ticketId,
+      status: member?.state === 'stopping' ? 'stopping' : item?.status ?? fallbackStatus,
+      observation: item ?? null,
+      createdAt,
+      updatedAt: endedAt,
+    }
+    if (activeTickets.has(ticketId)) activeWorkers.push(card)
+    else if (item || work) historyWorkers.push(card)
+  }
+  activeWorkers.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))
+  historyWorkers.sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
+
+  return {
+    active: [router, ...activeWorkers].filter(Boolean),
+    history: historyWorkers.slice(0, ROLE_CARD_HISTORY_LIMIT),
+  }
+}
+
 export function mergeMessages(existing, incoming) {
   const byId = new Map(existing.map(message => [message.id, message]))
   for (const message of incoming) byId.set(message.id, message)

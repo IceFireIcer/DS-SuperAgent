@@ -11,7 +11,7 @@ export const SETTINGS_GROUPS = [
     { id: 'appearance', label: 'Appearance' },
   ] },
   { id: 'models', label: 'Models', icon: 'models', pages: [
-    { id: 'models', label: 'Providers' },
+    { id: 'providers', label: 'Providers' },
     { id: 'presets', label: 'Agent presets' },
     { id: 'built-in-plugins', label: 'Built-in plugins' },
   ] },
@@ -63,7 +63,7 @@ export const SETTINGS_SECTIONS = pages.flatMap(page => page.tabs ?? [page])
 
 const searchTerms = {
   overview: ['settings', 'home', '概览', '设置', '首页'],
-  models: ['API key', 'model provider', '密钥', '模型供应商'],
+  providers: ['API key', 'model provider', '密钥', '模型供应商'],
   connectors: ['OAuth', 'authorization', '授权'],
   'scheduled-tasks': ['schedule', 'automation', '自动化'],
   status: ['backup', 'restore', 'diagnostics', 'update', '备份', '恢复', '诊断', '更新'],
@@ -98,6 +98,12 @@ export function settingsTarget(id, available = () => true) {
       }
       const tab = page.tabs?.find(entry => entry.id === id)
       if (tab) return { group, page, section: tab }
+    }
+    if (group.id === id) {
+      for (const page of group.pages) {
+        const section = page.tabs?.find(entry => availableOrOverview(entry, available)) ?? page
+        if (availableOrOverview(section, available)) return { group, page, section }
+      }
     }
   }
   return null

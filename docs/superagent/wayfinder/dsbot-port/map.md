@@ -20,7 +20,7 @@
 - [原型验证产品页与 DS-Bot 视觉系统的一致性](https://github.com/IceFireIcer/DS-SuperAgent/issues/134#issuecomment-7002213537)：通过；4 主题×浅/深、7 强调色、3 动效档、内容字号 12–18px；8 个共享组件接口定稿；排除页完全不渲染；派生 token 挂 documentElement。
 - [升级 DSH 到官方 0.2.2-rc.1 并记录验证事实](https://github.com/IceFireIcer/DS-SuperAgent/issues/132#issuecomment-7002471286)：app/superagent 实为 0.2.1-rc.4；已升 0.2.2-rc.1 + Cordis 4.1.0 + group 1.1.0；superagent 构建/客户端测试、app 包测试、profile boot 通过；app 全量测试未跑；Node 25 限制。
 - [原型验证会话根、cell 渲染与 MainComposer 接管](https://github.com/IceFireIcer/DS-SuperAgent/issues/133#issuecomment-7002480619)：删 main.conversation shadow；Main 转录用 DSH Session；composer select 互斥；工作卡挂 turnTail；观察页挂 conversation.view；运行验证转实施验收门。
-- [确定成员状态与任务板的语义映射](https://github.com/IceFireIcer/DS-SuperAgent/issues/135#issuecomment-7002590271)：Main/Router 固定，Worker 按活跃 Session 动态出现；任务板聚合所有 Work Items；状态映射 running/waiting-delivery/waiting-human/delivered/stopped；取消→work-stop，备注→用户跟进；成员 dock + Work 视图。
+- [确定成员状态与任务板的语义映射](https://github.com/IceFireIcer/DS-SuperAgent/issues/135#issuecomment-7002590271)：Main/Router 固定，Worker 按活跃 Session 动态出现；任务板聚合所有 Work Items；状态映射 running/waiting-delivery/waiting-human/delivered/stopped；取消→work-stop，备注→用户跟进；角色卡 + Work 视图（原成员 dock 已由 `spec-role-cards.md` 修订）。
 - [确定设置导航树与冲突页归属](https://github.com/IceFireIcer/DS-SuperAgent/issues/137#issuecomment-7002657214)：五组导航；浏览器/定时任务/用量/密钥一页两 Tab；角色与模型分开；成员/任务板不进设置；客户端授权改名远程客户端。
 
 ## Not yet specified

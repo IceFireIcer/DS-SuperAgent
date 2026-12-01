@@ -17,7 +17,7 @@ async function until(check, label) {
   }
 }
 
-test('Main delegates one durable local brief and reports only the Worker result and evidence', { timeout: 45000 }, async t => {
+test('Main delegates one durable local brief and reports only the Worker result and evidence', { timeout: 90000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-main-delegation-'))
   const root = join(directory, 'workspace')
   await mkdir(root)

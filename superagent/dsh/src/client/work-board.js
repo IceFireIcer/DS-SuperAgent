@@ -3,7 +3,7 @@ import { t } from './i18n.js'
 import { BotMark } from './mark.js'
 import { MAIN_LOOK } from './characters.js'
 import { roleName } from './roles.js'
-import { workStatusCopy } from './work-feedback.js'
+import { workStatusCopy, workStatusMark } from './work-feedback.js'
 
 const groups = [
   ['running', 'Running'],
@@ -64,7 +64,7 @@ export function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execu
     h(MemberState, { role: 'main', identity: 'main', mark: mainMark, label: t(mainLabel) }),
     h(MemberState, { role: 'router', identity: 'router', mark: routing ? 'orbit' : 'idle', label: t(routing ? 'Routing work' : 'Ready') }),
     workers.map(({ sessionId, item, state }) => h(MemberState, { key: sessionId, role: 'worker', identity: sessionId, goal: item?.goal,
-      mark: state === 'waiting' ? 'alert' : state === 'stopping' ? 'waiting' : 'working', label: workStatusCopy(state) },
+      mark: workStatusMark(state), label: workStatusCopy(state) },
       execute && item?.stop ? h(StopWork, { item, execute }) : null)))
 }
 
