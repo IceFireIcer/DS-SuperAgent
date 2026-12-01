@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { previewAcceptanceReply } from '../dev/preview-acceptance-model.mjs'
 
 const mockPath = fileURLToPath(new URL('../dev/mock-llm.mjs', import.meta.url))
 
@@ -40,4 +41,12 @@ test('the product mock returns the packaged-app reply and no old team behaviour'
   assert.equal(events.filter(event => event.type === 'content_block_delta')
     .map(event => event.delta.text).join(''), '收到：packaged app check')
   assert.equal(JSON.parse(readFileSync(log, 'utf8').trim()).reply, '收到：packaged app check')
+})
+
+test('the preview mock handles Router tools renamed by a coalesced notice', async () => {
+  const user = 'Notification 1:\n{"status":"accepted"}\nNotification 2:\n{"status":"accepted"}'
+  const reply = await previewAcceptanceReply({
+    messages: [], tools: [{ name: 'assign_worker_2', description: 'Handle notification 2 only.' }],
+  }, user, 'mock-tool')
+  assert.deepEqual(reply, { type: 'tool_use', id: 'mock-tool', name: 'assign_worker_2', input: {} })
 })

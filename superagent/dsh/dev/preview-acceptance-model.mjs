@@ -11,7 +11,9 @@ export const previewAlphaGoal = 'PREVIEW wait for A approval.'
 export const previewBetaGoal = 'PREVIEW finish B independently.'
 export const previewPathGoal = 'PREVIEW read the granted external note.'
 
-const toolNames = body => new Set((body.tools ?? []).map(tool => tool.name))
+const routerToolNames = new Set(['establish_work_plan', 'deliver_result', 'record_work_update', 'assign_worker'])
+const baseToolName = name => name.replace(/_\d+$/u, '')
+const toolNames = body => new Set((body.tools ?? []).map(tool => baseToolName(tool.name)))
 const blocksOf = body => body.messages.flatMap(message => typeof message.content === 'string'
   ? [{ type: 'text', text: message.content }]
   : message.content ?? [])
@@ -79,13 +81,13 @@ async function waitFor(promise, label) {
 }
 
 function routerReply(body, user, id) {
-  const tools = body.tools.filter(tool => /^(establish_work_plan|deliver_result|record_work_update|assign_worker)(?:_\d+)?$/u.test(tool.name))
+  const tools = body.tools.filter(tool => routerToolNames.has(baseToolName(tool.name)))
   const completed = completedTools(body, user)
   const tool = tools[completed]
   if (!tool) return { type: 'text', text: 'The preview work plan is established.' }
   const number = tool.description?.match(/Handle notification (\d+) only\./u)?.[1]
   const text = number ? user.split(`Notification ${number}:\n`)[1]?.split(/\nNotification \d+:\n/u)[0] : user
-  const name = tool.name.replace(/_\d+$/u, '')
+  const name = baseToolName(tool.name)
   if (name === 'establish_work_plan') {
     const brief = firstJsonObject(text)
     return invoke(tool.name, { items: brief.requestedItems ?? [brief] }, id)
@@ -186,7 +188,7 @@ export async function previewAcceptanceReply(body, user, id) {
     }
     return { type: 'text', text: 'Preview Main recorded the update.' }
   }
-  if (names.has('establish_work_plan')) return routerReply(body, user, id)
+  if ([...routerToolNames].some(name => names.has(name))) return routerReply(body, user, id)
   if (names.has('report_ready')) return workerReply(body, user, id, names)
   return undefined
 }
