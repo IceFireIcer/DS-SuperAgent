@@ -20,7 +20,10 @@ const previewMessageSummary = body => (body?.messages ?? []).slice(-8).map(messa
   role: message?.role,
   content: Array.isArray(message?.content) ? message.content.map(block => block?.type === 'tool_use'
     ? { type: block.type, name: block.name }
-    : block?.type === 'tool_result' ? { type: block.type, toolUseId: block.tool_use_id }
+    : block?.type === 'tool_result' ? { type: block.type, toolUseId: block.tool_use_id,
+      content: Array.isArray(block.content) ? block.content.map(part => part?.type === 'text'
+        ? { type: part.type, text: part.text.slice(0, 500) } : { type: part?.type }).slice(0, 3)
+        : typeof block.content === 'string' ? block.content.slice(0, 500) : block.content }
       : block?.type === 'text' ? { type: block.type, text: block.text.slice(0, 120) } : { type: block?.type }) : message?.content,
 }))
 
