@@ -749,6 +749,30 @@ async function checkPreviewAcceptance(cdp, executable) {
     }
     throw new Error(`timed out waiting for ${label}${last ? ` (${typeof last === 'string' ? last : JSON.stringify(last)})` : ''}`)
   }
+  const previewDiagnostics = async state => {
+    let mock = []
+    try {
+      mock = readFileSync(mockLog, 'utf8').trim().split(/\r?\n/u).slice(-40).map(line => {
+        try {
+          const record = JSON.parse(line)
+          return { at: record.at, user: String(record.user).slice(0, 500), reply: record.reply }
+        } catch { return line.slice(0, 500) }
+      })
+    } catch {}
+    return {
+      messages: state?.history.messages?.slice(-8).map(({ role, status, text }) => ({ role, status, text })),
+      works: state?.history.works?.map(work => ({ goal: work.brief?.goal, status: work.status,
+        attention: work.control?.attention, assignment: work.control?.assignment, update: work.update,
+        outcome: work.outcome, error: work.error })),
+      files: {
+        alpha: existsSync(join(previewWorkspace, 'preview-alpha.txt'))
+          ? readFileSync(join(previewWorkspace, 'preview-alpha.txt'), 'utf8') : null,
+        beta: existsSync(join(previewWorkspace, 'preview-beta.txt'))
+          ? readFileSync(join(previewWorkspace, 'preview-beta.txt'), 'utf8') : null,
+      },
+      mock,
+    }
+  }
   const send = async text => {
     await waitFor(() => evaluate(`Boolean(document.querySelector('#main-message'))`), 'the Main composer')
     await evaluate(`document.querySelector('#main-message').focus()`)
@@ -875,15 +899,21 @@ async function checkPreviewAcceptance(cdp, executable) {
   const firstBeta = parallelWaiting.beta.control.assignment
   assert.notEqual(firstAlpha.sessionId, firstBeta.sessionId)
   assert.notEqual(parallelWaiting.alpha.control.ticketId, parallelWaiting.beta.control.ticketId)
-  const betaFirst = await waitFor(async () => {
-    const state = await read()
-    const alpha = card(state.history, previewAlphaGoal)
-    const beta = card(state.history, previewBetaGoal)
-    if (beta?.outcome?.status === 'success' && alpha?.control?.attention?.status === 'waiting') {
-      return { ...state, alpha, beta }
+  console.log('check-packed: preview Workers overlapped')
+  const betaFirst = await (async () => {
+    const deadline = Date.now() + 90_000
+    let state
+    while (Date.now() < deadline) {
+      state = await read()
+      const alpha = card(state.history, previewAlphaGoal)
+      const beta = card(state.history, previewBetaGoal)
+      if (beta?.outcome?.status === 'success' && alpha?.control?.attention?.status === 'waiting') {
+        return { ...state, alpha, beta }
+      }
+      await sleep(250)
     }
-    return undefined
-  }, 'B to deliver while A waits')
+    throw new Error(`B did not deliver while A waits: ${JSON.stringify(await previewDiagnostics(state))}`)
+  })()
   const betaOutcome = betaFirst.beta.outcome.summary
   assert.match(betaOutcome, /Preview B delivered while A waited/u)
   await clickOption('Approve A')
