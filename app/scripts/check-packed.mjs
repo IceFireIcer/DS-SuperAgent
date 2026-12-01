@@ -18,7 +18,7 @@ import { PRODUCT_NAME, PRODUCT_SLUG } from '../src/product.mjs'
 import { isNewer } from '../src/updates.mjs'
 import {
   previewAlphaGoal, previewAlphaQuestion, previewBetaGoal, previewMainOnly, previewParallel,
-  previewPath, previewPathApproval, previewPathDenial, previewPathQuestion, previewPathRetryQuestion,
+  previewPath, previewPathApproval, previewPathDenial, previewPathGoal, previewPathQuestion, previewPathRetryQuestion,
 } from '../../superagent/dsh/dev/preview-acceptance-model.mjs'
 import { t55Question, t55Request, t55SlowReply } from '../../superagent/dsh/dev/t55-controls-model.mjs'
 import { checkPackedP0, checkPackedModelSetup } from './check-packed-p0.mjs'
@@ -770,6 +770,7 @@ async function checkPreviewAcceptance(cdp, executable) {
           ? readFileSync(join(previewWorkspace, 'preview-alpha.txt'), 'utf8') : null,
         beta: existsSync(join(previewWorkspace, 'preview-beta.txt'))
           ? readFileSync(join(previewWorkspace, 'preview-beta.txt'), 'utf8') : null,
+        external: existsSync(previewExternalFile) ? readFileSync(previewExternalFile, 'utf8') : null,
       },
       mock,
     }
@@ -941,11 +942,17 @@ async function checkPreviewAcceptance(cdp, executable) {
   console.log('check-packed: preview parallel delivery passed')
 
   await send(previewPath)
-  const pathBefore = await waitFor(async () => {
-    const state = await read()
-    const path = card(state.history, 'PREVIEW read the granted external note.')
-    return path?.control?.attention?.question === previewPathQuestion ? { ...state, path } : undefined
-  }, 'the preview path write question')
+  const pathBefore = await (async () => {
+    const deadline = Date.now() + 90_000
+    let state
+    while (Date.now() < deadline) {
+      state = await read()
+      const path = card(state.history, previewPathGoal)
+      if (path?.control?.attention?.question === previewPathQuestion) return { ...state, path }
+      await sleep(250)
+    }
+    throw new Error(`the preview path write question did not appear: ${JSON.stringify(await previewDiagnostics(state))}`)
+  })()
   assert.deepEqual(pathBefore.path.brief.pathGrants, [{ path: previewExternalFile, operations: ['read'] }])
   assert.equal(readFileSync(previewExternalFile, 'utf8'), 'preview external note\n')
   await clickOption(previewPathDenial)
