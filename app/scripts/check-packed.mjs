@@ -612,7 +612,17 @@ async function checkWorkControls(cdp) {
       if (result) return result
       await sleep(150)
     }
-    throw new Error(`timed out waiting for ${label}`)
+    const history = await read().catch(() => null)
+    const works = history?.works.map(work => ({ status: work.status, assignment: work.control?.assignment?.state,
+      question: Boolean(work.control?.attention?.question), stop: work.control?.stop?.state }))
+    let replies
+    try {
+      replies = readFileSync(mockLog, 'utf8').trim().split(/\r?\n/u).slice(-12).map(line => {
+        const { block } = JSON.parse(line)
+        return block?.name ?? block?.type
+      })
+    } catch {}
+    throw new Error(`timed out waiting for ${label}: ${JSON.stringify({ works, replies })}`)
   }
   const read = () => evaluate(`(async () => {
     const call = async (endpoint, payload = {}) => (await (await fetch('/api/product', {
@@ -623,7 +633,7 @@ async function checkWorkControls(cdp) {
   })()`)
   const card = (history, name) => history.works.find(work => work.brief.goal === `T55 ${name} note`)
   const click = (selector, label) => evaluate(`(() => {
-    const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => !item.disabled && ${label}.test(item.textContent.trim()));
+    const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => !item.disabled && ${label}.test((item.getAttribute('aria-label') ?? item.textContent).trim()));
     button?.click();
     return Boolean(button);
   })()`)
@@ -641,7 +651,7 @@ async function checkWorkControls(cdp) {
     await evaluate("document.querySelector('#main-message').focus()")
     await cdp.call('Input.insertText', { text })
     await wait(() => evaluate(`document.querySelector('#main-message').value === ${JSON.stringify(text)}`), 'the typed Main request')
-    await wait(() => click('button[type=submit]', '/^(Send|发送)$/u'), 'the Main Send button')
+    await wait(() => click('.bt-main-composer button[type=submit]', '/^(Send|发送|發送)$/u'), 'the Main Send button')
   }
 
   await send(t55Request)
@@ -1126,9 +1136,8 @@ async function checkOperations(cdp, facts) {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
     return result.result.value
   }
-  const open = async (tab, verify) => {
-    const panel = JSON.stringify(`[role="tabpanel"][id$="-panel-${tab}"]:not([hidden]) .bt-product-operations`)
-    const tabButton = JSON.stringify(`button[role="tab"][id$="-tab-${tab}"]`)
+  const open = async (section, verify) => {
+    const partSelector = JSON.stringify(`[data-part="${section}"]`)
     const deadline = Date.now() + 15_000
     while (Date.now() < deadline) {
       const ready = await evaluate(`(() => {
@@ -1137,19 +1146,25 @@ async function checkOperations(cdp, facts) {
           document.querySelector('.bt-main-settings')?.click();
           return false;
         }
-        const page = settings.querySelector(${panel});
-        if (!page) {
-          const button = settings.querySelector(${tabButton}) ?? [...settings.querySelectorAll('button.bt-settings-item')]
-            .find(item => /^(Usage|用量)$/u.test(item.textContent.trim()));
-          button?.click();
+        const part = settings.querySelector(${partSelector});
+        if (!part) {
+          [...settings.querySelectorAll('button.bt-settings-item')]
+            .find(item => /^(Usage|用量)$/u.test(item.querySelector('.bt-settings-label')?.textContent.trim()))?.click();
           return false;
         }
-        return (${verify})(page);
+        const title = part.querySelector('.bt-set-part-title')?.textContent.trim();
+        const anchor = [...settings.querySelectorAll('.bt-anchor')].find(button => button.textContent.trim() === title);
+        if (anchor?.getAttribute('aria-current') !== 'location') {
+          anchor?.click();
+          return false;
+        }
+        const page = part.querySelector('.bt-product-operations');
+        return page && (${verify})(page);
       })()`)
       if (ready) return
       await sleep(150)
     }
-    throw new Error(`Settings did not load the preserved data on the ${tab} tab.`)
+    throw new Error(`Settings did not load the preserved data in the ${section} section.`)
   }
   await open('status', `page => {
     const events = page.querySelector('details');
