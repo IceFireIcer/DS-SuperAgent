@@ -53,7 +53,8 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
     throw new Error(`The application screenshot did not show ${label}.`)
   }
   const settle = async () => {
-    await evaluate(`Promise.all(Array.from(document.querySelector('.bt-settings-scroll > .bt-settings-pane:not([hidden])')?.getAnimations() ?? [])
+    await evaluate(`Promise.all(Array.from(document.querySelectorAll('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page'))
+      .flatMap(node => Array.from(node.getAnimations()))
       .filter(animation => /^bt-page-/.test(animation.animationName))
       .map(animation => animation.finished.catch(() => undefined)))`)
     await sleep(200)
@@ -120,7 +121,7 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
   await evaluate(`document.querySelector(${JSON.stringify(settings)})?.click()`)
   await wait(`Boolean(document.querySelector(${JSON.stringify(dialog)}))`, 'the settings dialog')
   const pages = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-nav .bt-settings-item`)}), button => ({
-    label: button.textContent.trim(),
+    label: button.querySelector('.bt-settings-label')?.textContent.trim() ?? button.textContent.trim(),
   }))`)
   if (!pages.length) throw new Error('No settings navigation pages were found.')
   const viewport = initialCapture?.viewport ?? await evaluate(`({ width: innerWidth, height: innerHeight, devicePixelRatio,
@@ -129,16 +130,15 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
     const page = pages[pageIndex]
     await evaluate(`document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-nav .bt-settings-item`)})[${pageIndex}]?.click()`)
     await wait(`document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-nav .bt-settings-item`)})[${pageIndex}]?.getAttribute('aria-current') === 'page' &&
-      Boolean(document.querySelector('.bt-settings-scroll > .bt-settings-pane:not([hidden])'))`, page.label)
-    const tabs = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-tabs [role=tab]`)}), button => ({
+      Boolean(document.querySelector('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page'))`, page.label)
+    const tabs = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-anchors .bt-anchor`)}), button => ({
       label: button.textContent.trim(),
     }))`)
     if (tabs.length) {
       for (let tabIndex = 0; tabIndex < tabs.length; tabIndex++) {
-        const tabSelector = `${dialog} .bt-settings-tabs [role=tab]`
+        const tabSelector = `${dialog} .bt-settings-anchors .bt-anchor`
         await evaluate(`document.querySelectorAll(${JSON.stringify(tabSelector)})[${tabIndex}]?.click()`)
-        await wait(`document.querySelectorAll(${JSON.stringify(tabSelector)})[${tabIndex}]?.getAttribute('aria-selected') === 'true' &&
-          Boolean(document.querySelector('.bt-settings-scroll > .bt-settings-pane:not([hidden])'))`, tabs[tabIndex].label)
+        await wait(`document.querySelectorAll(${JSON.stringify(tabSelector)})[${tabIndex}]?.getAttribute('aria-current') === 'location'`, tabs[tabIndex].label)
         await captureNext('settings', page.label, tabs[tabIndex].label)
       }
     } else {
@@ -298,10 +298,7 @@ export async function checkPackedVisuals(cdp, output) {
           if (theme === 'deepseek') {
             const results = await checkSettingsMotion(reducedMotion)
             settingsMotion[`${width}-${mode}`] = { count: results.length,
-              browser: results.find(({ label }) => label === 'page:Browser'),
-              browserTabs: results.filter(({ label }) => label.startsWith('Browser tab:')),
-              pages: results.filter(({ label }) => label.startsWith('page:')),
-              tabs: results.filter(({ label }) => label.startsWith('tab:')) }
+              pages: results.filter(({ label }) => label.startsWith('page:')) }
           }
           await focus(settings)
           await click(settings)
@@ -397,10 +394,11 @@ async function settingsMotionCases() {
   const results = []
   async function select(button, kind) {
     if (button.getAttribute('aria-current') === 'page' || button.getAttribute('aria-selected') === 'true') return
+    const text = button.querySelector('.bt-settings-label')?.textContent.trim() ?? button.textContent.trim()
     button.click()
     await frames()
     const pane = [...scroll.children].find(node => !node.hidden)
-    if (!pane) throw new Error(`${button.textContent.trim()} did not select a settings content pane`)
+    if (!pane) throw new Error(`${text} did not select a settings content pane`)
     const box = pane.getBoundingClientRect()
     const movement = pane.getAnimations().find(animation => /^bt-page-(up|in|out)$/.test(animation.animationName))
     const start = pane.getBoundingClientRect()
@@ -409,29 +407,14 @@ async function settingsMotionCases() {
     const end = pane.getBoundingClientRect()
     const endTime = movement?.currentTime
     const delta = Math.abs(start.top - end.top)
-    const label = kind === 'Browser page' ? 'page:Browser' : `${kind}:${button.textContent.trim()}`
+    const label = `${kind}:${text}`
     results.push({ label, animation: movement?.animationName ?? null,
       active: movement?.playState === 'running' && typeof startTime === 'number' && typeof endTime === 'number' && endTime > startTime,
       delta, display: getComputedStyle(pane).display,
       box: { width: box.width, height: box.height } })
   }
   const pages = [...dialog.querySelectorAll('.bt-settings-nav .bt-settings-item')]
-  const browser = pages.find(button => /^(?:Browser|浏览器|瀏覽器)$/u.test(button.textContent.trim()))
-  if (!browser) throw new Error('The Browser settings navigation item is missing')
-  await select(browser, 'Browser page')
-  const browserTabs = [...dialog.querySelectorAll('.bt-settings-tabs [role=tab]')]
-  if (browserTabs.length < 2) throw new Error('Browser settings must expose both child pages')
-  await select(browserTabs[1], 'Browser tab')
-  await select(browserTabs[0], 'Browser tab')
-  for (const page of pages) {
-    if (page === browser) continue
-    await select(page, 'page')
-    const tabs = [...dialog.querySelectorAll('.bt-settings-tabs [role=tab]')]
-    if (tabs.length > 1) {
-      await select(tabs[1], 'tab')
-      await select(tabs[0], 'tab')
-    }
-  }
+  for (const page of pages) await select(page, 'page')
   return results
 }
 
