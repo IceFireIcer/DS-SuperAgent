@@ -199,7 +199,7 @@ export async function checkPackedVisuals(cdp, output) {
   const openModels = async name => {
     assert.match(await evaluate('document.activeElement.textContent.trim()'), /^(Models and API keys|模型与 API Key)$/u)
     await key('Enter', 13)
-    const providers = `${dialog} .bt-main-provider`
+    const providers = `${dialog} .bt-provider-settings`
     await wait(`Boolean(${query(providers)})`, 'the selected Models settings page')
     await layout(dialog)
     await layout(providers)
