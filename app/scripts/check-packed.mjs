@@ -937,8 +937,8 @@ async function checkPreviewAcceptance(cdp, executable) {
   const readOnlyRole = role => `document.querySelector('${roleView} .bt-observation-role')?.textContent === '${role}' &&
     !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit')`
   await clickRole('[data-role-target="router"]')
-  await waitFor(() => evaluate(`${readOnlyRole('Router')} && document.querySelector('${roleView} [data-speaker="Router"]') &&
-    document.querySelector('[data-role-card="router"][aria-current=page]')`), 'the read-only Router chat and its selected sidebar card')
+  await waitFor(() => evaluate(`Boolean(${readOnlyRole('Router')} && document.querySelector('${roleView} [data-speaker="Router"]') &&
+    document.querySelector('[data-role-card="router"][aria-current=page]'))`), 'the read-only Router chat and its selected sidebar card')
   const captureRole = async role => {
     if (!process.env.DESKTOP_PREVIEW_EVIDENCE_DIR) return
     const output = resolve(process.env.DESKTOP_PREVIEW_EVIDENCE_DIR)
@@ -948,8 +948,8 @@ async function checkPreviewAcceptance(cdp, executable) {
   }
   await captureRole('router')
   await clickRole(`[data-card-id="worker:${betaFirst.alpha.control.ticketId}"]`)
-  await waitFor(() => evaluate(`${readOnlyRole('Worker')} && document.querySelector('${roleView}')?.innerText.includes(${JSON.stringify(previewAlphaQuestion)}) &&
-    document.querySelector('${roleView} [data-role-target="worker"][aria-current=page]')`), 'the selected Worker question in its read-only chat')
+  await waitFor(() => evaluate(`Boolean(${readOnlyRole('Worker')} && document.querySelector('${roleView}')?.innerText.includes(${JSON.stringify(previewAlphaQuestion)}) &&
+    document.querySelector('${roleView} [data-role-target="worker"][aria-current=page]'))`), 'the selected Worker question in its read-only chat')
   await captureRole('worker')
   await clickRole(`${roleView} [data-role-target="main"]`)
   await waitFor(() => evaluate(`!document.querySelector('${roleView}') && Boolean(document.querySelector('.bt-q-dock .bt-q-opt'))`), 'the original question back in Main')
