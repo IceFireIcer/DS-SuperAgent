@@ -79,17 +79,18 @@ async function waitFor(promise, label) {
 }
 
 function routerReply(body, user, id) {
-  const tools = body.tools.filter(tool => /^(establish_work_plan|deliver_result|record_work_update|assign_worker)$/u.test(tool.name))
+  const tools = body.tools.filter(tool => /^(establish_work_plan|deliver_result|record_work_update|assign_worker)(?:_\d+)?$/u.test(tool.name))
   const completed = completedTools(body, user)
   const tool = tools[completed]
   if (!tool) return { type: 'text', text: 'The preview work plan is established.' }
   const number = tool.description?.match(/Handle notification (\d+) only\./u)?.[1]
   const text = number ? user.split(`Notification ${number}:\n`)[1]?.split(/\nNotification \d+:\n/u)[0] : user
-  if (tool.name === 'establish_work_plan') {
+  const name = tool.name.replace(/_\d+$/u, '')
+  if (name === 'establish_work_plan') {
     const brief = firstJsonObject(text)
     return invoke(tool.name, { items: brief.requestedItems ?? [brief] }, id)
   }
-  if (tool.name.startsWith('deliver_result') && text?.startsWith('Ready report:')) {
+  if (name === 'deliver_result' && text?.startsWith('Ready report:')) {
     return invoke(tool.name, { reportId: firstJsonObject(text.slice('Ready report:'.length)).id }, id)
   }
   return invoke(tool.name, {}, id)
