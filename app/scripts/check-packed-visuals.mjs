@@ -256,10 +256,17 @@ export async function checkPackedVisuals(cdp, output) {
     await wait(`Boolean(${query('#main-message')})`, 'the Main input after closing Work')
   }
 
+  const openAppearance = async () => {
+    await evaluate(`[...document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-item`)})]
+      .find(button => /^(Look and feel|外观|外觀)$/u.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
+    await wait(`Boolean(${query(`${dialog} .bt-appearance select`)})`, 'Appearance settings')
+  }
+
   const checkSettingsMotion = async reducedMotion => {
     await focus(settings)
     await click(settings)
-    await wait(`Boolean(${query(`${dialog} .bt-appearance select`)})`, 'Appearance settings')
+    await wait(`Boolean(${query(dialog)})`, 'the settings dialog')
+    await openAppearance()
     const results = await evaluate(`(${settingsMotionCases.toString()})()`)
     for (const { label, animation, delta, active, display, box } of results) {
       assert.notEqual(display, 'contents', `${label} settings pane needs a layout box`)
@@ -298,7 +305,8 @@ export async function checkPackedVisuals(cdp, output) {
           }
           await focus(settings)
           await click(settings)
-          await wait(`Boolean(${query(`${dialog} .bt-appearance select`)})`, 'Appearance settings')
+          await wait(`Boolean(${query(dialog)})`, 'the settings dialog')
+          await openAppearance()
           await click(`${dialog} .bt-appearance [data-choice="${mode}"]`)
           await evaluate(`(() => {
             const select = ${query(`${dialog} .bt-appearance select`)};
