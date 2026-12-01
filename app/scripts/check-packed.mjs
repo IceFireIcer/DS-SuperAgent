@@ -1406,15 +1406,12 @@ try {
     assert.deepEqual(reopened.messages, before.messages)
   }
   console.log('check-packed: the window came back when the app was started again')
-  // The tray's Quit is the way out; the check cannot click the tray, so it asks the browser
-  // target to close, which ends the app gracefully.
   // Stopping the Host closes its event stream; that expected shutdown is not a page failure.
   if (problems.length > 0) throw new Error(`page problems:\n  ${problems.join('\n  ')}`)
   if (feed) {
-    await windowState(`(() => {
-      const { app } = process.getBuiltinModule('module').createRequire(process.execPath)('electron');
-      setTimeout(() => app.quit(), 100);
-    })()`)
+    // Settings requests installation explicitly. Its renderer can exit before the IPC reply arrives.
+    const request = await cdp.call('Runtime.evaluate', { expression: 'void window.dsSuperagentApp.updates.install()' })
+    if (request.exceptionDetails) throw new Error(request.exceptionDetails.text)
   }
   cdp.close()
   main.close()
