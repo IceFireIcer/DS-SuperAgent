@@ -13324,6 +13324,12 @@ function settingsTarget(id, available = () => true) {
       const tab = page.tabs?.find((entry) => entry.id === id);
       if (tab) return { group, page, section: tab };
     }
+    if (group.id === id) {
+      for (const page of group.pages) {
+        const section = page.tabs?.find((entry) => availableOrOverview(entry, available)) ?? page;
+        if (availableOrOverview(section, available)) return { group, page, section };
+      }
+    }
   }
   return null;
 }
