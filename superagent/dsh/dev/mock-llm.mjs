@@ -16,6 +16,13 @@ mkdirSync(dirname(logPath), { recursive: true })
 
 const textOf = content => typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n') : ''
+const previewMessageSummary = body => (body?.messages ?? []).slice(-8).map(message => ({
+  role: message?.role,
+  content: Array.isArray(message?.content) ? message.content.map(block => block?.type === 'tool_use'
+    ? { type: block.type, name: block.name }
+    : block?.type === 'tool_result' ? { type: block.type, toolUseId: block.tool_use_id }
+      : block?.type === 'text' ? { type: block.type, text: block.text.slice(0, 120) } : { type: block?.type }) : message?.content,
+}))
 
 function latestUserText(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
@@ -70,7 +77,9 @@ const server = createServer(async (request, response) => {
     })
     if (response.destroyed) return
   }
-  appendFileSync(logPath, `${JSON.stringify({ at: Date.now(), model: body.model ?? 'mock', user, reply })}\n`)
+  appendFileSync(logPath, `${JSON.stringify({ at: Date.now(), model: body.model ?? 'mock', user, reply,
+    block: block.type === 'tool_use' ? { type: block.type, name: block.name } : { type: block.type, text: block.text.slice(0, 120) },
+    ...(previewAcceptance ? { previewMessages: previewMessageSummary(body) } : {}) })}\n`)
   if (body.stream !== true) {
     sendJson(response, 200, {
       id, type: 'message', role: 'assistant', model: body.model ?? 'mock',

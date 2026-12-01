@@ -755,7 +755,8 @@ async function checkPreviewAcceptance(cdp, executable) {
       mock = readFileSync(mockLog, 'utf8').trim().split(/\r?\n/u).slice(-40).map(line => {
         try {
           const record = JSON.parse(line)
-          return { at: record.at, user: String(record.user).slice(0, 500), reply: record.reply }
+          return { at: record.at, user: String(record.user).slice(0, 500), reply: record.reply,
+            block: record.block, previewMessages: record.previewMessages }
         } catch { return line.slice(0, 500) }
       })
     } catch {}
