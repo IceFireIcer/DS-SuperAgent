@@ -20,8 +20,8 @@ import { FolderMenu, FOLDER_CSS } from './folder-menu.js'
 import { MENU_TRIGGER_CSS } from './anchored-menu.js'
 import { MenuSelect, MENU_SELECT_CSS } from './menu-select.js'
 import { createSource } from './sources.js'
-import { mergeMessages, mergeObservationItems, projectNativeTurnCards, projectRoleCards, projectTurnCards,
-  rebaseRoleDraft, roleCardIdForObservation } from './product-state.js'
+import { mergeMessages, mergeObservationItems, projectNativeTurnCards, projectRoleCards, projectRouterOverview,
+  projectTurnCards, rebaseRoleDraft, roleCardIdForObservation } from './product-state.js'
 import { installLocale, t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { AppearanceSettings, installAppearance } from './appearance.js'
@@ -46,6 +46,7 @@ import { ProductBrowserSettings, ProductBrowserPluginSettings, PRODUCT_BROWSER_C
 import { ProductExecutionSettings, PRODUCT_EXECUTION_CSS } from './product-execution.js'
 import { ProductWorkView } from './product-work-view.js'
 import { RoleCards, ROLE_CARDS_CSS } from './role-cards.js'
+import { RouterOverview, ROUTER_OVERVIEW_CSS } from './router-overview.js'
 import { ProductOperationsSettings, PRODUCT_OPERATIONS_CSS } from './product-operations.js'
 import { USAGE_HEATMAP_CSS } from './usage-heatmap.js'
 import { PRODUCT_SETTINGS_CSS } from './product-settings-css.js'
@@ -121,6 +122,7 @@ export function applyProduct(ctx) {
     observationCursor: null,
     observationQuery: '',
     selectedObservation: null,
+    observationReturn: null,
     observationGeneration: null,
     observation: null,
     observationLoading: false,
@@ -1402,6 +1404,9 @@ export function applyProduct(ctx) {
     const [copyState, setCopyState] = useState('idle')
     const [detailCopyState, setDetailCopyState] = useState('idle')
     const observation = state.observation
+    const back = state.observationReturn === 'router' && state.selectedObservation?.role === 'router'
+      ? { action: openRouterOverview, label: t('Back to Router') }
+      : onBack ? { action: onBack, label: t('Back to Main') } : null
     const openDetail = (detailId, append = false) => {
       if (state.binding && state.selectedObservation) {
         void loadObservationDetail(state.binding, state.selectedObservation, detailId, { append })
@@ -1429,7 +1434,7 @@ export function applyProduct(ctx) {
     }
     return h('section', { className: 'bt-observation', 'aria-label': t('Read-only work activity') },
       h('header', { className: 'bt-observation-header' },
-        onBack ? h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, t('Back to Main')) : h(Header),
+        back ? h('button', { type: 'button', className: 'bt-soft', onClick: back.action }, back.label) : h(Header),
         h('div', { className: 'bt-observation-heading' },
           h('span', { className: 'bt-observation-role' }, roleName(observation?.role === 'router' ? 'router' : 'worker')),
           h('strong', null, observation?.title ?? state.selectedObservation?.title ?? '')),
@@ -2019,6 +2024,7 @@ export function applyProduct(ctx) {
       h('header', { className: 'bt-main-header' }, h(Header),
         h('button', { type: 'button', className: 'bt-soft', onClick: shellActions.openMain }, roleName('main'))),
       h(BoardSurface))
+    if (state.route === 'router') return h(RouterOverviewView, { onBack: shellActions.openMain })
     return state.route === 'observe' ? h(ObservationConversation) : h(MainConversation)
   }
 
@@ -2069,14 +2075,17 @@ export function applyProduct(ctx) {
     const instanceId = state.binding?.instanceId
     useEffect(() => {
       if (!instanceId) return
-      view.set(current => ({ ...current, route: 'observe' }))
+      if (view.getSnapshot().route !== 'router') view.set(current => ({ ...current, route: 'observe' }))
       return () => {
         if (ctx.layout.panelInfo.getSnapshot().activePanelId !== 'superagent-activity') {
           view.set(current => ({ ...current, route: 'main' }))
         }
       }
     }, [instanceId])
-    return instanceId ? h(ObservationConversation, { onBack: () => openView('chat', '') }) : null
+    if (!instanceId) return null
+    return state.route === 'router'
+      ? h(RouterOverviewView, { onBack: () => openView('chat', '') })
+      : h(ObservationConversation, { onBack: () => openView('chat', '') })
   }
 
   function NativeMainActions() {
@@ -2251,14 +2260,22 @@ export function applyProduct(ctx) {
     return h(ClassicReturn, { wide, onReturn: () => void setSurface('product'), busy: state.surfaceChanging })
   }
 
-  const observationView = item => ({ route: 'observe', selectedObservation: item ?? null,
-    observationGeneration: item?.generation ?? null, observation: null, observationError: null,
+  const noObservationState = () => ({ selectedObservation: null, observationReturn: null,
+    observationGeneration: null, observation: null, observationError: null,
     observationDetail: null, observationDetailError: null })
-  const openObservation = item => {
+  const observationView = (item, returnTo = null) => ({ ...noObservationState(), route: 'observe',
+    selectedObservation: item ?? null, observationReturn: returnTo, observationGeneration: item?.generation ?? null })
+  const openObservation = (item, { returnTo = null } = {}) => {
     const state = view.getSnapshot()
-    view.set(current => ({ ...current, ...observationView(item) }))
+    view.set(current => ({ ...current, ...observationView(item, returnTo) }))
     if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel('superagent-activity')
     if (state.binding) void loadObservation(state.binding, item, { reset: true })
+  }
+  const openRouterOverview = () => {
+    const state = view.getSnapshot()
+    view.set(current => ({ ...current, ...noObservationState(), route: 'router' }))
+    if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel('superagent-activity')
+    if (state.binding) void loadRoleObservations(state.binding)
   }
   const openActivity = () => {
     const state = view.getSnapshot()
@@ -2270,9 +2287,7 @@ export function applyProduct(ctx) {
   const shellActions = {
     openMain() {
       if (view.getSnapshot().surface === 'classic') { void setSurface('product'); return }
-      view.set(current => ({ ...current, route: 'main', selectedObservation: null, observationGeneration: null,
-        observation: null, observationError: null, observationDetail: null, observationDetailError: null,
-        restoreMainFocus: true }))
+      view.set(current => ({ ...current, ...noObservationState(), route: 'main', restoreMainFocus: true }))
       void refresh()
       const state = view.getSnapshot()
       if (nativeSession && !usesProductHistory(state) && state.binding?.mainSessionId) openNativeMain(state.binding.mainSessionId)
@@ -2280,6 +2295,7 @@ export function applyProduct(ctx) {
     openClassic() { void setSurface('classic') },
     openActivity,
     openRoleCard(card) {
+      if (card?.role === 'router') { openRouterOverview(); return }
       if (card?.observation) { openObservation(card.observation); return }
       const state = view.getSnapshot()
       const query = card?.ticketId ?? card?.workBriefId
@@ -2318,8 +2334,30 @@ export function applyProduct(ctx) {
     const state = useView()
     const roleCards = projectRoleCards({ observations: state.roleObservations, works: state.works,
       workerMembers: state.workerMembers })
-    return h(RoleCards, { ...roleCards, wide, selectedId: roleCardIdForObservation(state.selectedObservation),
+    const selectedId = state.route === 'router' ? 'router' : roleCardIdForObservation(state.selectedObservation)
+    return h(RoleCards, { ...roleCards, wide, selectedId,
       onOpen: card => shellActions.openRoleCard(card) })
+  }
+  function RouterOverviewView({ onBack }) {
+    const state = useView()
+    const overview = projectRouterOverview({ observations: state.roleObservations, works: state.works })
+    const open = item => {
+      if (item.observation) {
+        openObservation(item.observation, { returnTo: 'router' })
+        return
+      }
+      if (!state.binding) return
+      void productCall('observe-list', { instanceId: state.binding.instanceId,
+        query: item.workBriefId, limit: 100 })
+        .then(page => {
+          const observation = page.items.find(candidate => candidate.role === 'router'
+            && candidate.workBriefId === item.workBriefId)
+          if (observation) openObservation(observation, { returnTo: 'router' })
+          else reportError(t('Router activity is unavailable.'))
+        })
+        .catch(reportError)
+    }
+    return h(RouterOverview, { overview, onOpen: open, onBack })
   }
   const shellSteps = []
   const { Header, closeOverlays, reportError } = installProductShell(ctx, { actions: shellActions, Overlay,
@@ -2332,8 +2370,10 @@ export function applyProduct(ctx) {
       const state = useView()
       const lastReply = state.messages.findLast(message => message.role === 'main')
       const question = state.works.find(work => work.control?.attention?.status === 'waiting')
-      const roleActive = state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
-      return { observing: state.route === 'observe', activity: state.route === 'observe' && !roleActive, roleActive,
+      const roleActive = state.route === 'router'
+        || state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
+      return { observing: state.route === 'observe' || state.route === 'router',
+        activity: state.route === 'observe' && !roleActive, roleActive,
         markState: state.activeTurn ? 'run' : 'idle',
         preview: lastReply?.text, unread: lastReply?.id === state.readReplyId ? undefined : lastReply?.id, pending: question?.control?.attention?.id,
         notificationScope: state.binding?.instanceId,
@@ -2345,7 +2385,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_CARDS_CSS + MAIN_VOICE_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_CARDS_CSS + ROUTER_OVERVIEW_CSS + MAIN_VOICE_CSS, 'main')]
   if (!nativeSession) conversationSteps.push(() => register('main.conversation', ProductSurface))
   else {
     conversationSteps.push(() => installMainCells(ctx), () => register('conversation.header.leading', NativeMainActions))

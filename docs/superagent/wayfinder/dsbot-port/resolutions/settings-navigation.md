@@ -20,6 +20,6 @@
 ## 其他
 
 - 角色与模型分开：模型页管 Provider/目录/发现/key；角色页管 Main/Router/Worker 配置。
-- 成员状态在 Main composer 上方 dock；任务板是 `conversation.view` 的 Work 视图；设置无入口。
+- 角色入口是左侧 Main/Router/Worker 卡片（原 composer 上方成员 dock 已由 `spec-role-cards.md` 取代）；任务板是 `conversation.view` 的 Work 视图；设置无入口。
 - `客户端授权` 改名 `远程客户端`。
 - 排除页完全不渲染。

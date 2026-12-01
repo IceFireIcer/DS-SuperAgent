@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mergeMessages, mergeObservationItems, projectRoleCards, rebaseRoleDraft } from '../src/client/product-state.js'
+import { mergeMessages, mergeObservationItems, projectRoleCards, projectRouterOverview,
+  rebaseRoleDraft } from '../src/client/product-state.js'
 
 test('role cards keep one Router and one Worker per Ticket with the current generation', () => {
   const { active, history } = projectRoleCards({
@@ -25,6 +26,70 @@ test('role cards keep one Router and one Worker per Ticket with the current gene
   assert.equal(active[1].observation.id, 'worker-new')
   assert.equal(active[1].observation.generation, 'generation-2')
   assert.deepEqual(history.map(card => card.id), ['worker:ticket-2'])
+})
+
+test('Router overview groups WorkBriefs and keeps each routing record scoped', () => {
+  const overview = projectRouterOverview({
+    observations: [
+      { id: 'router-current', role: 'router', workBriefId: 'brief-current', title: 'Current brief',
+        status: 'routing', summary: 'Router is planning the current brief.', nextStep: 'Wait for the plan.',
+        createdAt: 20, updatedAt: 25 },
+      { id: 'router-old', role: 'router', workBriefId: 'brief-old', title: 'Older brief',
+        status: 'accepted', summary: 'Router accepted the older brief.', nextStep: 'Review the Workers.',
+        createdAt: 10, updatedAt: 12 },
+    ],
+    works: [
+      { brief: { id: 'brief-current', goal: 'Current brief', createdAt: 20 },
+        receipt: { status: 'routing' }, status: 'routing' },
+      { brief: { id: 'brief-old', goal: 'Older brief', createdAt: 10 },
+        receipt: { status: 'accepted', ticketId: 'ticket-old' }, status: 'success',
+        outcome: { summary: 'The older brief completed.', nextStep: 'Read the result.', updatedAt: 30 } },
+      { brief: { id: 'brief-fallback', goal: 'Fallback brief', createdAt: 5 },
+        receipt: { status: 'rejected' }, status: 'failed', update: { updatedAt: 8 } },
+    ],
+  })
+
+  assert.deepEqual(overview.items.map(item => item.workBriefId),
+    ['brief-current', 'brief-old', 'brief-fallback'])
+  assert.equal(overview.status, 'routing')
+  assert.equal(overview.routingCount, 1)
+  assert.equal(overview.acceptedCount, 1)
+  assert.equal(overview.total, 3)
+  assert.equal(overview.items[0].observation.id, 'router-current')
+  assert.equal(overview.items[1].observation.id, 'router-old')
+  assert.equal(overview.items[1].summary, 'Router accepted the older brief.')
+  assert.equal(overview.items[2].observation, null)
+  assert.equal(overview.items[2].status, 'rejected')
+})
+
+test('Router overview aggregates multiple Work items under one WorkBrief', () => {
+  const overview = projectRouterOverview({ works: [
+    { brief: { id: 'brief-multi', goal: 'Multi-item brief', createdAt: 5 },
+      receipt: { status: 'routing', createdAt: 5, nextStep: 'Wait for the plan.' },
+      status: 'running', update: { createdAt: 6, summary: 'The first item is waiting.' } },
+    { brief: { id: 'brief-multi', goal: 'Multi-item brief', createdAt: 5 },
+      receipt: { status: 'accepted', createdAt: 7, nextStep: 'Review the assigned Worker.' },
+      status: 'success', outcome: { summary: 'The second item completed.', updatedAt: 30 } },
+  ] })
+
+  assert.equal(overview.total, 1)
+  assert.equal(overview.items[0].status, 'routing')
+  assert.equal(overview.items[0].summary, 'The second item completed.')
+  assert.equal(overview.items[0].nextStep, 'Review the assigned Worker.')
+  assert.equal(overview.items[0].updatedAt, 30)
+})
+
+test('the Router card surfaces routing Work outside the latest observation page', () => {
+  const { active } = projectRoleCards({
+    observations: [{ id: 'router-accepted', role: 'router', workBriefId: 'brief-accepted', title: 'Accepted brief',
+      status: 'accepted', createdAt: 20, updatedAt: 20 }],
+    works: [{ brief: { id: 'brief-routing', goal: 'Still routing', createdAt: 5 },
+      receipt: { status: 'routing', createdAt: 5, nextStep: 'Wait for the plan.' }, status: 'routing' }],
+  })
+
+  assert.equal(active[0].role, 'router')
+  assert.equal(active[0].status, 'routing')
+  assert.equal(active[0].title, 'Still routing')
 })
 
 test('an active Worker assignment still has a card before its observation page arrives', () => {

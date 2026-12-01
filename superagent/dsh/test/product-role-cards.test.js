@@ -9,6 +9,12 @@ const router = {
   nextStep: 'Wait for Router to establish the durable work plan.', sessionId: 'router-session',
   current: true, createdAt: 10, updatedAt: 20,
 }
+const routerOlder = {
+  id: 'router-two', role: 'router', workBriefId: 'brief-two', title: 'Check the export',
+  status: 'accepted', summary: 'Router accepted the work plan.',
+  nextStep: 'Review the independent Worker activity.', sessionId: 'router-session',
+  current: true, createdAt: 5, updatedAt: 8,
+}
 const worker = {
   id: 'worker-current', role: 'worker', workBriefId: 'brief-one', workItemId: 'item-one',
   ticketId: 'ticket-one', title: 'Prepare the report', status: 'running',
@@ -21,7 +27,7 @@ const workerOlder = {
 const member = { sessionId: 'worker-session', state: 'running',
   item: { id: 'item-one', ticketId: 'ticket-one', goal: 'Prepare the report' } }
 const readObservation = payload => {
-  const item = [router, worker, workerOlder].find(candidate => candidate.id === payload.observationId) ?? worker
+  const item = [router, routerOlder, worker, workerOlder].find(candidate => candidate.id === payload.observationId) ?? worker
   return { ...item, historyStatus: 'available', facts: [], generations: [], events: [], hasMore: false }
 }
 const settle = (act, ms = 80) => act(async () => { await delay(ms) })
@@ -42,6 +48,7 @@ test('role cards open read-only observations and Main keeps its draft', async co
 
   await click(roleCard(document, 'router'))
   await settle(act)
+  assert.ok(document.querySelector('.bt-router-overview'))
   assert.equal(document.querySelector('.bt-observation-role').textContent, 'Router')
   assert.equal(document.querySelector('#main-message'), null)
   await click(roleCard(document, 'main'))
@@ -119,6 +126,10 @@ test('the narrow sidebar keeps the same role cards and opens a read-only view', 
   const cards = [...document.querySelectorAll('[data-role-card]')]
   assert.deepEqual(cards.map(card => card.dataset.roleCard), ['main', 'router', 'worker'])
   assert.equal(cards.every(card => card.tagName === 'BUTTON'), true)
+  await click(roleCard(document, 'router'))
+  assert.ok(document.querySelector('.bt-router-overview'))
+  assert.equal(document.querySelector('#main-message'), null)
+  await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Back to Main'))
   const narrowWorker = roleCard(document, 'worker')
   narrowWorker.focus()
   assert.equal(document.activeElement, narrowWorker)
@@ -178,29 +189,77 @@ test('loading older Activity pages does not replace the role cards', async conte
   assert.ok(roleCard(document, 'worker'))
 })
 
-test('a Router card can resolve its observation from the durable brief', async context => {
-  const work = {
-    brief: { id: 'brief-one', workItemId: 'item-one', goal: 'Prepare the report', createdAt: 10,
-      constraints: '', acceptanceCriteria: '', target: 'local-only' },
-    receipt: { status: 'accepted', ticketId: 'ticket-one' },
-    status: 'routing',
-    control: { workItemId: 'item-one', ticketId: 'ticket-one', ticketVersion: 1,
-      permissions: { actorId: 'alice', canStop: true, canResume: false, canRetry: false, canAnswer: false },
-      assignment: { id: 'assignment-one', generation: 'generation-one', sessionId: 'worker-session', state: 'running' } },
-  }
-  const { act, click, document } = await mountProduct(context, {
+test('the Router card groups WorkBriefs and opens one scoped routing record read-only', async context => {
+  const { act, click, document, fill, requests } = await mountProduct(context, {
     responses: {
-      history: () => ({ mainSessionId: 'main-fixture', messages: [], works: [work], health: { state: 'ready' } }),
-      'observe-list': payload => ({ items: payload.query ? [router] : [] }),
+      'observe-list': () => ({ items: [routerOlder, router] }),
       'observe-read': readObservation,
     },
   })
   await settle(act)
-  const card = roleCard(document, 'router')
-  assert.ok(card)
-  await click(card)
+  const input = document.querySelector('#main-message')
+  await fill(input, 'Keep this Router draft')
+  input.focus()
+  await click(roleCard(document, 'router'))
+  await settle(act)
+  assert.equal(document.querySelectorAll('[data-role-card="router"]').length, 1)
+  assert.equal(document.querySelectorAll('[data-router-brief]').length, 2)
+  assert.equal(document.querySelector('#main-message'), null)
+  assert.equal(roleCard(document, 'router').getAttribute('aria-current'), 'page')
+  assert.match(document.querySelector('.bt-observation-summary').textContent, /1 routing · 1 accepted/u)
+
+  const brief = document.querySelector('[data-router-brief="brief-two"]')
+  assert.equal(brief.tagName, 'BUTTON')
+  assert.equal(brief.getAttribute('type'), 'button')
+  brief.focus()
+  assert.equal(document.activeElement, brief)
+  await click(brief)
   await settle(act)
   assert.equal(document.querySelector('.bt-observation-role').textContent, 'Router')
+  assert.equal(document.querySelector('#main-message'), null)
+  assert.equal(requests.findLast(({ endpoint }) => endpoint === 'observe-read').payload.observationId, 'router-two')
+  await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Back to Router'))
+  assert.ok(document.querySelector('.bt-router-overview'))
+  await click(roleCard(document, 'main'))
+  assert.equal(document.querySelector('#main-message').value, 'Keep this Router draft')
+  assert.equal(document.activeElement, document.querySelector('#main-message'))
+  assert.equal(requests.some(({ endpoint }) => ['send', 'work-stop', 'work-retry', 'work-answer',
+    'answer-question', 'work-follow-up', 'work-resume', 'work-handoff'].includes(endpoint)), false)
+})
+
+test('Main to Router to Worker returns to one writable Main conversation', async context => {
+  const { act, click, document, fill, requests } = await mountProduct(context, {
+    responses: {
+      'work-members': () => ({ workers: [member] }),
+      'observe-list': () => ({ items: [routerOlder, router, worker] }),
+      'observe-read': readObservation,
+    },
+  })
+  await settle(act)
+  const input = document.querySelector('#main-message')
+  await fill(input, 'Survive the role path')
+  input.focus()
+
+  await click(roleCard(document, 'router'))
+  await settle(act)
+  assert.ok(document.querySelector('.bt-router-overview'))
+  assert.equal(document.querySelector('#main-message'), null)
+  await click(document.querySelector('[data-router-brief="brief-one"]'))
+  await settle(act)
+  assert.ok(document.querySelector('.bt-observation'))
+  assert.equal(document.querySelector('#main-message'), null)
+
+  await click(roleCard(document, 'worker'))
+  await settle(act)
+  assert.equal(document.querySelector('.bt-observation-role').textContent, 'Worker')
+  assert.equal(document.querySelector('#main-message'), null)
+
+  await click(roleCard(document, 'main'))
+  const restored = document.querySelector('#main-message')
+  assert.equal(restored.value, 'Survive the role path')
+  assert.equal(document.activeElement, restored)
+  assert.equal(requests.some(({ endpoint }) => ['send', 'work-stop', 'work-retry', 'work-answer',
+    'answer-question', 'work-follow-up', 'work-resume', 'work-handoff'].includes(endpoint)), false)
 })
 
 test('Main keeps an uploaded attachment across role-card navigation', async context => {

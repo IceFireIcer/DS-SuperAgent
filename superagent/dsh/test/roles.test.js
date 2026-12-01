@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { JSDOM } from 'jsdom'
 import { DICTIONARY, NAMESPACE, installLocale, t } from '../src/client/i18n.js'
 import { ROLE_IDS, ROLE_NAMES, roleName } from '../src/client/roles.js'
+import { RouterOverview } from '../src/client/router-overview.js'
 import { SettingsOverview } from '../src/client/settings-overview.js'
 import { WorkMemberDock } from '../src/client/work-board.js'
 
@@ -67,6 +68,17 @@ test('role names are product names in every interface language', () => {
     assert.equal(overview.querySelector('.bt-ov-section h3').textContent, '角色')
     assert.deepEqual([...overview.querySelectorAll('.bt-ov-bot-name')].map(node => node.textContent),
       ['Main', 'Router', 'Worker', '配置模型'])
+
+    const routerOverview = mount(h(RouterOverview, {
+      overview: { status: 'routing', routingCount: 1, acceptedCount: 0, total: 1,
+        items: [{ workBriefId: 'brief-one', title: 'Prepare the report', status: 'routing',
+          summary: 'Router is deciding the work plan.', nextStep: 'Wait for the durable work plan.' }] },
+      onOpen: () => {},
+      onBack: () => {},
+    }))
+    assert.equal(routerOverview.querySelector('.bt-observation-role').textContent, 'Router')
+    assert.equal(routerOverview.querySelector('.bt-observation-heading strong').textContent, 'Router 总览')
+    assert.equal(routerOverview.querySelector('.bt-router-brief strong').textContent, 'Prepare the report')
   } finally {
     off()
   }
