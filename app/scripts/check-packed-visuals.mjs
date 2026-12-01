@@ -199,8 +199,24 @@ export async function checkPackedVisuals(cdp, output) {
   const openModels = async name => {
     assert.match(await evaluate('document.activeElement.textContent.trim()'), /^(Models and API keys|模型与 API Key)$/u)
     await key('Enter', 13)
-    const providers = `${dialog} .bt-provider-settings`
-    await wait(`Boolean(${query(providers)})`, 'the selected Models settings page')
+    const deadline = Date.now() + 10_000
+    let state
+    while (Date.now() < deadline) {
+      state = await evaluate(`(() => {
+        const dialog = ${query(dialog)};
+        return dialog ? {
+          selected: dialog.querySelector('[aria-current=page] .bt-settings-label')?.textContent ?? null,
+          heading: dialog.querySelector('.bt-settings-head h2')?.textContent ?? null,
+          providers: Boolean(dialog.querySelector('.bt-provider-settings')),
+          content: dialog.querySelector('.bt-settings-scroll')?.innerText.slice(0, 500) ?? null,
+        } : null;
+      })()`)
+      if (state?.providers) break
+      await sleep(100)
+    }
+    if (!state?.providers) {
+      throw new Error(`The packaged visual check did not show the selected Models settings page: ${JSON.stringify(state)}`)
+    }
     await layout(dialog)
     await layout(providers)
     await key('Tab', 9)
