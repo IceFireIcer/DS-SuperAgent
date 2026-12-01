@@ -218,7 +218,7 @@ export async function checkPackedVisuals(cdp, output) {
       throw new Error(`The packaged visual check did not show the selected Models settings page: ${JSON.stringify(state)}`)
     }
     await layout(dialog)
-    await layout(providers)
+    await layout(`${dialog} .bt-provider-settings`)
     await key('Tab', 9)
     await wait(`document.activeElement.matches('${dialog} button.bt-settings-item') && ${visibleFocus}`, 'keyboard focus in Models settings')
     await screenshot(`${name}-models`)
@@ -272,9 +272,10 @@ export async function checkPackedVisuals(cdp, output) {
     await wait(`Boolean(${query('#main-message')})`, 'the Main input after closing Work')
   }
 
+  const selectSettingsGroup = label => evaluate(`[...document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-item`)})]
+    .find(button => ${label}.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
   const openAppearance = async () => {
-    await evaluate(`[...document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-item`)})]
-      .find(button => /^(Look and feel|外观|外觀)$/u.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
+    await selectSettingsGroup(/^(Look and feel|外观|外觀)$/u)
     await wait(`Boolean(${query(`${dialog} .bt-appearance select`)})`, 'Appearance settings')
   }
 
@@ -385,6 +386,8 @@ export async function checkPackedVisuals(cdp, output) {
 
     await focus(settings)
     await click(settings)
+    await wait(`Boolean(${query(dialog)})`, 'the settings dialog')
+    await selectSettingsGroup(/^(General|通用)$/u)
     const defaultDirectory = `${dialog} .bt-folder-trigger`
     await wait(`Boolean(${query(defaultDirectory)})`, 'the default directory setting')
     await focus(defaultDirectory)
