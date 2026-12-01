@@ -116,28 +116,28 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   assert.equal(sendRequests[0].commandId, sendRequests[1].commandId)
 })
 
-test('Main can send its first local input without assigning an instance default', async context => {
-  let registered = false
-  const { click, document, fill, findButton, requests } = await mountProduct(context, {
+test('Main can send its first input before an instance default exists', async context => {
+  const { act, click, document, fill, requests } = await mountProduct(context, {
     responses: {
-      'directory-options': () => ({ default: null, directories: registered ? [first] : [], picker: 'native' }),
-      'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: registered ? [{ ...first, kind: 'local' }] : [] }),
-      'directory-pick': () => first.root,
-      'directory-register': () => { registered = true; return first },
+      'directory-options': () => ({ default: null, directories: [], picker: 'native' }),
+      'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [] }),
       send: () => ({ messageId: 'first-input', status: 'completed' }),
     },
   })
+  const deadline = Date.now() + 2_000
+  while (!document.querySelector('.bt-main-composer[data-main-input-ready]') && Date.now() < deadline) {
+    await act(async () => wait(20))
+  }
   const sidebar = () => document.querySelector('nav button[aria-label^="Work directory:"]')
-  assert.equal(sidebar().getAttribute('aria-label'), 'Work directory: No directory selected')
-  await click(sidebar())
-  await click(findButton('Choose a folder…'))
+  assert.equal(sidebar(), null)
   await fill(document.querySelector('textarea'), 'Start work here.')
   await click(document.querySelector('.bt-main-composer button[type="submit"]'))
-  assert.equal(requests.find(({ endpoint }) => endpoint === 'send').payload.environmentId, first.id)
+  const sent = requests.find(({ endpoint }) => endpoint === 'send').payload
+  assert.equal(sent.target, 'auto')
+  assert.equal(Object.hasOwn(sent, 'environmentId'), false)
   assert.equal(requests.some(({ endpoint }) => endpoint === 'directory-default-save'), false)
-  assert.equal(sidebar().getAttribute('aria-label'), 'Work directory: No directory selected')
-  assert.equal(document.querySelector('.bt-main-composer button[aria-haspopup="menu"][aria-label^="Work directory:"]')
-    .getAttribute('aria-label'), 'Work directory: No directory selected')
+  assert.equal(sidebar(), null)
+  assert.equal(document.querySelector('.bt-main-composer button[aria-haspopup="menu"][aria-label^="Work directory:"]'), null)
 })
 
 test('the desktop composer is ready when the authorized execution options arrive', async context => {

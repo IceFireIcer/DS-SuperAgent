@@ -360,14 +360,16 @@ export class Effects {
       const first = await this.claim(transaction, queueKey)
       if (!first) return undefined
       const batch = [first]
-      const limit = first.state === 'unknown' ? 1 : this.handlers[first.stream]?.batch?.maxSize ?? 1
+      const batched = first.state !== 'unknown' && Boolean(this.handlers[first.stream]?.batch)
+      const limit = batched ? this.handlers[first.stream]!.batch!.maxSize : 1
       const batchKeys = new Set([first.queueKey])
       let cursor: string = first.queueKey
       for (let pageCount = 0; pageCount < 10 && batch.length < limit; pageCount++) {
         const page = await transaction.scan<Effect>('effect', { limit: 100, after: cursor })
         for (const entry of page.items) {
           const candidate = entry.value
-          if (candidate.stream !== first.stream || candidate.scope !== first.scope || candidate.state === 'failed') continue
+          if (candidate.stream !== first.stream || candidate.state === 'failed') continue
+          if (!batched && candidate.scope !== first.scope) continue
           if (candidate.state !== 'pending') return batch
           const claimed = await this.claim(transaction, entry.id, batchKeys)
           if (!claimed) return batch
