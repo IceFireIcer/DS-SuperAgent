@@ -13,6 +13,7 @@ test('settings shortcuts select their destination and return focus to their laun
     const dialog = document.querySelector('[role=dialog]')
     const selected = dialog.querySelector('[aria-current=page]')
     assert.equal(selected.querySelector('.bt-settings-label').textContent, group)
+    if (group === 'Models') assert.ok(dialog.querySelector('.bt-provider-settings'), 'Models renders provider settings')
     assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]')?.textContent ?? part, part)
     assert.ok(document.activeElement === selected, 'the selected destination receives focus')
     await key(selected, 'Escape')

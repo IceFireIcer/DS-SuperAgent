@@ -13244,7 +13244,7 @@ var SETTINGS_GROUPS = [
     { id: "appearance", label: "Appearance" }
   ] },
   { id: "models", label: "Models", icon: "models", pages: [
-    { id: "models", label: "Providers" },
+    { id: "providers", label: "Providers" },
     { id: "presets", label: "Agent presets" },
     { id: "built-in-plugins", label: "Built-in plugins" }
   ] },
@@ -13294,7 +13294,7 @@ var pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
 var SETTINGS_SECTIONS = pages.flatMap((page) => page.tabs ?? [page]);
 var searchTerms = {
   overview: ["settings", "home", "概览", "设置", "首页"],
-  models: ["API key", "model provider", "密钥", "模型供应商"],
+  providers: ["API key", "model provider", "密钥", "模型供应商"],
   connectors: ["OAuth", "authorization", "授权"],
   "scheduled-tasks": ["schedule", "automation", "自动化"],
   status: ["backup", "restore", "diagnostics", "update", "备份", "恢复", "诊断", "更新"],
@@ -13552,7 +13552,7 @@ var pageIcons = {
 var sectionIcons = {
   general: GearIcon,
   appearance: SlidersIcon,
-  models: SlidersIcon,
+  providers: SlidersIcon,
   presets: MemoryIcon,
   "built-in-plugins": PlugIcon,
   roles: PeopleIcon,
@@ -25574,7 +25574,7 @@ function applyProduct(ctx) {
           guideLanding.current = false;
           guideRoles.current = false;
         }
-        if (useNativeModels && previous === "models") void load({ preserve: draft !== null });
+        if (useNativeModels && previous === "providers") void load({ preserve: draft !== null });
       }
     });
   }

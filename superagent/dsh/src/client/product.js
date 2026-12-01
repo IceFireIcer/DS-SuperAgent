@@ -1961,7 +1961,7 @@ export function applyProduct(ctx) {
           guideLanding.current = false
           guideRoles.current = false
         }
-        if (useNativeModels && previous === 'models') void load({ preserve: draft !== null })
+        if (useNativeModels && previous === 'providers') void load({ preserve: draft !== null })
       } })
   }
 
