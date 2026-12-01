@@ -17053,7 +17053,7 @@ function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execute, onO
         mark: workStatusMark(state),
         label: workStatusCopy(state),
         selected: selectedId === `worker:${item?.ticketId}`,
-        onOpen: item?.ticketId ? () => onOpen("worker", item) : void 0
+        onOpen: () => onOpen("worker", item, sessionId)
       },
       execute && item?.stop ? (0, import_react43.createElement)(StopWork, { item, execute }) : null
     ))
@@ -21044,7 +21044,7 @@ function RoleConversation({ card, observation, overview, loading, error, onBrief
         (0, import_react54.createElement)("div", { className: "bt-role-address" }, roleName(row2.from), " → ", roleName(row2.to)),
         (0, import_react54.createElement)(ProductChatRow, { kind: row2.from === role ? "bot" : "user", text: row2.text })
       )),
-      !rows2.length && !error ? (0, import_react54.createElement)("p", { className: "bt-main-empty" }, t(loading ? "Loading history…" : "No messages yet.")) : null,
+      !rows2.length && !error ? (0, import_react54.createElement)("p", { className: "bt-main-empty" }, t(loading ? "Loading history…" : "No messages yet")) : null,
       observation?.historyStatus === "missing" ? (0, import_react54.createElement)("p", { className: "bt-main-status" }, t("The Session history is missing. Durable work facts remain available.")) : null,
       observation?.hasMore ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: onMore }, t("Load more history")) : null
     )),
@@ -22966,9 +22966,17 @@ function applyProduct(ctx) {
     for (const member of workers.values()) {
       const ticketId = member.item?.ticketId ?? workerCards.find((card) => card.observation?.sessionId === member.sessionId)?.ticketId;
       if (ticketId) membersByTicket.set(ticketId, { ...member, item: { ...member.item, ticketId } });
+      else membersByTicket.set(member.sessionId, member);
     }
     for (const card of workerCards) {
-      if (!membersByTicket.has(card.ticketId) && (cards.active.includes(card) || card.id === state.roleTarget?.id)) {
+      const member = membersByTicket.get(card.ticketId);
+      if (member) {
+        membersByTicket.set(card.ticketId, { ...member, state: card.status, item: {
+          ...member.item,
+          goal: card.title,
+          stop: card.status === "running" ? member.item.stop : void 0
+        } });
+      } else if (cards.active.includes(card) || card.id === state.roleTarget?.id) {
         membersByTicket.set(card.ticketId, { sessionId: card.id, state: card.status, item: { ticketId: card.ticketId, goal: card.title } });
       }
     }
@@ -22976,10 +22984,10 @@ function applyProduct(ctx) {
       workers: [...membersByTicket.values()],
       mainHealth: state.health,
       selectedId: state.roleTarget?.id ?? (state.route === "main" ? "main" : null),
-      onOpen: (role, item) => {
+      onOpen: (role, item, sessionId) => {
         if (role === "main") shellActions.openMain();
         else if (role === "router") openRouterOverview();
-        else shellActions.openRoleCard(workerCards.find((card) => card.ticketId === item.ticketId) ?? { id: `worker:${item.ticketId}`, role, ticketId: item.ticketId, title: item.goal });
+        else shellActions.openRoleCard(workerCards.find((card) => item?.ticketId ? card.ticketId === item.ticketId : card.observation?.sessionId === sessionId) ?? { id: `worker:${item?.ticketId ?? sessionId}`, role, ticketId: item?.ticketId, sessionId, title: item?.goal });
       },
       routing: state.works.some((work) => work.receipt?.status === "routing"),
       activeTurn: state.activeTurn,
@@ -23230,8 +23238,8 @@ function applyProduct(ctx) {
   const loadObservation = async (binding, item, { reset = false, older = false } = {}) => {
     const current = view.getSnapshot();
     if (!item) return;
-    if (!reset && !older && current.observation?.hasMore) return;
-    const after = reset ? void 0 : older || !current.observation?.hasMore ? current.observation?.next : void 0;
+    if (!reset && !older && current.observation?.hasMore && !current.roleTarget) return;
+    const after = reset ? void 0 : current.observation?.next;
     const request = ++observationRequest;
     try {
       if (reset) view.set((state) => ({ ...state, observationLoading: true, observationError: null }));
@@ -23265,7 +23273,7 @@ function applyProduct(ctx) {
         };
       });
     } catch (error) {
-      if (!stopped && request === observationRequest) {
+      if (!stopped && request === observationRequest && view.getSnapshot().selectedObservation?.id === item.id) {
         view.set((state) => ({ ...state, observationLoading: false, observationError: error.message }));
       }
     }
@@ -24664,7 +24672,7 @@ function applyProduct(ctx) {
             }
           }, state.messagesLoading ? t("Loading…") : t("Load earlier messages")) : null,
           state.messages.length === 0 ? (0, import_react58.createElement)("p", { className: "bt-main-empty" }, t("What would you like to discuss?")) : null,
-          state.messages.map((message) => (0, import_react58.createElement)(
+          state.messages.filter((message) => !(message.role === "system" && message.id.startsWith("main-session-rollover:"))).map((message) => (0, import_react58.createElement)(
             "div",
             { key: message.id },
             message.role === "system" ? (0, import_react58.createElement)(
@@ -26072,12 +26080,19 @@ function applyProduct(ctx) {
         void loadObservation(state.binding, item, { reset: true });
         return;
       }
-      const query = card.ticketId ?? card.workBriefId;
+      const query = card.ticketId ?? card.workBriefId ?? card.sessionId;
       if (!query) return;
       void productCall("observe-list", { instanceId: state.binding.instanceId, query, limit: 100 }).then((page) => {
         if (stopped || view.getSnapshot().roleTarget !== card) return;
-        const item2 = page.items.find((candidate) => candidate.role === card.role && (card.ticketId ? candidate.ticketId === card.ticketId : candidate.workBriefId === card.workBriefId));
-        if (item2) shellActions.openRoleCard({ ...card, observation: item2 });
+        const item2 = page.items.find((candidate) => candidate.role === card.role && (card.ticketId ? candidate.ticketId === card.ticketId : card.workBriefId ? candidate.workBriefId === card.workBriefId : candidate.sessionId === card.sessionId));
+        if (item2) shellActions.openRoleCard({
+          ...card,
+          id: roleCardIdForObservation(item2),
+          title: item2.title,
+          workBriefId: item2.workBriefId,
+          ticketId: item2.ticketId,
+          observation: item2
+        });
         else view.set((current) => ({ ...current, observationError: t(card.role === "router" ? "Router activity is unavailable." : "Worker activity is unavailable.") }));
       }).catch((error) => {
         if (!stopped && view.getSnapshot().roleTarget === card) view.set((current) => ({ ...current, observationError: error.message }));

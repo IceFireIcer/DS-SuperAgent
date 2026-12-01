@@ -54,7 +54,7 @@ export function RoleConversation({ card, observation, overview, loading, error, 
       rows.map(row => h('article', { key: row.id, 'data-speaker': roleName(row.from), className: `bt-role-row${row.from === role ? '' : ' bt-role-incoming'}` },
         h('div', { className: 'bt-role-address' }, roleName(row.from), ' → ', roleName(row.to)),
         h(ProductChatRow, { kind: row.from === role ? 'bot' : 'user', text: row.text }))),
-      !rows.length && !error ? h('p', { className: 'bt-main-empty' }, t(loading ? 'Loading history…' : 'No messages yet.')) : null,
+      !rows.length && !error ? h('p', { className: 'bt-main-empty' }, t(loading ? 'Loading history…' : 'No messages yet')) : null,
       observation?.historyStatus === 'missing' ? h('p', { className: 'bt-main-status' }, t('The Session history is missing. Durable work facts remain available.')) : null,
       observation?.hasMore ? h('button', { type: 'button', className: 'bt-soft', onClick: onMore }, t('Load more history')) : null)),
     dock)

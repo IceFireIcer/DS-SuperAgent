@@ -68,7 +68,7 @@ export function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execu
     h(MemberState, { role: 'router', identity: 'router', mark: routing ? 'orbit' : 'idle', label: t(routing ? 'Routing work' : 'Ready'), selected: selectedId === 'router', onOpen: () => onOpen('router') }),
     workers.map(({ sessionId, item, state }) => h(MemberState, { key: sessionId, role: 'worker', identity: sessionId, goal: item?.goal,
       mark: workStatusMark(state), label: workStatusCopy(state), selected: selectedId === `worker:${item?.ticketId}`,
-      onOpen: item?.ticketId ? () => onOpen('worker', item) : undefined },
+      onOpen: () => onOpen('worker', item, sessionId) },
       execute && item?.stop ? h(StopWork, { item, execute }) : null)))
 }
 

@@ -1826,8 +1826,10 @@ export class Execution {
           : sanitizeProductView(parseReportView(args.view), bound ? text => bound.sanitize(text) : text => text)
         for (const value of [args.result!, args.evidence!]) if (!value?.trim() || Buffer.byteLength(value) > 16384) throw new CoreError('INVALID_REPORT', 'A ready report needs bounded nonempty result and verification evidence.')
         if (bound) {
+          const rawArtifacts = typeof args.artifacts === 'string' ? args.artifacts : ''
+          const paths = [...new Set(rawArtifacts.split('\n').map((path: string) => path.trim()).filter(Boolean))]
           const lastWrite = toolFacts.findLastIndex(fact => (fact.tool === 'write_file' || fact.tool === 'stage_attachment') && fact.outcome === 'success')
-          const readsOnly = toolFacts.some(fact => fact.outcome === 'success') && toolFacts.every(fact =>
+          const readsOnly = !paths.length && toolFacts.some(fact => fact.outcome === 'success') && toolFacts.every(fact =>
             fact.tool === 'read_file' || fact.tool === 'glob' || fact.tool === 'grep')
           const verified = readsOnly || (hasCommand
             ? toolFacts.some((fact, index) => index > lastWrite && (fact.tool === 'run_command' || fact.tool === 'run_shell' || fact.tool === 'run_office') && fact.outcome === 'success')
@@ -1835,8 +1837,6 @@ export class Execution {
           if (!verified) throw new CoreError('VERIFICATION_REQUIRED', hasCommand
             ? 'A ready report needs a successful configured verification command after the last file write.'
             : 'This Environment has no command capability; read or search the written file successfully before the ready report.')
-          const rawArtifacts = typeof args.artifacts === 'string' ? args.artifacts : ''
-          const paths = [...new Set(rawArtifacts.split('\n').map((path: string) => path.trim()).filter(Boolean))]
           if ((!readsOnly && !paths.length) || paths.length > 10) throw new CoreError('INVALID_REPORT', 'Provide one to ten newline-separated artifact paths for a file deliverable.')
           if (paths.some(isAbsolute)) await this.assertTaskPathGrantsCurrent(ticketId, trigger)
           for (const path of paths.filter(path => path.toLowerCase().endsWith('.docx'))) {

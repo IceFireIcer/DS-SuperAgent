@@ -31,7 +31,22 @@ function mainHistoryRecord(record: SessionHistoryRecord): SessionHistoryRecord {
   const { event } = record
   if (event.type !== 'user/message' || !event.data || typeof event.data !== 'object' || Array.isArray(event.data)) return record
   const id = event.data.id
-  if (typeof id !== 'string' || !/^(?:main-update|main-continue|main-source-recovery):/u.test(id)) return record
+  if (typeof id !== 'string') return record
+  if (id.startsWith('main-source-message:')) {
+    // The persisted handoff includes routing instructions followed by the source envelope. Present the original message and attachments.
+    const content = event.data.content
+    if (Array.isArray(content)) {
+      const first = content[0]
+      if (first && typeof first === 'object' && !Array.isArray(first) && typeof first.text === 'string') {
+        try {
+          const source = JSON.parse(first.text.slice(first.text.lastIndexOf('\n') + 1))
+          if (typeof source?.text === 'string' && typeof source.sourceEventId === 'string') {
+            return { ...record, event: { ...event, data: { ...event.data, content: [{ type: 'text', text: source.text }, ...content.slice(1)] } } }
+          }
+        } catch { /* An incomplete internal envelope carries no displayable source message. */ }
+      }
+    }
+  } else if (!/^(?:main-update|main-continue|main-source-recovery):/u.test(id)) return record
   // Native clients resume by sequence. An ignorable event keeps that position without presenting the model's private input.
   return { type: 'event', event: { type: 'superagent/internal-input', seq: event.seq, time: event.time, ignorable: true, data: {} } }
 }
