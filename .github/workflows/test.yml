@@ -40,7 +40,7 @@ jobs:
       app: ${{ steps.scope.outputs.app }}
       mobile: ${{ steps.scope.outputs.mobile }}
       app_package: ${{ steps.scope.outputs.app_package }}
-      desktop_preview: ${{ steps.scope.outputs.desktop_preview }}
+      app_package_macos_linux: ${{ steps.scope.outputs.app_package == 'true' && steps.scope.outputs.desktop_preview != 'true' }}
       docker: ${{ steps.scope.outputs.docker }}
       full: ${{ steps.scope.outputs.full }}
       base: ${{ steps.scope.outputs.base }}
@@ -58,7 +58,7 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           FULL: ${{ inputs.full || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
           DESKTOP_PACKAGES: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_packages }}
-          DESKTOP_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_preview }}
+          DESKTOP_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_preview && !inputs.full }}
         run: |
           echo "full=$FULL" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
@@ -417,7 +417,7 @@ jobs:
   app-package-macos:
     name: Desktop app package (macOS ${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.app_package == 'true' && needs.changes.outputs.desktop_preview != 'true'
+    if: needs.changes.outputs.app_package_macos_linux == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -474,7 +474,7 @@ jobs:
   app-package-linux:
     name: Desktop app package (Linux x64)
     needs: changes
-    if: needs.changes.outputs.app_package == 'true' && needs.changes.outputs.desktop_preview != 'true'
+    if: needs.changes.outputs.app_package_macos_linux == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -608,6 +608,7 @@ jobs:
           SCOPE_APP: ${{ needs.changes.outputs.app }}
           SCOPE_MOBILE: ${{ needs.changes.outputs.mobile }}
           SCOPE_APP_PACKAGE: ${{ needs.changes.outputs.app_package }}
+          SCOPE_APP_PACKAGE_MACOS_LINUX: ${{ needs.changes.outputs.app_package_macos_linux }}
           SCOPE_DOCKER: ${{ needs.changes.outputs.docker }}
           RESULT_SUPERAGENT: ${{ needs.superagent.result }}
           RESULT_APP: ${{ needs.app.result }}

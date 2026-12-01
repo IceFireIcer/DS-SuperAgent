@@ -72,7 +72,7 @@ test('opens on Overview and keeps a domain and all of its parts together', async
   assert.deepEqual([...dialog.querySelectorAll('.bt-anchor')].map(node => node.textContent),
     ['Providers', 'Agent presets', 'Built-in plugins'])
   const text = dialog.querySelector('.bt-settings-scroll').textContent
-  for (const id of ['models', 'presets', 'built-in-plugins']) assert.match(text, new RegExp(`Section ${id}`, 'u'))
+  for (const id of ['providers', 'presets', 'built-in-plugins']) assert.match(text, new RegExp(`Section ${id}`, 'u'))
   await clickAnchor('Agent presets')
   assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]').textContent, 'Agent presets')
   assert.ok(dialog.querySelector('[data-part=presets]'))
@@ -168,7 +168,7 @@ test('settings routes through the public section slot', async () => {
     },
   }
   const dispose = installSettingsSections(slots)
-  assert.ok(registered.has('superagent-models'))
+  assert.ok(registered.has('superagent-providers'))
   assert.ok(registered.has('superagent-appearance'))
   dispose()
   assert.equal(registered.size, 0)

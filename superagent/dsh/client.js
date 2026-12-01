@@ -13244,7 +13244,7 @@ var SETTINGS_GROUPS = [
     { id: "appearance", label: "Appearance" }
   ] },
   { id: "models", label: "Models", icon: "models", pages: [
-    { id: "models", label: "Providers" },
+    { id: "providers", label: "Providers" },
     { id: "presets", label: "Agent presets" },
     { id: "built-in-plugins", label: "Built-in plugins" }
   ] },
@@ -13294,7 +13294,7 @@ var pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
 var SETTINGS_SECTIONS = pages.flatMap((page) => page.tabs ?? [page]);
 var searchTerms = {
   overview: ["settings", "home", "概览", "设置", "首页"],
-  models: ["API key", "model provider", "密钥", "模型供应商"],
+  providers: ["API key", "model provider", "密钥", "模型供应商"],
   connectors: ["OAuth", "authorization", "授权"],
   "scheduled-tasks": ["schedule", "automation", "自动化"],
   status: ["backup", "restore", "diagnostics", "update", "备份", "恢复", "诊断", "更新"],
@@ -13323,6 +13323,12 @@ function settingsTarget(id, available = () => true) {
       }
       const tab = page.tabs?.find((entry) => entry.id === id);
       if (tab) return { group, page, section: tab };
+    }
+    if (group.id === id) {
+      for (const page of group.pages) {
+        const section = page.tabs?.find((entry) => availableOrOverview(entry, available)) ?? page;
+        if (availableOrOverview(section, available)) return { group, page, section };
+      }
     }
   }
   return null;
@@ -13546,7 +13552,7 @@ var pageIcons = {
 var sectionIcons = {
   general: GearIcon,
   appearance: SlidersIcon,
-  models: SlidersIcon,
+  providers: SlidersIcon,
   presets: MemoryIcon,
   "built-in-plugins": PlugIcon,
   roles: PeopleIcon,
@@ -25494,7 +25500,7 @@ function applyProduct(ctx) {
         ) : null
       ),
       appearance: (0, import_react58.createElement)(AppearanceSettings, { ctx }),
-      models: providers,
+      providers,
       "built-in-plugins": (0, import_react58.createElement)(BuiltinPluginSettings, pageProps),
       execution: (0, import_react58.createElement)(ProductExecutionSettings, { ...pageProps, onChanged: () => {
         void loadDirectories(binding);
@@ -25534,7 +25540,7 @@ function applyProduct(ctx) {
     const sections = Object.fromEntries(Object.entries(pages2).map(([id, content]) => [id, { render: () => content }]));
     sections.roles = { render: ({ close }) => roles2(close) };
     const useNativeModels = viewState.nativeModelsOpen && renderSlot && hasNativeSettings("models");
-    if (useNativeModels) sections.models = { render: ({ close }) => renderSlot("settings.section", { close }, { only: "models", fallback: providers }) };
+    if (useNativeModels) sections.providers = { render: ({ close }) => renderSlot("settings.section", { close }, { only: "models", fallback: providers }) };
     sections["usage-overview"] = { render: ({ navigate }) => (0, import_react58.createElement)(ProductOperationsSettings, { ...pageProps, section: "usage", onNavigate: navigate }) };
     sections.status = { render: ({ navigate }) => (0, import_react58.createElement)(ProductOperationsSettings, { ...pageProps, section: "status", onNavigate: navigate }) };
     sections.feedback = { render: ({ navigate }) => (0, import_react58.createElement)(FeedbackSettings, {
@@ -25568,7 +25574,7 @@ function applyProduct(ctx) {
           guideLanding.current = false;
           guideRoles.current = false;
         }
-        if (useNativeModels && previous === "models") void load({ preserve: draft !== null });
+        if (useNativeModels && previous === "providers") void load({ preserve: draft !== null });
       }
     });
   }

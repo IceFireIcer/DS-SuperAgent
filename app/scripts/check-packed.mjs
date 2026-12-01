@@ -18,7 +18,7 @@ import { PRODUCT_NAME, PRODUCT_SLUG } from '../src/product.mjs'
 import { isNewer } from '../src/updates.mjs'
 import {
   previewAlphaGoal, previewAlphaQuestion, previewBetaGoal, previewMainOnly, previewParallel,
-  previewPath, previewPathApproval, previewPathDenial, previewPathQuestion, previewPathRetryQuestion,
+  previewPath, previewPathApproval, previewPathDenial, previewPathGoal, previewPathQuestion, previewPathRetryQuestion,
 } from '../../superagent/dsh/dev/preview-acceptance-model.mjs'
 import { t55Question, t55Request, t55SlowReply } from '../../superagent/dsh/dev/t55-controls-model.mjs'
 import { checkPackedP0, checkPackedModelSetup } from './check-packed-p0.mjs'
@@ -398,17 +398,18 @@ async function checkCoexistence(cdp) {
   await evaluate(`${settingsButton}?.click()`)
   await waitFor("document.querySelector('.bt-superagent-settings[role=dialog]')", 'product Settings')
   for (const [label, selector] of [
-    [/^(Memory|记忆)$/u, '.bt-product-memory'],
-    [/^(Agent presets|智能体预设)$/u, '.bt-product-presets'],
-    [/^(Proactive preparation|主动准备)$/u, '.bt-product-preparations'],
-    [/^(Supervision|监督)$/u, '.bt-product-supervision'],
-    [/^(Feedback|反馈)$/u, 'a[href$="/issues/new"]'],
+    [/^(Roles|角色)$/u, '.bt-product-memory'],
+    [/^(Models|模型)$/u, '.bt-product-presets'],
+    [/^(Work|工作)$/u, '.bt-product-preparations'],
+    [/^(Work|工作)$/u, '.bt-product-supervision'],
+    [/^(About DS SuperAgent|关于 DS SuperAgent)$/u, 'a[href$="/issues/new"]'],
   ]) {
-    await evaluate(`[...document.querySelectorAll('.bt-superagent-settings nav button')].find(button => ${label}.test(button.textContent.trim()))?.click()`)
+    await evaluate(`[...document.querySelectorAll('.bt-superagent-settings .bt-settings-item')]
+      .find(button => ${label}.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
     await waitFor(`document.querySelector(${JSON.stringify('.bt-superagent-settings ' + selector)})`, label.source)
   }
   await evaluate(`[...document.querySelectorAll('.bt-superagent-settings nav button')]
-    .find(button => /^(About|简介)$/u.test(button.textContent.trim()))?.click()`)
+    .find(button => /^(About DS SuperAgent|关于 DS SuperAgent)$/u.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
   await waitFor("document.querySelector('.bt-superagent-settings')?.innerText.includes('DS SuperAgent')", 'product branding in About')
   assert.deepEqual(await evaluate('window.__coexistenceProbe()'), { accesses: 0, unchanged: true })
   assert.equal(await evaluate(`typeof window.dsSuperagentApp?.dataLocation === 'function'
@@ -611,7 +612,17 @@ async function checkWorkControls(cdp) {
       if (result) return result
       await sleep(150)
     }
-    throw new Error(`timed out waiting for ${label}`)
+    const history = await read().catch(() => null)
+    const works = history?.works.map(work => ({ status: work.status, assignment: work.control?.assignment?.state,
+      question: Boolean(work.control?.attention?.question), stop: work.control?.stop?.state }))
+    let replies
+    try {
+      replies = readFileSync(mockLog, 'utf8').trim().split(/\r?\n/u).slice(-12).map(line => {
+        const { block } = JSON.parse(line)
+        return block?.name ?? block?.type
+      })
+    } catch {}
+    throw new Error(`timed out waiting for ${label}: ${JSON.stringify({ works, replies })}`)
   }
   const read = () => evaluate(`(async () => {
     const call = async (endpoint, payload = {}) => (await (await fetch('/api/product', {
@@ -622,7 +633,7 @@ async function checkWorkControls(cdp) {
   })()`)
   const card = (history, name) => history.works.find(work => work.brief.goal === `T55 ${name} note`)
   const click = (selector, label) => evaluate(`(() => {
-    const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => !item.disabled && ${label}.test(item.textContent.trim()));
+    const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => !item.disabled && ${label}.test((item.getAttribute('aria-label') ?? item.textContent).trim()));
     button?.click();
     return Boolean(button);
   })()`)
@@ -640,7 +651,7 @@ async function checkWorkControls(cdp) {
     await evaluate("document.querySelector('#main-message').focus()")
     await cdp.call('Input.insertText', { text })
     await wait(() => evaluate(`document.querySelector('#main-message').value === ${JSON.stringify(text)}`), 'the typed Main request')
-    await wait(() => click('button[type=submit]', '/^(Send|发送)$/u'), 'the Main Send button')
+    await wait(() => click('.bt-main-composer button[type=submit]', '/^(Send|发送|發送)$/u'), 'the Main Send button')
   }
 
   await send(t55Request)
@@ -748,6 +759,32 @@ async function checkPreviewAcceptance(cdp, executable) {
       await sleep(250)
     }
     throw new Error(`timed out waiting for ${label}${last ? ` (${typeof last === 'string' ? last : JSON.stringify(last)})` : ''}`)
+  }
+  const previewDiagnostics = async state => {
+    let mock = []
+    try {
+      mock = readFileSync(mockLog, 'utf8').trim().split(/\r?\n/u).slice(-40).map(line => {
+        try {
+          const record = JSON.parse(line)
+          return { at: record.at, user: String(record.user).slice(0, 500), reply: record.reply,
+            block: record.block, previewMessages: record.previewMessages }
+        } catch { return line.slice(0, 500) }
+      })
+    } catch {}
+    return {
+      messages: state?.history.messages?.slice(-8).map(({ role, status, text }) => ({ role, status, text })),
+      works: state?.history.works?.map(work => ({ goal: work.brief?.goal, status: work.status,
+        attention: work.control?.attention, assignment: work.control?.assignment, update: work.update,
+        outcome: work.outcome, error: work.error })),
+      files: {
+        alpha: existsSync(join(previewWorkspace, 'preview-alpha.txt'))
+          ? readFileSync(join(previewWorkspace, 'preview-alpha.txt'), 'utf8') : null,
+        beta: existsSync(join(previewWorkspace, 'preview-beta.txt'))
+          ? readFileSync(join(previewWorkspace, 'preview-beta.txt'), 'utf8') : null,
+        external: existsSync(previewExternalFile) ? readFileSync(previewExternalFile, 'utf8') : null,
+      },
+      mock,
+    }
   }
   const send = async text => {
     await waitFor(() => evaluate(`Boolean(document.querySelector('#main-message'))`), 'the Main composer')
@@ -875,15 +912,21 @@ async function checkPreviewAcceptance(cdp, executable) {
   const firstBeta = parallelWaiting.beta.control.assignment
   assert.notEqual(firstAlpha.sessionId, firstBeta.sessionId)
   assert.notEqual(parallelWaiting.alpha.control.ticketId, parallelWaiting.beta.control.ticketId)
-  const betaFirst = await waitFor(async () => {
-    const state = await read()
-    const alpha = card(state.history, previewAlphaGoal)
-    const beta = card(state.history, previewBetaGoal)
-    if (beta?.outcome?.status === 'success' && alpha?.control?.attention?.status === 'waiting') {
-      return { ...state, alpha, beta }
+  console.log('check-packed: preview Workers overlapped')
+  const betaFirst = await (async () => {
+    const deadline = Date.now() + 90_000
+    let state
+    while (Date.now() < deadline) {
+      state = await read()
+      const alpha = card(state.history, previewAlphaGoal)
+      const beta = card(state.history, previewBetaGoal)
+      if (beta?.outcome?.status === 'success' && alpha?.control?.attention?.status === 'waiting') {
+        return { ...state, alpha, beta }
+      }
+      await sleep(250)
     }
-    return undefined
-  }, 'B to deliver while A waits')
+    throw new Error(`B did not deliver while A waits: ${JSON.stringify(await previewDiagnostics(state))}`)
+  })()
   const betaOutcome = betaFirst.beta.outcome.summary
   assert.match(betaOutcome, /Preview B delivered while A waited/u)
   await clickOption('Approve A')
@@ -910,11 +953,17 @@ async function checkPreviewAcceptance(cdp, executable) {
   console.log('check-packed: preview parallel delivery passed')
 
   await send(previewPath)
-  const pathBefore = await waitFor(async () => {
-    const state = await read()
-    const path = card(state.history, 'PREVIEW read the granted external note.')
-    return path?.control?.attention?.question === previewPathQuestion ? { ...state, path } : undefined
-  }, 'the preview path write question')
+  const pathBefore = await (async () => {
+    const deadline = Date.now() + 90_000
+    let state
+    while (Date.now() < deadline) {
+      state = await read()
+      const path = card(state.history, previewPathGoal)
+      if (path?.control?.attention?.question?.startsWith(previewPathQuestion)) return { ...state, path }
+      await sleep(250)
+    }
+    throw new Error(`the preview path write question did not appear: ${JSON.stringify(await previewDiagnostics(state))}`)
+  })()
   assert.deepEqual(pathBefore.path.brief.pathGrants, [{ path: previewExternalFile, operations: ['read'] }])
   assert.equal(readFileSync(previewExternalFile, 'utf8'), 'preview external note\n')
   await clickOption(previewPathDenial)
@@ -922,7 +971,7 @@ async function checkPreviewAcceptance(cdp, executable) {
     const state = await read()
     const path = card(state.history, 'PREVIEW read the granted external note.')
     const local = join(previewWorkspace, 'preview-after-refusal.txt')
-    return path?.control?.attention?.question === previewPathRetryQuestion && existsSync(local) ? { ...state, path } : undefined
+    return path?.control?.attention?.question?.startsWith(previewPathRetryQuestion) && existsSync(local) ? { ...state, path } : undefined
   }, 'the refused write and unrelated local work')
   assert.equal(readFileSync(previewExternalFile, 'utf8'), 'preview external note\n')
   assert.equal(readFileSync(join(previewWorkspace, 'preview-after-refusal.txt'), 'utf8'), 'unrelated preview work continued\n')
@@ -1087,9 +1136,8 @@ async function checkOperations(cdp, facts) {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
     return result.result.value
   }
-  const open = async (tab, verify) => {
-    const panel = JSON.stringify(`[role="tabpanel"][id$="-panel-${tab}"]:not([hidden]) .bt-product-operations`)
-    const tabButton = JSON.stringify(`button[role="tab"][id$="-tab-${tab}"]`)
+  const open = async (section, verify) => {
+    const partSelector = JSON.stringify(`[data-part="${section}"]`)
     const deadline = Date.now() + 15_000
     while (Date.now() < deadline) {
       const ready = await evaluate(`(() => {
@@ -1098,19 +1146,25 @@ async function checkOperations(cdp, facts) {
           document.querySelector('.bt-main-settings')?.click();
           return false;
         }
-        const page = settings.querySelector(${panel});
-        if (!page) {
-          const button = settings.querySelector(${tabButton}) ?? [...settings.querySelectorAll('button.bt-settings-item')]
-            .find(item => /^(Usage|用量)$/u.test(item.textContent.trim()));
-          button?.click();
+        const part = settings.querySelector(${partSelector});
+        if (!part) {
+          [...settings.querySelectorAll('button.bt-settings-item')]
+            .find(item => /^(Usage|用量)$/u.test(item.querySelector('.bt-settings-label')?.textContent.trim()))?.click();
           return false;
         }
-        return (${verify})(page);
+        const title = part.querySelector('.bt-set-part-title')?.textContent.trim();
+        const anchor = [...settings.querySelectorAll('.bt-anchor')].find(button => button.textContent.trim() === title);
+        if (anchor?.getAttribute('aria-current') !== 'location') {
+          anchor?.click();
+          return false;
+        }
+        const page = part.querySelector('.bt-product-operations');
+        return page && (${verify})(page);
       })()`)
       if (ready) return
       await sleep(150)
     }
-    throw new Error(`Settings did not load the preserved data on the ${tab} tab.`)
+    throw new Error(`Settings did not load the preserved data in the ${section} section.`)
   }
   await open('status', `page => {
     const events = page.querySelector('details');
@@ -1352,15 +1406,12 @@ try {
     assert.deepEqual(reopened.messages, before.messages)
   }
   console.log('check-packed: the window came back when the app was started again')
-  // The tray's Quit is the way out; the check cannot click the tray, so it asks the browser
-  // target to close, which ends the app gracefully.
   // Stopping the Host closes its event stream; that expected shutdown is not a page failure.
   if (problems.length > 0) throw new Error(`page problems:\n  ${problems.join('\n  ')}`)
   if (feed) {
-    await windowState(`(() => {
-      const { app } = process.getBuiltinModule('module').createRequire(process.execPath)('electron');
-      setTimeout(() => app.quit(), 100);
-    })()`)
+    // Settings requests installation explicitly. Its renderer can exit before the IPC reply arrives.
+    const request = await cdp.call('Runtime.evaluate', { expression: 'void window.dsSuperagentApp.updates.install()' })
+    if (request.exceptionDetails) throw new Error(request.exceptionDetails.text)
   }
   cdp.close()
   main.close()

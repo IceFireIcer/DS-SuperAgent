@@ -27,7 +27,7 @@ const pageIcons = {
 }
 
 const sectionIcons = {
-  general: GearIcon, appearance: SlidersIcon, models: SlidersIcon, presets: MemoryIcon, 'built-in-plugins': PlugIcon,
+  general: GearIcon, appearance: SlidersIcon, providers: SlidersIcon, presets: MemoryIcon, 'built-in-plugins': PlugIcon,
   roles: PeopleIcon, memory: MemoryIcon, execution: SlidersIcon, calendar: CalendarIcon, 'scheduled-tasks': CalendarIcon,
   preparations: CalendarIcon, supervision: GaugeIcon, connectors: ConnectorIcon, im: SideIcon, phone: ConnectorIcon,
   'browser-resources': GlobeIcon, 'browser-plugin': GlobeIcon, computer: TerminalIcon, capabilities: FolderIcon,
