@@ -5,8 +5,8 @@ export const jobs = [
   ['app', 'SCOPE_APP', 'RESULT_APP'],
   ['mobile', 'SCOPE_MOBILE', 'RESULT_MOBILE'],
   ['app-package', 'SCOPE_APP_PACKAGE', 'RESULT_APP_PACKAGE'],
-  ['app-package-macos', 'SCOPE_APP_PACKAGE', 'RESULT_APP_PACKAGE_MACOS'],
-  ['app-package-linux', 'SCOPE_APP_PACKAGE', 'RESULT_APP_PACKAGE_LINUX'],
+  ['app-package-macos', 'SCOPE_APP_PACKAGE_MACOS_LINUX', 'RESULT_APP_PACKAGE_MACOS'],
+  ['app-package-linux', 'SCOPE_APP_PACKAGE_MACOS_LINUX', 'RESULT_APP_PACKAGE_LINUX'],
   ['docker', 'SCOPE_DOCKER', 'RESULT_DOCKER'],
 ]
 
