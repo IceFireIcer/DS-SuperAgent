@@ -1818,8 +1818,8 @@ export class Execution {
         },
       },
       {
-      name: 'report_ready', description: 'Record a completed answer and concrete verification evidence for the original request.',
-      parameters: { result: { type: 'string', required: true }, evidence: { type: 'string', required: true }, view: { type: 'string' as const }, ...(bound ? { artifacts: { type: 'string' as const, required: true as const } } : {}) },
+      name: 'report_ready', description: 'Return the completed answer and its verification evidence. For a read-only inspection, use glob, grep or read_file and report what you observed. For a file deliverable, verify it and list its paths in artifacts, one per line.',
+      parameters: { result: { type: 'string', required: true }, evidence: { type: 'string', required: true }, view: { type: 'string' as const }, ...(bound ? { artifacts: { type: 'string' as const } } : {}) },
       execute: async (args, signal) => {
         if (askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'A ready report cannot be submitted while a human answer is pending.')
         const reportView = args.view === undefined ? undefined
@@ -1827,15 +1827,17 @@ export class Execution {
         for (const value of [args.result!, args.evidence!]) if (!value?.trim() || Buffer.byteLength(value) > 16384) throw new CoreError('INVALID_REPORT', 'A ready report needs bounded nonempty result and verification evidence.')
         if (bound) {
           const lastWrite = toolFacts.findLastIndex(fact => (fact.tool === 'write_file' || fact.tool === 'stage_attachment') && fact.outcome === 'success')
-          const verified = hasCommand
+          const readsOnly = toolFacts.some(fact => fact.outcome === 'success') && toolFacts.every(fact =>
+            fact.tool === 'read_file' || fact.tool === 'glob' || fact.tool === 'grep')
+          const verified = readsOnly || (hasCommand
             ? toolFacts.some((fact, index) => index > lastWrite && (fact.tool === 'run_command' || fact.tool === 'run_shell' || fact.tool === 'run_office') && fact.outcome === 'success')
-            : toolFacts.some((fact, index) => index > lastWrite && (fact.tool === 'read_file' || fact.tool === 'grep') && fact.outcome === 'success')
+            : toolFacts.some((fact, index) => index > lastWrite && (fact.tool === 'read_file' || fact.tool === 'grep') && fact.outcome === 'success'))
           if (!verified) throw new CoreError('VERIFICATION_REQUIRED', hasCommand
             ? 'A ready report needs a successful configured verification command after the last file write.'
             : 'This Environment has no command capability; read or search the written file successfully before the ready report.')
           const rawArtifacts = typeof args.artifacts === 'string' ? args.artifacts : ''
           const paths = [...new Set(rawArtifacts.split('\n').map((path: string) => path.trim()).filter(Boolean))]
-          if (!paths.length || paths.length > 10) throw new CoreError('INVALID_REPORT', 'Provide one to ten newline-separated relative artifact paths.')
+          if ((!readsOnly && !paths.length) || paths.length > 10) throw new CoreError('INVALID_REPORT', 'Provide one to ten newline-separated artifact paths for a file deliverable.')
           if (paths.some(isAbsolute)) await this.assertTaskPathGrantsCurrent(ticketId, trigger)
           for (const path of paths.filter(path => path.toLowerCase().endsWith('.docx'))) {
             if (!toolFacts.some((fact, index) => index > lastWrite && fact.tool === 'run_office'

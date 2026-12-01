@@ -24,6 +24,7 @@ test('a busy Main cannot release the Worker result and a superseded report disca
   let releaseMain
   const gate = new Promise(resolve => { releaseMain = resolve })
   let mainStarted = false
+  let notificationToolResult
   const respond = options => {
     const text = lastUserText(options)
     const calls = completedToolCount(options)
@@ -32,6 +33,11 @@ test('a busy Main cannot release the Worker result and a superseded report disca
       if (text.startsWith('[Work update]')) return (async function* () {
         const notification = JSON.parse(text.split('\n').at(-1))
         if (notification.outcome?.status === 'success') {
+          if (calls === 0) {
+            yield* toolResponse('delegate_work', { goal: 'Accidental duplicate' }, 'notification-delegation')
+            return
+          }
+          notificationToolResult = options.messages.findLast(message => message.role === 'tool')?.content
           mainStarted = true
           await gate
         }
@@ -71,6 +77,8 @@ test('a busy Main cannot release the Worker result and a superseded report disca
   engine.effects.start()
   await engine.sendMainMessage({ instanceId: 'personal', commandId: 'work', text: 'Create a verified note.' })
   await until(() => mainStarted)
+  assert.match(JSON.stringify(notificationToolResult), /createdNewWork/u)
+  assert.equal((await engine.getMainConversation({ instanceId: 'personal' })).works.length, 1)
   const work = (await engine.getMainConversation({ instanceId: 'personal' })).works[0]
   const ticketId = work.receipt.ticketId
   assert.equal((await engine.conversation(ticketId)).messages.some(message => message.purpose === 'result'), false)

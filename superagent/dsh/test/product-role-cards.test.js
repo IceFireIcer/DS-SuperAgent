@@ -37,9 +37,10 @@ test('the member dock and sidebar switch the same read-only conversation', async
   const { act, click, document, fill, requests } = await mountProduct(context, { responses: {
     'work-members': () => ({ workers: [member] }),
     'observe-list': () => ({ items: [router, worker] }),
-    'observe-read': payload => ({ ...readObservation(payload), events: [
-      { seq: 2, kind: 'assistant-message', text: payload.observationId === router.id ? 'I assigned the report.' : 'The report is ready.' },
-    ] }),
+    'observe-read': payload => payload.observationId === router.id ? { ...readObservation(payload), messages: [
+      { id: 'brief', from: 'main', to: 'router', text: router.title, time: 10 },
+      { id: 'assigned', from: 'router', to: 'worker', text: 'I assigned the report.', time: 11 },
+    ] } : { ...readObservation(payload), events: [{ seq: 2, kind: 'assistant-message', text: 'The report is ready.' }] },
   } })
   await settle(act)
   await fill(document.querySelector('#main-message'), 'Remember this draft')
@@ -237,6 +238,7 @@ test('the Router card groups WorkBriefs and opens one scoped routing record read
   assert.equal(roleCard(document, 'router').getAttribute('aria-current'), 'page')
   assert.match(document.querySelector('.bt-observation-summary').textContent, /1 routing · 1 accepted/u)
 
+  await click(document.querySelector('.bt-role-choices summary'))
   const brief = document.querySelector('[data-router-brief="brief-two"]')
   assert.equal(brief.tagName, 'BUTTON')
   assert.equal(brief.getAttribute('type'), 'button')
@@ -247,6 +249,7 @@ test('the Router card groups WorkBriefs and opens one scoped routing record read
   assert.equal(document.querySelector('.bt-observation-role').textContent, 'Router')
   assert.equal(document.querySelector('#main-message'), null)
   assert.equal(requests.findLast(({ endpoint }) => endpoint === 'observe-read').payload.observationId, 'router-two')
+  await click([...document.querySelectorAll('.bt-role-conversation header button')].find(button => button.textContent === 'Activity'))
   await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Back to Router'))
   assert.ok(document.querySelector('.bt-router-overview'))
   await click(roleCard(document, 'main'))
