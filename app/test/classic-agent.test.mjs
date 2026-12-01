@@ -148,7 +148,8 @@ test('the desktop event source delegates unrelated callbacks and cancels withdra
   services.set('superagentClassicSession', {
     bindDesktop(candidate) { bound = candidate },
     revoke() { if (bound) lease.abort() },
-    forPeer: candidate => candidate && candidate === bound && !lease.signal.aborted ? { sessionId: 'classic', signal: lease.signal } : undefined,
+    forPeer: candidate => candidate && candidate === bound && !lease.signal.aborted
+      ? { sessionId: 'classic', sessions: new Set(['classic']), signal: lease.signal } : undefined,
   })
   assert.equal(gate.bindDesktop(peer, 'fixture'), true)
   const original = new AbortController()

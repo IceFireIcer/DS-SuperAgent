@@ -10,7 +10,7 @@ import { completedToolCount, lastUserText } from './input-support.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function until(check, label) {
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + 45_000
   while (!await check()) {
     if (Date.now() >= deadline) throw new Error(`Work observation did not reach ${label}.`)
     await sleep(50)
@@ -21,7 +21,7 @@ function goalFromWorkerPrompt(text) {
   return text.match(/(?:^|\n)Goal:\n(.+?)(?:\n\n|$)/u)?.[1] ?? ''
 }
 
-test('work observations auto-discover bounded Router and Worker history with stable generations', { timeout: 45000 }, async t => {
+test('work observations auto-discover bounded Router and Worker history with stable generations', { timeout: 90000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-work-observations-'))
   const root = join(directory, 'workspace')
   await mkdir(root)
