@@ -1914,7 +1914,7 @@ export function applyProduct(ctx) {
                 view.set(current => ({ ...current, directoryError: failure.message }))),
               onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy }))) : null),
       appearance: h(AppearanceSettings, { ctx }),
-      models: providers,
+      providers,
       'built-in-plugins': h(BuiltinPluginSettings, pageProps),
       execution: h(ProductExecutionSettings, { ...pageProps, onChanged: () => { void loadDirectories(binding) } }),
       calendar: h(ProductScheduleSettings, { ...pageProps, works: viewState.works, onViewWork: viewWork }),
@@ -1940,7 +1940,7 @@ export function applyProduct(ctx) {
     const sections = Object.fromEntries(Object.entries(pages).map(([id, content]) => [id, { render: () => content }]))
     sections.roles = { render: ({ close }) => roles(close) }
     const useNativeModels = viewState.nativeModelsOpen && renderSlot && hasNativeSettings('models')
-    if (useNativeModels) sections.models = { render: ({ close }) =>
+    if (useNativeModels) sections.providers = { render: ({ close }) =>
       renderSlot('settings.section', { close }, { only: 'models', fallback: providers }) }
     sections['usage-overview'] = { render: ({ navigate }) => h(ProductOperationsSettings, { ...pageProps, section: 'usage', onNavigate: navigate }) }
     sections.status = { render: ({ navigate }) => h(ProductOperationsSettings, { ...pageProps, section: 'status', onNavigate: navigate }) }

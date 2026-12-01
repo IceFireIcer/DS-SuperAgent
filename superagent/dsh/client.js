@@ -25500,7 +25500,7 @@ function applyProduct(ctx) {
         ) : null
       ),
       appearance: (0, import_react58.createElement)(AppearanceSettings, { ctx }),
-      models: providers,
+      providers,
       "built-in-plugins": (0, import_react58.createElement)(BuiltinPluginSettings, pageProps),
       execution: (0, import_react58.createElement)(ProductExecutionSettings, { ...pageProps, onChanged: () => {
         void loadDirectories(binding);
@@ -25540,7 +25540,7 @@ function applyProduct(ctx) {
     const sections = Object.fromEntries(Object.entries(pages2).map(([id, content]) => [id, { render: () => content }]));
     sections.roles = { render: ({ close }) => roles2(close) };
     const useNativeModels = viewState.nativeModelsOpen && renderSlot && hasNativeSettings("models");
-    if (useNativeModels) sections.models = { render: ({ close }) => renderSlot("settings.section", { close }, { only: "models", fallback: providers }) };
+    if (useNativeModels) sections.providers = { render: ({ close }) => renderSlot("settings.section", { close }, { only: "models", fallback: providers }) };
     sections["usage-overview"] = { render: ({ navigate }) => (0, import_react58.createElement)(ProductOperationsSettings, { ...pageProps, section: "usage", onNavigate: navigate }) };
     sections.status = { render: ({ navigate }) => (0, import_react58.createElement)(ProductOperationsSettings, { ...pageProps, section: "status", onNavigate: navigate }) };
     sections.feedback = { render: ({ navigate }) => (0, import_react58.createElement)(FeedbackSettings, {
