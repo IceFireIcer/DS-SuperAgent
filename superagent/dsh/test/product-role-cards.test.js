@@ -33,6 +33,35 @@ const readObservation = payload => {
 const settle = (act, ms = 80) => act(async () => { await delay(ms) })
 const roleCard = (document, role, id) => document.querySelector(`[data-role-card="${role}"]${id ? `[data-card-id="${id}"]` : ''}`)
 
+test('the member dock and sidebar switch the same read-only conversation', async context => {
+  const { act, click, document, fill, requests } = await mountProduct(context, { responses: {
+    'work-members': () => ({ workers: [member] }),
+    'observe-list': () => ({ items: [router, worker] }),
+    'observe-read': payload => ({ ...readObservation(payload), events: [
+      { seq: 2, kind: 'assistant-message', text: payload.observationId === router.id ? 'I assigned the report.' : 'The report is ready.' },
+    ] }),
+  } })
+  await settle(act)
+  await fill(document.querySelector('#main-message'), 'Remember this draft')
+  const dock = role => document.querySelector(`.bt-work-members button[data-role-target="${role}"]`)
+  for (const [role, sender, reply] of [['router', 'Main', 'I assigned the report.'], ['worker', 'Router', 'The report is ready.']]) {
+    assert.ok(dock(role), `the ${role} dock control exists`)
+    await click(dock(role))
+    await settle(act)
+    const chat = document.querySelector('.bt-role-conversation')
+    assert.ok(chat)
+    assert.equal(chat.querySelector('[data-speaker]')?.dataset.speaker, sender)
+    assert.match(chat.querySelector('.bt-product-message-user').textContent, /Prepare the report/u)
+    assert.equal(chat.querySelector('.bt-product-message-bot').textContent, reply)
+    assert.equal(dock(role).getAttribute('aria-current'), 'page')
+    assert.equal(roleCard(document, role).getAttribute('aria-current'), 'page')
+    assert.equal(document.querySelector('#main-message, .bt-work-stop, .bt-q-submit'), null)
+  }
+  await click(dock('main'))
+  assert.equal(document.querySelector('#main-message').value, 'Remember this draft')
+  assert.equal(requests.some(({ endpoint }) => ['send', 'work-stop', 'work-answer', 'work-retry'].includes(endpoint)), false)
+})
+
 test('role cards open read-only observations and Main keeps its draft', async context => {
   const { act, click, document, fill, requests, window } = await mountProduct(context, {
     responses: {
