@@ -122,8 +122,9 @@ async function workerReply(body, user, id, names) {
       const commands = [
         ['write_file', { path: 'preview-alpha.txt', text: 'A approved and verified\n' }],
         ['read_file', { path: 'preview-alpha.txt' }],
+        ['run_shell', { command: 'node -e "if (!require(\'node:fs\').readFileSync(\'preview-alpha.txt\',\'utf8\').startsWith(\'A approved and verified\')) process.exit(1)"' }],
         ['report_ready', { result: 'Preview A completed after its own answer.',
-          evidence: 'Wrote and read preview-alpha.txt after the approval.', artifacts: 'preview-alpha.txt' }],
+          evidence: 'Wrote, read and verified preview-alpha.txt after the approval.', artifacts: 'preview-alpha.txt' }],
       ]
       const command = commands[completed]
       return command ? invoke(...command, id) : undefined
@@ -138,9 +139,14 @@ async function workerReply(body, user, id, names) {
     if (completed > 0) {
       if (completed === 1) return invoke('read_file', { path: 'preview-beta.txt' }, id)
       if (completed === 2) {
+        return invoke('run_shell', {
+          command: 'node -e "if (!require(\'node:fs\').readFileSync(\'preview-beta.txt\',\'utf8\').startsWith(\'B completed independently\')) process.exit(1)"',
+        }, id)
+      }
+      if (completed === 3) {
         await waitFor(alphaAsked, 'preview A to ask its question')
         return invoke('report_ready', { result: 'Preview B delivered while A waited.',
-          evidence: 'Wrote and read preview-beta.txt with no answer for A.', artifacts: 'preview-beta.txt' }, id)
+          evidence: 'Wrote, read and verified preview-beta.txt with no answer for A.', artifacts: 'preview-beta.txt' }, id)
       }
       return undefined
     }
@@ -166,8 +172,9 @@ async function workerReply(body, user, id, names) {
       const approved = [
         ['write_file', { path: external, text: 'preview external note\napproved write\n' }],
         ['read_file', { path: external }],
+        ['run_shell', { command: 'node -e "process.exit(0)"' }],
         ['report_ready', { result: 'Preview external write completed after the exact approval.',
-          evidence: 'Wrote and read the authorized external note; unrelated local work had already continued.',
+          evidence: 'Wrote, read and verified the authorized external note; unrelated local work had already continued.',
           artifacts: external }],
       ]
       const command = approved[completed]
