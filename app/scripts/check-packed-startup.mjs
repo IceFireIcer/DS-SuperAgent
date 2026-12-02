@@ -134,6 +134,15 @@ try {
       return main.evaluate(expression)
     }
   }
+  const captureMain = async name => {
+    try {
+      await main.screenshot(name)
+    } catch (error) {
+      if (error.message !== 'Not attached to an active page') throw error
+      main = await currentMain()
+      await main.screenshot(name)
+    }
+  }
   const failure = await until('the packed startup error page', async () => (await pages()).find(page =>
     page.type === 'page' && page.url.startsWith('data:text/html;') && page.url.includes(encodeURIComponent('data-status="failure"'))))
   const startScreen = await connect(failure.webSocketDebuggerUrl)
@@ -182,7 +191,7 @@ try {
     }
   })
   await until('a Main reply after retry', () => evaluateOnMain('document.body.innerText.includes("收到：packaged startup retry check")'))
-  await main.screenshot('startup-main-ready')
+  await captureMain('startup-main-ready')
   const browser = await connect((await debuggerJson('version')).webSocketDebuggerUrl)
   browser.socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
   const exit = await Promise.race([appExit, sleep(40_000, null, { ref: false })])
