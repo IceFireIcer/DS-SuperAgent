@@ -12,6 +12,11 @@ on:
         type: choice
         options: [auto, patch, minor, major]
         default: auto
+      base:
+        description: Branch to prepare from (use main for a hotfix)
+        type: choice
+        options: [dev, main]
+        default: dev
 
 permissions:
   actions: write
@@ -30,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: dev
+          ref: ${{ inputs.base }}
           fetch-depth: 0
           fetch-tags: true
           token: ${{ github.token }}

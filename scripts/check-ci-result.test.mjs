@@ -4,15 +4,13 @@ import { checkResults, jobs } from './check-ci-result.mjs'
 
 const result = (name, required, value) => ({ name, required, result: value })
 
-test('Windows alone satisfies a preview but a full package run also needs macOS and Linux', () => {
-  const packageResults = (macosLinux, windows) => {
-    const scopes = { SCOPE_APP_PACKAGE: 'true', SCOPE_APP_PACKAGE_MACOS_LINUX: macosLinux }
-    return checkResults({ changes: 'success', scan: 'success', results: jobs.map(([name, scope]) =>
-      result(name, scopes[scope], name === 'app-package' ? windows : 'skipped')) })
-  }
-  assert.deepEqual(packageResults('false', 'success'), [])
-  assert.deepEqual(packageResults('false', 'skipped'), ['app-package: the change requires this job, but it was skipped'])
-  assert.deepEqual(packageResults('true', 'success'), [
+test('the package scope requires every platform package job', () => {
+  const packageResults = (resultsByPlatform) => checkResults({
+    changes: 'success', scan: 'success',
+    results: jobs.map(([name, scope]) => result(name, scope === 'SCOPE_APP_PACKAGE' ? 'true' : undefined, resultsByPlatform[name] ?? 'skipped')),
+  })
+  assert.deepEqual(packageResults({ 'app-package': 'success', 'app-package-macos': 'success', 'app-package-linux': 'success' }), [])
+  assert.deepEqual(packageResults({ 'app-package': 'success', 'app-package-macos': 'skipped', 'app-package-linux': 'skipped' }), [
     'app-package-macos: the change requires this job, but it was skipped',
     'app-package-linux: the change requires this job, but it was skipped',
   ])

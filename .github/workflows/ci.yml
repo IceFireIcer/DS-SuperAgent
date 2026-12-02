@@ -76,16 +76,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Test repository scripts
-        run: node --test scripts/*.test.mjs
-      - name: Check implementation evidence records
-        run: node scripts/check-implementation-records.mjs
-      - name: Check runtime product naming
-        run: node scripts/check-product-naming.mjs
-      - run: mkdir -p "$RUNNER_TEMP/tree" && git archive HEAD | tar -x -C "$RUNNER_TEMP/tree"
-      - run: node scripts/scan.mjs "$RUNNER_TEMP/tree"
-        env:
-          SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}
+      - uses: ./.github/actions/repository-scan
+        with:
+          scan-extra-patterns: ${{ secrets.SCAN_EXTRA_PATTERNS }}
 
   superagent-check:
     name: Super-agent checks · Node 24

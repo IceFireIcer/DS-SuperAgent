@@ -1,0 +1,22 @@
+name: Repository scan
+description: Run the repository script tests, evidence checks and tracked-file leak scan.
+inputs:
+  scan-extra-patterns:
+    description: Optional additional scan patterns.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: node --test scripts/*.test.mjs
+    - shell: bash
+      run: node scripts/check-implementation-records.mjs
+    - shell: bash
+      run: node scripts/check-product-naming.mjs
+    - shell: bash
+      run: mkdir -p "$RUNNER_TEMP/tree" && git archive HEAD | tar -x -C "$RUNNER_TEMP/tree"
+    - shell: bash
+      env:
+        SCAN_EXTRA_PATTERNS: ${{ inputs.scan-extra-patterns }}
+      run: node scripts/scan.mjs "$RUNNER_TEMP/tree"

@@ -74,7 +74,7 @@ Keep one pull request to one issue. Split a large change into several pull reque
 1. Run **Prepare release PR** with `auto`, `patch`, `minor` or `major`. It creates a `release/v<version>` branch from `dev`, updates every package version, rebuilds the generated client, and opens the pull request into `main`.
 2. The `dev -> main` pull request is the release validation run. It runs the full Server matrix and keeps the tested Windows, macOS, Linux and npm artifacts together with the validation record. Every required job must pass.
 3. After the release PR is merged, run **Release promotion** with the pull-request number. It downloads the validation artifacts, writes the desktop build record and npm checksum, publishes the tested npm tarball, attaches every package, and publishes the draft release only after all jobs succeed.
-4. Use the [release checklist](docs/dev/release-checklist.md) (in Chinese) to review a draft release. For a hotfix, start `fix/hot-<name>` from `main`, open the pull request into `main`, then prepare and promote a patch release.
+4. Use the [release checklist](docs/dev/release-checklist.md) (in Chinese) to review a draft release. For a hotfix, start `fix/hot-<name>` from `main`, open the pull request into `main`, then run Prepare release PR with `base=main` and `patch`, and promote the resulting release PR.
 
 ## Set up
 

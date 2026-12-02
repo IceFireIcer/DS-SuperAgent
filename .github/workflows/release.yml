@@ -79,8 +79,8 @@ jobs:
           COMMIT: ${{ steps.candidate.outputs.commit }}
         run: |
           run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --commit "$COMMIT" \
-            --limit 20 --json databaseId,conclusion,event \
-            | jq -r '[.[] | select(.conclusion == "success" and (.event == "pull_request" or .event == "workflow_dispatch"))] | sort_by(.databaseId) | last | .databaseId // empty')"
+            --limit 20 --json databaseId,conclusion,event,headBranch \
+            | jq -r '[.[] | select(.conclusion == "success" and (.event == "pull_request" or (.event == "workflow_dispatch" and (.headBranch | startswith("release/v")))))] | sort_by(.databaseId) | last | .databaseId // empty')"
           if [ -z "$run_id" ]; then
             echo "::error::No successful DS-SuperAgent release validation run exists for $COMMIT."
             exit 1
