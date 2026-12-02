@@ -1,36 +1,17 @@
-name: DS-SuperAgent CI
+name: DS-SuperAgent release validation
 
 on:
-  push:
-    branches: [main, dev]
   pull_request:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      desktop_packages:
-        description: Run the desktop install and update checks on Windows, macOS, and Linux
-        type: boolean
-        default: false
-      desktop_preview:
-        description: Build and exercise the Windows x64 public preview candidate only
-        type: boolean
-        default: false
-      full:
-        description: Run all release checks, including compatibility and install/update matrices
-        type: boolean
-        default: false
-  workflow_call:
-    inputs:
-      full:
-        type: boolean
-        default: false
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: test-${{ github.event_name }}-${{ github.ref }}-${{ inputs.full || false }}-${{ inputs.desktop_packages || false }}-${{ inputs.desktop_preview || false }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  group: release-validation-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   changes:
@@ -41,7 +22,7 @@ jobs:
       app: ${{ steps.scope.outputs.app }}
       mobile: ${{ steps.scope.outputs.mobile }}
       app_package: ${{ steps.scope.outputs.app_package }}
-      app_package_macos_linux: ${{ steps.scope.outputs.app_package == 'true' && steps.scope.outputs.desktop_preview != 'true' }}
+      app_package_macos_linux: ${{ steps.scope.outputs.app_package }}
       docker: ${{ steps.scope.outputs.docker }}
       full: ${{ steps.scope.outputs.full }}
       base: ${{ steps.scope.outputs.base }}
@@ -55,32 +36,10 @@ jobs:
           node-version: 24
       - name: Classify the changed paths
         id: scope
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          FULL: ${{ inputs.full || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
-          DESKTOP_PACKAGES: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_packages }}
-          DESKTOP_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_preview && !inputs.full }}
         run: |
-          echo "full=$FULL" >> "$GITHUB_OUTPUT"
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          echo "desktop_preview=$DESKTOP_PREVIEW" >> "$GITHUB_OUTPUT"
-          if [ "$FULL" = true ]; then
-            node scripts/change-scope.mjs --full --github-output
-            echo 'shards=[1,2,3,4]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'shards=[1]' >> "$GITHUB_OUTPUT"
-          fi
-          if [ "$FULL" = true ]; then
-            exit 0
-          elif [ "$DESKTOP_PREVIEW" = true ]; then
-            printf '%s\n' app_package=true app=false superagent=false mobile=false docker=false >> "$GITHUB_OUTPUT"
-          elif [ "$DESKTOP_PACKAGES" = true ]; then
-            printf '%s\n' app_package=true app=false superagent=false mobile=false docker=false >> "$GITHUB_OUTPUT"
-          elif [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            node scripts/change-scope.mjs --all --github-output
-          else
-            node scripts/change-scope.mjs --base "$BASE" --head "${{ github.sha }}" --github-output
-          fi
+          echo "full=true" >> "$GITHUB_OUTPUT"
+          node scripts/change-scope.mjs --full --github-output
+          echo 'shards=[1,2,3,4]' >> "$GITHUB_OUTPUT"
 
   scan:
     name: Leak scan
