@@ -78,7 +78,8 @@ function main() {
   const from = value('from') || undefined
   const bump = value('bump') ?? 'auto'
   const facts = changeFacts(root, from)
-  const result = nextVersion({ current, hasTag: Boolean(from), bump, ...facts })
+  const taggedVersion = from ? from.replace(/^v/u, '') : current
+  const result = nextVersion({ current: taggedVersion, hasTag: Boolean(from), bump, ...facts })
   console.log(JSON.stringify({ current, from: from ?? null, ...facts, ...result }, null, 2))
 }
 

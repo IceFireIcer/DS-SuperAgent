@@ -32,17 +32,17 @@ test('documentation changes skip product jobs while code changes select their jo
     docsOnly: false, superagent: false, app: false, mobile: false, app_package: false, docker: false,
   })
   assert.deepEqual(classifyChanges(['superagent/src/engine.ts']), {
-    docsOnly: false, superagent: true, app: false, mobile: false, app_package: false, docker: false,
+    docsOnly: false, superagent: true, app: false, mobile: true, app_package: true, docker: false,
   })
   assert.deepEqual(classifyChanges(['app/main.js', 'mobile/App.tsx']), {
-    docsOnly: false, superagent: false, app: true, mobile: true, app_package: false, docker: false,
+    docsOnly: false, superagent: false, app: true, mobile: true, app_package: true, docker: false,
   })
 })
 
-test('shared phone link source and dependencies select both SuperAgent and mobile checks', () => {
+test('a SuperAgent core change selects the mobile package check', () => {
   for (const path of ['superagent/src/phone-link/src/crypto.ts', 'superagent/package.json', 'superagent/package-lock.json']) {
     assert.deepEqual(classifyChanges([path]), {
-      docsOnly: false, superagent: true, app: false, mobile: true, app_package: false, docker: false,
+      docsOnly: false, superagent: true, app: false, mobile: true, app_package: true, docker: false,
     }, path)
   }
 })
