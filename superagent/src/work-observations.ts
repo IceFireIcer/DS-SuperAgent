@@ -4,7 +4,7 @@ import type { NativeSessions } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { Assignment } from './execution.js'
 import { loadExecutionSelection } from './execution-target.js'
-import type { Attention } from './attention.js'
+import type { Attentions } from './attention.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkOutcome, MainWorkPlanConflict, MainWorkReceipt,
   MainWorkUpdate } from './work-delegation.js'
 import { mcpBlockIn, mcpCallPageIn, mcpDenialPageIn, type WorkerMcpCall, type WorkerMcpDenial } from './worker-mcp-calls.js'
@@ -66,6 +66,18 @@ interface WorkObservationFact {
   detailBytes?: number
 }
 
+interface RoleMessage {
+  id: string
+  from: 'main' | ObservationRole
+  to: 'main' | ObservationRole
+  text: string
+  time: number
+}
+
+function roleMessage(id: string, from: RoleMessage['from'], to: RoleMessage['to'], text: string, time: number): RoleMessage {
+  return { id, from, to, text: summary(redact(text), 16384), time }
+}
+
 interface WorkObservationGeneration {
   assignmentId: string
   generation: string
@@ -117,6 +129,7 @@ export interface WorkObservationHistory {
   current: boolean
   historyStatus: 'available' | 'not-started' | 'missing'
   facts: WorkObservationFact[]
+  messages: RoleMessage[]
   generations: WorkObservationGeneration[]
   events: WorkObservationEvent[]
   next?: number
@@ -332,7 +345,8 @@ function observationNextStep(status: string) {
 
 /** A read-only projection over durable Main work and its public native Session logs. */
 export class WorkObservations {
-  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly sessions: NativeSessions) {}
+  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly sessions: NativeSessions,
+    private readonly attentions: Attentions) {}
 
   async list(mainId: string, options: { limit?: number; after?: string; query?: string } = {}): Promise<WorkObservationPage> {
     identifier(mainId, 'mainId')
@@ -519,12 +533,20 @@ export class WorkObservations {
           ? 'accepted' : 'routing'
       const { ranges, turns } = await this.routerRanges(transaction, brief)
       const plan: string[] = []
+      const messages = [roleMessage(brief.id, 'main', 'router', brief.goal, brief.createdAt)]
       if (split) {
         for (const [position, itemId] of split.itemIds.entries()) {
           const item = await transaction.get<MainWorkItem>('work-item', itemId)
           const receipt = await transaction.get<MainWorkReceipt>('work-receipt', itemId)
           const ticket = await transaction.get<{ ticketId: string }>('work-item-ticket', itemId)
           if (item) plan.push(`${position + 1}. ${summary(item.goal, 192)} — ${receipt?.status ?? 'routing'}${ticket?.ticketId ? ` (${ticket.ticketId})` : ''}`)
+          if (item && receipt?.status === 'accepted') {
+            messages.push(roleMessage(`assigned:${itemId}`, 'router', 'worker', item.goal, receipt.createdAt))
+            const report = receipt.ticketId ? await transaction.get<ReadyReport>('report', receipt.ticketId) : undefined
+            if (report) messages.push(roleMessage(report.id, 'worker', 'router', report.result, report.createdAt))
+            const outcome = await transaction.get<MainWorkOutcome>('work-outcome', itemId)
+            if (outcome) messages.push(roleMessage(`outcome:${itemId}`, 'router', 'main', outcome.summary, outcome.updatedAt))
+          } else if (receipt?.reason) messages.push(roleMessage(`receipt:${itemId}`, 'router', 'main', receipt.reason, receipt.createdAt))
         }
       }
       const conflictHead = await transaction.get<{ conflictId: string }>('work-plan-conflict-head', brief.id)
@@ -555,6 +577,7 @@ export class WorkObservations {
         sessionId: brief.routerSessionId,
         current: true,
         facts,
+        messages,
         generations: [],
         ranges,
         sessionExpectedToExist: turns.some(turn => turn.status !== 'pending' || turn.startSeq !== undefined || turn.endSeq !== undefined),
@@ -582,13 +605,15 @@ export class WorkObservations {
     const update = await transaction.get<MainWorkUpdate>('work-update-head', item.id)
     const outcome = await transaction.get<MainWorkOutcome>('work-outcome', item.id)
     const reports = await this.reports(transaction, ticketId)
-    const report = reports.filter(candidate => candidate.assignmentId === selected.id).sort((left, right) => right.createdAt - left.createdAt)[0]
+    const assignmentReports = reports.filter(candidate => candidate.assignmentId === selected.id).sort((left, right) => left.createdAt - right.createdAt)
+    const report = assignmentReports.at(-1)
     const currentReport = await transaction.get<ReadyReport>('report', ticketId)
     const mcpUnknown = await mcpBlockIn(transaction, ticketId)
     const mcpCalls = await this.mcpCalls(transaction, ticketId, selected.id)
     const mcpDenials = await this.mcpDenials(transaction, ticketId, selected.id)
-    const attentionHead = await transaction.get<{ attentionId: string }>('attention-head', JSON.stringify(['attention-head', ticketId]))
-    const attention = attentionHead ? await transaction.get<Attention>('attention', attentionHead.attentionId) : undefined
+    const ticketQuestions = await this.attentions.history(transaction, ticketId)
+    const questions = ticketQuestions.filter(question => question.assignmentId === selected.id)
+    const attention = ticketQuestions.at(-1)
     const stopHead = await transaction.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticketId]))
     const stop = stopHead ? await transaction.get<{ state?: string; reason?: string; pendingDeviceConfirmation?: boolean;
       cancellationConfirmedAt?: number }>('stop-state', stopHead.stopId) : undefined
@@ -601,6 +626,12 @@ export class WorkObservations {
         nextStep: 'Return to the current generation for the next executable step.' }
     const selectedIndex = assignments.findIndex(assignment => assignment.id === selected.id)
     const nextGeneration = assignments[selectedIndex + 1]
+    const messages = [roleMessage(selected.id, 'router', 'worker', item.goal, selected.createdAt)]
+    for (const question of questions) {
+      messages.push(roleMessage(question.id, 'worker', 'main', question.question, question.createdAt))
+      if (question.answerText) messages.push(roleMessage(`answer:${question.id}`, 'main', 'worker', question.answerText, question.answeredAt ?? question.createdAt))
+    }
+    for (const ready of assignmentReports) messages.push(roleMessage(ready.id, 'worker', 'router', ready.result, ready.createdAt))
     const range: WorkObservationRange = {
       ...(selected.sessionStartSeq === undefined ? {} : { startSeq: selected.sessionStartSeq }),
       ...((selected.sessionEndSeq ?? (nextGeneration?.sessionStartSeq === undefined ? undefined : nextGeneration.sessionStartSeq - 1)) === undefined ? {}
@@ -627,6 +658,7 @@ export class WorkObservations {
       sessionId: selected.sessionId,
       generation: selected.generation,
       current,
+      messages,
       facts: [
         { label: 'Role', value: 'Worker' },
         { label: 'Work item', value: item.id },

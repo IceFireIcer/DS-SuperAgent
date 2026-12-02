@@ -25,6 +25,7 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -117,7 +118,9 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: superagent/package-lock.json
-      - run: npm ci --no-fund --no-audit
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
       - name: Check committed client and Office bundles
         run: node dsh/scripts/build-client.mjs --check
       - run: npm run build
@@ -126,6 +129,17 @@ jobs:
       - name: Run all product-client tests for daily changes
         if: needs.changes.outputs.full != 'true'
         run: npm run test:client
+      - name: Save the tested npm package
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        run: npm pack
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        with:
+          name: DS-SuperAgent-npm-package-${{ github.event.pull_request.head.sha || github.sha }}
+          path: superagent/ds-superagent-*.tgz
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
 
   superagent-tests:
     name: Super-agent ${{ needs.changes.outputs.full == 'true' && 'full' || 'smoke + changed tests' }} · shard ${{ matrix.shard }}
@@ -150,7 +164,9 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: superagent/package-lock.json
-      - run: npm ci --no-fund --no-audit
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
       - name: Run daily smoke and directly related regression tests
         if: needs.changes.outputs.full != 'true'
         env:
@@ -162,6 +178,14 @@ jobs:
       - name: Run every product-client test for release validation
         if: needs.changes.outputs.full == 'true'
         run: npm run test:client -- --test-shard=${{ matrix.shard }}/4
+      - name: Save the Super-agent test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: superagent-tests-${{ matrix.shard }}-${{ github.sha }}
+          path: superagent/test-results
+          retention-days: 14
+          if-no-files-found: ignore
 
   superagent-pty:
     name: Super-agent Server PTY lifecycle · Ubuntu
@@ -179,9 +203,19 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: superagent/package-lock.json
-      - run: npm ci --no-fund --no-audit
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
       - name: Run the native Server PTY fixture through natural exit
         run: node ../scripts/superagent-ci-tests.mjs --full
+      - name: Save the Super-agent PTY test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: superagent-pty-${{ github.sha }}
+          path: superagent/test-results
+          retention-days: 14
+          if-no-files-found: ignore
 
   superagent:
     name: Super-agent CI
@@ -218,14 +252,16 @@ jobs:
           cache-dependency-path: |
             app/package-lock.json
             superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
       - name: Build the Super-agent file dependency
-        run: |
-          npm ci --prefix ../superagent --no-fund --no-audit
-          npm run build --prefix ../superagent
+        run: npm run build --prefix ../superagent
       # The test composes the profile and starts no window, so it needs no Electron binary.
-      - run: npm ci --no-fund --no-audit
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+          skip-electron: 'true'
       - run: npm test
 
   mobile:
@@ -247,8 +283,12 @@ jobs:
             mobile/package-lock.json
             superagent/package-lock.json
       - name: Install shared link dependencies
-        run: npm ci --prefix ../superagent --no-fund --no-audit
-      - run: npm ci --no-fund --no-audit
+        uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: mobile
       - run: npm run typecheck
 
   app-package:
@@ -272,11 +312,14 @@ jobs:
           cache-dependency-path: |
             app/package-lock.json
             superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
       - name: Build the Super-agent file dependency
-        run: |
-          npm ci --prefix ../superagent --no-fund --no-audit
-          npm run build --prefix ../superagent
-      - run: npm ci --no-fund --no-audit
+        run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
       - run: npm run dist
       - name: Record the Windows x64 preview candidate
         shell: pwsh
@@ -413,6 +456,18 @@ jobs:
           foreach ($file in ($env:KEPT_FILES -split '\|')) {
             if ((Get-Content -LiteralPath $file -Raw).Trim() -ne 'kept') { throw "Uninstall changed $file" }
           }
+      - name: Keep the tested Windows installer
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DS-SuperAgent-win-x64-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            app/dist-pack/DS-SuperAgent-*-win-x64.exe
+            app/dist-pack/DS-SuperAgent-*-win-x64.exe.blockmap
+            app/dist-pack/latest.yml
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
 
   app-package-macos:
     name: Desktop app package (macOS ${{ matrix.arch }})
@@ -441,11 +496,14 @@ jobs:
           cache-dependency-path: |
             app/package-lock.json
             superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
       - name: Build the Super-agent file dependency
-        run: |
-          npm ci --prefix ../superagent --no-fund --no-audit
-          npm run build --prefix ../superagent
-      - run: npm ci --no-fund --no-audit
+        run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
       - run: npm run dist
         env:
           # Ad-hoc identity '-' uses no certificate or secret, so PR signing is safe; otherwise electron-builder skips signing and leaves an unsealed bundle.
@@ -470,6 +528,15 @@ jobs:
           file -b "$exe" | grep -F "$expected"
           node scripts/check-packed.mjs "$exe"
           node scripts/check-update.mjs "$exe" 99.0.0
+      - name: Keep the tested macOS zip
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DS-SuperAgent-mac-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: app/dist-pack/DS-SuperAgent-*-mac-${{ matrix.arch }}.zip
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
 
   app-package-linux:
     name: Desktop app package (Linux x64)
@@ -492,11 +559,14 @@ jobs:
           cache-dependency-path: |
             app/package-lock.json
             superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
       - name: Build the Super-agent file dependency
-        run: |
-          npm ci --prefix ../superagent --no-fund --no-audit
-          npm run build --prefix ../superagent
-      - run: npm ci --no-fund --no-audit
+        run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
       - run: npm run dist
       - name: Check the packages
         run: |
@@ -544,6 +614,18 @@ jobs:
         run: |
           sudo apt-get remove -y ds-superagent
           test ! -e "/opt/DS SuperAgent/ds-superagent"
+      - name: Keep the tested Linux packages
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DS-SuperAgent-linux-x64-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            app/dist-pack/DS-SuperAgent-*-linux-x86_64.AppImage
+            app/dist-pack/DS-SuperAgent-*-linux-amd64.deb
+            app/dist-pack/latest-linux.yml
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
 
   docker:
     name: Docker startup and data migration
@@ -568,7 +650,7 @@ jobs:
       - run: docker build -f docker/Dockerfile -t ds-superagent:test .
       - run: node docker/test.mjs ds-superagent:test
       - name: Publish the tested image
-        if: github.event_name == 'push' && github.repository == 'IceFireIcer/DS-SuperAgent'
+        if: github.event_name == 'push' && github.ref_name == 'main' && github.repository == 'IceFireIcer/DS-SuperAgent'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_ACTOR: ${{ github.actor }}
@@ -618,3 +700,27 @@ jobs:
           RESULT_APP_PACKAGE_LINUX: ${{ needs.app-package-linux.result }}
           RESULT_DOCKER: ${{ needs.docker.result }}
         run: node scripts/check-ci-result.mjs
+      - name: Write the validation record
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir -p test-evidence
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | {name: .name, conclusion: .conclusion}]')"
+          jq -n \
+            --arg commitSha "$CANDIDATE_SHA" \
+            --argjson runId "$GITHUB_RUN_ID" \
+            --arg runUrl "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --argjson jobs "$jobs" \
+            '{validated: true, commitSha: $commitSha, runId: $runId, runUrl: $runUrl, jobs: $jobs}' \
+            > test-evidence/validation.json
+      - name: Keep the validation record
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DS-SuperAgent-test-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: test-evidence/validation.json
+          retention-days: 14
+          if-no-files-found: error

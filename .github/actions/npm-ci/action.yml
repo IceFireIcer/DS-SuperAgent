@@ -1,0 +1,28 @@
+name: npm ci
+description: Install npm dependencies with bounded retries for transient registry failures.
+inputs:
+  directory:
+    description: Package directory to install, relative to the workspace root.
+    required: true
+  skip-electron:
+    description: Set to true to skip the Electron binary download.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        NPM_CI_DIRECTORY: ${{ inputs.directory }}
+        ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ inputs.skip-electron }}
+      run: |
+        cd "${GITHUB_WORKSPACE:-.}/$NPM_CI_DIRECTORY"
+        for attempt in 1 2 3; do
+          if npm ci --no-fund --no-audit; then
+            exit 0
+          fi
+          echo "npm ci attempt $attempt failed; retrying after a short delay."
+          sleep 20
+        done
+        echo "npm ci failed after 3 attempts." >&2
+        exit 1

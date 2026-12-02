@@ -1,60 +1,65 @@
-import { createElement as h } from 'react'
+import { createElement as h, useLayoutEffect, useRef } from 'react'
 import { t } from './i18n.js'
-import { BotMark } from './mark.js'
+import { ProductChatRow } from './product-chat.js'
 import { roleName } from './roles.js'
-import { workStatusCopy, workStatusMark } from './work-feedback.js'
+import { workStatusCopy } from './work-feedback.js'
 
-const markState = status => status === 'routing' ? 'orbit'
-  : status === 'accepted' || status === 'rejected' ? 'idle' : workStatusMark(status)
-
-export function RouterOverview({ overview, onOpen, onBack }) {
-  return h('section', { className: 'bt-observation bt-router-overview', 'aria-label': t('Router overview') },
-    h('header', { className: 'bt-observation-header' },
-      h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, t('Back to Main')),
-      h('div', { className: 'bt-observation-heading' },
-        h('span', { className: 'bt-observation-role' }, roleName('router')),
-        h('strong', null, t('Router overview'))),
-      h('span', { className: 'bt-observation-readonly' }, t('Read-only'))),
-    h('div', { className: 'bt-observation-body' },
-      h('div', { className: 'bt-observation-content' },
-        h('div', { className: 'bt-observation-summary' }, h('div', null,
-          h('p', { className: 'bt-observation-status', role: 'status' }, workStatusCopy(overview.status)),
-          h('p', null, t('{routing} routing · {accepted} accepted · {total} WorkBriefs',
-            { routing: overview.routingCount, accepted: overview.acceptedCount, total: overview.total })))),
-        h('section', { className: 'bt-router-overview-list', 'aria-label': t('WorkBriefs') },
-          h('h2', null, t('WorkBriefs')),
-          overview.items.length ? overview.items.map(item => h('button', {
-            key: item.workBriefId,
-            type: 'button',
-            className: 'bt-router-brief',
-            'data-router-brief': item.workBriefId,
-            'aria-label': `${item.title}, ${workStatusCopy(item.status)}`,
-            onClick: () => onOpen(item),
-          },
-          h('span', { className: 'bt-router-brief-mark' },
-            h(BotMark, { bot: { id: `router:${item.workBriefId}` }, size: 28, state: markState(item.status) })),
-          h('span', { className: 'bt-router-brief-copy' },
-            h('span', { className: 'bt-router-brief-head' },
-              h('strong', null, item.title),
-              h('span', null, workStatusCopy(item.status))),
-            item.summary ? h('span', { className: 'bt-router-brief-detail' }, t(item.summary)) : null,
-            item.nextStep ? h('span', { className: 'bt-router-brief-next' },
-              `${t('Next step')}: ${t(item.nextStep)}`) : null)))
-            : h('p', { className: 'bt-empty' }, t('No WorkBriefs yet.'))))))
+function roleMessages(card, observation) {
+  if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time)
+  // Older Hosts expose the assignment and verified result as facts. Session events include private model input echoes.
+  const rows = []
+  const goal = observation?.title ?? card.title
+  if (goal) rows.push({ id: 'assignment', from: card.role === 'worker' ? 'router' : 'main', to: card.role, text: goal })
+  const result = card.role === 'worker' && observation?.facts?.find(fact => fact.label === 'Result')
+  if (result?.value) rows.push({ id: 'report', from: 'worker', to: 'router', text: result.value })
+  return rows
 }
 
-export const ROUTER_OVERVIEW_CSS = `
-.bt-router-overview-list{display:flex;flex-direction:column;gap:8px}
-.bt-router-overview-list h2{margin:0 0 2px;font-size:13px;line-height:18px}
-.bt-router-brief{display:flex;align-items:flex-start;gap:10px;width:100%;padding:12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
-.bt-router-brief:hover,.bt-router-brief:focus-visible{border-color:var(--bt-accent)}
-.bt-router-brief:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-router-brief-mark{flex:none;display:flex;padding-top:2px}
-.bt-router-brief-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:16px}
-.bt-router-brief-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-.bt-router-brief-head strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:18px;font-weight:500}
-.bt-router-brief-head span{flex:none;color:var(--bt-ink-2);font-size:11px;line-height:16px}
-.bt-router-brief-detail,.bt-router-brief-next{overflow-wrap:anywhere;color:var(--bt-ink-2)}
-.bt-router-brief-next{font-size:11px;line-height:16px}
-@media(max-width:640px){.bt-router-brief-head strong{white-space:normal}}
+export function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onBack, onDetails, dock }) {
+  const role = card.role
+  const rows = roleMessages(card, observation)
+  const scroll = useRef(null)
+  const following = useRef(true)
+  const last = rows.at(-1)?.id
+  useLayoutEffect(() => {
+    if (following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [last])
+  return h('section', { className: `bt-main-conversation bt-observation bt-role-conversation${overview ? ' bt-router-overview' : ''}`, 'aria-label': roleName(role) },
+    h('header', { className: 'bt-main-header' },
+      h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, t('Back to Main')),
+      h('strong', { className: 'bt-observation-role' }, roleName(role)),
+      h('span', { className: 'bt-observation-status', role: 'status' }, observation ? workStatusCopy(observation.status) : card.status ? workStatusCopy(card.status) : t('Ready'),
+        observation?.current === false ? ` · ${t('Historical generation')}` : null),
+      h('span', { className: 'bt-observation-readonly' }, t('Read-only')),
+      observation ? h('button', { type: 'button', className: 'bt-soft', onClick: onDetails }, t('Activity')) : null),
+    overview?.items.length ? h('details', { className: 'bt-role-choices' },
+      h('summary', null, card.title || t('WorkBriefs')),
+      h('div', { className: 'bt-observation-summary' }, t('{routing} routing · {accepted} accepted · {total} WorkBriefs',
+        { routing: overview.routingCount, accepted: overview.acceptedCount, total: overview.total })),
+      overview.items.map(item => h('button', { type: 'button', key: item.id, className: 'bt-soft', 'data-router-brief': item.workBriefId,
+        'aria-pressed': item.workBriefId === card.workBriefId, onClick: () => onBrief(item) }, item.title))) : null,
+    observation?.generations?.length > 1 ? h('details', { className: 'bt-role-choices' }, h('summary', null, t('Assignment generations')),
+      observation.generations.map(g => h('button', { type: 'button', key: g.assignmentId, className: 'bt-soft bt-observation-generation',
+        'aria-current': g.current ? 'true' : undefined, 'aria-pressed': g.generation === observation.generation,
+        disabled: g.generation === observation.generation, onClick: () => onGeneration(g.generation) }, g.generation))) : null,
+    h('div', { className: 'bt-main-history', ref: scroll, onScroll: event => {
+      const node = event.currentTarget
+      following.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80
+    } }, h('div', { className: 'bt-main-messages' },
+      error ? h('p', { role: 'alert', className: 'bt-main-error' }, error) : null,
+      rows.map(row => h('article', { key: row.id, 'data-speaker': roleName(row.from), className: `bt-role-row${row.from === role ? '' : ' bt-role-incoming'}` },
+        h('div', { className: 'bt-role-address' }, roleName(row.from), ' → ', roleName(row.to)),
+        h(ProductChatRow, { kind: row.from === role ? 'bot' : 'user', text: row.text }))),
+      !rows.length && !error ? h('p', { className: 'bt-main-empty' }, t(loading ? 'Loading history…' : 'No messages yet')) : null,
+      observation?.historyStatus === 'missing' ? h('p', { className: 'bt-main-status' }, t('The Session history is missing. Durable work facts remain available.')) : null)),
+    dock)
+}
+
+export const ROLE_CONVERSATION_CSS = `
+.bt-role-conversation>.bt-main-history{flex:1;min-height:0;overflow:auto}
+.bt-role-conversation .bt-observation-role{border:0;padding:0;color:var(--bt-ink);font:inherit;letter-spacing:normal;text-transform:none}
+.bt-role-conversation .bt-role-address{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
+.bt-role-row .bt-product-message{margin:4px 0}.bt-role-incoming .bt-role-address{text-align:right}
+.bt-role-choices{flex:none;max-height:28%;overflow:auto;padding:6px 16px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
+.bt-role-choices summary{cursor:pointer}.bt-role-choices button{margin:4px}
 `

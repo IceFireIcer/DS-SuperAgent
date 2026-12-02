@@ -132,10 +132,18 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   assert.equal(initial.header.cwd, root)
 
   const requests = []
+  const input = (id, seq) => ({ type: 'event', event: { type: 'user/message', seq, time: seq, surfaceOp: 'append',
+    data: { id, content: [{ type: 'text', text: '[Work update]\nprivate relay payload' }], source: { kind: 'user' } } } })
+  const human = input('main-input-example', 1)
+  const relay = input('main-update:example:0', 2)
+  const reply = { type: 'event', event: { type: 'assistant/message', seq: 3, time: 3, data: { message: { content: [{ type: 'text', text: 'The report is ready.' }] } } } }
+  const handoff = input('main-source-message:example', 4)
+  handoff.event.data.content = [{ type: 'text', text: 'Internal handoff instructions\n{"sourceEventId":"source-one","text":"Please inspect this file."}' }]
+  const records = [human, relay, reply, handoff, input('main-continue:example:2', 5)]
   const controller = {
     async list() { return { items: [{ sessionId: 'unrelated' }, { sessionId: mainSessionId }] } },
-    async events(request) { requests.push(request); return { events: [] } },
-    async *follow(request) { requests.push(request); yield { type: 'snapshot', records: [], assistantStream: { revision: 0 } } },
+    async events(request) { requests.push(request); return { records, hasMore: true } },
+    async *follow(request) { requests.push(request); yield { type: 'snapshot', records, assistantStream: { revision: 0 } }; yield relay; yield reply },
     async *control() {
       yield { type: 'baseline', value: { projections: { [mainSessionId]: 'main', unrelated: 'unrelated' } } }
       yield { type: 'projection', sessionId: 'unrelated' }
@@ -158,10 +166,17 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   await assert.rejects(remoteReader.control(signal).next(), denied)
   assert.equal(reads, 0)
   assert.deepEqual(await reader.list({}, signal), { items: [{ sessionId: mainSessionId }] })
-  await reader.events({ address }, signal)
+  const page = await reader.events({ address }, signal)
+  assert.deepEqual(page.records.filter(record => record.event.type === 'user/message').map(record => record.event.data.content[0].text),
+    [human.event.data.content[0].text, 'Please inspect this file.'])
+  assert.deepEqual(page.records.map(record => record.event.seq), [1, 2, 3, 4, 5])
+  assert.equal(page.records[1].event.ignorable, true)
+  assert.equal(page.records[4].event.ignorable, true)
+  assert.equal(JSON.stringify(page.records[1]).includes('private relay payload'), false)
+  assert.deepEqual(page.records[2], reply)
   const follow = { address, assistantStream: true, maxMessages: 24, turnWindow: { minMessages: 8, minTurns: 2 } }
   assert.deepEqual(await Array.fromAsync(reader.follow({ ...follow, activate: true }, signal)), [
-    { type: 'snapshot', records: [], assistantStream: { revision: 0 } },
+    { type: 'snapshot', records: page.records, assistantStream: { revision: 0 } }, page.records[1], reply,
   ])
   assert.deepEqual(requests, [{ address }, follow])
   assert.deepEqual(await Array.fromAsync(reader.control(signal)), [

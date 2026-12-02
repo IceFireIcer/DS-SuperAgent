@@ -33,6 +33,40 @@ const readObservation = payload => {
 const settle = (act, ms = 80) => act(async () => { await delay(ms) })
 const roleCard = (document, role, id) => document.querySelector(`[data-role-card="${role}"]${id ? `[data-card-id="${id}"]` : ''}`)
 
+test('the member dock and sidebar switch the same read-only conversation', async context => {
+  const { act, click, document, fill, requests } = await mountProduct(context, { responses: {
+    'work-members': () => ({ workers: [member] }),
+    'observe-list': () => ({ items: [router, worker] }),
+    'observe-read': payload => payload.observationId === router.id ? { ...readObservation(payload), messages: [
+      { id: 'brief', from: 'main', to: 'router', text: router.title, time: 10 },
+      { id: 'assigned', from: 'router', to: 'worker', text: 'I assigned the report.', time: 11 },
+    ] } : { ...readObservation(payload), messages: [
+      { id: 'assignment', from: 'router', to: 'worker', text: worker.title, time: 10 },
+      { id: 'report', from: 'worker', to: 'router', text: 'The report is ready.', time: 12 },
+    ], events: [{ seq: 2, kind: 'assistant-message', text: 'Current runtime context. Internal recovery instructions.' }] },
+  } })
+  await settle(act)
+  await fill(document.querySelector('#main-message'), 'Remember this draft')
+  const dock = role => document.querySelector(`.bt-work-members button[data-role-target="${role}"]`)
+  for (const [role, sender, reply] of [['router', 'Main', 'I assigned the report.'], ['worker', 'Router', 'The report is ready.']]) {
+    assert.ok(dock(role), `the ${role} dock control exists`)
+    await click(dock(role))
+    await settle(act)
+    const chat = document.querySelector('.bt-role-conversation')
+    assert.ok(chat)
+    assert.equal(chat.querySelector('[data-speaker]')?.dataset.speaker, sender)
+    assert.match(chat.querySelector('.bt-product-message-user').textContent, /Prepare the report/u)
+    assert.equal(chat.querySelector('.bt-product-message-bot').textContent, reply)
+    assert.deepEqual([...chat.querySelectorAll('.bt-product-message')].map(row => row.textContent), [worker.title, reply])
+    assert.equal(dock(role).getAttribute('aria-current'), 'page')
+    assert.equal(roleCard(document, role).getAttribute('aria-current'), 'page')
+    assert.equal(document.querySelector('#main-message, .bt-work-stop, .bt-q-submit'), null)
+  }
+  await click(dock('main'))
+  assert.equal(document.querySelector('#main-message').value, 'Remember this draft')
+  assert.equal(requests.some(({ endpoint }) => ['send', 'work-stop', 'work-answer', 'work-retry'].includes(endpoint)), false)
+})
+
 test('role cards open read-only observations and Main keeps its draft', async context => {
   const { act, click, document, fill, requests, window } = await mountProduct(context, {
     responses: {
@@ -138,12 +172,13 @@ test('the narrow sidebar keeps the same role cards and opens a read-only view', 
   assert.equal(document.querySelector('#main-message'), null)
 })
 
-test('an active Worker assignment resolves its observation when opened', async context => {
+test('an active Worker resolves a legacy observation and displays its verified result', async context => {
   const { act, click, document } = await mountProduct(context, {
     responses: {
       'work-members': () => ({ workers: [member] }),
       'observe-list': payload => ({ items: payload.query ? [worker] : [] }),
-      'observe-read': readObservation,
+      'observe-read': payload => ({ ...readObservation(payload), facts: [{ label: 'Result', value: 'Report delivered.' }],
+        events: [{ seq: 2, kind: 'assistant-message', text: 'Internal runtime echo.' }] }),
     },
   })
   await settle(act)
@@ -152,6 +187,8 @@ test('an active Worker assignment resolves its observation when opened', async c
   await click(card)
   await settle(act)
   assert.equal(document.querySelector('.bt-observation-role').textContent, 'Worker')
+  assert.deepEqual([...document.querySelectorAll('.bt-role-conversation .bt-product-message')].map(row => row.textContent),
+    [worker.title, 'Report delivered.'])
   assert.equal(document.querySelector('#main-message'), null)
 })
 
@@ -208,6 +245,7 @@ test('the Router card groups WorkBriefs and opens one scoped routing record read
   assert.equal(roleCard(document, 'router').getAttribute('aria-current'), 'page')
   assert.match(document.querySelector('.bt-observation-summary').textContent, /1 routing · 1 accepted/u)
 
+  await click(document.querySelector('.bt-role-choices summary'))
   const brief = document.querySelector('[data-router-brief="brief-two"]')
   assert.equal(brief.tagName, 'BUTTON')
   assert.equal(brief.getAttribute('type'), 'button')
@@ -218,6 +256,7 @@ test('the Router card groups WorkBriefs and opens one scoped routing record read
   assert.equal(document.querySelector('.bt-observation-role').textContent, 'Router')
   assert.equal(document.querySelector('#main-message'), null)
   assert.equal(requests.findLast(({ endpoint }) => endpoint === 'observe-read').payload.observationId, 'router-two')
+  await click([...document.querySelectorAll('.bt-role-conversation header button')].find(button => button.textContent === 'Activity'))
   await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Back to Router'))
   assert.ok(document.querySelector('.bt-router-overview'))
   await click(roleCard(document, 'main'))

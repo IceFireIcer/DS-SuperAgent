@@ -46,7 +46,7 @@ import { ProductBrowserSettings, ProductBrowserPluginSettings, PRODUCT_BROWSER_C
 import { ProductExecutionSettings, PRODUCT_EXECUTION_CSS } from './product-execution.js'
 import { ProductWorkView } from './product-work-view.js'
 import { RoleCards, ROLE_CARDS_CSS } from './role-cards.js'
-import { RouterOverview, ROUTER_OVERVIEW_CSS } from './router-overview.js'
+import { RoleConversation, ROLE_CONVERSATION_CSS } from './router-overview.js'
 import { ProductOperationsSettings, PRODUCT_OPERATIONS_CSS } from './product-operations.js'
 import { USAGE_HEATMAP_CSS } from './usage-heatmap.js'
 import { PRODUCT_SETTINGS_CSS } from './product-settings-css.js'
@@ -122,6 +122,7 @@ export function applyProduct(ctx) {
     observationCursor: null,
     observationQuery: '',
     selectedObservation: null,
+    roleTarget: null,
     observationReturn: null,
     observationGeneration: null,
     observation: null,
@@ -198,7 +199,7 @@ export function applyProduct(ctx) {
     return boardFlight
   }
 
-  function BoardSurface({ dock = false }) {
+  function BoardSurface({ dock = false, readOnly = false }) {
     const state = useView()
     const instanceId = state.binding?.instanceId
     useEffect(() => {
@@ -218,16 +219,40 @@ export function applyProduct(ctx) {
       return result
     } : undefined
     const workers = new Map(state.workerMembers.map(worker => [worker.sessionId, worker]))
-    const questions = dock ? state.works.map(work => ({ goal: work.brief.goal, question: work.control })) : state.boardItems ?? []
-    for (const { goal, question } of questions) {
+    const questions = dock ? state.works.map(work => ({ goal: work.brief.goal, ticketId: work.control?.ticketId, question: work.control })) : state.boardItems ?? []
+    for (const { goal, ticketId, question } of questions) {
       const attention = question?.attention
       if (attention?.status === 'waiting' && attention.sessionId && !workers.get(attention.sessionId)?.item?.stop) {
-        workers.set(attention.sessionId, { sessionId: attention.sessionId, state: 'waiting', item: { goal } })
+        workers.set(attention.sessionId, { sessionId: attention.sessionId, state: 'waiting', item: { goal, ticketId } })
       }
     }
-    const members = h(WorkMemberDock, { workers: [...workers.values()], mainHealth: state.health,
+    const cards = projectRoleCards({ observations: state.roleObservations, works: state.works, workerMembers: state.workerMembers })
+    const workerCards = [...cards.active, ...cards.history].filter(card => card.role === 'worker')
+    const membersByTicket = new Map()
+    for (const member of workers.values()) {
+      const ticketId = member.item?.ticketId ?? workerCards.find(card => card.observation?.sessionId === member.sessionId)?.ticketId
+      if (ticketId) membersByTicket.set(ticketId, { ...member, item: { ...member.item, ticketId } })
+      else membersByTicket.set(member.sessionId, member)
+    }
+    for (const card of workerCards) {
+      const member = membersByTicket.get(card.ticketId)
+      if (member) {
+        membersByTicket.set(card.ticketId, { ...member, state: card.status, item: { ...member.item, goal: card.title,
+          stop: card.status === 'running' ? member.item.stop : undefined } })
+      } else if (cards.active.includes(card) || card.id === state.roleTarget?.id) {
+        membersByTicket.set(card.ticketId, { sessionId: card.id, state: card.status, item: { ticketId: card.ticketId, goal: card.title } })
+      }
+    }
+    const members = h(WorkMemberDock, { workers: [...membersByTicket.values()], mainHealth: state.health,
+      selectedId: state.roleTarget?.id ?? (state.route === 'main' ? 'main' : null),
+      onOpen: (role, item, sessionId) => {
+        if (role === 'main') shellActions.openMain()
+        else if (role === 'router') openRouterOverview()
+        else shellActions.openRoleCard(workerCards.find(card => item?.ticketId ? card.ticketId === item.ticketId : card.observation?.sessionId === sessionId)
+          ?? { id: `worker:${item?.ticketId ?? sessionId}`, role, ticketId: item?.ticketId, sessionId, title: item?.goal })
+      },
       routing: state.works.some(work => work.receipt?.status === 'routing'), activeTurn: state.activeTurn,
-      execute: dock ? execute : undefined })
+      execute: dock && !readOnly ? execute : undefined })
     if (dock) return members
     return h(WorkBoard, { items: state.boardItems, error: state.boardError, execute, members, renderQuestion: item => item.question
       && h(MainWorkCard, { key: `${item.question.attention.id}:${item.question.attention.version}`, questionOnly: true,
@@ -428,8 +453,8 @@ export function applyProduct(ctx) {
   const loadObservation = async (binding, item, { reset = false, older = false } = {}) => {
     const current = view.getSnapshot()
     if (!item) return
-    if (!reset && !older && current.observation?.hasMore) return
-    const after = reset ? undefined : older || !current.observation?.hasMore ? current.observation?.next : undefined
+    if (!reset && !older && current.observation?.hasMore && !current.roleTarget) return
+    const after = reset ? undefined : current.observation?.next
     const request = ++observationRequest
     try {
       if (reset) view.set(state => ({ ...state, observationLoading: true, observationError: null }))
@@ -441,14 +466,14 @@ export function applyProduct(ctx) {
       view.set(state => {
         if (reset) return { ...state, observation: detail, observationLoading: false, observationError: null,
           observationDetail: null, observationDetailLoading: false, observationDetailError: null }
-        if (!state.observation) return { ...state, observation: detail, observationLoading: false, observationError: null }
+        if (!state.observation || state.roleTarget) return { ...state, observation: detail, observationLoading: false, observationError: null }
         const events = new Map(state.observation.events.map(event => [event.seq, event]))
         for (const event of detail.events) events.set(event.seq, event)
         return { ...state, observation: { ...detail, events: [...events.values()].sort((left, right) => left.seq - right.seq) },
           observationLoading: false, observationError: null }
       })
     } catch (error) {
-      if (!stopped && request === observationRequest) {
+      if (!stopped && request === observationRequest && view.getSnapshot().selectedObservation?.id === item.id) {
         view.set(state => ({ ...state, observationLoading: false, observationError: error.message }))
       }
     }
@@ -539,7 +564,7 @@ export function applyProduct(ctx) {
       }
       await loadObservations(binding)
       if (view.getSnapshot().observationQuery) await loadRoleObservations(binding)
-      const selected = view.getSnapshot().route === 'observe' ? view.getSnapshot().selectedObservation : null
+      const selected = view.getSnapshot().selectedObservation
       if (selected) await loadObservation(binding, selected)
     } catch (error) {
       if (!stopped) view.set(state => ({ ...state, error: error.message }))
@@ -1372,7 +1397,7 @@ export function applyProduct(ctx) {
               await loadEarlierMessages(state.binding)
             } }, state.messagesLoading ? t('Loading…') : t('Load earlier messages')) : null,
           state.messages.length === 0 ? h('p', { className: 'bt-main-empty' }, t('What would you like to discuss?')) : null,
-          state.messages.map(message => h('div', { key: message.id },
+          state.messages.filter(message => !(message.role === 'system' && message.id.startsWith('main-session-rollover:'))).map(message => h('div', { key: message.id },
             message.role === 'system'
               ? h('div', { className: 'bt-main-system-fact', role: 'status' },
                 h('span', null, t('System fact')), h('p', null, message.text))
@@ -2024,7 +2049,7 @@ export function applyProduct(ctx) {
       h('header', { className: 'bt-main-header' }, h(Header),
         h('button', { type: 'button', className: 'bt-soft', onClick: shellActions.openMain }, roleName('main'))),
       h(BoardSurface))
-    if (state.route === 'router') return h(RouterOverviewView, { onBack: shellActions.openMain })
+    if (state.roleTarget) return h(RoleConversationView)
     return state.route === 'observe' ? h(ObservationConversation) : h(MainConversation)
   }
 
@@ -2075,16 +2100,16 @@ export function applyProduct(ctx) {
     const instanceId = state.binding?.instanceId
     useEffect(() => {
       if (!instanceId) return
-      if (view.getSnapshot().route !== 'router') view.set(current => ({ ...current, route: 'observe' }))
+      if (!view.getSnapshot().roleTarget) view.set(current => ({ ...current, route: 'observe' }))
       return () => {
         if (ctx.layout.panelInfo.getSnapshot().activePanelId !== 'superagent-activity') {
-          view.set(current => ({ ...current, route: 'main' }))
+          view.set(current => ({ ...current, ...noObservationState(), route: 'main' }))
         }
       }
     }, [instanceId])
     if (!instanceId) return null
-    return state.route === 'router'
-      ? h(RouterOverviewView, { onBack: () => openView('chat', '') })
+    return state.roleTarget
+      ? h(RoleConversationView)
       : h(ObservationConversation, { onBack: () => openView('chat', '') })
   }
 
@@ -2260,8 +2285,8 @@ export function applyProduct(ctx) {
     return h(ClassicReturn, { wide, onReturn: () => void setSurface('product'), busy: state.surfaceChanging })
   }
 
-  const noObservationState = () => ({ selectedObservation: null, observationReturn: null,
-    observationGeneration: null, observation: null, observationError: null,
+  const noObservationState = () => ({ selectedObservation: null, roleTarget: null, observationReturn: null,
+    observationGeneration: null, observation: null, observationError: null, observationLoading: false,
     observationDetail: null, observationDetailError: null })
   const observationView = (item, returnTo = null) => ({ ...noObservationState(), route: 'observe',
     selectedObservation: item ?? null, observationReturn: returnTo, observationGeneration: item?.generation ?? null })
@@ -2273,9 +2298,9 @@ export function applyProduct(ctx) {
   }
   const openRouterOverview = () => {
     const state = view.getSnapshot()
-    view.set(current => ({ ...current, ...noObservationState(), route: 'router' }))
-    if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel('superagent-activity')
-    if (state.binding) void loadRoleObservations(state.binding)
+    const overview = projectRouterOverview({ observations: state.roleObservations, works: state.works })
+    const item = overview.items.find(entry => entry.workBriefId === state.selectedObservation?.workBriefId) ?? overview.items[0]
+    shellActions.openRoleCard({ ...item, role: 'router', id: 'router' })
   }
   const openActivity = () => {
     const state = view.getSnapshot()
@@ -2295,22 +2320,25 @@ export function applyProduct(ctx) {
     openClassic() { void setSurface('classic') },
     openActivity,
     openRoleCard(card) {
-      if (card?.role === 'router') { openRouterOverview(); return }
-      if (card?.observation) { openObservation(card.observation); return }
       const state = view.getSnapshot()
-      const query = card?.ticketId ?? card?.workBriefId
-      if (!state.binding || !query) { openActivity(); return }
-      view.set(current => ({ ...current, ...observationView(null) }))
+      const item = card.observation
+      view.set(current => ({ ...current, ...observationView(item), roleTarget: card, route: card.role === 'router' ? 'router' : 'observe' }))
       if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel('superagent-activity')
+      if (!state.binding) return
+      if (item) { void loadObservation(state.binding, item, { reset: true }); return }
+      const query = card.ticketId ?? card.workBriefId ?? card.sessionId
+      if (!query) return
       void productCall('observe-list', { instanceId: state.binding.instanceId, query, limit: 100 })
         .then(page => {
+          if (stopped || view.getSnapshot().roleTarget !== card) return
           const item = page.items.find(candidate => candidate.role === card.role
-            && (card.ticketId ? candidate.ticketId === card.ticketId : candidate.workBriefId === card.workBriefId))
-          if (item) openObservation(item)
+            && (card.ticketId ? candidate.ticketId === card.ticketId : card.workBriefId ? candidate.workBriefId === card.workBriefId : candidate.sessionId === card.sessionId))
+          if (item) shellActions.openRoleCard({ ...card, id: roleCardIdForObservation(item), title: item.title,
+            workBriefId: item.workBriefId, ticketId: item.ticketId, observation: item })
           else view.set(current => ({ ...current, observationError: t(card.role === 'router'
             ? 'Router activity is unavailable.' : 'Worker activity is unavailable.') }))
         })
-        .catch(error => view.set(current => ({ ...current, observationError: error.message })))
+        .catch(error => { if (!stopped && view.getSnapshot().roleTarget === card) view.set(current => ({ ...current, observationError: error.message })) })
     },
     openSettings(settingsPage = 'overview', { nativeModels = false, trigger = document.activeElement, modelGuide = false } = {}) {
       const state = view.getSnapshot()
@@ -2334,30 +2362,28 @@ export function applyProduct(ctx) {
     const state = useView()
     const roleCards = projectRoleCards({ observations: state.roleObservations, works: state.works,
       workerMembers: state.workerMembers })
-    const selectedId = state.route === 'router' ? 'router' : roleCardIdForObservation(state.selectedObservation)
+    const selectedId = state.roleTarget?.id ?? roleCardIdForObservation(state.selectedObservation)
     return h(RoleCards, { ...roleCards, wide, selectedId,
       onOpen: card => shellActions.openRoleCard(card) })
   }
-  function RouterOverviewView({ onBack }) {
+  function RoleConversationView() {
     const state = useView()
-    const overview = projectRouterOverview({ observations: state.roleObservations, works: state.works })
-    const open = item => {
-      if (item.observation) {
-        openObservation(item.observation, { returnTo: 'router' })
-        return
-      }
-      if (!state.binding) return
-      void productCall('observe-list', { instanceId: state.binding.instanceId,
-        query: item.workBriefId, limit: 100 })
-        .then(page => {
-          const observation = page.items.find(candidate => candidate.role === 'router'
-            && candidate.workBriefId === item.workBriefId)
-          if (observation) openObservation(observation, { returnTo: 'router' })
-          else reportError(t('Router activity is unavailable.'))
-        })
-        .catch(reportError)
-    }
-    return h(RouterOverview, { overview, onOpen: open, onBack })
+    const card = state.roleTarget
+    const overview = card?.role === 'router' ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null
+    const first = overview?.items[0]
+    useEffect(() => {
+      if (card && !card.workBriefId && card.role === 'router' && first) shellActions.openRoleCard({ ...first, role: 'router', id: 'router' })
+    }, [card, first?.workBriefId])
+    if (!card) return null
+    return h(RoleConversation, { key: `${card.id}:${card.workBriefId ?? ''}:${state.observationGeneration ?? ''}`, card,
+      observation: state.observation, overview, loading: state.observationLoading, error: state.observationError,
+      onBrief: item => shellActions.openRoleCard({ ...item, role: 'router', id: 'router' }),
+      onGeneration: generation => {
+        view.set(current => ({ ...current, observationGeneration: generation, observation: null }))
+        void loadObservation(state.binding, state.selectedObservation, { reset: true })
+      },
+      onDetails: () => openObservation(state.selectedObservation, { returnTo: card.role === 'router' ? 'router' : null }),
+      onBack: shellActions.openMain, dock: h(BoardSurface, { dock: true, readOnly: true }) })
   }
   const shellSteps = []
   const { Header, closeOverlays, reportError } = installProductShell(ctx, { actions: shellActions, Overlay,
@@ -2370,7 +2396,7 @@ export function applyProduct(ctx) {
       const state = useView()
       const lastReply = state.messages.findLast(message => message.role === 'main')
       const question = state.works.find(work => work.control?.attention?.status === 'waiting')
-      const roleActive = state.route === 'router'
+      const roleActive = Boolean(state.roleTarget)
         || state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
       return { observing: state.route === 'observe' || state.route === 'router',
         activity: state.route === 'observe' && !roleActive, roleActive,
@@ -2385,7 +2411,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_CARDS_CSS + ROUTER_OVERVIEW_CSS + MAIN_VOICE_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, 'main')]
   if (!nativeSession) conversationSteps.push(() => register('main.conversation', ProductSurface))
   else {
     conversationSteps.push(() => installMainCells(ctx), () => register('conversation.header.leading', NativeMainActions))
@@ -2396,7 +2422,7 @@ export function applyProduct(ctx) {
     () => register('conversation.chat.turnTail', NativeTurnCards, { id: 'superagent-cards', order: 900 }),
     () => register('conversation.view', NativeActivity, { id: 'superagent-activity', order: 30, label: t('Activity') }),
     () => register('conversation.view', BoardSurface, { id: 'superagent-work', order: 31, label: t('Work') }),
-    () => register('main', () => h(ObservationConversation, { onBack: shellActions.openMain }), { key: 'superagent-activity' }))
+    () => register('main', () => useView().roleTarget ? h(RoleConversationView) : h(ObservationConversation, { onBack: shellActions.openMain }), { key: 'superagent-activity' }))
     conversationSteps.push(() => {
       let sessionId
       let fallback

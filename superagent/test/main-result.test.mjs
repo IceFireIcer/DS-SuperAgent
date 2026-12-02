@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -21,9 +21,11 @@ test('a busy Main cannot release the Worker result and a superseded report disca
   const directory = await mkdtemp(join(tmpdir(), 'main-result-boundary-'))
   const root = join(directory, 'workspace')
   await mkdir(root)
+  await writeFile(join(root, 'note.txt'), 'checked')
   let releaseMain
   const gate = new Promise(resolve => { releaseMain = resolve })
   let mainStarted = false
+  let notificationToolResult
   const respond = options => {
     const text = lastUserText(options)
     const calls = completedToolCount(options)
@@ -32,19 +34,23 @@ test('a busy Main cannot release the Worker result and a superseded report disca
       if (text.startsWith('[Work update]')) return (async function* () {
         const notification = JSON.parse(text.split('\n').at(-1))
         if (notification.outcome?.status === 'success') {
+          if (calls === 0) {
+            yield* toolResponse('delegate_work', { goal: 'Accidental duplicate' }, 'notification-delegation')
+            return
+          }
+          notificationToolResult = options.messages.findLast(message => message.role === 'tool')?.content
           mainStarted = true
           await gate
         }
         yield* textResponse('Main reviewed the result.')
       })()
       return calls === 0 ? toolResponse('delegate_work', {
-        goal: 'Write and verify note.txt.', constraints: 'Stay in the workspace.', acceptanceCriteria: 'Read back the note.',
+        goal: 'Inspect note.txt.', constraints: 'Read only.', acceptanceCriteria: 'Report the observed text.',
       }) : textResponse('Work accepted.')
     }
     const next = [
-      ['write_file', { path: 'note.txt', text: 'checked' }],
       ['read_file', { path: 'note.txt' }],
-      ['report_ready', { result: 'Worker finished note.txt.', evidence: 'Read back note.txt.', artifacts: 'note.txt' }],
+      ['report_ready', { result: 'The note contains checked.', evidence: 'Read note.txt and observed checked.' }],
     ][calls]
     return next ? toolResponse(next[0], next[1], `worker-${calls}`) : textResponse('Finished.')
   }
@@ -69,13 +75,17 @@ test('a busy Main cannot release the Worker result and a superseded report disca
   })
   await engine.openMain({ instanceId: 'personal' })
   engine.effects.start()
-  await engine.sendMainMessage({ instanceId: 'personal', commandId: 'work', text: 'Create a verified note.' })
+  await engine.sendMainMessage({ instanceId: 'personal', commandId: 'work', text: 'Read the note and tell me what it contains.' })
   await until(() => mainStarted)
+  assert.match(JSON.stringify(notificationToolResult), /createdNewWork/u)
+  assert.equal((await engine.getMainConversation({ instanceId: 'personal' })).works.length, 1)
   const work = (await engine.getMainConversation({ instanceId: 'personal' })).works[0]
   const ticketId = work.receipt.ticketId
   assert.equal((await engine.conversation(ticketId)).messages.some(message => message.purpose === 'result'), false)
   await storage.transaction('personal', async tx => {
     const report = await tx.get('report', ticketId)
+    assert.deepEqual(report.artifacts, [])
+    assert.deepEqual(report.toolFacts.map(fact => [fact.tool, fact.outcome]), [['read_file', 'success']])
     await tx.replace('report', ticketId, { ...report, id: `${report.id}:superseded` })
   })
   releaseMain()

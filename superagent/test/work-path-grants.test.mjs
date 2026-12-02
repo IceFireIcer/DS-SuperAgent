@@ -307,6 +307,7 @@ test('a waiting Worker can obtain and use a path grant from the exact approval a
   assert.equal(conversation.attention.pathGrantApproval, 'Allow this path access')
   assert.match(conversation.attention.question, /write:/u)
   assert.match(conversation.attention.question, /note\.txt/u)
+  const firstQuestion = conversation.attention.question
 
   await engine.answerMainAttention({ instanceId: 'personal', commandId: 'deny-path-write',
     workItemId: work.brief.workItemId, ticketId, expectedGeneration: conversation.assignments[0].generation,
@@ -321,6 +322,7 @@ test('a waiting Worker can obtain and use a path grant from the exact approval a
   assert.equal(await readFile(externalFile, 'utf8'), 'readable\n')
   assert.equal(await readFile(join(root, 'after-refusal.txt'), 'utf8'), 'unrelated work continued\n')
   conversation = await engine.conversation(ticketId)
+  const secondQuestion = conversation.attention.question
 
   await engine.answerMainAttention({ instanceId: 'personal', commandId: 'approve-path-write',
     workItemId: work.brief.workItemId, ticketId, expectedGeneration: conversation.assignments[0].generation,
@@ -338,4 +340,12 @@ test('a waiting Worker can obtain and use a path grant from the exact approval a
   assert.deepEqual(conversation.attention.approvedPathGrants, [{ path: externalFile, operations: ['read', 'write'] }])
   history = await engine.getMainConversation({ instanceId: 'personal' })
   assert.deepEqual(history.works[0].brief.pathGrants, [{ path: externalFile, operations: ['read', 'write'] }])
+  const worker = (await engine.getWorkObservations({ instanceId: 'personal', query: ticketId })).items.find(item => item.role === 'worker')
+  const chat = await engine.readWorkObservation({ instanceId: 'personal', observationId: worker.id, generation: worker.generation })
+  assert.deepEqual(chat.messages.map(({ from, to, text }) => [from, to, text]), [
+    ['router', 'worker', work.brief.goal],
+    ['worker', 'main', firstQuestion], ['main', 'worker', 'Not now'],
+    ['worker', 'main', secondQuestion], ['main', 'worker', 'Allow this path access'],
+    ['worker', 'router', 'The approved external write completed in the original Ticket.'],
+  ])
 })

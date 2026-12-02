@@ -1,9 +1,9 @@
-name: Release
+name: Release promotion
 
-# Rolling releases start from main and optionally merge dev. The daily run at 04:00 UTC (12:00 UTC+8)
-# first checks main for commits since the last published scheduled release. The pipeline selects a
-# version, builds the desktop packages, publishes ds-superagent to npm, and publishes the GitHub
-# release. Manual runs can force a patch/minor/major bump or skip merging dev.
+# A release promotes the exact commit validated by a dev -> main pull request. The pull-request
+# run keeps the tested Windows, macOS, Linux and npm packages as artifacts. This workflow downloads
+# that matrix, records the release version, attaches the packages to a draft release, publishes npm,
+# and only then makes the GitHub release public.
 #
 # npm Trusted Publishing: npm trusts this workflow through GitHub's OIDC token, so the repository
 # keeps no npm token and every version gets a provenance statement. Configure it once on npmjs.com:
@@ -11,29 +11,19 @@ name: Release
 # repository DS-SuperAgent, workflow release.yml, no environment.
 
 on:
-  schedule:
-    # GitHub schedules use UTC. 04:00 UTC is 12:00 in UTC+8.
-    - cron: '0 4 * * *'
   workflow_dispatch:
     inputs:
-      bump:
-        description: Version bump policy
-        type: choice
-        options: [auto, patch, minor, major]
-        default: auto
-      sync_dev:
-        description: Merge origin/dev into main before releasing
-        type: boolean
-        default: true
-      dry_run:
-        description: Compute the next version without pushing, tagging or publishing
-        type: boolean
-        default: false
+      pr:
+        description: The merged dev -> main pull request whose validated artifacts to promote
+        type: number
+        required: true
 
 permissions:
+  actions: read
   contents: write
   id-token: write
   packages: write
+  pull-requests: read
 
 concurrency:
   group: release
@@ -41,14 +31,14 @@ concurrency:
 
 jobs:
   prepare:
-    name: Prepare rolling release
+    name: Resolve the validated release candidate
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      release: ${{ steps.decision.outputs.release || 'false' }}
       version: ${{ steps.decision.outputs.version }}
       tag: ${{ steps.decision.outputs.tag }}
-      commit: ${{ steps.publish.outputs.commit }}
+      commit: ${{ steps.candidate.outputs.commit }}
+      run_id: ${{ steps.validation.outputs.run-id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,303 +46,224 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           token: ${{ github.token }}
-      - name: Check for new main commits since the last scheduled release
-        id: scheduled-release
-        if: github.event_name == 'schedule'
-        shell: bash
+
+      - name: Resolve the merged pull request
+        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
         run: |
-          last_tag="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -r '
-              flatten
-              | map(select(.draft == false and .prerelease == false
-                  and (.body // "" | split("\n") | index("<!-- release-trigger: schedule -->") != null)))
-              | max_by(.published_at)
-              | .tag_name // empty
-            ')"
-          # v1.0.2 was the last scheduled release before release notes recorded the trigger.
-          if [ -z "$last_tag" ] && git show-ref --verify --quiet refs/tags/v1.0.2; then
-            last_tag=v1.0.2
+          pr="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json baseRefName,headRefName,headRefOid,state,mergedAt)"
+          test "$(printf '%s' "$pr" | jq -r .baseRefName)" = main
+          head_ref="$(printf '%s' "$pr" | jq -r .headRefName)"
+          case "$head_ref" in
+            dev|release/v*) ;;
+            *)
+              echo "::error::Release promotion expects a dev or release/v* pull request, not $head_ref."
+              exit 1
+              ;;
+          esac
+          test "$(printf '%s' "$pr" | jq -r .state)" = MERGED
+          commit="$(printf '%s' "$pr" | jq -r .headRefOid)"
+          test -n "$(printf '%s' "$pr" | jq -r .mergedAt)"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::The pull-request candidate $commit is not in origin/main."
+            exit 1
           fi
-          if [ -z "$last_tag" ]; then exit 0; fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-          new_commits="$(git rev-list --count "refs/tags/$last_tag..HEAD")"
-          if [ "$new_commits" = 0 ]; then
-            echo "No new commits on main since $last_tag. Skipping the scheduled release."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
+      - name: Find the successful validation run and its artifacts
+        id: validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.candidate.outputs.commit }}
+        run: |
+          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --commit "$COMMIT" \
+            --limit 20 --json databaseId,conclusion,event \
+            | jq -r '[.[] | select(.conclusion == "success" and .event == "pull_request")] | sort_by(.databaseId) | last | .databaseId // empty')"
+          if [ -z "$run_id" ]; then
+            echo "::error::No successful DS-SuperAgent CI run exists for $COMMIT."
+            exit 1
           fi
+          artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100")"
+          for name in \
+            "DS-SuperAgent-win-x64-$COMMIT" \
+            "DS-SuperAgent-mac-arm64-$COMMIT" \
+            "DS-SuperAgent-mac-x64-$COMMIT" \
+            "DS-SuperAgent-linux-x64-$COMMIT" \
+            "DS-SuperAgent-npm-package-$COMMIT" \
+            "DS-SuperAgent-test-evidence-$COMMIT"; do
+            printf '%s' "$artifacts" | jq -e --arg name "$name" \
+              '[.artifacts[] | select(.name == $name and .expired == false)] | length == 1' >/dev/null
+          done
+          echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "https://github.com/$GITHUB_REPOSITORY/actions/runs/$run_id"
 
-      - uses: actions/setup-node@v4
-        if: steps.scheduled-release.outputs.skip != 'true'
+      - name: Download the validation record
+        uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: superagent/package-lock.json
+          name: DS-SuperAgent-test-evidence-${{ steps.candidate.outputs.commit }}
+          path: validation-evidence
+          run-id: ${{ steps.validation.outputs.run-id }}
+          github-token: ${{ github.token }}
 
-      - name: Merge dev into main for the rolling release
-        if: steps.scheduled-release.outputs.skip != 'true' && (github.event_name == 'schedule' || inputs.sync_dev)
-        run: |
-          git config user.name 'IceFireIcer'
-          git config user.email '40514884+IceFireIcer@users.noreply.github.com'
-          git fetch origin main dev
-          git merge --no-ff --no-edit origin/dev
-
-      - name: Decide the next version
-        id: decision
-        if: steps.scheduled-release.outputs.skip != 'true'
+      - name: Verify the validation record
         env:
-          BUMP: ${{ inputs.bump || 'auto' }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          COMMIT: ${{ steps.candidate.outputs.commit }}
+          RUN_ID: ${{ steps.validation.outputs.run-id }}
         run: |
-          git config user.name 'IceFireIcer'
-          git config user.email '40514884+IceFireIcer@users.noreply.github.com'
-          last_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
-          echo "Last release tag: ${last_tag:-none}"
-          node scripts/release-version.mjs --from "$last_tag" --bump "$BUMP" > release-decision.json
-          cat release-decision.json
-          node - <<'NODE'
-          const fs = require('node:fs')
-          const decision = JSON.parse(fs.readFileSync('release-decision.json', 'utf8'))
-          const output = process.env.GITHUB_OUTPUT
-          const write = (name, value) => fs.appendFileSync(output, `${name}=${value}\n`)
-          write('version', decision.version)
-          write('tag', `v${decision.version}`)
-          write('release', decision.release && process.env.DRY_RUN !== 'true' ? 'true' : 'false')
-          if (!decision.release) console.log('No changes since the last release tag; skipping this run.')
-          else if (process.env.DRY_RUN === 'true') console.log(`Dry run: would release ${decision.version}.`)
-          NODE
-          if ! grep -q '^release=true$' "$GITHUB_OUTPUT"; then exit 0; fi
+          jq -e --arg commit "$COMMIT" --argjson runId "$RUN_ID" \
+            '.validated == true and .commitSha == $commit and .runId == $runId' \
+            validation-evidence/validation.json >/dev/null
 
-          version="$(node -p "require('./release-decision.json').version")"
-          npm ci --prefix superagent --no-fund --no-audit
-          node scripts/set-release-version.mjs "$version"
-
-      - name: Build and commit the selected version
-        if: steps.decision.outputs.release == 'true'
-        run: |
-          version="$(node -p "require('./superagent/package.json').version")"
-          npm --prefix superagent run build
-          git add superagent/package.json superagent/package-lock.json app/package.json app/package-lock.json superagent/dsh/client.js
-          if git diff --cached --quiet; then
-            echo "The selected version is already present in the release commit."
-          else
-            git commit -m "chore(release): v$version" -m "Rolling release selected from the changes since the previous version."
-          fi
-
-      - name: Push the release commit and open a draft release
-        id: publish
-        if: steps.decision.outputs.release == 'true'
+      - name: Create the draft release
+        id: decision
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.candidate.outputs.commit }}
         run: |
-          version="$(node -p "require('./superagent/package.json').version")"
+          version="$(node -p "require('./app/package.json').version")"
+          test "$(node -p "require('./superagent/package.json').version")" = "$version"
           tag="v$version"
-          commit="$(git rev-parse HEAD)"
-          git push origin HEAD:main
-          last_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$commit^" 2>/dev/null || true)"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::Release tag $tag already exists."
+            exit 1
+          fi
+          last_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$COMMIT^" 2>/dev/null || true)"
           {
             echo "## DS SuperAgent $tag"
             echo
             if [ -n "$last_tag" ]; then
-              git log --format='- %s (%h)' "$last_tag..$commit"
+              git log --format='- %s (%h)' "$last_tag..$COMMIT"
             else
-              git log --format='- %s (%h)' --max-count=50 "$commit"
-            fi
-            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-              echo
-              echo '<!-- release-trigger: schedule -->'
+              git log --format='- %s (%h)' --max-count=50 "$COMMIT"
             fi
           } > release-notes.md
-          gh release create "$tag" --draft --title "$tag" --notes-file release-notes.md --target "$commit"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          gh release create "$tag" --draft --title "$tag" --notes-file release-notes.md --target "$COMMIT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   app-windows:
-    name: Desktop app installer (Windows)
+    name: Promote the tested Windows installer
     needs: prepare
-    if: needs.prepare.outputs.release == 'true'
+    if: needs.prepare.outputs.version != ''
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
-        working-directory: app
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/setup-node@v4
+      - name: Download the tested Windows installer
+        uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            app/package-lock.json
-            superagent/package-lock.json
-      - name: Build the Super-agent file dependency
-        run: |
-          npm ci --prefix ../superagent --no-fund --no-audit
-          npm run build --prefix ../superagent
-      - run: npm ci --no-fund --no-audit
-      - run: npm run dist
-      - name: Check the packaged app
-        env:
-          RELEASE_CANDIDATE_SHA: ${{ needs.prepare.outputs.commit }}
-        run: node scripts/check-packed.mjs
-      - name: Keep the installer for the build record and real-device checks
-        uses: actions/upload-artifact@v4
-        with:
-          name: DS-SuperAgent-win-x64
-          path: app/dist-pack/DS-SuperAgent-*-win-x64.exe
-          retention-days: 7
-          if-no-files-found: error
-          compression-level: 0
-      - name: Attach the installer to the draft release
+          name: DS-SuperAgent-win-x64-${{ needs.prepare.outputs.commit }}
+          path: release-artifacts
+          run-id: ${{ needs.prepare.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Attach the tested installer
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          installer="dist-pack/DS-SuperAgent-$(node -p "require('./package.json').version")-win-x64.exe"
-          gh release upload "$TAG" "$installer" "$installer.blockmap" dist-pack/latest.yml --clobber
+          version="$(node -p "require('./app/package.json').version")"
+          gh release upload "$TAG" \
+            "release-artifacts/DS-SuperAgent-$version-win-x64.exe" \
+            "release-artifacts/DS-SuperAgent-$version-win-x64.exe.blockmap" \
+            release-artifacts/latest.yml --clobber
 
   app-macos:
-    name: Desktop app zip (macOS ${{ matrix.arch }})
+    name: Promote the tested macOS zip (${{ matrix.arch }})
     needs: prepare
-    if: needs.prepare.outputs.release == 'true'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    if: needs.prepare.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: macos-latest }
-          - { arch: x64, runner: macos-26-intel }
-    defaults:
-      run:
-        shell: bash
-        working-directory: app
+          - arch: arm64
+          - arch: x64
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/setup-node@v4
+      - name: Download the tested macOS zip
+        uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            app/package-lock.json
-            superagent/package-lock.json
-      - name: Build the Super-agent file dependency
-        run: |
-          npm ci --prefix ../superagent --no-fund --no-audit
-          npm run build --prefix ../superagent
-      - run: npm ci --no-fund --no-audit
-      - run: npm run dist
-        env:
-          CSC_FOR_PULL_REQUEST: 'true'
-      - name: Check the packaged app
-        env:
-          RELEASE_CANDIDATE_SHA: ${{ needs.prepare.outputs.commit }}
-        run: node scripts/check-packed.mjs
-      - name: Keep the zip for the build record and real-device checks
-        uses: actions/upload-artifact@v4
-        with:
-          name: DS-SuperAgent-mac-${{ matrix.arch }}
-          path: app/dist-pack/DS-SuperAgent-*-mac-${{ matrix.arch }}.zip
-          retention-days: 7
-          if-no-files-found: error
-          compression-level: 0
-      - name: Attach the zip to the draft release
+          name: DS-SuperAgent-mac-${{ matrix.arch }}-${{ needs.prepare.outputs.commit }}
+          path: release-artifacts
+          run-id: ${{ needs.prepare.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Attach the tested zip
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          zip="dist-pack/DS-SuperAgent-$(node -p "require('./package.json').version")-mac-${{ matrix.arch }}.zip"
-          gh release upload "$TAG" "$zip" --clobber
+          version="$(node -p "require('./app/package.json').version")"
+          gh release upload "$TAG" "release-artifacts/DS-SuperAgent-$version-mac-${{ matrix.arch }}.zip" --clobber
 
   app-linux:
-    name: Desktop app packages (Linux x64)
+    name: Promote the tested Linux packages
     needs: prepare
-    if: needs.prepare.outputs.release == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            app/package-lock.json
-            superagent/package-lock.json
-      - name: Build the Super-agent file dependency
-        run: |
-          npm ci --prefix ../superagent --no-fund --no-audit
-          npm run build --prefix ../superagent
-      - run: npm ci --no-fund --no-audit
-      - run: npm run dist
-      - name: Check the packaged app
-        env:
-          RELEASE_CANDIDATE_SHA: ${{ needs.prepare.outputs.commit }}
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          xvfb-run -a node scripts/check-packed.mjs
-      - name: Check the files for the release
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          ls -l "dist-pack/DS-SuperAgent-$version-linux-x86_64.AppImage" "dist-pack/DS-SuperAgent-$version-linux-amd64.deb" dist-pack/latest-linux.yml
-      - name: Keep the packages for the build record and real-device checks
-        uses: actions/upload-artifact@v4
-        with:
-          name: DS-SuperAgent-linux-x64
-          path: |
-            app/dist-pack/DS-SuperAgent-*-linux-x86_64.AppImage
-            app/dist-pack/DS-SuperAgent-*-linux-amd64.deb
-          retention-days: 7
-          if-no-files-found: error
-          compression-level: 0
-      - name: Attach the packages to the draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          gh release upload "$TAG" "dist-pack/DS-SuperAgent-$version-linux-x86_64.AppImage" "dist-pack/DS-SuperAgent-$version-linux-amd64.deb" dist-pack/latest-linux.yml --clobber
-
-  app-build-record:
-    name: Desktop release build record
-    needs: [prepare, app-windows, app-macos, app-linux]
-    if: needs.prepare.outputs.release == 'true' && needs.app-windows.result == 'success' && needs.app-macos.result == 'success' && needs.app-linux.result == 'success'
+    if: needs.prepare.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/setup-node@v4
+      - name: Download the tested Linux packages
+        uses: actions/download-artifact@v4
         with:
-          node-version: 24
-      - name: Collect the platform packages
+          name: DS-SuperAgent-linux-x64-${{ needs.prepare.outputs.commit }}
+          path: release-artifacts
+          run-id: ${{ needs.prepare.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Attach the tested packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          version="$(node -p "require('./app/package.json').version")"
+          gh release upload "$TAG" \
+            "release-artifacts/DS-SuperAgent-$version-linux-x86_64.AppImage" \
+            "release-artifacts/DS-SuperAgent-$version-linux-amd64.deb" \
+            release-artifacts/latest-linux.yml --clobber
+
+  app-build-record:
+    name: Desktop release build record
+    needs: [prepare, app-windows, app-macos, app-linux]
+    if: needs.prepare.outputs.version != '' && needs.app-windows.result == 'success' && needs.app-macos.result == 'success' && needs.app-linux.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - name: Collect the tested platform packages
         uses: actions/download-artifact@v4
         with:
           pattern: DS-SuperAgent-*
-          path: release-artifacts
+          path: release-bundle
           merge-multiple: true
+          run-id: ${{ needs.prepare.outputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Verify and hash the package matrix
         env:
           COMMIT_SHA: ${{ needs.prepare.outputs.commit }}
         run: |
           head_sha="$(git rev-parse HEAD)"
-          if [ "$head_sha" != "$COMMIT_SHA" ]; then
-            echo "::error::The build record checkout is $head_sha, but the candidate commit is $COMMIT_SHA."
-            exit 1
-          fi
+          test "$head_sha" = "$COMMIT_SHA"
           version="$(node -p "require('./app/package.json').version")"
+          mkdir -p release-artifacts
+          cp "release-bundle/DS-SuperAgent-$version-win-x64.exe" release-artifacts/
+          cp "release-bundle/DS-SuperAgent-$version-mac-arm64.zip" release-artifacts/
+          cp "release-bundle/DS-SuperAgent-$version-mac-x64.zip" release-artifacts/
+          cp "release-bundle/DS-SuperAgent-$version-linux-amd64.deb" release-artifacts/
+          cp "release-bundle/DS-SuperAgent-$version-linux-x86_64.AppImage" release-artifacts/
           node scripts/desktop-build-record.mjs \
             --artifacts release-artifacts \
             --commit-sha "$COMMIT_SHA" \
@@ -372,15 +283,11 @@ jobs:
         run: gh release upload "$TAG" release-build-record/*.json --clobber
 
   publish:
-    name: Publish npm and finalize release
+    name: Publish npm and finalize the release
     needs: [prepare, app-windows, app-macos, app-linux, app-build-record]
-    if: needs.prepare.outputs.release == 'true'
+    if: needs.prepare.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-        working-directory: superagent
     steps:
       - uses: actions/checkout@v4
         with:
@@ -388,32 +295,36 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: superagent/package-lock.json
+      - name: Download the tested npm package
+        uses: actions/download-artifact@v4
+        with:
+          name: DS-SuperAgent-npm-package-${{ needs.prepare.outputs.commit }}
+          path: npm-artifacts
+          run-id: ${{ needs.prepare.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify the npm package matches the release
+        run: |
+          version="$(node -p "require('./superagent/package.json').version")"
+          package_file="npm-artifacts/ds-superagent-$version.tgz"
+          test -f "$package_file"
+          test "$(tar -xOf "$package_file" package/package.json | jq -r .name)" = ds-superagent
+          test "$(tar -xOf "$package_file" package/package.json | jq -r .version)" = "$version"
       - name: Trusted Publishing needs npm 11.5.1 or later
         run: npm install -g npm@11.6.2 --no-fund --no-audit
-      - run: npm ci --no-fund --no-audit
-      - name: Build the package
+      - name: Publish the tested npm package
         run: |
-          npm run build
-          test -f dist/index.js
-      - name: Publish the package
-        run: |
-          version="$(node -p "require('./package.json').version")"
+          version="$(node -p "require('./superagent/package.json').version")"
+          package_file="npm-artifacts/ds-superagent-$version.tgz"
           if npm view "ds-superagent@$version" version >/dev/null 2>&1; then
             echo "ds-superagent@$version is already published; skipping npm publish."
           else
-            npm publish --provenance --access public --tag latest
+            npm publish "$package_file" --provenance --access public --tag latest
           fi
-      - name: Attach the package to the release
+      - name: Attach the npm package and publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          npm pack
-          gh release upload "$TAG" "ds-superagent-$(node -p "require('./package.json').version").tgz" --clobber
-      - name: Publish the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release edit "$TAG" --draft=false --latest
+          version="$(node -p "require('./superagent/package.json').version")"
+          gh release upload "$TAG" "npm-artifacts/ds-superagent-$version.tgz" --clobber
+          gh release edit "$TAG" --draft=false --latest

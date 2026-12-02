@@ -247,7 +247,6 @@ export class Engine {
     this.productUsage = new ProductUsage(storage, instanceId, sessions)
     this.memory = new ProductMemory(storage, instanceId)
     this.sessions = sessions
-    this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions) : undefined
     this.main = new MainConversation(storage, instanceId, source, sessions, async sessionId => {
       const config = await this.getRoleConfig()
       if (!config.roles.main) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own role profile.')
@@ -320,6 +319,7 @@ export class Engine {
     this.inputs = new WorkInputs(storage, instanceId, this.source, this.sourceEvents, (tx, request) => this.effects.enqueue(tx, request), Date.now)
     this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel)
     this.attentions = new Attentions(storage, instanceId, this.sourceEvents, this.inputs, this.effects, this.deliveries, Date.now)
+    this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions, this.attentions) : undefined
     this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries)
     const assessor = intake?.assess ?? (sessions ? ((events: Record<string, unknown>[], signal: AbortSignal, onDelivered: () => Promise<void>) => sessions.assessSourceBatch(events, signal, onDelivered)) : undefined)
     this.evaluations = intake ? new SourceEvaluations(storage, instanceId, intake, this.sourceEvents,

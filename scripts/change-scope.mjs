@@ -21,9 +21,14 @@ export function classifyChanges(paths, { full = false } = {}) {
     docsOnly = false
     if (path.startsWith('superagent/')) {
       result.superagent = true
-      if (path.startsWith('superagent/src/phone-link/') || path === 'superagent/package.json' || path === 'superagent/package-lock.json') result.mobile = true
+      // The desktop packages embed the compiled SuperAgent core, and the mobile package
+      // consumes the same source tree, so any core change must pass their package checks.
+      result.app_package = true
+      result.mobile = true
     } else if (path.startsWith('app/')) {
       result.app = true
+      // Desktop code is delivered through the installer packages.
+      result.app_package = true
     } else if (path.startsWith('mobile/')) result.mobile = true
     else if (path.startsWith('docker/') || path === 'docker-compose.yml' || path === '.dockerignore') result.docker = true
     else if (path.startsWith('scripts/')) {

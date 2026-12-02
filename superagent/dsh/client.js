@@ -14724,13 +14724,13 @@ var GoArrow = () => (0, import_react34.createElement)("svg", {
   strokeLinejoin: "round",
   "aria-hidden": true
 }, (0, import_react34.createElement)("path", { d: "M-7 0H7M2 -5L7 0L2 5" }));
-function ProductShellHeader({ activity = false, markState: markState3, onMain, onActivity, children }) {
+function ProductShellHeader({ activity = false, markState: markState2, onMain, onActivity, children }) {
   const action = activity ? onMain : onActivity;
   const label = activity ? t("Back to chat") : roleName("main");
   const contents = (0, import_react34.createElement)(
     import_react34.Fragment,
     null,
-    (0, import_react34.createElement)(MainMark, { size: 24, state: markState3 }),
+    (0, import_react34.createElement)(MainMark, { size: 24, state: markState2 }),
     (0, import_react34.createElement)("span", { className: "bt-pill-name" }, label),
     action ? (0, import_react34.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react34.createElement)(GoArrow)) : null
   );
@@ -14747,7 +14747,7 @@ function ProductShellHeader({ activity = false, markState: markState3, onMain, o
   );
 }
 function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, WorkDirectory, RoleCards: RoleCards2 }) {
-  const { activity, roleActive, markState: markState3, preview, pending, unread, connectLabel, settingsAvailable, modalOpen, signIn, classicAvailable } = useShell();
+  const { activity, roleActive, markState: markState2, preview, pending, unread, connectLabel, settingsAvailable, modalOpen, signIn, classicAvailable } = useShell();
   const mainLabel = [roleName("main"), pending ? t("Waiting for your answer") : unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   const row2 = (label, icon, onClick, selected, extra = {}) => (0, import_react34.createElement)("button", {
     type: "button",
@@ -14793,12 +14793,12 @@ function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, W
           title: preview || roleName("main"),
           onClick: actions2.openMain
         },
-        (0, import_react34.createElement)(MainMark, { size: 60, state: markState3 }),
+        (0, import_react34.createElement)(MainMark, { size: 60, state: markState2 }),
         (0, import_react34.createElement)("span", { className: "bt-tile-name" }, roleName("main")),
         (pending || unread) && (activity || roleActive) ? (0, import_react34.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
       )) : row2(
         mainLabel,
-        (0, import_react34.createElement)(MainMark, { size: 36, state: markState3 }),
+        (0, import_react34.createElement)(MainMark, { size: 36, state: markState2 }),
         actions2.openMain,
         !activity && !roleActive,
         { "data-role-card": "main", "data-card-id": "main" }
@@ -17012,33 +17012,48 @@ function StopWork({ item, execute }) {
     error ? (0, import_react43.createElement)("span", { className: "bt-main-error", role: "alert" }, error) : null
   );
 }
-function MemberState({ role, identity, goal, label, mark, children }) {
+function MemberState({ role, identity, goal, label, mark, children, onOpen, selected }) {
   return (0, import_react43.createElement)(
     "div",
     { className: "bt-work-member", "data-active": mark !== "idle" },
-    (0, import_react43.createElement)(BotMark, { bot: { id: identity }, look: role === "main" ? MAIN_LOOK : void 0, size: 20, state: mark }),
-    (0, import_react43.createElement)("span", { "data-role-name": "" }, roleName(role)),
-    (0, import_react43.createElement)("span", { "data-role-status": "", title: goal }, label),
+    (0, import_react43.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "bt-member-target",
+        "data-role-target": role,
+        disabled: !onOpen,
+        "aria-current": selected ? "page" : void 0,
+        "aria-label": [roleName(role), goal, label].filter(Boolean).join(", "),
+        title: goal,
+        onClick: onOpen
+      },
+      (0, import_react43.createElement)(BotMark, { bot: { id: identity }, look: role === "main" ? MAIN_LOOK : void 0, size: 20, state: mark }),
+      (0, import_react43.createElement)("span", { "data-role-name": "" }, roleName(role)),
+      (0, import_react43.createElement)("span", { "data-role-status": "" }, label)
+    ),
     children
   );
 }
-function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execute }) {
+function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execute, onOpen, selectedId }) {
   const mainStatus = activeTurn?.status;
   const [mainLabel, mainMark] = mainStatus === "running" ? ["Replying", "thinking"] : mainStatus === "stopping" ? ["Stopping…", "waiting"] : mainHealth?.state === "degraded" ? ["Main degraded", "alert"] : mainHealth?.queuedInputs ? ["Queued", "waiting"] : ["Ready", "idle"];
   return (0, import_react43.createElement)(
     "div",
     { className: "bt-work-members", role: "group", "aria-label": t("Work members") },
-    (0, import_react43.createElement)(MemberState, { role: "main", identity: "main", mark: mainMark, label: t(mainLabel) }),
-    (0, import_react43.createElement)(MemberState, { role: "router", identity: "router", mark: routing ? "orbit" : "idle", label: t(routing ? "Routing work" : "Ready") }),
+    (0, import_react43.createElement)(MemberState, { role: "main", identity: "main", mark: mainMark, label: t(mainLabel), selected: selectedId === "main", onOpen: () => onOpen("main") }),
+    (0, import_react43.createElement)(MemberState, { role: "router", identity: "router", mark: routing ? "orbit" : "idle", label: t(routing ? "Routing work" : "Ready"), selected: selectedId === "router", onOpen: () => onOpen("router") }),
     workers.map(({ sessionId, item, state }) => (0, import_react43.createElement)(
       MemberState,
       {
         key: sessionId,
         role: "worker",
-        identity: sessionId,
+        identity: item?.ticketId ? `worker:${item.ticketId}` : sessionId,
         goal: item?.goal,
         mark: workStatusMark(state),
-        label: workStatusCopy(state)
+        label: workStatusCopy(state),
+        selected: selectedId === `worker:${item?.ticketId}`,
+        onOpen: () => onOpen("worker", item, sessionId)
       },
       execute && item?.stop ? (0, import_react43.createElement)(StopWork, { item, execute }) : null
     ))
@@ -17150,7 +17165,11 @@ var WORK_BOARD_CSS = `
 .bt-work-members,.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .bt-work-members{padding:4px 12px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-work-member{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-pill)}
-.bt-work-member[data-active="true"]{color:var(--bt-ink);border-color:var(--bt-accent)}
+.bt-work-member[data-active="true"]{color:var(--bt-ink)}
+.bt-member-target{display:inline-flex;align-items:center;gap:6px;padding:2px;border:0;border-radius:var(--bt-radius-pill);background:transparent;color:inherit;font:inherit;cursor:pointer}
+.bt-member-target[aria-current=page]{font-weight:600;color:var(--bt-ink)}
+.bt-work-member:has(.bt-member-target:hover){background:var(--bt-hover)}
+.bt-work-member:has(.bt-member-target[aria-current=page]){border-color:var(--bt-accent);background:var(--bt-active)}
 .bt-work-member [data-role-status]{color:var(--bt-ink-2)}
 .bt-work-board-item .bt-q-dock{margin:0;width:100%;max-width:none}
 body[data-bt-motion=quiet] .bt-work-member .bt-mark *{animation:none}
@@ -20943,93 +20962,98 @@ var ROLE_CARDS_CSS = `
 
 // src/client/router-overview.js
 var import_react54 = require("react");
-var markState2 = (status) => status === "routing" ? "orbit" : status === "accepted" || status === "rejected" ? "idle" : workStatusMark(status);
-function RouterOverview({ overview, onOpen, onBack }) {
+function roleMessages(card, observation) {
+  if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time);
+  const rows2 = [];
+  const goal = observation?.title ?? card.title;
+  if (goal) rows2.push({ id: "assignment", from: card.role === "worker" ? "router" : "main", to: card.role, text: goal });
+  const result = card.role === "worker" && observation?.facts?.find((fact) => fact.label === "Result");
+  if (result?.value) rows2.push({ id: "report", from: "worker", to: "router", text: result.value });
+  return rows2;
+}
+function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onBack, onDetails, dock }) {
+  const role = card.role;
+  const rows2 = roleMessages(card, observation);
+  const scroll = (0, import_react54.useRef)(null);
+  const following = (0, import_react54.useRef)(true);
+  const last = rows2.at(-1)?.id;
+  (0, import_react54.useLayoutEffect)(() => {
+    if (following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [last]);
   return (0, import_react54.createElement)(
     "section",
-    { className: "bt-observation bt-router-overview", "aria-label": t("Router overview") },
+    { className: `bt-main-conversation bt-observation bt-role-conversation${overview ? " bt-router-overview" : ""}`, "aria-label": roleName(role) },
     (0, import_react54.createElement)(
       "header",
-      { className: "bt-observation-header" },
+      { className: "bt-main-header" },
       (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: onBack }, t("Back to Main")),
+      (0, import_react54.createElement)("strong", { className: "bt-observation-role" }, roleName(role)),
       (0, import_react54.createElement)(
-        "div",
-        { className: "bt-observation-heading" },
-        (0, import_react54.createElement)("span", { className: "bt-observation-role" }, roleName("router")),
-        (0, import_react54.createElement)("strong", null, t("Router overview"))
+        "span",
+        { className: "bt-observation-status", role: "status" },
+        observation ? workStatusCopy(observation.status) : card.status ? workStatusCopy(card.status) : t("Ready"),
+        observation?.current === false ? ` · ${t("Historical generation")}` : null
       ),
-      (0, import_react54.createElement)("span", { className: "bt-observation-readonly" }, t("Read-only"))
+      (0, import_react54.createElement)("span", { className: "bt-observation-readonly" }, t("Read-only")),
+      observation ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: onDetails }, t("Activity")) : null
     ),
-    (0, import_react54.createElement)(
+    overview?.items.length ? (0, import_react54.createElement)(
+      "details",
+      { className: "bt-role-choices" },
+      (0, import_react54.createElement)("summary", null, card.title || t("WorkBriefs")),
+      (0, import_react54.createElement)("div", { className: "bt-observation-summary" }, t(
+        "{routing} routing · {accepted} accepted · {total} WorkBriefs",
+        { routing: overview.routingCount, accepted: overview.acceptedCount, total: overview.total }
+      )),
+      overview.items.map((item) => (0, import_react54.createElement)("button", {
+        type: "button",
+        key: item.id,
+        className: "bt-soft",
+        "data-router-brief": item.workBriefId,
+        "aria-pressed": item.workBriefId === card.workBriefId,
+        onClick: () => onBrief(item)
+      }, item.title))
+    ) : null,
+    observation?.generations?.length > 1 ? (0, import_react54.createElement)(
+      "details",
+      { className: "bt-role-choices" },
+      (0, import_react54.createElement)("summary", null, t("Assignment generations")),
+      observation.generations.map((g) => (0, import_react54.createElement)("button", {
+        type: "button",
+        key: g.assignmentId,
+        className: "bt-soft bt-observation-generation",
+        "aria-current": g.current ? "true" : void 0,
+        "aria-pressed": g.generation === observation.generation,
+        disabled: g.generation === observation.generation,
+        onClick: () => onGeneration(g.generation)
+      }, g.generation))
+    ) : null,
+    (0, import_react54.createElement)("div", { className: "bt-main-history", ref: scroll, onScroll: (event) => {
+      const node = event.currentTarget;
+      following.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
+    } }, (0, import_react54.createElement)(
       "div",
-      { className: "bt-observation-body" },
-      (0, import_react54.createElement)(
-        "div",
-        { className: "bt-observation-content" },
-        (0, import_react54.createElement)("div", { className: "bt-observation-summary" }, (0, import_react54.createElement)(
-          "div",
-          null,
-          (0, import_react54.createElement)("p", { className: "bt-observation-status", role: "status" }, workStatusCopy(overview.status)),
-          (0, import_react54.createElement)("p", null, t(
-            "{routing} routing · {accepted} accepted · {total} WorkBriefs",
-            { routing: overview.routingCount, accepted: overview.acceptedCount, total: overview.total }
-          ))
-        )),
-        (0, import_react54.createElement)(
-          "section",
-          { className: "bt-router-overview-list", "aria-label": t("WorkBriefs") },
-          (0, import_react54.createElement)("h2", null, t("WorkBriefs")),
-          overview.items.length ? overview.items.map((item) => (0, import_react54.createElement)(
-            "button",
-            {
-              key: item.workBriefId,
-              type: "button",
-              className: "bt-router-brief",
-              "data-router-brief": item.workBriefId,
-              "aria-label": `${item.title}, ${workStatusCopy(item.status)}`,
-              onClick: () => onOpen(item)
-            },
-            (0, import_react54.createElement)(
-              "span",
-              { className: "bt-router-brief-mark" },
-              (0, import_react54.createElement)(BotMark, { bot: { id: `router:${item.workBriefId}` }, size: 28, state: markState2(item.status) })
-            ),
-            (0, import_react54.createElement)(
-              "span",
-              { className: "bt-router-brief-copy" },
-              (0, import_react54.createElement)(
-                "span",
-                { className: "bt-router-brief-head" },
-                (0, import_react54.createElement)("strong", null, item.title),
-                (0, import_react54.createElement)("span", null, workStatusCopy(item.status))
-              ),
-              item.summary ? (0, import_react54.createElement)("span", { className: "bt-router-brief-detail" }, t(item.summary)) : null,
-              item.nextStep ? (0, import_react54.createElement)(
-                "span",
-                { className: "bt-router-brief-next" },
-                `${t("Next step")}: ${t(item.nextStep)}`
-              ) : null
-            )
-          )) : (0, import_react54.createElement)("p", { className: "bt-empty" }, t("No WorkBriefs yet."))
-        )
-      )
-    )
+      { className: "bt-main-messages" },
+      error ? (0, import_react54.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
+      rows2.map((row2) => (0, import_react54.createElement)(
+        "article",
+        { key: row2.id, "data-speaker": roleName(row2.from), className: `bt-role-row${row2.from === role ? "" : " bt-role-incoming"}` },
+        (0, import_react54.createElement)("div", { className: "bt-role-address" }, roleName(row2.from), " → ", roleName(row2.to)),
+        (0, import_react54.createElement)(ProductChatRow, { kind: row2.from === role ? "bot" : "user", text: row2.text })
+      )),
+      !rows2.length && !error ? (0, import_react54.createElement)("p", { className: "bt-main-empty" }, t(loading ? "Loading history…" : "No messages yet")) : null,
+      observation?.historyStatus === "missing" ? (0, import_react54.createElement)("p", { className: "bt-main-status" }, t("The Session history is missing. Durable work facts remain available.")) : null
+    )),
+    dock
   );
 }
-var ROUTER_OVERVIEW_CSS = `
-.bt-router-overview-list{display:flex;flex-direction:column;gap:8px}
-.bt-router-overview-list h2{margin:0 0 2px;font-size:13px;line-height:18px}
-.bt-router-brief{display:flex;align-items:flex-start;gap:10px;width:100%;padding:12px;border:1px solid var(--bt-line);border-radius:12px;background:var(--bt-card);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
-.bt-router-brief:hover,.bt-router-brief:focus-visible{border-color:var(--bt-accent)}
-.bt-router-brief:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-router-brief-mark{flex:none;display:flex;padding-top:2px}
-.bt-router-brief-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:16px}
-.bt-router-brief-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-.bt-router-brief-head strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:18px;font-weight:500}
-.bt-router-brief-head span{flex:none;color:var(--bt-ink-2);font-size:11px;line-height:16px}
-.bt-router-brief-detail,.bt-router-brief-next{overflow-wrap:anywhere;color:var(--bt-ink-2)}
-.bt-router-brief-next{font-size:11px;line-height:16px}
-@media(max-width:640px){.bt-router-brief-head strong{white-space:normal}}
+var ROLE_CONVERSATION_CSS = `
+.bt-role-conversation>.bt-main-history{flex:1;min-height:0;overflow:auto}
+.bt-role-conversation .bt-observation-role{border:0;padding:0;color:var(--bt-ink);font:inherit;letter-spacing:normal;text-transform:none}
+.bt-role-conversation .bt-role-address{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
+.bt-role-row .bt-product-message{margin:4px 0}.bt-role-incoming .bt-role-address{text-align:right}
+.bt-role-choices{flex:none;max-height:28%;overflow:auto;padding:6px 16px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
+.bt-role-choices summary{cursor:pointer}.bt-role-choices button{margin:4px}
 `;
 
 // src/client/usage-heatmap.js
@@ -22830,6 +22854,7 @@ function applyProduct(ctx) {
     observationCursor: null,
     observationQuery: "",
     selectedObservation: null,
+    roleTarget: null,
     observationReturn: null,
     observationGeneration: null,
     observation: null,
@@ -22905,7 +22930,7 @@ function applyProduct(ctx) {
     })();
     return boardFlight;
   }
-  function BoardSurface({ dock = false }) {
+  function BoardSurface({ dock = false, readOnly = false }) {
     const state = useView();
     const instanceId = state.binding?.instanceId;
     (0, import_react58.useEffect)(() => {
@@ -22925,19 +22950,45 @@ function applyProduct(ctx) {
       return result;
     } : void 0;
     const workers = new Map(state.workerMembers.map((worker) => [worker.sessionId, worker]));
-    const questions = dock ? state.works.map((work) => ({ goal: work.brief.goal, question: work.control })) : state.boardItems ?? [];
-    for (const { goal, question } of questions) {
+    const questions = dock ? state.works.map((work) => ({ goal: work.brief.goal, ticketId: work.control?.ticketId, question: work.control })) : state.boardItems ?? [];
+    for (const { goal, ticketId, question } of questions) {
       const attention = question?.attention;
       if (attention?.status === "waiting" && attention.sessionId && !workers.get(attention.sessionId)?.item?.stop) {
-        workers.set(attention.sessionId, { sessionId: attention.sessionId, state: "waiting", item: { goal } });
+        workers.set(attention.sessionId, { sessionId: attention.sessionId, state: "waiting", item: { goal, ticketId } });
+      }
+    }
+    const cards = projectRoleCards({ observations: state.roleObservations, works: state.works, workerMembers: state.workerMembers });
+    const workerCards = [...cards.active, ...cards.history].filter((card) => card.role === "worker");
+    const membersByTicket = /* @__PURE__ */ new Map();
+    for (const member of workers.values()) {
+      const ticketId = member.item?.ticketId ?? workerCards.find((card) => card.observation?.sessionId === member.sessionId)?.ticketId;
+      if (ticketId) membersByTicket.set(ticketId, { ...member, item: { ...member.item, ticketId } });
+      else membersByTicket.set(member.sessionId, member);
+    }
+    for (const card of workerCards) {
+      const member = membersByTicket.get(card.ticketId);
+      if (member) {
+        membersByTicket.set(card.ticketId, { ...member, state: card.status, item: {
+          ...member.item,
+          goal: card.title,
+          stop: card.status === "running" ? member.item.stop : void 0
+        } });
+      } else if (cards.active.includes(card) || card.id === state.roleTarget?.id) {
+        membersByTicket.set(card.ticketId, { sessionId: card.id, state: card.status, item: { ticketId: card.ticketId, goal: card.title } });
       }
     }
     const members = (0, import_react58.createElement)(WorkMemberDock, {
-      workers: [...workers.values()],
+      workers: [...membersByTicket.values()],
       mainHealth: state.health,
+      selectedId: state.roleTarget?.id ?? (state.route === "main" ? "main" : null),
+      onOpen: (role, item, sessionId) => {
+        if (role === "main") shellActions.openMain();
+        else if (role === "router") openRouterOverview();
+        else shellActions.openRoleCard(workerCards.find((card) => item?.ticketId ? card.ticketId === item.ticketId : card.observation?.sessionId === sessionId) ?? { id: `worker:${item?.ticketId ?? sessionId}`, role, ticketId: item?.ticketId, sessionId, title: item?.goal });
+      },
       routing: state.works.some((work) => work.receipt?.status === "routing"),
       activeTurn: state.activeTurn,
-      execute: dock ? execute : void 0
+      execute: dock && !readOnly ? execute : void 0
     });
     if (dock) return members;
     return (0, import_react58.createElement)(WorkBoard, { items: state.boardItems, error: state.boardError, execute, members, renderQuestion: (item) => item.question && (0, import_react58.createElement)(MainWorkCard, {
@@ -23184,8 +23235,8 @@ function applyProduct(ctx) {
   const loadObservation = async (binding, item, { reset = false, older = false } = {}) => {
     const current = view.getSnapshot();
     if (!item) return;
-    if (!reset && !older && current.observation?.hasMore) return;
-    const after = reset ? void 0 : older || !current.observation?.hasMore ? current.observation?.next : void 0;
+    if (!reset && !older && current.observation?.hasMore && !current.roleTarget) return;
+    const after = reset ? void 0 : current.observation?.next;
     const request = ++observationRequest;
     try {
       if (reset) view.set((state) => ({ ...state, observationLoading: true, observationError: null }));
@@ -23208,7 +23259,7 @@ function applyProduct(ctx) {
           observationDetailLoading: false,
           observationDetailError: null
         };
-        if (!state.observation) return { ...state, observation: detail, observationLoading: false, observationError: null };
+        if (!state.observation || state.roleTarget) return { ...state, observation: detail, observationLoading: false, observationError: null };
         const events = new Map(state.observation.events.map((event) => [event.seq, event]));
         for (const event of detail.events) events.set(event.seq, event);
         return {
@@ -23219,7 +23270,7 @@ function applyProduct(ctx) {
         };
       });
     } catch (error) {
-      if (!stopped && request === observationRequest) {
+      if (!stopped && request === observationRequest && view.getSnapshot().selectedObservation?.id === item.id) {
         view.set((state) => ({ ...state, observationLoading: false, observationError: error.message }));
       }
     }
@@ -23317,7 +23368,7 @@ function applyProduct(ctx) {
       }
       await loadObservations(binding);
       if (view.getSnapshot().observationQuery) await loadRoleObservations(binding);
-      const selected = view.getSnapshot().route === "observe" ? view.getSnapshot().selectedObservation : null;
+      const selected = view.getSnapshot().selectedObservation;
       if (selected) await loadObservation(binding, selected);
     } catch (error) {
       if (!stopped) view.set((state) => ({ ...state, error: error.message }));
@@ -24618,7 +24669,7 @@ function applyProduct(ctx) {
             }
           }, state.messagesLoading ? t("Loading…") : t("Load earlier messages")) : null,
           state.messages.length === 0 ? (0, import_react58.createElement)("p", { className: "bt-main-empty" }, t("What would you like to discuss?")) : null,
-          state.messages.map((message) => (0, import_react58.createElement)(
+          state.messages.filter((message) => !(message.role === "system" && message.id.startsWith("main-session-rollover:"))).map((message) => (0, import_react58.createElement)(
             "div",
             { key: message.id },
             message.role === "system" ? (0, import_react58.createElement)(
@@ -25691,7 +25742,7 @@ function applyProduct(ctx) {
       ),
       (0, import_react58.createElement)(BoardSurface)
     );
-    if (state.route === "router") return (0, import_react58.createElement)(RouterOverviewView, { onBack: shellActions.openMain });
+    if (state.roleTarget) return (0, import_react58.createElement)(RoleConversationView);
     return state.route === "observe" ? (0, import_react58.createElement)(ObservationConversation) : (0, import_react58.createElement)(MainConversation);
   }
   const usesProductHistory = (state) => state.connection?.connected || state.binding?.mainSessionMode === "product-history";
@@ -25750,15 +25801,15 @@ function applyProduct(ctx) {
     const instanceId = state.binding?.instanceId;
     (0, import_react58.useEffect)(() => {
       if (!instanceId) return;
-      if (view.getSnapshot().route !== "router") view.set((current) => ({ ...current, route: "observe" }));
+      if (!view.getSnapshot().roleTarget) view.set((current) => ({ ...current, route: "observe" }));
       return () => {
         if (ctx.layout.panelInfo.getSnapshot().activePanelId !== "superagent-activity") {
-          view.set((current) => ({ ...current, route: "main" }));
+          view.set((current) => ({ ...current, ...noObservationState(), route: "main" }));
         }
       };
     }, [instanceId]);
     if (!instanceId) return null;
-    return state.route === "router" ? (0, import_react58.createElement)(RouterOverviewView, { onBack: () => openView("chat", "") }) : (0, import_react58.createElement)(ObservationConversation, { onBack: () => openView("chat", "") });
+    return state.roleTarget ? (0, import_react58.createElement)(RoleConversationView) : (0, import_react58.createElement)(ObservationConversation, { onBack: () => openView("chat", "") });
   }
   function NativeMainActions() {
     const state = useView();
@@ -25967,10 +26018,12 @@ function applyProduct(ctx) {
   }
   const noObservationState = () => ({
     selectedObservation: null,
+    roleTarget: null,
     observationReturn: null,
     observationGeneration: null,
     observation: null,
     observationError: null,
+    observationLoading: false,
     observationDetail: null,
     observationDetailError: null
   });
@@ -25989,9 +26042,9 @@ function applyProduct(ctx) {
   };
   const openRouterOverview = () => {
     const state = view.getSnapshot();
-    view.set((current) => ({ ...current, ...noObservationState(), route: "router" }));
-    if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel("superagent-activity");
-    if (state.binding) void loadRoleObservations(state.binding);
+    const overview = projectRouterOverview({ observations: state.roleObservations, works: state.works });
+    const item = overview.items.find((entry) => entry.workBriefId === state.selectedObservation?.workBriefId) ?? overview.items[0];
+    shellActions.openRoleCard({ ...item, role: "router", id: "router" });
   };
   const openActivity = () => {
     const state = view.getSnapshot();
@@ -26015,27 +26068,32 @@ function applyProduct(ctx) {
     },
     openActivity,
     openRoleCard(card) {
-      if (card?.role === "router") {
-        openRouterOverview();
-        return;
-      }
-      if (card?.observation) {
-        openObservation(card.observation);
-        return;
-      }
       const state = view.getSnapshot();
-      const query = card?.ticketId ?? card?.workBriefId;
-      if (!state.binding || !query) {
-        openActivity();
+      const item = card.observation;
+      view.set((current) => ({ ...current, ...observationView(item), roleTarget: card, route: card.role === "router" ? "router" : "observe" }));
+      if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel("superagent-activity");
+      if (!state.binding) return;
+      if (item) {
+        void loadObservation(state.binding, item, { reset: true });
         return;
       }
-      view.set((current) => ({ ...current, ...observationView(null) }));
-      if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel("superagent-activity");
+      const query = card.ticketId ?? card.workBriefId ?? card.sessionId;
+      if (!query) return;
       void productCall("observe-list", { instanceId: state.binding.instanceId, query, limit: 100 }).then((page) => {
-        const item = page.items.find((candidate) => candidate.role === card.role && (card.ticketId ? candidate.ticketId === card.ticketId : candidate.workBriefId === card.workBriefId));
-        if (item) openObservation(item);
+        if (stopped || view.getSnapshot().roleTarget !== card) return;
+        const item2 = page.items.find((candidate) => candidate.role === card.role && (card.ticketId ? candidate.ticketId === card.ticketId : card.workBriefId ? candidate.workBriefId === card.workBriefId : candidate.sessionId === card.sessionId));
+        if (item2) shellActions.openRoleCard({
+          ...card,
+          id: roleCardIdForObservation(item2),
+          title: item2.title,
+          workBriefId: item2.workBriefId,
+          ticketId: item2.ticketId,
+          observation: item2
+        });
         else view.set((current) => ({ ...current, observationError: t(card.role === "router" ? "Router activity is unavailable." : "Worker activity is unavailable.") }));
-      }).catch((error) => view.set((current) => ({ ...current, observationError: error.message })));
+      }).catch((error) => {
+        if (!stopped && view.getSnapshot().roleTarget === card) view.set((current) => ({ ...current, observationError: error.message }));
+      });
     },
     openSettings(settingsPage = "overview", { nativeModels = false, trigger = document.activeElement, modelGuide = false } = {}) {
       const state = view.getSnapshot();
@@ -26070,7 +26128,7 @@ function applyProduct(ctx) {
       works: state.works,
       workerMembers: state.workerMembers
     });
-    const selectedId = state.route === "router" ? "router" : roleCardIdForObservation(state.selectedObservation);
+    const selectedId = state.roleTarget?.id ?? roleCardIdForObservation(state.selectedObservation);
     return (0, import_react58.createElement)(RoleCards, {
       ...roleCards,
       wide,
@@ -26078,26 +26136,31 @@ function applyProduct(ctx) {
       onOpen: (card) => shellActions.openRoleCard(card)
     });
   }
-  function RouterOverviewView({ onBack }) {
+  function RoleConversationView() {
     const state = useView();
-    const overview = projectRouterOverview({ observations: state.roleObservations, works: state.works });
-    const open = (item) => {
-      if (item.observation) {
-        openObservation(item.observation, { returnTo: "router" });
-        return;
-      }
-      if (!state.binding) return;
-      void productCall("observe-list", {
-        instanceId: state.binding.instanceId,
-        query: item.workBriefId,
-        limit: 100
-      }).then((page) => {
-        const observation = page.items.find((candidate) => candidate.role === "router" && candidate.workBriefId === item.workBriefId);
-        if (observation) openObservation(observation, { returnTo: "router" });
-        else reportError(t("Router activity is unavailable."));
-      }).catch(reportError);
-    };
-    return (0, import_react58.createElement)(RouterOverview, { overview, onOpen: open, onBack });
+    const card = state.roleTarget;
+    const overview = card?.role === "router" ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null;
+    const first = overview?.items[0];
+    (0, import_react58.useEffect)(() => {
+      if (card && !card.workBriefId && card.role === "router" && first) shellActions.openRoleCard({ ...first, role: "router", id: "router" });
+    }, [card, first?.workBriefId]);
+    if (!card) return null;
+    return (0, import_react58.createElement)(RoleConversation, {
+      key: `${card.id}:${card.workBriefId ?? ""}:${state.observationGeneration ?? ""}`,
+      card,
+      observation: state.observation,
+      overview,
+      loading: state.observationLoading,
+      error: state.observationError,
+      onBrief: (item) => shellActions.openRoleCard({ ...item, role: "router", id: "router" }),
+      onGeneration: (generation) => {
+        view.set((current) => ({ ...current, observationGeneration: generation, observation: null }));
+        void loadObservation(state.binding, state.selectedObservation, { reset: true });
+      },
+      onDetails: () => openObservation(state.selectedObservation, { returnTo: card.role === "router" ? "router" : null }),
+      onBack: shellActions.openMain,
+      dock: (0, import_react58.createElement)(BoardSurface, { dock: true, readOnly: true })
+    });
   }
   const shellSteps = [];
   const { Header, closeOverlays, reportError } = installProductShell(ctx, {
@@ -26112,7 +26175,7 @@ function applyProduct(ctx) {
       const state = useView();
       const lastReply = state.messages.findLast((message) => message.role === "main");
       const question = state.works.find((work) => work.control?.attention?.status === "waiting");
-      const roleActive = state.route === "router" || state.route === "observe" && Boolean(roleCardIdForObservation(state.selectedObservation));
+      const roleActive = Boolean(state.roleTarget) || state.route === "observe" && Boolean(roleCardIdForObservation(state.selectedObservation));
       return {
         observing: state.route === "observe" || state.route === "router",
         activity: state.route === "observe" && !roleActive,
@@ -26132,7 +26195,7 @@ function applyProduct(ctx) {
   });
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get("theme")));
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component));
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_CARDS_CSS + ROUTER_OVERVIEW_CSS + MAIN_VOICE_CSS, "main")];
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, "main")];
   if (!nativeSession) conversationSteps.push(() => register("main.conversation", ProductSurface));
   else {
     conversationSteps.push(() => installMainCells(ctx), () => register("conversation.header.leading", NativeMainActions));
@@ -26144,7 +26207,7 @@ function applyProduct(ctx) {
       () => register("conversation.chat.turnTail", NativeTurnCards, { id: "superagent-cards", order: 900 }),
       () => register("conversation.view", NativeActivity, { id: "superagent-activity", order: 30, label: t("Activity") }),
       () => register("conversation.view", BoardSurface, { id: "superagent-work", order: 31, label: t("Work") }),
-      () => register("main", () => (0, import_react58.createElement)(ObservationConversation, { onBack: shellActions.openMain }), { key: "superagent-activity" })
+      () => register("main", () => useView().roleTarget ? (0, import_react58.createElement)(RoleConversationView) : (0, import_react58.createElement)(ObservationConversation, { onBack: shellActions.openMain }), { key: "superagent-activity" })
     );
     conversationSteps.push(() => {
       let sessionId;

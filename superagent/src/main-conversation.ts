@@ -160,6 +160,34 @@ export interface MainPage extends MainBinding {
 }
 export interface MainRunResult extends MainBinding { messageId: string; status: MainMessage['status'] }
 interface MainEvent { type: string; data: { id?: string; message?: { content?: { type: string; text?: string }[] }; reason?: { kind?: string } } }
+const delegationParameters: NativeTool['parameters'] = {
+  items: {
+    type: 'array',
+    items: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        goal: { type: 'string', required: true },
+        constraints: { type: 'string' },
+        acceptanceCriteria: { type: 'string' },
+        attachmentIds: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  goal: { type: 'string' },
+  constraints: { type: 'string' },
+  acceptanceCriteria: { type: 'string' },
+  capabilities: { type: 'array', items: { type: 'string' } },
+  pathGrants: {
+    type: 'array',
+    items: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        path: { type: 'string', required: true },
+        operations: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+}
 const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
 const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt: number) =>
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
@@ -623,34 +651,7 @@ export class MainConversation {
       ...this.memoryTools(binding),
       { name: 'delegate_work', description: 'Create one durable WorkBrief for one to four independent items on the execution target selected by the user. Give every item a clear goal, strict constraints and observable acceptance criteria. When attachments are present, assign their exact IDs to each item with attachmentIds; an item without attachments uses an empty array. Set capabilities to browser, mcp or office when the request requires one. Use pathGrants only for exact absolute paths and operations the user explicitly authorized for this task; never infer or expand them, and ask before adding access that the user has not granted. The Router cannot expand these grants. The Router decides and establishes the Tickets; this tool does not mean any Worker started or completed.'
           + (command.attachmentIds?.length ? ` Available attachments: ${JSON.stringify(command.attachmentIds.map((id, index) => ({ id, name: command.assets?.[index]?.name ?? '' })))}.` : ''),
-        parameters: {
-          items: {
-            type: 'array',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                goal: { type: 'string', required: true },
-                constraints: { type: 'string' },
-                acceptanceCriteria: { type: 'string' },
-                attachmentIds: { type: 'array', items: { type: 'string' } },
-              },
-            },
-          },
-          goal: { type: 'string' },
-          constraints: { type: 'string' },
-          acceptanceCriteria: { type: 'string' },
-          capabilities: { type: 'array', items: { type: 'string' } },
-          pathGrants: {
-            type: 'array',
-            items: {
-              type: 'object', additionalProperties: false,
-              properties: {
-                path: { type: 'string', required: true },
-                operations: { type: 'array', items: { type: 'string' } },
-              },
-            },
-          },
-        },
+        parameters: delegationParameters,
         execute: async args => {
           const work = this.work?.()
           const target = command.target ?? 'local-only'
@@ -1220,8 +1221,14 @@ export class MainConversation {
         await record('running')
         let forkedSessionId: string | undefined
         try {
-          const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, tools: this.memoryTools(binding), signal,
-            text: `[Work update]\nThis is a bounded Router notification, not a new user request. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
+          const receiptTool: NativeTool = { name: 'delegate_work', parameters: delegationParameters,
+            description: 'During a Router notification, this tool only returns the existing work receipt. Reply with the verified status. A new or repeated assignment requires a new user request.',
+            execute: async () => JSON.stringify({ status: notification.update.status, createdNewWork: false,
+              workBriefId: notification.update.workBriefId, summary: notification.update.summary }),
+          }
+          const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId,
+            source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
+            text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
             ...(prepared ? { profile: prepared.profile } : {}) })
           forkedSessionId = result.forkedSessionId
           if (forkedSessionId) answer = undefined
