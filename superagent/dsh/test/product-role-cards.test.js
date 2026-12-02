@@ -40,7 +40,10 @@ test('the member dock and sidebar switch the same read-only conversation', async
     'observe-read': payload => payload.observationId === router.id ? { ...readObservation(payload), messages: [
       { id: 'brief', from: 'main', to: 'router', text: router.title, time: 10 },
       { id: 'assigned', from: 'router', to: 'worker', text: 'I assigned the report.', time: 11 },
-    ] } : { ...readObservation(payload), events: [{ seq: 2, kind: 'assistant-message', text: 'The report is ready.' }] },
+    ] } : { ...readObservation(payload), messages: [
+      { id: 'assignment', from: 'router', to: 'worker', text: worker.title, time: 10 },
+      { id: 'report', from: 'worker', to: 'router', text: 'The report is ready.', time: 12 },
+    ], events: [{ seq: 2, kind: 'assistant-message', text: 'Current runtime context. Internal recovery instructions.' }] },
   } })
   await settle(act)
   await fill(document.querySelector('#main-message'), 'Remember this draft')
@@ -54,6 +57,7 @@ test('the member dock and sidebar switch the same read-only conversation', async
     assert.equal(chat.querySelector('[data-speaker]')?.dataset.speaker, sender)
     assert.match(chat.querySelector('.bt-product-message-user').textContent, /Prepare the report/u)
     assert.equal(chat.querySelector('.bt-product-message-bot').textContent, reply)
+    assert.deepEqual([...chat.querySelectorAll('.bt-product-message')].map(row => row.textContent), [worker.title, reply])
     assert.equal(dock(role).getAttribute('aria-current'), 'page')
     assert.equal(roleCard(document, role).getAttribute('aria-current'), 'page')
     assert.equal(document.querySelector('#main-message, .bt-work-stop, .bt-q-submit'), null)
@@ -168,12 +172,13 @@ test('the narrow sidebar keeps the same role cards and opens a read-only view', 
   assert.equal(document.querySelector('#main-message'), null)
 })
 
-test('an active Worker assignment resolves its observation when opened', async context => {
+test('an active Worker resolves a legacy observation and displays its verified result', async context => {
   const { act, click, document } = await mountProduct(context, {
     responses: {
       'work-members': () => ({ workers: [member] }),
       'observe-list': payload => ({ items: payload.query ? [worker] : [] }),
-      'observe-read': readObservation,
+      'observe-read': payload => ({ ...readObservation(payload), facts: [{ label: 'Result', value: 'Report delivered.' }],
+        events: [{ seq: 2, kind: 'assistant-message', text: 'Internal runtime echo.' }] }),
     },
   })
   await settle(act)
@@ -182,6 +187,8 @@ test('an active Worker assignment resolves its observation when opened', async c
   await click(card)
   await settle(act)
   assert.equal(document.querySelector('.bt-observation-role').textContent, 'Worker')
+  assert.deepEqual([...document.querySelectorAll('.bt-role-conversation .bt-product-message')].map(row => row.textContent),
+    [worker.title, 'Report delivered.'])
   assert.equal(document.querySelector('#main-message'), null)
 })
 

@@ -466,7 +466,7 @@ export function applyProduct(ctx) {
       view.set(state => {
         if (reset) return { ...state, observation: detail, observationLoading: false, observationError: null,
           observationDetail: null, observationDetailLoading: false, observationDetailError: null }
-        if (!state.observation) return { ...state, observation: detail, observationLoading: false, observationError: null }
+        if (!state.observation || state.roleTarget) return { ...state, observation: detail, observationLoading: false, observationError: null }
         const events = new Map(state.observation.events.map(event => [event.seq, event]))
         for (const event of detail.events) events.set(event.seq, event)
         return { ...state, observation: { ...detail, events: [...events.values()].sort((left, right) => left.seq - right.seq) },
@@ -2382,7 +2382,6 @@ export function applyProduct(ctx) {
         view.set(current => ({ ...current, observationGeneration: generation, observation: null }))
         void loadObservation(state.binding, state.selectedObservation, { reset: true })
       },
-      onMore: () => void loadObservation(state.binding, state.selectedObservation, { older: true }),
       onDetails: () => openObservation(state.selectedObservation, { returnTo: card.role === 'router' ? 'router' : null }),
       onBack: shellActions.openMain, dock: h(BoardSurface, { dock: true, readOnly: true }) })
   }

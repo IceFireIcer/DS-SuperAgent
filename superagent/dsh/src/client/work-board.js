@@ -66,7 +66,7 @@ export function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execu
   return h('div', { className: 'bt-work-members', role: 'group', 'aria-label': t('Work members') },
     h(MemberState, { role: 'main', identity: 'main', mark: mainMark, label: t(mainLabel), selected: selectedId === 'main', onOpen: () => onOpen('main') }),
     h(MemberState, { role: 'router', identity: 'router', mark: routing ? 'orbit' : 'idle', label: t(routing ? 'Routing work' : 'Ready'), selected: selectedId === 'router', onOpen: () => onOpen('router') }),
-    workers.map(({ sessionId, item, state }) => h(MemberState, { key: sessionId, role: 'worker', identity: sessionId, goal: item?.goal,
+    workers.map(({ sessionId, item, state }) => h(MemberState, { key: sessionId, role: 'worker', identity: item?.ticketId ? `worker:${item.ticketId}` : sessionId, goal: item?.goal,
       mark: workStatusMark(state), label: workStatusCopy(state), selected: selectedId === `worker:${item?.ticketId}`,
       onOpen: () => onOpen('worker', item, sessionId) },
       execute && item?.stop ? h(StopWork, { item, execute }) : null)))
@@ -138,10 +138,11 @@ export const WORK_BOARD_CSS = `
 .bt-work-members,.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .bt-work-members{padding:4px 12px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-work-member{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-pill)}
-.bt-work-member[data-active="true"]{color:var(--bt-ink);border-color:var(--bt-accent)}
+.bt-work-member[data-active="true"]{color:var(--bt-ink)}
 .bt-member-target{display:inline-flex;align-items:center;gap:6px;padding:2px;border:0;border-radius:var(--bt-radius-pill);background:transparent;color:inherit;font:inherit;cursor:pointer}
 .bt-member-target[aria-current=page]{font-weight:600;color:var(--bt-ink)}
-.bt-work-member:has(.bt-member-target[aria-current=page]),.bt-work-member:has(.bt-member-target:hover){background:var(--bt-hover)}
+.bt-work-member:has(.bt-member-target:hover){background:var(--bt-hover)}
+.bt-work-member:has(.bt-member-target[aria-current=page]){border-color:var(--bt-accent);background:var(--bt-active)}
 .bt-work-member [data-role-status]{color:var(--bt-ink-2)}
 .bt-work-board-item .bt-q-dock{margin:0;width:100%;max-width:none}
 body[data-bt-motion=quiet] .bt-work-member .bt-mark *{animation:none}
