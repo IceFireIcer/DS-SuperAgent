@@ -71,14 +71,18 @@ function main() {
     const correctFlags = process.platform === 'win32' ? flags.length === 1 && /^--test-shard=[1-4]\/4$/u.test(flags[0]) : !flags.length
     if (!correctFlags) throw new Error('Full Server tests require one of four Windows shards or one unsharded Ubuntu PTY job.')
     console.log(`Full Super-agent Server selection for ${process.platform}: ${selected.length}/${tests.size} test files${flags.length ? ` (${flags[0]})` : ''}.`)
-  } else {
-    if (mode !== undefined) throw new Error(`Unknown Server test selection mode ${mode}.`)
+  } else if (mode === '--daily' || mode === undefined) {
+    if (mode === '--daily' && (flags.length !== 1 || !/^--test-shard=[1-4]\/[1-4]$/u.test(flags[0]))) {
+      throw new Error('Daily Server tests require one shard, such as --test-shard=1/1 or --test-shard=2/4.')
+    }
     const base = process.env.CI_TEST_BASE
     const paths = !base || /^0+$/u.test(base) ? [] : execFileSync('git', [
       'diff', '--name-only', base, 'HEAD', '--', 'superagent/',
     ], { cwd: root, encoding: 'utf8' }).trim().split(/\r?\n/u).filter(Boolean)
     selected = selectSuperagentTests(paths, tests)
-    console.log(`Daily Super-agent CI: ${selected.length}/${tests.size} test files. Remaining suites run in full release validation.`)
+    console.log(`Daily Super-agent CI: ${selected.length}/${tests.size} test files${flags.length ? ` (${flags[0]})` : ''}. Remaining suites run in full release validation.`)
+  } else {
+    throw new Error(`Unknown Server test selection mode ${mode}.`)
   }
   if (!selected.length) throw new Error('Refuse to pass an empty Server test selection.')
   console.log(selected.join('\n'))

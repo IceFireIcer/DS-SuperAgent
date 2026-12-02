@@ -6,11 +6,13 @@ A pull request into `dev` and a push to `dev` use `.github/workflows/ci.yml`, th
 
 - Repository script tests, implementation evidence checks, product naming and the tracked-file leak scan always run.
 - `dorny/paths-filter` selects changed packages. Super-agent changes run the generated-client check, build, typecheck, lint and product-client tests; the daily Server selection is the smoke set plus directly related regression tests.
+- `app/` or `superagent/` changes also run lightweight Windows, macOS arm64/x64 and Linux package smoke checks.
 - Mobile typecheck runs when `mobile/`, `superagent/src/phone-link/`, or the shared package metadata changes.
 - Docker build and migration checks run only when Docker inputs change.
 - A new push cancels the previous daily run for the same pull request.
+- Daily Server tests use one shard for small changes and four shards when more than 30 files under `superagent/` change.
 
-Daily checks never build installers. They keep package installation, update and visual matrices out of the `dev` feedback loop.
+Daily package smoke checks build and open the platform package, but keep the full installation, update and visual matrices out of the `dev` feedback loop. The complete matrix runs only in release validation.
 
 Docker images are published by `.github/workflows/docker-main.yml` only after a commit lands on `main`.
 

@@ -128,7 +128,7 @@ node dsh/scripts/build-client.mjs --check
 npm run lint                           # oxlint
 ```
 
-CI runs these checks for changes under `superagent/`. Other jobs run only when their paths change; each workflow reports its required jobs directly. Installer and npm package artifacts are produced by the `dev -> main` release validation, not by daily `dev` checks. CI also scans the tracked files for keys, tokens, personal paths and e-mail addresses, and for material that must stay local. To run the scan yourself, from the repository root:
+CI runs these checks for changes under `superagent/`. Other jobs run only when their paths change; each workflow reports its required jobs directly. Daily `dev` checks smoke-test installers but do not retain release artifacts; the full package matrix and npm artifacts are produced by `dev -> main` release validation. CI also scans the tracked files for keys, tokens, personal paths and e-mail addresses, and for material that must stay local. To run the scan yourself, from the repository root:
 
 ```sh
 mkdir -p /tmp/ds-superagent-tree && git archive HEAD | tar -x -C /tmp/ds-superagent-tree && node scripts/scan.mjs /tmp/ds-superagent-tree

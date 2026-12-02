@@ -126,7 +126,7 @@ node dsh/scripts/build-client.mjs --check
 npm run lint                           # oxlint
 ```
 
-CI 对 `superagent/` 的改动运行这些检查。其他作业只在其路径变化时运行；每个 workflow 直接报告自己的必需作业。CI 还会扫描入库的文件，查找密钥、token、个人路径和邮箱，以及只应留在本地的材料。想自己扫描，在仓库根目录运行：
+CI 对 `superagent/` 的改动运行这些检查。其他作业只在其路径变化时运行；每个 workflow 直接报告自己的必需作业。日常 `dev` 会 smoke 检查安装包但不保留发布产物；完整包矩阵和 npm 产物由 `dev -> main` 发版验证生成。CI 还会扫描入库的文件，查找密钥、token、个人路径和邮箱，以及只应留在本地的材料。想自己扫描，在仓库根目录运行：
 
 ```sh
 mkdir -p /tmp/ds-superagent-tree && git archive HEAD | tar -x -C /tmp/ds-superagent-tree && node scripts/scan.mjs /tmp/ds-superagent-tree
