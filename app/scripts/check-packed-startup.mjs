@@ -120,6 +120,20 @@ try {
   appExit = new Promise(done => imageApp.once('exit', (code, signal) => done({ code, signal })))
   const debuggerJson = async path => (await fetch(`http://127.0.0.1:${debugPort}/json/${path}`, { signal: AbortSignal.timeout(1000) })).json()
   const pages = () => debuggerJson('list').catch(() => [])
+  const currentMain = async () => {
+    const page = await until('the current product Main page', async () => (await pages()).find(page =>
+      page.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(page.url)))
+    return connect(page.webSocketDebuggerUrl)
+  }
+  const evaluateOnMain = async expression => {
+    try {
+      return await main.evaluate(expression)
+    } catch (error) {
+      if (error.message !== 'Not attached to an active page') throw error
+      main = await currentMain()
+      return main.evaluate(expression)
+    }
+  }
   const failure = await until('the packed startup error page', async () => (await pages()).find(page =>
     page.type === 'page' && page.url.startsWith('data:text/html;') && page.url.includes(encodeURIComponent('data-status="failure"'))))
   const startScreen = await connect(failure.webSocketDebuggerUrl)
@@ -141,15 +155,33 @@ try {
   await duringRetry.screenshot('startup-retrying')
   const ready = await until('the product Main page', async () => (await pages()).find(page =>
     page.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(page.url)))
-  const main = await connect(ready.webSocketDebuggerUrl)
+  let main = await connect(ready.webSocketDebuggerUrl)
   await until('the startup surface to close', async () => !(await pages()).some(page => page.id === failure.id))
-  await until('the Main composer to become ready', () => main.evaluate('!!document.querySelector(".bt-main-composer[data-main-input-ready] #main-message:enabled")'))
-  await main.evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(button => /^(Continue|继续)$/u.test(button.textContent.trim()))?.click()`)
-  await until('focused Main input after the startup handoff', () => main.evaluate('document.activeElement?.id === "main-message"'))
-  if (motion) assert.equal(await main.evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches'), true)
-  await main.call('Input.insertText', { text: 'packaged startup retry check' })
-  await main.key('Enter', 13)
-  await until('a Main reply after retry', () => main.evaluate('document.body.innerText.includes("收到：packaged startup retry check")'))
+  await until('the Main composer to become ready', () => evaluateOnMain('!!document.querySelector(".bt-main-composer[data-main-input-ready] #main-message:enabled")'))
+  await evaluateOnMain(`[...document.querySelectorAll('[role="dialog"] button')].find(button => /^(Continue|继续)$/u.test(button.textContent.trim()))?.click()`)
+  await until('focused Main input after the startup handoff', () => evaluateOnMain('document.activeElement?.id === "main-message"'))
+  if (motion) assert.equal(await evaluateOnMain('matchMedia("(prefers-reduced-motion: reduce)").matches'), true)
+  await until('the Main input to accept retry text', async () => {
+    try {
+      await main.call('Input.insertText', { text: 'packaged startup retry check' })
+      return await main.evaluate('document.querySelector("#main-message")?.value === "packaged startup retry check"')
+    } catch (error) {
+      if (error.message !== 'Not attached to an active page') throw error
+      main = await currentMain()
+      return false
+    }
+  }, 10_000)
+  await until('the retry text to send', async () => {
+    try {
+      await main.key('Enter', 13)
+      return true
+    } catch (error) {
+      if (error.message !== 'Not attached to an active page') throw error
+      main = await currentMain()
+      return false
+    }
+  })
+  await until('a Main reply after retry', () => evaluateOnMain('document.body.innerText.includes("收到：packaged startup retry check")'))
   await main.screenshot('startup-main-ready')
   const browser = await connect((await debuggerJson('version')).webSocketDebuggerUrl)
   browser.socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
