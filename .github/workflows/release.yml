@@ -57,7 +57,7 @@ jobs:
           test "$(printf '%s' "$pr" | jq -r .baseRefName)" = main
           head_ref="$(printf '%s' "$pr" | jq -r .headRefName)"
           case "$head_ref" in
-            dev|release/v*) ;;
+            dev|release/v*|fix/hot-*) ;;
             *)
               echo "::error::Release promotion expects a dev or release/v* pull request, not $head_ref."
               exit 1
@@ -82,7 +82,7 @@ jobs:
             --limit 20 --json databaseId,conclusion,event \
             | jq -r '[.[] | select(.conclusion == "success" and (.event == "pull_request" or .event == "workflow_dispatch"))] | sort_by(.databaseId) | last | .databaseId // empty')"
           if [ -z "$run_id" ]; then
-            echo "::error::No successful DS-SuperAgent CI run exists for $COMMIT."
+            echo "::error::No successful DS-SuperAgent release validation run exists for $COMMIT."
             exit 1
           fi
           artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100")"
@@ -114,7 +114,7 @@ jobs:
           RUN_ID: ${{ steps.validation.outputs.run-id }}
         run: |
           jq -e --arg commit "$COMMIT" --argjson runId "$RUN_ID" \
-            '.validated == true and .commitSha == $commit and .runId == $runId' \
+            '.validated == true and .commitSha == $commit and .runId == $runId and all(.jobs[]; .conclusion == "success") and (.artifacts.sha256 | length > 0)' \
             validation-evidence/validation.json >/dev/null
 
       - name: Create the draft release and select the release version
@@ -244,6 +244,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit }}
+      - name: Download the validation record
+        uses: actions/download-artifact@v4
+        with:
+          name: DS-SuperAgent-test-evidence-${{ needs.prepare.outputs.commit }}
+          path: validation-evidence
+          run-id: ${{ needs.prepare.outputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Collect the tested platform packages
         uses: actions/download-artifact@v4
         with:
@@ -265,6 +272,10 @@ jobs:
           cp "release-bundle/DS-SuperAgent-$version-mac-x64.zip" release-artifacts/
           cp "release-bundle/DS-SuperAgent-$version-linux-amd64.deb" release-artifacts/
           cp "release-bundle/DS-SuperAgent-$version-linux-x86_64.AppImage" release-artifacts/
+          for file in release-artifacts/*; do
+            hash="$(sha256sum "$file" | cut -d' ' -f1)"
+            grep -q "$hash" validation-evidence/SHA256SUMS
+          done
           node scripts/desktop-build-record.mjs \
             --artifacts release-artifacts \
             --commit-sha "$COMMIT_SHA" \
@@ -293,6 +304,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit }}
+      - name: Download the validation record
+        uses: actions/download-artifact@v4
+        with:
+          name: DS-SuperAgent-test-evidence-${{ needs.prepare.outputs.commit }}
+          path: validation-evidence
+          run-id: ${{ needs.prepare.outputs.run_id }}
+          github-token: ${{ github.token }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -310,6 +328,8 @@ jobs:
           test -f "$package_file"
           test "$(tar -xOf "$package_file" package/package.json | jq -r .name)" = ds-superagent
           test "$(tar -xOf "$package_file" package/package.json | jq -r .version)" = "$version"
+          hash="$(sha256sum "$package_file" | cut -d' ' -f1)"
+          grep -q "$hash" validation-evidence/SHA256SUMS
       - name: Record the npm artifact checksum
         run: |
           mkdir -p release-checksums

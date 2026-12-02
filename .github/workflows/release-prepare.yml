@@ -44,7 +44,7 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: |
-          last_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+          last_tag="$(git tag --sort=-version:refname --list 'v[0-9]*' | head -n 1)"
           node scripts/release-version.mjs --from "$last_tag" --bump "$BUMP" > release-decision.json
           release="$(node -p "require('./release-decision.json').release")"
           if [ "$release" != true ]; then
@@ -85,5 +85,26 @@ jobs:
             --base main \
             --head "$branch" \
             --title "Release v$VERSION" \
-            --body "Release candidate v$VERSION. The full pull-request validation stores the exact Windows, macOS, Linux and npm artifacts for Release promotion."
+            --body "## Issue
+
+          Release candidate v$VERSION.
+
+          ## What changed / 改了什么
+
+          Version bump and generated client rebuild for the release candidate.
+
+          ## Changelog
+
+          Release v$VERSION.
+
+          ## How I checked / 怎么验证的
+
+          - [ ] Full release validation completed for this pull request.
+          - [ ] Windows, macOS, Linux and npm artifacts match the validation record.
+
+          ## Checklist / 检查
+
+          - [ ] Package versions are synchronized.
+          - [ ] Generated client.js and office.js are committed.
+          - [ ] No secrets or personal data."
           gh workflow run test.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"

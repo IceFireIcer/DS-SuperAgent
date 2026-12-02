@@ -644,6 +644,20 @@ jobs:
           RESULT_APP_PACKAGE_LINUX: ${{ needs.app-package-linux.result }}
           RESULT_DOCKER: ${{ needs.docker.result }}
         run: node scripts/check-ci-result.mjs
+      - name: Collect the release artifacts for hashing
+        if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: DS-SuperAgent-*
+          path: validation-artifacts
+          merge-multiple: true
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Hash the release artifacts
+        if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
+        run: |
+          mkdir -p test-evidence
+          (cd validation-artifacts && find . -type f -print0 | sort -z | xargs -0 sha256sum) > test-evidence/SHA256SUMS
       - name: Write the validation record
         if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
         env:
@@ -652,19 +666,20 @@ jobs:
         run: |
           mkdir -p test-evidence
           jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '[.jobs[] | {name: .name, conclusion: .conclusion}]')"
+            --jq '[.jobs[] | select(.name != "Test result") | {name: .name, conclusion: .conclusion}]')"
           jq -n \
             --arg commitSha "$CANDIDATE_SHA" \
             --argjson runId "$GITHUB_RUN_ID" \
             --arg runUrl "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --argjson jobs "$jobs" \
-            '{validated: true, commitSha: $commitSha, runId: $runId, runUrl: $runUrl, jobs: $jobs}' \
+            --rawfile artifactSha256 test-evidence/SHA256SUMS \
+            '{validated: true, commitSha: $commitSha, runId: $runId, runUrl: $runUrl, jobs: $jobs, artifacts: {sha256: $artifactSha256}}' \
             > test-evidence/validation.json
       - name: Keep the validation record
         if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
         uses: actions/upload-artifact@v4
         with:
           name: DS-SuperAgent-test-evidence-${{ github.event.pull_request.head.sha || github.sha }}
-          path: test-evidence/validation.json
+          path: test-evidence
           retention-days: 14
           if-no-files-found: error

@@ -12,6 +12,8 @@ A pull request into `dev` and a push to `dev` use `.github/workflows/ci.yml`, th
 
 Daily checks never build installers. They keep package installation, update and visual matrices out of the `dev` feedback loop.
 
+Docker images are published by `.github/workflows/docker-main.yml` only after a commit lands on `main`.
+
 ## Pull requests into main
 
 A pull request into `main` is the release validation run in `.github/workflows/test.yml`. It executes the full Server matrix on Windows, the Ubuntu PTY job, all product-client tests, the app profile test, mobile typecheck, every desktop package check, and Docker. The Windows, macOS, Linux and npm packages from this run are kept as artifacts. A validation record is attached only after `Test result` confirms every required job passed.
