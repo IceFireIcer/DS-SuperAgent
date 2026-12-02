@@ -8,15 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version bump policy
+        description: 版本升级策略
         type: choice
-        options: [auto, patch, minor, major]
-        default: auto
+        options: [自动, 补丁, 次版本, 主版本]
+        default: 自动
       base:
-        description: Branch to prepare from (use main for a hotfix)
+        description: 从哪个分支准备版本（热修选择主分支）
         type: choice
-        options: [dev, main]
-        default: dev
+        options: [开发分支（dev）, 主分支（main）]
+        default: 开发分支（dev）
 
 permissions:
   actions: write
@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.base }}
+          ref: ${{ contains(inputs.base, 'main') && 'main' || 'dev' }}
           fetch-depth: 0
           fetch-tags: true
           token: ${{ github.token }}
@@ -47,8 +47,15 @@ jobs:
       - name: Select the next version
         id: version
         env:
-          BUMP: ${{ inputs.bump }}
+          BUMP_INPUT: ${{ inputs.bump }}
         run: |
+          case "$BUMP_INPUT" in
+            自动|auto) BUMP=auto ;;
+            补丁|patch) BUMP=patch ;;
+            次版本|minor) BUMP=minor ;;
+            主版本|major) BUMP=major ;;
+            *) echo "::error::未知的版本升级策略：$BUMP_INPUT"; exit 1 ;;
+          esac
           last_tag="$(git tag --sort=-version:refname --list 'v[0-9]*' | head -n 1)"
           node scripts/release-version.mjs --from "$last_tag" --bump "$BUMP" > release-decision.json
           release="$(node -p "require('./release-decision.json').release")"
