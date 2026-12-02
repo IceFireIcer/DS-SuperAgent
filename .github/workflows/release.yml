@@ -35,8 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      version: ${{ steps.decision.outputs.version }}
-      tag: ${{ steps.decision.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
       commit: ${{ steps.candidate.outputs.commit }}
       run_id: ${{ steps.validation.outputs.run-id }}
     steps:
@@ -80,7 +80,7 @@ jobs:
         run: |
           run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --commit "$COMMIT" \
             --limit 20 --json databaseId,conclusion,event \
-            | jq -r '[.[] | select(.conclusion == "success" and .event == "pull_request")] | sort_by(.databaseId) | last | .databaseId // empty')"
+            | jq -r '[.[] | select(.conclusion == "success" and (.event == "pull_request" or .event == "workflow_dispatch"))] | sort_by(.databaseId) | last | .databaseId // empty')"
           if [ -z "$run_id" ]; then
             echo "::error::No successful DS-SuperAgent CI run exists for $COMMIT."
             exit 1
@@ -92,6 +92,7 @@ jobs:
             "DS-SuperAgent-mac-x64-$COMMIT" \
             "DS-SuperAgent-linux-x64-$COMMIT" \
             "DS-SuperAgent-npm-package-$COMMIT" \
+            "DS-SuperAgent-web-assets-$COMMIT" \
             "DS-SuperAgent-test-evidence-$COMMIT"; do
             printf '%s' "$artifacts" | jq -e --arg name "$name" \
               '[.artifacts[] | select(.name == $name and .expired == false)] | length == 1' >/dev/null
@@ -116,8 +117,8 @@ jobs:
             '.validated == true and .commitSha == $commit and .runId == $runId' \
             validation-evidence/validation.json >/dev/null
 
-      - name: Create the draft release
-        id: decision
+      - name: Create the draft release and select the release version
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.candidate.outputs.commit }}
@@ -309,6 +310,10 @@ jobs:
           test -f "$package_file"
           test "$(tar -xOf "$package_file" package/package.json | jq -r .name)" = ds-superagent
           test "$(tar -xOf "$package_file" package/package.json | jq -r .version)" = "$version"
+      - name: Record the npm artifact checksum
+        run: |
+          mkdir -p release-checksums
+          sha256sum npm-artifacts/ds-superagent-*.tgz > release-checksums/npm-SHA256SUMS
       - name: Trusted Publishing needs npm 11.5.1 or later
         run: npm install -g npm@11.6.2 --no-fund --no-audit
       - name: Publish the tested npm package
@@ -326,5 +331,5 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           version="$(node -p "require('./superagent/package.json').version")"
-          gh release upload "$TAG" "npm-artifacts/ds-superagent-$version.tgz" --clobber
+          gh release upload "$TAG" "npm-artifacts/ds-superagent-$version.tgz" release-checksums/npm-SHA256SUMS --clobber
           gh release edit "$TAG" --draft=false --latest

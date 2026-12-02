@@ -5,8 +5,8 @@
 A pull request into `dev` and a push to `dev` use `.github/workflows/ci.yml`, the daily path:
 
 - Repository script tests, implementation evidence checks, product naming and the tracked-file leak scan always run.
-- Changed packages run in parallel. Super-agent changes run the generated-client check, build, typecheck, lint and product-client tests; the daily Server selection is the smoke set plus directly related regression tests.
-- Mobile typecheck runs when `mobile/` or `superagent/` changes.
+- `dorny/paths-filter` selects changed packages. Super-agent changes run the generated-client check, build, typecheck, lint and product-client tests; the daily Server selection is the smoke set plus directly related regression tests.
+- Mobile typecheck runs when `mobile/`, `superagent/src/phone-link/`, or the shared package metadata changes.
 - Docker build and migration checks run only when Docker inputs change.
 - A new push cancels the previous daily run for the same pull request.
 
@@ -16,7 +16,7 @@ Daily checks never build installers. They keep package installation, update and 
 
 A pull request into `main` is the release validation run in `.github/workflows/test.yml`. It executes the full Server matrix on Windows, the Ubuntu PTY job, all product-client tests, the app profile test, mobile typecheck, every desktop package check, and Docker. The Windows, macOS, Linux and npm packages from this run are kept as artifacts. A validation record is attached only after `Test result` confirms every required job passed.
 
-`Test result` remains the single branch-protection check. It still evaluates the jobs required by the changed paths, so a skipped package job does not block an unrelated pull request.
+`Test result` remains the branch-protection check. This workflow deliberately runs every scoped job for a `main` candidate, so all of its jobs are required.
 
 ## Main and dev pushes
 

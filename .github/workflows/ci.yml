@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: daily-ci-${{ github.event_name }}-${{ github.ref }}
@@ -22,35 +23,52 @@ jobs:
     name: Change scope
     runs-on: ubuntu-latest
     outputs:
-      superagent: ${{ steps.scope.outputs.superagent }}
-      app: ${{ steps.scope.outputs.app }}
-      mobile: ${{ steps.scope.outputs.mobile }}
-      docker: ${{ steps.scope.outputs.docker }}
-      base: ${{ steps.scope.outputs.base }}
+      superagent: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.superagent == 'true' }}
+      app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.app == 'true' }}
+      mobile: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.mobile == 'true' }}
+      docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docker == 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Classify the changed paths
-        id: scope
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            node scripts/change-scope.mjs --all --github-output
-          else
-            node scripts/change-scope.mjs --base "$BASE" --head "${{ github.sha }}" --github-output
-          fi
+          base: ${{ github.event_name == 'push' && github.event.before || '' }}
+          ref: ${{ github.sha }}
+          filters: |
+            superagent:
+              - 'superagent/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
+            app:
+              - 'app/**'
+              - 'superagent/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
+            mobile:
+              - 'mobile/**'
+              - 'superagent/src/phone-link/**'
+              - 'superagent/package.json'
+              - 'superagent/package-lock.json'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
+            docker:
+              - 'docker/**'
+              - 'docker-compose.yml'
+              - '.dockerignore'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
 
   scan:
     name: Leak scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -77,6 +95,8 @@ jobs:
         working-directory: superagent
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -105,6 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -116,7 +137,7 @@ jobs:
           directory: superagent
       - name: Run smoke and changed Server tests
         env:
-          CI_TEST_BASE: ${{ needs.changes.outputs.base }}
+          CI_TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node ../scripts/superagent-ci-tests.mjs
 
   superagent:
@@ -147,6 +168,8 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -176,6 +199,8 @@ jobs:
         working-directory: mobile
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -203,6 +228,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -218,6 +245,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Check the required jobs
         env:
           CHANGES: ${{ needs.changes.result }}

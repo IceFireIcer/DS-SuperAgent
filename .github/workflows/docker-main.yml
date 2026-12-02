@@ -1,0 +1,45 @@
+name: Docker image (main)
+
+# Daily PR validation builds the image without publishing it. This workflow publishes only the
+# image built from the already validated main branch.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, test and publish the Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker compose -f docker-compose.yml config --quiet
+      - run: docker compose -f docker/compose.yml config --quiet
+      - run: docker build -f docker/Dockerfile -t ds-superagent:test .
+      - run: node docker/test.mjs ds-superagent:test
+      - name: Publish the tested image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_REPOSITORY: ${{ github.repository }}
+          GHCR_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GHCR_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+          docker tag ds-superagent:test "$image:sha-$GHCR_SHA"
+          docker tag ds-superagent:test "$image:latest"
+          docker push "$image:sha-$GHCR_SHA"
+          docker push "$image:latest"

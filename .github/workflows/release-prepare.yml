@@ -14,6 +14,7 @@ on:
         default: auto
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -78,9 +79,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          branch="release/v$VERSION"
           gh pr create \
             --repo "$GITHUB_REPOSITORY" \
             --base main \
-            --head "release/v$VERSION" \
+            --head "$branch" \
             --title "Release v$VERSION" \
             --body "Release candidate v$VERSION. The full pull-request validation stores the exact Windows, macOS, Linux and npm artifacts for Release promotion."
+          gh workflow run test.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"

@@ -25,6 +25,10 @@ export function bumpVersion(value, kind) {
   throw new Error(`Unknown version bump: ${kind}`)
 }
 
+export function resolveCurrentVersion(from, packageVersion) {
+  return from ? from.replace(/^v/u, '') : packageVersion
+}
+
 export function classifyScale({ breaking = false, feature = false, files = 0, lines = 0 }) {
   if (breaking || files >= SCALE.majorFiles || lines >= SCALE.majorLines) return 'major'
   if (feature || files >= SCALE.minorFiles || lines >= SCALE.minorLines) return 'minor'
@@ -78,7 +82,7 @@ function main() {
   const from = value('from') || undefined
   const bump = value('bump') ?? 'auto'
   const facts = changeFacts(root, from)
-  const taggedVersion = from ? from.replace(/^v/u, '') : current
+  const taggedVersion = resolveCurrentVersion(from, current)
   const result = nextVersion({ current: taggedVersion, hasTag: Boolean(from), bump, ...facts })
   console.log(JSON.stringify({ current, from: from ?? null, ...facts, ...result }, null, 2))
 }
