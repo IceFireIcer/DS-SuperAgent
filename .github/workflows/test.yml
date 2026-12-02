@@ -135,7 +135,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
         with:
-          name: DS-SuperAgent-npm-package-${{ github.sha }}
+          name: DS-SuperAgent-npm-package-${{ github.event.pull_request.head.sha || github.sha }}
           path: superagent/ds-superagent-*.tgz
           retention-days: 14
           if-no-files-found: error
@@ -460,7 +460,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
         uses: actions/upload-artifact@v4
         with:
-          name: DS-SuperAgent-win-x64-${{ github.sha }}
+          name: DS-SuperAgent-win-x64-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             app/dist-pack/DS-SuperAgent-*-win-x64.exe
             app/dist-pack/DS-SuperAgent-*-win-x64.exe.blockmap
@@ -532,7 +532,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
         uses: actions/upload-artifact@v4
         with:
-          name: DS-SuperAgent-mac-${{ matrix.arch }}-${{ github.sha }}
+          name: DS-SuperAgent-mac-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: app/dist-pack/DS-SuperAgent-*-mac-${{ matrix.arch }}.zip
           retention-days: 14
           if-no-files-found: error
@@ -618,7 +618,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
         uses: actions/upload-artifact@v4
         with:
-          name: DS-SuperAgent-linux-x64-${{ github.sha }}
+          name: DS-SuperAgent-linux-x64-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             app/dist-pack/DS-SuperAgent-*-linux-x86_64.AppImage
             app/dist-pack/DS-SuperAgent-*-linux-amd64.deb
@@ -704,12 +704,13 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && success()
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           mkdir -p test-evidence
           jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
             --jq '[.jobs[] | {name: .name, conclusion: .conclusion}]')"
           jq -n \
-            --arg commitSha "$GITHUB_SHA" \
+            --arg commitSha "$CANDIDATE_SHA" \
             --argjson runId "$GITHUB_RUN_ID" \
             --arg runUrl "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --argjson jobs "$jobs" \
@@ -719,7 +720,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && success()
         uses: actions/upload-artifact@v4
         with:
-          name: DS-SuperAgent-test-evidence-${{ github.sha }}
+          name: DS-SuperAgent-test-evidence-${{ github.event.pull_request.head.sha || github.sha }}
           path: test-evidence/validation.json
           retention-days: 14
           if-no-files-found: error
