@@ -25,7 +25,7 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 | Branch | What it is | Who merges |
 |---|---|---|
 | `dev` | Integration branch. Daily work is committed here; all fixes and features land here first | Every collaborator, when CI passes |
-| `main` | Released code only. The rolling Release workflow merges `dev` for each release; hotfixes merge directly | The maintainer |
+| `main` | Released code only. Changes arrive through a validated `dev` -> `main` release PR; hotfixes merge directly | The maintainer |
 | `fix/<issue>-<name>`, `feat/<issue>-<name>`, `docs/<name>`, `chore/<name>` | Optional short-lived branch when a change needs isolation or review. Start it from the latest `dev` | Delete it after merge |
 
 - Keep the branch list short: only `dev` and `main` stay long-lived. After a temporary branch is merged, delete it locally and on `origin`.
@@ -71,10 +71,10 @@ Keep one pull request to one issue. Split a large change into several pull reque
 
 ### Releases (maintainer)
 
-1. In a pull request into `dev`, set the version in `superagent/package.json` and write the `CHANGELOG.md` section from the Changelog sentences of the merged pull requests.
-2. Do not edit versions or publish by hand. The **Release** workflow runs daily at 12:00 UTC+8 and can also be started manually with `auto`, `patch`, `minor` or `major`. It merges `dev` into `main`, chooses the version, builds every desktop package, publishes npm and the draft GitHub release, then makes the release public only after every job succeeds.
-3. Use the [release checklist](docs/dev/release-checklist.md) (in Chinese) to review a draft release. A manual dry run prints the selected version without pushing or publishing.
-4. For a hotfix, start `fix/hot-<name>` from `main`, open the pull request into `main`, then start Release manually with `sync_dev` disabled and `patch`. Merge `main` into `dev` afterwards.
+1. Run **Prepare release PR** with `auto`, `patch`, `minor` or `major`. It creates a `release/v<version>` branch from `dev`, updates every package version, rebuilds the generated client, and opens the pull request into `main`.
+2. The `dev -> main` pull request is the release validation run. It runs the full Server matrix and keeps the tested Windows, macOS, Linux and npm artifacts together with the validation record. Every required job must pass.
+3. After the release PR is merged, run **Release promotion** with the pull-request number. It downloads the validation artifacts, writes the desktop build record and npm checksum, publishes the tested npm tarball, attaches every package, and publishes the draft release only after all jobs succeed.
+4. Use the [release checklist](docs/dev/release-checklist.md) (in Chinese) to review a draft release. For a hotfix, start `fix/hot-<name>` from `main`, open the pull request into `main`, then run Prepare release PR with `base=main` and `patch`, and promote the resulting release PR.
 
 ## Set up
 
@@ -128,13 +128,13 @@ node dsh/scripts/build-client.mjs --check
 npm run lint                           # oxlint
 ```
 
-CI runs these checks for changes under `superagent/`. A `superagent/` change also runs the desktop and mobile package checks because both embed the compiled core. Other jobs run only when their paths change; the single check **Test result** evaluates the jobs that the change requires and fails if one of them was skipped or did not pass. CI also scans the tracked files for keys, tokens, personal paths and e-mail addresses, and for material that must stay local. To run the scan yourself, from the repository root:
+CI runs these checks for changes under `superagent/`. Other jobs run only when their paths change; each workflow reports its required jobs directly. Daily `dev` checks smoke-test installers but do not retain release artifacts; the full package matrix and npm artifacts are produced by `dev -> main` release validation. CI also scans the tracked files for keys, tokens, personal paths and e-mail addresses, and for material that must stay local. To run the scan yourself, from the repository root:
 
 ```sh
 mkdir -p /tmp/ds-superagent-tree && git archive HEAD | tar -x -C /tmp/ds-superagent-tree && node scripts/scan.mjs /tmp/ds-superagent-tree
 ```
 
-A "must fix" finding fails CI; "can stay" findings are for reading. The branch rules require the single check **Test result**, which passes only when all the checks pass.
+A "must fix" finding fails CI; "can stay" findings are for reading.
 
 Before committing, run the UI boundary check from the repository root:
 

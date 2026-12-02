@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   INITIAL_VERSION, SCALE, bumpVersion, classifyScale, nextVersion, parseVersion,
+  resolveCurrentVersion,
 } from './release-version.mjs'
 
 test('semantic versions bump without carrying prerelease text', () => {
@@ -10,6 +11,11 @@ test('semantic versions bump without carrying prerelease text', () => {
   assert.equal(bumpVersion('1.0.9', 'minor'), '1.1.0')
   assert.equal(bumpVersion('1.9.9', 'major'), '2.0.0')
   assert.throws(() => bumpVersion('1.0', 'patch'), /Invalid semantic version/u)
+})
+
+test('the latest release tag defines the version being bumped', () => {
+  assert.equal(resolveCurrentVersion('v1.2.3', '1.0.0'), '1.2.3')
+  assert.equal(resolveCurrentVersion(undefined, '1.0.0'), '1.0.0')
 })
 
 test('the first release starts at 1.0.0', () => {

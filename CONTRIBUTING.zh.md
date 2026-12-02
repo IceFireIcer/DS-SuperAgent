@@ -25,7 +25,7 @@
 | 分支 | 用途 | 谁来合并 |
 |---|---|---|
 | `dev` | 集成分支。所有修复和功能先进这里 | 所有协作者，CI 通过即可 |
-| `main` | 只放已发版的代码。维护者发版时把 `dev` 合进来，或合入热修 | 维护者 |
+| `main` | 只放已发版的代码。改动通过已完整验证的 `dev` -> `main` 发版 PR 进入，或合入热修 | 维护者 |
 | `fix/<Issue 号>-<短名>`、`feat/<Issue 号>-<短名>`、`docs/<短名>`、`chore/<短名>` | 你的工作分支。从最新的 `dev` 切出 | — |
 
 - 分支名不要以 `dev/` 开头。有 `dev` 分支时，Git 建不了 `dev/<名字>`。
@@ -70,10 +70,10 @@
 
 ### 发版（维护者）
 
-1. 向 `dev` 提一个 Pull Request：修改 `superagent/package.json` 里的版本号，根据已合并 Pull Request 的 Changelog 句子写 `CHANGELOG.md` 的这一版。
-2. 提一个从 `dev` 到 `main` 的 Pull Request，标题为 `release: vX.Y.Z`。在描述里列出这一版所有的 `Fixes #<号>`，合并时这些 Issue 会一起关闭。
-3. 合并前在 Windows 真机上做一遍[发版前真机检查](docs/dev/release-checklist.md)，改动涉及 macOS 时在 macOS 上也做一遍，结果贴在这个 PR 里。用 merge commit 合并，在 `main` 上发布 GitHub Release `vX.Y.Z`。Release 工作流会检查 tag 与版本号一致、且在 `main` 上，跑完检查后把包发到 npm（预发布版本发到 npm 的 `next` 标签）。不要手动 `npm publish`。
-4. 热修：从 `main` 切 `fix/hot-<短名>`，向 `main` 提 Pull Request，发一个补丁版本，再把 `main` 合回 `dev`。
+1. 用 **Prepare release PR** 选择 `auto`、`patch`、`minor` 或 `major`。它会从 `dev` 创建 `release/v<version>` 分支，同步所有包版本、重建客户端，并向 `main` 提 PR。
+2. `dev -> main` PR 就是发版验证：完整 Server 矩阵会运行，并保留 Windows、macOS、Linux 与 npm 产物及验证记录；所有必需 job 都通过后才能合并。
+3. 发版 PR 合并后，用 PR 编号运行 **Release promotion**。它下载验证产物，生成桌面包 build record 和 npm 校验文件，发布已测试的 npm tarball、附上所有安装包，最后公开 draft release。
+4. 使用[发版前检查清单](docs/dev/release-checklist.md)。热修从 `main` 切 `fix/hot-<短名>`，向 `main` 提 PR，然后用 `base=main` 和 `patch` 运行 Prepare release PR，再提升生成的发版 PR。
 
 ## 搭建环境
 
@@ -126,13 +126,13 @@ node dsh/scripts/build-client.mjs --check
 npm run lint                           # oxlint
 ```
 
-CI 对 `superagent/` 的改动运行这些检查。其他作业只在其路径变化时运行；唯一的检查 **Test result** 会核对本次改动需要的作业，任一作业被跳过或未通过都会失败。CI 还会扫描入库的文件，查找密钥、token、个人路径和邮箱，以及只应留在本地的材料。想自己扫描，在仓库根目录运行：
+CI 对 `superagent/` 的改动运行这些检查。其他作业只在其路径变化时运行；每个 workflow 直接报告自己的必需作业。日常 `dev` 会 smoke 检查安装包但不保留发布产物；完整包矩阵和 npm 产物由 `dev -> main` 发版验证生成。CI 还会扫描入库的文件，查找密钥、token、个人路径和邮箱，以及只应留在本地的材料。想自己扫描，在仓库根目录运行：
 
 ```sh
 mkdir -p /tmp/ds-superagent-tree && git archive HEAD | tar -x -C /tmp/ds-superagent-tree && node scripts/scan.mjs /tmp/ds-superagent-tree
 ```
 
-「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。分支规则只要求一项检查 **Test result**，所有检查都通过它才通过。
+「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。
 
 提交前在仓库根目录运行 UI 边界检查：
 

@@ -1,0 +1,378 @@
+name: DS-SuperAgent daily CI
+
+# Daily feedback for changes on dev: compile, lint, unit tests and Docker build only.
+# Installer packages and release artifacts belong to the dev -> main validation workflow.
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: daily-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Change scope
+    runs-on: ubuntu-latest
+    outputs:
+      superagent: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.superagent == 'true' }}
+      app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.app == 'true' }}
+      mobile: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.mobile == 'true' }}
+      docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docker == 'true' }}
+      shards: ${{ steps.shards.outputs.shards }}
+      shard_count: ${{ steps.shards.outputs.shard_count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          base: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          filters: |
+            superagent:
+              - 'superagent/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
+            app:
+              - 'app/**'
+              - 'superagent/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
+            mobile:
+              - 'mobile/**'
+              - 'superagent/src/phone-link/**'
+              - 'superagent/package.json'
+              - 'superagent/package-lock.json'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
+            docker:
+              - 'docker/**'
+              - 'docker-compose.yml'
+              - '.dockerignore'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+              - 'scripts/**'
+      - name: Choose daily test shards
+        id: shards
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            changed=999
+          else
+            changed="$(git diff --name-only "$BASE" HEAD -- superagent/ | wc -l)"
+          fi
+          if [ "$changed" -ge 30 ]; then
+            echo 'shards=[1,2,3,4]' >> "$GITHUB_OUTPUT"
+            echo 'shard_count=4' >> "$GITHUB_OUTPUT"
+          else
+            echo 'shards=[1]' >> "$GITHUB_OUTPUT"
+            echo 'shard_count=1' >> "$GITHUB_OUTPUT"
+          fi
+
+  scan:
+    name: Leak scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: ./.github/actions/repository-scan
+        with:
+          scan-extra-patterns: ${{ secrets.SCAN_EXTRA_PATTERNS }}
+
+  superagent-check:
+    name: Super-agent checks · Node 24
+    needs: changes
+    if: needs.changes.outputs.superagent == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: superagent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - name: Check committed client and Office bundles
+        run: node dsh/scripts/build-client.mjs --check
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test:client
+
+  superagent-tests:
+    name: Super-agent daily tests · shard ${{ matrix.shard }}/${{ needs.changes.outputs.shard_count }}
+    needs: changes
+    if: needs.changes.outputs.superagent == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: superagent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - name: Run smoke and changed Server tests
+        env:
+          CI_TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node ../scripts/superagent-ci-tests.mjs --daily --test-shard=${{ matrix.shard }}/${{ needs.changes.outputs.shard_count }}
+
+  superagent:
+    name: Super-agent CI
+    needs: [changes, superagent-check, superagent-tests]
+    if: always() && needs.changes.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the Super-agent jobs
+        env:
+          CHECK_RESULT: ${{ needs.superagent-check.result }}
+          TEST_RESULT: ${{ needs.superagent-tests.result }}
+          REQUIRED: ${{ needs.changes.outputs.superagent }}
+        run: |
+          if [ "$REQUIRED" = true ]; then
+            test "$CHECK_RESULT" = success
+            test "$TEST_RESULT" = success
+          fi
+
+  app:
+    name: Desktop app profile
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - name: Build the Super-agent file dependency
+        run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+          skip-electron: 'true'
+      - run: npm test
+
+  mobile:
+    name: Mobile app typecheck
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            mobile/package-lock.json
+            superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: mobile
+      - run: npm run typecheck
+
+  package-smoke-windows:
+    name: Package smoke (Windows)
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - name: Build the Super-agent file dependency
+        run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+      - run: npm run dist
+      - name: Check the Windows package
+        run: node scripts/check-packed.mjs 'dist-pack/win-unpacked/DS SuperAgent.exe' --preview
+
+  package-smoke-macos:
+    name: Package smoke (macOS ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-latest }
+          - { arch: x64, runner: macos-26-intel }
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - name: Build the Super-agent file dependency
+        run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+      - run: npm run dist
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
+      - name: Check the macOS package
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test -f "dist-pack/DS-SuperAgent-$version-mac-${{ matrix.arch }}.zip"
+          node scripts/check-packed.mjs
+
+  package-smoke-linux:
+    name: Package smoke (Linux x64)
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - name: Build the Super-agent file dependency
+        run: npm run build --prefix ../superagent
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: app
+      - run: npm run dist
+      - name: Prepare to run the package
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libfuse2t64 xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Check the Linux package
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          xvfb-run -a node scripts/check-packed.mjs "dist-pack/DS-SuperAgent-$version-linux-x86_64.AppImage"
+
+  docker:
+    name: Docker startup and migration
+    needs: [changes, scan]
+    if: >-
+      always() &&
+      needs.changes.result == 'success' &&
+      needs.scan.result == 'success' &&
+      needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker compose -f docker-compose.yml config --quiet
+      - run: docker compose -f docker/compose.yml config --quiet
+      - run: docker build -f docker/Dockerfile -t ds-superagent:test .
+      - run: node docker/test.mjs ds-superagent:test
