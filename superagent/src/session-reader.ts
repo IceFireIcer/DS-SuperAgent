@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
-import type { SessionAddress, SessionCancelRequest, SessionControlFrame, SessionFollowRequest, SessionListRequest,
+import type { SessionAddress, SessionCancelRequest, SessionControlFrame, SessionFollowRequest, SessionHistoryRecord, SessionListRequest,
   SessionPageRequest, SessionPromptRequest, SessionProjectionsRequest, SessionRenameRequest, SessionSelectModelRequest,
   SessionCreateRequest, SessionCreateValue, SessionUpdateQueueRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -25,6 +25,30 @@ function requireOwner(context: Context) {
   if (invocation && invocation.peer.principal.kind !== 'owner') {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the Host owner can read the native Main Session.')
   }
+}
+
+function mainHistoryRecord(record: SessionHistoryRecord): SessionHistoryRecord {
+  const { event } = record
+  if (event.type !== 'user/message' || !event.data || typeof event.data !== 'object' || Array.isArray(event.data)) return record
+  const id = event.data.id
+  if (typeof id !== 'string') return record
+  if (id.startsWith('main-source-message:')) {
+    // The persisted handoff includes routing instructions followed by the source envelope. Present the original message and attachments.
+    const content = event.data.content
+    if (Array.isArray(content)) {
+      const first = content[0]
+      if (first && typeof first === 'object' && !Array.isArray(first) && typeof first.text === 'string') {
+        try {
+          const source = JSON.parse(first.text.slice(first.text.lastIndexOf('\n') + 1))
+          if (typeof source?.text === 'string' && typeof source.sourceEventId === 'string') {
+            return { ...record, event: { ...event, data: { ...event.data, content: [{ type: 'text', text: source.text }, ...content.slice(1)] } } }
+          }
+        } catch { /* An incomplete internal envelope carries no displayable source message. */ }
+      }
+    }
+  } else if (!/^(?:main-update|main-continue|main-source-recovery):/u.test(id)) return record
+  // Native clients resume by sequence. An ignorable event keeps that position without presenting the model's private input.
+  return { type: 'event', event: { type: 'superagent/internal-input', seq: event.seq, time: event.time, ignorable: true, data: {} } }
 }
 
 export function exposeMainSession(context: Context, host: ProductHost, desktop = false) {
@@ -87,7 +111,8 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
           return controller.events(request, AbortSignal.any([signal, active.signal]))
         }
         await check(request.address)
-        return controller.events(request, signal)
+        const page = await controller.events(request, signal)
+        return { ...page, records: page.records.map(mainHistoryRecord) }
       }
 
       async *follow({ activate, ...request }: SessionFollowRequest, signal: AbortSignal) {
@@ -104,7 +129,8 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
         for await (const frame of controller.follow(request, signal)) {
           const binding = await current()
           if (classicFor(this.ctx) || binding.mainSessionMode !== 'native' || sessionId !== binding.mainSessionId) return
-          yield frame
+          if (frame.type === 'snapshot') yield { ...frame, records: frame.records.map(mainHistoryRecord) }
+          else yield frame.type === 'event' ? mainHistoryRecord(frame) : frame
         }
       }
 

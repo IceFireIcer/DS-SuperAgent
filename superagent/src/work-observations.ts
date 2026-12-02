@@ -66,6 +66,18 @@ interface WorkObservationFact {
   detailBytes?: number
 }
 
+interface RoleMessage {
+  id: string
+  from: 'main' | ObservationRole
+  to: 'main' | ObservationRole
+  text: string
+  time: number
+}
+
+function roleMessage(id: string, from: RoleMessage['from'], to: RoleMessage['to'], text: string, time: number): RoleMessage {
+  return { id, from, to, text: summary(redact(text), 16384), time }
+}
+
 interface WorkObservationGeneration {
   assignmentId: string
   generation: string
@@ -117,6 +129,7 @@ export interface WorkObservationHistory {
   current: boolean
   historyStatus: 'available' | 'not-started' | 'missing'
   facts: WorkObservationFact[]
+  messages: RoleMessage[]
   generations: WorkObservationGeneration[]
   events: WorkObservationEvent[]
   next?: number
@@ -519,12 +532,20 @@ export class WorkObservations {
           ? 'accepted' : 'routing'
       const { ranges, turns } = await this.routerRanges(transaction, brief)
       const plan: string[] = []
+      const messages = [roleMessage(brief.id, 'main', 'router', brief.goal, brief.createdAt)]
       if (split) {
         for (const [position, itemId] of split.itemIds.entries()) {
           const item = await transaction.get<MainWorkItem>('work-item', itemId)
           const receipt = await transaction.get<MainWorkReceipt>('work-receipt', itemId)
           const ticket = await transaction.get<{ ticketId: string }>('work-item-ticket', itemId)
           if (item) plan.push(`${position + 1}. ${summary(item.goal, 192)} — ${receipt?.status ?? 'routing'}${ticket?.ticketId ? ` (${ticket.ticketId})` : ''}`)
+          if (item && receipt?.status === 'accepted') {
+            messages.push(roleMessage(`assigned:${itemId}`, 'router', 'worker', item.goal, receipt.createdAt))
+            const report = receipt.ticketId ? await transaction.get<ReadyReport>('report', receipt.ticketId) : undefined
+            if (report) messages.push(roleMessage(report.id, 'worker', 'router', report.result, report.createdAt))
+            const outcome = await transaction.get<MainWorkOutcome>('work-outcome', itemId)
+            if (outcome) messages.push(roleMessage(`outcome:${itemId}`, 'router', 'main', outcome.summary, outcome.updatedAt))
+          } else if (receipt?.reason) messages.push(roleMessage(`receipt:${itemId}`, 'router', 'main', receipt.reason, receipt.createdAt))
         }
       }
       const conflictHead = await transaction.get<{ conflictId: string }>('work-plan-conflict-head', brief.id)
@@ -555,6 +576,7 @@ export class WorkObservations {
         sessionId: brief.routerSessionId,
         current: true,
         facts,
+        messages,
         generations: [],
         ranges,
         sessionExpectedToExist: turns.some(turn => turn.status !== 'pending' || turn.startSeq !== undefined || turn.endSeq !== undefined),
@@ -601,6 +623,12 @@ export class WorkObservations {
         nextStep: 'Return to the current generation for the next executable step.' }
     const selectedIndex = assignments.findIndex(assignment => assignment.id === selected.id)
     const nextGeneration = assignments[selectedIndex + 1]
+    const messages = [roleMessage(selected.id, 'router', 'worker', item.goal, selected.createdAt)]
+    if (attention?.assignmentId === selected.id) {
+      messages.push(roleMessage(attention.id, 'worker', 'main', attention.question, attention.createdAt))
+      if (attention.answerText) messages.push(roleMessage(`answer:${attention.id}`, 'main', 'worker', attention.answerText, attention.answeredAt ?? attention.createdAt))
+    }
+    if (report) messages.push(roleMessage(report.id, 'worker', 'router', report.result, report.createdAt))
     const range: WorkObservationRange = {
       ...(selected.sessionStartSeq === undefined ? {} : { startSeq: selected.sessionStartSeq }),
       ...((selected.sessionEndSeq ?? (nextGeneration?.sessionStartSeq === undefined ? undefined : nextGeneration.sessionStartSeq - 1)) === undefined ? {}
@@ -627,6 +655,7 @@ export class WorkObservations {
       sessionId: selected.sessionId,
       generation: selected.generation,
       current,
+      messages,
       facts: [
         { label: 'Role', value: 'Worker' },
         { label: 'Work item', value: item.id },
