@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: The merged dev -> main pull request whose validated artifacts to promote
+        description: 已合并的 dev -> main 发版 PR 编号
         type: number
         required: true
 
