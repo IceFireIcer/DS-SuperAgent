@@ -128,13 +128,13 @@ node dsh/scripts/build-client.mjs --check
 npm run lint                           # oxlint
 ```
 
-CI runs these checks for changes under `superagent/`. Other jobs run only when their paths change; the single check **Test result** evaluates the jobs that the change requires and fails if one of them was skipped or did not pass. Installer and npm package artifacts are produced by the `dev -> main` release validation, not by daily `dev` checks. CI also scans the tracked files for keys, tokens, personal paths and e-mail addresses, and for material that must stay local. To run the scan yourself, from the repository root:
+CI runs these checks for changes under `superagent/`. Other jobs run only when their paths change; each workflow reports its required jobs directly. Installer and npm package artifacts are produced by the `dev -> main` release validation, not by daily `dev` checks. CI also scans the tracked files for keys, tokens, personal paths and e-mail addresses, and for material that must stay local. To run the scan yourself, from the repository root:
 
 ```sh
 mkdir -p /tmp/ds-superagent-tree && git archive HEAD | tar -x -C /tmp/ds-superagent-tree && node scripts/scan.mjs /tmp/ds-superagent-tree
 ```
 
-A "must fix" finding fails CI; "can stay" findings are for reading. The branch rules require the single check **Test result**, which passes only when all the checks pass.
+A "must fix" finding fails CI; "can stay" findings are for reading.
 
 Before committing, run the UI boundary check from the repository root:
 

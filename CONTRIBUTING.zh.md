@@ -126,13 +126,13 @@ node dsh/scripts/build-client.mjs --check
 npm run lint                           # oxlint
 ```
 
-CI 对 `superagent/` 的改动运行这些检查。其他作业只在其路径变化时运行；唯一的检查 **Test result** 会核对本次改动需要的作业，任一作业被跳过或未通过都会失败。CI 还会扫描入库的文件，查找密钥、token、个人路径和邮箱，以及只应留在本地的材料。想自己扫描，在仓库根目录运行：
+CI 对 `superagent/` 的改动运行这些检查。其他作业只在其路径变化时运行；每个 workflow 直接报告自己的必需作业。CI 还会扫描入库的文件，查找密钥、token、个人路径和邮箱，以及只应留在本地的材料。想自己扫描，在仓库根目录运行：
 
 ```sh
 mkdir -p /tmp/ds-superagent-tree && git archive HEAD | tar -x -C /tmp/ds-superagent-tree && node scripts/scan.mjs /tmp/ds-superagent-tree
 ```
 
-「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。分支规则只要求一项检查 **Test result**，所有检查都通过它才通过。
+「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。
 
 提交前在仓库根目录运行 UI 边界检查：
 

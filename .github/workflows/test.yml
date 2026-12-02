@@ -605,36 +605,15 @@ jobs:
       - run: docker build -f docker/Dockerfile -t ds-superagent:test .
       - run: node docker/test.mjs ds-superagent:test
 
-  # The one check that branch rules require. A job whose needs failed is skipped,
-  # and GitHub counts a skipped required check as passed, so this job always runs.
-  # It fails when a change requires a job and that job did not succeed. A job that
-  # the change does not require may be skipped; it may never fail or be cancelled.
-  result:
-    name: Test result
+  validation:
+    name: Release validation record
     needs: [changes, scan, superagent, app, mobile, app-package, app-package-macos, app-package-linux, docker]
-    if: always()
+    if: success()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Check the required jobs
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          SCAN: ${{ needs.scan.result }}
-          SCOPE_SUPERAGENT: ${{ needs.changes.outputs.superagent }}
-          SCOPE_APP: ${{ needs.changes.outputs.app }}
-          SCOPE_MOBILE: ${{ needs.changes.outputs.mobile }}
-          SCOPE_APP_PACKAGE: ${{ needs.changes.outputs.app_package }}
-          SCOPE_DOCKER: ${{ needs.changes.outputs.docker }}
-          RESULT_SUPERAGENT: ${{ needs.superagent.result }}
-          RESULT_APP: ${{ needs.app.result }}
-          RESULT_MOBILE: ${{ needs.mobile.result }}
-          RESULT_APP_PACKAGE: ${{ needs.app-package.result }}
-          RESULT_APP_PACKAGE_MACOS: ${{ needs.app-package-macos.result }}
-          RESULT_APP_PACKAGE_LINUX: ${{ needs.app-package-linux.result }}
-          RESULT_DOCKER: ${{ needs.docker.result }}
-        run: node scripts/check-ci-result.mjs
       - name: Collect the release artifacts for hashing
         if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
         uses: actions/download-artifact@v4
@@ -657,7 +636,7 @@ jobs:
         run: |
           mkdir -p test-evidence
           jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '[.jobs[] | select(.name != "Test result") | {name: .name, conclusion: .conclusion}]')"
+            --jq '[.jobs[] | select(.name != "Release validation record") | {name: .name, conclusion: .conclusion}]')"
           jq -n \
             --arg commitSha "$CANDIDATE_SHA" \
             --argjson runId "$GITHUB_RUN_ID" \

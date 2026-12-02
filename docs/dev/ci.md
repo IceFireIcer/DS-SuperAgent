@@ -16,9 +16,9 @@ Docker images are published by `.github/workflows/docker-main.yml` only after a 
 
 ## Pull requests into main
 
-A pull request into `main` is the release validation run in `.github/workflows/test.yml`. It executes the full Server matrix on Windows, the Ubuntu PTY job, all product-client tests, the app profile test, mobile typecheck, every desktop package check, and Docker. The Windows, macOS, Linux and npm packages from this run are kept as artifacts. A validation record is attached only after `Test result` confirms every required job passed.
+A pull request into `main` is the release validation run in `.github/workflows/test.yml`. It executes the full Server matrix on Windows, the Ubuntu PTY job, all product-client tests, the app profile test, mobile typecheck, every desktop package check, and Docker. The Windows, macOS, Linux and npm packages from this run are kept as artifacts. A validation record is attached only after every required job passes.
 
-`Test result` remains the branch-protection check. This workflow deliberately runs every scoped job for a `main` candidate, so all of its jobs are required.
+There is no aggregate `Test result` gate. The workflow exposes the individual jobs for branch-protection selection, and the `Release validation record` job only collects the evidence after the matrix succeeds.
 
 ## Main and dev pushes
 

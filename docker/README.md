@@ -232,5 +232,5 @@ temporary Docker volumes, with no host directory mounts or model calls. It
 checks entrypoint permissions, first start, UID/GID changes, restored files,
 workspace ownership and web startup. All test containers and volumes are
 removed when it finishes.
-CI builds the image from the Linux checkout and runs this test as part of the
-required Test result check.
+Daily CI builds the image from the Linux checkout and runs this test; `main`
+pushes publish the tested image through the Docker main workflow.

@@ -156,7 +156,7 @@ node scripts/branch-status.mjs --base dev
 
 2026-11-05 清理已完成：逐一确认 T01/T02/T04/T17 的旧分支均为当前集成提交的祖先，且四个原工作树目录不存在后，使用 `git worktree prune` 清除失效注册，再用 `git branch -d` 删除这四个本地分支。保留 main、dev 和当前集成分支；未删除远程分支或实际工作目录。后续票从最新集成提交创建实际需要的工作分支。
 
-测试入口为 `node --test scripts/*.test.mjs`，与扫描器既有回归测试一起进入 CI 的 scan job。日常 `dev` 流程由 `.github/workflows/ci.yml` 的路径过滤选择作业，`dev -> main` 发版验证由 `.github/workflows/test.yml` 固定运行完整矩阵；`scripts/check-ci-result.mjs` 汇总必需的 Test result。新核心 CI 只验证 Windows Node 24。
+测试入口为 `node --test scripts/*.test.mjs`，与扫描器既有回归测试一起进入 CI 的 scan job。日常 `dev` 流程由 `.github/workflows/ci.yml` 的路径过滤选择作业，`dev -> main` 发版验证由 `.github/workflows/test.yml` 固定运行完整矩阵。新核心 CI 只验证 Windows Node 24。
 
 需要复现并发竞态时，用 `npm run test:stress -- test/<file>.test.mjs --runs 80 --concurrency 8`。脚本只构建一次，为每次运行保留独立日志，并汇总失败率、失败测试、最后完成的测试节点和可选的 trace 行。日志写入 `.dsh-test-stress/`，不进入仓库。
 
