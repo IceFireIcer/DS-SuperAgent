@@ -5,21 +5,17 @@ import { roleName } from './roles.js'
 import { workStatusCopy } from './work-feedback.js'
 
 function roleMessages(card, observation) {
-  const role = card.role
-  const parent = role === 'worker' ? 'router' : 'main'
-  const rows = [...(observation?.messages ?? [])]
-  if (!rows.length && card.title) rows.push({ id: 'assignment', from: parent, to: role, text: card.title, time: 0 })
-  // Shared Router session text may cover several briefs. Its addressed handoffs come from durable facts.
-  if (role === 'worker') {
-    for (const event of observation?.events ?? []) {
-      if (event.kind !== 'assistant-message' || !event.text) continue
-      rows.push({ id: `event:${event.seq}`, from: role, to: parent, text: event.text, time: event.time ?? 0 })
-    }
-  }
-  return rows.sort((a, b) => a.time - b.time)
+  if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time)
+  // Older Hosts expose the assignment and verified result as facts. Session events include private model input echoes.
+  const rows = []
+  const goal = observation?.title ?? card.title
+  if (goal) rows.push({ id: 'assignment', from: card.role === 'worker' ? 'router' : 'main', to: card.role, text: goal })
+  const result = card.role === 'worker' && observation?.facts?.find(fact => fact.label === 'Result')
+  if (result?.value) rows.push({ id: 'report', from: 'worker', to: 'router', text: result.value })
+  return rows
 }
 
-export function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onMore, onBack, onDetails, dock }) {
+export function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onBack, onDetails, dock }) {
   const role = card.role
   const rows = roleMessages(card, observation)
   const scroll = useRef(null)
@@ -55,13 +51,13 @@ export function RoleConversation({ card, observation, overview, loading, error, 
         h('div', { className: 'bt-role-address' }, roleName(row.from), ' → ', roleName(row.to)),
         h(ProductChatRow, { kind: row.from === role ? 'bot' : 'user', text: row.text }))),
       !rows.length && !error ? h('p', { className: 'bt-main-empty' }, t(loading ? 'Loading history…' : 'No messages yet')) : null,
-      observation?.historyStatus === 'missing' ? h('p', { className: 'bt-main-status' }, t('The Session history is missing. Durable work facts remain available.')) : null,
-      observation?.hasMore ? h('button', { type: 'button', className: 'bt-soft', onClick: onMore }, t('Load more history')) : null)),
+      observation?.historyStatus === 'missing' ? h('p', { className: 'bt-main-status' }, t('The Session history is missing. Durable work facts remain available.')) : null)),
     dock)
 }
 
 export const ROLE_CONVERSATION_CSS = `
 .bt-role-conversation>.bt-main-history{flex:1;min-height:0;overflow:auto}
+.bt-role-conversation .bt-observation-role{border:0;padding:0;color:var(--bt-ink);font:inherit;letter-spacing:normal;text-transform:none}
 .bt-role-conversation .bt-role-address{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
 .bt-role-row .bt-product-message{margin:4px 0}.bt-role-incoming .bt-role-address{text-align:right}
 .bt-role-choices{flex:none;max-height:28%;overflow:auto;padding:6px 16px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}

@@ -935,7 +935,8 @@ async function checkPreviewAcceptance(cdp, executable) {
   })()`), `the role switch ${selector}`)
   const roleView = '.bt-role-conversation'
   const readOnlyRole = role => `document.querySelector('${roleView} .bt-observation-role')?.textContent === '${role}' &&
-    !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit')`
+    !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit') &&
+    ![...document.querySelectorAll('#main-message, .bt-q-submit')].some(node => node.getClientRects().length)`
   await clickRole('[data-role-target="router"]')
   await waitFor(() => evaluate(`Boolean(${readOnlyRole('Router')} && document.querySelector('${roleView} [data-speaker="Router"]') &&
     document.querySelector('[data-role-card="router"][aria-current=page]'))`), 'the read-only Router chat and its selected sidebar card')
@@ -950,6 +951,8 @@ async function checkPreviewAcceptance(cdp, executable) {
   await clickRole(`[data-card-id="worker:${betaFirst.alpha.control.ticketId}"]`)
   await waitFor(() => evaluate(`Boolean(${readOnlyRole('Worker')} && document.querySelector('${roleView}')?.innerText.includes(${JSON.stringify(previewAlphaQuestion)}) &&
     document.querySelector('${roleView} [data-role-target="worker"][aria-current=page]'))`), 'the selected Worker question in its read-only chat')
+  const workerMessages = () => evaluate(`Array.from(document.querySelectorAll('${roleView} .bt-product-message'), row => row.textContent.trim())`)
+  assert.deepEqual(await workerMessages(), [previewAlphaGoal, previewAlphaQuestion], 'the waiting Worker shows only its assignment and question')
   await captureRole('worker')
   await clickRole(`${roleView} [data-role-target="main"]`)
   await waitFor(() => evaluate(`!document.querySelector('${roleView}') && Boolean(document.querySelector('.bt-q-dock .bt-q-opt'))`), 'the original question back in Main')

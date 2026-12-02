@@ -4,7 +4,7 @@ import type { NativeSessions } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { Assignment } from './execution.js'
 import { loadExecutionSelection } from './execution-target.js'
-import type { Attention } from './attention.js'
+import type { Attentions } from './attention.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkOutcome, MainWorkPlanConflict, MainWorkReceipt,
   MainWorkUpdate } from './work-delegation.js'
 import { mcpBlockIn, mcpCallPageIn, mcpDenialPageIn, type WorkerMcpCall, type WorkerMcpDenial } from './worker-mcp-calls.js'
@@ -345,7 +345,8 @@ function observationNextStep(status: string) {
 
 /** A read-only projection over durable Main work and its public native Session logs. */
 export class WorkObservations {
-  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly sessions: NativeSessions) {}
+  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly sessions: NativeSessions,
+    private readonly attentions: Attentions) {}
 
   async list(mainId: string, options: { limit?: number; after?: string; query?: string } = {}): Promise<WorkObservationPage> {
     identifier(mainId, 'mainId')
@@ -604,13 +605,14 @@ export class WorkObservations {
     const update = await transaction.get<MainWorkUpdate>('work-update-head', item.id)
     const outcome = await transaction.get<MainWorkOutcome>('work-outcome', item.id)
     const reports = await this.reports(transaction, ticketId)
-    const report = reports.filter(candidate => candidate.assignmentId === selected.id).sort((left, right) => right.createdAt - left.createdAt)[0]
+    const assignmentReports = reports.filter(candidate => candidate.assignmentId === selected.id).sort((left, right) => left.createdAt - right.createdAt)
+    const report = assignmentReports.at(-1)
     const currentReport = await transaction.get<ReadyReport>('report', ticketId)
     const mcpUnknown = await mcpBlockIn(transaction, ticketId)
     const mcpCalls = await this.mcpCalls(transaction, ticketId, selected.id)
     const mcpDenials = await this.mcpDenials(transaction, ticketId, selected.id)
-    const attentionHead = await transaction.get<{ attentionId: string }>('attention-head', JSON.stringify(['attention-head', ticketId]))
-    const attention = attentionHead ? await transaction.get<Attention>('attention', attentionHead.attentionId) : undefined
+    const questions = (await this.attentions.history(transaction, ticketId)).filter(question => question.assignmentId === selected.id)
+    const attention = questions.at(-1)
     const stopHead = await transaction.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticketId]))
     const stop = stopHead ? await transaction.get<{ state?: string; reason?: string; pendingDeviceConfirmation?: boolean;
       cancellationConfirmedAt?: number }>('stop-state', stopHead.stopId) : undefined
@@ -624,11 +626,11 @@ export class WorkObservations {
     const selectedIndex = assignments.findIndex(assignment => assignment.id === selected.id)
     const nextGeneration = assignments[selectedIndex + 1]
     const messages = [roleMessage(selected.id, 'router', 'worker', item.goal, selected.createdAt)]
-    if (attention?.assignmentId === selected.id) {
-      messages.push(roleMessage(attention.id, 'worker', 'main', attention.question, attention.createdAt))
-      if (attention.answerText) messages.push(roleMessage(`answer:${attention.id}`, 'main', 'worker', attention.answerText, attention.answeredAt ?? attention.createdAt))
+    for (const question of questions) {
+      messages.push(roleMessage(question.id, 'worker', 'main', question.question, question.createdAt))
+      if (question.answerText) messages.push(roleMessage(`answer:${question.id}`, 'main', 'worker', question.answerText, question.answeredAt ?? question.createdAt))
     }
-    if (report) messages.push(roleMessage(report.id, 'worker', 'router', report.result, report.createdAt))
+    for (const ready of assignmentReports) messages.push(roleMessage(ready.id, 'worker', 'router', ready.result, ready.createdAt))
     const range: WorkObservationRange = {
       ...(selected.sessionStartSeq === undefined ? {} : { startSeq: selected.sessionStartSeq }),
       ...((selected.sessionEndSeq ?? (nextGeneration?.sessionStartSeq === undefined ? undefined : nextGeneration.sessionStartSeq - 1)) === undefined ? {}

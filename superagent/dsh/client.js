@@ -17048,7 +17048,7 @@ function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execute, onO
       {
         key: sessionId,
         role: "worker",
-        identity: sessionId,
+        identity: item?.ticketId ? `worker:${item.ticketId}` : sessionId,
         goal: item?.goal,
         mark: workStatusMark(state),
         label: workStatusCopy(state),
@@ -17165,10 +17165,11 @@ var WORK_BOARD_CSS = `
 .bt-work-members,.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .bt-work-members{padding:4px 12px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-work-member{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-pill)}
-.bt-work-member[data-active="true"]{color:var(--bt-ink);border-color:var(--bt-accent)}
+.bt-work-member[data-active="true"]{color:var(--bt-ink)}
 .bt-member-target{display:inline-flex;align-items:center;gap:6px;padding:2px;border:0;border-radius:var(--bt-radius-pill);background:transparent;color:inherit;font:inherit;cursor:pointer}
 .bt-member-target[aria-current=page]{font-weight:600;color:var(--bt-ink)}
-.bt-work-member:has(.bt-member-target[aria-current=page]),.bt-work-member:has(.bt-member-target:hover){background:var(--bt-hover)}
+.bt-work-member:has(.bt-member-target:hover){background:var(--bt-hover)}
+.bt-work-member:has(.bt-member-target[aria-current=page]){border-color:var(--bt-accent);background:var(--bt-active)}
 .bt-work-member [data-role-status]{color:var(--bt-ink-2)}
 .bt-work-board-item .bt-q-dock{margin:0;width:100%;max-width:none}
 body[data-bt-motion=quiet] .bt-work-member .bt-mark *{animation:none}
@@ -20962,19 +20963,15 @@ var ROLE_CARDS_CSS = `
 // src/client/router-overview.js
 var import_react54 = require("react");
 function roleMessages(card, observation) {
-  const role = card.role;
-  const parent = role === "worker" ? "router" : "main";
-  const rows2 = [...observation?.messages ?? []];
-  if (!rows2.length && card.title) rows2.push({ id: "assignment", from: parent, to: role, text: card.title, time: 0 });
-  if (role === "worker") {
-    for (const event of observation?.events ?? []) {
-      if (event.kind !== "assistant-message" || !event.text) continue;
-      rows2.push({ id: `event:${event.seq}`, from: role, to: parent, text: event.text, time: event.time ?? 0 });
-    }
-  }
-  return rows2.sort((a, b) => a.time - b.time);
+  if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time);
+  const rows2 = [];
+  const goal = observation?.title ?? card.title;
+  if (goal) rows2.push({ id: "assignment", from: card.role === "worker" ? "router" : "main", to: card.role, text: goal });
+  const result = card.role === "worker" && observation?.facts?.find((fact) => fact.label === "Result");
+  if (result?.value) rows2.push({ id: "report", from: "worker", to: "router", text: result.value });
+  return rows2;
 }
-function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onMore, onBack, onDetails, dock }) {
+function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onBack, onDetails, dock }) {
   const role = card.role;
   const rows2 = roleMessages(card, observation);
   const scroll = (0, import_react54.useRef)(null);
@@ -21045,14 +21042,14 @@ function RoleConversation({ card, observation, overview, loading, error, onBrief
         (0, import_react54.createElement)(ProductChatRow, { kind: row2.from === role ? "bot" : "user", text: row2.text })
       )),
       !rows2.length && !error ? (0, import_react54.createElement)("p", { className: "bt-main-empty" }, t(loading ? "Loading history…" : "No messages yet")) : null,
-      observation?.historyStatus === "missing" ? (0, import_react54.createElement)("p", { className: "bt-main-status" }, t("The Session history is missing. Durable work facts remain available.")) : null,
-      observation?.hasMore ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: onMore }, t("Load more history")) : null
+      observation?.historyStatus === "missing" ? (0, import_react54.createElement)("p", { className: "bt-main-status" }, t("The Session history is missing. Durable work facts remain available.")) : null
     )),
     dock
   );
 }
 var ROLE_CONVERSATION_CSS = `
 .bt-role-conversation>.bt-main-history{flex:1;min-height:0;overflow:auto}
+.bt-role-conversation .bt-observation-role{border:0;padding:0;color:var(--bt-ink);font:inherit;letter-spacing:normal;text-transform:none}
 .bt-role-conversation .bt-role-address{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
 .bt-role-row .bt-product-message{margin:4px 0}.bt-role-incoming .bt-role-address{text-align:right}
 .bt-role-choices{flex:none;max-height:28%;overflow:auto;padding:6px 16px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
@@ -23262,7 +23259,7 @@ function applyProduct(ctx) {
           observationDetailLoading: false,
           observationDetailError: null
         };
-        if (!state.observation) return { ...state, observation: detail, observationLoading: false, observationError: null };
+        if (!state.observation || state.roleTarget) return { ...state, observation: detail, observationLoading: false, observationError: null };
         const events = new Map(state.observation.events.map((event) => [event.seq, event]));
         for (const event of detail.events) events.set(event.seq, event);
         return {
@@ -26160,7 +26157,6 @@ function applyProduct(ctx) {
         view.set((current) => ({ ...current, observationGeneration: generation, observation: null }));
         void loadObservation(state.binding, state.selectedObservation, { reset: true });
       },
-      onMore: () => void loadObservation(state.binding, state.selectedObservation, { older: true }),
       onDetails: () => openObservation(state.selectedObservation, { returnTo: card.role === "router" ? "router" : null }),
       onBack: shellActions.openMain,
       dock: (0, import_react58.createElement)(BoardSurface, { dock: true, readOnly: true })
