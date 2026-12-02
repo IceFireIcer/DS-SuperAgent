@@ -242,6 +242,8 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     defaults:
       run:
         shell: bash
@@ -276,6 +278,8 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -321,6 +325,8 @@ jobs:
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     defaults:
       run:
         shell: bash
