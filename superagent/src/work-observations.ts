@@ -611,8 +611,9 @@ export class WorkObservations {
     const mcpUnknown = await mcpBlockIn(transaction, ticketId)
     const mcpCalls = await this.mcpCalls(transaction, ticketId, selected.id)
     const mcpDenials = await this.mcpDenials(transaction, ticketId, selected.id)
-    const questions = (await this.attentions.history(transaction, ticketId)).filter(question => question.assignmentId === selected.id)
-    const attention = questions.at(-1)
+    const ticketQuestions = await this.attentions.history(transaction, ticketId)
+    const questions = ticketQuestions.filter(question => question.assignmentId === selected.id)
+    const attention = ticketQuestions.at(-1)
     const stopHead = await transaction.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticketId]))
     const stop = stopHead ? await transaction.get<{ state?: string; reason?: string; pendingDeviceConfirmation?: boolean;
       cancellationConfirmedAt?: number }>('stop-state', stopHead.stopId) : undefined
