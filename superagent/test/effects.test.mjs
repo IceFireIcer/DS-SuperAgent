@@ -231,6 +231,59 @@ test('queue capacity rejects the whole command and periodic scanning recovers wi
   assert.equal((await engine.listTickets()).items.length, 0)
 })
 
+test('repeated wakes during a slow scan leave room for a user transaction', async context => {
+  const { storage, effects } = await setup(context)
+  const hold = Promise.withResolvers()
+  const held = storage.transaction('private', () => hold.promise)
+  for (let index = 0; index < 160; index++) effects.wake()
+  const query = storage.transaction('private', tx => tx.list('effect', 1))
+  hold.resolve()
+  const [, rows] = await Promise.all([held, query])
+  assert.deepEqual(rows, [])
+})
+
+test('a wake after a scan snapshot discovers an independent lane before the slow lane settles', async context => {
+  const { storage, effects, enqueue } = await setup(context)
+  const captured = Promise.withResolvers()
+  const releaseScan = Promise.withResolvers()
+  const releaseSlow = Promise.withResolvers()
+  let firstScan = true
+  const boundary = {
+    async transaction(instanceId, operation) {
+      const result = await storage.transaction(instanceId, operation)
+      if (firstScan) {
+        firstScan = false
+        captured.resolve()
+        await releaseScan.promise
+      }
+      return result
+    },
+  }
+  const scanner = new core.Effects(boundary, 'private', { handlers: { notice: {
+    execute: async effect => {
+      if (effect.key === 'slow') await releaseSlow.promise
+      return { type: 'success' }
+    },
+  } } })
+  try {
+    const slow = await enqueue({ key: 'slow', stream: 'notice', scope: 'one', payload: {} })
+    const first = scanner.drain()
+    await captured.promise
+    const fast = await enqueue({ key: 'fast', stream: 'notice', scope: 'two', payload: {} })
+    const next = scanner.drain()
+    releaseScan.resolve()
+    assert.equal(await next, 1)
+    assert.equal((await effects.receipt(fast.id, fast.generation)).state, 'done')
+    assert.equal((await effects.receipt(slow.id, slow.generation)).state, 'pending')
+    releaseSlow.resolve()
+    assert.equal(await first, 1)
+  } finally {
+    releaseScan.resolve()
+    releaseSlow.resolve()
+    await scanner.stop()
+  }
+})
+
 test('adapter deadlines keep unknown receipts and do not block unrelated scopes indefinitely', async context => {
   const delivered = []
   const { effects, enqueue } = await setup(context, { operationTimeoutMs: 10, handlers: { outbox: {
