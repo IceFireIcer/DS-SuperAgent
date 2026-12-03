@@ -43,6 +43,9 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: superagent/package-lock.json
+      - name: Include the current main branch
+        if: contains(inputs.base, 'dev')
+        run: git -c commit.gpgsign=false merge --no-ff origin/main -m "merge: sync main before release candidate"
       - name: Select the next version
         id: version
         env:
