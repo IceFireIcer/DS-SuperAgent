@@ -342,7 +342,7 @@ jobs:
           if npm view "ds-superagent@$version" version >/dev/null 2>&1; then
             echo "ds-superagent@$version is already published; skipping npm publish."
           else
-            npm publish "$package_file" --provenance --access public --tag latest
+            npm publish "./$package_file" --provenance --access public --tag latest
           fi
       - name: Attach the npm package and publish the GitHub release
         env:
