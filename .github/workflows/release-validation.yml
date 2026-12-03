@@ -121,8 +121,8 @@ jobs:
           directory: superagent
       - name: Run the Windows Server shard for release validation
         run: node ../scripts/superagent-ci-tests.mjs --full --test-shard=${{ matrix.shard }}/4
-      - name: Run every product-client test for release validation
-        run: npm run test:client -- --test-shard=${{ matrix.shard }}/4
+      - name: Run the product-client shard for release validation
+        run: node --import ./dsh/test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/4 "dsh/test/*.test.js"
       - name: Save the Super-agent test evidence
         if: always()
         uses: actions/upload-artifact@v4

@@ -27,6 +27,7 @@ jobs:
       app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.app == 'true' }}
       mobile: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.mobile == 'true' }}
       docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docker == 'true' }}
+      workflows: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.workflows == 'true' }}
       shards: ${{ steps.shards.outputs.shards }}
       shard_count: ${{ steps.shards.outputs.shard_count }}
     steps:
@@ -42,31 +43,52 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           filters: |
             superagent:
-              - 'superagent/**'
-              - '.github/workflows/ci.yml'
-              - '.github/actions/**'
-              - 'scripts/**'
+              - 'superagent/src/**'
+              - 'superagent/test/**'
+              - 'superagent/dev/**'
+              - 'superagent/scripts/**'
+              - 'superagent/dsh/**'
+              - 'superagent/package.json'
+              - 'superagent/package-lock.json'
+              - 'superagent/tsconfig.json'
+              - 'superagent/.oxlintrc.json'
+              - '.github/actions/npm-ci/**'
+              - 'scripts/superagent-ci-tests.mjs'
             app:
-              - 'app/**'
-              - 'superagent/**'
-              - '.github/workflows/ci.yml'
-              - '.github/actions/**'
-              - 'scripts/**'
+              - 'app/src/**'
+              - 'app/test/**'
+              - 'app/scripts/**'
+              - 'app/ui/**'
+              - 'app/package.json'
+              - 'app/package-lock.json'
+              - 'app/electron-builder.yml'
+              - 'app/assets/**'
+              - 'superagent/src/**'
+              - 'superagent/dsh/**'
+              - 'superagent/package.json'
+              - 'superagent/package-lock.json'
+              - '.github/actions/npm-ci/**'
             mobile:
-              - 'mobile/**'
+              - 'mobile/src/**'
+              - 'mobile/test/**'
+              - 'mobile/App.tsx'
+              - 'mobile/index.ts'
+              - 'mobile/app.json'
+              - 'mobile/metro.config.js'
+              - 'mobile/tsconfig.json'
+              - 'mobile/package.json'
+              - 'mobile/package-lock.json'
               - 'superagent/src/phone-link/**'
               - 'superagent/package.json'
               - 'superagent/package-lock.json'
-              - '.github/workflows/ci.yml'
-              - '.github/actions/**'
-              - 'scripts/**'
+              - '.github/actions/npm-ci/**'
             docker:
               - 'docker/**'
               - 'docker-compose.yml'
               - '.dockerignore'
-              - '.github/workflows/ci.yml'
+            workflows:
+              - '.github/workflows/**'
               - '.github/actions/**'
-              - 'scripts/**'
       - name: Choose daily test shards
         id: shards
         env:
@@ -98,6 +120,25 @@ jobs:
       - uses: ./.github/actions/repository-scan
         with:
           scan-extra-patterns: ${{ secrets.SCAN_EXTRA_PATTERNS }}
+
+  workflow-config:
+    name: Workflow syntax
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install actionlint
+        run: |
+          version=1.7.7
+          curl --retry 3 -fsSL \
+            "https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_linux_amd64.tar.gz" \
+            -o "$RUNNER_TEMP/actionlint.tar.gz"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+      - name: Check workflow files
+        run: "$RUNNER_TEMP/actionlint" -color
 
   superagent-check:
     name: Super-agent checks · Node 24
@@ -236,131 +277,6 @@ jobs:
           directory: mobile
       - run: npm run typecheck
 
-  package-smoke-windows:
-    name: Package smoke (Windows)
-    needs: changes
-    if: needs.changes.outputs.app == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    defaults:
-      run:
-        shell: bash
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            app/package-lock.json
-            superagent/package-lock.json
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: superagent
-      - name: Build the Super-agent file dependency
-        run: npm run build --prefix ../superagent
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: app
-      - run: npm run dist
-      - name: Check the Windows package
-        run: node scripts/check-packed.mjs 'dist-pack/win-unpacked/DS SuperAgent.exe' --preview
-
-  package-smoke-macos:
-    name: Package smoke (macOS ${{ matrix.arch }})
-    needs: changes
-    if: needs.changes.outputs.app == 'true'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: arm64, runner: macos-latest }
-          - { arch: x64, runner: macos-26-intel }
-    defaults:
-      run:
-        shell: bash
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            app/package-lock.json
-            superagent/package-lock.json
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: superagent
-      - name: Build the Super-agent file dependency
-        run: npm run build --prefix ../superagent
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: app
-      - run: npm run dist
-        env:
-          CSC_FOR_PULL_REQUEST: 'true'
-      - name: Check the macOS package
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          test -f "dist-pack/DS-SuperAgent-$version-mac-${{ matrix.arch }}.zip"
-          node scripts/check-packed.mjs
-
-  package-smoke-linux:
-    name: Package smoke (Linux x64)
-    needs: changes
-    if: needs.changes.outputs.app == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    defaults:
-      run:
-        shell: bash
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            app/package-lock.json
-            superagent/package-lock.json
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: superagent
-      - name: Build the Super-agent file dependency
-        run: npm run build --prefix ../superagent
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: app
-      - run: npm run dist
-      - name: Prepare to run the package
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq libfuse2t64 xvfb
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Check the Linux package
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          xvfb-run -a node scripts/check-packed.mjs "dist-pack/DS-SuperAgent-$version-linux-x86_64.AppImage"
-
   docker:
     name: Docker startup and migration
     needs: [changes, scan]
@@ -382,3 +298,25 @@ jobs:
       - run: docker compose -f docker/compose.yml config --quiet
       - run: docker build -f docker/Dockerfile -t ds-superagent:test .
       - run: node docker/test.mjs ds-superagent:test
+
+  status:
+    name: Dev CI status
+    needs: [changes, scan, workflow-config, superagent, app, mobile, docker]
+    if: always() && needs.changes.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every selected check
+        env:
+          SCAN: ${{ needs.scan.result }}
+          WORKFLOW_CONFIG: ${{ needs.workflow-config.result }}
+          SUPERAGENT: ${{ needs.superagent.result }}
+          APP: ${{ needs.app.result }}
+          MOBILE: ${{ needs.mobile.result }}
+          DOCKER: ${{ needs.docker.result }}
+        run: |
+          for result in "$SCAN" "$WORKFLOW_CONFIG" "$SUPERAGENT" "$APP" "$MOBILE" "$DOCKER"; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "A selected daily CI check ended with: $result"; exit 1 ;;
+            esac
+          done

@@ -56,6 +56,8 @@ export class Effects {
   private timer: ReturnType<typeof setInterval> | undefined
   private readonly passes = new Set<Promise<unknown>>()
   private readonly activeLanes = new Map<string, Promise<number>>()
+  private scanning: Promise<Map<string, Effect[]>> | undefined
+  private nextPass: Promise<number> | undefined
   private stopped = false
   private paused = false
   private gate: EffectGate | undefined
@@ -445,17 +447,21 @@ export class Effects {
   }
 
   drain(): Promise<number> {
+    if (this.stopped || this.paused) return Promise.resolve(0)
     if (this.ready) return this.ready.then(() => this.drain())
-    if (this.stopped) return Promise.resolve(0)
-    // Passes are not coalesced: a lane that is still running is skipped, so a pass never absorbs new work
-    // behind a slow one, and a pass only waits for the lanes it started itself.
-    const pass = this.run()
+    if (this.scanning) {
+      // Work may have committed after the current snapshot. One more scan serves all those wakes.
+      const next = () => { this.nextPass = undefined; return this.drain() }
+      this.nextPass ??= this.scanning.then(next, next)
+      return this.nextPass
+    }
+    this.scanning = this.scanLanes()
+    const pass = this.run(this.scanning)
     this.passes.add(pass)
     return pass.finally(() => { this.passes.delete(pass) })
   }
 
-  private async run(): Promise<number> {
-    if (this.paused) return 0
+  private async scanLanes(): Promise<Map<string, Effect[]>> {
     const lanes = new Map<string, Effect[]>()
     let cursor: string | undefined
     for (let pageCount = 0; pageCount < 10; pageCount++) {
@@ -469,6 +475,12 @@ export class Effects {
       cursor = page.cursor
       if (cursor === undefined) break
     }
+    return lanes
+  }
+
+  private async run(scan: Promise<Map<string, Effect[]>>): Promise<number> {
+    let lanes: Map<string, Effect[]>
+    try { lanes = await scan } finally { this.scanning = undefined }
     const results = await Promise.allSettled([...lanes].map(([lane, effects]) => this.runLane(lane, effects)))
     const failure = results.find(result => result.status === 'rejected')
     if (failure?.status === 'rejected') throw failure.reason
@@ -507,7 +519,7 @@ export class Effects {
   start(): void {
     if (this.timer) return
     this.stopped = false
-    this.timer = setInterval(() => { void this.drain().catch(() => {}) }, this.scanIntervalMs)
+    this.timer = setInterval(() => this.wake(), this.scanIntervalMs)
     this.timer.unref()
     const scan = (async () => {
       try { await this.startup?.() } catch { /* A failed startup scan is retried by the next process start; the periodic pass only dispatches durable effects. */ }
@@ -521,7 +533,9 @@ export class Effects {
     })
   }
 
-  wake(): void { void this.drain().catch(() => {}) }
+  wake(): void {
+    if (!this.ready && !this.nextPass) void this.drain().catch(() => {})
+  }
 
   async resume() {
     this.paused = false
