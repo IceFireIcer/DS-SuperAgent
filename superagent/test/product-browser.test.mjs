@@ -30,6 +30,7 @@ test('the product Host grants an isolated browser to its current Worker and reco
   const secondHeld = new Promise(resolve => { releaseSecondWorker = resolve })
   const browserCalled = new Promise(resolve => { browserStarted = resolve })
   const browserHeld = new Promise(resolve => { releaseBrowser = resolve })
+  const workOutcome = Promise.withResolvers()
   const mainTools = [], routerTools = [], workerTools = []
   const calls = []
   const native = await nativeContext(join(root, 'sessions'), async function* (options) {
@@ -37,7 +38,12 @@ test('the product Host grants an isolated browser to its current Worker and reco
     const count = completedToolCount(options)
     if (options.model === 'main') {
       mainTools.push(...options.tools.map(tool => tool.name))
-      if (text.startsWith('[Work update]')) { yield* textResponse('The work result was received.'); return }
+      if (text.startsWith('[Work update]')) {
+        const notification = JSON.parse(text.split('\n').at(-1))
+        if (notification.outcome) workOutcome.resolve(notification.outcome)
+        yield* textResponse('The work result was received.')
+        return
+      }
       if (count === 0) yield* toolResponse('delegate_work', { goal: text, constraints: 'Use only this work.',
         acceptanceCriteria: 'Read a browser page and verify the local evidence.' })
       else yield* textResponse('Worker started.')
@@ -60,6 +66,8 @@ test('the product Host grants an isolated browser to its current Worker and reco
     }
   })
   const config = { instanceId: 'personal', actorId: 'alice', databasePath: join(core, 'business.sqlite'), workspaceRoot: work,
+    // Both Worker turns deliberately wait for the test to exercise a grant or stop in flight.
+    timeoutMs: 45_000,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' },
     browserAdapter: { async hold() {}, async execute(request, signal) { signal.throwIfAborted(); calls.push(request)
       if (calls.length === 2) { browserStarted(); await browserHeld; signal.throwIfAborted() }
@@ -82,8 +90,11 @@ test('the product Host grants an isolated browser to its current Worker and reco
     workItemId: workCard.brief.workItemId, expectedRevision: resource.revision, active: true })
   assert.equal(grant.active, true)
   releaseWorker()
-  await until(async () => (await host.dispatch('history', { instanceId: 'personal' })).works
-    .some(item => item.brief?.workItemId === workCard.brief.workItemId && item.outcome?.status === 'success'))
+  const outcome = await workOutcome.promise
+  assert.equal(outcome.workItemId, workCard.brief.workItemId)
+  assert.equal(outcome.status, 'success', outcome.evidence)
+  const history = await host.dispatch('history', { instanceId: 'personal' })
+  assert.ok(history.works.some(item => item.brief?.workItemId === outcome.workItemId && item.outcome?.status === 'success'))
   assert.equal(calls.length, 1)
   assert.equal(calls[0].action, 'open')
   assert.match(calls[0].profileKey, /^session-[\da-f-]{36}$/u)
