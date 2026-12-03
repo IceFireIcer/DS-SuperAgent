@@ -25,7 +25,7 @@ To manually run the full package validation without preparing a new PR, use **DS
 - Manual: after merging the release PR, run **Release promotion → Run workflow** and enter its PR number.
 - Scheduled: every day at 12:00 China Standard Time, the workflow compares `main` with the latest published stable release. With no product-code changes it skips. Otherwise it locates the latest merged release candidate with a newer package version, verifies its successful validation run and retained artifacts, then publishes the release.
 
-Promotion downloads the tested installer and npm artifacts, verifies their checksums, creates or resumes the matching draft release, publishes the tested npm tarball, attaches the assets, and makes the GitHub release public. It does not rebuild the packages. Validation artifacts are retained for 14 days. The scheduled workflow becomes active after this workflow version reaches the repository's default branch, `main`.
+Promotion downloads the tested installer and npm artifacts, verifies their checksums, creates or resumes the matching draft release, publishes the tested npm tarball, waits for that version to become visible in the npm registry, attaches the assets, and makes the GitHub release public. It does not rebuild the packages. Validation artifacts are retained for 14 days. The scheduled workflow becomes active after this workflow version reaches the repository's default branch, `main`.
 
 ## Docker image
 

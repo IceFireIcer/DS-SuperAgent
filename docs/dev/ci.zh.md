@@ -23,7 +23,7 @@
 - 手动发布：发版 PR 合并后运行 **Release promotion → Run workflow**，输入已合并的 PR 编号。
 - 定时发布：每天北京时间 12:00 检查 `main`。如果最新正式 Release 后没有产品代码变更，workflow 跳过。发现变更时，它会找出最新的、版本号高于正式 Release 且已通过完整验证的合并候选，然后校验并发布已有产物。
 
-发布流程下载已经验证的安装包和 npm 包、校验 SHA256、创建或恢复同一候选的 draft release、发布已测试的 npm tarball、附加所有资产，最后公开 GitHub Release。发布阶段不再重建安装包。验证产物保留 14 天。GitHub 仅从仓库默认分支执行定时 workflow，因此定时发布会在本次改动通过发版流程进入 `main` 后启用。
+发布流程下载已经验证的安装包和 npm 包、校验 SHA256、创建或恢复同一候选的 draft release、发布已测试的 npm tarball、等待 npm 实际可见、附加所有资产，最后公开 GitHub Release。发布阶段不再重建安装包。验证产物保留 14 天。GitHub 仅从仓库默认分支执行定时 workflow，因此定时发布会在本次改动通过发版流程进入 `main` 后启用。
 
 ## Docker 镜像
 
