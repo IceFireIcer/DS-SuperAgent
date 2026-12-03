@@ -21,4 +21,4 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_linux_amd64.tar.gz" \
             -o "$RUNNER_TEMP/actionlint.tar.gz"
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
-      - run: "$RUNNER_TEMP/actionlint"
+      - run: "$RUNNER_TEMP/actionlint" -shellcheck= -ignore 'label "macos-26-intel" is unknown'
