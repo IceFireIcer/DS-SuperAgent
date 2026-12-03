@@ -308,7 +308,7 @@ jobs:
       - name: Require every selected check
         env:
           SCAN: ${{ needs.scan.result }}
-          WORKFLOW_CONFIG: ${{ needs.workflow-config.result }}
+          WORKFLOW_CONFIG: ${{ needs['workflow-config'].result }}
           SUPERAGENT: ${{ needs.superagent.result }}
           APP: ${{ needs.app.result }}
           MOBILE: ${{ needs.mobile.result }}
