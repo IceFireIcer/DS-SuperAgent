@@ -70,9 +70,9 @@
 
 ### 发版（维护者）
 
-1. 用 **Prepare release PR** 选择 `自动`、`补丁`、`次版本` 或 `主版本`。它会从 `dev` 创建 `release/v<version>` 分支，同步所有包版本、重建客户端，并向 `main` 提 PR。
-2. `dev -> main` PR 就是发版验证：完整 Server 矩阵会运行，并保留 Windows、macOS、Linux 与 npm 产物及验证记录；所有必需 job 都通过后才能合并。
-3. 发版 PR 合并后，用 PR 编号运行 **Release promotion**。它下载验证产物，生成桌面包 build record 和 npm 校验文件，发布已测试的 npm tarball、附上所有安装包，最后公开 draft release。
+1. 用 **Prepare release PR** 选择 `自动`、`补丁`、`次版本` 或 `主版本`。它会从 `dev` 创建 `release/v<version>` 分支，同步所有包版本、重建客户端，并附提交摘要后向 `main` 提 PR。
+2. 发版 PR 自动启动 **DS-SuperAgent release validation**。如果 GitHub 要求批准 workflow，在 PR 页面批准后等待完整 Server 矩阵、平台安装包和 npm 包检查通过。验证产物按候选 SHA 保存。
+3. 需要立即手动发布时，合并验证通过的 PR，再用 PR 编号运行 **Release promotion**。它下载并校验已验证产物、发布 npm 包、附加安装包，最后公开 GitHub Release。每天北京时间 12:00 的定时流程会检查 `main` 自上次正式 Release 后是否有产品代码变更，并自动提升最新的已验证合并候选。
 4. 使用[发版前检查清单](docs/dev/release-checklist.md)。热修从 `main` 切 `fix/hot-<短名>`，向 `main` 提 PR，然后用 `主分支（main）` 和 `补丁` 运行 Prepare release PR，再提升生成的发版 PR。
 
 ## 搭建环境
