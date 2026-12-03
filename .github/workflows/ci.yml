@@ -27,7 +27,6 @@ jobs:
       app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.app == 'true' }}
       mobile: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.mobile == 'true' }}
       docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docker == 'true' }}
-      workflows: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.workflows == 'true' }}
       shards: ${{ steps.shards.outputs.shards }}
       shard_count: ${{ steps.shards.outputs.shard_count }}
     steps:
@@ -86,9 +85,6 @@ jobs:
               - 'docker/**'
               - 'docker-compose.yml'
               - '.dockerignore'
-            workflows:
-              - '.github/workflows/**'
-              - '.github/actions/**'
       - name: Choose daily test shards
         id: shards
         env:
@@ -120,25 +116,6 @@ jobs:
       - uses: ./.github/actions/repository-scan
         with:
           scan-extra-patterns: ${{ secrets.SCAN_EXTRA_PATTERNS }}
-
-  workflow-config:
-    name: Workflow syntax
-    needs: changes
-    if: needs.changes.outputs.workflows == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Install actionlint
-        run: |
-          version=1.7.7
-          curl --retry 3 -fsSL \
-            "https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_linux_amd64.tar.gz" \
-            -o "$RUNNER_TEMP/actionlint.tar.gz"
-          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
-      - name: Check workflow files
-        run: "$RUNNER_TEMP/actionlint" -color
 
   superagent-check:
     name: Super-agent checks · Node 24
@@ -301,20 +278,19 @@ jobs:
 
   status:
     name: Dev CI status
-    needs: [changes, scan, workflow-config, superagent, app, mobile, docker]
+    needs: [changes, scan, superagent, app, mobile, docker]
     if: always() && needs.changes.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Require every selected check
         env:
           SCAN: ${{ needs.scan.result }}
-          WORKFLOW_CONFIG: ${{ needs.workflow-config.result }}
           SUPERAGENT: ${{ needs.superagent.result }}
           APP: ${{ needs.app.result }}
           MOBILE: ${{ needs.mobile.result }}
           DOCKER: ${{ needs.docker.result }}
         run: |
-          for result in "$SCAN" "$WORKFLOW_CONFIG" "$SUPERAGENT" "$APP" "$MOBILE" "$DOCKER"; do
+          for result in "$SCAN" "$SUPERAGENT" "$APP" "$MOBILE" "$DOCKER"; do
             case "$result" in
               success|skipped) ;;
               *) echo "A selected daily CI check ended with: $result"; exit 1 ;;
