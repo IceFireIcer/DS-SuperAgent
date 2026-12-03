@@ -19,7 +19,6 @@ on:
         default: 开发分支（dev）
 
 permissions:
-  actions: write
   contents: write
   pull-requests: write
 
@@ -119,4 +118,3 @@ jobs:
           - [ ] Package versions are synchronized.
           - [ ] Generated client.js and office.js are committed.
           - [ ] No secrets or personal data."
-          gh workflow run release-validation.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"

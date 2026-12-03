@@ -158,10 +158,22 @@ try {
   await startScreen.screenshot('startup-retry')
   await rm(lock)
   await startScreen.key('Enter', 13)
-  const loading = await until('Retry to return the existing startup page to loading', async () => (await pages()).find(page =>
-    page.id === failure.id && page.url.includes(encodeURIComponent('data-status="loading"'))), 5000)
-  const duringRetry = await connect(loading.webSocketDebuggerUrl)
-  await duringRetry.screenshot('startup-retrying')
+  await until('a screenshot of the existing startup window loading after Retry', async () => {
+    const loading = (await pages()).find(page => page.id === failure.id && page.url.includes(encodeURIComponent('data-status="loading"')))
+    if (!loading) return false
+    const duringRetry = await connect(loading.webSocketDebuggerUrl)
+    try {
+      // Electron can list the new URL before the loading page can answer a screenshot request.
+      if (!await duringRetry.evaluate('document.body?.dataset.status === "loading"')) return false
+      await duringRetry.screenshot('startup-retrying')
+      return true
+    } catch (error) {
+      if (error.message !== 'Not attached to an active page') throw error
+      return false
+    } finally {
+      duringRetry.socket.terminate()
+    }
+  }, 5000)
   const ready = await until('the product Main page', async () => (await pages()).find(page =>
     page.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(page.url)))
   let main = await connect(ready.webSocketDebuggerUrl)
