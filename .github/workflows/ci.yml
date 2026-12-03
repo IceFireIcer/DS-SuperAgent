@@ -1,11 +1,9 @@
 name: DS-SuperAgent daily CI
 
-# Daily feedback for changes on dev: compile, lint, unit tests and Docker build only.
+# Daily feedback for pull requests into dev: compile, lint, selected tests and Docker only.
 # Installer packages and release artifacts belong to the dev -> main validation workflow.
 
 on:
-  push:
-    branches: [dev]
   pull_request:
     branches: [dev]
   workflow_dispatch:

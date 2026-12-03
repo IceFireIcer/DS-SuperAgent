@@ -4,7 +4,7 @@
 
 ## 一、`dev` 日常检查
 
-`.github/workflows/ci.yml` 在 PR 目标为 `dev`、提交推送到 `dev` 或手动运行时触发。`dorny/paths-filter` 按改动路径选择检查。仓库扫描始终运行。修改 Super-agent 时会检查生成文件、构建、类型、lint、客户端测试和定向 Server 测试。桌面、移动端、Docker 或 workflow 文件变化时再运行对应检查。小改动使用一个 Server shard，`superagent/` 下变更文件达到 30 个时使用四个 shard。
+`.github/workflows/ci.yml` 在 PR 目标为 `dev` 或手动运行时触发。PR 检查就是合并门禁，合并后不会重复同一套测试。`dorny/paths-filter` 按改动路径选择检查。仓库扫描始终运行。修改 Super-agent 时会检查生成文件、构建、类型、lint、客户端测试和定向 Server 测试。桌面、移动端或 Docker 变化时再运行对应检查。小改动使用一个 Server shard，`superagent/` 下变更文件达到 30 个时使用四个 shard。
 
 日常 CI 不打 Windows、macOS 或 Linux 安装包。稳定检查 **Dev CI status** 等待本次被选中的检查完成，可设为 `dev` 的 Required check。
 

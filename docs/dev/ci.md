@@ -6,7 +6,7 @@ The repository has five workflows grouped into three operating paths.
 
 ## 1. Daily checks on `dev`
 
-`.github/workflows/ci.yml` runs for pull requests into `dev`, pushes to `dev`, and manual dispatches. `dorny/paths-filter` selects checks by changed paths. The repository scan always runs. Super-agent changes run the generated-bundle check, build, typecheck, lint, client tests, and targeted Server tests. App, mobile, Docker, or workflow changes select their corresponding checks. Small Server changes use one shard. Changes touching at least 30 files under `superagent/` use four shards.
+`.github/workflows/ci.yml` runs for pull requests into `dev` and manual dispatches. The PR run is the merge gate, so merges do not repeat the same tests. `dorny/paths-filter` selects checks by changed paths. The repository scan always runs. Super-agent changes run the generated-bundle check, build, typecheck, lint, client tests, and targeted Server tests. App, mobile, or Docker changes select their corresponding checks. Small Server changes use one shard. Changes touching at least 30 files under `superagent/` use four shards.
 
 Daily CI does not build installers. The stable **Dev CI status** check waits for the selected jobs and can be required for `dev` branch protection.
 
