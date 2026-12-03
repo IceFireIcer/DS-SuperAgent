@@ -95,8 +95,9 @@ jobs:
                   continue
                 fi
               fi
-              existing_release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" 2>/dev/null || true)"
-              if [ -n "$existing_release" ] && [ "$(printf '%s' "$existing_release" | jq -r .draft)" != true ]; then
+              existing_release="$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" \
+                --json isDraft 2>/dev/null || true)"
+              if [ -n "$existing_release" ] && [ "$(printf '%s' "$existing_release" | jq -r .isDraft)" != true ]; then
                 continue
               fi
               PR_NUMBER="$number"
@@ -210,8 +211,9 @@ jobs:
               git log --format='- %s (%h)' --max-count=50 "$TARGET_COMMIT"
             fi
           } > release-notes.md
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>&1; then
-            is_draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .draft)"
+          if existing_release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft 2>/dev/null)"; then
+            is_draft="$(printf '%s' "$existing_release" | jq -r .isDraft)"
             if [ "$is_draft" != true ]; then
               echo "::error::Release $tag is already published."
               exit 1
@@ -224,6 +226,10 @@ jobs:
             fi
             gh release edit "$tag" --title "$tag" --notes-file release-notes.md
           else
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag exists without a matching draft release."
+              exit 1
+            fi
             gh release create "$tag" --draft --title "$tag" --notes-file release-notes.md --target "$TARGET_COMMIT"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

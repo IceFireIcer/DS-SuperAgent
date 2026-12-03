@@ -6,7 +6,7 @@ Make daily feedback depend on the changed product areas, keep full installer val
 
 ## Decisions
 
-- Daily CI keeps the repository scan and selects Super-agent, desktop profile, mobile, Docker, and workflow syntax checks by changed paths. Server tests use one shard for small changes and four shards when at least 30 files under `superagent/` change.
+- Daily CI keeps the repository scan and selects Super-agent, desktop profile, mobile, and Docker checks by changed paths. It runs on the `dev` pull request and does not repeat after merge. Server tests use one shard for small changes and four shards when at least 30 files under `superagent/` change.
 - Daily CI does not run Windows, macOS, or Linux installer builds. The `dev` PR status waits only for the checks selected for that change.
 - Preparing a release creates a versioned `release/v<version>` branch from `dev` or `main`, then opens a PR into `main` with commit summaries since the latest published release.
 - A PR into `main` runs the full release validation once. The matrix stores the npm tarball, web assets, Windows installer, macOS archives, Linux packages, and a validation record under the candidate commit SHA.
