@@ -121,7 +121,7 @@ jobs:
         with:
           scan-extra-patterns: ${{ secrets.SCAN_EXTRA_PATTERNS }}
 
-  workflow-config:
+  workflow_config:
     name: Workflow syntax
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
@@ -301,14 +301,14 @@ jobs:
 
   status:
     name: Dev CI status
-    needs: [changes, scan, workflow-config, superagent, app, mobile, docker]
+    needs: [changes, scan, workflow_config, superagent, app, mobile, docker]
     if: always() && needs.changes.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Require every selected check
         env:
           SCAN: ${{ needs.scan.result }}
-          WORKFLOW_CONFIG: ${{ needs['workflow-config'].result }}
+          WORKFLOW_CONFIG: ${{ needs.workflow_config.result }}
           SUPERAGENT: ${{ needs.superagent.result }}
           APP: ${{ needs.app.result }}
           MOBILE: ${{ needs.mobile.result }}
