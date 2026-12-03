@@ -1,0 +1,30 @@
+# CI/CD 操作说明
+
+仓库有五个 GitHub Actions workflow，按日常检查、发版候选、Release 发布三条路径运作。
+
+## 一、`dev` 日常检查
+
+`.github/workflows/ci.yml` 在 PR 目标为 `dev`、提交推送到 `dev` 或手动运行时触发。`dorny/paths-filter` 按改动路径选择检查。仓库扫描始终运行。修改 Super-agent 时会检查生成文件、构建、类型、lint、客户端测试和定向 Server 测试。桌面、移动端、Docker 或 workflow 文件变化时再运行对应检查。小改动使用一个 Server shard，`superagent/` 下变更文件达到 30 个时使用四个 shard。
+
+日常 CI 不打 Windows、macOS 或 Linux 安装包。稳定检查 **Dev CI status** 等待本次被选中的检查完成，可设为 `dev` 的 Required check。
+
+## 二、准备并验证发版候选
+
+在 Actions 中运行 **Prepare release PR**。选择版本升级方式和来源分支，通常使用 `dev`。它会创建 `release/v<版本号>` 分支，并向 `main` 自动开 PR。PR 简介会列出上次正式发布以来的提交摘要。
+
+这个 `dev -> main` PR 自动启动 **DS-SuperAgent release validation**，运行完整 Server 矩阵、PTY 生命周期、桌面 profile、移动端类型检查、Windows/macOS/Linux 安装包检查、Docker 检查和 npm 打包。workflow 保存与 PR head SHA 对应的安装包、npm tarball 和验证记录。如果 GitHub 暂停了由 `GITHUB_TOKEN` 创建 PR 启动的 workflow，在 PR 页面批准一次即可。
+
+只想手动构建和验证候选安装包时，在 Actions 中选择 **DS-SuperAgent release validation → Run workflow**，并在分支选择器中选择候选分支，例如 `release/v1.3.0`。它只生成验证结果和产物，不会发布 Release。不要同时为同一个 SHA 再手动运行一次，否则会重复整套矩阵。
+
+## 三、发布已验证候选
+
+**Release promotion** 有手动和定时两种触发方式。
+
+- 手动发布：发版 PR 合并后运行 **Release promotion → Run workflow**，输入已合并的 PR 编号。
+- 定时发布：每天北京时间 12:00 检查 `main`。如果最新正式 Release 后没有产品代码变更，workflow 跳过。发现变更时，它会找出最新的、版本号高于正式 Release 且已通过完整验证的合并候选，然后校验并发布已有产物。
+
+发布流程下载已经验证的安装包和 npm 包、校验 SHA256、创建或恢复同一候选的 draft release、发布已测试的 npm tarball、附加所有资产，最后公开 GitHub Release。发布阶段不再重建安装包。验证产物保留 14 天。GitHub 仅从仓库默认分支执行定时 workflow，因此定时发布会在本次改动通过发版流程进入 `main` 后启用。
+
+## Docker 镜像
+
+`.github/workflows/docker-main.yml` 在提交进入 `main` 后触发。它构建并测试镜像，然后推送 SHA 标签与 `latest` 到 GHCR。

@@ -1,8 +1,8 @@
 # 发版验收清单
 
-发版分为两个手动步骤。**Prepare release PR** 从 `dev` 创建 `release/v<version>` 分支，同步版本并重建客户端，然后向 `main` 提 PR。这个 `dev -> main` PR 触发 **DS-SuperAgent release validation**，运行完整 Server 矩阵和 Windows、macOS、Linux、npm 包矩阵，并保存验证记录与全部发布产物。
+**Prepare release PR** 从 `dev` 创建 `release/v<version>` 分支，同步版本、重建客户端，并自动向 `main` 提 PR。PR 描述包含自上次正式发布以来的提交摘要。这个 `dev -> main` PR 触发 **DS-SuperAgent release validation**，运行完整 Server 矩阵和 Windows、macOS、Linux、npm 包矩阵，并保存验证记录与全部发布产物。若 GitHub 要求批准由 `GITHUB_TOKEN` 创建的 PR workflow，在 PR 页面批准后等待该矩阵完成。
 
-合并发版 PR 后，运行 **Release promotion** 并填入 PR 编号。它只下载该 PR head SHA 的验证产物，不会重新构建包；验证记录、桌面包 build record 和 npm SHA256SUMS 全部匹配后，才发布 npm 和 GitHub release。
+手动发布时，合并验证通过的发版 PR 后，运行 **Release promotion** 并填入 PR 编号。它只下载该 PR head SHA 的验证产物，不会重新构建包；验证记录、桌面包 build record 和 npm SHA256SUMS 全部匹配后，才发布 npm 和 GitHub release。每天北京时间 12:00 的定时运行也会自动发布已合并且通过完整验证的新候选。如果上次正式 Release 后没有产品代码变更，定时运行会跳过。
 
 本清单用于发布前复核。每项记录通过、不通过或备注，失败项附上脱敏日志或截图。
 

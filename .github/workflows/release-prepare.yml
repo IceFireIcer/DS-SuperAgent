@@ -47,6 +47,7 @@ jobs:
         id: version
         env:
           BUMP_INPUT: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$BUMP_INPUT" in
             自动|auto) BUMP=auto ;;
@@ -55,20 +56,26 @@ jobs:
             主版本|major) BUMP=major ;;
             *) echo "::error::未知的版本升级策略：$BUMP_INPUT"; exit 1 ;;
           esac
-          last_tag="$(git tag --sort=-version:refname --list 'v[0-9]*' | head -n 1)"
+          last_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
           node scripts/release-version.mjs --from "$last_tag" --bump "$BUMP" > release-decision.json
           release="$(node -p "require('./release-decision.json').release")"
           if [ "$release" != true ]; then
             echo "No commits since ${last_tag:-the first release}; nothing to prepare."
             exit 0
           fi
+          echo "base_tag=$last_tag" >> "$GITHUB_OUTPUT"
           echo "version=$(node -p "require('./release-decision.json').version")" >> "$GITHUB_OUTPUT"
       - name: Create the release branch
+        id: candidate
         if: steps.version.outputs.version != ''
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           branch="release/v$VERSION"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "::error::$branch already exists. Resolve or remove that release candidate before preparing another."
+            exit 1
+          fi
           git switch -c "$branch"
           node scripts/set-release-version.mjs "$VERSION"
           cd superagent
@@ -79,42 +86,49 @@ jobs:
           git config user.email '40514884+IceFireIcer@users.noreply.github.com'
           git add superagent/package.json superagent/package-lock.json app/package.json app/package-lock.json superagent/dsh/client.js superagent/dsh/office.js
           git commit -m "chore(release): v$VERSION" -m "Prepare the release candidate for dev -> main validation."
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            echo "::error::$branch already exists."
-            exit 1
-          fi
           git push origin "$branch"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Open the release pull request
         if: steps.version.outputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          BASE_TAG: ${{ steps.version.outputs.base_tag }}
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.commit }}
         run: |
           branch="release/v$VERSION"
+          if [ -n "$BASE_TAG" ]; then
+            range="$BASE_TAG..$CANDIDATE_SHA^"
+          else
+            range="$CANDIDATE_SHA^"
+          fi
+          {
+            echo "## Issue"
+            echo
+            echo "Release candidate v$VERSION."
+            echo
+            echo "## What changed / 改了什么"
+            echo
+            git log --format='- %s (%h)' --no-merges "$range"
+            echo
+            echo "## Changelog"
+            echo
+            echo "Release v$VERSION, prepared from ${BASE_TAG:-the initial release} through commit ${CANDIDATE_SHA:0:7}."
+            echo
+            echo "## How I checked / 怎么验证的"
+            echo
+            echo "- [ ] Full release validation passed for this pull request."
+            echo "- [ ] Windows, macOS, Linux and npm artifacts match the validation record."
+            echo
+            echo "## Checklist / 检查"
+            echo
+            echo "- [ ] Package versions are synchronized."
+            echo "- [ ] Generated client.js and office.js are committed."
+            echo "- [ ] No secrets or personal data."
+          } > "$RUNNER_TEMP/release-pr-body.md"
           gh pr create \
             --repo "$GITHUB_REPOSITORY" \
             --base main \
             --head "$branch" \
             --title "Release v$VERSION" \
-            --body "## Issue
-
-          Release candidate v$VERSION.
-
-          ## What changed / 改了什么
-
-          Version bump and generated client rebuild for the release candidate.
-
-          ## Changelog
-
-          Release v$VERSION.
-
-          ## How I checked / 怎么验证的
-
-          - [ ] Full release validation completed for this pull request.
-          - [ ] Windows, macOS, Linux and npm artifacts match the validation record.
-
-          ## Checklist / 检查
-
-          - [ ] Package versions are synchronized.
-          - [ ] Generated client.js and office.js are committed.
-          - [ ] No secrets or personal data."
+            --body-file "$RUNNER_TEMP/release-pr-body.md"
