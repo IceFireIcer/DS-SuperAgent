@@ -277,18 +277,19 @@ jobs:
   status:
     name: Dev CI status
     needs: [changes, scan, superagent, app, mobile, docker]
-    if: always() && needs.changes.result == 'success'
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require every selected check
         env:
+          CHANGES: ${{ needs.changes.result }}
           SCAN: ${{ needs.scan.result }}
           SUPERAGENT: ${{ needs.superagent.result }}
           APP: ${{ needs.app.result }}
           MOBILE: ${{ needs.mobile.result }}
           DOCKER: ${{ needs.docker.result }}
         run: |
-          for result in "$SCAN" "$SUPERAGENT" "$APP" "$MOBILE" "$DOCKER"; do
+          for result in "$CHANGES" "$SCAN" "$SUPERAGENT" "$APP" "$MOBILE" "$DOCKER"; do
             case "$result" in
               success|skipped) ;;
               *) echo "A selected daily CI check ended with: $result"; exit 1 ;;
