@@ -43,6 +43,14 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: superagent/package-lock.json
+      - name: Configure Git identity
+        run: |
+          git config user.name 'IceFireIcer'
+          git config user.email '40514884+IceFireIcer@users.noreply.github.com'
+      - name: Include the current main branch
+        if: contains(inputs.base, 'dev')
+        run: |
+          git -c commit.gpgsign=false merge --no-ff origin/main -m "merge: sync main before release candidate"
       - name: Select the next version
         id: version
         env:
@@ -82,8 +90,6 @@ jobs:
           npm ci --no-fund --no-audit
           cd ..
           npm --prefix superagent run build
-          git config user.name 'IceFireIcer'
-          git config user.email '40514884+IceFireIcer@users.noreply.github.com'
           git add superagent/package.json superagent/package-lock.json app/package.json app/package-lock.json superagent/dsh/client.js superagent/dsh/office.js
           git commit -m "chore(release): v$VERSION" -m "Prepare the release candidate for dev -> main validation."
           git push origin "$branch"
