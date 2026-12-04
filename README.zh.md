@@ -61,6 +61,8 @@ Worker 可以使用文件、Office 文档、浏览器、记忆、MCP 工具、�
 
 正常发布路径是 `Prepare release PR` → `release/vX.Y.Z` PR → `main` → release validation → 合并 → 用该 PR 编号运行 Release promotion。详细说明见 [CI/CD 操作说明](docs/dev/ci.zh.md)。
 
+同步 workflow 本身不跑检测。`main` 当前要求 `Release validation record`，因此合并同步 PR 可能需要维护者使用管理员绕过。
+
 ## 开发
 
 源码环境、检查命令和项目结构见[开发](docs/development.zh.md)。提交 Pull Request 前请阅读

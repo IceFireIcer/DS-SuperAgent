@@ -22,6 +22,8 @@ To manually run the full package validation without preparing a new PR, use **DS
 
 For a non-release branch synchronization, run **Sync dev to main**. It only opens or refreshes a `dev -> main` pull request; it does not build, test, publish or change version metadata. The PR body lists the commits and states that merging it does not publish a release.
 
+The workflow itself performs no checks. `main` currently requires **Release validation record**, so a sync PR may need a maintainer's admin merge (the repository does not enforce rules for admins) unless the branch-protection policy is adjusted. It never creates a release.
+
 ## 4. Promote the validated release
 
 **Release promotion** supports two entry points:

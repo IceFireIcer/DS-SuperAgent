@@ -64,6 +64,8 @@ credentials or files. There is no app store release yet; build it from source.
 
 The normal release path is `Prepare release PR` → `release/vX.Y.Z` PR to `main` → release validation → merge → Release promotion with that PR number. See [CI and release flow](docs/dev/ci.md) for details.
 
+The sync workflow itself runs no checks. `main` currently requires `Release validation record`, so merging a sync PR may require a maintainer's admin override.
+
 ## Development
 
 See [Development](docs/development.md) for source setup, checks and the repository layout. Read

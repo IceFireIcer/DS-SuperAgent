@@ -20,6 +20,8 @@
 
 只做分支同步时，运行 **Sync dev to main**。它只创建或刷新 `dev -> main` PR，不构建、不测试、不发布，也不修改版本号。PR 正文会列出待同步提交，并注明合并不会发布 Release。
 
+这个 workflow 本身不做任何检测。`main` 当前要求 **Release validation record**，因此同步 PR 可能需要维护者使用管理员合并（仓库当前不强制管理员遵守规则），除非另调整分支保护策略。它不会创建 Release。
+
 ## 四、发布已验证候选
 
 **Release promotion** 有手动和定时两种触发方式。
