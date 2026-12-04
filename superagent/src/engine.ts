@@ -310,10 +310,9 @@ export class Engine {
         return proactiveOptions.guard?.(tx, candidate)
       },
     }) : undefined
-    const effectDeadlineMs = effectsOptions.operationTimeoutMs ?? (sessions ? Math.max(60_000, sessions.timeoutMs + 30_000) : 10_000)
-    if (sessions && effectDeadlineMs <= sessions.timeoutMs) throw new CoreError('INVALID_CONFIG', 'The effect deadline must exceed the native Session turn budget.')
+    if (sessions && (effectsOptions.operationTimeoutMs ?? 60000) <= sessions.timeoutMs) throw new CoreError('INVALID_CONFIG', 'The effect deadline must exceed the native Session turn budget.')
     this.effects = new Effects(storage, instanceId, sessions
-      ? { ...effectsOptions, owner: effectsOptions.owner ?? source.sourceInstanceId, operationTimeoutMs: effectDeadlineMs }
+      ? { ...effectsOptions, owner: effectsOptions.owner ?? source.sourceInstanceId, operationTimeoutMs: effectsOptions.operationTimeoutMs ?? 60000 }
       : { ...effectsOptions, owner: effectsOptions.owner ?? source.sourceInstanceId })
     this.configureEffectsGate()
     this.deliveries = new Deliveries(storage, instanceId, this.effects, Date.now)

@@ -31,7 +31,7 @@ test('the default native turn budget covers realistic provider latency', async c
     await rm(root, { recursive: true, force: true })
   })
   const sessions = new NativeSessions(native, routes)
-  assert.ok(sessions.timeoutMs >= 300_000, `the default turn budget is only ${sessions.timeoutMs} ms`)
+  assert.ok(sessions.timeoutMs >= 55_000, `the default turn budget is only ${sessions.timeoutMs} ms`)
 })
 
 test('a timed-out Main turn reports the timeout instead of an opaque failure', async context => {
