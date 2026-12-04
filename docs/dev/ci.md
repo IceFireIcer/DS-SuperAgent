@@ -12,9 +12,9 @@ Daily CI does not build installers. The stable **Dev CI status** check waits for
 
 ## 2. Prepare and validate a release candidate
 
-Run **Prepare release PR** to create a release branch from `dev` and open a `dev -> main` pull request. Select the version bump and source branch. The generated PR description lists commits since the latest published release.
+Run **Prepare release PR** to create a release branch from `dev` and open a `release/v<version> -> main` pull request. Select the version bump and source branch. The generated PR description lists commits since the latest published release.
 
-The `main` pull request starts **DS-SuperAgent release validation**. That workflow runs the full Server matrix, PTY lifecycle, desktop profile, mobile typecheck, Windows/macOS/Linux package checks, Docker checks, and npm packaging. It uploads artifacts and a validation record tied to the exact PR head SHA. If GitHub holds a workflow created by `GITHUB_TOKEN` for approval, approve it once in the PR.
+The `main` pull request starts **DS-SuperAgent release validation**. That workflow runs the full Server matrix, PTY lifecycle, desktop profile, mobile typecheck, Windows/macOS/Linux package checks, Docker checks, and npm packaging. It uploads artifacts and a validation record tied to the exact PR head SHA. If GitHub holds a workflow created by `GITHUB_TOKEN` for approval, approve it once in the PR. If the generated PR has no check runs because GitHub suppresses the `pull_request` event for a `GITHUB_TOKEN`-created PR, run **DS-SuperAgent release validation** manually on the release branch, or recreate/reopen the PR from an interactive account.
 
 To manually run the full package validation without preparing a new PR, use **DS-SuperAgent release validation → Run workflow** and select the candidate branch. This creates validation artifacts but does not publish a release.
 

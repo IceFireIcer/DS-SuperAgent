@@ -40,77 +40,30 @@ Worker 可以使用文件、Office 文档、浏览器、记忆、MCP 工具、�
 
 ## 安装
 
-### 桌面应用（Windows、macOS、Linux）
-
-桌面应用自带 DSH，无需先装 DSH。从 [Releases](https://github.com/IceFireIcer/DS-SuperAgent/releases/latest)
-下载对应系统的文件：
-
-| 系统 | 文件 |
-|---|---|
-| Windows x64 | `DS-SuperAgent-<版本>-win-x64.exe` |
-| macOS Apple 芯片 | `DS-SuperAgent-<版本>-mac-arm64.zip` |
-| macOS Intel | `DS-SuperAgent-<版本>-mac-x64.zip` |
-| Linux x64 | `.AppImage` 或 `.deb` |
-
-如果系统提示应用未签名：Windows 上点 **更多信息** → **仍要运行**；macOS 上打开 **系统设置** →
-**隐私与安全性**，点 **仍要打开**。
-
-### 首次启动
-
-1. 选择数据目录，默认是 `~/.ds-superagent`。
-2. 打开 **设置** → **模型**，添加服务商和 API Key，再为 Main、Router、Worker 选择模型。
-3. 现在就可以和 Main 聊天。要交付任务，先创建项目并选择文件夹；没有项目时 Router 和 Worker 保持空闲。
-
-应用的所有数据都放在自己的目录里，不会写入你个人的 `~/.dsh`，旧版安装留下的数据也保持原样。
-
-### Docker（NAS、Linux 服务器）
-
-见 [`docker/README.md`](docker/README.md)。
+从 [Releases](https://github.com/IceFireIcer/DS-SuperAgent/releases/latest) 下载桌面应用。各平台文件、首次启动、
+数据隔离和 Docker 部署见[安装与部署](docs/deployment.zh.md)。
 
 ## 连接手机
 
 [Expo 手机端](mobile/README.md)通过端到端加密中继连接 Main。新配对的设备只能查看；发消息需要在电脑上明确授权。
 手机端不能修改桌面设置、凭据或文件。目前没有应用商店版本，需要从源码构建。
 
-## 从源码运行
+## CI/CD
 
-需要 Node.js 24 系列的 24.9 或更新版本。
+| 场景 | 工作流 | 触发方式 | 主要作用 | 必需检查 |
+|---|---|---|---|---|
+| 日常开发 PR → `dev` | [`ci.yml`](.github/workflows/ci.yml) | PR 到 `dev`，或手动触发 | 按改动路径检查 Super-agent、桌面、移动端和 Docker；不构建安装包 | `Dev CI status` |
+| 发版候选 PR → `main` | [`release-validation.yml`](.github/workflows/release-validation.yml) | PR 到 `main`，或手动触发 | 完整发布验证：Server 矩阵、PTY、桌面 profile、Windows/macOS/Linux 安装包、npm 包、Docker 和 validation record | `Release validation record` |
+| 准备版本 | [`release-prepare.yml`](.github/workflows/release-prepare.yml) | 手动触发 | 从 `dev` 创建 `release/vX.Y.Z`，同步版本、构建客户端并向 `main` 开 PR | — |
+| 正式发布 | [`release.yml`](.github/workflows/release.yml)（Release promotion） | 手动输入已合并 PR 编号，或每天 12:00 定时 | 消费已验证产物，不重新构建或测试；发布 npm 和 GitHub Release | — |
+| 合并后的 Docker | [`docker-main.yml`](.github/workflows/docker-main.yml) | push 到 `main` | 构建、测试并推送 GHCR 镜像 | 独立于 Release promotion |
 
-```powershell
-npm --prefix superagent ci
-npm --prefix superagent run build
-npm --prefix app ci
-npm --prefix app start
-```
-
-Windows 上可以直接运行 `.\start.ps1`，效果相同。详细说明、环境变量和打包方式见 [`app/README.md`](app/README.md)。
-
-不使用桌面应用、想在自己的 DSH profile 中使用时，链接 [`superagent/`](superagent/README.md)，并把
-`@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 和 `ds-superagent` 列为 profile bundles。
+正常发布路径是 `Prepare release PR` → `release/vX.Y.Z` PR → `main` → release validation → 合并 → 用该 PR 编号运行 Release promotion。详细说明见 [CI/CD 操作说明](docs/dev/ci.zh.md)。
 
 ## 开发
 
-按改动的包运行检查：
-
-```powershell
-npm --prefix superagent run typecheck
-npm --prefix superagent run build
-npm --prefix superagent test
-npm --prefix superagent run lint
-npm --prefix app test
-node app/scripts/check-superagent-profile.mjs   # 用临时数据启动真实 profile
-```
-
-测试使用 `superagent/dsh/dev/mock-llm.mjs` 中的模拟模型，不需要 API Key。提交 Pull Request 前请阅读
+源码环境、检查命令和项目结构见[开发](docs/development.zh.md)。提交 Pull Request 前请阅读
 [CONTRIBUTING.md](CONTRIBUTING.md)，产品方向见 [docs/vision.zh.md](docs/vision.zh.md)。
-
-| 目录 | 内容 |
-|---|---|
-| `superagent/` | `ds-superagent` DSH 包：Engine、Host、持久化、客户端界面、Office 工具和 Web 搜索 |
-| `app/` | Electron 桌面应用：产品 profile、数据隔离、生命周期和打包 |
-| `mobile/` | Expo 手机端 |
-| `docker/` | 面向 NAS 和服务器的 Docker 镜像 |
-| `docs/` | 愿景、设计、规格和发版记录 |
 
 ## 免责声明
 

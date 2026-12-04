@@ -41,34 +41,9 @@ this computer or on a paired remote device; the product never switches between t
 
 ## Install
 
-### Desktop app (Windows, macOS, Linux)
-
-The desktop app ships its own DSH, so you don't need to install DSH first. Download the file for your system from
-[Releases](https://github.com/IceFireIcer/DS-SuperAgent/releases/latest):
-
-| System | File |
-|---|---|
-| Windows x64 | `DS-SuperAgent-<version>-win-x64.exe` |
-| macOS Apple silicon | `DS-SuperAgent-<version>-mac-arm64.zip` |
-| macOS Intel | `DS-SuperAgent-<version>-mac-x64.zip` |
-| Linux x64 | `.AppImage` or `.deb` |
-
-If your system warns about an unsigned app: on Windows select **More info** → **Run anyway**; on macOS open
-**System Settings** → **Privacy & Security** and select **Open Anyway**.
-
-### First start
-
-1. Choose a data folder. The default is `~/.ds-superagent`.
-2. Open **Settings** → **Models**, add a provider and its API key, then pick a model for Main, Router and Worker.
-3. Chat with Main right away. Before you hand over work, create a project and choose its folder; Router and Worker
-   stay idle until a project exists.
-
-The app keeps all its data in its own folder. It never writes to your personal `~/.dsh`, and it leaves data from
-older installs where it is.
-
-### Docker (NAS, Linux server)
-
-See [`docker/README.md`](docker/README.md).
+Download the desktop app from [Releases](https://github.com/IceFireIcer/DS-SuperAgent/releases/latest). Platform
+files, first-start setup, data isolation and Docker deployment are in
+[Installation and deployment](docs/deployment.md).
 
 ## Connect a phone
 
@@ -76,47 +51,23 @@ The [Expo companion](mobile/README.md) connects to Main through an end-to-end en
 read; sending messages needs explicit permission on the computer. The phone cannot change desktop settings,
 credentials or files. There is no app store release yet; build it from source.
 
-## Run from source
+## CI/CD
 
-Requires Node.js 24.9 or later in the 24 series.
+| Scenario | Workflow | Trigger | What it does | Required check |
+|---|---|---|---|---|
+| Daily development PR → `dev` | [`ci.yml`](.github/workflows/ci.yml) | PR to `dev`, or manual dispatch | Runs changed-area checks for Super-agent, desktop, mobile and Docker; does not build installers | `Dev CI status` |
+| Release candidate PR → `main` | [`release-validation.yml`](.github/workflows/release-validation.yml) | PR to `main`, or manual dispatch | Full release validation: Server matrix, PTY, desktop profile, Windows/macOS/Linux packages, npm package, Docker and validation record | `Release validation record` |
+| Prepare a release | [`release-prepare.yml`](.github/workflows/release-prepare.yml) | Manual dispatch | Creates `release/vX.Y.Z` from `dev`, syncs versions, builds the client and opens the PR to `main` | — |
+| Publish a release | [`release.yml`](.github/workflows/release.yml) (Release promotion) | Manual dispatch with a merged PR number, or daily at 12:00 China time | Consumes the validated artifacts; does not rebuild or retest; publishes npm and GitHub Release | — |
+| Docker after merge | [`docker-main.yml`](.github/workflows/docker-main.yml) | Push to `main` | Builds, tests and publishes the GHCR image | Independent of Release promotion |
 
-```powershell
-npm --prefix superagent ci
-npm --prefix superagent run build
-npm --prefix app ci
-npm --prefix app start
-```
-
-On Windows, `.\start.ps1` does the same in one step. Details, environment variables and packaging are in
-[`app/README.md`](app/README.md).
-
-To use the package in your own DSH profile without the desktop app, link [`superagent/`](superagent/README.md) and
-list `@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app` and `ds-superagent` as profile bundles.
+The normal release path is `Prepare release PR` → `release/vX.Y.Z` PR to `main` → release validation → merge → Release promotion with that PR number. See [CI and release flow](docs/dev/ci.md) for details.
 
 ## Development
 
-Run checks for the package you changed:
-
-```powershell
-npm --prefix superagent run typecheck
-npm --prefix superagent run build
-npm --prefix superagent test
-npm --prefix superagent run lint
-npm --prefix app test
-node app/scripts/check-superagent-profile.mjs   # boots the real profile on throwaway data
-```
-
-Tests use the mock model in `superagent/dsh/dev/mock-llm.mjs` and need no API key. Read
+See [Development](docs/development.md) for source setup, checks and the repository layout. Read
 [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and [docs/vision.md](docs/vision.md) for the
 product direction.
-
-| Directory | Contents |
-|---|---|
-| `superagent/` | The `ds-superagent` DSH package: Engine, Host, persistence, client UI, Office tools and web search |
-| `app/` | Electron desktop app: product profile, data isolation, lifecycle and packaging |
-| `mobile/` | Expo phone companion |
-| `docker/` | Docker image for NAS and servers |
-| `docs/` | Vision, designs, specifications and release records |
 
 ## Disclaimer
 
