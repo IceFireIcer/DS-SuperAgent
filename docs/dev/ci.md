@@ -2,7 +2,7 @@
 
 [中文操作说明](ci.zh.md)
 
-The repository has five workflows grouped into three operating paths.
+The repository has six workflows covering daily checks, release preparation, release validation, release promotion, non-release branch synchronization and Docker.
 
 ## 1. Daily checks on `dev`
 
@@ -18,7 +18,11 @@ The `main` pull request starts **DS-SuperAgent release validation**. That workfl
 
 To manually run the full package validation without preparing a new PR, use **DS-SuperAgent release validation → Run workflow** and select the candidate branch. This creates validation artifacts but does not publish a release.
 
-## 3. Promote the validated release
+## 3. Sync `dev` into `main` without a release
+
+For a non-release branch synchronization, run **Sync dev to main**. It only opens or refreshes a `dev -> main` pull request; it does not build, test, publish or change version metadata. The PR body lists the commits and states that merging it does not publish a release.
+
+## 4. Promote the validated release
 
 **Release promotion** supports two entry points:
 

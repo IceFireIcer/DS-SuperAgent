@@ -1,6 +1,6 @@
 # CI/CD 操作说明
 
-仓库有五个 GitHub Actions workflow，按日常检查、发版候选、Release 发布三条路径运作。
+仓库有六个 GitHub Actions workflow，分别覆盖日常检查、发版准备、发布验证、Release 发布、非发版分支同步和 Docker。
 
 ## 一、`dev` 日常检查
 
@@ -16,7 +16,11 @@
 
 只想手动构建和验证候选安装包时，在 Actions 中选择 **DS-SuperAgent release validation → Run workflow**，并在分支选择器中选择候选分支，例如 `release/v1.3.0`。它只生成验证结果和产物，不会发布 Release。不要同时为同一个 SHA 再手动运行一次，否则会重复整套矩阵。
 
-## 三、发布已验证候选
+## 三、同步 `dev` 到 `main`（不发版）
+
+只做分支同步时，运行 **Sync dev to main**。它只创建或刷新 `dev -> main` PR，不构建、不测试、不发布，也不修改版本号。PR 正文会列出待同步提交，并注明合并不会发布 Release。
+
+## 四、发布已验证候选
 
 **Release promotion** 有手动和定时两种触发方式。
 

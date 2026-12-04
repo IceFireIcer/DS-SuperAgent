@@ -58,6 +58,7 @@ credentials or files. There is no app store release yet; build it from source.
 | Daily development PR → `dev` | [`ci.yml`](.github/workflows/ci.yml) | PR to `dev`, or manual dispatch | Runs changed-area checks for Super-agent, desktop, mobile and Docker; does not build installers | `Dev CI status` |
 | Release candidate PR → `main` | [`release-validation.yml`](.github/workflows/release-validation.yml) | PR to `main`, or manual dispatch | Full release validation: Server matrix, PTY, desktop profile, Windows/macOS/Linux packages, npm package, Docker and validation record | `Release validation record` |
 | Prepare a release | [`release-prepare.yml`](.github/workflows/release-prepare.yml) | Manual dispatch | Creates `release/vX.Y.Z` from `dev`, syncs versions, builds the client and opens the PR to `main` | — |
+| Sync `dev` into `main` | [`sync-dev-main.yml`](.github/workflows/sync-dev-main.yml) | Manual dispatch | Opens or refreshes a non-release `dev -> main` PR; builds, tests and publishes nothing | — |
 | Publish a release | [`release.yml`](.github/workflows/release.yml) (Release promotion) | Manual dispatch with a merged PR number, or daily at 12:00 China time | Consumes the validated artifacts; does not rebuild or retest; publishes npm and GitHub Release | — |
 | Docker after merge | [`docker-main.yml`](.github/workflows/docker-main.yml) | Push to `main` | Builds, tests and publishes the GHCR image | Independent of Release promotion |
 

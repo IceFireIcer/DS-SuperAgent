@@ -55,6 +55,7 @@ Worker 可以使用文件、Office 文档、浏览器、记忆、MCP 工具、�
 | 日常开发 PR → `dev` | [`ci.yml`](.github/workflows/ci.yml) | PR 到 `dev`，或手动触发 | 按改动路径检查 Super-agent、桌面、移动端和 Docker；不构建安装包 | `Dev CI status` |
 | 发版候选 PR → `main` | [`release-validation.yml`](.github/workflows/release-validation.yml) | PR 到 `main`，或手动触发 | 完整发布验证：Server 矩阵、PTY、桌面 profile、Windows/macOS/Linux 安装包、npm 包、Docker 和 validation record | `Release validation record` |
 | 准备版本 | [`release-prepare.yml`](.github/workflows/release-prepare.yml) | 手动触发 | 从 `dev` 创建 `release/vX.Y.Z`，同步版本、构建客户端并向 `main` 开 PR | — |
+| 同步 `dev` 到 `main` | [`sync-dev-main.yml`](.github/workflows/sync-dev-main.yml) | 手动触发 | 创建或刷新非发版的 `dev -> main` PR；不构建、不测试、不发布 | — |
 | 正式发布 | [`release.yml`](.github/workflows/release.yml)（Release promotion） | 手动输入已合并 PR 编号，或每天 12:00 定时 | 消费已验证产物，不重新构建或测试；发布 npm 和 GitHub Release | — |
 | 合并后的 Docker | [`docker-main.yml`](.github/workflows/docker-main.yml) | push 到 `main` | 构建、测试并推送 GHCR 镜像 | 独立于 Release promotion |
 

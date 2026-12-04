@@ -1,0 +1,75 @@
+name: Sync dev to main
+
+# A non-release branch synchronization. This workflow only opens or refreshes a
+# dev -> main pull request. It never builds, tests, publishes or changes versions.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: sync-dev-main
+  cancel-in-progress: false
+
+jobs:
+  open-pr:
+    name: Open or refresh the dev -> main pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Open or refresh the synchronization pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+
+          if git diff --quiet origin/main...HEAD; then
+            echo "dev has no changes relative to main; no pull request is needed."
+            exit 0
+          fi
+
+          body_file="$RUNNER_TEMP/sync-dev-main.md"
+          {
+            echo "## Summary"
+            echo
+            echo "Synchronize \`dev\` into \`main\` without creating a release, changing version metadata, building packages or publishing artifacts."
+            echo
+            echo "## Commits"
+            echo
+            git log --format='- %s (%h)' --no-merges origin/main..HEAD
+            echo
+            echo "## Evidence"
+            echo
+            echo "- **Before:** \`main\` is missing the commits listed above."
+            echo "- **After:** merging this pull request advances \`main\` to the current \`dev\` head; no release artifact is produced."
+            echo
+            echo "## Merge Danger"
+            echo
+            echo "**Door:** two-way"
+            echo
+            echo "This pull request advances \`main\` to the current \`dev\` tree. It does not publish npm or create a GitHub release."
+            echo
+            echo "**Blast Radius:** broad"
+            echo
+            echo "Merging brings every pending \`dev\` change into \`main\`; review the commit list before merging."
+          } > "$body_file"
+
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head dev --state open \
+            --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "chore: sync dev into main" --body-file "$body_file"
+            echo "Updated pull request #$existing."
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head dev \
+              --title "chore: sync dev into main" --body-file "$body_file"
+          fi
