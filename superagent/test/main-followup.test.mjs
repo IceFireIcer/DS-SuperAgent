@@ -100,7 +100,8 @@ function* workerResponse(text, calls, workerTurns) {
     return
   }
   if (text === 'Make alpha publish itself.') {
-    yield* toolResponse('handback_input', { reason: 'Publishing is outside this alpha note work item.' })
+    if (!calls) yield* toolResponse('handback_input', { reason: 'Publishing is outside this alpha note work item.' })
+    else yield* textResponse('The input was handed back.')
     return
   }
   const file = text.includes('Write the alpha note.') ? 'alpha.txt' : 'beta.txt'

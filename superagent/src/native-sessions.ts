@@ -25,7 +25,7 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-export interface NativeSessionRequest { sessionId: string; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: (sessionId: string) => Promise<void>; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number }
+export interface NativeSessionRequest { sessionId: string; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: (sessionId: string) => Promise<void>; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
 export interface NativeSessionsOptions { main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
 interface NativeSessionResult { sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
   turnStartSeq?: number; turnEndSeq?: number; stepCount: number }
@@ -54,6 +54,8 @@ export interface SessionUsageSnapshot {
 interface RouterTask { request: NativeSessionRequest; resolve: (value: NativeSessionResult) => void; reject: (error: unknown) => void }
 const maxCoalescedRouterTools = 7
 const maxCoalescedRouterBytes = 100000
+const DEFAULT_TURN_TIMEOUT_MS = 55_000
+const MAX_TURN_TIMEOUT_MS = 60_000
 
 function tokenCount(value: unknown) {
   return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0
@@ -104,12 +106,15 @@ export class NativeSessions {
   }
   private readonly handles = new Set<AgentHandle>()
   private readonly agents = new Map<string, Agent>()
+  private readonly mainSessionModes = new Map<string, 'native' | 'product-history'>()
   private readonly routerQueue: RouterTask[] = []
   private routerDraining = false
   private closed = false
   constructor(readonly context: Context, private readonly options: NativeSessionsOptions) {
-    const timeout = options.timeoutMs ?? 15000
-    if (!Number.isInteger(timeout) || timeout < 100 || timeout > 60000) throw new CoreError('INVALID_CONFIG', 'Session timeout must be between 100 and 60000 ms.')
+    const timeout = options.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS
+    if (!Number.isInteger(timeout) || timeout < 100 || timeout > MAX_TURN_TIMEOUT_MS) {
+      throw new CoreError('INVALID_CONFIG', `Session timeout must be between 100 and ${MAX_TURN_TIMEOUT_MS} ms.`)
+    }
     for (const route of [options.router, options.worker]) if (!route.provider || !route.model) throw new CoreError('INVALID_CONFIG', 'Both roles require an explicit provider and model route.')
     this.options = structuredClone(options)
     this.timeoutMs = timeout
@@ -163,11 +168,16 @@ export class NativeSessions {
         throw new CoreError('PERSISTENCE_REQUIRED', 'No persistence provider confirmed the Main Session flush.')
       }
     } finally { await handle.dispose() }
+    this.mainSessionModes.delete(sessionId)
   }
 
   async mainSessionMode(sessionId: string): Promise<'native' | 'product-history'> {
+    const cached = this.mainSessionModes.get(sessionId)
+    if (cached !== undefined) return cached
     const snapshot = await this.context.get('sessionPersistence')?.stat(SessionId(sessionId))
-    return snapshot?.header.cwd === undefined ? 'product-history' : 'native'
+    const mode = snapshot?.header.cwd === undefined ? 'product-history' : 'native'
+    this.mainSessionModes.set(sessionId, mode)
+    return mode
   }
 
   async upgradeLegacyMainSession(sessionId: string, publish: (childId: string) => Promise<void>) {
@@ -284,6 +294,10 @@ export class NativeSessions {
     if (request.stepBudget !== undefined && (!Number.isInteger(request.stepBudget) || request.stepBudget < 1 || request.stepBudget > 100)) {
       throw new CoreError('INVALID_INPUT', 'A Session step budget must be an integer between 1 and 100.')
     }
+    const timeoutMs = request.timeoutMs ?? this.timeoutMs
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > MAX_TURN_TIMEOUT_MS) {
+      throw new CoreError('INVALID_INPUT', `A Session turn timeout must be between 100 and ${MAX_TURN_TIMEOUT_MS} ms.`)
+    }
     const configured = structuredClone(request.profile ?? { model: this.routes[request.role], ...this.roleInstructions[request.role] })
     const route = configured.model
     if (!route) throw new CoreError('ROLE_NOT_CONFIGURED', 'The requested role has no model route.')
@@ -336,15 +350,17 @@ export class NativeSessions {
     this.agents.set(request.sessionId, handle.agent)
     let resolveDeadline!: () => void
     const deadline = new Promise<undefined>(resolve => { resolveDeadline = () => resolve(undefined) })
+    let timedOut = false
     const abort = () => {
       handle.agent.cancel({ kind: 'hook', reason: 'Super-agent turn cancelled.' })
       resolveDeadline()
     }
     request.signal?.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => {
+      timedOut = true
       handle.agent.cancel({ kind: 'hook', reason: 'Super-agent turn budget exhausted.' })
       resolveDeadline()
-    }, this.timeoutMs)
+    }, timeoutMs)
     const receipt = request.onMessagePersisted !== undefined
     const messageId = request.messageId ?? randomUUID()
     let appendedSeq: number | undefined
@@ -364,6 +380,9 @@ export class NativeSessions {
       await request.onDelivered?.()
       handle.agent.followup({ id: MessageId(messageId), role: 'user', content: request.content ?? [{ type: 'text', text: request.text }], source: request.source ?? { kind: 'user' } })
       await handle.agent.whenIdle()
+      if (timedOut) {
+        throw new CoreError('TURN_TIMEOUT', `The ${request.role} turn exceeded its ${timeoutMs} ms budget.`)
+      }
       if (!await this.context.sessions.flush(handle.agent.session)) throw new CoreError('PERSISTENCE_REQUIRED', 'No persistence provider confirmed this Session flush.')
       if (stepBudgetExceeded) throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
       if (receipt) {
@@ -403,6 +422,11 @@ export class NativeSessions {
       const turnEvents = events.filter(event => Number((event as { seq?: unknown }).seq) > previousLastSeq)
       const turnStartSeq = turnEvents.length ? Number((turnEvents[0] as { seq?: unknown }).seq) : undefined
       const turnEndSeq = turnEvents.length ? Number((turnEvents.at(-1) as { seq?: unknown }).seq) : undefined
+      if (timedOut) {
+        throw Object.assign(new CoreError('TURN_TIMEOUT', `The ${request.role} turn exceeded its ${timeoutMs} ms budget.`), {
+          ...(turnStartSeq === undefined ? {} : { turnStartSeq }), ...(turnEndSeq === undefined ? {} : { turnEndSeq }), stepCount: steps,
+        })
+      }
       if (error instanceof CoreError) Object.assign(error, {
         ...(turnStartSeq === undefined ? {} : { turnStartSeq }), ...(turnEndSeq === undefined ? {} : { turnEndSeq }), stepCount: steps,
       })

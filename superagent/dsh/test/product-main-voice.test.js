@@ -57,7 +57,7 @@ test('continuous voice reads only the complete Main reply for its accepted input
   await act(async () => receipt.resolve({ messageId: 'voice-input', status: 'queued' }))
   assert.equal(spoken.length, 0, 'an accepted input and partial reply are not spoken')
   messages[1] = { ...messages[1], status: 'completed', text: 'Here is **your** reply.' }
-  await act(async () => delay(800))
+  await act(async () => delay(1000))
   assert.deepEqual(spoken.map(utterance => utterance.text), ['Here is your reply.'])
   assert.match(document.querySelector('.bt-voice-status').textContent, /Speaking/u)
   await act(async () => spoken[0].onend())
@@ -142,7 +142,7 @@ test('a Ticket question owns the input and interrupts speech until the user resu
   assert.equal(spoken.length, 1)
   const cancels = stoppedReading()
   works.push(question)
-  await act(async () => delay(800))
+  await act(async () => delay(1800))
   assert.ok(stoppedReading() > cancels)
   assert.equal(document.querySelector('.bt-main-voice'), null)
   assert.equal(document.querySelector('#main-message'), null)

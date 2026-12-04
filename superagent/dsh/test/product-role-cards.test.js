@@ -122,6 +122,32 @@ test('role cards open read-only observations and Main keeps its draft', async co
   assert.equal(scrollCalls, 0)
 })
 
+test('leaving Main for Activity does not cancel its in-flight reply', async context => {
+  const receipt = Promise.withResolvers()
+  const messages = []
+  const { act, click, document, fill, findButton, requests } = await mountProduct(context, {
+    native: false,
+    responses: {
+      send: () => receipt.promise,
+      history: () => ({ mainSessionId: 'main-fixture', messages, works: [], health: { state: 'ready' } }),
+      'observe-list': () => ({ items: [] }),
+    },
+  })
+  await fill(document.querySelector('#main-message'), 'Keep replying while I inspect Activity')
+  await click(findButton('Send'))
+  await click(findButton('Activity'))
+  assert.equal(document.querySelector('#main-message'), null)
+  messages.push(
+    { id: 'switch-input', sequence: 1, role: 'user', text: 'Keep replying while I inspect Activity', status: 'completed' },
+    { id: 'reply:switch-input', sequence: 2, role: 'main', text: 'The reply finished while Activity was open.', status: 'completed' },
+  )
+  await act(async () => receipt.resolve({ messageId: 'switch-input', status: 'completed' }))
+  await click(document.querySelector('[data-role-card="main"]'))
+  await settle(act, 400)
+  assert.match(document.body.textContent, /The reply finished while Activity was open/u)
+  assert.equal(requests.some(request => request.endpoint === 'stop-main'), false)
+})
+
 test('a new Worker card appears without navigating or moving focus', async context => {
   let items = []
   const { act, document, window } = await mountProduct(context, {
@@ -137,7 +163,7 @@ test('a new Worker card appears without navigating or moving focus', async conte
   let scrollCalls = 0
   window.HTMLElement.prototype.scrollIntoView = () => { scrollCalls++ }
   items = [router, worker]
-  await settle(act, 950)
+  await settle(act, 1800)
   const card = roleCard(document, 'worker')
   assert.ok(card)
   assert.ok(card.querySelector('[data-role-card-unread]'))
@@ -204,7 +230,7 @@ test('Activity search does not remove the role cards', async context => {
   await click([...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Activity'))
   await settle(act)
   await fill(document.querySelector('#work-observation-search'), 'report')
-  await settle(act, 950)
+  await settle(act, 1800)
   assert.ok(roleCard(document, 'router'))
   assert.ok(roleCard(document, 'worker'))
 })
@@ -344,7 +370,7 @@ test('a completed Worker moves to history and the selected observation stays rea
   assert.equal(document.querySelector('.bt-observation-status').textContent, 'Running work')
 
   items = [router, { ...worker, status: 'success', updatedAt: 100 }]
-  await settle(act, 950)
+  await settle(act, 1800)
   assert.equal(document.querySelector('.bt-role-cards > [data-role-card="worker"]'), null)
   const history = document.querySelector('.bt-role-card-history')
   assert.ok(history)

@@ -161,6 +161,9 @@ export function applyProduct(ctx) {
   let boardFlight
   let nextBoardPoll = 0
   let nextMemberPoll = 0
+  let nextMainPoll = 0
+  let nextObservationPoll = 0
+  let nextRoleObservationPoll = 0
   let memberRequest = 0
 
   async function refreshMembers(binding) {
@@ -170,7 +173,7 @@ export function applyProduct(ctx) {
       const { workers } = await productCall('work-members', { instanceId: binding.instanceId })
       if (!stopped && request === memberRequest) view.set(state => ({ ...state, workerMembers: workers }))
     } catch { /* Hold the last confirmed membership until the next successful read. */ }
-    finally { if (request === memberRequest) nextMemberPoll = Date.now() + 2000 }
+    finally { if (request === memberRequest) nextMemberPoll = Date.now() + 5000 }
   }
 
   function refreshBoard(binding) {
@@ -193,7 +196,7 @@ export function applyProduct(ctx) {
         if (!stopped) view.set(state => ({ ...state, boardError: error.message }))
       } finally {
         boardFlight = undefined
-        nextBoardPoll = Date.now() + 2000
+        nextBoardPoll = Date.now() + 5000
       }
     })()
     return boardFlight
@@ -265,23 +268,29 @@ export function applyProduct(ctx) {
   const refreshMain = async binding => {
     try {
       const page = await productCall('history', { instanceId: binding.instanceId, limit: 100 })
-      if (!stopped) view.set(state => {
-        const messages = mergeMessages(state.messages, page.messages)
-        const lastReply = messages.findLast(message => message.role === 'main')
-        const reading = state.surface === 'product' && state.route === 'main' && document.hasFocus() && document.visibilityState !== 'hidden'
-        const nextBinding = page.mainSessionId ? { ...binding, mainSessionId: page.mainSessionId, generation: page.generation,
-          mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode } : binding
-        return { ...state, binding: nextBinding, messages, readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
-          works: page.works ?? state.works,
-          activeTurn: page.activeTurn ?? null,
-          health: page.health ?? state.health,
-          sources: page.sources ?? state.sources,
-          preparations: page.preparations ?? state.preparations,
-          messageBefore: state.messagesComplete ? null : state.messageBefore ?? page.cursor ?? null,
-          messagesComplete: state.messagesComplete || page.cursor === undefined, error: null }
-      })
+      if (!stopped) {
+        view.set(state => {
+          const messages = mergeMessages(state.messages, page.messages)
+          const lastReply = messages.findLast(message => message.role === 'main')
+          const reading = state.surface === 'product' && state.route === 'main' && document.hasFocus() && document.visibilityState !== 'hidden'
+          const nextBinding = page.mainSessionId ? { ...binding, mainSessionId: page.mainSessionId, generation: page.generation,
+            mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode } : binding
+          return { ...state, binding: nextBinding, messages, readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
+            works: page.works ?? state.works,
+            activeTurn: page.activeTurn ?? null,
+            health: page.health ?? state.health,
+            sources: page.sources ?? state.sources,
+            preparations: page.preparations ?? state.preparations,
+            messageBefore: state.messagesComplete ? null : state.messageBefore ?? page.cursor ?? null,
+            messagesComplete: state.messagesComplete || page.cursor === undefined, error: null }
+        })
+        nextMainPoll = Date.now() + (mainBusy(view.getSnapshot()) ? 750 : 1500)
+      }
     } catch (error) {
-      if (!stopped) view.set(state => ({ ...state, error: error.message }))
+      if (!stopped) {
+        view.set(state => ({ ...state, error: error.message }))
+        nextMainPoll = Date.now() + 1500
+      }
     }
   }
 
@@ -541,7 +550,7 @@ export function applyProduct(ctx) {
     await productCall('provider-key', { instanceId: state.binding.instanceId, provider, value })
   }
 
-  const refresh = async () => {
+  const refresh = async ({ poll = false } = {}) => {
     try {
       const bridge = clientBridge()
       const connection = bridge ? await bridge.status() : { connected: false }
@@ -553,19 +562,28 @@ export function applyProduct(ctx) {
       if (connection.connected) await bridge.events()
       const current = view.getSnapshot()
       const binding = current.binding ?? await productCall('open')
-      if (Date.now() >= nextMemberPoll) void refreshMembers(binding)
-      if ((current.route === 'work' || current.settingsOpen) && !boardFlight && Date.now() >= nextBoardPoll) void refreshBoard(binding)
-      await refreshMain(binding)
+      const now = Date.now()
+      if (!poll || now >= nextMemberPoll) void refreshMembers(binding)
+      if ((current.route === 'work' || current.settingsOpen) && !boardFlight && (!poll || now >= nextBoardPoll)) void refreshBoard(binding)
+      if (!poll || now >= nextMainPoll || mainBusy(current)) {
+        await refreshMain(binding)
+      }
       if (!connection.connected && !current.binding) void refreshModelSettings(binding)
       if (!connection.connected && !view.getSnapshot().directoryOptions) await loadDirectories(binding)
       else if (connection.connected && !view.getSnapshot().directoryOptions?.execution) {
         const execution = await productCall('execution-options', { instanceId: binding.instanceId })
         if (!stopped) view.set(state => ({ ...state, directoryOptions: { directories: [], ...state.directoryOptions, execution } }))
       }
-      await loadObservations(binding)
-      if (view.getSnapshot().observationQuery) await loadRoleObservations(binding)
+      if (!poll || now >= nextObservationPoll) {
+        await loadObservations(binding)
+        nextObservationPoll = Date.now() + 1500
+      }
+      if (view.getSnapshot().observationQuery && (!poll || now >= nextRoleObservationPoll)) {
+        await loadRoleObservations(binding)
+        nextRoleObservationPoll = Date.now() + 5000
+      }
       const selected = view.getSnapshot().selectedObservation
-      if (selected) await loadObservation(binding, selected)
+      if (selected && (!poll || current.route === 'observe' || current.route === 'router')) await loadObservation(binding, selected)
     } catch (error) {
       if (!stopped) view.set(state => ({ ...state, error: error.message }))
     }
@@ -573,9 +591,25 @@ export function applyProduct(ctx) {
 
   ctx.effect(() => {
     let timer
-    const poll = async () => { await refresh(); if (!stopped) timer = setTimeout(poll, 750) }
+    const poll = async () => {
+      const state = view.getSnapshot()
+      if (state.surface === 'product' && document.visibilityState !== 'hidden') await refresh({ poll: true })
+      if (stopped) return
+      const current = view.getSnapshot()
+      timer = setTimeout(poll, document.visibilityState === 'hidden' || current.surface !== 'product' ? 2000 : 750)
+    }
+    const wake = () => {
+      if (stopped || document.visibilityState === 'hidden' || view.getSnapshot().surface !== 'product') return
+      clearTimeout(timer)
+      void poll()
+    }
+    document.addEventListener('visibilitychange', wake)
     void poll()
-    return () => { stopped = true; clearTimeout(timer) }
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', wake)
+    }
   }, 'superagent: follow the shared Main')
 
   const followUpCopy = status => ({ queued: t('Follow-up queued'), persisted: t('Follow-up persisted'),
@@ -585,6 +619,7 @@ export function applyProduct(ctx) {
   const receiptCopy = status => ({ routing: t('Router is routing'), accepted: t('Accepted by Router'), rejected: t('Not accepted') })[status] ?? status
   const mainHealthCopy = health => health?.state === 'running' ? t('Main running')
     : health?.state === 'degraded' ? t('Main degraded') : t('Main ready')
+  const healthFailureDetail = health => [health?.errorMessage, health?.errorCode].filter(Boolean).join(' · ')
   const sourceStatusCopy = status => ({ pending: t('Waiting for Main'), presented: t('Reviewed by Main'),
     delegated: t('Delegated by Main'), discarded: t('Dismissed by Main') })[status] ?? status
   const deliveryCopy = status => ({ pending: t('Delivery pending'), sent: t('Delivery sent'),
@@ -1313,7 +1348,9 @@ export function applyProduct(ctx) {
     const composer = question ? h(MainWorkCard, { work: question, questionOnly: true, key: question.control.attention.id })
       : h(MainComposer, { onSend: sendText, onStop: canCommand && state.activeTurn ? stop : undefined, busy, stopping,
       directoryBusy: state.directoryBusy, ready: Boolean(state.binding && execution), readOnly: !canCommand,
-      error: sendError ?? state.error,
+      error: sendError ?? state.error ?? (composerOnly && state.health?.state === 'degraded'
+        ? `${t('Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`
+        : null),
       errorAction: sendError && pending.current && ['NETWORK', 'STORAGE_UNAVAILABLE'].includes(sendErrorCode) ? retryPending : undefined,
       value: state.mainDraft.text, onValueChange: text => view.set(current => ({ ...current, mainDraft: { text } })),
       voice: voiceState, onVoiceStart: state.binding ? startVoice : undefined,
@@ -1381,8 +1418,8 @@ export function applyProduct(ctx) {
       state.modelsNeedSetup ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
         t('Open Settings to select models for Main, Router and Worker.'))
         : state.health?.state === 'degraded' ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
-        t(state.connection?.connected ? 'Main model failed. Ask the Host operator to check the model and provider configuration.'
-          : 'Main model failed. Check the model and provider credentials in Settings.')) : null,
+        `${t(state.connection?.connected ? 'Main model failed. Ask the Host operator to check the model and provider configuration.'
+          : 'Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`) : null,
       h('div', { className: 'bt-main-history', ref: scroll, onScroll: () => {
         const node = scroll.current
         rememberedMainScrollTop = node.scrollTop
@@ -1412,7 +1449,7 @@ export function applyProduct(ctx) {
                     onClick: () => speakReply(message) }, t(speakingId === message.id ? 'Stop reading' : 'Read aloud')) : null,
                 message.attachments?.length ? h(MainAttachmentLinks, { attachments: message.attachments }) : null,
                 message.status === 'failed' ? h('p', { className: 'bt-main-error', role: 'status' },
-                  t('Main could not finish this reply. Your message is saved.')) : null),
+                  `${t('Main could not finish this reply. Your message is saved.')}${message.errorMessage ? ` ${message.errorMessage}` : ''}`) : null),
             renderCards(turnCards.byMessage.get(message.id)))),
           !state.connection?.connected ? h(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }) : null,
           state.binding && !state.connection?.connected ? h(ChatSecrets, { binding: state.binding, call: productCall }) : null,
@@ -2116,9 +2153,11 @@ export function applyProduct(ctx) {
   function NativeMainActions() {
     const state = useView()
     const sessionState = useSyncExternalStore(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents)
+    const failure = state.health?.state === 'degraded' ? healthFailureDetail(state.health) : ''
     return h('div', { className: 'bt-native-main-actions',
       'data-native-main-question': sessionState?.get(state.binding?.mainSessionId)?.pendingInteraction ? '' : undefined },
-      h('span', { role: 'status' }, state.modelsNeedSetup ? t('Models need setup') : mainHealthCopy(state.health)),
+      h('span', { role: 'status', title: failure || undefined },
+        state.modelsNeedSetup ? t('Models need setup') : mainHealthCopy(state.health), failure ? ` · ${failure}` : null),
       h('button', { type: 'button', className: 'bt-icon-btn bt-main-settings', 'aria-label': t('Settings'),
         'data-superagent-settings-trigger': '',
         onClick: event => shellActions.openSettings('overview', { trigger: event.currentTarget }) }, h(SlidersIcon)))
