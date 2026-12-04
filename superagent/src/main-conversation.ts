@@ -16,6 +16,7 @@ import type { EnvironmentAssetReference } from './environment-assets.js'
 import type { Effect, EffectRequest } from './effects.js'
 import type { ExecutionTarget } from './execution-target.js'
 import { validateRequiredCapabilities } from './capability-locations.js'
+import { sanitizeSecrets } from './sanitize.js'
 
 export interface MainBinding { instanceId: string; mainId: string; mainSessionId: string; routerSessionId: string; generation: number }
 interface MainState extends MainBinding { sequence: number; activeCommand?: string }
@@ -38,6 +39,7 @@ export interface MainMessage {
   createdAt: number
   status: MainMessageStatus
   error?: string
+  errorMessage?: string
   source?: MainMessageSource
   attachments?: ProductAttachmentView[]
 }
@@ -117,6 +119,7 @@ interface MainHealthHead {
   failedInputs: number
   lastStatus?: MainMessage['status']
   errorCode?: string
+  errorMessage?: string
   updatedAt: number
 }
 export interface MainHealth {
@@ -125,6 +128,7 @@ export interface MainHealth {
   failedInputs: number
   updatedAt: number
   errorCode?: string
+  errorMessage?: string
 }
 export interface MainAddress { instanceId: string }
 export interface MainSend extends MainAddress { commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string; attachments?: string[] }
@@ -159,7 +163,8 @@ export interface MainPage extends MainBinding {
   mainRollover?: MainSessionRollover
 }
 export interface MainRunResult extends MainBinding { messageId: string; status: MainMessage['status'] }
-interface MainEvent { type: string; data: { id?: string; message?: { content?: { type: string; text?: string }[] }; reason?: { kind?: string } } }
+interface MainEvent { type: string; data: { id?: string; message?: { content?: { type: string; text?: string }[] };
+  reason?: { kind?: string; error?: { code?: string; message?: string }; reason?: { kind?: string; reason?: string } } } }
 const delegationParameters: NativeTool['parameters'] = {
   items: {
     type: 'array',
@@ -193,6 +198,8 @@ const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt:
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
 const activeCommandKey = (sequence: number, key: string) => JSON.stringify(['main-active-command', messageKey(sequence), key])
 const reconcileCommandKey = (key: string) => JSON.stringify(['main-reconcile-command', key])
+const failureMessage = (error: unknown) => sanitizeSecrets(error instanceof Error ? error.message : String(error))
+  .replace(/\s+/gu, ' ').trim().slice(0, 1024)
 
 /** Business facts stay separate from the native Session; no transaction spans a model turn. */
 export class MainConversation {
@@ -245,7 +252,7 @@ export class MainConversation {
   }
 
   private async updateHealthTransition(tx: AsyncTx, before: MainCommand['status'] | undefined,
-    after: MainCommand['status'], error?: string) {
+    after: MainCommand['status'], error?: string, errorMessage?: string) {
     const health = await this.healthHead(tx)
     const next: MainHealthHead = {
       ...health,
@@ -254,16 +261,23 @@ export class MainConversation {
       lastStatus: after,
       updatedAt: Date.now(),
       ...(error ? { errorCode: error } : {}),
+      ...(errorMessage ? { errorMessage } : {}),
     }
-    if (!error) delete next.errorCode
+    if (!error) {
+      delete next.errorCode
+      delete next.errorMessage
+    } else if (!errorMessage) delete next.errorMessage
     await this.saveHealthHead(tx, next)
   }
 
-  private async updateHealthState(tx: AsyncTx, status: MainHealthHead['lastStatus'], error?: string) {
+  private async updateHealthState(tx: AsyncTx, status: MainHealthHead['lastStatus'], error?: string, errorMessage?: string) {
     const health = await this.healthHead(tx)
     const next: MainHealthHead = { ...health, ...(status ? { lastStatus: status } : {}), updatedAt: Date.now(),
-      ...(error ? { errorCode: error } : {}) }
-    if (!error) delete next.errorCode
+      ...(error ? { errorCode: error } : {}), ...(errorMessage ? { errorMessage } : {}) }
+    if (!error) {
+      delete next.errorCode
+      delete next.errorMessage
+    } else if (!errorMessage) delete next.errorMessage
     await this.saveHealthHead(tx, next)
   }
 
@@ -300,6 +314,7 @@ export class MainConversation {
       failedInputs: head.failedInputs,
       updatedAt: head.updatedAt || Date.now(),
       ...(head.errorCode ? { errorCode: head.errorCode } : {}),
+      ...(head.errorMessage ? { errorMessage: head.errorMessage } : {}),
     }
   }
 
@@ -1064,13 +1079,18 @@ export class MainConversation {
       if (await this.confirmStopped(key, command.messageId, 'runtime-cancelled')) {
         return { ...current, messageId: command.messageId, status: 'stopped' as const }
       }
-      const answer = this.reply(result.events as MainEvent[], messageId)
+      const events = result.events as MainEvent[]
+      const answer = this.reply(events, messageId)
       if (result.forkedSessionId) {
         state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
         current = this.binding(state)
         return { ...current, messageId: command.messageId, status: 'interrupted' as const }
       }
-      if (!answer) throw new CoreError('MAIN_TURN_FAILED', 'Main did not produce a completed visible reply.')
+      if (!answer) {
+        const failure = this.turnFailure(events)
+        throw new CoreError(failure?.code ?? 'MAIN_TURN_FAILED',
+          failure?.message ?? 'Main did not produce a completed visible reply.')
+      }
       if (!await this.publish(key, answer, { sessionId: current.mainSessionId, generation: state.generation })) {
         throw new CoreError('MAIN_TURN_STALE', 'An older Main generation cannot advance the current conversation.')
       }
@@ -1087,8 +1107,9 @@ export class MainConversation {
         await this.updateCommand(key, 'running', 'HOST_SHUTDOWN')
         throw new CoreError('HOST_SHUTDOWN', 'The Host stopped the Main turn; it will resume after reopen.')
       }
-      await this.updateCommand(key, 'failed', code)
-      throw new CoreError(code, 'Main could not finish this reply. Your message remains in the conversation.')
+      const detail = failureMessage(error) || 'No error detail was reported.'
+      await this.updateCommand(key, 'failed', code, {}, detail)
+      throw new CoreError(code, `Main could not finish this reply: ${detail}`)
     } finally {
       this.controllers.delete(controller)
       this.turnControllers.delete(key)
@@ -1232,7 +1253,14 @@ export class MainConversation {
             ...(prepared ? { profile: prepared.profile } : {}) })
           forkedSessionId = result.forkedSessionId
           if (forkedSessionId) answer = undefined
-          else answer = this.reply(result.events as MainEvent[], messageId)
+          else {
+            const events = result.events as MainEvent[]
+            answer = this.reply(events, messageId)
+            if (!answer) {
+              const failure = this.turnFailure(events)
+              if (failure) throw new CoreError(failure.code, failure.message)
+            }
+          }
         } catch (error) {
           const turn = await this.readTurn(binding, messageId)
           if (!turn.ended) throw error
@@ -1248,6 +1276,7 @@ export class MainConversation {
       await this.publishUpdateReply(key, messageId, answer, attempt, isCurrent)
     }).catch(async error => {
       const code = error instanceof CoreError ? error.code : 'MAIN_UPDATE_FAILED'
+      const detail = failureMessage(error) || 'No error detail was reported.'
       await commandTransaction(this.storage, this.instanceId, async tx => {
         const key = notification.update.id
         const prior = await tx.get<MainUpdateCommand>('main-update-command', key)
@@ -1255,7 +1284,7 @@ export class MainConversation {
         const next: MainUpdateCommand = { ...(prior ?? { attempt: 0, messageId: `main-update:${key}:0` }), state: 'failed',
           error: code, updatedAt: Date.now() }
         if (!await tx.replace('main-update-command', key, next)) await tx.insert('main-update-command', key, next)
-        await this.updateHealthState(tx, 'failed', code)
+        await this.updateHealthState(tx, 'failed', code, detail)
       })
       throw error
     }).finally(() => { this.pendingTurns-- })
@@ -1289,6 +1318,24 @@ export class MainConversation {
     if (end < 0 || following[end]?.data.reason?.kind !== 'completed') return undefined
     const answer = following.slice(0, end).filter(event => event.type === 'assistant/message').flatMap(event => event.data.message?.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
     return answer.trim() ? answer : undefined
+  }
+
+  private turnFailure(events: readonly MainEvent[]) {
+    for (let index = events.length - 1; index >= 0; index--) {
+      const event = events[index]!
+      if (event.type !== 'turn/end') continue
+      const reason = event.data.reason
+      if (reason?.kind === 'error' && reason.error) {
+        const message = sanitizeSecrets(reason.error.message ?? '').replace(/\s+/gu, ' ').trim().slice(0, 1024)
+        return { code: reason.error.code && reason.error.code !== 'UNKNOWN' ? reason.error.code : 'MAIN_TURN_FAILED',
+          message: message || 'The model service ended the Main turn with an error.' }
+      }
+      if (reason?.kind === 'aborted' && reason.reason?.kind === 'hook' && /turn budget/iu.test(reason.reason.reason ?? '')) {
+        return { code: 'TURN_TIMEOUT', message: 'The model did not answer before the Main turn budget ended.' }
+      }
+      return undefined
+    }
+    return undefined
   }
 
   private async reconcile(binding: MainBinding, key: string) {
@@ -1372,16 +1419,20 @@ export class MainConversation {
     })
   }
 
-  private async updateCommandIn(tx: AsyncTx, key: string, command: MainCommand, error?: string) {
+  private async updateCommandIn(tx: AsyncTx, key: string, command: MainCommand, error?: string, errorMessage?: string) {
     const before = await tx.get<MainCommand>('main-command', key)
     await tx.replace('main-command', key, command)
     const message = await tx.get<MainMessage>('main-message', messageKey(command.userSequence))
-    if (message) await tx.replace('main-message', messageKey(command.userSequence), { ...message, status: command.status, ...(error ? { error } : {}) })
+    if (message) {
+      const { error: _oldError, errorMessage: _oldErrorMessage, ...current } = message
+      await tx.replace('main-message', messageKey(command.userSequence), { ...current, status: command.status,
+        ...(error ? { error } : {}), ...(errorMessage ? { errorMessage } : {}) })
+    }
     if (command.status === 'queued') await this.activeCommand(tx, { ...command, key })
     else if (command.status === 'running') await this.runningCommand(tx, { ...command, key })
     else await this.removeActiveCommand(tx, command, key)
     await this.reconcileIndex(tx, command, key, command.status === 'failed')
-    await this.updateHealthTransition(tx, before?.status, command.status, error)
+    await this.updateHealthTransition(tx, before?.status, command.status, error, errorMessage)
     const state = await this.state(tx)
     if (command.status === 'running') await tx.replace('main-state', 'main', { ...state, activeCommand: key })
     else if (state.activeCommand === key && command.status !== 'stopping') {
@@ -1391,12 +1442,12 @@ export class MainConversation {
   }
 
   private updateCommand(key: string, status: MainCommand['status'], error?: string,
-    update: Partial<Pick<MainCommand, 'attempts' | 'run'>> = {}) {
+    update: Partial<Pick<MainCommand, 'attempts' | 'run'>> = {}, errorMessage?: string) {
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const command = await tx.get<MainCommand>('main-command', key)
       if (command && command.status !== 'completed') {
         const { error: _oldError, ...current } = command
-        await this.updateCommandIn(tx, key, { ...current, ...update, status, updatedAt: Date.now() }, error)
+        await this.updateCommandIn(tx, key, { ...current, ...update, status, updatedAt: Date.now() }, error, errorMessage)
       }
     })
   }

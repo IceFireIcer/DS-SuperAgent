@@ -120,7 +120,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
     setTimeout(() => URL.revokeObjectURL(url), 10000)
   }
   const statusRows = status ? [
-    [roleName('main'), `${t({ ready: 'Main ready', running: 'Main running', degraded: 'Main degraded' }[status.main.state])}${status.main.errorCode ? ` · ${status.main.errorCode}` : ''}`],
+    [roleName('main'), `${t({ ready: 'Main ready', running: 'Main running', degraded: 'Main degraded' }[status.main.state])}${status.main.errorCode ? ` · ${status.main.errorCode}` : ''}${status.main.errorMessage ? ` · ${status.main.errorMessage}` : ''}`],
     [t('Processing'), status?.processingPaused ? t('Paused') : t('Running')],
     [t('Semantic inspection'), status?.supervision?.semanticInspection
       ? `${t(status.supervision.semanticInspection.status)}${status.supervision.semanticInspection.errorCode ? ` · ${status.supervision.semanticInspection.errorCode}` : ''}`

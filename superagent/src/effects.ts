@@ -101,7 +101,7 @@ export class Effects {
     this.owner = options.owner
     this.claimUnowned = options.claimUnowned !== false
     this.streamOwners = options.streamOwners ?? {}
-    for (const [value, maximum] of [[this.maxAttempts, 10], [this.retryDelayMs, 60000], [this.timeoutMs, 60000], [this.scanIntervalMs, 60000], [this.capacity, 1000]]) {
+    for (const [value, maximum] of [[this.maxAttempts, 10], [this.retryDelayMs, 60000], [this.timeoutMs, 3_660_000], [this.scanIntervalMs, 60000], [this.capacity, 1000]]) {
       if (!Number.isInteger(value) || value! < 1 || value! > maximum!) throw new CoreError('INVALID_CONFIG', 'Invalid bounded effects budget.')
     }
   }

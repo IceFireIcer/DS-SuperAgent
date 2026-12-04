@@ -21337,7 +21337,7 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
     setTimeout(() => URL.revokeObjectURL(url), 1e4);
   };
   const statusRows = status ? [
-    [roleName("main"), `${t({ ready: "Main ready", running: "Main running", degraded: "Main degraded" }[status.main.state])}${status.main.errorCode ? ` · ${status.main.errorCode}` : ""}`],
+    [roleName("main"), `${t({ ready: "Main ready", running: "Main running", degraded: "Main degraded" }[status.main.state])}${status.main.errorCode ? ` · ${status.main.errorCode}` : ""}${status.main.errorMessage ? ` · ${status.main.errorMessage}` : ""}`],
     [t("Processing"), status?.processingPaused ? t("Paused") : t("Running")],
     [t("Semantic inspection"), status?.supervision?.semanticInspection ? `${t(status.supervision.semanticInspection.status)}${status.supervision.semanticInspection.errorCode ? ` · ${status.supervision.semanticInspection.errorCode}` : ""}` : t("No inspection recorded")],
     [t("Watchdog"), status?.supervision?.watchdog ? `${t(status.supervision.watchdog.kind)} · ${new Date(status.supervision.watchdog.at).toLocaleString()}` : status?.supervision?.watchdogConfigured ? t("No inspection recorded") : t("Not configured")]
@@ -22893,6 +22893,9 @@ function applyProduct(ctx) {
   let boardFlight;
   let nextBoardPoll = 0;
   let nextMemberPoll = 0;
+  let nextMainPoll = 0;
+  let nextObservationPoll = 0;
+  let nextRoleObservationPoll = 0;
   let memberRequest = 0;
   async function refreshMembers(binding) {
     const request = ++memberRequest;
@@ -22902,7 +22905,7 @@ function applyProduct(ctx) {
       if (!stopped && request === memberRequest) view.set((state) => ({ ...state, workerMembers: workers }));
     } catch {
     } finally {
-      if (request === memberRequest) nextMemberPoll = Date.now() + 2e3;
+      if (request === memberRequest) nextMemberPoll = Date.now() + 5e3;
     }
   }
   function refreshBoard(binding) {
@@ -22925,7 +22928,7 @@ function applyProduct(ctx) {
         if (!stopped) view.set((state) => ({ ...state, boardError: error.message }));
       } finally {
         boardFlight = void 0;
-        nextBoardPoll = Date.now() + 2e3;
+        nextBoardPoll = Date.now() + 5e3;
       }
     })();
     return boardFlight;
@@ -23004,33 +23007,39 @@ function applyProduct(ctx) {
   const refreshMain = async (binding) => {
     try {
       const page = await productCall("history", { instanceId: binding.instanceId, limit: 100 });
-      if (!stopped) view.set((state) => {
-        const messages = mergeMessages(state.messages, page.messages);
-        const lastReply = messages.findLast((message) => message.role === "main");
-        const reading = state.surface === "product" && state.route === "main" && document.hasFocus() && document.visibilityState !== "hidden";
-        const nextBinding = page.mainSessionId ? {
-          ...binding,
-          mainSessionId: page.mainSessionId,
-          generation: page.generation,
-          mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode
-        } : binding;
-        return {
-          ...state,
-          binding: nextBinding,
-          messages,
-          readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
-          works: page.works ?? state.works,
-          activeTurn: page.activeTurn ?? null,
-          health: page.health ?? state.health,
-          sources: page.sources ?? state.sources,
-          preparations: page.preparations ?? state.preparations,
-          messageBefore: state.messagesComplete ? null : state.messageBefore ?? page.cursor ?? null,
-          messagesComplete: state.messagesComplete || page.cursor === void 0,
-          error: null
-        };
-      });
+      if (!stopped) {
+        view.set((state) => {
+          const messages = mergeMessages(state.messages, page.messages);
+          const lastReply = messages.findLast((message) => message.role === "main");
+          const reading = state.surface === "product" && state.route === "main" && document.hasFocus() && document.visibilityState !== "hidden";
+          const nextBinding = page.mainSessionId ? {
+            ...binding,
+            mainSessionId: page.mainSessionId,
+            generation: page.generation,
+            mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode
+          } : binding;
+          return {
+            ...state,
+            binding: nextBinding,
+            messages,
+            readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
+            works: page.works ?? state.works,
+            activeTurn: page.activeTurn ?? null,
+            health: page.health ?? state.health,
+            sources: page.sources ?? state.sources,
+            preparations: page.preparations ?? state.preparations,
+            messageBefore: state.messagesComplete ? null : state.messageBefore ?? page.cursor ?? null,
+            messagesComplete: state.messagesComplete || page.cursor === void 0,
+            error: null
+          };
+        });
+        nextMainPoll = Date.now() + (mainBusy(view.getSnapshot()) ? 750 : 1500);
+      }
     } catch (error) {
-      if (!stopped) view.set((state) => ({ ...state, error: error.message }));
+      if (!stopped) {
+        view.set((state) => ({ ...state, error: error.message }));
+        nextMainPoll = Date.now() + 1500;
+      }
     }
   };
   const loadDirectories = async (binding) => {
@@ -23344,7 +23353,7 @@ function applyProduct(ctx) {
     }
     await productCall("provider-key", { instanceId: state.binding.instanceId, provider, value });
   };
-  const refresh = async () => {
+  const refresh = async ({ poll = false } = {}) => {
     try {
       const bridge2 = clientBridge();
       const connection = bridge2 ? await bridge2.status() : { connected: false };
@@ -23357,19 +23366,28 @@ function applyProduct(ctx) {
       if (connection.connected) await bridge2.events();
       const current = view.getSnapshot();
       const binding = current.binding ?? await productCall("open");
-      if (Date.now() >= nextMemberPoll) void refreshMembers(binding);
-      if ((current.route === "work" || current.settingsOpen) && !boardFlight && Date.now() >= nextBoardPoll) void refreshBoard(binding);
-      await refreshMain(binding);
+      const now = Date.now();
+      if (!poll || now >= nextMemberPoll) void refreshMembers(binding);
+      if ((current.route === "work" || current.settingsOpen) && !boardFlight && (!poll || now >= nextBoardPoll)) void refreshBoard(binding);
+      if (!poll || now >= nextMainPoll || mainBusy(current)) {
+        await refreshMain(binding);
+      }
       if (!connection.connected && !current.binding) void refreshModelSettings(binding);
       if (!connection.connected && !view.getSnapshot().directoryOptions) await loadDirectories(binding);
       else if (connection.connected && !view.getSnapshot().directoryOptions?.execution) {
         const execution = await productCall("execution-options", { instanceId: binding.instanceId });
         if (!stopped) view.set((state) => ({ ...state, directoryOptions: { directories: [], ...state.directoryOptions, execution } }));
       }
-      await loadObservations(binding);
-      if (view.getSnapshot().observationQuery) await loadRoleObservations(binding);
+      if (!poll || now >= nextObservationPoll) {
+        await loadObservations(binding);
+        nextObservationPoll = Date.now() + 1500;
+      }
+      if (view.getSnapshot().observationQuery && (!poll || now >= nextRoleObservationPoll)) {
+        await loadRoleObservations(binding);
+        nextRoleObservationPoll = Date.now() + 5e3;
+      }
       const selected = view.getSnapshot().selectedObservation;
-      if (selected) await loadObservation(binding, selected);
+      if (selected && (!poll || current.route === "observe" || current.route === "router")) await loadObservation(binding, selected);
     } catch (error) {
       if (!stopped) view.set((state) => ({ ...state, error: error.message }));
     }
@@ -23377,13 +23395,23 @@ function applyProduct(ctx) {
   ctx.effect(() => {
     let timer;
     const poll = async () => {
-      await refresh();
-      if (!stopped) timer = setTimeout(poll, 750);
+      const state = view.getSnapshot();
+      if (state.surface === "product" && document.visibilityState !== "hidden") await refresh({ poll: true });
+      if (stopped) return;
+      const current = view.getSnapshot();
+      timer = setTimeout(poll, document.visibilityState === "hidden" || current.surface !== "product" ? 2e3 : 750);
     };
+    const wake = () => {
+      if (stopped || document.visibilityState === "hidden" || view.getSnapshot().surface !== "product") return;
+      clearTimeout(timer);
+      void poll();
+    };
+    document.addEventListener("visibilitychange", wake);
     void poll();
     return () => {
       stopped = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
     };
   }, "superagent: follow the shared Main");
   const followUpCopy = (status) => ({
@@ -23398,6 +23426,7 @@ function applyProduct(ctx) {
   })[status] ?? status;
   const receiptCopy = (status) => ({ routing: t("Router is routing"), accepted: t("Accepted by Router"), rejected: t("Not accepted") })[status] ?? status;
   const mainHealthCopy = (health) => health?.state === "running" ? t("Main running") : health?.state === "degraded" ? t("Main degraded") : t("Main ready");
+  const healthFailureDetail = (health) => [health?.errorMessage, health?.errorCode].filter(Boolean).join(" · ");
   const sourceStatusCopy = (status) => ({
     pending: t("Waiting for Main"),
     presented: t("Reviewed by Main"),
@@ -24519,7 +24548,7 @@ function applyProduct(ctx) {
       directoryBusy: state.directoryBusy,
       ready: Boolean(state.binding && execution),
       readOnly: !canCommand,
-      error: sendError ?? state.error,
+      error: sendError ?? state.error ?? (composerOnly && state.health?.state === "degraded" ? `${t("Main model failed. Check the model and provider credentials in Settings.")}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ""}` : null),
       errorAction: sendError && pending.current && ["NETWORK", "STORAGE_UNAVAILABLE"].includes(sendErrorCode) ? retryPending : void 0,
       value: state.mainDraft.text,
       onValueChange: (text) => view.set((current) => ({ ...current, mainDraft: { text } })),
@@ -24645,7 +24674,7 @@ function applyProduct(ctx) {
       ) : state.health?.state === "degraded" ? (0, import_react58.createElement)(
         "p",
         { className: "bt-main-health-warning", role: "alert" },
-        t(state.connection?.connected ? "Main model failed. Ask the Host operator to check the model and provider configuration." : "Main model failed. Check the model and provider credentials in Settings.")
+        `${t(state.connection?.connected ? "Main model failed. Ask the Host operator to check the model and provider configuration." : "Main model failed. Check the model and provider credentials in Settings.")}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ""}`
       ) : null,
       (0, import_react58.createElement)(
         "div",
@@ -24695,7 +24724,7 @@ function applyProduct(ctx) {
               message.status === "failed" ? (0, import_react58.createElement)(
                 "p",
                 { className: "bt-main-error", role: "status" },
-                t("Main could not finish this reply. Your message is saved.")
+                `${t("Main could not finish this reply. Your message is saved.")}${message.errorMessage ? ` ${message.errorMessage}` : ""}`
               ) : null
             ),
             renderCards(turnCards.byMessage.get(message.id))
@@ -25814,13 +25843,19 @@ function applyProduct(ctx) {
   function NativeMainActions() {
     const state = useView();
     const sessionState = (0, import_react58.useSyncExternalStore)(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents2);
+    const failure = state.health?.state === "degraded" ? healthFailureDetail(state.health) : "";
     return (0, import_react58.createElement)(
       "div",
       {
         className: "bt-native-main-actions",
         "data-native-main-question": sessionState?.get(state.binding?.mainSessionId)?.pendingInteraction ? "" : void 0
       },
-      (0, import_react58.createElement)("span", { role: "status" }, state.modelsNeedSetup ? t("Models need setup") : mainHealthCopy(state.health)),
+      (0, import_react58.createElement)(
+        "span",
+        { role: "status", title: failure || void 0 },
+        state.modelsNeedSetup ? t("Models need setup") : mainHealthCopy(state.health),
+        failure ? ` · ${failure}` : null
+      ),
       (0, import_react58.createElement)("button", {
         type: "button",
         className: "bt-icon-btn bt-main-settings",

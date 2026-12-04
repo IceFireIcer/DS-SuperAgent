@@ -96,6 +96,28 @@ test('Classic mode preserves the unsent attachment for the original Main and Env
   })
 })
 
+test('Classic mode pauses product polling until Main returns', async context => {
+  const { act, click, findButton, requests } = await mountProduct(context, {
+    native: true,
+    responses: {
+      'classic-open': () => ({ sessionId: 'classic-fixture', workspaceId: 'classic-workspace-fixture' }),
+      'classic-close': () => ({ closed: true }),
+    },
+  })
+  await act(async () => wait(100))
+  await click(findButton('Account'))
+  await click(findButton('Classic Agent mode'))
+  await act(async () => wait(250))
+  const productPolls = () => requests.filter(request => request.endpoint === 'history' || request.endpoint === 'observe-list').length
+  const paused = productPolls()
+  await act(async () => wait(1800))
+  assert.equal(productPolls(), paused)
+
+  await click(findButton('Back to DS SuperAgent'))
+  await act(async () => wait(300))
+  assert.ok(productPolls() > paused)
+})
+
 test('Classic mode stays on Main when no native Session is granted', async context => {
   const { click, document, findButton, navigations, requests } = await mountProduct(context, { native: true, responses: {
     'classic-open': () => { throw new Error('This Host has no authorized independent Session.') },
