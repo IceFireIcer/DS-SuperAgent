@@ -217,12 +217,12 @@ test('a degraded Main shows the reported model failure instead of only a generic
     responses: {
       history: () => ({ mainSessionId: 'main-fixture', messages: [], works: [],
         health: { state: 'degraded', errorCode: 'TURN_TIMEOUT',
-          errorMessage: 'The main turn exceeded its 600000 ms budget.' } }),
+          errorMessage: 'The main turn exceeded its 55000 ms budget.' } }),
     },
   })
   await act(async () => delay(200))
   const alert = document.querySelector('.bt-native-main-input [role="alert"]')
-  assert.match(alert?.textContent ?? '', /The main turn exceeded its 600000 ms budget/u)
+  assert.match(alert?.textContent ?? '', /The main turn exceeded its 55000 ms budget/u)
   assert.match(alert?.textContent ?? '', /TURN_TIMEOUT/u)
 })
 
