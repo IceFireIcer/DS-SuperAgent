@@ -104,12 +104,15 @@ test('a profile upgrade refuses an unsupported SQLite version without publishing
   assert.deepEqual(await listProductBackups(backupRoot), [])
 })
 
-test('a profile upgrade refuses to migrate when its product backup cannot be restored', async t => {
-  const { home, backupRoot, put } = await fixture(t)
+test('a profile upgrade records an unrecoverable snapshot when unresolved work prevents restoration', async t => {
+  const { home, backupRoot, put, get } = await fixture(t)
   await writeFile(join(home, 'core', 'profile-version.json'), JSON.stringify({ version: '1' }))
   put('effect', 'external-action', { state: 'pending' })
-  await assert.rejects(backupBeforeProfileChange({ home, backupRoot, version: '2' }), { code: 'BACKUP_UNRESOLVED_WORK' })
-  assert.deepEqual(await listProductBackups(backupRoot), [])
+  const saved = await backupBeforeProfileChange({ home, backupRoot, version: '2' })
+  assert.equal(saved.restorable, false)
+  assert.deepEqual(saved.blockers, { effect: 1 })
+  assert.deepEqual(await listProductBackups(backupRoot), [saved])
+  assert.deepEqual(get('effect', 'external-action'), { state: 'pending' })
 })
 
 test('startup rolls back a restore interrupted after moving the live business file', async t => {
