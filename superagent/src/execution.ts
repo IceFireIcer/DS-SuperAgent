@@ -37,6 +37,7 @@ import { WorkerMcpCalls, mcpBlockIn, mcpCallPageIn } from './worker-mcp-calls.js
 import { BrowserResources, type BrowserWork } from './browser-resources.js'
 import type { ProductComputer } from './product-computer.js'
 import { parseInteractiveView, parseReportView, sanitizeProductView, type ProductViewCard } from './product-views.js'
+import { sanitizeSecrets } from './sanitize.js'
 
 const maxRecoveryAttempts = 3
 const maxDeliveryAttempts = 5
@@ -1887,7 +1888,8 @@ export class Execution {
         await this.releaseSlot(ticketId, assignment.id)
         return
       }
-      throw error
+      await this.failWorkerAssignment(ticketId, assignment, error)
+      return 'ran' as const
     } finally {
       this.workerControllers.delete(ticketId)
       this.computer?.endTurn({ assignmentId: assignment.id, generation: assignment.generation })
@@ -1978,6 +1980,38 @@ export class Execution {
     if (releasedInTransaction) await this.wakeForFreedSlot()
     else if (!keepSlot) await this.releaseSlot(ticketId, assignment.id, true)
     return 'ran' as const
+  }
+
+  private async failWorkerAssignment(ticketId: string, assignment: Assignment, error: unknown) {
+    const message = sanitizeSecrets(error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim().slice(0, 1024)
+    const failedAt = Date.now()
+    const settled = await this.storage.transaction(this.instanceId, async transaction => {
+      const current = await transaction.get<Assignment>('assignment', ticketId)
+      if (current?.id !== assignment.id || current.state !== 'running') return undefined
+      const report = await transaction.get<ReadyReport>('report', ticketId)
+      const completed = report?.assignmentId === assignment.id
+      await this.saveAssignment(transaction, { ...current, state: 'ended' })
+      const intent = await transaction.get<Work['intent']>('intent', ticketId)
+      if (intent) await transaction.replace('intent', ticketId, completed
+        ? { ...intent, state: 'ready', reason: 'ready-report' }
+        : { ...intent, state: 'pending', reason: 'worker-failed', failure: {
+          ...(error instanceof CoreError ? { code: error.code } : {}), message: message || 'The Worker execution failed.',
+          failedAt, assignmentId: assignment.id } })
+      if (!completed) {
+        const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
+        if (ticket?.state === 'open') await transaction.replace('ticket', ticketId, { ...ticket, state: 'ended' })
+      }
+      const jobIds = await this.endAssignmentJobs(transaction, ticketId, assignment.id)
+      const subagentIds = await this.endAssignmentSubagents(transaction, ticketId, assignment.id)
+      await this.slots?.release(transaction, { ticketId, assignmentId: assignment.id })
+      if (completed) await this.effects.enqueue(transaction, { key: report.id, stream: 'notice',
+        scope: `router:${ticketId}`, payload: { type: 'report-ready', ticketId, reportId: report.id } })
+      return { jobIds, subagentIds }
+    })
+    if (!settled) return
+    await this.stopJobs(ticketId, settled.jobIds)
+    await this.stopSubagents(ticketId, settled.subagentIds)
+    await this.wakeForFreedSlot()
   }
 
   /** Re-open the unread boundary after a restart: pending Inputs either resend or continue with a recovery note. */

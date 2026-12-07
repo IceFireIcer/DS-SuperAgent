@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { CoreError, identifier, type DesktopSource } from './model.js'
+import { CoreError, identifier, type DesktopSource, type RecordKind } from './model.js'
 import type { NativeSessions, NativeTool } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { RoleProfile } from './config.js'
@@ -18,7 +18,7 @@ import type { ExecutionTarget } from './execution-target.js'
 import { validateRequiredCapabilities } from './capability-locations.js'
 import { sanitizeSecrets } from './sanitize.js'
 
-export interface MainBinding { instanceId: string; mainId: string; mainSessionId: string; routerSessionId: string; generation: number }
+export interface MainBinding { instanceId: string; conversationId: string; mainId: string; mainSessionId: string; routerSessionId: string; generation: number }
 interface MainState extends MainBinding { sequence: number; activeCommand?: string }
 export type MainMessageStatus = 'queued' | 'running' | 'stopping' | 'stopped' | 'completed' | 'interrupted' | 'failed'
 export interface MainExternalSource {
@@ -130,7 +130,7 @@ export interface MainHealth {
   errorCode?: string
   errorMessage?: string
 }
-export interface MainAddress { instanceId: string }
+export interface MainAddress { instanceId: string; conversationId?: string }
 export interface MainSend extends MainAddress { commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string; attachments?: string[] }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
@@ -198,11 +198,45 @@ const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt:
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
 const activeCommandKey = (sequence: number, key: string) => JSON.stringify(['main-active-command', messageKey(sequence), key])
 const reconcileCommandKey = (key: string) => JSON.stringify(['main-reconcile-command', key])
+const scopedMainKinds = new Set<RecordKind>(['main-state', 'main-message', 'main-command', 'main-message-command',
+  'main-turn-stop', 'main-turn-stop-command', 'main-update-command', 'main-active-command', 'main-reconcile-command',
+  'main-health', 'main-source-command', 'main-session-rollover', 'main-work-direction'])
+
+function scopedMainStorage(storage: Storage, conversationId: string): Storage {
+  const prefix = `main-conversation:${conversationId}:`
+  const key = (kind: RecordKind, id: string) => scopedMainKinds.has(kind) ? `${prefix}${id}` : id
+  return {
+    transaction: (instanceId, operation) => storage.transaction(instanceId, transaction => operation({
+      instanceId: transaction.instanceId,
+      get: (kind, id) => transaction.get(kind, key(kind, id)),
+      insert: (kind, id, value) => transaction.insert(kind, key(kind, id), value),
+      replace: (kind, id, value) => transaction.replace(kind, key(kind, id), value),
+      remove: (kind, id) => transaction.remove(kind, key(kind, id)),
+      list: async <T>(kind: RecordKind, limit: number): Promise<T[]> => {
+        if (!scopedMainKinds.has(kind)) return transaction.list(kind, limit)
+        const page = await transaction.scan(kind, { limit: Math.min(1000, Math.max(limit, 1)), after: prefix })
+        return page.items.filter(item => item.id.startsWith(prefix)).slice(0, limit).map(item => item.value as T)
+      },
+      scan: async <T>(kind: RecordKind, options: { limit: number; after?: string }): Promise<{ items: { id: string; value: T }[]; cursor?: string }> => {
+        if (!scopedMainKinds.has(kind)) return transaction.scan(kind, options)
+        const after = options.after === undefined ? prefix : key(kind, options.after)
+        const page = await transaction.scan(kind, { limit: Math.min(1000, options.limit + 1), after })
+        const items = page.items.filter(item => item.id.startsWith(prefix))
+        return { items: items.slice(0, options.limit).map(item => ({ id: item.id.slice(prefix.length), value: item.value as T })),
+          ...(items.length > options.limit ? { cursor: items[options.limit - 1]!.id.slice(prefix.length) } : {}) }
+      },
+    })),
+    reconnect: async () => scopedMainStorage(await storage.reconnect(), conversationId),
+    close: () => storage.close(),
+    ...(storage.acquireWriterLease ? { acquireWriterLease: (leaseKey: string) => storage.acquireWriterLease!(leaseKey) } : {}),
+  }
+}
 const failureMessage = (error: unknown) => sanitizeSecrets(error instanceof Error ? error.message : String(error))
   .replace(/\s+/gu, ' ').trim().slice(0, 1024)
 
 /** Business facts stay separate from the native Session; no transaction spans a model turn. */
 export class MainConversation {
+  private readonly storage: Storage
   private tail: Promise<unknown> = Promise.resolve()
   private readonly scheduled = new Map<string, Promise<MainRunResult>>()
   private readonly controllers = new Set<AbortController>()
@@ -211,17 +245,28 @@ export class MainConversation {
   private closingTurn: Promise<void> | undefined
   private pendingTurns = 0
   private readonly turnControllers = new Map<string, AbortController>()
-  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly source: DesktopSource,
+  constructor(private readonly baseStorage: Storage, private readonly instanceId: string, private readonly source: DesktopSource,
     private readonly sessions?: NativeSessions,
     private readonly prepare?: (sessionId: string) => Promise<{ profile: RoleProfile; revision: number }>,
     private readonly work?: () => WorkDelegation | undefined,
     private readonly defaultEnvironment?: (transaction: AsyncTx) => Promise<string | undefined>,
     private readonly attachments?: ProductAttachments,
     private readonly memoryTools: (binding: MainBinding) => NativeTool[] = () => [],
-    private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>) {}
+    private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>,
+    private readonly conversationId = 'main') {
+    this.storage = conversationId === 'main' ? baseStorage : scopedMainStorage(baseStorage, conversationId)
+  }
+
+  forConversation(conversationId: string) {
+    identifier(conversationId, 'conversationId')
+    if (conversationId === this.conversationId) return this
+    return new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
+      this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId)
+  }
 
   private authorize(request: MainAddress) {
-    if (!request || request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+    if (!request || request.instanceId !== this.instanceId || (request.conversationId ?? 'main') !== this.conversationId
+      || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Main conversation is outside the authorized Instance.')
     }
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The Main conversation is closed.')
@@ -237,7 +282,8 @@ export class MainConversation {
       }
       return prior
     }
-    const initial: MainState = { instanceId: this.instanceId, mainId: `main-${randomUUID()}`, mainSessionId: `main-session-${randomUUID()}`,
+    const initial: MainState = { instanceId: this.instanceId, conversationId: this.conversationId,
+      mainId: `main-${randomUUID()}`, mainSessionId: `main-session-${randomUUID()}`,
       routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
     await tx.insert('main-state', 'main', initial)
     return initial
@@ -319,7 +365,7 @@ export class MainConversation {
   }
 
   private binding(state: MainState): MainBinding {
-    return { instanceId: state.instanceId, mainId: state.mainId, mainSessionId: state.mainSessionId,
+    return { instanceId: state.instanceId, conversationId: this.conversationId, mainId: state.mainId, mainSessionId: state.mainSessionId,
       routerSessionId: state.routerSessionId, generation: state.generation }
   }
 

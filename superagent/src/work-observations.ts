@@ -107,6 +107,9 @@ interface WorkObservationEvent {
   detail?: string
   detailId?: string
   detailBytes?: number
+  thinking?: string
+  thinkingDetailId?: string
+  thinkingBytes?: number
 }
 
 export interface WorkObservationPage {
@@ -170,6 +173,10 @@ const encodeCursor = (cursor: ObservationCursor) => Buffer.from(JSON.stringify(c
 const encodeDetailId = (locator: WorkObservationDetailLocator) => Buffer.from(JSON.stringify(locator)).toString('base64url')
 const messageText = (content: unknown) => Array.isArray(content) ? content
   .filter(block => block && typeof block === 'object' && (block as { type?: unknown }).type === 'text')
+  .map(block => (block as { text?: unknown }).text)
+  .filter((text): text is string => typeof text === 'string').join('\n') : ''
+const messageReasoning = (content: unknown) => Array.isArray(content) ? content
+  .filter(block => block && typeof block === 'object' && (block as { type?: unknown }).type === 'reasoning')
   .map(block => (block as { text?: unknown }).text)
   .filter((text): text is string => typeof text === 'string').join('\n') : ''
 
@@ -268,7 +275,12 @@ function projectEvent(raw: unknown, sessionId: string): WorkObservationEvent | u
   if (event.type === 'assistant/message') {
     const message = event.data?.message as { content?: unknown } | undefined
     const text = redact(messageText(message?.content)).trim()
-    return text ? { ...common, kind: 'assistant-message', text: summary(text, 4096) } : undefined
+    const thinking = redact(messageReasoning(message?.content)).trim()
+    if (!text && !thinking) return undefined
+    const thinkingBytes = Buffer.byteLength(thinking)
+    return { ...common, kind: 'assistant-message', text: summary(text, 4096),
+      ...(thinking ? { thinking: summary(thinking, 1024), ...(thinkingBytes > 1024
+        ? { thinkingDetailId: encodeDetailId({ version: 1, kind: 'event', sessionId, seq }), thinkingBytes } : {}) } : {}) }
   }
   if (event.type === 'tool/call') {
     const tool = typeof event.data?.name === 'string' ? event.data.name.slice(0, 256) : 'tool'
@@ -306,6 +318,8 @@ function workerStatus(ticket: Work['ticket'] | undefined, intent: Work['intent']
     return { status: 'waiting', summary: 'The Worker is waiting for an answer.', nextStep: 'Answer the current work question.' }
   }
   if (outcome?.status) return { status: outcome.status, summary: outcome.summary, nextStep: outcome.nextStep }
+  if (intent?.reason === 'worker-failed') return { status: 'failed', summary: intent.failure?.message ?? 'The Worker execution failed.',
+    nextStep: 'Review the failure before deciding whether to retry.' }
   if (update) return { status: update.status, summary: update.summary, nextStep: observationNextStep(update.status) }
   if (intent?.state === 'ready' || intent?.reason === 'ready-report') {
     return { status: 'success', summary: 'The Worker recorded a verified result.', nextStep: 'Review the verified result and evidence.' }
@@ -397,7 +411,7 @@ export class WorkObservations {
     const locator = decodeDetailId(request.detailId)
     const resolved = await this.storage.transaction(this.instanceId,
       transaction => this.readFacts(transaction, mainId, address, request.generation))
-    let label: string
+    let label = 'Work detail'
     let text: string
     if (locator.kind === 'event') {
       if (locator.sessionId !== resolved.sessionId || !this.inRanges(locator.seq, resolved.ranges)) {
@@ -415,9 +429,14 @@ export class WorkObservations {
       }
       const event = raw as { type?: unknown; data?: Record<string, unknown> } | undefined
       const message = event?.data?.message as { content?: unknown } | undefined
-      text = event?.type === 'tool/result' ? redact(messageText(message?.content)).trim() : ''
+      if (event?.type === 'tool/result') {
+        text = redact(messageText(message?.content)).trim()
+        label = 'Tool output'
+      } else if (event?.type === 'assistant/message') {
+        text = redact(messageReasoning(message?.content)).trim()
+        label = 'Thinking process'
+      } else text = ''
       if (!text) throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
-      label = 'Tool output'
     } else {
       if (address.role !== 'worker' || resolved.role !== 'worker' || locator.ticketId !== resolved.ticketId) {
         throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
@@ -701,6 +720,7 @@ export class WorkObservations {
         { label: 'Goal', value: summary(item.goal) },
         { label: 'Constraints', value: summary(item.constraints) },
         { label: 'Acceptance criteria', value: summary(item.acceptanceCriteria) },
+        ...(intent?.failure && current ? [{ label: 'Failure', value: summary(intent.failure.message, 1024) }] : []),
         ...(currentUpdate ? [{ label: 'Last Main fact', value: summary(currentUpdate.summary) }] : []),
         ...(attention ? [{ label: `Attention v${attention.sequence}`, value: summary([
           attention.status, attention.question, attention.options.length ? `Options: ${attention.options.join(' / ')}` : '',

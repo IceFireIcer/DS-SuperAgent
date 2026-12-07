@@ -66,11 +66,14 @@ import { ProductUsage, type ProductUsageReport } from './product-usage.js'
 interface StoredPolicy { revision: number; configuration: Omit<IntakePolicy, 'assess'>; origin: 'bootstrap' | 'manual' | 'sync'; sourceRevision?: string; updatedAt: number }
 interface ProcessingState { paused: boolean; revision: number; updatedAt: number }
 interface StoredPolicyNotice { key: string; ticketId: string; revision: number; reason: string }
+interface MainConversationIndex { conversationId: string; mainId: string; title: string; createdAt: number; updatedAt: number }
 type LeasedBehaviorInstruction = BehaviorInstructionRecord & { leaseToken?: string }
 
 export class Engine {
   readonly effects: Effects
   private readonly main: MainConversation
+  private readonly mainsByConversation = new Map<string, MainConversation>()
+  private readonly mainsById = new Map<string, MainConversation>()
   private readonly workDelegation?: WorkDelegation
   private readonly workObservations: WorkObservations | undefined
   private readonly mainSources: MainSourceHandoffs
@@ -261,6 +264,7 @@ export class Engine {
     binding => source.sourceInstanceId === 'product-desktop'
       ? memoryToolsFor(this.memory, { role: 'main', sessionId: binding.mainSessionId }) : [],
     (tx, request) => this.effects.enqueue(tx, request))
+    this.mainsByConversation.set('main', this.main)
     this.roleConfig = new RoleConfigStore(storage, instanceId, {
       ...(sessions?.mainRoute ? { main: { name: 'Main', model: sessions.mainRoute, instructions: '', skills: [] } } : {}),
       router: { name: 'Router', model: sessions?.routerRoute ?? { provider: 'unconfigured', model: 'unconfigured' }, instructions: '', skills: [] },
@@ -505,7 +509,8 @@ export class Engine {
           await storage.transaction(instanceId, tx => this.roleConfig.recordUse(tx, { sessionId, role: 'router', revision: config.revision,
             ...(config.roles.main ? { main: config.roles.main.model } : {}), router: config.roles.router.model, worker: config.roles.worker.model }))
         },
-        notifyMain: (notification, signal, isCurrent) => this.main.notify(notification, signal, isCurrent),
+        notifyMain: async (notification, signal, isCurrent) =>
+          (await this.mainForId(notification.mainId)).notify(notification, signal, isCurrent),
         notifyMainSource: (handoff, signal) => this.main.notifySource(handoff, signal),
         authorizeImSource: async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false,
         applyFollowUp: (tx, request) => this.inputs.attachMainFollowUp(tx, request),
@@ -1684,10 +1689,96 @@ export class Engine {
     return this.sessions.readSession(sessionId, options)
   }
 
+  private mainFor(request: MainAddress) {
+    const conversationId = request.conversationId ?? 'main'
+    const existing = this.mainsByConversation.get(conversationId)
+    if (existing) return existing
+    const main = this.main.forConversation(conversationId)
+    this.mainsByConversation.set(conversationId, main)
+    return main
+  }
+
+  private async mainForId(mainId: string) {
+    const existing = this.mainsById.get(mainId)
+    if (existing) return existing
+    const indexes = await this.storage.transaction(this.instanceId, async tx => {
+      const records: MainConversationIndex[] = []
+      let after: string | undefined
+      for (let pageCount = 0; pageCount < 10; pageCount++) {
+        const page = await tx.scan<MainConversationIndex>('main-conversation', { limit: 100, ...(after ? { after } : {}) })
+        records.push(...page.items.map(item => item.value))
+        if (!page.cursor) break
+        after = page.cursor
+      }
+      return records
+    })
+    const index = indexes.find(item => item.mainId === mainId)
+    if (!index) throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
+    const main = this.mainFor({ instanceId: this.instanceId, conversationId: index.conversationId })
+    const binding = await main.open({ instanceId: this.instanceId, conversationId: index.conversationId })
+    this.mainsById.set(binding.mainId, main)
+    return main
+  }
+
+  private async saveMainConversationIndex(binding: import('./main-conversation.js').MainBinding, title: string, createdAt?: number) {
+    const updatedAt = Date.now()
+    const index: MainConversationIndex = { conversationId: binding.conversationId, mainId: binding.mainId,
+      title: title.trim().slice(0, 128) || 'New conversation', createdAt: createdAt ?? updatedAt, updatedAt }
+    await this.storage.transaction(this.instanceId, async tx => {
+      if (!await tx.replace('main-conversation', index.conversationId, index)) {
+        await tx.insert('main-conversation', index.conversationId, index)
+      }
+    })
+    return index
+  }
+
+  async createMainConversation(request: { instanceId: string }) {
+    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+    }
+    const conversationId = randomUUID()
+    const main = this.mainFor({ instanceId: this.instanceId, conversationId })
+    const binding = await main.open({ instanceId: this.instanceId, conversationId })
+    if (this.sessions) await main.initializeSession(binding)
+    this.mainsById.set(binding.mainId, main)
+    const conversation = await this.saveMainConversationIndex(binding, 'New conversation')
+    return { ...conversation, binding }
+  }
+
+  async listMainConversations(request: { instanceId: string }) {
+    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+    }
+    const binding = await this.main.open({ instanceId: this.instanceId })
+    this.mainsById.set(binding.mainId, this.main)
+    const defaultIndex = await this.storage.transaction(this.instanceId, tx => tx.get<MainConversationIndex>('main-conversation', 'main'))
+    if (!defaultIndex) await this.saveMainConversationIndex(binding, 'Main conversation', 0)
+    const conversations: MainConversationIndex[] = []
+    let after: string | undefined
+    for (let pageCount = 0; pageCount < 10; pageCount++) {
+      const page = await this.storage.transaction(this.instanceId, tx => tx.scan<MainConversationIndex>('main-conversation',
+        { limit: 100, ...(after ? { after } : {}) }))
+      conversations.push(...page.items.map(item => item.value))
+      if (!page.cursor) break
+      after = page.cursor
+      if (pageCount === 9) throw new CoreError('MAIN_CONVERSATION_BUDGET', 'The Main conversation list exceeds its 1000-entry budget.')
+    }
+    return { items: conversations.sort((left, right) => right.updatedAt - left.updatedAt || left.conversationId.localeCompare(right.conversationId)) }
+  }
+
   async openMain(request: MainAddress) {
-    const binding = await this.main.open(request)
+    const main = this.mainFor(request)
+    const binding = await main.open(request)
+    this.mainsById.set(binding.mainId, main)
+    const index = await this.storage.transaction(this.instanceId,
+      tx => tx.get<MainConversationIndex>('main-conversation', binding.conversationId))
+    if (!index) await this.saveMainConversationIndex(binding, binding.conversationId === 'main' ? 'Main conversation' : 'New conversation')
     if (this.sessions) this.sessions.routerSessionId = binding.routerSessionId
     return binding
+  }
+
+  private async closeMainConversations() {
+    await Promise.all([...new Set(this.mainsByConversation.values())].map(main => main.close()))
   }
   private requireProductMemory(request: { instanceId: string }) {
     if (request?.instanceId !== this.instanceId || this.source.sourceInstanceId !== 'product-desktop'
@@ -2133,18 +2224,28 @@ export class Engine {
       }
       if (target === undefined) target = environment.kind === 'remote' ? 'remote-only' : 'local-only'
     }
-    return this.main.send({ ...request, ...(target === undefined ? {} : { target }) }, authorize)
+    const main = this.mainFor(request)
+    const result = main.send({ ...request, ...(target === undefined ? {} : { target }) }, authorize)
+    const title = request.text.trim().replace(/\s+/gu, ' ').slice(0, 128) || 'New conversation'
+    void result.then(async () => {
+      const binding = await main.open(request)
+      const existing = await this.storage.transaction(this.instanceId,
+        tx => tx.get<MainConversationIndex>('main-conversation', binding.conversationId))
+      await this.saveMainConversationIndex(binding, existing?.title === 'New conversation' ? title : existing?.title ?? title,
+        existing?.createdAt)
+    }).catch(() => {})
+    return result
   }
-  stopMainTurn(request: MainAddress & { commandId: string; messageId: string }) { return this.main.stop(request) }
-  resumeMainInputs(request: MainAddress) { return this.main.resume(request) }
+  stopMainTurn(request: MainAddress & { commandId: string; messageId: string }) { return this.mainFor(request).stop(request) }
+  resumeMainInputs(request: MainAddress) { return this.mainFor(request).resume(request) }
   async directMainWork(request: import('./main-conversation.js').MainWorkDirection) {
     await this.assertHostAdmission()
-    return this.main.directWork(request)
+    return this.mainFor(request).directWork(request)
   }
 
   async listMainWork(request: MainAddress & { after?: string; limit?: number }) {
     const { instanceId, after, limit } = request
-    const binding = await this.main.open({ instanceId })
+    const binding = await this.mainFor(request).open(request)
     const page = await this.workDelegation?.boardPage(binding.mainId, {
       ...(after === undefined ? {} : { after }), ...(limit === undefined ? {} : { limit }),
     })
@@ -2182,7 +2283,7 @@ export class Engine {
   }
 
   async mainWorkMembers(request: MainAddress) {
-    const binding = await this.main.open(request)
+    const binding = await this.mainFor(request).open(request)
     return this.storage.transaction(this.instanceId, async tx => {
       const members = new Map<string, { sessionId: string; state: string; item?: { id: string; ticketId: string; goal: string;
         stop: { expectedTicketVersion: number; expectedGeneration: string } } }>()
@@ -2210,32 +2311,32 @@ export class Engine {
   }
 
   async getMainConversation(request: MainAddress & { limit?: number; after?: number }) {
-    const page = await this.main.page(request)
+    const page = await this.mainFor(request).page(request)
     return { ...page, works: this.workDelegation ? await this.workDelegation.list(page.mainId) : [] as MainWorkCard[],
       sources: await this.mainSourceViews((await this.mainSources.list(page.mainId, { limit: 20 })).items) }
   }
 
   async getRecentMainConversation(request: MainAddress & { limit?: number; before?: number }) {
-    const page = await this.main.recentPage(request)
+    const page = await this.mainFor(request).recentPage(request)
     return { ...page, works: this.workDelegation ? await this.workDelegation.list(page.mainId) : [] as MainWorkCard[],
       sources: await this.mainSourceViews((await this.mainSources.list(page.mainId, { limit: 20 })).items) }
   }
 
   async getMainSources(request: MainAddress & { limit?: number; after?: string }) {
-    if (!request || Object.keys(request).some(key => !['instanceId', 'limit', 'after'].includes(key))) {
+    if (!request || Object.keys(request).some(key => !['instanceId', 'conversationId', 'limit', 'after'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Main source history accepts an Instance and a bounded page.')
     }
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main source history is outside the authorized Instance.')
     }
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     const page = await this.mainSources.list(binding.mainId, { ...(request.limit === undefined ? {} : { limit: request.limit }),
       ...(request.after === undefined ? {} : { after: request.after }) })
     return { ...page, items: await this.mainSourceViews(page.items) }
   }
 
   async getMainSourceDeliveries(request: MainAddress & { sourceId: string; after?: string; limit?: number }): Promise<MainSourceDeliveryPage> {
-    if (!request || Object.keys(request).some(key => !['instanceId', 'sourceId', 'after', 'limit'].includes(key))) {
+    if (!request || Object.keys(request).some(key => !['instanceId', 'conversationId', 'sourceId', 'after', 'limit'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Source deliveries accept an Instance, source ID and bounded page.')
     }
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
@@ -2246,7 +2347,7 @@ export class Engine {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || request.after !== undefined && request.after.length > 1024) {
       throw new CoreError('INVALID_INPUT', 'Source delivery history accepts 1–100 rows and a bounded cursor.')
     }
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     return this.storage.transaction(this.instanceId, async transaction => {
       const handoff = await this.mainSources.get(transaction, request.sourceId)
       if (!handoff || handoff.mainId !== binding.mainId) throw new CoreError('NOT_FOUND', 'The Main source handoff is unavailable.')
@@ -2325,7 +2426,7 @@ export class Engine {
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This WorkBrief is outside the authorized Main Instance.')
     }
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     return this.workDelegation.plan(binding.mainId, request.workBriefId)
   }
 
@@ -2334,7 +2435,7 @@ export class Engine {
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This work item is outside the authorized Main Instance.')
     }
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     const result = await this.workDelegation.query(binding.mainId, { workItemId: request.workItemId })
     if (!result || !('brief' in result)) throw new CoreError('INCOMPLETE_STATE', 'The work item projection is unavailable.')
     return result
@@ -2356,7 +2457,7 @@ export class Engine {
       throw new CoreError('INVALID_INPUT', 'Main evidence accepts one known context reference shape.')
     }
     if (!this.workDelegation) throw new CoreError('DELEGATION_UNAVAILABLE', 'Main evidence requires authorized local work.')
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     return this.workDelegation.evidence(binding.mainId, {
       workItemId: request.workItemId,
       ref: request.ref,
@@ -2366,13 +2467,13 @@ export class Engine {
   }
 
   async getWorkObservations(request: MainAddress & { limit?: number; after?: string; query?: string }) {
-    if (!request || Object.keys(request).some(key => !['instanceId', 'limit', 'after', 'query'].includes(key))) {
+    if (!request || Object.keys(request).some(key => !['instanceId', 'conversationId', 'limit', 'after', 'query'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Work activity accepts an Instance, a bounded page and an optional search.')
     }
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Work activity is outside the authorized Main Instance.')
     }
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     if (!this.workObservations) return { items: [] }
     return this.workObservations.list(binding.mainId, {
       ...(request.limit === undefined ? {} : { limit: request.limit }),
@@ -2382,14 +2483,14 @@ export class Engine {
   }
 
   async readWorkObservation(request: MainAddress & { observationId: string; generation?: string; after?: number; limit?: number }) {
-    if (!request || Object.keys(request).some(key => !['instanceId', 'observationId', 'generation', 'after', 'limit'].includes(key))) {
+    if (!request || Object.keys(request).some(key => !['instanceId', 'conversationId', 'observationId', 'generation', 'after', 'limit'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Work observation history accepts one authorized observation and a bounded page.')
     }
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Work observation history is outside the authorized Main Instance.')
     }
     if (!this.workObservations) throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     return this.workObservations.read(binding.mainId, { observationId: request.observationId,
       ...(request.generation === undefined ? {} : { generation: request.generation }),
       ...(request.after === undefined ? {} : { after: request.after }),
@@ -2399,14 +2500,14 @@ export class Engine {
   async readWorkObservationDetail(request: MainAddress & { observationId: string; generation?: string;
     detailId: string; offset?: number; limit?: number }) {
     if (!request || Object.keys(request).some(key =>
-      !['instanceId', 'observationId', 'generation', 'detailId', 'offset', 'limit'].includes(key))) {
+      !['instanceId', 'conversationId', 'observationId', 'generation', 'detailId', 'offset', 'limit'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Work detail accepts one authorized observation and a bounded page.')
     }
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Work detail is outside the authorized Main Instance.')
     }
     if (!this.workObservations) throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     return this.workObservations.detail(binding.mainId, {
       observationId: request.observationId,
       detailId: request.detailId,
@@ -3537,7 +3638,7 @@ export class Engine {
     if (!this.execution) throw new CoreError('WORKER_NOT_ENABLED', 'Work controls require a configured native runtime.')
     identifier(request.workItemId, 'workItemId')
     identifier(request.ticketId, 'ticketId')
-    const binding = await this.main.open({ instanceId: request.instanceId })
+    const binding = await this.mainFor(request).open(request)
     await this.storage.transaction(this.instanceId, async tx => {
       const item = await tx.get<MainWorkItem>('work-item', request.workItemId)
       const brief = item ? await tx.get<import('./work-delegation.js').MainWorkBrief>('work-brief', item.workBriefId) : undefined

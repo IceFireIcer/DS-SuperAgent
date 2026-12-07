@@ -143,6 +143,10 @@ test('a failed Worker model attempt still records its configuration revision', {
   for (let index = 0; index < 6; index++) await engine.effects.drain()
   const assignment = (await engine.conversation(receipt.ticketId)).assignments[0]
   assert.ok(assignment)
+  assert.equal(assignment.state, 'ended')
+  assert.equal((await engine.conversation(receipt.ticketId)).lifecycle, 'ended')
+  const observations = await engine.getWorkObservations({ instanceId: 'private', limit: 100 })
+  assert.equal(observations.items.find(item => item.ticketId === receipt.ticketId)?.status, 'failed')
   const uses = await engine.getRoleConfigUses(assignment.sessionId)
   assert.equal(uses.some(use => use.role === 'worker' && use.revision === 1 && use.worker.model === 'worker'), true)
 })

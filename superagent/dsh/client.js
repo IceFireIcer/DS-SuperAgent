@@ -3297,6 +3297,7 @@ var ZH = {
   "The Worker is waiting for an answer.": "Worker 正在等待回答。",
   "The Worker recorded a verified result.": "Worker 已记录验证结果。",
   "The Worker ended without a verified result.": "Worker 已结束，但没有验证结果。",
+  "Thinking process": "思考过程",
   "The execution environment is not ready.": "执行环境尚未就绪。",
   "The Worker is executing this Ticket.": "Worker 正在执行该 Ticket。",
   "The Ticket is waiting for Worker execution.": "该 Ticket 正在等待 Worker 执行。",
@@ -4344,6 +4345,7 @@ var ZH = {
   "Could not answer.": "没能答上。",
   "Cancel this side question": "取消这次旁路提问",
   Conversations: "对话",
+  "New conversation": "新建对话",
   "Compaction and handoff": "压缩与交接",
   "Image reading": "识图",
   Titles: "标题",
@@ -11245,6 +11247,7 @@ function projectRoleCards({ observations = [], workerMembers = [], works = [] } 
     const ticketId = workTicketId(work);
     if (!ticketId) continue;
     const assignmentState = work?.control?.assignment?.state;
+    if (work?.control?.stage === "ended" && assignmentState === "ended" && work?.control?.attention?.status !== "waiting") continue;
     if (work?.control?.attention?.status === "waiting" || ["pending", "running", "waiting", "blocked", "unknown"].includes(work?.status) || ["pending", "running", "stopping"].includes(assignmentState)) {
       activeTickets.add(ticketId);
     }
@@ -14746,7 +14749,7 @@ function ProductShellHeader({ activity = false, markState: markState2, onMain, o
     children
   );
 }
-function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, WorkDirectory, RoleCards: RoleCards2 }) {
+function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, WorkDirectory, RoleCards: RoleCards2, ConversationNav }) {
   const { activity, roleActive, markState: markState2, preview, pending, unread, connectLabel, settingsAvailable, modalOpen, signIn, classicAvailable } = useShell();
   const mainLabel = [roleName("main"), pending ? t("Waiting for your answer") : unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   const row2 = (label, icon, onClick, selected, extra = {}) => (0, import_react34.createElement)("button", {
@@ -14804,6 +14807,7 @@ function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, W
         { "data-role-card": "main", "data-card-id": "main" }
       ),
       RoleCards2 ? (0, import_react34.createElement)(RoleCards2, { wide }) : null,
+      ConversationNav ? (0, import_react34.createElement)(ConversationNav, { wide }) : null,
       actions2.openActivity ? row2(t("Activity"), (0, import_react34.createElement)(GaugeIcon), actions2.openActivity, activity) : null,
       actions2.openConnection && connectLabel ? row2(connectLabel, (0, import_react34.createElement)(GlobeIcon), actions2.openConnection) : null
     ),
@@ -14816,14 +14820,14 @@ function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, W
     }) : null
   );
 }
-function installProductShell(ctx, { useShell, actions: actions2, Overlay, overlayChildren, WorkDirectory, RoleCards: RoleCards2, collect, settingsInSidebar = true, nativeHeader = false }) {
+function installProductShell(ctx, { useShell, actions: actions2, Overlay, overlayChildren, WorkDirectory, RoleCards: RoleCards2, ConversationNav, collect, settingsInSidebar = true, nativeHeader = false }) {
   const palette = createSource(false);
   const toast = createSource(null);
   const openPalette = () => palette.set(true);
   const reportError = (error) => toast.set({ text: error instanceof Error ? error.message : String(error) });
   const showNotice = (text) => toast.set({ text, tone: "notice" });
   const shellActions = settingsInSidebar ? actions2 : { ...actions2, openSettings: void 0 };
-  const Sidebar = (props) => (0, import_react34.createElement)(ShellSidebar, { ...props, useShell, actions: shellActions, openPalette, WorkDirectory, RoleCards: RoleCards2 });
+  const Sidebar = (props) => (0, import_react34.createElement)(ShellSidebar, { ...props, useShell, actions: shellActions, openPalette, WorkDirectory, RoleCards: RoleCards2, ConversationNav });
   const Header = (props) => {
     const state = useShell();
     return (0, import_react34.createElement)(ProductShellHeader, {
@@ -14892,6 +14896,11 @@ var PRODUCT_SHELL_CSS = `
 .bt-sidebar-directory+.bt-round{flex:none}
 .bt-sidebar-directory>.bt-main-error{position:absolute;top:100%;left:0;z-index:59;width:max-content;max-width:min(240px,calc(100vw - 24px));margin:4px 0 0;padding:6px 8px;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:var(--bt-glass-shadow)}
 .bt-product-side:not(.bt-rail)>.bt-list{margin:0;scrollbar-gutter:auto}
+.bt-conversation-nav{display:flex;flex-direction:column;gap:2px;margin:12px 0 4px;min-width:0}
+.bt-conversation-heading{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;color:var(--bt-ink-2);font-size:12px}
+.bt-conversation-heading button{width:24px;height:24px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:18px;cursor:pointer}
+.bt-conversation-row{min-height:34px;overflow:hidden;padding:6px 10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;text-align:left;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.bt-conversation-row:hover,.bt-conversation-row.is-selected{background:var(--bt-hover)}
 .bt-product-side .bt-tile{position:relative}
 .bt-product-side.bt-rail{width:auto;padding-inline:0}
 .bt-product-side.bt-rail .bt-row{width:100%}
@@ -22820,6 +22829,8 @@ function applyProduct(ctx) {
   const nativeWorkspaces = ctx.get("workspaces")?.list;
   const view = createSource({
     binding: null,
+    conversationId: null,
+    conversations: [],
     messages: [],
     readReplyId: null,
     works: [],
@@ -22901,7 +22912,10 @@ function applyProduct(ctx) {
     const request = ++memberRequest;
     nextMemberPoll = Number.POSITIVE_INFINITY;
     try {
-      const { workers } = await productCall("work-members", { instanceId: binding.instanceId });
+      const { workers } = await productCall("work-members", {
+        instanceId: binding.instanceId,
+        conversationId: view.getSnapshot().conversationId ?? "main"
+      });
       if (!stopped && request === memberRequest) view.set((state) => ({ ...state, workerMembers: workers }));
     } catch {
     } finally {
@@ -22917,7 +22931,11 @@ function applyProduct(ctx) {
         let after;
         do {
           if (stopped) return;
-          const page = await productCall("work-board", { instanceId: binding.instanceId, ...after ? { after } : {} });
+          const page = await productCall("work-board", {
+            instanceId: binding.instanceId,
+            conversationId: view.getSnapshot().conversationId ?? "main",
+            ...after ? { after } : {}
+          });
           for (const item of page.items) items.set(item.id, item);
           after = page.cursor;
           if (after && visited.has(after)) throw new Error(t("Could not refresh Work."));
@@ -23006,8 +23024,9 @@ function applyProduct(ctx) {
   }
   const refreshMain = async (binding) => {
     try {
-      const page = await productCall("history", { instanceId: binding.instanceId, limit: 100 });
-      if (!stopped) {
+      const conversationId = view.getSnapshot().conversationId ?? "main";
+      const page = await productCall("history", { instanceId: binding.instanceId, conversationId, limit: 100 });
+      if (!stopped && (view.getSnapshot().conversationId ?? "main") === conversationId) {
         view.set((state) => {
           const messages = mergeMessages(state.messages, page.messages);
           const lastReply = messages.findLast((message) => message.role === "main");
@@ -23152,7 +23171,7 @@ function applyProduct(ctx) {
     if (!current.messageBefore || current.messagesLoading) return;
     try {
       view.set((state) => ({ ...state, messagesLoading: true }));
-      const page = await productCall("history", { instanceId: binding.instanceId, before: current.messageBefore, limit: 100 });
+      const page = await productCall("history", { instanceId: binding.instanceId, conversationId: current.conversationId ?? "main", before: current.messageBefore, limit: 100 });
       if (stopped) return;
       view.set((state) => {
         return {
@@ -23210,6 +23229,7 @@ function applyProduct(ctx) {
       view.set((state) => ({ ...state, activityLoading: true, activityError: null }));
       const page = await productCall("observe-list", {
         instanceId: binding.instanceId,
+        conversationId: current.conversationId ?? "main",
         limit: 30,
         ...query ? { query } : {},
         ...append && current.observationCursor ? { after: current.observationCursor } : {}
@@ -23235,7 +23255,11 @@ function applyProduct(ctx) {
   const loadRoleObservations = async (binding) => {
     const request = ++roleObservationListRequest;
     try {
-      const page = await productCall("observe-list", { instanceId: binding.instanceId, limit: 30 });
+      const page = await productCall("observe-list", {
+        instanceId: binding.instanceId,
+        conversationId: view.getSnapshot().conversationId ?? "main",
+        limit: 30
+      });
       if (stopped || request !== roleObservationListRequest) return;
       view.set((state) => ({ ...state, roleObservations: page.items }));
     } catch {
@@ -23252,6 +23276,7 @@ function applyProduct(ctx) {
       const generation = current.observationGeneration ?? item.generation ?? null;
       const detail = await productCall("observe-read", {
         instanceId: binding.instanceId,
+        conversationId: current.conversationId ?? "main",
         observationId: item.id,
         ...generation ? { generation } : {},
         limit: 50,
@@ -23295,6 +23320,7 @@ function applyProduct(ctx) {
       view.set((state) => ({ ...state, observationDetailLoading: true, observationDetailError: null }));
       const page = await productCall("observe-detail", {
         instanceId: binding.instanceId,
+        conversationId: current.conversationId ?? "main",
         observationId: item.id,
         detailId,
         limit: 8192,
@@ -23366,6 +23392,12 @@ function applyProduct(ctx) {
       if (connection.connected) await bridge2.events();
       const current = view.getSnapshot();
       const binding = current.binding ?? await productCall("open");
+      if (!current.conversations.length) {
+        const result = await productCall("main-conversations", { instanceId: binding.instanceId });
+        const saved = localStorage.getItem(`ds-superagent-main-conversation:${binding.instanceId}`);
+        const conversationId = result.items.some((item) => item.conversationId === saved) ? saved : "main";
+        if (!stopped) view.set((state) => ({ ...state, conversations: result.items, conversationId }));
+      }
       const now = Date.now();
       if (!poll || now >= nextMemberPoll) void refreshMembers(binding);
       if ((current.route === "work" || current.settingsOpen) && !boardFlight && (!poll || now >= nextBoardPoll)) void refreshBoard(binding);
@@ -24398,15 +24430,20 @@ function applyProduct(ctx) {
           sessionStorage.setItem(storageKey, JSON.stringify(pending.current));
         } catch {
         }
-        const result = await productCall("send", { instanceId: state.binding.instanceId, ...pending.current });
+        const result = await productCall("send", {
+          instanceId: state.binding.instanceId,
+          conversationId: current.conversationId ?? "main",
+          ...pending.current
+        });
         pending.current = null;
         try {
           sessionStorage.removeItem(storageKey);
         } catch {
         }
         setAttachments([]);
-        view.set((current2) => ({
-          ...current2,
+        view.set((state2) => ({
+          ...state2,
+          conversations: state2.conversations.map((item) => item.conversationId === (current.conversationId ?? "main") && item.title === "New conversation" ? { ...item, title: text.trim().replace(/\s+/gu, " ").slice(0, 128) || item.title } : item),
           ...executionTarget === "local-only" ? { directoryOverride: null } : {},
           localEnvironmentOverride: null,
           remoteEnvironmentOverride: null,
@@ -24937,6 +24974,21 @@ function applyProduct(ctx) {
               ),
               (0, import_react58.createElement)("p", null, event.kind === "tool-call" ? t("Called {tool}.", { tool: event.tool ?? "tool" }) : event.kind === "tool-result" ? t(event.isError ? "Tool call failed." : "Tool call completed.") : event.kind === "turn" && event.reason ? t("Turn ended: {reason}.", { reason: event.reason }) : redactObservationText(event.text)),
               event.detail ? (0, import_react58.createElement)("p", { className: "bt-main-work-detail" }, redactObservationText(event.detail)) : null,
+              event.thinking ? (0, import_react58.createElement)(
+                "details",
+                { className: "bt-observation-thinking" },
+                (0, import_react58.createElement)("summary", null, t("Thinking process")),
+                (0, import_react58.createElement)("div", { className: "bt-think-text" }, redactObservationText(event.thinking)),
+                event.thinkingDetailId ? (0, import_react58.createElement)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "bt-soft bt-observation-detail-open",
+                    onClick: () => openDetail(event.thinkingDetailId)
+                  },
+                  `${t("View full detail")} · ${event.thinkingBytes} ${t("bytes")}`
+                ) : null
+              ) : null,
               event.detailId ? (0, import_react58.createElement)(
                 "button",
                 {
@@ -26087,6 +26139,65 @@ function applyProduct(ctx) {
     if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel("superagent-activity");
     if (state.binding) void loadObservations(state.binding, { reset: true });
   };
+  const selectConversation = (conversationId) => {
+    const state = view.getSnapshot();
+    if (!conversationId || conversationId === state.conversationId) return;
+    localStorage.setItem(`ds-superagent-main-conversation:${state.binding?.instanceId}`, conversationId);
+    view.set((current) => ({
+      ...current,
+      conversationId,
+      messages: [],
+      works: [],
+      boardItems: null,
+      messageBefore: null,
+      messagesComplete: false,
+      activeTurn: null,
+      ...noObservationState(),
+      route: "main"
+    }));
+    void refresh();
+  };
+  const createConversation = async () => {
+    const state = view.getSnapshot();
+    if (!state.binding) return;
+    const created = await productCall("main-conversation-create", { instanceId: state.binding.instanceId });
+    view.set((current) => ({
+      ...current,
+      conversations: [created, ...current.conversations],
+      conversationId: created.conversationId,
+      messages: [],
+      works: [],
+      boardItems: null,
+      messageBefore: null,
+      messagesComplete: false,
+      activeTurn: null,
+      ...noObservationState(),
+      route: "main"
+    }));
+    localStorage.setItem(`ds-superagent-main-conversation:${state.binding.instanceId}`, created.conversationId);
+    void refresh();
+  };
+  const ConversationNav = ({ wide }) => {
+    const state = useView();
+    if (!wide) return null;
+    return (0, import_react58.createElement)(
+      "section",
+      { className: "bt-conversation-nav", "aria-label": t("Conversations") },
+      (0, import_react58.createElement)("div", { className: "bt-conversation-heading" }, t("Conversations"), (0, import_react58.createElement)("button", {
+        type: "button",
+        onClick: () => void createConversation().catch((error) => view.set((current) => ({ ...current, error: error.message }))),
+        "aria-label": t("New conversation"),
+        title: t("New conversation")
+      }, "+")),
+      state.conversations.map((item) => (0, import_react58.createElement)("button", {
+        type: "button",
+        key: item.conversationId,
+        className: `bt-conversation-row${state.conversationId === item.conversationId ? " is-selected" : ""}`,
+        "aria-current": state.conversationId === item.conversationId ? "page" : void 0,
+        onClick: () => selectConversation(item.conversationId)
+      }, item.title || t("New conversation")))
+    );
+  };
   const shellActions = {
     openMain() {
       if (view.getSnapshot().surface === "classic") {
@@ -26203,6 +26314,7 @@ function applyProduct(ctx) {
     Overlay,
     collect: (step) => shellSteps.push(step),
     WorkDirectory: ({ wide }) => (0, import_react58.createElement)(MainWorkDirectory, { sidebar: true, wide }),
+    ConversationNav,
     RoleCards: RoleCardList,
     overlayChildren: { ...SETTINGS_CHILDREN, [DEEPSEEK_SIGN_IN_SLOT]: { kind: "single", scope: "root" } },
     useShell() {
@@ -26471,6 +26583,9 @@ var PRODUCT_CSS = `
 .bt-observation-event-head{display:flex;justify-content:space-between;gap:12px;color:var(--bt-ink-2);font-size:11px;line-height:16px}
 .bt-observation-event-head>span{font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .bt-observation-event p{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:20px}
+.bt-observation-thinking{margin-top:8px;padding:8px 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-main)}
+.bt-observation-thinking summary{color:var(--bt-ink-2);font-size:12px;cursor:pointer}
+.bt-observation-thinking .bt-think-text{max-height:320px;overflow:auto;margin-top:8px;color:var(--bt-ink-2);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-main-settings-select{max-width:min(100%,360px)}
 .bt-main-settings-prompt{width:100%;min-height:120px;box-sizing:border-box;resize:vertical;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-main);color:var(--bt-ink);padding:9px;font:inherit;font-size:var(--bt-font-body);line-height:19px}
 .bt-main-settings-prompt:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}

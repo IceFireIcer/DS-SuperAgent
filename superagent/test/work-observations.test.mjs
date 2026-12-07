@@ -21,6 +21,16 @@ function goalFromWorkerPrompt(text) {
   return text.match(/(?:^|\n)Goal:\n(.+?)(?:\n\n|$)/u)?.[1] ?? ''
 }
 
+function* reasoningResponse(reasoning, text) {
+  yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+  yield { type: 'reasoning-delta', index: 0, text: reasoning }
+  yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: reasoning } }
+  yield { type: 'block-start', index: 1, blockType: 'text' }
+  yield { type: 'text-delta', index: 1, text }
+  yield { type: 'block-end', index: 1, block: { type: 'text', text } }
+  yield { type: 'finish', reason: { kind: 'stop' } }
+}
+
 test('work observations auto-discover bounded Router and Worker history with stable generations', { timeout: 90000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-work-observations-'))
   const root = join(directory, 'workspace')
@@ -75,7 +85,7 @@ test('work observations auto-discover bounded Router and Worker history with sta
       evidence: `Read ${file} after writing it. ${'Verified output line.\n'.repeat(600)}`,
       artifacts: file,
     })
-    else yield* textResponse('No verified result was recorded.')
+    else yield* reasoningResponse('Checking the saved result against the report. '.repeat(50), 'The report is recorded.')
   }
 
   const environment = await LocalEnvironment.open({ id: 'product-workspace', instanceId: 'personal', root,
@@ -139,6 +149,10 @@ test('work observations auto-discover bounded Router and Worker history with sta
   assert.equal(detail.events.some(event => event.kind === 'tool-call'), true)
   assert.equal(detail.events.some(event => event.kind === 'tool-result'), true)
   assert.equal(detail.events.some(event => event.kind === 'assistant-message'), true)
+  const thinkingEvent = detail.events.find(event => event.thinking)
+  assert.ok(thinkingEvent)
+  assert.ok(thinkingEvent.thinking.startsWith('Checking the saved result against the report.'))
+  assert.ok(thinkingEvent.thinkingDetailId)
   assert.equal(detail.facts.some(fact => fact.label === 'Directory' && fact.value === root), true)
   assert.equal(JSON.stringify(detail.events).includes(root), false, 'injected runtime context stays out of the transcript page')
   assert.equal(JSON.stringify(detail).includes('runtimeToken'), false, 'the projection does not expose assignment leases')
@@ -158,6 +172,12 @@ test('work observations auto-discover bounded Router and Worker history with sta
   const eventDetailNext = await engine.readWorkObservationDetail({ instanceId: 'personal', observationId: alpha.id,
     generation: alpha.generation, detailId: oversizedEvent.detailId, offset: eventDetail.next, limit: 700 })
   assert.notEqual(eventDetailNext.text, eventDetail.text)
+  const thinkingDetail = detail.events.find(event => event.thinkingDetailId)
+  assert.ok(thinkingDetail?.thinkingDetailId)
+  const loadedThinking = await engine.readWorkObservationDetail({ instanceId: 'personal', observationId: alpha.id,
+    generation: alpha.generation, detailId: thinkingDetail.thinkingDetailId, limit: 1200 })
+  assert.equal(loadedThinking.label, 'Thinking process')
+  assert.ok(loadedThinking.text.startsWith('Checking the saved result'))
   const evidenceFact = detail.facts.find(fact => fact.label === 'Evidence' && fact.detailId)
   assert.ok(evidenceFact?.detailId)
   const evidenceDetail = await engine.readWorkObservationDetail({ instanceId: 'personal', observationId: alpha.id,

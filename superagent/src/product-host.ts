@@ -170,9 +170,9 @@ const memoryFields: Record<string, string[]> = {
 const statusFields: Record<string, string[]> = { 'product-usage': ['instanceId'], 'usage-breakdown': ['instanceId'],
   'product-status': ['instanceId'], 'builtin-plugins': ['instanceId'] }
 const workBoardFields: Record<string, string[]> = {
-  'work-board': ['instanceId', 'after', 'limit'],
-  'work-members': ['instanceId'],
-  'work-follow-up': ['instanceId', 'commandId', 'workItemId', 'ticketId', 'text'],
+  'work-board': ['instanceId', 'conversationId', 'after', 'limit'],
+  'work-members': ['instanceId', 'conversationId'],
+  'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text'],
 }
 const scheduledTaskFields: Record<string, readonly string[]> = {
   'scheduled-task-list': ['instanceId'],
@@ -741,6 +741,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return { ...binding, mainSessionMode: await sessions.mainSessionMode(binding.mainSessionId) }
         }
         if (payload.instanceId !== instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This request is outside the authorized Instance.')
+        if (endpoint === 'main-conversations') return engine!.listMainConversations({ instanceId })
+        if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId })
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
         const imEndpoint = endpoint === 'im-accounts'
@@ -766,7 +768,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
             : endpoint === 'schedule-read' ? ['instanceId', 'ruleId']
               : endpoint === 'schedule-create' ? ['instanceId', 'commandId', 'title', 'text', 'timezone', 'when', 'target']
                 : endpoint === 'schedule-cancel' ? ['instanceId', 'commandId', 'ruleId']
-                : endpoint === 'send' ? ['instanceId', 'commandId', 'text', 'environmentId', 'target', 'attachments']
+                : endpoint === 'main-conversations' || endpoint === 'main-conversation-create' ? ['instanceId']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments']
                   : endpoint === 'execution-options' ? ['instanceId']
                     : endpoint === 'execution-policy-save' ? ['instanceId', 'commandId', 'expectedRevision', 'policy']
                       : endpoint === 'remote-environment-pair' ? ['instanceId', 'commandId', 'environmentId', 'label', 'endpoint',
@@ -825,11 +828,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
                                   : endpoint === 'provider-remove' ? ['instanceId', 'provider']
                           : endpoint === 'reconcile-delivery' ? ['instanceId', 'commandId', 'ticketId', 'deliveryId']
                             : endpoint === 'source-deliveries' ? ['instanceId', 'sourceId', 'after', 'limit']
-                              : endpoint === 'observe-list' ? ['instanceId', 'after', 'limit', 'query']
-                                : endpoint === 'observe-read' ? ['instanceId', 'observationId', 'generation', 'after', 'limit']
-                                  : endpoint === 'observe-detail' ? ['instanceId', 'observationId', 'generation', 'detailId', 'offset', 'limit']
+                              : endpoint === 'observe-list' ? ['instanceId', 'conversationId', 'after', 'limit', 'query']
+                                : endpoint === 'observe-read' ? ['instanceId', 'conversationId', 'observationId', 'generation', 'after', 'limit']
+                                  : endpoint === 'observe-detail' ? ['instanceId', 'conversationId', 'observationId', 'generation', 'detailId', 'offset', 'limit']
                                     : endpoint === 'evidence' ? ['instanceId', 'workItemId', 'ref', 'after', 'maxBytes']
-                                      : endpoint === 'history' ? ['instanceId', 'after', 'before', 'limit']
+                                      : endpoint === 'history' ? ['instanceId', 'conversationId', 'after', 'before', 'limit']
                                         : undefined)
         if (!fields) throw new CoreError('UNAVAILABLE', 'This product capability is not connected yet.')
         if (Object.keys(payload).some(key => !fields.includes(key))) throw new CoreError('INVALID_INPUT', 'The product request contains unsupported fields.')
@@ -1281,9 +1284,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (endpoint === 'history') {
           if (payload.after !== undefined && payload.before !== undefined) throw new CoreError('INVALID_INPUT', 'Main history accepts one direction cursor.')
-          const page = payload.after !== undefined ? await engine!.getMainConversation({ instanceId, after: payload.after as number,
+          const address = { instanceId, ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }
+          const page = payload.after !== undefined ? await engine!.getMainConversation({ ...address, after: payload.after as number,
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
-            : await engine!.getRecentMainConversation({ instanceId,
+            : await engine!.getRecentMainConversation({ ...address,
             ...(payload.before === undefined ? {} : { before: payload.before as number }),
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
           const rules = await engine!.getProactiveRules()
@@ -1606,17 +1610,21 @@ export async function createProductHost(context: Context, config: ProductHostCon
             ...(payload.offset === undefined ? {} : { offset: payload.offset as number }),
             ...(payload.maxBytes === undefined ? {} : { maxBytes: payload.maxBytes as number }) })
         }
-        if (endpoint === 'send') return engine!.sendMainMessage({ instanceId, commandId, text: payload.text as string,
+        if (endpoint === 'send') return engine!.sendMainMessage({ instanceId,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), commandId, text: payload.text as string,
           ...(payload.environmentId === undefined ? {} : { environmentId: payload.environmentId as string }),
           ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),
           ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
           ...(client ? { clientId: client.id } : {}) }, authorizeMainSend)
         if (endpoint === 'stop-main') return engine!.stopMainTurn({ instanceId, commandId, messageId: payload.messageId as string })
         if (endpoint === 'work-board') return engine!.listMainWork({ instanceId,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
-        if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId })
+        if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) })
         if (endpoint === 'work-follow-up') return engine!.directMainWork({ instanceId, commandId,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string, text: payload.text as string,
           ...(client ? { clientId: client.id } : {}) })
         if (endpoint === 'work-stop') return engine!.stopMainWork({ instanceId, commandId,
@@ -1720,14 +1728,17 @@ export async function createProductHost(context: Context, config: ProductHostCon
           sourceId: payload.sourceId as string, ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
         if (endpoint === 'observe-list') return engine!.getWorkObservations({ instanceId,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }),
           ...(payload.query === undefined ? {} : { query: payload.query as string }) })
-        if (endpoint === 'observe-read') return engine!.readWorkObservation({ instanceId, observationId: payload.observationId as string,
+        if (endpoint === 'observe-read') return engine!.readWorkObservation({ instanceId,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), observationId: payload.observationId as string,
           ...(payload.generation === undefined ? {} : { generation: payload.generation as string }),
           ...(payload.after === undefined ? {} : { after: payload.after as number }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
         if (endpoint === 'observe-detail') return engine!.readWorkObservationDetail({ instanceId,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           observationId: payload.observationId as string, detailId: payload.detailId as string,
           ...(payload.generation === undefined ? {} : { generation: payload.generation as string }),
           ...(payload.offset === undefined ? {} : { offset: payload.offset as number }),
