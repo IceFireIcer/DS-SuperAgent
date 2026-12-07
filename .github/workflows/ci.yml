@@ -1,6 +1,6 @@
 name: DS-SuperAgent daily CI
 
-# Daily feedback for dev pushes and pull requests: compile, lint, selected tests and Docker only.
+# Dev pushes and PRs use path-filtered checks; workflow_dispatch deliberately runs every scope.
 # Installer packages and release artifacts belong to the dev -> main validation workflow.
 
 on:
@@ -42,6 +42,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           filters: |
             superagent:
+              - '.github/workflows/ci.yml'
               - 'superagent/src/**'
               - 'superagent/test/**'
               - 'superagent/dev/**'
