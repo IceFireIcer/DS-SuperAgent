@@ -90,6 +90,7 @@ export function applyProduct(ctx) {
     binding: null,
     conversationId: null,
     conversations: [],
+    conversationsLoaded: false,
     messages: [],
     readReplyId: null,
     works: [],
@@ -571,11 +572,16 @@ export function applyProduct(ctx) {
       if (connection.connected) await bridge.events()
       const current = view.getSnapshot()
       const binding = current.binding ?? await productCall('open')
-      if (!current.conversations.length) {
-        const result = await productCall('main-conversations', { instanceId: binding.instanceId })
-        const saved = localStorage.getItem(`ds-superagent-main-conversation:${binding.instanceId}`)
-        const conversationId = result.items.some(item => item.conversationId === saved) ? saved : 'main'
-        if (!stopped) view.set(state => ({ ...state, conversations: result.items, conversationId }))
+      if (!current.conversationsLoaded) {
+        try {
+          const result = await productCall('main-conversations', { instanceId: binding.instanceId })
+          const saved = localStorage.getItem(`ds-superagent-main-conversation:${binding.instanceId}`)
+          const conversationId = result.items.some(item => item.conversationId === saved) ? saved : 'main'
+          if (!stopped) view.set(state => ({ ...state, conversations: result.items, conversationId, conversationsLoaded: true }))
+        } catch {
+          if (!stopped) view.set(state => ({ ...state, conversations: [{ conversationId: 'main', title: 'Main conversation' }],
+            conversationId: state.conversationId ?? 'main', conversationsLoaded: true }))
+        }
       }
       const now = Date.now()
       if (!poll || now >= nextMemberPoll) void refreshMembers(binding)

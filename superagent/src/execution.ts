@@ -1900,7 +1900,11 @@ export class Execution {
       ...(outcome.turnEndSeq === undefined ? {}
         : { sessionEndSeq: Math.max(assignment.sessionEndSeq ?? -1, outcome.turnEndSeq) }),
     }
-    const turnEnd = outcome.events.findLast(event => (event as { type?: string }).type === 'turn/end') as { data?: { reason?: { kind?: string } } } | undefined
+    const turnEnd = outcome.events.findLast(event => (event as { type?: string }).type === 'turn/end') as { data?: { reason?: { kind?: string; message?: string } } } | undefined
+    if (turnEnd?.data?.reason?.kind === 'error') {
+      await this.failWorkerAssignment(ticketId, assignment, new Error(turnEnd.data.reason.message ?? 'The Worker turn ended with an error.'))
+      return 'ran' as const
+    }
     if (turnEnd?.data?.reason?.kind === 'max-tokens' && !reported && !askedAttention && !handedBack) {
       const rollover = await this.rolloverSession(ticketId, assignment, trigger, outcome.forkedSessionId)
       if (rollover) {
