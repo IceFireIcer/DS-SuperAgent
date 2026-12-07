@@ -11,6 +11,8 @@ test('the startup page is the whale launch surface without persistent loading co
   assert.match(html, /class="pond"/)
   assert.match(html, /class="ring"/)
   assert.match(html, /class="whale-svg"/)
+  assert.match(html, /viewBox="0 0 1024 1024"/)
+  assert.match(html, /fill="#DCEAFF"/)
   assert.match(html, /<p class="sr" role="status">Starting DS SuperAgent<\/p>/)
   assert.match(html, /class="status-panel" role="alert" hidden/)
   assert.doesNotMatch(html, /<img\b/u)

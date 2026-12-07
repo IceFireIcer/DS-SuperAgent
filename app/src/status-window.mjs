@@ -8,7 +8,7 @@ const startupTemplate = readFileSync(new URL('./startup-window.html', import.met
 const startupLogo = readFileSync(new URL('../assets/logo.svg', import.meta.url), 'utf8')
 const startupPreload = fileURLToPath(new URL('./startup-preload.cjs', import.meta.url))
 const escapeHtml = value => value.replace(/[&<>]/gu, character => `&#${character.codePointAt(0)};`)
-const logoMarkup = `<svg class="whale-svg" viewBox="0 0 1600 945" aria-hidden="true" focusable="false">${
+const logoMarkup = `<svg class="whale-svg" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">${
   startupLogo.replace(/^<svg[^>]*>\s*/u, '').replace(/<\/svg>\s*$/u, '')
 }</svg>`
 export const STARTUP_SIZE = { width: 720, height: 540 }
