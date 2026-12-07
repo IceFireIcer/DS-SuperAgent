@@ -88,6 +88,9 @@ export function applyProduct(ctx) {
   const nativeWorkspaces = ctx.get('workspaces')?.list
   const view = createSource({
     binding: null,
+    conversationId: null,
+    conversations: [],
+    conversationsLoaded: false,
     messages: [],
     readReplyId: null,
     works: [],
@@ -170,7 +173,8 @@ export function applyProduct(ctx) {
     const request = ++memberRequest
     nextMemberPoll = Number.POSITIVE_INFINITY
     try {
-      const { workers } = await productCall('work-members', { instanceId: binding.instanceId })
+      const { workers } = await productCall('work-members', { instanceId: binding.instanceId,
+        conversationId: view.getSnapshot().conversationId ?? 'main' })
       if (!stopped && request === memberRequest) view.set(state => ({ ...state, workerMembers: workers }))
     } catch { /* Hold the last confirmed membership until the next successful read. */ }
     finally { if (request === memberRequest) nextMemberPoll = Date.now() + 5000 }
@@ -185,7 +189,8 @@ export function applyProduct(ctx) {
         let after
         do {
           if (stopped) return
-          const page = await productCall('work-board', { instanceId: binding.instanceId, ...(after ? { after } : {}) })
+          const page = await productCall('work-board', { instanceId: binding.instanceId,
+            conversationId: view.getSnapshot().conversationId ?? 'main', ...(after ? { after } : {}) })
           for (const item of page.items) items.set(item.id, item)
           after = page.cursor
           if (after && visited.has(after)) throw new Error(t('Could not refresh Work.'))
@@ -267,8 +272,9 @@ export function applyProduct(ctx) {
 
   const refreshMain = async binding => {
     try {
-      const page = await productCall('history', { instanceId: binding.instanceId, limit: 100 })
-      if (!stopped) {
+      const conversationId = view.getSnapshot().conversationId ?? 'main'
+      const page = await productCall('history', { instanceId: binding.instanceId, conversationId, limit: 100 })
+      if (!stopped && (view.getSnapshot().conversationId ?? 'main') === conversationId) {
         view.set(state => {
           const messages = mergeMessages(state.messages, page.messages)
           const lastReply = messages.findLast(message => message.role === 'main')
@@ -392,7 +398,7 @@ export function applyProduct(ctx) {
     if (!current.messageBefore || current.messagesLoading) return
     try {
       view.set(state => ({ ...state, messagesLoading: true }))
-      const page = await productCall('history', { instanceId: binding.instanceId, before: current.messageBefore, limit: 100 })
+      const page = await productCall('history', { instanceId: binding.instanceId, conversationId: current.conversationId ?? 'main', before: current.messageBefore, limit: 100 })
       if (stopped) return
       view.set(state => {
         return { ...state, messages: mergeMessages(state.messages, page.messages),
@@ -431,7 +437,8 @@ export function applyProduct(ctx) {
     const request = ++observationListRequest
     try {
       view.set(state => ({ ...state, activityLoading: true, activityError: null }))
-      const page = await productCall('observe-list', { instanceId: binding.instanceId, limit: 30,
+      const page = await productCall('observe-list', { instanceId: binding.instanceId,
+        conversationId: current.conversationId ?? 'main', limit: 30,
         ...(query ? { query } : {}), ...(append && current.observationCursor ? { after: current.observationCursor } : {}) })
       if (stopped || request !== observationListRequest || view.getSnapshot().observationQuery !== query) return
       view.set(state => {
@@ -453,7 +460,8 @@ export function applyProduct(ctx) {
   const loadRoleObservations = async binding => {
     const request = ++roleObservationListRequest
     try {
-      const page = await productCall('observe-list', { instanceId: binding.instanceId, limit: 30 })
+      const page = await productCall('observe-list', { instanceId: binding.instanceId,
+        conversationId: view.getSnapshot().conversationId ?? 'main', limit: 30 })
       if (stopped || request !== roleObservationListRequest) return
       view.set(state => ({ ...state, roleObservations: page.items }))
     } catch { /* Keep the last confirmed role cards until the next read. */ }
@@ -468,7 +476,8 @@ export function applyProduct(ctx) {
     try {
       if (reset) view.set(state => ({ ...state, observationLoading: true, observationError: null }))
       const generation = current.observationGeneration ?? item.generation ?? null
-      const detail = await productCall('observe-read', { instanceId: binding.instanceId, observationId: item.id,
+      const detail = await productCall('observe-read', { instanceId: binding.instanceId,
+        conversationId: current.conversationId ?? 'main', observationId: item.id,
         ...(generation ? { generation } : {}), limit: 50, ...(after === undefined ? {} : { after }) })
       if (stopped || request !== observationRequest || view.getSnapshot().selectedObservation?.id !== item.id
         || (view.getSnapshot().observationGeneration ?? null) !== generation) return
@@ -497,7 +506,8 @@ export function applyProduct(ctx) {
     const request = ++observationDetailRequest
     try {
       view.set(state => ({ ...state, observationDetailLoading: true, observationDetailError: null }))
-      const page = await productCall('observe-detail', { instanceId: binding.instanceId, observationId: item.id,
+      const page = await productCall('observe-detail', { instanceId: binding.instanceId,
+        conversationId: current.conversationId ?? 'main', observationId: item.id,
         detailId, limit: 8192, ...(generation ? { generation } : {}),
         ...(append && same ? { offset: current.observationDetail.next } : {}) })
       if (stopped || request !== observationDetailRequest || view.getSnapshot().selectedObservation?.id !== item.id
@@ -562,6 +572,17 @@ export function applyProduct(ctx) {
       if (connection.connected) await bridge.events()
       const current = view.getSnapshot()
       const binding = current.binding ?? await productCall('open')
+      if (!current.conversationsLoaded) {
+        try {
+          const result = await productCall('main-conversations', { instanceId: binding.instanceId })
+          const saved = localStorage.getItem(`ds-superagent-main-conversation:${binding.instanceId}`)
+          const conversationId = result.items.some(item => item.conversationId === saved) ? saved : 'main'
+          if (!stopped) view.set(state => ({ ...state, conversations: result.items, conversationId, conversationsLoaded: true }))
+        } catch {
+          if (!stopped) view.set(state => ({ ...state, conversations: [{ conversationId: 'main', title: 'Main conversation' }],
+            conversationId: state.conversationId ?? 'main', conversationsLoaded: true }))
+        }
+      }
       const now = Date.now()
       if (!poll || now >= nextMemberPoll) void refreshMembers(binding)
       if ((current.route === 'work' || current.settingsOpen) && !boardFlight && (!poll || now >= nextBoardPoll)) void refreshBoard(binding)
@@ -1243,11 +1264,14 @@ export function applyProduct(ctx) {
           target: executionTarget, ...(environmentId ? { environmentId } : {}) }
         }
         try { sessionStorage.setItem(storageKey, JSON.stringify(pending.current)) } catch { /* The stable identity still lives until this window closes. */ }
-        const result = await productCall('send', { instanceId: state.binding.instanceId, ...pending.current })
+        const result = await productCall('send', { instanceId: state.binding.instanceId,
+          conversationId: current.conversationId ?? 'main', ...pending.current })
         pending.current = null
         try { sessionStorage.removeItem(storageKey) } catch { /* Draft storage is optional. */ }
         setAttachments([])
-        view.set(current => ({ ...current, ...(executionTarget === 'local-only' ? { directoryOverride: null } : {}),
+        view.set(state => ({ ...state, conversations: state.conversations.map(item => item.conversationId === (current.conversationId ?? 'main')
+          && item.title === 'New conversation' ? { ...item, title: text.trim().replace(/\s+/gu, ' ').slice(0, 128) || item.title } : item),
+          ...(executionTarget === 'local-only' ? { directoryOverride: null } : {}),
           localEnvironmentOverride: null, remoteEnvironmentOverride: null, directoryError: null }))
         await refreshMain(state.binding)
         return result
@@ -1565,6 +1589,12 @@ export function applyProduct(ctx) {
                   : event.kind === 'turn' && event.reason ? t('Turn ended: {reason}.', { reason: event.reason })
                     : redactObservationText(event.text)),
               event.detail ? h('p', { className: 'bt-main-work-detail' }, redactObservationText(event.detail)) : null,
+              event.thinking ? h('details', { className: 'bt-observation-thinking' },
+                h('summary', null, t('Thinking process')),
+                h('div', { className: 'bt-think-text' }, redactObservationText(event.thinking)),
+                event.thinkingDetailId ? h('button', { type: 'button', className: 'bt-soft bt-observation-detail-open',
+                  onClick: () => openDetail(event.thinkingDetailId) },
+                `${t('View full detail')} · ${event.thinkingBytes} ${t('bytes')}`) : null) : null,
               event.detailId ? h('button', { type: 'button', className: 'bt-soft bt-observation-detail-open',
                 onClick: () => openDetail(event.detailId) },
               `${t('View full detail')}${event.detailBytes ? ` · ${event.detailBytes} ${t('bytes')}` : ''}`) : null,
@@ -2348,6 +2378,37 @@ export function applyProduct(ctx) {
     if (state.binding) void loadObservations(state.binding, { reset: true })
   }
 
+  const selectConversation = conversationId => {
+    const state = view.getSnapshot()
+    if (!conversationId || conversationId === state.conversationId) return
+    localStorage.setItem(`ds-superagent-main-conversation:${state.binding?.instanceId}`, conversationId)
+    view.set(current => ({ ...current, conversationId, messages: [], works: [], boardItems: null,
+      messageBefore: null, messagesComplete: false, activeTurn: null, ...noObservationState(), route: 'main' }))
+    void refresh()
+  }
+  const createConversation = async () => {
+    const state = view.getSnapshot()
+    if (!state.binding) return
+    const created = await productCall('main-conversation-create', { instanceId: state.binding.instanceId })
+    view.set(current => ({ ...current, conversations: [created, ...current.conversations], conversationId: created.conversationId,
+      messages: [], works: [], boardItems: null, messageBefore: null, messagesComplete: false,
+      activeTurn: null, ...noObservationState(), route: 'main' }))
+    localStorage.setItem(`ds-superagent-main-conversation:${state.binding.instanceId}`, created.conversationId)
+    void refresh()
+  }
+  const ConversationNav = ({ wide }) => {
+    const state = useView()
+    if (!wide) return null
+    return h('section', { className: 'bt-conversation-nav', 'aria-label': t('Conversations') },
+      h('div', { className: 'bt-conversation-heading' }, t('Conversations'), h('button', {
+        type: 'button', onClick: () => void createConversation().catch(error => view.set(current => ({ ...current, error: error.message }))),
+        'aria-label': t('New conversation'), title: t('New conversation') }, '+')),
+      state.conversations.map(item => h('button', { type: 'button', key: item.conversationId,
+        className: `bt-conversation-row${state.conversationId === item.conversationId ? ' is-selected' : ''}`,
+        'aria-current': state.conversationId === item.conversationId ? 'page' : undefined,
+        onClick: () => selectConversation(item.conversationId) }, item.title || t('New conversation'))))
+  }
+
   const shellActions = {
     openMain() {
       if (view.getSnapshot().surface === 'classic') { void setSurface('product'); return }
@@ -2428,6 +2489,7 @@ export function applyProduct(ctx) {
   const { Header, closeOverlays, reportError } = installProductShell(ctx, { actions: shellActions, Overlay,
     collect: step => shellSteps.push(step),
     WorkDirectory: ({ wide }) => h(MainWorkDirectory, { sidebar: true, wide }),
+    ConversationNav,
     RoleCards: RoleCardList,
     overlayChildren: { ...SETTINGS_CHILDREN, [DEEPSEEK_SIGN_IN_SLOT]: { kind: 'single', scope: 'root' } },
     useShell() {
@@ -2687,6 +2749,9 @@ const PRODUCT_CSS = `
 .bt-observation-event-head{display:flex;justify-content:space-between;gap:12px;color:var(--bt-ink-2);font-size:11px;line-height:16px}
 .bt-observation-event-head>span{font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .bt-observation-event p{margin:5px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:20px}
+.bt-observation-thinking{margin-top:8px;padding:8px 10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-main)}
+.bt-observation-thinking summary{color:var(--bt-ink-2);font-size:12px;cursor:pointer}
+.bt-observation-thinking .bt-think-text{max-height:320px;overflow:auto;margin-top:8px;color:var(--bt-ink-2);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-main-settings-select{max-width:min(100%,360px)}
 .bt-main-settings-prompt{width:100%;min-height:120px;box-sizing:border-box;resize:vertical;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-main);color:var(--bt-ink);padding:9px;font:inherit;font-size:var(--bt-font-body);line-height:19px}
 .bt-main-settings-prompt:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}

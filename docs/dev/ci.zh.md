@@ -1,6 +1,6 @@
 # CI/CD 操作说明
 
-仓库有五个 GitHub Actions workflow，按日常检查、发版候选、Release 发布三条路径运作。
+仓库有六个 GitHub Actions workflow，分别覆盖日常检查、发版准备、发布验证、Release 发布、非发版分支同步和 Docker。
 
 ## 一、`dev` 日常检查
 
@@ -12,11 +12,17 @@
 
 在 Actions 中运行 **Prepare release PR**。选择版本升级方式和来源分支，通常使用 `dev`。它会创建 `release/v<版本号>` 分支，并向 `main` 自动开 PR。PR 简介会列出上次正式发布以来的提交摘要。
 
-这个 `dev -> main` PR 自动启动 **DS-SuperAgent release validation**，运行完整 Server 矩阵、PTY 生命周期、桌面 profile、移动端类型检查、Windows/macOS/Linux 安装包检查、Docker 检查和 npm 打包。workflow 保存与 PR head SHA 对应的安装包、npm tarball 和验证记录。如果 GitHub 暂停了由 `GITHUB_TOKEN` 创建 PR 启动的 workflow，在 PR 页面批准一次即可。
+这个 `release/v<版本号> -> main` PR 自动启动 **DS-SuperAgent release validation**，运行完整 Server 矩阵、PTY 生命周期、桌面 profile、移动端类型检查、Windows/macOS/Linux 安装包检查、Docker 检查和 npm 打包。workflow 保存与 PR head SHA 对应的安装包、npm tarball 和验证记录。如果 GitHub 暂停了由 `GITHUB_TOKEN` 创建 PR 启动的 workflow，在 PR 页面批准一次即可。如果生成的 PR 因 GitHub 抑制 `GITHUB_TOKEN` 创建 PR 的 `pull_request` 事件而完全没有 check run，可对 release 分支手动运行 **DS-SuperAgent release validation**，或用交互账号重新创建/重新打开该 PR。
 
 只想手动构建和验证候选安装包时，在 Actions 中选择 **DS-SuperAgent release validation → Run workflow**，并在分支选择器中选择候选分支，例如 `release/v1.3.0`。它只生成验证结果和产物，不会发布 Release。不要同时为同一个 SHA 再手动运行一次，否则会重复整套矩阵。
 
-## 三、发布已验证候选
+## 三、同步 `dev` 到 `main`（不发版）
+
+只做分支同步时，运行 **Sync dev to main**。它只创建或刷新 `dev -> main` PR，不构建、不测试、不发布，也不修改版本号。PR 正文会列出待同步提交，并注明合并不会发布 Release。
+
+这个 workflow 本身不做任何检测。`main` 当前要求 **Release validation record**，因此同步 PR 可能需要维护者使用管理员合并（仓库当前不强制管理员遵守规则），除非另调整分支保护策略。它不会创建 Release。
+
+## 四、发布已验证候选
 
 **Release promotion** 有手动和定时两种触发方式。
 

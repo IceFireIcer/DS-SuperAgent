@@ -34,7 +34,7 @@ export function ProductShellHeader({ activity = false, markState, onMain, onActi
     children)
 }
 
-function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirectory, RoleCards }) {
+function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirectory, RoleCards, ConversationNav }) {
   const { activity, roleActive, markState, preview, pending, unread, connectLabel, settingsAvailable, modalOpen, signIn, classicAvailable } = useShell()
   const mainLabel = [roleName('main'), pending ? t('Waiting for your answer') : unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   const row = (label, icon, onClick, selected, extra = {}) => h('button', {
@@ -58,6 +58,7 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirecto
         : row(mainLabel, h(MainMark, { size: 36, state: markState }), actions.openMain, !activity && !roleActive,
           { 'data-role-card': 'main', 'data-card-id': 'main' }),
       RoleCards ? h(RoleCards, { wide }) : null,
+      ConversationNav ? h(ConversationNav, { wide }) : null,
       actions.openActivity ? row(t('Activity'), h(GaugeIcon), actions.openActivity, activity) : null,
       actions.openConnection && connectLabel ? row(connectLabel, h(GlobeIcon), actions.openConnection) : null),
     actions.openSettings && settingsAvailable !== false
@@ -65,7 +66,7 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, WorkDirecto
         openClassic: classicAvailable ? actions.openClassic : undefined }) : null)
 }
 
-export function installProductShell(ctx, { useShell, actions, Overlay, overlayChildren, WorkDirectory, RoleCards, collect, settingsInSidebar = true, nativeHeader = false }) {
+export function installProductShell(ctx, { useShell, actions, Overlay, overlayChildren, WorkDirectory, RoleCards, ConversationNav, collect, settingsInSidebar = true, nativeHeader = false }) {
   const palette = createSource(false)
   const toast = createSource(null)
   const openPalette = () => palette.set(true)
@@ -73,7 +74,7 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   const showNotice = text => toast.set({ text, tone: 'notice' })
   const shellActions = settingsInSidebar ? actions : { ...actions, openSettings: undefined }
 
-  const Sidebar = props => h(ShellSidebar, { ...props, useShell, actions: shellActions, openPalette, WorkDirectory, RoleCards })
+  const Sidebar = props => h(ShellSidebar, { ...props, useShell, actions: shellActions, openPalette, WorkDirectory, RoleCards, ConversationNav })
   const Header = props => {
     const state = useShell()
     return h(ProductShellHeader, { activity: state.observing, markState: state.markState,
@@ -129,6 +130,11 @@ const PRODUCT_SHELL_CSS = `
 .bt-sidebar-directory+.bt-round{flex:none}
 .bt-sidebar-directory>.bt-main-error{position:absolute;top:100%;left:0;z-index:59;width:max-content;max-width:min(240px,calc(100vw - 24px));margin:4px 0 0;padding:6px 8px;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:var(--bt-glass-shadow)}
 .bt-product-side:not(.bt-rail)>.bt-list{margin:0;scrollbar-gutter:auto}
+.bt-conversation-nav{display:flex;flex-direction:column;gap:2px;margin:12px 0 4px;min-width:0}
+.bt-conversation-heading{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;color:var(--bt-ink-2);font-size:12px}
+.bt-conversation-heading button{width:24px;height:24px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:18px;cursor:pointer}
+.bt-conversation-row{min-height:34px;overflow:hidden;padding:6px 10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;text-align:left;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.bt-conversation-row:hover,.bt-conversation-row.is-selected{background:var(--bt-hover)}
 .bt-product-side .bt-tile{position:relative}
 .bt-product-side.bt-rail{width:auto;padding-inline:0}
 .bt-product-side.bt-rail .bt-row{width:100%}

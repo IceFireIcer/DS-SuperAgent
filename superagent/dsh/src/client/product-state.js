@@ -107,6 +107,8 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
     const ticketId = workTicketId(work)
     if (!ticketId) continue
     const assignmentState = work?.control?.assignment?.state
+    if (work?.control?.stage === 'ended' && assignmentState === 'ended'
+      && work?.control?.attention?.status !== 'waiting') continue
     if (work?.control?.attention?.status === 'waiting'
       || ['pending', 'running', 'waiting', 'blocked', 'unknown'].includes(work?.status)
       || ['pending', 'running', 'stopping'].includes(assignmentState)) {

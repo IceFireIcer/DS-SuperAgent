@@ -2,7 +2,7 @@
 
 [中文操作说明](ci.zh.md)
 
-The repository has five workflows grouped into three operating paths.
+The repository has six workflows covering daily checks, release preparation, release validation, release promotion, non-release branch synchronization and Docker.
 
 ## 1. Daily checks on `dev`
 
@@ -12,13 +12,19 @@ Daily CI does not build installers. The stable **Dev CI status** check waits for
 
 ## 2. Prepare and validate a release candidate
 
-Run **Prepare release PR** to create a release branch from `dev` and open a `dev -> main` pull request. Select the version bump and source branch. The generated PR description lists commits since the latest published release.
+Run **Prepare release PR** to create a release branch from `dev` and open a `release/v<version> -> main` pull request. Select the version bump and source branch. The generated PR description lists commits since the latest published release.
 
-The `main` pull request starts **DS-SuperAgent release validation**. That workflow runs the full Server matrix, PTY lifecycle, desktop profile, mobile typecheck, Windows/macOS/Linux package checks, Docker checks, and npm packaging. It uploads artifacts and a validation record tied to the exact PR head SHA. If GitHub holds a workflow created by `GITHUB_TOKEN` for approval, approve it once in the PR.
+The `main` pull request starts **DS-SuperAgent release validation**. That workflow runs the full Server matrix, PTY lifecycle, desktop profile, mobile typecheck, Windows/macOS/Linux package checks, Docker checks, and npm packaging. It uploads artifacts and a validation record tied to the exact PR head SHA. If GitHub holds a workflow created by `GITHUB_TOKEN` for approval, approve it once in the PR. If the generated PR has no check runs because GitHub suppresses the `pull_request` event for a `GITHUB_TOKEN`-created PR, run **DS-SuperAgent release validation** manually on the release branch, or recreate/reopen the PR from an interactive account.
 
 To manually run the full package validation without preparing a new PR, use **DS-SuperAgent release validation → Run workflow** and select the candidate branch. This creates validation artifacts but does not publish a release.
 
-## 3. Promote the validated release
+## 3. Sync `dev` into `main` without a release
+
+For a non-release branch synchronization, run **Sync dev to main**. It only opens or refreshes a `dev -> main` pull request; it does not build, test, publish or change version metadata. The PR body lists the commits and states that merging it does not publish a release.
+
+The workflow itself performs no checks. `main` currently requires **Release validation record**, so a sync PR may need a maintainer's admin merge (the repository does not enforce rules for admins) unless the branch-protection policy is adjusted. It never creates a release.
+
+## 4. Promote the validated release
 
 **Release promotion** supports two entry points:
 
