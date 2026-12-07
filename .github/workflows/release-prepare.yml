@@ -47,10 +47,10 @@ jobs:
         run: |
           git config user.name 'IceFireIcer'
           git config user.email '40514884+IceFireIcer@users.noreply.github.com'
-      - name: Include the current main branch
+      - name: Include the current main branch, preferring dev on conflicts
         if: contains(inputs.base, 'dev')
         run: |
-          git -c commit.gpgsign=false merge --no-ff origin/main -m "merge: sync main before release candidate"
+          git -c commit.gpgsign=false merge --no-ff -X ours origin/main -m "merge: sync main before release candidate"
       - name: Select the next version
         id: version
         env:
