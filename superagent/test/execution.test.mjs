@@ -139,6 +139,9 @@ test('a failed Worker model attempt still records its configuration revision', {
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }, { retryDelayMs: 1 }, sessions)
+  const roles = await engine.getRoleConfig()
+  await engine.updateRoleConfig({ commandId: 'failed-worker-main-profile', expectedRevision: roles.revision,
+    roles: { ...roles.roles, main: { name: 'Main', model: { provider: 'mock', model: 'main' }, instructions: '', skills: [] } } })
   const receipt = await engine.submit({ commandId: 'failed-worker', eventId: 'failed-worker', text: 'Fail the Worker model.' })
   for (let index = 0; index < 6; index++) await engine.effects.drain()
   const assignment = (await engine.conversation(receipt.ticketId)).assignments[0]
@@ -148,7 +151,7 @@ test('a failed Worker model attempt still records its configuration revision', {
   const observations = await engine.getWorkObservations({ instanceId: 'private', limit: 100 })
   assert.equal(observations.items.find(item => item.ticketId === receipt.ticketId)?.status, 'failed')
   const uses = await engine.getRoleConfigUses(assignment.sessionId)
-  assert.equal(uses.some(use => use.role === 'worker' && use.revision === 1 && use.worker.model === 'worker'), true)
+  assert.equal(uses.some(use => use.role === 'worker' && use.revision === roles.revision + 1 && use.worker.model === 'worker'), true)
 })
 
 test('a Router batch keeps the configuration captured at its request boundary', { timeout: 20000 }, async context => {
