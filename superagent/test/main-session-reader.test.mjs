@@ -13,6 +13,64 @@ const instanceId = 'personal'
 const actorId = 'alice'
 const routes = { main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
 
+test('a pre-navigation Main state starts the Host and retains its conversation across restart', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'superagent-main-navigation-upgrade-'))
+  const native = await nativeContext(join(root, 'sessions'), function* (request) {
+    const users = request.messages.filter(message => message.role === 'user')
+    yield* textResponse(users.length === 1 ? 'Earlier reply' : 'Continued with prior context')
+  })
+  const databasePath = join(root, 'state.sqlite')
+  const config = { databasePath, instanceId, actorId, ...routes }
+  let host
+  context.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await createProductHost(native, config)
+  const original = await host.dispatch('open')
+  await host.dispatch('send', { instanceId, commandId: 'before-navigation', text: 'Earlier message' })
+  const before = await host.dispatch('history', { instanceId })
+  await host.close()
+  host = undefined
+
+  const storage = await SqliteStorage.open(databasePath)
+  let legacy
+  try {
+    legacy = await storage.transaction(instanceId, async tx => {
+      const { conversationId, ...state } = await tx.get('main-state', 'main')
+      assert.equal(conversationId, 'main')
+      await tx.replace('main-state', 'main', state)
+      await tx.remove('main-conversation', 'main')
+      assert.deepEqual(await tx.get('main-state', 'main'), state)
+      assert.equal(await tx.get('main-conversation', 'main'), undefined)
+      return state
+    })
+  } finally { await storage.close() }
+
+  host = await createProductHost(native, config)
+  assert.deepEqual(await host.dispatch('open'), original)
+  assert.deepEqual((await host.dispatch('history', { instanceId })).messages, before.messages)
+  const conversations = await host.dispatch('main-conversations', { instanceId })
+  assert.deepEqual(conversations.items.map(item => [item.conversationId, item.mainId]), [['main', original.mainId]])
+  await host.close()
+  host = undefined
+
+  const migratedStorage = await SqliteStorage.open(databasePath)
+  try {
+    assert.deepEqual(await migratedStorage.transaction(instanceId, tx => tx.get('main-state', 'main')),
+      { ...legacy, conversationId: 'main' })
+  } finally { await migratedStorage.close() }
+
+  host = await createProductHost(native, config)
+  assert.deepEqual(await host.dispatch('open'), original)
+  await host.dispatch('send', { instanceId, commandId: 'after-navigation', text: 'Continue this conversation' })
+  const after = await host.dispatch('history', { instanceId })
+  assert.equal(after.mainSessionId, original.mainSessionId)
+  assert.deepEqual(after.messages.filter(message => message.role !== 'system').map(message => message.text),
+    ['Earlier message', 'Earlier reply', 'Continue this conversation', 'Continued with prior context'])
+})
+
 test('legacy Main upgrades at boot once and retains its transcript and model context', async context => {
   const temp = await realpath(tmpdir())
   const root = await mkdtemp(join(temp, 'superagent-legacy-main-'))
