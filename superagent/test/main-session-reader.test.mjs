@@ -8,10 +8,18 @@ import { createProductHost, Engine, NativeSessions } from '../dist/index.js'
 import { exposeMainSession } from '../dist/session-reader.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
+import { lastUserText } from './input-support.mjs'
 
 const instanceId = 'personal'
 const actorId = 'alice'
 const routes = { main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
+
+function* maxTokensResponse(text) {
+  yield { type: 'block-start', index: 0, blockType: 'text' }
+  yield { type: 'text-delta', index: 0, text }
+  yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+  yield { type: 'finish', reason: { kind: 'max-tokens' } }
+}
 
 test('a pre-navigation Main state starts the Host and retains its conversation across restart', async context => {
   const root = await mkdtemp(join(tmpdir(), 'superagent-main-navigation-upgrade-'))
@@ -481,4 +489,39 @@ test('a Host without native Sessions refuses Main creation instead of a product-
     await assert.rejects(engine.createMainConversation({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
     await assert.rejects(engine.listMainSessions({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
   } finally { await engine.shutdown() }
+})
+
+test('context rollover keeps one logical Main entry while history spans both Session generations', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-list-rollover-'))
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace)
+  await mkdir(join(root, 'state'))
+  const native = await nativeContext(join(root, 'sessions'), function* (request) {
+    if (request.model !== 'main') { yield* textResponse('unused'); return }
+    if (lastUserText(request) === 'Fill the main context.') { yield* maxTokensResponse('The context is full.'); return }
+    yield* textResponse('Hello from Main.')
+  })
+  let host
+  context.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await createProductHost(native, { databasePath: join(root, 'state', 'state.sqlite'), instanceId, actorId,
+    workspaceRoot: workspace, ...routes })
+  const first = await host.dispatch('open')
+  await host.dispatch('send', { instanceId, commandId: 'hello', text: 'Hello.' })
+  const rolled = await host.dispatch('send', { instanceId, commandId: 'fill', text: 'Fill the main context.' })
+  assert.equal(rolled.status, 'interrupted')
+  const second = await host.dispatch('open')
+  assert.equal(second.mainId, first.mainId)
+  assert.notEqual(second.mainSessionId, first.mainSessionId)
+  assert.equal(second.generation, first.generation + 1)
+  const list = await host.dispatch('main-sessions', { instanceId })
+  assert.deepEqual(list.items.map(item => item.sessionId), [second.mainSessionId])
+  assert.deepEqual((await host.dispatch('main-conversations', { instanceId })).items.map(item => item.conversationId), ['main'])
+  const history = await host.dispatch('history', { instanceId })
+  assert.equal(history.mainSessionId, second.mainSessionId)
+  assert.equal(history.mainRollover.previousSessionId, first.mainSessionId)
+  assert.equal(history.mainRollover.sessionId, second.mainSessionId)
 })

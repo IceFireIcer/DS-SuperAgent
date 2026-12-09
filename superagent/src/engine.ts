@@ -1811,6 +1811,7 @@ export class Engine {
     const internal = await this.scanAll<{ role?: string }>('session')
     const internalIds = new Set(internal.filter(item => item.value.role !== 'main').map(item => item.id))
     const persisted = await this.sessions.listPersistedSessions()
+    const persistedById = new Map(persisted.map(item => [item.sessionId, item]))
     const eligible = persisted.filter(item => item.cwd === root && item.parentSessionId === undefined
       && item.origin === undefined && !internalIds.has(item.sessionId))
     for (const item of eligible) {
@@ -1823,7 +1824,10 @@ export class Engine {
     for (const { value: index } of indexes) {
       const main = this.mainFor({ instanceId: this.instanceId, conversationId: index.conversationId })
       const binding = await main.open({ instanceId: this.instanceId, conversationId: index.conversationId })
-      if (!eligible.some(item => item.sessionId === binding.mainSessionId)) continue
+      // A logical Main keeps one list entry across rollover: its current Session may be a fork
+      // child of the previous generation, which must stay visible even though it is a child.
+      const current = persistedById.get(binding.mainSessionId)
+      if (!current || current.cwd !== root || internalIds.has(current.sessionId)) continue
       items.push({ sessionId: binding.mainSessionId, conversationId: binding.conversationId, mainId: binding.mainId,
         title: index.title, updatedAt: index.updatedAt })
     }
