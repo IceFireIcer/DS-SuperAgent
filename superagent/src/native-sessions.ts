@@ -141,6 +141,9 @@ export class NativeSessions {
 
   getRoutes() { return structuredClone(this.routes) }
 
+  /** The product's own authorized root, used when no product work directory is selected. */
+  get defaultMainCwd() { return this.options.mainCwd }
+
   setMainProfile(profile: RoleProfile) {
     if (!profile.model.provider || !profile.model.model) throw new CoreError('INVALID_CONFIG', 'Main needs an explicit model route.')
     this.routes.main = { ...profile.model }
@@ -169,6 +172,49 @@ export class NativeSessions {
       }
     } finally { await handle.dispose() }
     this.mainSessionModes.delete(sessionId)
+  }
+
+  /** Create one durable native Session for a new product Main conversation. */
+  async createMainSession(cwd: string, sessionId = `main-session-${randomUUID()}`) {
+    const persistence = this.context.get('sessionPersistence')
+    if (!persistence) throw new CoreError('PERSISTENCE_REQUIRED', 'Native Session persistence is unavailable.')
+    const existing = await persistence.stat(SessionId(sessionId))
+    if (existing) {
+      if (existing.header.cwd !== cwd || existing.header.parentSession !== undefined || existing.header.origin !== undefined) {
+        throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'The selected Session is outside the authorized work directory.')
+      }
+      this.mainSessionModes.delete(sessionId)
+      return sessionId
+    }
+    const handle = await this.context.agents.create({ sessionId: SessionId(sessionId), meta: { cwd }, setup(_scope, agent) {
+      agent.session.append('session/title', { title: 'Main', messageSeqs: [], source: { kind: 'user' } })
+    } })
+    try {
+      if (!await this.context.sessions.flush(handle.agent.session)) {
+        throw new CoreError('PERSISTENCE_REQUIRED', 'No persistence provider confirmed the Main Session flush.')
+      }
+    } finally { await handle.dispose() }
+    this.mainSessionModes.delete(sessionId)
+    return sessionId
+  }
+
+  /** A live Session turn that must settle before this product Main writes to the same Session. */
+  pendingTurn(sessionId: string) {
+    const agent = this.context.get('agents')?.get(SessionId(sessionId))
+    return agent?.status === 'running' ? agent.whenIdle() : undefined
+  }
+
+  /** Persisted ordinary Sessions, without activating an Agent. */
+  async listPersistedSessions() {
+    const persistence = this.context.get('sessionPersistence')
+    if (!persistence) return []
+    return (await persistence.list()).map(snapshot => ({
+      sessionId: String(snapshot.header.id),
+      ...(snapshot.header.cwd === undefined ? {} : { cwd: snapshot.header.cwd }),
+      ...(snapshot.header.parentSession === undefined ? {} : { parentSessionId: String(snapshot.header.parentSession) }),
+      ...(snapshot.header.origin === undefined ? {} : { origin: snapshot.header.origin }),
+      ...(snapshot.eventCount === undefined ? {} : { eventCount: snapshot.eventCount }),
+    }))
   }
 
   async mainSessionMode(sessionId: string): Promise<'native' | 'product-history'> {

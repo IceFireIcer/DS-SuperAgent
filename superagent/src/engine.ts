@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
-import { CoreError, identifier, triggerDeliveryTarget, type CommandRecord, type DesktopSource, type EventRecord, type IntakePolicy, type Receipt, type Source, type SubmitRequest, type Work } from './model.js'
+import { CoreError, identifier, triggerDeliveryTarget, type CommandRecord, type DesktopSource, type EventRecord, type IntakePolicy, type Receipt, type RecordKind, type Source, type SubmitRequest, type Work } from './model.js'
 import { capabilityLocations, validateHostCapabilities, validateRequiredCapabilities,
   type CapabilityPlanView, type HostCapabilities } from './capability-locations.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -74,6 +74,7 @@ export class Engine {
   private readonly main: MainConversation
   private readonly mainsByConversation = new Map<string, MainConversation>()
   private readonly mainsById = new Map<string, MainConversation>()
+  private readonly mainsBySession = new Map<string, { main: MainConversation; conversationId: string }>()
   private readonly workDelegation?: WorkDelegation
   private readonly workObservations: WorkObservations | undefined
   private readonly mainSources: MainSourceHandoffs
@@ -263,7 +264,8 @@ export class Engine {
     async transaction => (await this.instanceDirectoryIn(transaction))?.environmentId, attachments,
     binding => source.sourceInstanceId === 'product-desktop'
       ? memoryToolsFor(this.memory, { role: 'main', sessionId: binding.mainSessionId }) : [],
-    (tx, request) => this.effects.enqueue(tx, request))
+    (tx, request) => this.effects.enqueue(tx, request), 'main',
+    () => this.createNativeMainSession())
     this.mainsByConversation.set('main', this.main)
     this.roleConfig = new RoleConfigStore(storage, instanceId, {
       ...(sessions?.mainRoute ? { main: { name: 'Main', model: sessions.mainRoute, instructions: '', skills: [] } } : {}),
@@ -1698,6 +1700,28 @@ export class Engine {
     return main
   }
 
+  /** Allocate one durable native Session for a new logical Main conversation. */
+  private async createNativeMainSession() {
+    if (!this.sessions) return undefined
+    const root = await this.authorizedWorkDirectory()
+    return root ? this.sessions.createMainSession(root) : undefined
+  }
+
+  /** Every record of one kind, paginated past the storage query limit. */
+  private async scanAll<T>(kind: RecordKind): Promise<{ id: string; value: T }[]> {
+    return this.storage.transaction(this.instanceId, async tx => {
+      const records: { id: string; value: T }[] = []
+      let after: string | undefined
+      for (let pageCount = 0; pageCount < 100; pageCount++) {
+        const page = await tx.scan<T>(kind, { limit: 100, ...(after ? { after } : {}) })
+        records.push(...page.items.map(item => ({ id: item.id, value: item.value })))
+        if (!page.cursor) break
+        after = page.cursor
+      }
+      return records
+    })
+  }
+
   private async mainForId(mainId: string) {
     const existing = this.mainsById.get(mainId)
     if (existing) return existing
@@ -1736,13 +1760,16 @@ export class Engine {
     if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
     }
+    if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     const conversationId = randomUUID()
     const main = this.mainFor({ instanceId: this.instanceId, conversationId })
+    await main.prepareNativeSession()
     const binding = await main.open({ instanceId: this.instanceId, conversationId })
     if (this.sessions) await main.initializeSession(binding)
     this.mainsById.set(binding.mainId, main)
     const conversation = await this.saveMainConversationIndex(binding, 'New conversation')
-    return { ...conversation, binding }
+    const mainSessionMode = await this.sessions.mainSessionMode(binding.mainSessionId)
+    return { ...conversation, binding: { ...binding, mainSessionMode } }
   }
 
   async listMainConversations(request: { instanceId: string }) {
@@ -1764,6 +1791,119 @@ export class Engine {
       if (pageCount === 9) throw new CoreError('MAIN_CONVERSATION_BUDGET', 'The Main conversation list exceeds its 1000-entry budget.')
     }
     return { items: conversations.sort((left, right) => right.updatedAt - left.updatedAt || left.conversationId.localeCompare(right.conversationId)) }
+  }
+
+  /**
+   * The product's native Main Session list. Eligible ordinary Sessions in the
+   * isolated profile are adopted in place; internal Router/Worker Sessions,
+   * Sessions outside the authorized directory and rollover predecessors stay
+   * out of the list.
+   */
+  async listMainSessions(request: { instanceId: string }) {
+    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+    }
+    if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
+    const root = await this.authorizedWorkDirectory()
+    if (!root) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'No authorized work directory is available for a Main conversation.')
+    const linked = await this.scanAll<{ sessionId: string; conversationId: string }>('main-session-link')
+    const known = new Map(linked.map(item => [item.value.sessionId, item.value.conversationId]))
+    const internal = await this.scanAll<{ role?: string }>('session')
+    const internalIds = new Set(internal.filter(item => item.value.role !== 'main').map(item => item.id))
+    const persisted = await this.sessions.listPersistedSessions()
+    const eligible = persisted.filter(item => item.cwd === root && item.parentSessionId === undefined
+      && item.origin === undefined && !internalIds.has(item.sessionId))
+    for (const item of eligible) {
+      if (known.has(item.sessionId)) continue
+      await this.adoptSessionAsMain(item.sessionId)
+      known.set(item.sessionId, `session:${item.sessionId}`)
+    }
+    const indexes = await this.scanAll<MainConversationIndex>('main-conversation')
+    const items = []
+    for (const { value: index } of indexes) {
+      const main = this.mainFor({ instanceId: this.instanceId, conversationId: index.conversationId })
+      const binding = await main.open({ instanceId: this.instanceId, conversationId: index.conversationId })
+      if (!eligible.some(item => item.sessionId === binding.mainSessionId)) continue
+      items.push({ sessionId: binding.mainSessionId, conversationId: binding.conversationId, mainId: binding.mainId,
+        title: index.title, updatedAt: index.updatedAt })
+    }
+    return { items: items.sort((left, right) => right.updatedAt - left.updatedAt) }
+  }
+
+  /**
+   * Attach an ordinary native Session to a logical Main when it belongs to the
+   * product profile, the current authorized directory and no internal role.
+   */
+  async adoptMainSession(request: { instanceId: string; sessionId: string }) {
+    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+    }
+    if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
+    identifier(request.sessionId, 'sessionId')
+    const authorized = await this.authorizedMainSession(request.sessionId)
+    if (!authorized) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
+    const binding = await this.adoptSessionAsMain(request.sessionId)
+    return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
+  }
+
+  /** Attach one eligible ordinary Session to a new logical Main and index it once. */
+  private async adoptSessionAsMain(sessionId: string) {
+    const conversationId = `session:${sessionId}`
+    const main = this.mainFor({ instanceId: this.instanceId, conversationId })
+    const binding = await main.adopt({ instanceId: this.instanceId, conversationId, sessionId })
+    this.mainsById.set(binding.mainId, main)
+    this.mainsBySession.set(sessionId, { main, conversationId })
+    const existing = await this.storage.transaction(this.instanceId,
+      tx => tx.get<MainConversationIndex>('main-conversation', conversationId))
+    if (!existing) await this.saveMainConversationIndex(binding, 'Main conversation')
+    return binding
+  }
+
+  /** Resolve a physical Main Session to its logical product conversation. */
+  async mainForSession(sessionId: string) {
+    identifier(sessionId, 'sessionId')
+    const cached = this.mainsBySession.get(sessionId)
+    if (cached) return cached.main.open({ instanceId: this.instanceId, conversationId: cached.conversationId })
+    const link = await this.storage.transaction(this.instanceId,
+      tx => tx.get<{ conversationId: string }>('main-session-link', sessionId))
+    if (!link) return undefined
+    const main = this.mainFor({ instanceId: this.instanceId, conversationId: link.conversationId })
+    this.mainsBySession.set(sessionId, { main, conversationId: link.conversationId })
+    return main.open({ instanceId: this.instanceId, conversationId: link.conversationId })
+  }
+
+  /** Durable Main facts for one native Session, without reading its transcript. */
+  async getMainSession(request: { instanceId: string; sessionId: string }) {
+    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+    }
+    if (!this.sessions) return undefined
+    identifier(request.sessionId, 'sessionId')
+    const binding = await this.mainForSession(request.sessionId)
+    if (!binding) return undefined
+    return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
+  }
+
+  /** Whether a native Session is ordinary, current, and inside the authorized work directory. */
+  async authorizedMainSession(sessionId: string) {
+    if (!this.sessions) return false
+    const sessions = await this.sessions.listPersistedSessions()
+    const candidate = sessions.find(item => item.sessionId === sessionId)
+    if (!candidate || candidate.parentSessionId !== undefined || candidate.origin !== undefined) return false
+    const root = await this.authorizedWorkDirectory()
+    if (!root || candidate.cwd === undefined) return false
+    return candidate.cwd === root
+  }
+
+  private async authorizedWorkDirectory() {
+    if (!this.sessions) return undefined
+    const current = await this.storage.transaction(this.instanceId, tx => this.instanceDirectoryIn(tx))
+    if (!current) return this.sessions.defaultMainCwd
+    try { return this.directoryEnvironment(current.environmentId).config.root }
+    catch (error) {
+      if (error instanceof CoreError && error.code === 'ENVIRONMENT_DENIED') return undefined
+      throw error
+    }
   }
 
   async openMain(request: MainAddress) {

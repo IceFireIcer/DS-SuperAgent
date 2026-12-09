@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -211,7 +211,16 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   let current = binding
   let reads = 0
   native.provide('superagentSessionReader', controller)
-  await exposeMainSession(native, { dispatch: async () => { reads += 1; return current } })
+  await exposeMainSession(native, { dispatch: async (endpoint, payload) => {
+    if (endpoint === 'open') { reads += 1; return current }
+    if (endpoint === 'main-sessions') {
+      return { items: current.mainSessionMode === 'native' ? [{ sessionId: current.mainSessionId }] : [] }
+    }
+    if (endpoint === 'main-session-read') {
+      return payload.sessionId === current.mainSessionId ? current : undefined
+    }
+    assert.fail(`Unexpected host call: ${endpoint}`)
+  } })
   const readerFor = principal => native.extend({ invocation: { peer: { principal } } }).get('sessionController')
   const reader = readerFor({ kind: 'owner' })
   const remoteReader = readerFor({ kind: 'remote' })
@@ -271,6 +280,8 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
   const binding = await host.dispatch('open')
   const { mainSessionId } = binding
   const sessions = new Map([[mainSessionId, { sessionId: SessionId(mainSessionId), cwd: root }]])
+  const mains = new Map([[mainSessionId, binding]])
+  let mainCreatedCount = 0
   let createdCount = 0
   const controller = {
     async list() { return { items: [...sessions.values()] } },
@@ -301,6 +312,15 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
       assert.equal(payload.instanceId, instanceId)
       return { default: { root } }
     }
+    if (endpoint === 'main-sessions') return { items: [...mains.values()].map(main => ({ sessionId: main.mainSessionId })) }
+    if (endpoint === 'main-session-read') return mains.get(payload.sessionId)
+    if (endpoint === 'main-conversation-create') {
+      const sessionId = `main-created-${++mainCreatedCount}`
+      const main = { ...binding, mainSessionId: sessionId, mainSessionMode: 'native' }
+      mains.set(sessionId, main)
+      sessions.set(sessionId, { sessionId: SessionId(sessionId), cwd: root })
+      return { binding: main }
+    }
     assert.fail(`Unexpected host call: ${endpoint}`)
   } }
   await exposeMainSession(native, hostFacade, true)
@@ -323,11 +343,11 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
   await assert.rejects(reader.create({ cwd: join(root, 'outside') }), denied)
   await assert.rejects(reader.create({ sessionId: SessionId(mainSessionId) }), denied)
   const browserReader = readerFor(browserPeer)
-  await assert.rejects(browserReader.create({ workspaceId: workspace.id }), denied)
+  assert.equal((await browserReader.create({ workspaceId: workspace.id })).sessionId, 'main-created-1')
   await assert.rejects(browserReader.events({ address: { kind: 'session', sessionId: created.sessionId } }, signal), denied)
   await classic.dispatch('classic-close', { instanceId }, 'desktop-proof', desktopPeer)
-  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId])
-  await assert.rejects(reader.create({ workspaceId: workspace.id }), denied)
+  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId, 'main-created-1'])
+  assert.equal((await reader.create({ workspaceId: workspace.id })).sessionId, 'main-created-2')
 })
 
 test('Main follow keeps receiving frames while authorization or its consumer waits', async context => {
@@ -364,7 +384,8 @@ test('Main follow keeps receiving frames while authorization or its consumer wai
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
     } finally { closed.resolve() }
   } })
-  await exposeMainSession(native, { dispatch: async () => {
+  await exposeMainSession(native, { dispatch: async endpoint => {
+    if (endpoint === 'main-session-read') return binding
     reads++
     if (reads === 2) {
       checking.resolve()
@@ -398,4 +419,52 @@ test('Main follow keeps receiving frames while authorization or its consumer wai
   binding.mainSessionId = 'another-main'
   assert.equal((await revoked.next()).done, true)
   assert.equal(upstreamSignal.aborted, true)
+})
+
+test('ordinary product Sessions become Main conversations in place and only inside the authorized directory', async context => {
+  const temp = await realpath(tmpdir())
+  const root = await mkdtemp(join(temp, 'superagent-native-main-'))
+  const workspace = join(root, 'workspace')
+  const other = join(root, 'other')
+  await mkdir(workspace)
+  await mkdir(other)
+  await mkdir(join(root, 'state'))
+  const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Adoption must not call the model'))
+  let host
+  context.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await createProductHost(native, { databasePath: join(root, 'state', 'state.sqlite'), instanceId, actorId,
+    workspaceRoot: workspace, ...routes })
+  const binding = await host.dispatch('open')
+  assert.equal(binding.mainSessionMode, 'native')
+  assert.ok((await native.sessionPersistence.stat(SessionId(binding.mainSessionId)))?.header.cwd)
+
+  const seed = async (sessionId, cwd, extra = {}) => {
+    const handle = await native.agents.create({ sessionId: SessionId(sessionId), meta: { cwd, ...extra },
+      setup: (_scope, agent) => { agent.session.append('session/title', { title: sessionId, messageSeqs: [], source: { kind: 'user' } }) } })
+    await native.sessions.flush(handle.agent.session)
+    await handle.dispose()
+  }
+  await seed('native-eligible', workspace)
+  await seed('native-outside', other)
+  await seed('native-child', workspace, { parentSession: SessionId(binding.mainSessionId) })
+  await seed('native-subagent', workspace, { origin: 'subagent' })
+
+  const list = await host.dispatch('main-sessions', { instanceId })
+  assert.deepEqual(list.items.map(item => item.sessionId).sort(), [binding.mainSessionId, 'native-eligible'].sort())
+  const adopted = list.items.find(item => item.sessionId === 'native-eligible')
+  assert.ok(adopted?.conversationId && adopted.mainId)
+  assert.equal((await native.sessionPersistence.stat(SessionId('native-eligible'))).header.cwd, workspace)
+
+  const created = await host.dispatch('main-conversation-create', { instanceId })
+  assert.equal(created.binding.mainSessionMode, 'native')
+  assert.equal((await native.sessionPersistence.stat(SessionId(created.binding.mainSessionId))).header.cwd, workspace)
+  const after = await host.dispatch('main-sessions', { instanceId })
+  assert.deepEqual(after.items.map(item => item.sessionId).sort(),
+    [binding.mainSessionId, 'native-eligible', created.binding.mainSessionId].sort())
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-outside' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-subagent' }), { code: 'SOURCE_NOT_AUTHORIZED' })
 })
