@@ -468,3 +468,17 @@ test('ordinary product Sessions become Main conversations in place and only insi
   await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-outside' }), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-subagent' }), { code: 'SOURCE_NOT_AUTHORIZED' })
 })
+
+test('a Host without native Sessions refuses Main creation instead of a product-history-only Main', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-native-unavailable-'))
+  const storage = await SqliteStorage.open(join(root, 'state.sqlite'))
+  const engine = new Engine(storage, instanceId, { sourceInstanceId: 'product-desktop', actorId, allowedActorIds: [actorId] }, {})
+  context.after(async () => {
+    await storage.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  try {
+    await assert.rejects(engine.createMainConversation({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
+    await assert.rejects(engine.listMainSessions({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
+  } finally { await engine.shutdown() }
+})
