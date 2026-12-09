@@ -164,9 +164,13 @@ try {
   await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'prompt', args: {
     request: { requestId: 'forbidden-native', sessionId: binding.mainSessionId, mode: 'queue', content: [{ type: 'text', text: 'This must be refused.' }] },
   }, peer: ctx.connection.browserPeer }))
-  await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'create', args: {
+  const nativeCreated = await ctx.typertGateway.invoke({ namespace: 'session', method: 'create', args: {
     request: { cwd: workspace },
-  }, peer: ctx.connection.browserPeer }))
+  }, peer: ctx.connection.browserPeer })
+  assert.ok(nativeCreated.sessionId && nativeCreated.sessionId !== binding.mainSessionId,
+    'the native new-session action starts a new Main conversation')
+  assert.equal((await ctx.sessionPersistence.stat(nativeCreated.sessionId)).header.cwd, workspace,
+    'the created Main Session lives in the authorized workspace')
   await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'cancel', args: {
     request: { sessionId: binding.mainSessionId },
   }, peer: ctx.connection.browserPeer }))
@@ -183,7 +187,8 @@ try {
   const nativeHistory = await ctx.typertGateway.invoke({ namespace: 'session', method: 'events', args: { request: { address } }, peer: ctx.connection.browserPeer })
   assert.ok(nativeHistory.records.length > 0)
   const nativeCatalog = await ctx.typertGateway.invoke({ namespace: 'session', method: 'list', args: { _request: {} }, peer: ctx.connection.browserPeer })
-  assert.deepEqual(nativeCatalog.items.map(item => item.sessionId), [binding.mainSessionId])
+  assert.deepEqual(nativeCatalog.items.map(item => item.sessionId).sort(),
+    [binding.mainSessionId, nativeCreated.sessionId].sort())
   let history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId })
   if (history.messages.length !== 2 || history.messages[1].role !== 'main') throw new Error('Main did not produce a durable reply.')
   await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, commandId: 'profile-delegation', text: 'Create and verify two local notes independently.' })
