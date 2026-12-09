@@ -275,8 +275,9 @@ export class MainConversation {
   private async state(tx: AsyncTx): Promise<MainState> {
     const prior = await tx.get<MainState>('main-state', 'main')
     if (prior) {
-      if (!Number.isSafeInteger(prior.generation) || prior.generation < 0) {
-        const migrated = { ...prior, generation: 0 }
+      const generation = Number.isSafeInteger(prior.generation) && prior.generation >= 0 ? prior.generation : 0
+      if (prior.conversationId === undefined || prior.generation !== generation) {
+        const migrated = { ...prior, conversationId: this.conversationId, generation }
         await tx.replace('main-state', 'main', migrated)
         return migrated
       }

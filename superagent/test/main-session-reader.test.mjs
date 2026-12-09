@@ -13,6 +13,64 @@ const instanceId = 'personal'
 const actorId = 'alice'
 const routes = { main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
 
+test('a pre-navigation Main state starts the Host and retains its conversation across restart', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'superagent-main-navigation-upgrade-'))
+  const native = await nativeContext(join(root, 'sessions'), function* (request) {
+    const users = request.messages.filter(message => message.role === 'user')
+    yield* textResponse(users.length === 1 ? 'Earlier reply' : 'Continued with prior context')
+  })
+  const databasePath = join(root, 'state.sqlite')
+  const config = { databasePath, instanceId, actorId, ...routes }
+  let host
+  context.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await createProductHost(native, config)
+  const original = await host.dispatch('open')
+  await host.dispatch('send', { instanceId, commandId: 'before-navigation', text: 'Earlier message' })
+  const before = await host.dispatch('history', { instanceId })
+  await host.close()
+  host = undefined
+
+  const storage = await SqliteStorage.open(databasePath)
+  let legacy
+  try {
+    legacy = await storage.transaction(instanceId, async tx => {
+      const { conversationId, ...state } = await tx.get('main-state', 'main')
+      assert.equal(conversationId, 'main')
+      await tx.replace('main-state', 'main', state)
+      await tx.remove('main-conversation', 'main')
+      assert.deepEqual(await tx.get('main-state', 'main'), state)
+      assert.equal(await tx.get('main-conversation', 'main'), undefined)
+      return state
+    })
+  } finally { await storage.close() }
+
+  host = await createProductHost(native, config)
+  assert.deepEqual(await host.dispatch('open'), original)
+  assert.deepEqual((await host.dispatch('history', { instanceId })).messages, before.messages)
+  const conversations = await host.dispatch('main-conversations', { instanceId })
+  assert.deepEqual(conversations.items.map(item => [item.conversationId, item.mainId]), [['main', original.mainId]])
+  await host.close()
+  host = undefined
+
+  const migratedStorage = await SqliteStorage.open(databasePath)
+  try {
+    assert.deepEqual(await migratedStorage.transaction(instanceId, tx => tx.get('main-state', 'main')),
+      { ...legacy, conversationId: 'main' })
+  } finally { await migratedStorage.close() }
+
+  host = await createProductHost(native, config)
+  assert.deepEqual(await host.dispatch('open'), original)
+  await host.dispatch('send', { instanceId, commandId: 'after-navigation', text: 'Continue this conversation' })
+  const after = await host.dispatch('history', { instanceId })
+  assert.equal(after.mainSessionId, original.mainSessionId)
+  assert.deepEqual(after.messages.filter(message => message.role !== 'system').map(message => message.text),
+    ['Earlier message', 'Earlier reply', 'Continue this conversation', 'Continued with prior context'])
+})
+
 test('legacy Main upgrades at boot once and retains its transcript and model context', async context => {
   const temp = await realpath(tmpdir())
   const root = await mkdtemp(join(temp, 'superagent-legacy-main-'))
@@ -270,4 +328,74 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
   await classic.dispatch('classic-close', { instanceId }, 'desktop-proof', desktopPeer)
   assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId])
   await assert.rejects(reader.create({ workspaceId: workspace.id }), denied)
+})
+
+test('Main follow keeps receiving frames while authorization or its consumer waits', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-follow-'))
+  const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Reading must not call the model'))
+  const abort = new AbortController()
+  context.after(async () => {
+    abort.abort()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const binding = { mainSessionId: 'main-follow', mainSessionMode: 'native' }
+  const address = { kind: 'session', sessionId: binding.mainSessionId }
+  const authorization = Promise.withResolvers()
+  const checking = Promise.withResolvers()
+  const received = Promise.withResolvers()
+  const closed = Promise.withResolvers()
+  const frames = [
+    { type: 'snapshot', records: [], assistantStream: { revision: 0 } },
+    { type: 'assistant-stream', frame: { type: 'start', revision: 1, attemptId: 'attempt', turn: 1, step: 1, startedAfterSeq: 7 } },
+    { type: 'assistant-stream', frame: { type: 'chunk', revision: 2, attemptId: 'attempt', index: 0, time: 1,
+      chunk: { type: 'block-start', index: 0, blockType: 'text' } } },
+    { type: 'event', event: { type: 'assistant/message', seq: 8, time: 2, data: { turn: 1, step: 1 } } },
+    { type: 'assistant-stream', frame: { type: 'end', revision: 3, attemptId: 'attempt', index: 1,
+      outcome: { kind: 'committed', seq: 8, eventType: 'assistant/message' } } },
+  ]
+  let reads = 0
+  let upstreamSignal
+  native.provide('superagentSessionReader', { async *follow(_request, signal) {
+    upstreamSignal = signal
+    try {
+      for (const frame of frames) yield frame
+      received.resolve()
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    } finally { closed.resolve() }
+  } })
+  await exposeMainSession(native, { dispatch: async () => {
+    reads++
+    if (reads === 2) {
+      checking.resolve()
+      await authorization.promise
+    }
+    return binding
+  } })
+  const follow = native.get('sessionController').follow({ address, assistantStream: true }, abort.signal)
+  context.after(async () => {
+    authorization.resolve()
+    await follow.return()
+  })
+  const opening = follow.next()
+  await checking.promise
+  let timeout
+  try {
+    await Promise.race([received.promise, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Authorization blocked the upstream Main stream')), 1000)
+    })])
+  } finally { clearTimeout(timeout); authorization.resolve() }
+  assert.deepEqual((await opening).value, frames[0])
+  const actual = [frames[0]]
+  for (let index = 1; index < frames.length; index++) actual.push((await follow.next()).value)
+  assert.deepEqual(actual, frames)
+  await follow.return()
+  await closed.promise
+  assert.equal(upstreamSignal.aborted, true)
+
+  const revoked = native.get('sessionController').follow({ address, assistantStream: true }, abort.signal)
+  assert.deepEqual((await revoked.next()).value, frames[0])
+  binding.mainSessionId = 'another-main'
+  assert.equal((await revoked.next()).done, true)
+  assert.equal(upstreamSignal.aborted, true)
 })
