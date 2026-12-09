@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
-import type { SessionAddress, SessionCancelRequest, SessionControlFrame, SessionFollowRequest, SessionHistoryRecord, SessionListRequest,
+import type { SessionAddress, SessionCancelRequest, SessionControlFrame, SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord, SessionListRequest,
   SessionPageRequest, SessionPromptRequest, SessionProjectionsRequest, SessionRenameRequest, SessionSelectModelRequest,
   SessionCreateRequest, SessionCreateValue, SessionUpdateQueueRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -49,6 +49,28 @@ function mainHistoryRecord(record: SessionHistoryRecord): SessionHistoryRecord {
   } else if (!/^(?:main-update|main-continue|main-source-recovery):/u.test(id)) return record
   // Native clients resume by sequence. An ignorable event keeps that position without presenting the model's private input.
   return { type: 'event', event: { type: 'superagent/internal-input', seq: event.seq, time: event.time, ignorable: true, data: {} } }
+}
+
+function receiveMainFrames(controller: SessionReads, request: SessionFollowRequest, signal: AbortSignal) {
+  const lifetime = new AbortController()
+  const combined = AbortSignal.any([signal, lifetime.signal])
+  let receiving: Promise<void>
+  return new ReadableStream<SessionFollowFrame>({
+    start(output) {
+      // Drain DSH before authorization or transport backpressure lets a resumed Session's
+      // history catch-up overtake its queued assistant frames.
+      receiving = (async () => {
+        try {
+          for await (const frame of controller.follow(request, combined)) output.enqueue(frame)
+          output.close()
+        } catch (error) { output.error(error) }
+      })()
+    },
+    async cancel() {
+      lifetime.abort()
+      await receiving
+    },
+  })
 }
 
 export function exposeMainSession(context: Context, host: ProductHost, desktop = false) {
@@ -126,7 +148,7 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
           return
         }
         const sessionId = await check(request.address)
-        for await (const frame of controller.follow(request, signal)) {
+        for await (const frame of receiveMainFrames(controller, request, signal)) {
           const binding = await current()
           if (classicFor(this.ctx) || binding.mainSessionMode !== 'native' || sessionId !== binding.mainSessionId) return
           if (frame.type === 'snapshot') yield { ...frame, records: frame.records.map(mainHistoryRecord) }

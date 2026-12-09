@@ -329,3 +329,73 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
   assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId])
   await assert.rejects(reader.create({ workspaceId: workspace.id }), denied)
 })
+
+test('Main follow keeps receiving frames while authorization or its consumer waits', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-follow-'))
+  const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Reading must not call the model'))
+  const abort = new AbortController()
+  context.after(async () => {
+    abort.abort()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const binding = { mainSessionId: 'main-follow', mainSessionMode: 'native' }
+  const address = { kind: 'session', sessionId: binding.mainSessionId }
+  const authorization = Promise.withResolvers()
+  const checking = Promise.withResolvers()
+  const received = Promise.withResolvers()
+  const closed = Promise.withResolvers()
+  const frames = [
+    { type: 'snapshot', records: [], assistantStream: { revision: 0 } },
+    { type: 'assistant-stream', frame: { type: 'start', revision: 1, attemptId: 'attempt', turn: 1, step: 1, startedAfterSeq: 7 } },
+    { type: 'assistant-stream', frame: { type: 'chunk', revision: 2, attemptId: 'attempt', index: 0, time: 1,
+      chunk: { type: 'block-start', index: 0, blockType: 'text' } } },
+    { type: 'event', event: { type: 'assistant/message', seq: 8, time: 2, data: { turn: 1, step: 1 } } },
+    { type: 'assistant-stream', frame: { type: 'end', revision: 3, attemptId: 'attempt', index: 1,
+      outcome: { kind: 'committed', seq: 8, eventType: 'assistant/message' } } },
+  ]
+  let reads = 0
+  let upstreamSignal
+  native.provide('superagentSessionReader', { async *follow(_request, signal) {
+    upstreamSignal = signal
+    try {
+      for (const frame of frames) yield frame
+      received.resolve()
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    } finally { closed.resolve() }
+  } })
+  await exposeMainSession(native, { dispatch: async () => {
+    reads++
+    if (reads === 2) {
+      checking.resolve()
+      await authorization.promise
+    }
+    return binding
+  } })
+  const follow = native.get('sessionController').follow({ address, assistantStream: true }, abort.signal)
+  context.after(async () => {
+    authorization.resolve()
+    await follow.return()
+  })
+  const opening = follow.next()
+  await checking.promise
+  let timeout
+  try {
+    await Promise.race([received.promise, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Authorization blocked the upstream Main stream')), 1000)
+    })])
+  } finally { clearTimeout(timeout); authorization.resolve() }
+  assert.deepEqual((await opening).value, frames[0])
+  const actual = [frames[0]]
+  for (let index = 1; index < frames.length; index++) actual.push((await follow.next()).value)
+  assert.deepEqual(actual, frames)
+  await follow.return()
+  await closed.promise
+  assert.equal(upstreamSignal.aborted, true)
+
+  const revoked = native.get('sessionController').follow({ address, assistantStream: true }, abort.signal)
+  assert.deepEqual((await revoked.next()).value, frames[0])
+  binding.mainSessionId = 'another-main'
+  assert.equal((await revoked.next()).done, true)
+  assert.equal(upstreamSignal.aborted, true)
+})
