@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -8,10 +8,18 @@ import { createProductHost, Engine, NativeSessions } from '../dist/index.js'
 import { exposeMainSession } from '../dist/session-reader.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
+import { lastUserText } from './input-support.mjs'
 
 const instanceId = 'personal'
 const actorId = 'alice'
 const routes = { main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
+
+function* maxTokensResponse(text) {
+  yield { type: 'block-start', index: 0, blockType: 'text' }
+  yield { type: 'text-delta', index: 0, text }
+  yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+  yield { type: 'finish', reason: { kind: 'max-tokens' } }
+}
 
 test('a pre-navigation Main state starts the Host and retains its conversation across restart', async context => {
   const root = await mkdtemp(join(tmpdir(), 'superagent-main-navigation-upgrade-'))
@@ -74,6 +82,7 @@ test('a pre-navigation Main state starts the Host and retains its conversation a
 test('legacy Main upgrades at boot once and retains its transcript and model context', async context => {
   const temp = await realpath(tmpdir())
   const root = await mkdtemp(join(temp, 'superagent-legacy-main-'))
+  const workspace = await mkdtemp(join(temp, 'superagent-legacy-main-workspace-'))
   const native = await nativeContext(join(root, 'sessions'), function* (request) {
     const users = request.messages.filter(message => message.role === 'user')
     yield* textResponse(users.length === 1 ? 'Earlier reply' : 'Continued with prior context')
@@ -84,6 +93,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
     await native.fiber.dispose()
     assert.equal(dirname(await realpath(root)), temp)
     await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
   })
   const databasePath = join(root, 'state.sqlite')
   const storage = await SqliteStorage.open(databasePath)
@@ -107,7 +117,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
     finally { await handle.close() }
   }
   const originalLog = await readSession(id)
-  const config = { databasePath, instanceId, actorId, ...routes }
+  const config = { databasePath, workspaceRoot: workspace, instanceId, actorId, ...routes }
   const writer = await native.sessionPersistence.open(id, 'write')
   try {
     const busy = await createProductHost(native, config)
@@ -119,7 +129,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
     assert.deepEqual((await native.sessionPersistence.list()).map(snapshot => snapshot.header.id), [id])
   } finally { await writer.close() }
 
-  const migration = new NativeSessions(native, { ...routes, mainCwd: root })
+  const migration = new NativeSessions(native, { ...routes, mainCwd: workspace })
   let preparedId
   try {
     await assert.rejects(migration.upgradeLegacyMainSession(id, async childId => {
@@ -129,7 +139,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
   } finally { await migration.close() }
 
   const orphanWriter = await native.sessionPersistence.open(SessionId(preparedId), 'write')
-  const retry = new NativeSessions(native, { ...routes, mainCwd: root })
+  const retry = new NativeSessions(native, { ...routes, mainCwd: workspace })
   try {
     await assert.rejects(retry.upgradeLegacyMainSession(id, async () => {}), { code: 'MAIN_SESSION_UPGRADE_BUSY' })
   } finally {
@@ -142,7 +152,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
   assert.notEqual(upgraded.mainSessionId, id)
   assert.deepEqual(upgraded, { ...original, mainSessionId: preparedId, generation: original.generation + 1, mainSessionMode: 'native' })
   const child = await readSession(upgraded.mainSessionId)
-  assert.equal(child.header.cwd, root)
+  assert.equal(child.header.cwd, workspace)
   assert.equal(child.header.parentSession, id)
   assert.equal(child.inheritedEventCount, originalLog.events.length)
   assert.deepEqual(child.events.slice(0, child.inheritedEventCount), originalLog.events)
@@ -173,6 +183,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
 test('the reader uses a boot-provisioned Session and refuses legacy or unrelated Session reads', async context => {
   const temp = await realpath(tmpdir())
   const root = await mkdtemp(join(temp, 'superagent-main-reader-'))
+  const workspace = await mkdtemp(join(temp, 'superagent-main-reader-workspace-'))
   const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Session reads must not call the model'))
   let host
   context.after(async () => {
@@ -180,14 +191,15 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
     await native.fiber.dispose()
     assert.equal(dirname(await realpath(root)), temp)
     await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
   })
-  host = await createProductHost(native, { databasePath: join(root, 'state.sqlite'), instanceId, actorId, ...routes })
+  host = await createProductHost(native, { databasePath: join(root, 'state.sqlite'), workspaceRoot: workspace, instanceId, actorId, ...routes })
   const [initial] = await native.sessionPersistence.list()
   const binding = await host.dispatch('open')
   assert.equal(binding.mainSessionMode, 'native')
   const { mainSessionId } = binding
   assert.equal(initial.header.id, mainSessionId)
-  assert.equal(initial.header.cwd, root)
+  assert.equal(initial.header.cwd, workspace)
 
   const requests = []
   const input = (id, seq) => ({ type: 'event', event: { type: 'user/message', seq, time: seq, surfaceOp: 'append',
@@ -211,7 +223,16 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   let current = binding
   let reads = 0
   native.provide('superagentSessionReader', controller)
-  await exposeMainSession(native, { dispatch: async () => { reads += 1; return current } })
+  await exposeMainSession(native, { dispatch: async (endpoint, payload) => {
+    if (endpoint === 'open') { reads += 1; return current }
+    if (endpoint === 'main-sessions') {
+      return { items: current.mainSessionMode === 'native' ? [{ sessionId: current.mainSessionId }] : [] }
+    }
+    if (endpoint === 'main-session-read') {
+      return payload.sessionId === current.mainSessionId ? current : undefined
+    }
+    assert.fail(`Unexpected host call: ${endpoint}`)
+  } })
   const readerFor = principal => native.extend({ invocation: { peer: { principal } } }).get('sessionController')
   const reader = readerFor({ kind: 'owner' })
   const remoteReader = readerFor({ kind: 'remote' })
@@ -271,6 +292,8 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
   const binding = await host.dispatch('open')
   const { mainSessionId } = binding
   const sessions = new Map([[mainSessionId, { sessionId: SessionId(mainSessionId), cwd: root }]])
+  const mains = new Map([[mainSessionId, binding]])
+  let mainCreatedCount = 0
   let createdCount = 0
   const controller = {
     async list() { return { items: [...sessions.values()] } },
@@ -301,6 +324,15 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
       assert.equal(payload.instanceId, instanceId)
       return { default: { root } }
     }
+    if (endpoint === 'main-sessions') return { items: [...mains.values()].map(main => ({ sessionId: main.mainSessionId })) }
+    if (endpoint === 'main-session-read') return mains.get(payload.sessionId)
+    if (endpoint === 'main-conversation-create') {
+      const sessionId = `main-created-${++mainCreatedCount}`
+      const main = { ...binding, mainSessionId: sessionId, mainSessionMode: 'native' }
+      mains.set(sessionId, main)
+      sessions.set(sessionId, { sessionId: SessionId(sessionId), cwd: root })
+      return { binding: main }
+    }
     assert.fail(`Unexpected host call: ${endpoint}`)
   } }
   await exposeMainSession(native, hostFacade, true)
@@ -323,11 +355,11 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
   await assert.rejects(reader.create({ cwd: join(root, 'outside') }), denied)
   await assert.rejects(reader.create({ sessionId: SessionId(mainSessionId) }), denied)
   const browserReader = readerFor(browserPeer)
-  await assert.rejects(browserReader.create({ workspaceId: workspace.id }), denied)
+  assert.equal((await browserReader.create({ workspaceId: workspace.id })).sessionId, 'main-created-1')
   await assert.rejects(browserReader.events({ address: { kind: 'session', sessionId: created.sessionId } }, signal), denied)
   await classic.dispatch('classic-close', { instanceId }, 'desktop-proof', desktopPeer)
-  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId])
-  await assert.rejects(reader.create({ workspaceId: workspace.id }), denied)
+  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId, 'main-created-1'])
+  assert.equal((await reader.create({ workspaceId: workspace.id })).sessionId, 'main-created-2')
 })
 
 test('Main follow keeps receiving frames while authorization or its consumer waits', async context => {
@@ -364,7 +396,8 @@ test('Main follow keeps receiving frames while authorization or its consumer wai
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
     } finally { closed.resolve() }
   } })
-  await exposeMainSession(native, { dispatch: async () => {
+  await exposeMainSession(native, { dispatch: async endpoint => {
+    if (endpoint === 'main-session-read') return binding
     reads++
     if (reads === 2) {
       checking.resolve()
@@ -398,4 +431,151 @@ test('Main follow keeps receiving frames while authorization or its consumer wai
   binding.mainSessionId = 'another-main'
   assert.equal((await revoked.next()).done, true)
   assert.equal(upstreamSignal.aborted, true)
+})
+
+test('ordinary product Sessions become Main conversations in place and only inside the authorized directory', async context => {
+  const temp = await realpath(tmpdir())
+  const root = await mkdtemp(join(temp, 'superagent-native-main-'))
+  const workspace = join(root, 'workspace')
+  const other = join(root, 'other')
+  await mkdir(workspace)
+  await mkdir(other)
+  await mkdir(join(root, 'state'))
+  const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Adoption must not call the model'))
+  let host
+  context.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await createProductHost(native, { databasePath: join(root, 'state', 'state.sqlite'), instanceId, actorId,
+    workspaceRoot: workspace, ...routes })
+  const binding = await host.dispatch('open')
+  assert.equal(binding.mainSessionMode, 'native')
+  assert.ok((await native.sessionPersistence.stat(SessionId(binding.mainSessionId)))?.header.cwd)
+
+  const seed = async (sessionId, cwd, extra = {}) => {
+    const handle = await native.agents.create({ sessionId: SessionId(sessionId), meta: { cwd, ...extra },
+      setup: (_scope, agent) => { agent.session.append('session/title', { title: sessionId, messageSeqs: [], source: { kind: 'user' } }) } })
+    await native.sessions.flush(handle.agent.session)
+    await handle.dispose()
+  }
+  await seed('native-eligible', workspace)
+  await seed('native-outside', other)
+  await seed('native-child', workspace, { parentSession: SessionId(binding.mainSessionId) })
+  await seed('native-subagent', workspace, { origin: 'subagent' })
+  await seed(binding.routerSessionId, workspace)
+  await seed('native-ambiguous-child', workspace, { delegationDepth: 1 })
+  await seed('native-canonical', workspace + '/.')
+
+  const list = await host.dispatch('main-sessions', { instanceId })
+  assert.deepEqual(list.items.map(item => item.sessionId).sort(),
+    [binding.mainSessionId, 'native-eligible', 'native-canonical'].sort())
+  const adopted = list.items.find(item => item.sessionId === 'native-eligible')
+  assert.ok(adopted?.conversationId && adopted.mainId)
+  assert.equal((await native.sessionPersistence.stat(SessionId('native-eligible'))).header.cwd, workspace)
+
+  const created = await host.dispatch('main-conversation-create', { instanceId })
+  assert.equal(created.binding.mainSessionMode, 'native')
+  assert.equal((await native.sessionPersistence.stat(SessionId(created.binding.mainSessionId))).header.cwd, workspace)
+  assert.deepEqual(await host.dispatch('main-session-adopt', { instanceId, sessionId: created.binding.mainSessionId }), created.binding)
+  const after = await host.dispatch('main-sessions', { instanceId })
+  assert.deepEqual(after.items.map(item => item.sessionId).sort(),
+    [binding.mainSessionId, 'native-eligible', 'native-canonical', created.binding.mainSessionId].sort())
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-outside' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-subagent' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: binding.routerSessionId }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-ambiguous-child' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+})
+
+test('a Host without native Sessions refuses Main creation instead of a product-history-only Main', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-native-unavailable-'))
+  const storage = await SqliteStorage.open(join(root, 'state.sqlite'))
+  const engine = new Engine(storage, instanceId, { sourceInstanceId: 'product-desktop', actorId, allowedActorIds: [actorId] }, {})
+  context.after(async () => {
+    await storage.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  try {
+    await assert.rejects(engine.createMainConversation({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
+    await assert.rejects(engine.listMainSessions({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
+  } finally { await engine.shutdown() }
+})
+
+test('Main creation refuses missing native persistence or an unavailable authorized directory without partial product records', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-prerequisites-'))
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace)
+  await mkdir(join(root, 'state'))
+  const unavailablePersistence = await nativeContext(join(root, 'sessions-without-persistence'), () => assert.fail('Creation prerequisites must fail before model execution.'),
+    { persistence: false })
+  let persistenceHost
+  context.after(async () => {
+    await persistenceHost?.close()
+    await unavailablePersistence.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const persistenceDatabase = join(root, 'state', 'without-persistence.sqlite')
+  persistenceHost = await createProductHost(unavailablePersistence, { databasePath: persistenceDatabase, instanceId, actorId,
+    workspaceRoot: workspace, ...routes })
+  const persistenceBefore = await persistenceHost.dispatch('main-conversations', { instanceId })
+  await assert.rejects(persistenceHost.dispatch('main-conversation-create', { instanceId }), {
+    code: 'PERSISTENCE_REQUIRED', message: 'Native Session persistence is unavailable.',
+  })
+  assert.deepEqual(await persistenceHost.dispatch('main-conversations', { instanceId }), persistenceBefore)
+  await persistenceHost.close()
+  persistenceHost = undefined
+  assert.equal((await unavailablePersistence.get('sessionPersistence')?.list())?.length ?? 0, 0)
+
+  const noDirectoryNative = await nativeContext(join(root, 'sessions-no-directory'), () => assert.fail('Creation prerequisites must fail before model execution.'))
+  const noDirectoryDatabase = join(root, 'state', 'without-directory.sqlite')
+  let noDirectoryHost
+  context.after(async () => {
+    await noDirectoryHost?.close()
+    await noDirectoryNative.fiber.dispose()
+  })
+  noDirectoryHost = await createProductHost(noDirectoryNative, { databasePath: noDirectoryDatabase, instanceId, actorId, ...routes })
+  const noDirectoryBefore = await noDirectoryHost.dispatch('main-conversations', { instanceId })
+  await assert.rejects(noDirectoryHost.dispatch('main-conversation-create', { instanceId }), {
+    code: 'MAIN_SESSION_UNAVAILABLE', message: /authorized work directory/u,
+  })
+  assert.deepEqual(await noDirectoryHost.dispatch('main-conversations', { instanceId }), noDirectoryBefore)
+  await noDirectoryHost.close()
+  noDirectoryHost = undefined
+  assert.equal((await noDirectoryNative.get('sessionPersistence').list()).length, 0)
+})
+
+test('context rollover keeps one logical Main entry while history spans both Session generations', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-list-rollover-'))
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace)
+  await mkdir(join(root, 'state'))
+  const native = await nativeContext(join(root, 'sessions'), function* (request) {
+    if (request.model !== 'main') { yield* textResponse('unused'); return }
+    if (lastUserText(request) === 'Fill the main context.') { yield* maxTokensResponse('The context is full.'); return }
+    yield* textResponse('Hello from Main.')
+  })
+  let host
+  context.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await createProductHost(native, { databasePath: join(root, 'state', 'state.sqlite'), instanceId, actorId,
+    workspaceRoot: workspace, ...routes })
+  const first = await host.dispatch('open')
+  await host.dispatch('send', { instanceId, commandId: 'hello', text: 'Hello.' })
+  const rolled = await host.dispatch('send', { instanceId, commandId: 'fill', text: 'Fill the main context.' })
+  assert.equal(rolled.status, 'interrupted')
+  const second = await host.dispatch('open')
+  assert.equal(second.mainId, first.mainId)
+  assert.notEqual(second.mainSessionId, first.mainSessionId)
+  assert.equal(second.generation, first.generation + 1)
+  const list = await host.dispatch('main-sessions', { instanceId })
+  assert.deepEqual(list.items.map(item => item.sessionId), [second.mainSessionId])
+  assert.deepEqual((await host.dispatch('main-conversations', { instanceId })).items.map(item => item.conversationId), ['main'])
+  const history = await host.dispatch('history', { instanceId })
+  assert.equal(history.mainSessionId, second.mainSessionId)
+  assert.equal(history.mainRollover.previousSessionId, first.mainSessionId)
+  assert.equal(history.mainRollover.sessionId, second.mainSessionId)
 })

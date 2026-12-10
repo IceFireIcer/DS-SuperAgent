@@ -53,6 +53,19 @@ test('unsupported caller names are rejected before opening a Host or probing its
   assert.deepEqual(calls, [])
 })
 
+test('both Main conversation entry points reach the Host while unknown endpoints stay local', async () => {
+  const conversations = { items: [{ conversationId: 'main', mainId: 'main', title: 'Main conversation', createdAt: 0, updatedAt: 1 }] }
+  const created = { conversationId: 'second', mainId: 'second-main', title: 'New conversation', createdAt: 2, updatedAt: 2,
+    binding: { ...binding, conversationId: 'second', mainId: 'second-main' } }
+  const { productCall, calls } = fixture({ 'main-conversations': conversations, 'main-conversation-create': created })
+  assert.deepEqual(await productCall('main-conversations', { instanceId: binding.instanceId }), conversations)
+  assert.deepEqual(await productCall('main-conversation-create', { instanceId: binding.instanceId }), created)
+  assert.deepEqual(calls, [['main-conversations', { instanceId: binding.instanceId }, undefined],
+    ['main-conversation-create', { instanceId: binding.instanceId }, undefined]])
+  await assert.rejects(productCall('main-conversation-delete', { instanceId: binding.instanceId }), { code: 'UNAVAILABLE' })
+  assert.equal(calls.length, 2)
+})
+
 test('state, models, efforts, providers, provider-key, avatar and set-prefs project current settings', async () => {
   const data = new Map([['ds-bot:prefs', '{"theme":"mono"}']])
   const keys = []

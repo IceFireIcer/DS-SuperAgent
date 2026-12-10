@@ -75,4 +75,6 @@ test('the real ds-superagent profile boots Main and verifies delegated local wor
   assert.equal(report.observationWriteRejected, true)
   assert.equal(report.nativeSessionExportDenied, true)
   assert.equal(report.nativeSessionReferenceDenied, true)
+  assert.equal(report.adoptedExistingSessions, 2)
+  assert.equal(report.sessionAdoptionRestartVerified, true)
 })

@@ -239,7 +239,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
     if (!value?.provider || !value.model) return { provider: 'unconfigured', model: 'unconfigured' }
     return { provider: value.provider, model: value.model }
   }
-  const sessions = new NativeSessions(context, { main: route(config.main), mainCwd: config.workspaceRoot ?? stateRoot,
+  const sessions = new NativeSessions(context, { main: route(config.main),
+    ...(config.workspaceRoot === undefined ? {} : { mainCwd: config.workspaceRoot }),
     router: route(config.router), worker: route(config.worker), ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }) })
   const storage = config.postgres
     ? await PostgresStorage.open(config.postgres)
@@ -743,6 +744,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (payload.instanceId !== instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This request is outside the authorized Instance.')
         if (endpoint === 'main-conversations') return engine!.listMainConversations({ instanceId })
         if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId })
+        if (endpoint === 'main-sessions') return engine!.listMainSessions({ instanceId })
+        if (endpoint === 'main-session-adopt') return engine!.adoptMainSession({ instanceId, sessionId: payload.sessionId as string })
+        if (endpoint === 'main-session-read') return engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
         const imEndpoint = endpoint === 'im-accounts'
@@ -769,6 +773,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
               : endpoint === 'schedule-create' ? ['instanceId', 'commandId', 'title', 'text', 'timezone', 'when', 'target']
                 : endpoint === 'schedule-cancel' ? ['instanceId', 'commandId', 'ruleId']
                 : endpoint === 'main-conversations' || endpoint === 'main-conversation-create' ? ['instanceId']
+                  : endpoint === 'main-sessions' ? ['instanceId']
+                    : endpoint === 'main-session-adopt' || endpoint === 'main-session-read' ? ['instanceId', 'sessionId']
                 : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments']
                   : endpoint === 'execution-options' ? ['instanceId']
                     : endpoint === 'execution-policy-save' ? ['instanceId', 'commandId', 'expectedRevision', 'policy']

@@ -245,6 +245,8 @@ export class MainConversation {
   private closingTurn: Promise<void> | undefined
   private pendingTurns = 0
   private readonly turnControllers = new Map<string, AbortController>()
+  private allocation: Promise<string | undefined> | undefined
+  private allocatedSessionId: string | undefined
   constructor(private readonly baseStorage: Storage, private readonly instanceId: string, private readonly source: DesktopSource,
     private readonly sessions?: NativeSessions,
     private readonly prepare?: (sessionId: string) => Promise<{ profile: RoleProfile; revision: number }>,
@@ -253,7 +255,8 @@ export class MainConversation {
     private readonly attachments?: ProductAttachments,
     private readonly memoryTools: (binding: MainBinding) => NativeTool[] = () => [],
     private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>,
-    private readonly conversationId = 'main') {
+    private readonly conversationId = 'main',
+    private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>) {
     this.storage = conversationId === 'main' ? baseStorage : scopedMainStorage(baseStorage, conversationId)
   }
 
@@ -261,7 +264,8 @@ export class MainConversation {
     identifier(conversationId, 'conversationId')
     if (conversationId === this.conversationId) return this
     return new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
-      this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId)
+      this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId,
+      this.allocateSessionId)
   }
 
   private authorize(request: MainAddress) {
@@ -283,11 +287,41 @@ export class MainConversation {
       }
       return prior
     }
+    const allocated = this.allocatedSessionId ?? `main-session-${randomUUID()}`
     const initial: MainState = { instanceId: this.instanceId, conversationId: this.conversationId,
-      mainId: `main-${randomUUID()}`, mainSessionId: `main-session-${randomUUID()}`,
+      mainId: `main-${randomUUID()}`, mainSessionId: allocated,
       routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
     await tx.insert('main-state', 'main', initial)
+    await tx.insert('main-session-link', allocated, { sessionId: allocated, conversationId: this.conversationId,
+      mainId: initial.mainId, current: true, adopted: false, createdAt: Date.now() })
     return initial
+  }
+
+  /** A new logical Main cannot exist without a native DSH Session. */
+  private async allocate(conversationId: string) {
+    if (!this.allocateSessionId) {
+      return undefined
+    }
+    this.allocation ??= this.allocateSessionId(conversationId).finally(() => { this.allocation = undefined })
+    const sessionId = await this.allocation
+    if (!sessionId) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'DSH did not provide a native Session for this Main conversation.')
+    this.allocatedSessionId = sessionId
+    return sessionId
+  }
+
+  /** Allocate the native Session outside a storage transaction, before state can be written. */
+  private async prepareSession() {
+    if (!this.allocateSessionId) return
+    const prior = await this.storage.transaction(this.instanceId, tx => tx.get<MainState>('main-state', 'main'))
+    if (!prior) await this.allocate(this.conversationId)
+  }
+
+  /** A new Main cannot exist without a native Session; used by the explicit create path. */
+  async prepareNativeSession() {
+    if (!this.allocateSessionId) {
+      throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
+    }
+    await this.prepareSession()
   }
 
   private async healthHead(tx: AsyncTx): Promise<MainHealthHead> {
@@ -389,6 +423,39 @@ export class MainConversation {
     if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const { sequence: _sequence, activeCommand: _active, ...binding } = await this.state(tx)
+      return binding
+    })
+  }
+
+  /** Attach an existing ordinary DSH Session to a logical Main without copying its history. */
+  async adopt(request: MainAddress & { sessionId: string }): Promise<MainBinding> {
+    this.authorize(request)
+    identifier(request.sessionId, 'sessionId')
+    if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
+    return commandTransaction(this.storage, this.instanceId, async tx => {
+      const prior = await tx.get<MainState>('main-state', 'main')
+      if (prior) {
+        if (prior.mainSessionId === request.sessionId) {
+          const { sequence: _sequence, activeCommand: _active, ...binding } = prior
+          return binding
+        }
+        if (prior.generation !== 0 || prior.sequence !== 0) {
+          throw new CoreError('MAIN_SESSION_CONFLICT', 'This Main already has a different Session lineage.')
+        }
+        const adopted: MainState = { ...prior, mainSessionId: request.sessionId, sequence: 0 }
+        await tx.replace('main-state', 'main', adopted)
+        await tx.insert('main-session-link', request.sessionId, { sessionId: request.sessionId,
+          conversationId: this.conversationId, mainId: prior.mainId, current: true, adopted: true, createdAt: Date.now() })
+        const { sequence: _sequence, activeCommand: _active, ...binding } = adopted
+        return binding
+      }
+      const initial: MainState = { instanceId: this.instanceId, conversationId: this.conversationId,
+        mainId: `main-${randomUUID()}`, mainSessionId: request.sessionId,
+        routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
+      await tx.insert('main-state', 'main', initial)
+      await tx.insert('main-session-link', request.sessionId, { sessionId: request.sessionId,
+        conversationId: this.conversationId, mainId: initial.mainId, current: true, adopted: true, createdAt: Date.now() })
+      const { sequence: _sequence, activeCommand: _active, ...binding } = initial
       return binding
     })
   }
@@ -1113,6 +1180,9 @@ export class MainConversation {
       const stopping = await commandTransaction(this.storage, this.instanceId,
         tx => tx.get<MainTurnStop>('main-turn-stop', command.messageId))
       if (stopping) controller.abort()
+      // An adopted Session may still be finishing an ordinary DSH turn that began before this
+      // conversation became a product Main. Let it settle so two writers never share the Session.
+      await this.sessions!.pendingTurn?.(current.mainSessionId)
       const prepared = await this.prepare?.(current.mainSessionId)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
@@ -1242,6 +1312,11 @@ export class MainConversation {
       const { activeCommand: _active, ...settledState } = state
       await tx.replace('main-state', 'main', { ...settledState, mainSessionId: newSessionId,
         generation: record.generation, sequence })
+      const previous = await tx.get<{ current: boolean }>('main-session-link', state.mainSessionId)
+      if (previous) await tx.replace('main-session-link', state.mainSessionId, { ...previous, current: false })
+      const link = { sessionId: newSessionId, conversationId: this.conversationId, mainId: state.mainId,
+        current: true, adopted: false, createdAt: record.createdAt }
+      if (!await tx.replace('main-session-link', newSessionId, link)) await tx.insert('main-session-link', newSessionId, link)
       await settle(tx, record)
       return record
     })

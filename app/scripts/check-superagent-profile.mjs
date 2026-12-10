@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { createProductHost } from 'ds-superagent'
 import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, assertLocalBackupProfile, loadAppProfile } from '../src/profile.mjs'
 import { reconcileSuperagentProfile } from '../src/superagent-patch.mjs'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
@@ -28,7 +29,9 @@ const checkClassic = process.argv.includes('--check-classic')
 for (const name of Object.keys(process.env)) if (name.startsWith('DS_SUPERAGENT_') || name.startsWith('DSH_')) delete process.env[name]
 process.env.DSH_HOME = home
 if (checkClassic) process.env.DS_SUPERAGENT_APP = '1'
-const workspace = join(home, 'workspace')
+const workspacePath = join(home, 'workspace')
+mkdirSync(workspacePath, { recursive: true })
+const workspace = await realpath(workspacePath)
 process.env.DS_SUPERAGENT_WORKSPACE = workspace
 mkdirSync(join(home, 'profiles'), { recursive: true })
 const routePatch = join(home, 'profiles', 'superagent-mock-route.patch.yml')
@@ -164,9 +167,39 @@ try {
   await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'prompt', args: {
     request: { requestId: 'forbidden-native', sessionId: binding.mainSessionId, mode: 'queue', content: [{ type: 'text', text: 'This must be refused.' }] },
   }, peer: ctx.connection.browserPeer }))
-  await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'create', args: {
+  const nativeCreated = await ctx.typertGateway.invoke({ namespace: 'session', method: 'create', args: {
     request: { cwd: workspace },
-  }, peer: ctx.connection.browserPeer }))
+  }, peer: ctx.connection.browserPeer })
+  assert.ok(nativeCreated.sessionId && nativeCreated.sessionId !== binding.mainSessionId,
+    'the native new-session action starts a new Main conversation')
+  assert.equal((await ctx.sessionPersistence.stat(nativeCreated.sessionId)).header.cwd, workspace,
+    'the created Main Session lives in the authorized workspace')
+  const nativeMain = await ctx.superagentProduct.dispatch('main-session-read', { instanceId: binding.instanceId,
+    sessionId: nativeCreated.sessionId })
+  assert.ok(nativeMain?.conversationId && nativeMain.mainSessionId === nativeCreated.sessionId,
+    'the native Session is associated with its logical Main before accepting input')
+  const productCreated = await ctx.superagentProduct.dispatch('main-conversation-create', { instanceId: binding.instanceId })
+  assert.ok(productCreated.binding.mainSessionId && productCreated.binding.mainSessionId !== nativeCreated.sessionId,
+    'the existing new-conversation action allocates its own DSH-backed Main Session')
+  const productMain = await ctx.superagentProduct.dispatch('main-session-read', { instanceId: binding.instanceId,
+    sessionId: productCreated.binding.mainSessionId })
+  assert.equal(productMain?.mainSessionId, productCreated.binding.mainSessionId,
+    'the product-created Session retains its native DSH identity')
+  assert.equal(productMain.conversationId, productCreated.conversationId)
+  assert.equal(productMain.mainId, productCreated.mainId)
+  assert.equal(new Set([binding, nativeMain, productMain].map(main => main.routerSessionId)).size, 3)
+  for (const [{ conversationId, mainSessionId }, commandId, text] of [
+    [nativeMain, 'profile-native-main-input', 'Input through the native-created Main.'],
+    [productMain, 'profile-product-main-input', 'Input through the product-created Main.'],
+  ]) {
+    const result = await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, conversationId, commandId, text })
+    assert.equal(result.status, 'completed')
+    const history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId, conversationId })
+    assert.equal(result.mainSessionId, mainSessionId)
+    assert.equal(history.mainSessionId, mainSessionId)
+    assert.equal(history.messages.some(message => message.text === text), true,
+      'input is retained by the Main associated with the selected DSH Session')
+  }
   await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'cancel', args: {
     request: { sessionId: binding.mainSessionId },
   }, peer: ctx.connection.browserPeer }))
@@ -183,7 +216,8 @@ try {
   const nativeHistory = await ctx.typertGateway.invoke({ namespace: 'session', method: 'events', args: { request: { address } }, peer: ctx.connection.browserPeer })
   assert.ok(nativeHistory.records.length > 0)
   const nativeCatalog = await ctx.typertGateway.invoke({ namespace: 'session', method: 'list', args: { _request: {} }, peer: ctx.connection.browserPeer })
-  assert.deepEqual(nativeCatalog.items.map(item => item.sessionId), [binding.mainSessionId])
+  assert.deepEqual(nativeCatalog.items.map(item => item.sessionId).sort(),
+    [binding.mainSessionId, nativeCreated.sessionId, productCreated.binding.mainSessionId].sort())
   let history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId })
   if (history.messages.length !== 2 || history.messages[1].role !== 'main') throw new Error('Main did not produce a durable reply.')
   await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, commandId: 'profile-delegation', text: 'Create and verify two local notes independently.' })
@@ -434,10 +468,122 @@ try {
     assert.ok(await completeProductRestore({ home }))
     log('Verified product backup, restore and public profile restart with the original work history, stop and schedule authorization.')
   }
+  const profileContext = application.ctx
+  const unavailableInstance = 'profile-without-work-directory'
+  const unavailableHost = await createProductHost(profileContext, { databasePath: join(sandbox, 'without-work-directory.sqlite'),
+    instanceId: unavailableInstance, actorId: 'profile-check', main: { provider: 'mock', model: 'main' },
+    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  try {
+    const before = await unavailableHost.dispatch('main-conversations', { instanceId: unavailableInstance })
+    const nativeBefore = (await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort()
+    await assert.rejects(unavailableHost.dispatch('main-conversation-create', { instanceId: unavailableInstance }), {
+      code: 'MAIN_SESSION_UNAVAILABLE', message: /authorized work directory/u,
+    })
+    assert.deepEqual(await unavailableHost.dispatch('main-conversations', { instanceId: unavailableInstance }), before,
+      'unavailable creation leaves the product Main index unchanged')
+    assert.deepEqual((await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort(), nativeBefore,
+      'unavailable creation leaves native DSH Session persistence unchanged')
+  } finally { await unavailableHost.close() }
+  const noPersistenceContext = new Proxy(profileContext, { get(target, property, receiver) {
+    if (property === 'get') return name => name === 'sessionPersistence' ? undefined : target.get(name)
+    const value = Reflect.get(target, property, receiver)
+    return typeof value === 'function' ? value.bind(target) : value
+  } })
+  const persistenceInstance = 'profile-without-session-persistence'
+  const persistenceState = join(home, 'without-session-persistence-state')
+  mkdirSync(persistenceState, { recursive: true })
+  const persistenceHost = await createProductHost(noPersistenceContext, { databasePath: join(persistenceState, 'state.sqlite'),
+    instanceId: persistenceInstance, actorId: 'profile-check', workspaceRoot: workspace,
+    main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  try {
+    const before = await persistenceHost.dispatch('main-conversations', { instanceId: persistenceInstance })
+    const nativeBefore = (await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort()
+    await assert.rejects(persistenceHost.dispatch('main-conversation-create', { instanceId: persistenceInstance }), {
+      code: 'PERSISTENCE_REQUIRED', message: 'Native Session persistence is unavailable.',
+    })
+    assert.deepEqual(await persistenceHost.dispatch('main-conversations', { instanceId: persistenceInstance }), before,
+      'missing native persistence leaves the product Main index unchanged')
+    assert.deepEqual((await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort(), nativeBefore,
+      'missing native persistence leaves DSH Session persistence unchanged')
+  } finally { await persistenceHost.close() }
+  const { instanceId } = binding
+  const adoptionHost = application.ctx.superagentProduct
+  const adoptionOwner = await adoptionHost.dispatch('main-conversation-create', { instanceId })
+  const sessionVersion = (await profileContext.sessionPersistence.stat(binding.mainSessionId)).header.version
+  const seedAdoptionSession = async (id, meta) => {
+    const handle = await profileContext.sessionPersistence.create({ id, version: sessionVersion, createdAt: Date.now(), isSeeded: false, ...meta })
+    try {
+      await handle.append([
+        { type: 'user/message', seq: 0, time: 1, surfaceOp: 'append', data: { id: `${id}-message`, role: 'user',
+          content: [{ type: 'text', text: 'Keep this original conversation.' }], source: { kind: 'user' } } },
+        { type: 'session/title', seq: 1, time: 2, data: { title: id, messageSeqs: [], source: { kind: 'user' } } },
+      ])
+      await handle.flush()
+    } finally { await handle.close() }
+  }
+  const adoptionCases = [
+    ['profile-adopt-ordinary', { cwd: workspace }],
+    ['profile-adopt-canonical', { cwd: workspace + '/.' }],
+    ['profile-adopt-outside', { cwd: sandbox }],
+    ['profile-adopt-unknown', {}],
+    ['profile-adopt-child', { cwd: workspace, parentSession: binding.mainSessionId }],
+    ['profile-adopt-origin', { cwd: workspace, origin: 'subagent' }],
+    ['profile-adopt-depth', { cwd: workspace, delegationDepth: 1 }],
+    [adoptionOwner.binding.routerSessionId, { cwd: workspace }],
+  ]
+  for (const [id, meta] of adoptionCases) await seedAdoptionSession(id, meta)
+  const snapshotSession = async (context, id) => {
+    const handle = await context.sessionPersistence.open(id, 'read')
+    try { return { header: handle.header, events: (await handle.read()).events } }
+    finally { await handle.close() }
+  }
+  const originalSessions = new Map()
+  for (const [id] of adoptionCases) originalSessions.set(id, await snapshotSession(profileContext, id))
+  const eligibleIds = adoptionCases.slice(0, 2).map(([id]) => id)
+  const excludedIds = [...adoptionCases.slice(2).map(([id]) => id),
+    ...observations.items.filter(item => item.role === 'worker').map(item => item.sessionId).filter(Boolean)]
+  const nativeAdoptionList = context => context.typertGateway.invoke({ namespace: 'session', method: 'list',
+    args: { _request: {} }, peer: context.connection.browserPeer })
+  const nativeDiscovered = await nativeAdoptionList(profileContext)
+  const discovered = await adoptionHost.dispatch('main-sessions', { instanceId })
+  const adoptedBindings = new Map()
+  for (const id of eligibleIds) {
+    assert.equal(discovered.items.filter(item => item.sessionId === id).length, 1)
+    assert.equal(nativeDiscovered.items.filter(item => item.sessionId === id).length, 1)
+    const adopted = await adoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id })
+    assert.equal(adopted.mainSessionId, id)
+    assert.ok(adopted.routerSessionId)
+    assert.notEqual(adopted.routerSessionId, id)
+    adoptedBindings.set(id, adopted)
+    const reader = await profileContext.typertGateway.invoke({ namespace: 'session', method: 'events',
+      args: { request: { address: { kind: 'session', sessionId: id } } }, peer: profileContext.connection.browserPeer })
+    assert.equal(reader.records.find(record => record.event?.data?.id === `${id}-message`)?.event.data.content[0].text,
+      'Keep this original conversation.')
+  }
+  for (const id of excludedIds) {
+    assert.ok(!discovered.items.some(item => item.sessionId === id), id)
+    assert.ok(!nativeDiscovered.items.some(item => item.sessionId === id), id)
+    await assert.rejects(adoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  }
+  assert.deepEqual(await adoptionHost.dispatch('main-sessions', { instanceId }), discovered)
+  for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(profileContext, id), snapshot)
+  await application.shutdown.shutdown(0)
+  application = undefined
+  application = await boot()
+  const restartedAdoptionHost = application.ctx.superagentProduct
+  assert.deepEqual((await nativeAdoptionList(application.ctx)).items.map(item => item.sessionId).sort(),
+    nativeDiscovered.items.map(item => item.sessionId).sort())
+  assert.deepEqual(await restartedAdoptionHost.dispatch('main-sessions', { instanceId }), discovered)
+  for (const [id, adopted] of adoptedBindings) {
+    assert.deepEqual(await restartedAdoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), adopted)
+  }
+  for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(application.ctx, id), snapshot)
+  log('Verified in-place ordinary Session adoption, internal and ambiguous Session exclusion, unchanged DSH events and stable identities after profile restart.')
   console.log(JSON.stringify({ profile: SUPERAGENT_PROFILE, home, services, messages: history.messages.filter(message => !message.id.startsWith('reply:main-update:')).length,
     localWorkStatus: history.works.every(work => work.status === 'success') ? 'success' : 'failed', localWorkItems: history.works.length,
     observationItems: observations.items.length, observationHistoryEvents: observationHistory.events.length, observationWriteRejected: true,
-    nativeSessionAccessDenied: true, nativeSessionExportDenied: true, nativeSessionReferenceDenied: true }))
+    nativeSessionAccessDenied: true, nativeSessionExportDenied: true, nativeSessionReferenceDenied: true,
+    adoptedExistingSessions: adoptedBindings.size, sessionAdoptionRestartVerified: true }))
 } finally {
   try { await application?.shutdown?.shutdown?.(0) } catch {}
   rmSync(sandbox, { recursive: true, force: true })
