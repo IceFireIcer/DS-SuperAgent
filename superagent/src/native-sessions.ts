@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment'
 import { createHash, randomUUID } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
@@ -208,13 +209,15 @@ export class NativeSessions {
   async listPersistedSessions() {
     const persistence = this.context.get('sessionPersistence')
     if (!persistence) return []
-    return (await persistence.list()).map(snapshot => ({
+    return Promise.all((await persistence.list()).map(async snapshot => ({
       sessionId: String(snapshot.header.id),
-      ...(snapshot.header.cwd === undefined ? {} : { cwd: snapshot.header.cwd }),
+      ...(snapshot.header.cwd === undefined ? {} : { cwd: await realpath(snapshot.header.cwd).catch(() => undefined) }),
       ...(snapshot.header.parentSession === undefined ? {} : { parentSessionId: String(snapshot.header.parentSession) }),
       ...(snapshot.header.origin === undefined ? {} : { origin: snapshot.header.origin }),
+      ...(snapshot.header.delegationDepth === undefined ? {} : { delegationDepth: snapshot.header.delegationDepth }),
+      ...(snapshot.formatStatus === undefined ? {} : { formatStatus: snapshot.formatStatus }),
       ...(snapshot.eventCount === undefined ? {} : { eventCount: snapshot.eventCount }),
-    }))
+    })))
   }
 
   async mainSessionMode(sessionId: string): Promise<'native' | 'product-history'> {

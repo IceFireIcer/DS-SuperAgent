@@ -1718,6 +1718,7 @@ export class Engine {
         records.push(...page.items.map(item => ({ id: item.id, value: item.value })))
         if (!page.cursor) break
         after = page.cursor
+        if (pageCount === 99) throw new CoreError('MAIN_SESSION_BUDGET', 'Session ownership records exceed their 10000-entry budget.')
       }
       return records
     })
@@ -1809,12 +1810,12 @@ export class Engine {
     if (!root) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'No authorized work directory is available for a Main conversation.')
     const linked = await this.scanAll<{ sessionId: string; conversationId: string }>('main-session-link')
     const known = new Map(linked.map(item => [item.value.sessionId, item.value.conversationId]))
-    const internal = await this.scanAll<{ role?: string }>('session')
-    const internalIds = new Set(internal.filter(item => item.value.role !== 'main').map(item => item.id))
+    const internalIds = await this.internalSessionIds()
     const persisted = await this.sessions.listPersistedSessions()
     const persistedById = new Map(persisted.map(item => [item.sessionId, item]))
     const eligible = persisted.filter(item => item.cwd === root && item.parentSessionId === undefined
-      && item.origin === undefined && !internalIds.has(item.sessionId))
+      && item.origin === undefined && (item.delegationDepth ?? 0) === 0
+      && item.formatStatus !== 'migration-required' && !internalIds.has(item.sessionId))
     for (const item of eligible) {
       if (known.has(item.sessionId)) continue
       await this.adoptSessionAsMain(item.sessionId)
@@ -1828,11 +1829,23 @@ export class Engine {
       // A logical Main keeps one list entry across rollover: its current Session may be a fork
       // child of the previous generation, which must stay visible even though it is a child.
       const current = persistedById.get(binding.mainSessionId)
-      if (!current || current.cwd !== root || internalIds.has(current.sessionId)) continue
+      if (!current || current.cwd !== root || current.origin !== undefined || (current.delegationDepth ?? 0) !== 0
+        || current.formatStatus === 'migration-required' || internalIds.has(current.sessionId)) continue
       items.push({ sessionId: binding.mainSessionId, conversationId: binding.conversationId, mainId: binding.mainId,
         title: index.title, updatedAt: index.updatedAt })
     }
     return { items: items.sort((left, right) => right.updatedAt - left.updatedAt) }
+  }
+
+  private async internalSessionIds() {
+    const internal = await this.scanAll<{ role?: string }>('session')
+    const ids = new Set(internal.filter(item => item.value.role !== 'main').map(item => item.id))
+    for (const { value } of await this.scanAll<{ routerSessionId: string }>('main-state')) ids.add(value.routerSessionId)
+    for (const { value } of await this.scanAll<{ sessionId: string }>('assignment')) ids.add(value.sessionId)
+    for (const { value } of await this.scanAll<RoleConfigUse>('role-config-use')) {
+      if (value.role !== 'main') ids.add(value.sessionId)
+    }
+    return ids
   }
 
   /**
@@ -1847,7 +1860,10 @@ export class Engine {
     identifier(request.sessionId, 'sessionId')
     const authorized = await this.authorizedMainSession(request.sessionId)
     if (!authorized) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
-    const binding = await this.adoptSessionAsMain(request.sessionId)
+    const binding = await this.mainForSession(request.sessionId) ?? await this.adoptSessionAsMain(request.sessionId)
+    if (binding.mainSessionId !== request.sessionId) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session belongs to an earlier Main generation.')
+    }
     return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
   }
 
@@ -1894,7 +1910,9 @@ export class Engine {
     if (!this.sessions) return false
     const sessions = await this.sessions.listPersistedSessions()
     const candidate = sessions.find(item => item.sessionId === sessionId)
-    if (!candidate || candidate.parentSessionId !== undefined || candidate.origin !== undefined) return false
+    if (!candidate || candidate.parentSessionId !== undefined || candidate.origin !== undefined
+      || (candidate.delegationDepth ?? 0) !== 0 || candidate.formatStatus === 'migration-required'
+      || (await this.internalSessionIds()).has(sessionId)) return false
     const root = await this.authorizedWorkDirectory()
     if (!root || candidate.cwd === undefined) return false
     return candidate.cwd === root

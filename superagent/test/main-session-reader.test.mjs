@@ -464,9 +464,13 @@ test('ordinary product Sessions become Main conversations in place and only insi
   await seed('native-outside', other)
   await seed('native-child', workspace, { parentSession: SessionId(binding.mainSessionId) })
   await seed('native-subagent', workspace, { origin: 'subagent' })
+  await seed(binding.routerSessionId, workspace)
+  await seed('native-ambiguous-child', workspace, { delegationDepth: 1 })
+  await seed('native-canonical', workspace + '/.')
 
   const list = await host.dispatch('main-sessions', { instanceId })
-  assert.deepEqual(list.items.map(item => item.sessionId).sort(), [binding.mainSessionId, 'native-eligible'].sort())
+  assert.deepEqual(list.items.map(item => item.sessionId).sort(),
+    [binding.mainSessionId, 'native-eligible', 'native-canonical'].sort())
   const adopted = list.items.find(item => item.sessionId === 'native-eligible')
   assert.ok(adopted?.conversationId && adopted.mainId)
   assert.equal((await native.sessionPersistence.stat(SessionId('native-eligible'))).header.cwd, workspace)
@@ -474,11 +478,14 @@ test('ordinary product Sessions become Main conversations in place and only insi
   const created = await host.dispatch('main-conversation-create', { instanceId })
   assert.equal(created.binding.mainSessionMode, 'native')
   assert.equal((await native.sessionPersistence.stat(SessionId(created.binding.mainSessionId))).header.cwd, workspace)
+  assert.deepEqual(await host.dispatch('main-session-adopt', { instanceId, sessionId: created.binding.mainSessionId }), created.binding)
   const after = await host.dispatch('main-sessions', { instanceId })
   assert.deepEqual(after.items.map(item => item.sessionId).sort(),
-    [binding.mainSessionId, 'native-eligible', created.binding.mainSessionId].sort())
+    [binding.mainSessionId, 'native-eligible', 'native-canonical', created.binding.mainSessionId].sort())
   await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-outside' }), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-subagent' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: binding.routerSessionId }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-ambiguous-child' }), { code: 'SOURCE_NOT_AUTHORIZED' })
 })
 
 test('a Host without native Sessions refuses Main creation instead of a product-history-only Main', async context => {

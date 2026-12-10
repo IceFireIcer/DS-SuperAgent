@@ -506,10 +506,84 @@ try {
     assert.deepEqual((await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort(), nativeBefore,
       'missing native persistence leaves DSH Session persistence unchanged')
   } finally { await persistenceHost.close() }
+  const { instanceId } = binding
+  const adoptionHost = application.ctx.superagentProduct
+  const adoptionOwner = await adoptionHost.dispatch('main-conversation-create', { instanceId })
+  const sessionVersion = (await profileContext.sessionPersistence.stat(binding.mainSessionId)).header.version
+  const seedAdoptionSession = async (id, meta) => {
+    const handle = await profileContext.sessionPersistence.create({ id, version: sessionVersion, createdAt: Date.now(), isSeeded: false, ...meta })
+    try {
+      await handle.append([
+        { type: 'user/message', seq: 0, time: 1, surfaceOp: 'append', data: { id: `${id}-message`, role: 'user',
+          content: [{ type: 'text', text: 'Keep this original conversation.' }], source: { kind: 'user' } } },
+        { type: 'session/title', seq: 1, time: 2, data: { title: id, messageSeqs: [], source: { kind: 'user' } } },
+      ])
+      await handle.flush()
+    } finally { await handle.close() }
+  }
+  const adoptionCases = [
+    ['profile-adopt-ordinary', { cwd: workspace }],
+    ['profile-adopt-canonical', { cwd: workspace + '/.' }],
+    ['profile-adopt-outside', { cwd: sandbox }],
+    ['profile-adopt-unknown', {}],
+    ['profile-adopt-child', { cwd: workspace, parentSession: binding.mainSessionId }],
+    ['profile-adopt-origin', { cwd: workspace, origin: 'subagent' }],
+    ['profile-adopt-depth', { cwd: workspace, delegationDepth: 1 }],
+    [adoptionOwner.binding.routerSessionId, { cwd: workspace }],
+  ]
+  for (const [id, meta] of adoptionCases) await seedAdoptionSession(id, meta)
+  const snapshotSession = async (context, id) => {
+    const handle = await context.sessionPersistence.open(id, 'read')
+    try { return { header: handle.header, events: (await handle.read()).events } }
+    finally { await handle.close() }
+  }
+  const originalSessions = new Map()
+  for (const [id] of adoptionCases) originalSessions.set(id, await snapshotSession(profileContext, id))
+  const eligibleIds = adoptionCases.slice(0, 2).map(([id]) => id)
+  const excludedIds = [...adoptionCases.slice(2).map(([id]) => id),
+    ...observations.items.filter(item => item.role === 'worker').map(item => item.sessionId).filter(Boolean)]
+  const nativeAdoptionList = context => context.typertGateway.invoke({ namespace: 'session', method: 'list',
+    args: { _request: {} }, peer: context.connection.browserPeer })
+  const nativeDiscovered = await nativeAdoptionList(profileContext)
+  const discovered = await adoptionHost.dispatch('main-sessions', { instanceId })
+  const adoptedBindings = new Map()
+  for (const id of eligibleIds) {
+    assert.equal(discovered.items.filter(item => item.sessionId === id).length, 1)
+    assert.equal(nativeDiscovered.items.filter(item => item.sessionId === id).length, 1)
+    const adopted = await adoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id })
+    assert.equal(adopted.mainSessionId, id)
+    assert.ok(adopted.routerSessionId)
+    assert.notEqual(adopted.routerSessionId, id)
+    adoptedBindings.set(id, adopted)
+    const reader = await profileContext.typertGateway.invoke({ namespace: 'session', method: 'events',
+      args: { request: { address: { kind: 'session', sessionId: id } } }, peer: profileContext.connection.browserPeer })
+    assert.equal(reader.records.find(record => record.event?.data?.id === `${id}-message`)?.event.data.content[0].text,
+      'Keep this original conversation.')
+  }
+  for (const id of excludedIds) {
+    assert.ok(!discovered.items.some(item => item.sessionId === id), id)
+    assert.ok(!nativeDiscovered.items.some(item => item.sessionId === id), id)
+    await assert.rejects(adoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  }
+  assert.deepEqual(await adoptionHost.dispatch('main-sessions', { instanceId }), discovered)
+  for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(profileContext, id), snapshot)
+  await application.shutdown.shutdown(0)
+  application = undefined
+  application = await boot()
+  const restartedAdoptionHost = application.ctx.superagentProduct
+  assert.deepEqual((await nativeAdoptionList(application.ctx)).items.map(item => item.sessionId).sort(),
+    nativeDiscovered.items.map(item => item.sessionId).sort())
+  assert.deepEqual(await restartedAdoptionHost.dispatch('main-sessions', { instanceId }), discovered)
+  for (const [id, adopted] of adoptedBindings) {
+    assert.deepEqual(await restartedAdoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), adopted)
+  }
+  for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(application.ctx, id), snapshot)
+  log('Verified in-place ordinary Session adoption, internal and ambiguous Session exclusion, unchanged DSH events and stable identities after profile restart.')
   console.log(JSON.stringify({ profile: SUPERAGENT_PROFILE, home, services, messages: history.messages.filter(message => !message.id.startsWith('reply:main-update:')).length,
     localWorkStatus: history.works.every(work => work.status === 'success') ? 'success' : 'failed', localWorkItems: history.works.length,
     observationItems: observations.items.length, observationHistoryEvents: observationHistory.events.length, observationWriteRejected: true,
-    nativeSessionAccessDenied: true, nativeSessionExportDenied: true, nativeSessionReferenceDenied: true }))
+    nativeSessionAccessDenied: true, nativeSessionExportDenied: true, nativeSessionReferenceDenied: true,
+    adoptedExistingSessions: adoptedBindings.size, sessionAdoptionRestartVerified: true }))
 } finally {
   try { await application?.shutdown?.shutdown?.(0) } catch {}
   rmSync(sandbox, { recursive: true, force: true })
