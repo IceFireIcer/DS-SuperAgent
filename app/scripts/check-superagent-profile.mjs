@@ -29,7 +29,9 @@ const checkClassic = process.argv.includes('--check-classic')
 for (const name of Object.keys(process.env)) if (name.startsWith('DS_SUPERAGENT_') || name.startsWith('DSH_')) delete process.env[name]
 process.env.DSH_HOME = home
 if (checkClassic) process.env.DS_SUPERAGENT_APP = '1'
-const workspace = join(home, 'workspace')
+const workspacePath = join(home, 'workspace')
+mkdirSync(workspacePath, { recursive: true })
+const workspace = await realpath(workspacePath)
 process.env.DS_SUPERAGENT_WORKSPACE = workspace
 mkdirSync(join(home, 'profiles'), { recursive: true })
 const routePatch = join(home, 'profiles', 'superagent-mock-route.patch.yml')
@@ -170,7 +172,7 @@ try {
   }, peer: ctx.connection.browserPeer })
   assert.ok(nativeCreated.sessionId && nativeCreated.sessionId !== binding.mainSessionId,
     'the native new-session action starts a new Main conversation')
-  assert.equal(await realpath((await ctx.sessionPersistence.stat(nativeCreated.sessionId)).header.cwd), await realpath(workspace),
+  assert.equal((await ctx.sessionPersistence.stat(nativeCreated.sessionId)).header.cwd, workspace,
     'the created Main Session lives in the authorized workspace')
   const nativeMain = await ctx.superagentProduct.dispatch('main-session-read', { instanceId: binding.instanceId,
     sessionId: nativeCreated.sessionId })
@@ -183,14 +185,18 @@ try {
     sessionId: productCreated.binding.mainSessionId })
   assert.equal(productMain?.mainSessionId, productCreated.binding.mainSessionId,
     'the product-created Session retains its native DSH identity')
-  for (const [conversationId, commandId, text] of [
-    [nativeMain.conversationId, 'profile-native-main-input', 'Input through the native-created Main.'],
-    [productMain.conversationId, 'profile-product-main-input', 'Input through the product-created Main.'],
+  assert.equal(productMain.conversationId, productCreated.conversationId)
+  assert.equal(productMain.mainId, productCreated.mainId)
+  assert.equal(new Set([binding, nativeMain, productMain].map(main => main.routerSessionId)).size, 3)
+  for (const [{ conversationId, mainSessionId }, commandId, text] of [
+    [nativeMain, 'profile-native-main-input', 'Input through the native-created Main.'],
+    [productMain, 'profile-product-main-input', 'Input through the product-created Main.'],
   ]) {
     const result = await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, conversationId, commandId, text })
     assert.equal(result.status, 'completed')
     const history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId, conversationId })
-    assert.equal(history.mainSessionId, result.mainSessionId)
+    assert.equal(result.mainSessionId, mainSessionId)
+    assert.equal(history.mainSessionId, mainSessionId)
     assert.equal(history.messages.some(message => message.text === text), true,
       'input is retained by the Main associated with the selected DSH Session')
   }
@@ -211,7 +217,7 @@ try {
   assert.ok(nativeHistory.records.length > 0)
   const nativeCatalog = await ctx.typertGateway.invoke({ namespace: 'session', method: 'list', args: { _request: {} }, peer: ctx.connection.browserPeer })
   assert.deepEqual(nativeCatalog.items.map(item => item.sessionId).sort(),
-    [nativeCreated.sessionId, productCreated.binding.mainSessionId].sort())
+    [binding.mainSessionId, nativeCreated.sessionId, productCreated.binding.mainSessionId].sort())
   let history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId })
   if (history.messages.length !== 2 || history.messages[1].role !== 'main') throw new Error('Main did not produce a durable reply.')
   await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, commandId: 'profile-delegation', text: 'Create and verify two local notes independently.' })
