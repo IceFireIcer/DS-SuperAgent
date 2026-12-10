@@ -239,7 +239,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
     if (!value?.provider || !value.model) return { provider: 'unconfigured', model: 'unconfigured' }
     return { provider: value.provider, model: value.model }
   }
-  const sessions = new NativeSessions(context, { main: route(config.main), mainCwd: config.workspaceRoot ?? stateRoot,
+  const sessions = new NativeSessions(context, { main: route(config.main),
+    ...(config.workspaceRoot === undefined ? {} : { mainCwd: config.workspaceRoot }),
     router: route(config.router), worker: route(config.worker), ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }) })
   const storage = config.postgres
     ? await PostgresStorage.open(config.postgres)

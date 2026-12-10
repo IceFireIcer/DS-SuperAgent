@@ -1704,7 +1704,8 @@ export class Engine {
   private async createNativeMainSession() {
     if (!this.sessions) return undefined
     const root = await this.authorizedWorkDirectory()
-    return root ? this.sessions.createMainSession(root) : undefined
+    if (!root) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'No authorized work directory is available for a Main conversation.')
+    return this.sessions.createMainSession(root)
   }
 
   /** Every record of one kind, paginated past the storage query limit. */

@@ -82,6 +82,7 @@ test('a pre-navigation Main state starts the Host and retains its conversation a
 test('legacy Main upgrades at boot once and retains its transcript and model context', async context => {
   const temp = await realpath(tmpdir())
   const root = await mkdtemp(join(temp, 'superagent-legacy-main-'))
+  const workspace = await mkdtemp(join(temp, 'superagent-legacy-main-workspace-'))
   const native = await nativeContext(join(root, 'sessions'), function* (request) {
     const users = request.messages.filter(message => message.role === 'user')
     yield* textResponse(users.length === 1 ? 'Earlier reply' : 'Continued with prior context')
@@ -92,6 +93,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
     await native.fiber.dispose()
     assert.equal(dirname(await realpath(root)), temp)
     await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
   })
   const databasePath = join(root, 'state.sqlite')
   const storage = await SqliteStorage.open(databasePath)
@@ -115,7 +117,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
     finally { await handle.close() }
   }
   const originalLog = await readSession(id)
-  const config = { databasePath, instanceId, actorId, ...routes }
+  const config = { databasePath, workspaceRoot: workspace, instanceId, actorId, ...routes }
   const writer = await native.sessionPersistence.open(id, 'write')
   try {
     const busy = await createProductHost(native, config)
@@ -127,7 +129,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
     assert.deepEqual((await native.sessionPersistence.list()).map(snapshot => snapshot.header.id), [id])
   } finally { await writer.close() }
 
-  const migration = new NativeSessions(native, { ...routes, mainCwd: root })
+  const migration = new NativeSessions(native, { ...routes, mainCwd: workspace })
   let preparedId
   try {
     await assert.rejects(migration.upgradeLegacyMainSession(id, async childId => {
@@ -137,7 +139,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
   } finally { await migration.close() }
 
   const orphanWriter = await native.sessionPersistence.open(SessionId(preparedId), 'write')
-  const retry = new NativeSessions(native, { ...routes, mainCwd: root })
+  const retry = new NativeSessions(native, { ...routes, mainCwd: workspace })
   try {
     await assert.rejects(retry.upgradeLegacyMainSession(id, async () => {}), { code: 'MAIN_SESSION_UPGRADE_BUSY' })
   } finally {
@@ -150,7 +152,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
   assert.notEqual(upgraded.mainSessionId, id)
   assert.deepEqual(upgraded, { ...original, mainSessionId: preparedId, generation: original.generation + 1, mainSessionMode: 'native' })
   const child = await readSession(upgraded.mainSessionId)
-  assert.equal(child.header.cwd, root)
+  assert.equal(child.header.cwd, workspace)
   assert.equal(child.header.parentSession, id)
   assert.equal(child.inheritedEventCount, originalLog.events.length)
   assert.deepEqual(child.events.slice(0, child.inheritedEventCount), originalLog.events)
@@ -181,6 +183,7 @@ test('legacy Main upgrades at boot once and retains its transcript and model con
 test('the reader uses a boot-provisioned Session and refuses legacy or unrelated Session reads', async context => {
   const temp = await realpath(tmpdir())
   const root = await mkdtemp(join(temp, 'superagent-main-reader-'))
+  const workspace = await mkdtemp(join(temp, 'superagent-main-reader-workspace-'))
   const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Session reads must not call the model'))
   let host
   context.after(async () => {
@@ -188,14 +191,15 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
     await native.fiber.dispose()
     assert.equal(dirname(await realpath(root)), temp)
     await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
   })
-  host = await createProductHost(native, { databasePath: join(root, 'state.sqlite'), instanceId, actorId, ...routes })
+  host = await createProductHost(native, { databasePath: join(root, 'state.sqlite'), workspaceRoot: workspace, instanceId, actorId, ...routes })
   const [initial] = await native.sessionPersistence.list()
   const binding = await host.dispatch('open')
   assert.equal(binding.mainSessionMode, 'native')
   const { mainSessionId } = binding
   assert.equal(initial.header.id, mainSessionId)
-  assert.equal(initial.header.cwd, root)
+  assert.equal(initial.header.cwd, workspace)
 
   const requests = []
   const input = (id, seq) => ({ type: 'event', event: { type: 'user/message', seq, time: seq, surfaceOp: 'append',
@@ -489,6 +493,49 @@ test('a Host without native Sessions refuses Main creation instead of a product-
     await assert.rejects(engine.createMainConversation({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
     await assert.rejects(engine.listMainSessions({ instanceId }), { code: 'MAIN_SESSION_UNAVAILABLE' })
   } finally { await engine.shutdown() }
+})
+
+test('Main creation refuses missing native persistence or an unavailable authorized directory without partial product records', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-prerequisites-'))
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace)
+  await mkdir(join(root, 'state'))
+  const unavailablePersistence = await nativeContext(join(root, 'sessions-without-persistence'), () => assert.fail('Creation prerequisites must fail before model execution.'),
+    { persistence: false })
+  let persistenceHost
+  context.after(async () => {
+    await persistenceHost?.close()
+    await unavailablePersistence.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const persistenceDatabase = join(root, 'state', 'without-persistence.sqlite')
+  persistenceHost = await createProductHost(unavailablePersistence, { databasePath: persistenceDatabase, instanceId, actorId,
+    workspaceRoot: workspace, ...routes })
+  const persistenceBefore = await persistenceHost.dispatch('main-conversations', { instanceId })
+  await assert.rejects(persistenceHost.dispatch('main-conversation-create', { instanceId }), {
+    code: 'PERSISTENCE_REQUIRED', message: 'Native Session persistence is unavailable.',
+  })
+  assert.deepEqual(await persistenceHost.dispatch('main-conversations', { instanceId }), persistenceBefore)
+  await persistenceHost.close()
+  persistenceHost = undefined
+  assert.equal((await unavailablePersistence.get('sessionPersistence')?.list())?.length ?? 0, 0)
+
+  const noDirectoryNative = await nativeContext(join(root, 'sessions-no-directory'), () => assert.fail('Creation prerequisites must fail before model execution.'))
+  const noDirectoryDatabase = join(root, 'state', 'without-directory.sqlite')
+  let noDirectoryHost
+  context.after(async () => {
+    await noDirectoryHost?.close()
+    await noDirectoryNative.fiber.dispose()
+  })
+  noDirectoryHost = await createProductHost(noDirectoryNative, { databasePath: noDirectoryDatabase, instanceId, actorId, ...routes })
+  const noDirectoryBefore = await noDirectoryHost.dispatch('main-conversations', { instanceId })
+  await assert.rejects(noDirectoryHost.dispatch('main-conversation-create', { instanceId }), {
+    code: 'MAIN_SESSION_UNAVAILABLE', message: /authorized work directory/u,
+  })
+  assert.deepEqual(await noDirectoryHost.dispatch('main-conversations', { instanceId }), noDirectoryBefore)
+  await noDirectoryHost.close()
+  noDirectoryHost = undefined
+  assert.equal((await noDirectoryNative.get('sessionPersistence').list()).length, 0)
 })
 
 test('context rollover keeps one logical Main entry while history spans both Session generations', async context => {

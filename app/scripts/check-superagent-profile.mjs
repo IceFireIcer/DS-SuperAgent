@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { createProductHost } from 'ds-superagent'
 import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, assertLocalBackupProfile, loadAppProfile } from '../src/profile.mjs'
 import { reconcileSuperagentProfile } from '../src/superagent-patch.mjs'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
@@ -169,8 +170,30 @@ try {
   }, peer: ctx.connection.browserPeer })
   assert.ok(nativeCreated.sessionId && nativeCreated.sessionId !== binding.mainSessionId,
     'the native new-session action starts a new Main conversation')
-  assert.equal((await ctx.sessionPersistence.stat(nativeCreated.sessionId)).header.cwd, workspace,
+  assert.equal(await realpath((await ctx.sessionPersistence.stat(nativeCreated.sessionId)).header.cwd), await realpath(workspace),
     'the created Main Session lives in the authorized workspace')
+  const nativeMain = await ctx.superagentProduct.dispatch('main-session-read', { instanceId: binding.instanceId,
+    sessionId: nativeCreated.sessionId })
+  assert.ok(nativeMain?.conversationId && nativeMain.mainSessionId === nativeCreated.sessionId,
+    'the native Session is associated with its logical Main before accepting input')
+  const productCreated = await ctx.superagentProduct.dispatch('main-conversation-create', { instanceId: binding.instanceId })
+  assert.ok(productCreated.binding.mainSessionId && productCreated.binding.mainSessionId !== nativeCreated.sessionId,
+    'the existing new-conversation action allocates its own DSH-backed Main Session')
+  const productMain = await ctx.superagentProduct.dispatch('main-session-read', { instanceId: binding.instanceId,
+    sessionId: productCreated.binding.mainSessionId })
+  assert.equal(productMain?.mainSessionId, productCreated.binding.mainSessionId,
+    'the product-created Session retains its native DSH identity')
+  for (const [conversationId, commandId, text] of [
+    [nativeMain.conversationId, 'profile-native-main-input', 'Input through the native-created Main.'],
+    [productMain.conversationId, 'profile-product-main-input', 'Input through the product-created Main.'],
+  ]) {
+    const result = await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, conversationId, commandId, text })
+    assert.equal(result.status, 'completed')
+    const history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId, conversationId })
+    assert.equal(history.mainSessionId, result.mainSessionId)
+    assert.equal(history.messages.some(message => message.text === text), true,
+      'input is retained by the Main associated with the selected DSH Session')
+  }
   await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'cancel', args: {
     request: { sessionId: binding.mainSessionId },
   }, peer: ctx.connection.browserPeer }))
@@ -188,7 +211,7 @@ try {
   assert.ok(nativeHistory.records.length > 0)
   const nativeCatalog = await ctx.typertGateway.invoke({ namespace: 'session', method: 'list', args: { _request: {} }, peer: ctx.connection.browserPeer })
   assert.deepEqual(nativeCatalog.items.map(item => item.sessionId).sort(),
-    [binding.mainSessionId, nativeCreated.sessionId].sort())
+    [nativeCreated.sessionId, productCreated.binding.mainSessionId].sort())
   let history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId })
   if (history.messages.length !== 2 || history.messages[1].role !== 'main') throw new Error('Main did not produce a durable reply.')
   await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, commandId: 'profile-delegation', text: 'Create and verify two local notes independently.' })
@@ -439,6 +462,44 @@ try {
     assert.ok(await completeProductRestore({ home }))
     log('Verified product backup, restore and public profile restart with the original work history, stop and schedule authorization.')
   }
+  const profileContext = application.ctx
+  const unavailableInstance = 'profile-without-work-directory'
+  const unavailableHost = await createProductHost(profileContext, { databasePath: join(sandbox, 'without-work-directory.sqlite'),
+    instanceId: unavailableInstance, actorId: 'profile-check', main: { provider: 'mock', model: 'main' },
+    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  try {
+    const before = await unavailableHost.dispatch('main-conversations', { instanceId: unavailableInstance })
+    const nativeBefore = (await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort()
+    await assert.rejects(unavailableHost.dispatch('main-conversation-create', { instanceId: unavailableInstance }), {
+      code: 'MAIN_SESSION_UNAVAILABLE', message: /authorized work directory/u,
+    })
+    assert.deepEqual(await unavailableHost.dispatch('main-conversations', { instanceId: unavailableInstance }), before,
+      'unavailable creation leaves the product Main index unchanged')
+    assert.deepEqual((await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort(), nativeBefore,
+      'unavailable creation leaves native DSH Session persistence unchanged')
+  } finally { await unavailableHost.close() }
+  const noPersistenceContext = new Proxy(profileContext, { get(target, property, receiver) {
+    if (property === 'get') return name => name === 'sessionPersistence' ? undefined : target.get(name)
+    const value = Reflect.get(target, property, receiver)
+    return typeof value === 'function' ? value.bind(target) : value
+  } })
+  const persistenceInstance = 'profile-without-session-persistence'
+  const persistenceState = join(home, 'without-session-persistence-state')
+  mkdirSync(persistenceState, { recursive: true })
+  const persistenceHost = await createProductHost(noPersistenceContext, { databasePath: join(persistenceState, 'state.sqlite'),
+    instanceId: persistenceInstance, actorId: 'profile-check', workspaceRoot: workspace,
+    main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  try {
+    const before = await persistenceHost.dispatch('main-conversations', { instanceId: persistenceInstance })
+    const nativeBefore = (await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort()
+    await assert.rejects(persistenceHost.dispatch('main-conversation-create', { instanceId: persistenceInstance }), {
+      code: 'PERSISTENCE_REQUIRED', message: 'Native Session persistence is unavailable.',
+    })
+    assert.deepEqual(await persistenceHost.dispatch('main-conversations', { instanceId: persistenceInstance }), before,
+      'missing native persistence leaves the product Main index unchanged')
+    assert.deepEqual((await profileContext.sessionPersistence.list()).map(session => String(session.header.id)).sort(), nativeBefore,
+      'missing native persistence leaves DSH Session persistence unchanged')
+  } finally { await persistenceHost.close() }
   console.log(JSON.stringify({ profile: SUPERAGENT_PROFILE, home, services, messages: history.messages.filter(message => !message.id.startsWith('reply:main-update:')).length,
     localWorkStatus: history.works.every(work => work.status === 'success') ? 'success' : 'failed', localWorkItems: history.works.length,
     observationItems: observations.items.length, observationHistoryEvents: observationHistory.events.length, observationWriteRejected: true,
