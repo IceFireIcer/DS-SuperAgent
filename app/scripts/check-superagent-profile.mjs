@@ -171,9 +171,6 @@ try {
   const binding = await ctx.superagentProduct.dispatch('open')
   assert.ok(ctx.get('sessionController'), 'the product Gateway exposes a Main Session reader')
   assert.equal(ctx.get('sessionReferenceResolver'), undefined, 'native Session discovery is unavailable')
-  await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'prompt', args: {
-    request: { requestId: 'forbidden-native', sessionId: binding.mainSessionId, mode: 'queue', content: [{ type: 'text', text: 'This must be refused.' }] },
-  }, peer: ctx.connection.browserPeer }))
   const nativeCreated = await ctx.typertGateway.invoke({ namespace: 'session', method: 'create', args: {
     request: { cwd: workspace },
   }, peer: ctx.connection.browserPeer })
@@ -216,8 +213,19 @@ try {
   const exportDenied = await ctx.connection.createSharedFetchHandler('/api').fetch(new Request(
     `http://localhost/api/session.export?sessionId=${binding.mainSessionId}`, { method: 'GET' }), ctx.connection.browserPeer)
   assert.equal(exportDenied.status, 404)
-  const firstReply = await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, commandId: 'profile-smoke', text: 'Hello Main.' })
-  assert.equal(firstReply.status, 'completed')
+  const firstReply = await ctx.typertGateway.invoke({ namespace: 'session', method: 'prompt', args: {
+    request: { requestId: 'profile-smoke', sessionId: binding.mainSessionId, mode: 'queue', content: [{ type: 'text', text: 'Hello Main.' }] },
+  }, peer: ctx.connection.browserPeer })
+  assert.equal(firstReply.accepted, true)
+  let history
+  const nativeReplyDeadline = Date.now() + 10000
+  while (Date.now() < nativeReplyDeadline) {
+    history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId })
+    if (!history.activeTurn && history.messages.length === 2 && history.messages[1].role === 'main') break
+    await sleep(50)
+  }
+  assert.deepEqual(history.messages.map(message => message.text),
+    ['Hello Main.', 'The independent Main answered through the public DSH loop.'])
   const address = { kind: 'session', sessionId: binding.mainSessionId }
   assert.ok(await ctx.sessionPersistence.stat(binding.mainSessionId), 'the product Main Session is persisted')
   const nativeHistory = await ctx.typertGateway.invoke({ namespace: 'session', method: 'events', args: { request: { address } }, peer: ctx.connection.browserPeer })
@@ -225,8 +233,6 @@ try {
   const nativeCatalog = await ctx.typertGateway.invoke({ namespace: 'session', method: 'list', args: { _request: {} }, peer: ctx.connection.browserPeer })
   assert.deepEqual(nativeCatalog.items.map(item => item.sessionId).sort(),
     [binding.mainSessionId, nativeCreated.sessionId, productCreated.binding.mainSessionId].sort())
-  let history = await ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId })
-  if (history.messages.length !== 2 || history.messages[1].role !== 'main') throw new Error('Main did not produce a durable reply.')
   await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, commandId: 'profile-delegation', text: 'Create and verify two local notes independently.' })
   const deadline = Date.now() + 30000
   while (Date.now() < deadline) {
