@@ -54,6 +54,35 @@ test('one Instance keeps a distinct Main conversation across windows and restart
   assert.deepEqual((await engine.listTickets()).items, [])
 })
 
+test('Main history projects native user and assistant bodies without exposing internal Session instructions', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'r5-main-event-history-'))
+  const native = await nativeContext(join(directory, 'sessions'), function* () { yield* textResponse('Reply from DSH events.') })
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const sessions = new NativeSessions(native, routes)
+  const engine = new Engine(storage, 'personal', source, {}, sessions)
+  t.after(async () => {
+    await engine.shutdown(); await sessions.close(); await native.fiber.dispose(); await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  await engine.sendMainMessage({ instanceId: 'personal', commandId: 'event-history', text: 'Input from DSH events.' })
+  const stored = await storage.transaction('personal', tx => tx.scan('main-message', { limit: 10 }))
+  assert.deepEqual(stored.items.map(item => item.value.text), ['', ''], 'the durable Main message index stores no DSH transcript bodies')
+  const commands = await storage.transaction('personal', tx => tx.scan('main-command', { limit: 10 }))
+  assert.equal(commands.items.some(item => Object.hasOwn(item.value, 'text')), false,
+    'completed Main commands release their temporary recovery input after DSH records it')
+  for (const item of stored.items) {
+    const message = item.value
+    await storage.transaction('personal', tx => tx.replace('main-message', item.id, { ...message, text: 'Legacy body must not win.' }))
+  }
+
+  const history = await engine.getMainConversation({ instanceId: 'personal' })
+  assert.deepEqual(history.messages.map(message => [message.role, message.text]), [
+    ['user', 'Input from DSH events.'], ['main', 'Reply from DSH events.'],
+  ])
+  assert.equal(history.messages.some(message => message.text.includes('user-facing collaborator')), false)
+})
+
 test('an exact remote Environment infers the remote execution target from a Main message', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-main-remote-target-'))
   const native = await nativeContext(join(directory, 'sessions'), function* () { yield* textResponse('Remote target recorded.') })

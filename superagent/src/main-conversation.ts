@@ -60,6 +60,7 @@ interface MainCommand {
   fingerprint: string
   messageId: string
   userSequence: number
+  text?: string
   environmentId?: string | null
   target?: ExecutionTarget
   content?: AdmittedPromptContentPart[]
@@ -163,7 +164,8 @@ export interface MainPage extends MainBinding {
   mainRollover?: MainSessionRollover
 }
 export interface MainRunResult extends MainBinding { messageId: string; status: MainMessage['status'] }
-interface MainEvent { type: string; data: { id?: string; message?: { content?: { type: string; text?: string }[] };
+interface MainEvent { type: string; data: { id?: string; content?: { type: string; text?: string }[];
+  message?: { content?: { type: string; text?: string }[] };
   reason?: { kind?: string; error?: { code?: string; message?: string }; reason?: { kind?: string; reason?: string } } } }
 const delegationParameters: NativeTool['parameters'] = {
   items: {
@@ -514,7 +516,7 @@ export class MainConversation {
     await this.reconcileRecoverable()
     const state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
     if (state.activeCommand) await this.reconcile(state, state.activeCommand)
-    return commandTransaction(this.storage, this.instanceId, async tx => {
+    const page = await commandTransaction(this.storage, this.instanceId, async tx => {
       const current = await this.state(tx)
       const { sequence: _sequence, activeCommand: _active, ...binding } = current
       const page = await tx.scan<MainMessage>('main-message', { limit, ...(request.after === undefined ? {} : { after: messageKey(request.after) }) })
@@ -525,6 +527,7 @@ export class MainConversation {
         ...(page.cursor ? { cursor: Number(page.cursor) } : {}),
         ...(activeTurn ? { activeTurn } : {}) }
     })
+    return { ...page, messages: await this.projectTranscript(page, page.messages) }
   }
 
   async recentPage(request: MainAddress & { before?: number; limit?: number }): Promise<MainPage> {
@@ -537,7 +540,7 @@ export class MainConversation {
     await this.reconcileRecoverable()
     const state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
     if (state.activeCommand) await this.reconcile(state, state.activeCommand)
-    return commandTransaction(this.storage, this.instanceId, async tx => {
+    const page = await commandTransaction(this.storage, this.instanceId, async tx => {
       const current = await this.state(tx)
       const { sequence: _sequence, activeCommand: _active, ...binding } = current
       const end = request.before ?? current.sequence + 1
@@ -554,6 +557,102 @@ export class MainConversation {
         ...(start > 1 ? { cursor: start } : {}),
         ...(activeTurn ? { activeTurn } : {}) }
     })
+    return { ...page, messages: await this.projectTranscript(page, page.messages) }
+  }
+
+  private async projectTranscript(binding: MainBinding, messages: MainMessage[]) {
+    if (!this.sessions || !messages.length) return messages
+    const sessionIds: string[] = []
+    let linkCursor: string | undefined
+    for (let pageCount = 0; pageCount < 10; pageCount++) {
+      const linked = await this.baseStorage.transaction(this.instanceId, tx => tx.scan<{
+        sessionId: string; conversationId: string; mainId: string
+      }>('main-session-link', { limit: 100, ...(linkCursor === undefined ? {} : { after: linkCursor }) }))
+      sessionIds.push(...linked.items.filter(item => item.value.conversationId === this.conversationId
+        && item.value.mainId === binding.mainId).map(item => item.value.sessionId))
+      if (!linked.cursor) break
+      linkCursor = linked.cursor
+      if (pageCount === 9) throw new CoreError('MAIN_HISTORY_BUDGET', 'Main Session lineage exceeds its bounded link budget.')
+    }
+    const messageIds = new Set(messages.map(message => message.id))
+    let sourceCursor: string | undefined
+    for (let pageCount = 0; pageCount < 10; pageCount++) {
+      const sources = await this.storage.transaction(this.instanceId, tx => tx.scan<MainSourceCommand>('main-source-command', {
+        limit: 100, ...(sourceCursor === undefined ? {} : { after: sourceCursor }),
+      }))
+      sessionIds.push(...sources.items.filter(item => messageIds.has(item.value.messageId)).map(item => item.value.sessionId))
+      if (!sources.cursor) break
+      sourceCursor = sources.cursor
+      if (pageCount === 9) throw new CoreError('MAIN_HISTORY_BUDGET', 'Main source Session links exceed their bounded history budget.')
+    }
+    if (!sessionIds.includes(binding.mainSessionId)) sessionIds.push(binding.mainSessionId)
+    const bodies = new Map<string, { input?: string; reply?: string }>()
+    for (const sessionId of sessionIds) {
+      let activeMessageId: string | undefined
+      let assistantText: string[] = []
+      let after: number | undefined
+      try {
+        for (let pageCount = 0; pageCount < 500; pageCount++) {
+          const sessionPage = await this.sessions.readSession(sessionId, { limit: 100, ...(after === undefined ? {} : { after }) })
+          for (const event of sessionPage.events as unknown as MainEvent[]) {
+            if (event.type === 'user/message' && event.data.id) {
+              activeMessageId = event.data.id
+              assistantText = []
+              bodies.set(activeMessageId, { ...bodies.get(activeMessageId), input: this.eventText(event.data.content) })
+              const continued = /^main-continue:(.+):\d+$/u.exec(activeMessageId)
+              if (continued) bodies.set(continued[1]!, { ...bodies.get(continued[1]!), input: this.eventText(event.data.content) })
+            } else if (event.type === 'assistant/message' && activeMessageId) {
+              const text = this.eventText(event.data.message?.content)
+              if (text) assistantText.push(text)
+            } else if (event.type === 'turn/end' && activeMessageId) {
+              if (event.data.reason?.kind === 'completed' && assistantText.length) {
+                const current = bodies.get(activeMessageId) ?? {}
+                bodies.set(activeMessageId, { ...current, reply: assistantText.join('\n') })
+                const continued = /^main-continue:(.+):\d+$/u.exec(activeMessageId)
+                if (continued) bodies.set(continued[1]!, { ...bodies.get(continued[1]!), reply: assistantText.join('\n') })
+              }
+              activeMessageId = undefined
+              assistantText = []
+            }
+          }
+          if (sessionPage.cursor === undefined) break
+          after = sessionPage.cursor
+          if (pageCount === 499) throw new CoreError('MAIN_HISTORY_BUDGET', 'Main transcript projection exceeded its bounded Session event budget.')
+        }
+      } catch (error) {
+        if (!(error instanceof CoreError) || error.code !== 'NOT_FOUND') throw error
+      }
+    }
+    const commandTexts = await this.storage.transaction(this.instanceId, async tx => {
+      const values = new Map<string, string>()
+      for (const message of messages) {
+        if (message.role !== 'user') continue
+        if (message.id.startsWith('main-source-message:')) {
+          const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', message.id.slice('main-source-message:'.length))
+          if (handoff) values.set(message.id, handoff.text)
+          continue
+        }
+        if (message.text) continue
+        const link = await tx.get<{ commandKey: string }>('main-message-command', message.id)
+        const command = link && await tx.get<MainCommand>('main-command', link.commandKey)
+        if (command?.text !== undefined) values.set(message.id, command.text)
+      }
+      return values
+    })
+    return messages.map(message => {
+      const messageId = message.role === 'main' && message.id.startsWith('reply:') ? message.id.slice('reply:'.length)
+        : message.role === 'main' && message.id.startsWith('source-reply:')
+          ? message.id.replace(/^source-reply:/u, 'main-source-message:') : message.id
+      const projection = bodies.get(messageId)
+      const text = message.role === 'user' ? message.id.startsWith('main-source-message:')
+        ? commandTexts.get(message.id) : projection?.input || commandTexts.get(message.id)
+        : message.role === 'main' ? projection?.reply : undefined
+      return text === undefined || !text ? message : { ...message, text }
+    })
+  }
+
+  private eventText(content: { type: string; text?: string }[] | undefined) {
+    return content?.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n') ?? ''
   }
 
   async send(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
@@ -600,10 +699,10 @@ export class MainConversation {
       if (request.attachments?.length && !references) throw new CoreError('UNAVAILABLE', 'Attachments are unavailable in this product Host.')
       const content: AdmittedPromptContentPart[] | undefined = references
         ? [...(request.text ? [{ type: 'text' as const, text: request.text }] : []), ...references.content] : undefined
-      await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: request.text,
+      await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '',
         createdAt: Date.now(), status: 'queued', ...(references ? { attachments: references.views } : {}),
         ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } as const } : {}) })
-      const command: MainCommand = { fingerprint, messageId, userSequence: sequence, status: 'queued', updatedAt: Date.now(),
+      const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text, status: 'queued', updatedAt: Date.now(),
         environmentId, target,
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
@@ -676,7 +775,7 @@ export class MainConversation {
             continue
           }
           const message = await tx.get<MainMessage>('main-message', messageKey(command.userSequence))
-          if (message?.role === 'user') commands.push({ key: item.value.key, command, text: message.text })
+          if (message?.role === 'user') commands.push({ key: item.value.key, command, text: command.text ?? message.text })
         }
         if (!page.cursor) break
         after = page.cursor
@@ -991,7 +1090,7 @@ export class MainConversation {
         const sequence = state.sequence + 1
         const messageId = `main-source-message:${handoff.id}`
         const admitted = await this.sourceAttachments(tx, handoff)
-        await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: handoff.text,
+        await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '',
           createdAt: Date.now(), status: 'running', ...(admitted ? { attachments: admitted.views } : {}),
           source: { kind: fromIm ? 'im' : handoff.sourceInstanceId.startsWith('schedule:') ? 'schedule'
             : handoff.sourceInstanceId.startsWith('feishu:') ? 'feishu' : 'github', sourceInstanceId: handoff.sourceInstanceId,
@@ -1104,7 +1203,7 @@ export class MainConversation {
         const state = await this.state(tx)
         const sequence = state.sequence + 1
         await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: `source-reply:${handoff.id}`, sequence, role: 'main',
-          text: answer, createdAt: Date.now(), status: 'completed' })
+          text: '', createdAt: Date.now(), status: 'completed' })
         const user = await tx.get<MainMessage>('main-message', messageKey(command.userSequence))
         if (user) {
           const { error: _error, ...settledUser } = user
@@ -1305,7 +1404,7 @@ export class MainConversation {
         for (const entry of page.items) {
           if (activeAfterSequence && messageKey(entry.value.userSequence) <= activeAfterSequence) continue
           const message = await tx.get<MainMessage>('main-message', messageKey(entry.value.userSequence))
-          if (message?.role === 'user') unreadInputs.push({ id: message.id, sequence: message.sequence, text: message.text })
+          if (message?.role === 'user') unreadInputs.push({ id: message.id, sequence: message.sequence, text: (await tx.get<MainCommand>('main-command', entry.value.key))?.text ?? message.text })
         }
         if (!page.cursor) break
         after = page.cursor
@@ -1561,7 +1660,7 @@ export class MainConversation {
         return false
       }
       const sequence = state.sequence + 1
-      await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: `reply:${prior.messageId}`, sequence, role: 'main', text: answer, createdAt: Date.now(), status: 'completed' })
+      await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: `reply:${prior.messageId}`, sequence, role: 'main', text: '', createdAt: Date.now(), status: 'completed' })
       await tx.replace('main-state', 'main', { ...state, sequence })
       const { error: _error, ...settled } = prior
       await this.updateCommandIn(tx, key, { ...settled, status: 'completed', replySequence: sequence, updatedAt: Date.now() })
@@ -1571,6 +1670,10 @@ export class MainConversation {
 
   private async updateCommandIn(tx: AsyncTx, key: string, command: MainCommand, error?: string, errorMessage?: string) {
     const before = await tx.get<MainCommand>('main-command', key)
+    if (command.status === 'completed' && command.text !== undefined) {
+      const { text: _text, content: _content, ...settled } = command
+      command = settled
+    }
     await tx.replace('main-command', key, command)
     const message = await tx.get<MainMessage>('main-message', messageKey(command.userSequence))
     if (message) {

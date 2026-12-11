@@ -1502,7 +1502,16 @@ export class WorkDelegation {
       cursor = page.cursor
       if (pageCount === 9) throw new CoreError('MAIN_HISTORY_BUDGET', 'The Main follow-up source scan exceeded its 1000-message budget.')
     }
-    if (sourceMessage?.id !== request.mainMessageId || sourceMessage.role !== 'user' || sourceMessage.text.trim() !== originalUserText) {
+    let sourceText = sourceMessage?.text ?? ''
+    if (sourceMessage?.role === 'user' && !sourceText && sourceMessage.id.startsWith('main-source-message:')) {
+      sourceText = (await transaction.get<{ text: string }>('main-source-handoff', sourceMessage.id.slice('main-source-message:'.length)))?.text ?? ''
+    }
+    if (sourceMessage?.role === 'user' && !sourceText) {
+      const link = await transaction.get<{ commandKey: string }>('main-message-command', sourceMessage.id)
+      const command = link && await transaction.get<{ text?: string }>('main-command', link.commandKey)
+      sourceText = command?.text ?? ''
+    }
+    if (sourceMessage?.id !== request.mainMessageId || sourceMessage.role !== 'user' || sourceText.trim() !== originalUserText) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'A Main follow-up must cite the exact current Main user message.')
     }
   }
