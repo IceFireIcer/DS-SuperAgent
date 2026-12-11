@@ -143,7 +143,7 @@ test('Main rolls over with the same identity, durable work refs, stop state and 
   assert.equal(mainEvidence[0].pagination.truncated, true)
   assert.match(mainEvidence[0].text, /Delegate this rollover fixture/u)
   assert.equal(new Set(mainSessions).size, 2)
-  assert.match(mainPrompts.at(-1), /Read original evidence/u)
+  assert.equal(mainPrompts.some(prompt => prompt === 'Read original evidence.'), true)
   assert.ok((await engine.getSessionHistory(firstBinding.mainSessionId)).events.length > 0)
   assert.ok((await engine.getSessionHistory(secondBinding.mainSessionId)).events.length > 0)
 
@@ -279,7 +279,7 @@ test('rollover reports when more than twenty queued inputs are retained outside 
       return { sessionId: request.sessionId, status: 'idle', stepCount: 1, forkedSessionId: 'main-session-queue-limit', events: [] }
     },
     async hasMessage() { return { found: false } },
-    async readSession() { return { sessionId: '', events: [] } },
+    async readSessionEvents() { return [] },
     async close() {},
   }
   const main = new MainConversation(storage, 'personal', { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }, sessions)
@@ -302,6 +302,7 @@ test('work-update Main turns use the same durable generation rollover', { timeou
   const directory = await mkdtemp(join(tmpdir(), 'r5-main-update-rollover-'))
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   let runs = 0
+  let events = []
   const sessions = {
     mainRoute: { provider: 'mock', model: 'main' },
     async run(request) {
@@ -310,17 +311,15 @@ test('work-update Main turns use the same durable generation rollover', { timeou
         sessionId: request.sessionId, status: 'idle', stepCount: 1, forkedSessionId: 'main-session-update-child',
         events: [{ type: 'user/message', data: { id: request.messageId } }, { type: 'turn/end', data: { reason: { kind: 'max-tokens' } } }],
       }
-      return {
-        sessionId: request.sessionId, status: 'idle', stepCount: 1,
-        events: [
-          { type: 'user/message', data: { id: request.messageId } },
-          { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Verified update.' }] } } },
-          { type: 'turn/end', data: { reason: { kind: 'completed' } } },
-        ],
-      }
+      events = [
+        { type: 'user/message', data: { id: request.messageId } },
+        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Verified update.' }] } } },
+        { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ]
+      return { sessionId: request.sessionId, status: 'idle', stepCount: 1, events }
     },
     async hasMessage() { return { found: false } },
-    async readSession() { return { sessionId: '', events: [] } },
+    async readSessionEvents() { return events },
     async close() {},
   }
   const main = new MainConversation(storage, 'personal', { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }, sessions)

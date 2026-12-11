@@ -6,7 +6,7 @@ import { aborted, isDeepStrictEqual } from 'node:util'
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed, SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
-import { SessionAlreadyExistsError, SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
+import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-title'
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { CoreError, type IntakeAssessment } from './model.js'
@@ -520,27 +520,33 @@ export class NativeSessions {
 
   /** Read one durable Session log through the public provider and look for an exact user message identity. */
   async hasMessage(sessionId: string, messageId: string) {
-    const persistence = this.context.get('sessionPersistence')
-    if (!persistence || !await persistence.stat(SessionId(sessionId))) return { found: false as const }
-    const handle = await persistence.open(SessionId(sessionId), 'read')
-    try {
-      const event = (await handle.read()).events.find(candidate => candidate.type === 'user/message' && (candidate.data as { id?: string }).id === messageId)
-      return event ? { found: true as const, seq: Number(event.seq) } : { found: false as const }
-    } finally { await handle.close() }
+    const events = await this.readSessionEvents(sessionId)
+    const event = events?.find(candidate => candidate.type === 'user/message' && (candidate.data as { id?: string }).id === messageId)
+    return event ? { found: true as const, seq: Number(event.seq) } : { found: false as const }
   }
 
   async readSession(sessionId: string, options: { limit?: number; after?: number } = {}) {
-    const persistence = this.context.get('sessionPersistence')
-    if (!persistence || !await persistence.stat(SessionId(sessionId))) throw new CoreError('NOT_FOUND', 'The Session history does not exist.')
     const limit = options.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || options.after !== undefined && (!Number.isSafeInteger(options.after) || options.after < 0)) {
       throw new CoreError('INVALID_INPUT', 'Use a bounded Session page and a non-negative sequence cursor.')
     }
-    const handle = await persistence.open(SessionId(sessionId), 'read')
+    const history = await this.readSessionEvents(sessionId)
+    if (!history) throw new CoreError('NOT_FOUND', 'The Session history does not exist.')
+    const events = history.filter(event => options.after === undefined || Number(event.seq) > options.after)
+    return { sessionId, events: events.slice(0, limit), ...(events.length > limit ? { cursor: Number(events[limit - 1]!.seq) } : {}) }
+  }
+
+  async readSessionEvents(sessionId: string) {
+    const persistence = this.context.get('sessionPersistence')
+    const id = SessionId(sessionId)
+    if (!persistence || !await persistence.stat(id)) return undefined
     try {
-      const events = (await handle.read()).events.filter(event => options.after === undefined || Number(event.seq) > options.after)
-      return { sessionId, events: events.slice(0, limit), ...(events.length > limit ? { cursor: Number(events[limit - 1]!.seq) } : {}) }
-    } finally { await handle.close() }
+      await using handle = await persistence.open(id, 'read')
+      return (await handle.read()).events
+    } catch (error) {
+      if (error instanceof SessionPersistenceNotFoundError) return undefined
+      throw error
+    }
   }
 
   /** Token accounting is summed from provider-reported assistant-message usage, never estimated here. */

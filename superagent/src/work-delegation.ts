@@ -113,8 +113,10 @@ export interface MainWorkNotification {
   followUps?: MainWorkFollowUpView[]
 }
 
+type MainResultReply = { text: string } | { sessionId: string; messageId: string; digest: string }
+
 /** Resolve only a completed Main reply for this exact current work result. */
-export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false): Promise<string | undefined> {
+export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false): Promise<MainResultReply | undefined> {
   const link = await tx.get<{ workBriefId: string; workItemId?: string }>('work-ticket', ticketId)
   if (!link) return undefined
   const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
@@ -128,17 +130,21 @@ export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: s
   const itemId = link.workItemId ?? link.workBriefId
   const update = await tx.get<MainWorkUpdate>('work-update-head', itemId)
   const notification = update && await tx.get<MainWorkNotification>('work-update', update.id)
-  const command = update && await tx.get<{ state: string; messageId: string; sequence?: number }>('main-update-command', update.id)
   const state = await tx.get<{ mainId: string }>('main-state', 'main')
-  if (!brief || !state || brief.mainId !== state.mainId || !notification || notification.mainId !== brief.mainId
+  if (!brief || !state || brief.mainId !== state.mainId || !update || !notification || notification.mainId !== brief.mainId
     || notification.receipt.ticketId !== ticketId || notification.update.workItemId !== link.workItemId
     || notification.outcome?.status !== 'success' || notification.outcome.ticketId !== ticketId
-    || notification.outcome.reportId !== reportId || command?.state !== 'completed'
-    || !Number.isSafeInteger(command.sequence) || command.sequence! < 1) return undefined
-  const message = await tx.get<{ id: string; role: string; status: string; text: string }>('main-message',
+    || notification.outcome.reportId !== reportId) return undefined
+  const command = await tx.get<{ state: string; messageId: string; sequence?: number; replyDigest?: string }>('main-update-command', update.id)
+  if (command?.state !== 'completed' || !Number.isSafeInteger(command.sequence) || command.sequence! < 1) return undefined
+  const message = await tx.get<{ id: string; role: string; status: string; text: string;
+    replyFrom?: { sessionId: string; messageId: string } }>('main-message',
     String(command.sequence).padStart(16, '0'))
-  return message?.id === `reply:${command.messageId}` && message.role === 'main' && message.status === 'completed'
-    && message.text.trim() ? message.text : undefined
+  if (message?.id !== `reply:${command.messageId}` || message.role !== 'main' || message.status !== 'completed') return undefined
+  if (command.replyDigest && message.replyFrom?.messageId === command.messageId) {
+    return { ...message.replyFrom, digest: command.replyDigest }
+  }
+  return message.text.trim() ? { text: message.text } : undefined
 }
 export interface MainWorkCardBrief extends MainWorkIntent {
   id: string
@@ -1490,7 +1496,7 @@ export class WorkDelegation {
     if (mainState?.mainId !== request.mainId || mainState.mainSessionId !== request.mainSessionId) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The Main follow-up source does not belong to the current Main conversation.')
     }
-    type SourceMessage = { id: string; role: 'user' | 'main'; text: string }
+    type SourceMessage = { id: string; role: 'user' | 'main'; text: string; directionCommand?: string }
     let sourceMessage = sequence === undefined ? undefined
       : await transaction.get<SourceMessage>('main-message', String(sequence).padStart(16, '0'))
     let cursor: string | undefined
@@ -1502,18 +1508,26 @@ export class WorkDelegation {
       cursor = page.cursor
       if (pageCount === 9) throw new CoreError('MAIN_HISTORY_BUDGET', 'The Main follow-up source scan exceeded its 1000-message budget.')
     }
-    let sourceText = sourceMessage?.text ?? ''
-    if (sourceMessage?.role === 'user' && !sourceText && sourceMessage.id.startsWith('main-source-message:')) {
-      sourceText = (await transaction.get<{ text: string }>('main-source-handoff', sourceMessage.id.slice('main-source-message:'.length)))?.text ?? ''
-    }
-    if (sourceMessage?.role === 'user' && !sourceText) {
-      const link = await transaction.get<{ commandKey: string }>('main-message-command', sourceMessage.id)
-      const command = link && await transaction.get<{ text?: string }>('main-command', link.commandKey)
-      sourceText = command?.text ?? ''
-    }
-    if (sourceMessage?.id !== request.mainMessageId || sourceMessage.role !== 'user' || sourceText.trim() !== originalUserText) {
+    if (sourceMessage?.id !== request.mainMessageId || sourceMessage.role !== 'user'
+      || !await this.matchesFollowUpSource(transaction, sourceMessage, originalUserText)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'A Main follow-up must cite the exact current Main user message.')
     }
+  }
+
+  private async matchesFollowUpSource(tx: AsyncTx, message: { id: string; text: string; directionCommand?: string }, text: string) {
+    if (message.text) return message.text.trim() === text
+    if (message.directionCommand) {
+      const direction = await tx.get<{ receipt: MainWorkFollowUpView }>('main-work-direction', message.directionCommand)
+      return direction?.receipt.source.id === message.id && direction.receipt.originalUserText === text
+    }
+    if (message.id.startsWith('main-source-message:')) {
+      const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', message.id.slice('main-source-message:'.length))
+      return handoff?.text.trim() === text
+    }
+    const link = await tx.get<{ commandKey: string }>('main-message-command', message.id)
+    const command = link && await tx.get<{ messageId: string; text?: string; inputDigest?: string }>('main-command', link.commandKey)
+    return command?.messageId === message.id && (command.inputDigest
+      ? createHash('sha256').update(text).digest('hex') === command.inputDigest : command.text?.trim() === text)
   }
 
   private async followUpTarget(transaction: AsyncTx, request: MainWorkFollowUpRequest) {

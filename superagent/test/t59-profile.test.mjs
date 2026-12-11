@@ -33,6 +33,11 @@ test('the product profile keeps one Main across windows and process restarts in 
     assert.equal(result.sameMain, true)
     assert.equal(result.latestRole, 'main')
     assert.equal(result.earlierRole, 'user')
+    assert.deepEqual(result.adopted.messages.map(({ role, text }) => [role, text]),
+      [['user', 'Before adoption.'], ['main', 'Hello from the independent Main.'],
+        ['user', 'Continue the adopted Main.'], ['main', 'Hello from the independent Main.']])
+    assert.deepEqual(result.adopted.pagedMessages, result.adopted.messages.slice(-2))
+    assert.equal(result.adopted.messages[0].id, 'profile-ordinary-input')
     assert.equal(result.directionConflictDenied, true)
     assert.equal(result.observationItems, 0)
     assert.equal(result.observationWriteDenied, true)
@@ -45,6 +50,7 @@ test('the product profile keeps one Main across windows and process restarts in 
     assert.equal(again.code, 0, again.stderr)
     assert.equal(JSON.parse(again.stdout).mainId, result.mainId)
     assert.equal(JSON.parse(again.stdout).userMessages, 1)
+    assert.deepEqual(JSON.parse(again.stdout).adopted, result.adopted)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

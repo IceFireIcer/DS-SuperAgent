@@ -30,6 +30,7 @@ import { assertHostTakeoverSettled, hostTakeoverKey, isHostTakeoverPending, load
 import { assertReferenceShape, type EnvironmentAssetReference } from './environment-assets.js'
 import { normalizePathGrants } from './path-grants.js'
 import { mainResultReply, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
+import { readMainSessionReply } from './main-conversation.js'
 import { resolveProductAttachments } from './product-attachments.js'
 import { workerMcpName, workerMcpTool, type WorkerMcpBinding } from './worker-mcp-tool.js'
 import { withCapabilityInstructions, type CapabilityLibrary } from './capability-library.js'
@@ -730,13 +731,15 @@ export class Execution {
       transaction => transaction.get('work-ticket', ticketId))) return undefined
     const report = ready ? await this.storage.transaction(this.instanceId, transaction => transaction.get<ReadyReport>('report', ticketId)) : undefined
     if (ready && (!report || expectedReportId && report.id !== expectedReportId)) return undefined
-    const resultText = ready ? await this.storage.transaction(this.instanceId, async transaction => {
+    const result = ready ? await this.storage.transaction(this.instanceId, async transaction => {
       const current = await transaction.get<ReadyReport>('report', ticketId)
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       if (current?.id !== report!.id || current.assignmentId !== assignment?.id) return undefined
       return mainResultReply(transaction, ticketId, current.id)
     }) : undefined
-    if (ready && resultText === undefined) {
+    const resultText = result && ('text' in result ? result.text
+      : await readMainSessionReply(this.sessions, result.sessionId, result.messageId))
+    if (ready && !resultText) {
       const current = await this.storage.transaction(this.instanceId, async transaction => ({
         report: await transaction.get<ReadyReport>('report', ticketId),
         assignment: await transaction.get<Assignment>('assignment', ticketId),
@@ -756,15 +759,18 @@ export class Execution {
         const current = await transaction.get<ReadyReport>('report', ticketId)
         const assignment = await transaction.get<Assignment>('assignment', ticketId)
         if (!current || current.id !== args.reportId || current.assignmentId !== assignment?.id) throw new CoreError('NOT_READY', 'Only the current Assignment ready report may be delivered.')
-        const text = await mainResultReply(transaction, ticketId, current.id)
-        if (!text) throw new CoreError('MAIN_RESULT_PENDING', 'The current work result is waiting for Main to finish its reply.')
+        const reply = await mainResultReply(transaction, ticketId, current.id)
+        if (!reply || !resultText || ('text' in reply ? reply.text !== resultText
+          : reply.digest !== createHash('sha256').update(resultText).digest('hex'))) {
+          throw new CoreError('MAIN_RESULT_PENDING', 'The current work result is waiting for Main to finish its reply.')
+        }
         const trigger = await this.trigger(transaction, ticketId)
         const deliveryId = `${ticketId}:result`
         const target = triggerDeliveryTarget(trigger)
         const destination = { ...target.source, eventId: target.eventId, ...(target.threadId ? { threadId: target.threadId } : {}) }
         const effect = await this.effects.enqueue(transaction, { key: `${ticketId}:result`, stream: 'outbox', scope: ticketId,
           payload: { purpose: 'result', ticketId, reportId: current.id, deliveryId } })
-        await this.deliveries.record(transaction, { id: deliveryId, ticketId, purpose: 'result', text, destination,
+        await this.deliveries.record(transaction, { id: deliveryId, ticketId, purpose: 'result', text: resultText, destination,
           basis: { kind: 'ready-report', reportId: current.id, directionVersion: current.directionVersion },
           effectId: effect.id, effectGeneration: effect.generation }, effect)
         return 'Result queued for the original message.'

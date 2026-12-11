@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment'
+import type { AdmittedPromptContentPart, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type RecordKind } from './model.js'
 import type { NativeSessions, NativeTool } from './native-sessions.js'
@@ -9,6 +9,7 @@ import type { ContextRef } from './context.js'
 import type { MainWorkCard, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainWorkFollowUpView } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
+import { mainSourceText } from './main-source-text.js'
 import type { ProductAttachments, ProductAttachmentView } from './product-attachments.js'
 import { resolveProductAttachments } from './product-attachments.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
@@ -42,6 +43,12 @@ export interface MainMessage {
   errorMessage?: string
   source?: MainMessageSource
   attachments?: ProductAttachmentView[]
+  nativeAttachments?: Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>[]
+}
+interface MainMessageRecord extends MainMessage {
+  inputFrom?: string
+  directionCommand?: string
+  replyFrom?: { sessionId: string; messageId: string }
 }
 export interface MainTurnStop {
   id: string
@@ -61,6 +68,7 @@ interface MainCommand {
   messageId: string
   userSequence: number
   text?: string
+  inputDigest?: string
   environmentId?: string | null
   target?: ExecutionTarget
   content?: AdmittedPromptContentPart[]
@@ -79,6 +87,7 @@ interface MainUpdateCommand {
   state: 'running' | 'failed' | 'completed' | 'discarded' | 'interrupted'
   messageId: string
   sequence?: number
+  replyDigest?: string
   updatedAt?: number
   error?: string
   run?: { sessionId: string; generation: number }
@@ -154,6 +163,9 @@ export interface MainSessionRollover {
   unreadInputsTruncated: boolean
   createdAt: number
 }
+type MainSessionRolloverRecord = Omit<MainSessionRollover, 'unreadInputs'> & {
+  unreadInputs: { id: string; sequence: number; text?: string }[]
+}
 export interface MainPage extends MainBinding {
   messages: MainMessage[]
   health: MainHealth
@@ -164,9 +176,42 @@ export interface MainPage extends MainBinding {
   mainRollover?: MainSessionRollover
 }
 export interface MainRunResult extends MainBinding { messageId: string; status: MainMessage['status'] }
-interface MainEvent { type: string; data: { id?: string; content?: { type: string; text?: string }[];
-  message?: { content?: { type: string; text?: string }[] };
+interface MainEventBlock { type: string; text?: string; attachment?: FileAttachmentRef | ImageAttachmentRef }
+interface MainEvent { type: string; time?: number; data: { id?: string; source?: { kind?: string }; content?: MainEventBlock[];
+  message?: { id?: string; content?: MainEventBlock[] };
   reason?: { kind?: string; error?: { code?: string; message?: string }; reason?: { kind?: string; reason?: string } } } }
+const eventText = (content: { type: string; text?: string }[] | undefined) =>
+  (content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+const eventAttachments = (content: readonly MainEventBlock[] | undefined) =>
+  (content ?? []).flatMap(block => (block.type === 'file' || block.type === 'image') && block.attachment
+    ? [{ type: block.type, attachment: block.attachment } as Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>]
+    : [])
+
+function projectMainTurn(events: readonly MainEvent[], messageId: string): {
+  input?: string; inputAttachments?: MainMessage['nativeAttachments']; answer?: string; ended: boolean; terminalReason?: string
+} {
+  const start = events.findIndex(event => event.type === 'user/message' && event.data.id === messageId)
+  if (start < 0) return { ended: false }
+  const input = eventText(events[start]!.data.content)
+  const inputAttachments = eventAttachments(events[start]!.data.content)
+  const text: { type: string; text?: string }[] = []
+  for (let index = start + 1; index < events.length; index++) {
+    const event = events[index]!
+    if (event.type === 'assistant/message') text.push(...(event.data.message?.content ?? []))
+    if (event.type === 'turn/end') {
+      const terminalReason = event.data.reason?.kind
+      const answer = terminalReason === 'completed' ? eventText(text) : ''
+      return { input, ...(inputAttachments.length ? { inputAttachments } : {}), ended: true,
+        ...(terminalReason ? { terminalReason } : {}), ...(answer.trim() ? { answer } : {}) }
+    }
+  }
+  return { input, ...(inputAttachments.length ? { inputAttachments } : {}), ended: false }
+}
+
+export async function readMainSessionReply(sessions: NativeSessions, sessionId: string, messageId: string) {
+  const events = await sessions.readSessionEvents(sessionId) ?? []
+  return projectMainTurn(events as readonly MainEvent[], messageId).answer
+}
 const delegationParameters: NativeTool['parameters'] = {
   items: {
     type: 'array',
@@ -413,11 +458,11 @@ export class MainConversation {
       routerSessionId: state.routerSessionId, generation: state.generation }
   }
 
-  private async latestRollover(tx: AsyncTx): Promise<MainSessionRollover | undefined> {
-    let latest: MainSessionRollover | undefined
+  private async latestRollover(tx: AsyncTx): Promise<MainSessionRolloverRecord | undefined> {
+    let latest: MainSessionRolloverRecord | undefined
     let after: string | undefined
     for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await tx.scan<MainSessionRollover>('main-session-rollover', { limit: 100,
+      const page = await tx.scan<MainSessionRolloverRecord>('main-session-rollover', { limit: 100,
         ...(after === undefined ? {} : { after }) })
       for (const item of page.items) if (!latest || item.value.createdAt > latest.createdAt) latest = item.value
       if (!page.cursor) break
@@ -441,6 +486,10 @@ export class MainConversation {
     this.authorize(request)
     identifier(request.sessionId, 'sessionId')
     if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
+    const initialEvents = await this.sessions.readSessionEvents(request.sessionId)
+    if (!initialEvents) throw new CoreError('NOT_FOUND', 'The Session history does not exist.')
+    const adoptedThroughSeq = initialEvents.reduce((last, event) => Math.max(last,
+      Number.isSafeInteger((event as { seq?: unknown }).seq) ? Number((event as { seq?: unknown }).seq) : -1), -1)
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const prior = await tx.get<MainState>('main-state', 'main')
       if (prior) {
@@ -453,8 +502,10 @@ export class MainConversation {
         }
         const adopted: MainState = { ...prior, mainSessionId: request.sessionId, sequence: 0 }
         await tx.replace('main-state', 'main', adopted)
-        await tx.insert('main-session-link', request.sessionId, { sessionId: request.sessionId,
-          conversationId: this.conversationId, mainId: prior.mainId, current: true, adopted: true, createdAt: Date.now() })
+        const link = { sessionId: request.sessionId,
+          conversationId: this.conversationId, mainId: prior.mainId, current: true, adopted: true,
+          adoptedThroughSeq, createdAt: Date.now() }
+        if (!await tx.replace('main-session-link', request.sessionId, link)) await tx.insert('main-session-link', request.sessionId, link)
         const { sequence: _sequence, activeCommand: _active, ...binding } = adopted
         return binding
       }
@@ -463,7 +514,8 @@ export class MainConversation {
         routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
       await tx.insert('main-state', 'main', initial)
       await tx.insert('main-session-link', request.sessionId, { sessionId: request.sessionId,
-        conversationId: this.conversationId, mainId: initial.mainId, current: true, adopted: true, createdAt: Date.now() })
+        conversationId: this.conversationId, mainId: initial.mainId, current: true, adopted: true,
+        adoptedThroughSeq, createdAt: Date.now() })
       const { sequence: _sequence, activeCommand: _active, ...binding } = initial
       return binding
     })
@@ -513,21 +565,24 @@ export class MainConversation {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || request.after !== undefined && (!Number.isSafeInteger(request.after) || request.after < 0)) {
       throw new CoreError('INVALID_INPUT', 'Main history needs a bounded page and non-negative cursor.')
     }
-    await this.reconcileRecoverable()
-    const state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
-    if (state.activeCommand) await this.reconcile(state, state.activeCommand)
+    const state = await this.reconcileHistory()
+    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId)
+    const after = request.after ?? 0
+    const prefix = adopted.slice(after, after + limit + 1)
+    const offset = adopted.length
     const page = await commandTransaction(this.storage, this.instanceId, async tx => {
       const current = await this.state(tx)
-      const { sequence: _sequence, activeCommand: _active, ...binding } = current
-      const page = await tx.scan<MainMessage>('main-message', { limit, ...(request.after === undefined ? {} : { after: messageKey(request.after) }) })
-      const activeTurn = current.activeCommand ? await this.activeTurnIn(tx, current.activeCommand) : undefined
-      const mainRollover = await this.latestRollover(tx)
-      return { ...binding, messages: page.items.map(item => item.value), health: await this.health(tx, current),
-        ...(mainRollover ? { mainRollover } : {}),
-        ...(page.cursor ? { cursor: Number(page.cursor) } : {}),
-        ...(activeTurn ? { activeTurn } : {}) }
+      const slots = limit - prefix.length
+      const records = slots > 0 ? await tx.scan<MainMessageRecord>('main-message', {
+        limit: slots, after: messageKey(Math.max(0, after - offset)),
+      }) : undefined
+      const messages = records?.items.map(item => item.value) ?? []
+      const hasMore = prefix.length > limit || Boolean(records?.cursor) || slots === 0 && current.sequence > 0
+      const last = messages.at(-1)
+      const cursor = last ? last.sequence + offset : prefix[limit - 1]?.sequence
+      return this.historyPage(tx, current, messages, hasMore ? cursor : undefined)
     })
-    return { ...page, messages: await this.projectTranscript(page, page.messages) }
+    return this.withTranscript(page, prefix.slice(0, limit), offset)
   }
 
   async recentPage(request: MainAddress & { before?: number; limit?: number }): Promise<MainPage> {
@@ -537,97 +592,137 @@ export class MainConversation {
       && (!Number.isSafeInteger(request.before) || request.before < 1)) {
       throw new CoreError('INVALID_INPUT', 'Recent Main history needs a bounded page and a positive before cursor.')
     }
+    const state = await this.reconcileHistory()
+    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId)
+    const offset = adopted.length
+    const snapshot = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const current = await this.state(tx)
+      const end = request.before ?? current.sequence + offset + 1
+      if (end > current.sequence + offset + 1) throw new CoreError('INVALID_INPUT', 'The Main history cursor is ahead of the durable conversation.')
+      const start = Math.max(1, end - limit)
+      const messages: MainMessageRecord[] = []
+      for (let sequence = Math.max(1, start - offset); sequence < end - offset; sequence++) {
+        const message = await tx.get<MainMessageRecord>('main-message', messageKey(sequence))
+        if (message) messages.push(message)
+      }
+      const page = await this.historyPage(tx, current, messages, start > 1 ? start : undefined)
+      return { page, prefix: adopted.slice(start - 1, end - 1) }
+    })
+    return this.withTranscript(snapshot.page, snapshot.prefix, offset)
+  }
+
+  private async reconcileHistory() {
     await this.reconcileRecoverable()
     const state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
     if (state.activeCommand) await this.reconcile(state, state.activeCommand)
-    const page = await commandTransaction(this.storage, this.instanceId, async tx => {
-      const current = await this.state(tx)
-      const { sequence: _sequence, activeCommand: _active, ...binding } = current
-      const end = request.before ?? current.sequence + 1
-      if (end > current.sequence + 1) throw new CoreError('INVALID_INPUT', 'The Main history cursor is ahead of the durable conversation.')
-      const start = Math.max(1, end - limit)
-      const messages: MainMessage[] = []
-      for (let sequence = start; sequence < end; sequence++) {
-        const message = await tx.get<MainMessage>('main-message', messageKey(sequence))
-        if (message) messages.push(message)
-      }
-      const activeTurn = current.activeCommand ? await this.activeTurnIn(tx, current.activeCommand) : undefined
-      const mainRollover = await this.latestRollover(tx)
-      return { ...binding, messages, health: await this.health(tx, current), ...(mainRollover ? { mainRollover } : {}),
-        ...(start > 1 ? { cursor: start } : {}),
-        ...(activeTurn ? { activeTurn } : {}) }
-    })
-    return { ...page, messages: await this.projectTranscript(page, page.messages) }
+    return state
   }
 
-  private async projectTranscript(binding: MainBinding, messages: MainMessage[]) {
+  private async historyPage(tx: AsyncTx, state: MainState, messages: MainMessageRecord[], cursor?: number) {
+    const activeTurn = state.activeCommand ? await this.activeTurnIn(tx, state.activeCommand) : undefined
+    const mainRollover = await this.latestRollover(tx)
+    const unread = await Promise.all((mainRollover?.unreadInputs ?? []).map(async input => {
+      const message = await tx.get<MainMessageRecord>('main-message', messageKey(input.sequence))
+      return message?.id === input.id ? { ...message, text: input.text ?? message.text }
+        : { ...input, text: input.text ?? '', role: 'user' as const, status: 'queued' as const, createdAt: 0 }
+    }))
+    return { ...this.binding(state), messages, unread, health: await this.health(tx, state),
+      mainRollover, ...(cursor === undefined ? {} : { cursor }),
+      ...(activeTurn ? { activeTurn } : {}) }
+  }
+
+  private async withTranscript({ messages, unread, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
+    prefix: MainMessage[], offset: number): Promise<MainPage> {
+    const projected = await this.projectTranscript(page.mainSessionId, [...messages, ...unread])
+    const visible = projected.slice(0, messages.length).map(message => ({ ...message, sequence: message.sequence + offset }))
+    const unreadInputs = projected.slice(messages.length).map(({ id, sequence, text }) => ({ id, sequence: sequence + offset, text }))
+    return { ...page, messages: [...prefix, ...visible], ...(mainRollover ? { mainRollover: { ...mainRollover, unreadInputs } } : {}) }
+  }
+
+  private async projectTranscript(mainSessionId: string, messages: MainMessageRecord[]) {
     if (!this.sessions || !messages.length) return messages
-    const sessionIds: string[] = []
-    let linkCursor: string | undefined
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const linked = await this.baseStorage.transaction(this.instanceId, tx => tx.scan<{
-        sessionId: string; conversationId: string; mainId: string
-      }>('main-session-link', { limit: 100, ...(linkCursor === undefined ? {} : { after: linkCursor }) }))
-      sessionIds.push(...linked.items.filter(item => item.value.conversationId === this.conversationId
-        && item.value.mainId === binding.mainId).map(item => item.value.sessionId))
-      if (!linked.cursor) break
-      linkCursor = linked.cursor
-      if (pageCount === 9) throw new CoreError('MAIN_HISTORY_BUDGET', 'Main Session lineage exceeds its bounded link budget.')
+    const fallback = await this.transcriptFallbackTexts(messages)
+    const sessionIds = new Set<string>()
+    for (const message of messages) {
+      if (message.role === 'user' && !message.directionCommand) sessionIds.add(message.inputFrom ?? mainSessionId)
+      if (message.replyFrom) sessionIds.add(message.replyFrom.sessionId)
+      else if (message.role === 'main' && message.id.startsWith('reply:')) sessionIds.add(mainSessionId)
     }
-    const messageIds = new Set(messages.map(message => message.id))
-    let sourceCursor: string | undefined
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const sources = await this.storage.transaction(this.instanceId, tx => tx.scan<MainSourceCommand>('main-source-command', {
-        limit: 100, ...(sourceCursor === undefined ? {} : { after: sourceCursor }),
-      }))
-      sessionIds.push(...sources.items.filter(item => messageIds.has(item.value.messageId)).map(item => item.value.sessionId))
-      if (!sources.cursor) break
-      sourceCursor = sources.cursor
-      if (pageCount === 9) throw new CoreError('MAIN_HISTORY_BUDGET', 'Main source Session links exceed their bounded history budget.')
+    const sessions = new Map<string, readonly MainEvent[]>()
+    for (const id of sessionIds) {
+      const events = await this.sessions.readSessionEvents(id) ?? []
+      sessions.set(id, events as readonly MainEvent[])
     }
-    if (!sessionIds.includes(binding.mainSessionId)) sessionIds.push(binding.mainSessionId)
-    const bodies = new Map<string, { input?: string; reply?: string }>()
-    for (const sessionId of sessionIds) {
-      let activeMessageId: string | undefined
-      let assistantText: string[] = []
-      let after: number | undefined
-      try {
-        for (let pageCount = 0; pageCount < 500; pageCount++) {
-          const sessionPage = await this.sessions.readSession(sessionId, { limit: 100, ...(after === undefined ? {} : { after }) })
-          for (const event of sessionPage.events as unknown as MainEvent[]) {
-            if (event.type === 'user/message' && event.data.id) {
-              activeMessageId = event.data.id
-              assistantText = []
-              bodies.set(activeMessageId, { ...bodies.get(activeMessageId), input: this.eventText(event.data.content) })
-              const continued = /^main-continue:(.+):\d+$/u.exec(activeMessageId)
-              if (continued) bodies.set(continued[1]!, { ...bodies.get(continued[1]!), input: this.eventText(event.data.content) })
-            } else if (event.type === 'assistant/message' && activeMessageId) {
-              const text = this.eventText(event.data.message?.content)
-              if (text) assistantText.push(text)
-            } else if (event.type === 'turn/end' && activeMessageId) {
-              if (event.data.reason?.kind === 'completed' && assistantText.length) {
-                const current = bodies.get(activeMessageId) ?? {}
-                bodies.set(activeMessageId, { ...current, reply: assistantText.join('\n') })
-                const continued = /^main-continue:(.+):\d+$/u.exec(activeMessageId)
-                if (continued) bodies.set(continued[1]!, { ...bodies.get(continued[1]!), reply: assistantText.join('\n') })
-              }
-              activeMessageId = undefined
-              assistantText = []
-            }
+    const current = sessions.get(mainSessionId) ?? []
+    return messages.map(({ inputFrom, replyFrom, directionCommand, ...message }) => {
+      if (message.role === 'system') return message
+      if (directionCommand) return { ...message, text: fallback.get(message.id) ?? message.text }
+      const turn = message.role === 'user'
+        ? projectMainTurn(sessions.get(inputFrom ?? mainSessionId) ?? [], message.id) : undefined
+      const input = turn?.input
+      const text = message.role === 'main'
+        ? replyFrom ? projectMainTurn(sessions.get(replyFrom.sessionId) ?? [], replyFrom.messageId).answer
+          : message.id.startsWith('reply:') ? projectMainTurn(current, message.id.slice('reply:'.length)).answer : undefined
+        : (input !== undefined && message.source && message.source.kind !== 'client' ? mainSourceText(input) : input)
+          ?? fallback.get(message.id)
+      return { ...message, text: text ?? message.text,
+        ...(turn?.inputAttachments?.length ? { nativeAttachments: turn.inputAttachments } : {}) }
+    })
+  }
+
+  private async adoptedMessages(mainSessionId: string, mainId: string) {
+    if (!this.sessions) return []
+    const sourceSessionId = this.conversationId.startsWith('session:') ? this.conversationId.slice('session:'.length) : mainSessionId
+    const link = await this.storage.transaction(this.instanceId, tx =>
+      tx.get<{ adopted?: boolean; mainId: string; adoptedThroughSeq?: number }>('main-session-link', sourceSessionId))
+    if (!link?.adopted || link.mainId !== mainId) return []
+    const sourceEvents = await this.sessions.readSessionEvents(sourceSessionId) ?? []
+    const currentEvents = mainSessionId === sourceSessionId ? [] : await this.sessions.readSessionEvents(mainSessionId) ?? []
+    const messages: MainMessage[] = []
+    const seen = new Set<string>()
+    for (const events of [sourceEvents, currentEvents] as readonly (readonly MainEvent[])[]) {
+      let visibleTurn = false
+      for (const event of events) {
+        if (event.type !== 'user/message' && event.type !== 'assistant/message' && event.type !== 'turn/end') continue
+        if (event.type === 'user/message' && event.data.id) {
+          const seq = Number((event as MainEvent & { seq?: number }).seq)
+          const hidden = /^(?:main-input-|main-update:|main-continue:|main-source-message:|main-source-recovery:)/u.test(event.data.id)
+          if (event.data.source?.kind === 'user') {
+            visibleTurn = !hidden && (link.adoptedThroughSeq === undefined || seq <= link.adoptedThroughSeq)
+          } else continue
+          if (!visibleTurn || seen.has(event.data.id)) continue
+          const content = eventText(event.data.content)
+          const text = event.data.id.startsWith('main-source-message:') ? mainSourceText(content) ?? '' : content
+          const nativeAttachments = eventAttachments(event.data.content)
+          if (text || nativeAttachments.length) {
+            seen.add(event.data.id)
+            messages.push({ id: event.data.id, sequence: messages.length + 1, role: 'user',
+              text, createdAt: event.time ?? 0, status: 'completed', ...(nativeAttachments.length ? { nativeAttachments } : {}) })
           }
-          if (sessionPage.cursor === undefined) break
-          after = sessionPage.cursor
-          if (pageCount === 499) throw new CoreError('MAIN_HISTORY_BUDGET', 'Main transcript projection exceeded its bounded Session event budget.')
-        }
-      } catch (error) {
-        if (!(error instanceof CoreError) || error.code !== 'NOT_FOUND') throw error
+        } else if (event.type === 'assistant/message' && event.data.message?.id && visibleTurn && !seen.has(event.data.message.id)) {
+          const text = eventText(event.data.message.content)
+          if (text.trim()) {
+            seen.add(event.data.message.id)
+            messages.push({ id: event.data.message.id, sequence: messages.length + 1, role: 'main',
+              text, createdAt: event.time ?? 0, status: 'completed' })
+          }
+        } else if (event.type === 'turn/end') visibleTurn = false
       }
     }
-    const commandTexts = await this.storage.transaction(this.instanceId, async tx => {
+    return messages
+  }
+
+  private async transcriptFallbackTexts(messages: MainMessageRecord[]) {
+    return this.storage.transaction(this.instanceId, async tx => {
       const values = new Map<string, string>()
       for (const message of messages) {
         if (message.role !== 'user') continue
-        if (message.id.startsWith('main-source-message:')) {
+        if (message.directionCommand) {
+          const direction = await tx.get<{ receipt: MainWorkFollowUpView }>('main-work-direction', message.directionCommand)
+          if (direction?.receipt.source.id === message.id) values.set(message.id, direction.receipt.originalUserText)
+          continue
+        }
+        if (message.source && message.source.kind !== 'client' && message.id.startsWith('main-source-message:')) {
           const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', message.id.slice('main-source-message:'.length))
           if (handoff) values.set(message.id, handoff.text)
           continue
@@ -639,20 +734,6 @@ export class MainConversation {
       }
       return values
     })
-    return messages.map(message => {
-      const messageId = message.role === 'main' && message.id.startsWith('reply:') ? message.id.slice('reply:'.length)
-        : message.role === 'main' && message.id.startsWith('source-reply:')
-          ? message.id.replace(/^source-reply:/u, 'main-source-message:') : message.id
-      const projection = bodies.get(messageId)
-      const text = message.role === 'user' ? message.id.startsWith('main-source-message:')
-        ? commandTexts.get(message.id) : projection?.input || commandTexts.get(message.id)
-        : message.role === 'main' ? projection?.reply : undefined
-      return text === undefined || !text ? message : { ...message, text }
-    })
-  }
-
-  private eventText(content: { type: string; text?: string }[] | undefined) {
-    return content?.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n') ?? ''
   }
 
   async send(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
@@ -702,7 +783,8 @@ export class MainConversation {
       await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '',
         createdAt: Date.now(), status: 'queued', ...(references ? { attachments: references.views } : {}),
         ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } as const } : {}) })
-      const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text, status: 'queued', updatedAt: Date.now(),
+      const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text,
+        inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target,
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
@@ -741,11 +823,13 @@ export class MainConversation {
       const state = await this.state(tx)
       const sequence = state.sequence + 1
       const messageId = `main-direction-${randomUUID()}`
-      await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text,
-        createdAt: Date.now(), status: 'completed', ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } } : {}) })
+      const message: MainMessageRecord = { id: messageId, sequence, role: 'user', text, directionCommand: key,
+        createdAt: Date.now(), status: 'completed', ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } } : {}) }
+      await tx.insert('main-message', messageKey(sequence), message)
       const receipt = await work.followUpIn(tx, { commandId: `work-direction:${key}`, mainId: state.mainId,
         mainSessionId: state.mainSessionId, mainMessageId: messageId, originalUserText: text, workItemId: request.workItemId, text },
       { sequence, ticketId: request.ticketId })
+      await tx.replace('main-message', messageKey(sequence), { ...message, text: '' })
       await tx.insert('main-work-direction', key, { fingerprint, receipt })
       await tx.replace('main-state', 'main', { ...state, sequence })
       return receipt
@@ -1090,7 +1174,7 @@ export class MainConversation {
         const sequence = state.sequence + 1
         const messageId = `main-source-message:${handoff.id}`
         const admitted = await this.sourceAttachments(tx, handoff)
-        await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '',
+        await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '', inputFrom: sessionId,
           createdAt: Date.now(), status: 'running', ...(admitted ? { attachments: admitted.views } : {}),
           source: { kind: fromIm ? 'im' : handoff.sourceInstanceId.startsWith('schedule:') ? 'schedule'
             : handoff.sourceInstanceId.startsWith('feishu:') ? 'feishu' : 'github', sourceInstanceId: handoff.sourceInstanceId,
@@ -1193,7 +1277,7 @@ export class MainConversation {
           if (!rolloverPrepared) await prepareFork(result.forkedSessionId)
           throw new CoreError('MAIN_SOURCE_ROLLOVER', 'Main reached its context limit and prepared a new Session for the same source handoff.')
         }
-        answer = this.reply(result.events as MainEvent[], prepared.turnMessageId)
+        answer = projectMainTurn(result.events as MainEvent[], prepared.turnMessageId).answer
       }
       if (!answer) throw new CoreError('MAIN_SOURCE_FAILED', 'Main ended the source handoff without a visible reply.')
       signal.throwIfAborted()
@@ -1202,8 +1286,9 @@ export class MainConversation {
         if (!command || command.state === 'completed') return
         const state = await this.state(tx)
         const sequence = state.sequence + 1
-        await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: `source-reply:${handoff.id}`, sequence, role: 'main',
-          text: '', createdAt: Date.now(), status: 'completed' })
+        await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `source-reply:${handoff.id}`, sequence, role: 'main',
+          text: '', createdAt: Date.now(), status: 'completed',
+          replyFrom: { sessionId: prepared.sessionId, messageId: prepared.turnMessageId } })
         const user = await tx.get<MainMessage>('main-message', messageKey(command.userSequence))
         if (user) {
           const { error: _error, ...settledUser } = user
@@ -1323,7 +1408,7 @@ export class MainConversation {
         return { ...current, messageId: command.messageId, status: 'stopped' as const }
       }
       const events = result.events as MainEvent[]
-      const answer = this.reply(events, messageId)
+      const answer = projectMainTurn(events, messageId).answer
       if (result.forkedSessionId) {
         state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
         current = this.binding(state)
@@ -1334,7 +1419,7 @@ export class MainConversation {
         throw new CoreError(failure?.code ?? 'MAIN_TURN_FAILED',
           failure?.message ?? 'Main did not produce a completed visible reply.')
       }
-      if (!await this.publish(key, answer, { sessionId: current.mainSessionId, generation: state.generation })) {
+      if (!await this.publish(key, { sessionId: current.mainSessionId, generation: state.generation, messageId })) {
         throw new CoreError('MAIN_TURN_STALE', 'An older Main generation cannot advance the current conversation.')
       }
       state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
@@ -1381,36 +1466,37 @@ export class MainConversation {
   }
 
   private async commitRollover(run: MainBinding, newSessionId: string,
-    settle: (tx: AsyncTx, record: MainSessionRollover) => Promise<void>, activeAfterSequence?: string,
+    settle: (tx: AsyncTx, record: MainSessionRolloverRecord) => Promise<void>, activeAfterSequence?: string,
     canCommit?: (tx: AsyncTx, state: MainState) => Promise<boolean>) {
     const rolloverId = `main-session-rollover:${newSessionId}`
     const existing = await commandTransaction(this.storage, this.instanceId, tx =>
-      tx.get<MainSessionRollover>('main-session-rollover', rolloverId))
+      tx.get<MainSessionRolloverRecord>('main-session-rollover', rolloverId))
     if (existing) return existing
     const work = this.work?.()
     const handoff = work ? await work.handoff(run.mainId) : { workIndex: [], evidenceRefs: [] } satisfies MainWorkHandoff
     return commandTransaction(this.storage, this.instanceId, async tx => {
-      const prior = await tx.get<MainSessionRollover>('main-session-rollover', rolloverId)
+      const prior = await tx.get<MainSessionRolloverRecord>('main-session-rollover', rolloverId)
       if (prior) return prior
       const state = await this.state(tx)
       if (state.mainId !== run.mainId || state.mainSessionId !== run.mainSessionId || state.generation !== run.generation) {
         return undefined
       }
       if (canCommit && !await canCommit(tx, state)) return undefined
-      const unreadInputs: MainSessionRollover['unreadInputs'] = []
+      const unreadInputs: MainSessionRolloverRecord['unreadInputs'] = []
       let after: string | undefined
       for (let pageCount = 0; pageCount < 10; pageCount++) {
         const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
         for (const entry of page.items) {
           if (activeAfterSequence && messageKey(entry.value.userSequence) <= activeAfterSequence) continue
           const message = await tx.get<MainMessage>('main-message', messageKey(entry.value.userSequence))
-          if (message?.role === 'user') unreadInputs.push({ id: message.id, sequence: message.sequence, text: (await tx.get<MainCommand>('main-command', entry.value.key))?.text ?? message.text })
+          if (message?.role !== 'user') continue
+          unreadInputs.push({ id: message.id, sequence: message.sequence })
         }
         if (!page.cursor) break
         after = page.cursor
         if (pageCount === 9) throw new CoreError('MAIN_QUEUE_BUDGET', 'The Main input queue exceeds its 1000-command budget.')
       }
-      const record: MainSessionRollover = {
+      const record: MainSessionRolloverRecord = {
         id: rolloverId,
         mainId: state.mainId,
         previousSessionId: state.mainSessionId,
@@ -1425,7 +1511,7 @@ export class MainConversation {
         createdAt: Date.now(),
       }
       const sequence = state.sequence + 1
-      await tx.insert<MainSessionRollover>('main-session-rollover', rolloverId, record)
+      await tx.insert('main-session-rollover', rolloverId, record)
       await tx.insert<MainMessage>('main-message', messageKey(sequence), {
         id: rolloverId,
         sequence,
@@ -1504,7 +1590,7 @@ export class MainConversation {
           if (forkedSessionId) answer = undefined
           else {
             const events = result.events as MainEvent[]
-            answer = this.reply(events, messageId)
+            answer = projectMainTurn(events, messageId).answer
             if (!answer) {
               const failure = this.turnFailure(events)
               if (failure) throw new CoreError(failure.code, failure.message)
@@ -1550,23 +1636,14 @@ export class MainConversation {
       const state = await this.state(tx)
       const live = current && (!prior?.run || prior.run.sessionId === state.mainSessionId && prior.run.generation === state.generation)
       const sequence = state.sequence + 1
-      if (live) await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: `reply:${messageId}`, sequence,
-        role: 'main', text: answer, createdAt: Date.now(), status: 'completed' })
-      const next: MainUpdateCommand = { messageId, sequence, attempt, state: live ? 'completed' : 'discarded', updatedAt: Date.now() }
+      if (live) await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${messageId}`, sequence,
+        role: 'main', text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: state.mainSessionId, messageId } })
+      const next: MainUpdateCommand = { messageId, sequence, attempt, state: live ? 'completed' : 'discarded', updatedAt: Date.now(),
+        ...(live ? { replyDigest: createHash('sha256').update(answer).digest('hex') } : {}) }
       if (live) await tx.replace('main-state', 'main', { ...state, sequence })
       if (!await tx.replace('main-update-command', key, next)) await tx.insert('main-update-command', key, next)
       await this.updateHealthState(tx, live ? 'completed' : 'interrupted')
     })
-  }
-
-  private reply(events: readonly MainEvent[], messageId: string) {
-    const start = events.findIndex(event => event.type === 'user/message' && event.data.id === messageId)
-    if (start < 0) return undefined
-    const following = events.slice(start + 1)
-    const end = following.findIndex(event => event.type === 'turn/end')
-    if (end < 0 || following[end]?.data.reason?.kind !== 'completed') return undefined
-    const answer = following.slice(0, end).filter(event => event.type === 'assistant/message').flatMap(event => event.data.message?.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
-    return answer.trim() ? answer : undefined
   }
 
   private turnFailure(events: readonly MainEvent[]) {
@@ -1617,7 +1694,7 @@ export class MainConversation {
     }
     const answer = await this.readReply({ ...binding, mainSessionId: sessionId }, messageId)
     if (answer) {
-      return await this.publish(key, answer, command.run ? { sessionId: command.run.sessionId, generation: command.run.generation } : undefined)
+      return await this.publish(key, { sessionId, messageId, generation: command.run?.generation ?? binding.generation })
     }
     if (command.status === 'failed') await commandTransaction(this.storage, this.instanceId, tx =>
       tx.remove('main-reconcile-command', reconcileCommandKey(key)))
@@ -1629,38 +1706,24 @@ export class MainConversation {
   }
 
   private async readTurn(binding: MainBinding, messageId: string): Promise<{ answer?: string; ended: boolean; terminalReason?: string }> {
-    if (!this.sessions) return { ended: false }
-    const events: MainEvent[] = []
-    let after: number | undefined
-    for (let count = 0; count < 100; count++) {
-      const page = await this.sessions.readSession(binding.mainSessionId, { limit: 100, ...(after === undefined ? {} : { after }) })
-      events.push(...page.events as unknown as MainEvent[])
-      const answer = this.reply(events, messageId)
-      if (answer) return { answer, ended: true, terminalReason: 'completed' }
-      const start = events.findIndex(event => event.type === 'user/message' && event.data.id === messageId)
-      if (start >= 0) {
-        const end = events.slice(start + 1).find(event => event.type === 'turn/end')
-        if (end) return { ended: true, ...(end.data.reason?.kind ? { terminalReason: end.data.reason.kind } : {}) }
-      }
-      if (page.cursor === undefined) return { ended: false }
-      after = page.cursor
-    }
-    throw new CoreError('MAIN_HISTORY_BUDGET', 'Main history reconciliation exceeded its bounded read budget.')
+    const events = await this.sessions?.readSessionEvents(binding.mainSessionId) ?? []
+    return projectMainTurn(events as readonly MainEvent[], messageId)
   }
 
-  private publish(key: string, answer: string, run?: { sessionId: string; generation: number }) {
+  private publish(key: string, run: { sessionId: string; generation: number; messageId: string }) {
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const prior = await tx.get<MainCommand>('main-command', key)
       if (!prior) return false
       if (prior.status === 'completed') return true
       if (prior.status === 'stopped' || prior.status === 'stopping') return false
       const state = await this.state(tx)
-      if (run && (state.mainSessionId !== run.sessionId || state.generation !== run.generation)) {
+      if (state.mainSessionId !== run.sessionId || state.generation !== run.generation) {
         await this.updateCommandIn(tx, key, { ...prior, status: 'failed', updatedAt: Date.now(), error: 'MAIN_TURN_STALE' })
         return false
       }
       const sequence = state.sequence + 1
-      await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: `reply:${prior.messageId}`, sequence, role: 'main', text: '', createdAt: Date.now(), status: 'completed' })
+      await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${prior.messageId}`, sequence, role: 'main',
+        text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: run.sessionId, messageId: run.messageId } })
       await tx.replace('main-state', 'main', { ...state, sequence })
       const { error: _error, ...settled } = prior
       await this.updateCommandIn(tx, key, { ...settled, status: 'completed', replySequence: sequence, updatedAt: Date.now() })
@@ -1675,10 +1738,12 @@ export class MainConversation {
       command = settled
     }
     await tx.replace('main-command', key, command)
-    const message = await tx.get<MainMessage>('main-message', messageKey(command.userSequence))
+    const message = await tx.get<MainMessageRecord>('main-message', messageKey(command.userSequence))
     if (message) {
       const { error: _oldError, errorMessage: _oldErrorMessage, ...current } = message
+      const inputFrom = message.inputFrom ?? (command.run?.messageId === command.messageId ? command.run.sessionId : undefined)
       await tx.replace('main-message', messageKey(command.userSequence), { ...current, status: command.status,
+        ...(inputFrom ? { inputFrom } : {}),
         ...(error ? { error } : {}), ...(errorMessage ? { errorMessage } : {}) })
     }
     if (command.status === 'queued') await this.activeCommand(tx, { ...command, key })

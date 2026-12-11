@@ -82,6 +82,8 @@ export async function checkAdoptedTurns(ctx, sandbox, restartProfile) {
         gate.release.resolve()
         await old.agent.whenIdle()
         const originalEvents = old.agent.session.snapshotEvents()
+        const originalReplyRecorded = originalEvents.some(event => event.type === 'assistant/message'
+          && event.data.message?.content?.some(block => block.type === 'text' && block.text === 'Original reply.'))
         if (scenario === 'profile-restart') {
           await old.dispose()
           ctx = await restartProfile()
@@ -93,10 +95,21 @@ export async function checkAdoptedTurns(ctx, sandbox, restartProfile) {
         let page
         do {
           page = await host.dispatch('history', address)
-          if (page.messages.filter(m => m.role === 'main').length === 2) break
+          if (page.messages.filter(message => message.text === 'Main replied.').length === 2) break
           await delay(20)
         } while (Date.now() < deadline)
-        assert.deepEqual(page.messages.filter(m => m.role === 'user').map(m => [m.id, m.status]), messageIds.map(id => [id, 'completed']))
+        const original = page.messages.find(message => message.id === sessionId + '-input')
+        assert.equal(original?.text, 'Original input.')
+        assert.equal(page.messages.some(message => message.text === 'Original reply.'),
+          originalReplyRecorded)
+        assert.deepEqual(page.messages.filter(message => messageIds.includes(message.id)).map(message => [message.id, message.status]),
+          messageIds.map(id => [id, 'completed']))
+        assert.equal(page.messages.filter(message => message.text === 'Main replied.').length, 2)
+        assert.equal(page.messages[0].id, original.id)
+        const latest = await host.dispatch('history', { ...address, limit: 1 })
+        assert.deepEqual(latest.messages, page.messages.slice(-1))
+        const earlier = await host.dispatch('history', { ...address, before: latest.cursor })
+        assert.deepEqual(earlier.messages, page.messages.slice(0, -1))
         assert.equal(page.generation, scenario === 'profile-restart' ? 0 : 1)
         assert.equal(page.mainId, main.mainId)
         assert.equal(page.routerSessionId, main.routerSessionId)

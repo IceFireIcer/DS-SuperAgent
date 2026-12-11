@@ -8,6 +8,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { ClassicSessionAccess, type ClassicWorkspaces } from './classic-session.js'
 import type { MainBinding } from './main-conversation.js'
+import { mainSourceText } from './main-source-text.js'
 import { CoreError } from './model.js'
 import type { ProductHost } from './product-host.js'
 
@@ -38,12 +39,10 @@ function mainHistoryRecord(record: SessionHistoryRecord): SessionHistoryRecord {
     if (Array.isArray(content)) {
       const first = content[0]
       if (first && typeof first === 'object' && !Array.isArray(first) && typeof first.text === 'string') {
-        try {
-          const source = JSON.parse(first.text.slice(first.text.lastIndexOf('\n') + 1))
-          if (typeof source?.text === 'string' && typeof source.sourceEventId === 'string') {
-            return { ...record, event: { ...event, data: { ...event.data, content: [{ type: 'text', text: source.text }, ...content.slice(1)] } } }
-          }
-        } catch { /* An incomplete internal envelope carries no displayable source message. */ }
+        const text = mainSourceText(first.text)
+        if (text !== undefined) {
+          return { ...record, event: { ...event, data: { ...event.data, content: [{ type: 'text', text }, ...content.slice(1)] } } }
+        }
       }
     }
   } else if (!/^(?:main-update|main-continue|main-source-recovery):/u.test(id)) return record

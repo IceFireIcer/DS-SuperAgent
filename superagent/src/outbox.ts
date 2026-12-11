@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { CoreError } from './model.js'
 import { triggerDeliveryTarget, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -209,7 +210,9 @@ export class Outbox {
         const allowEnded = ticket.state === 'ended' && effect.attempts > 1
           && delivery.effectId === effect.id && delivery.effectGeneration === effect.generation
         const reply = await mainResultReply(transaction, delivery.ticketId, report.id, allowEnded)
-        if (!reply || delivery.text !== reply || delivery.basis.directionVersion !== report.directionVersion) {
+        if (!reply || ('text' in reply ? delivery.text !== reply.text
+          : createHash('sha256').update(delivery.text).digest('hex') !== reply.digest)
+          || delivery.basis.directionVersion !== report.directionVersion) {
           return 'MAIN_RESULT_REQUIRED: the result Delivery needs the current durable Main reply.'
         }
       }
