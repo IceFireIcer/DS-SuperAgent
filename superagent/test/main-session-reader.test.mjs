@@ -282,9 +282,11 @@ test('native Main prompt and cancel use product commands for default, second and
   const stoppedTurn = Promise.withResolvers()
   const modelEntered = Promise.withResolvers()
   const steeringTurnEntered = Promise.withResolvers()
+  const modelInputOrder = []
   const native = await nativeContext(join(root, 'sessions'), async function* (request) {
     const user = request.messages.filter(message => message.role === 'user').at(-1)
     const text = user?.content.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
+    modelInputOrder.push(text)
     if (text.includes('Hold this Main turn for cancellation.') || text.includes('Hold this Main turn for steering.')) {
       if (text.includes('cancellation')) modelEntered.resolve()
       else steeringTurnEntered.resolve()
@@ -424,12 +426,17 @@ test('native Main prompt and cancel use product commands for default, second and
   const steeringHold = 'Hold this Main turn for steering.'
   await send(defaultMain.mainSessionId, steeringHold)
   await steeringTurnEntered.promise
+  const queuedBeforeSteer = 'Run this queued Main input after the steer.'
+  assert.deepEqual(await send(defaultMain.mainSessionId, queuedBeforeSteer), { accepted: true })
   const steeringText = 'Steer the next Main response.'
   assert.deepEqual(await send(defaultMain.mainSessionId, steeringText, 'steer'), { accepted: true })
   const steered = await waitForHistory(defaultMain.conversationId, page => !page.activeTurn
     && page.messages.some(message => message.text === steeringHold && message.status === 'stopped')
-    && page.messages.some(message => message.text === `Reply to ${steeringText}`))
+    && page.messages.some(message => message.text === `Reply to ${steeringText}`)
+    && page.messages.some(message => message.text === `Reply to ${queuedBeforeSteer}`))
   assert.equal(steered.mainId, defaultMain.mainId)
+  assert.ok(modelInputOrder.indexOf(steeringText) < modelInputOrder.indexOf(queuedBeforeSteer),
+    'a steer runs before queued Main inputs accepted earlier')
 
   const commandCount = productCommands.length
   const deniedPrompt = { sessionId: SessionId(defaultMain.mainSessionId), requestId: randomUUID(), mode: 'queue',
@@ -441,7 +448,7 @@ test('native Main prompt and cancel use product commands for default, second and
   assert.equal(productCommands.length, commandCount)
   assert.deepEqual(productCommands.map(command => command.endpoint), [
     'session-main-send', 'session-main-send', 'session-main-send', 'session-main-send', 'session-main-send',
-    'session-main-stop', 'session-main-send', 'session-main-send',
+    'session-main-stop', 'session-main-send', 'session-main-send', 'session-main-send',
   ])
 })
 

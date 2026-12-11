@@ -180,6 +180,16 @@ export interface MainPage extends MainBinding {
   mainRollover?: MainSessionRollover
 }
 export interface MainRunResult extends MainBinding { messageId: string; status: MainMessage['status'] }
+
+interface QueuedMainRun {
+  binding: MainBinding
+  key: string
+  text: string
+  userSequence: number
+  mode?: MainCommand['mode']
+  resolve: (result: MainRunResult) => void
+  reject: (error: unknown) => void
+}
 interface MainEventBlock { type: string; text?: string; attachment?: FileAttachmentRef | ImageAttachmentRef }
 interface MainEvent { type: string; time?: number; data: { id?: string; source?: { kind?: string }; content?: MainEventBlock[];
   message?: { id?: string; content?: MainEventBlock[] };
@@ -297,6 +307,8 @@ export class MainConversation {
   private readonly storage: Storage
   private tail: Promise<unknown> = Promise.resolve()
   private readonly scheduled = new Map<string, Promise<MainRunResult>>()
+  private readonly queuedRuns: QueuedMainRun[] = []
+  private queueDrain: Promise<void> | undefined
   private readonly controllers = new Set<AbortController>()
   private closing = false
   private closed = false
@@ -747,13 +759,25 @@ export class MainConversation {
 
   async send(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
     const accepted = await this.accept(request, authorize)
-    return this.enqueue(accepted.binding, accepted.key, request.text)
+    const run = this.enqueue(accepted.binding, accepted.key, request.text, accepted.userSequence, request.mode, false)
+    void run.catch(() => {})
+    try {
+      if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
+    } finally {
+      this.scheduleQueuedRuns()
+    }
+    return run
   }
 
   async queue(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
     const accepted = await this.accept(request, authorize)
-    if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
-    void this.enqueue(accepted.binding, accepted.key, request.text).catch(() => {})
+    const run = this.enqueue(accepted.binding, accepted.key, request.text, accepted.userSequence, request.mode, false)
+    try {
+      if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
+    } finally {
+      this.scheduleQueuedRuns()
+    }
+    void run.catch(() => {})
     return { ...accepted.binding, messageId: accepted.messageId, status: 'queued' as const }
   }
 
@@ -801,7 +825,7 @@ export class MainConversation {
       ...(request.clientId === undefined ? [] : [request.clientId]),
       ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
-    const messageId = await commandTransaction(this.storage, this.instanceId, async tx => {
+    const accepted = await commandTransaction(this.storage, this.instanceId, async tx => {
       await authorize?.(tx)
       const prior = await tx.get<MainCommand>('main-command', key)
       if (prior) {
@@ -811,7 +835,7 @@ export class MainConversation {
           const { error: _error, ...current } = prior
           await this.updateCommandIn(tx, key, { ...current, status: 'queued', updatedAt: Date.now() })
         }
-        return prior.messageId
+        return { messageId: prior.messageId, userSequence: prior.userSequence }
       }
       const state = await this.state(tx)
       const sequence = state.sequence + 1
@@ -841,9 +865,9 @@ export class MainConversation {
       const health = await this.healthHead(tx)
       await this.saveHealthHead(tx, { ...health, queuedInputs: health.queuedInputs + 1, lastStatus: 'queued', updatedAt: Date.now() })
       await tx.replace('main-state', 'main', { ...state, sequence })
-      return messageId
+      return { messageId, userSequence: sequence }
     })
-    return { binding, key, messageId }
+    return { binding, key, ...accepted }
   }
 
   async directWork(request: MainWorkDirection) {
@@ -917,10 +941,15 @@ export class MainConversation {
     commands.sort((left, right) => left.command.userSequence - right.command.userSequence)
     if (!commands.length) return []
     const binding = await this.open(request)
-    for (const entry of commands) {
-      if (entry.command.mode === 'steer') await this.stopActiveForSteer({ binding, key: entry.key })
+    const runs = commands.map(entry => this.enqueue(binding, entry.key, entry.text, entry.command.userSequence, entry.command.mode, false))
+    try {
+      for (const entry of commands) {
+        if (entry.command.mode === 'steer') await this.stopActiveForSteer({ binding, key: entry.key })
+      }
+    } finally {
+      this.scheduleQueuedRuns()
     }
-    return commands.map(entry => this.enqueue(binding, entry.key, entry.text))
+    return runs
   }
 
   private async reconcileRecoverable() {
@@ -948,18 +977,48 @@ export class MainConversation {
     }
   }
 
-  private enqueue(binding: MainBinding, key: string, text: string): Promise<MainRunResult> {
+  private enqueue(binding: MainBinding, key: string, text: string, userSequence: number, mode?: MainCommand['mode'], schedule = true) {
     const existing = this.scheduled.get(key)
     if (existing) return existing
     this.pendingTurns++
-    let tracked: Promise<MainRunResult>
-    tracked = this.tail.then(() => this.run(binding, key, text)).finally(() => {
-      this.pendingTurns--
-      if (this.scheduled.get(key) === tracked) this.scheduled.delete(key)
+    let resolve!: (result: MainRunResult) => void
+    let reject!: (error: unknown) => void
+    const tracked = new Promise<MainRunResult>((resolveRun, rejectRun) => {
+      resolve = resolveRun
+      reject = rejectRun
     })
     this.scheduled.set(key, tracked)
-    this.tail = tracked.catch(() => {})
+    this.queuedRuns.push({ binding, key, text, userSequence, ...(mode ? { mode } : {}), resolve, reject })
+    if (schedule) this.scheduleQueuedRuns()
     return tracked
+  }
+
+  private scheduleQueuedRuns() {
+    if (this.queueDrain || !this.queuedRuns.length) return
+    const drain = this.tail.then(async () => {
+      while (this.queuedRuns.length) {
+        this.queuedRuns.sort((left, right) => Number(right.mode === 'steer') - Number(left.mode === 'steer')
+          || left.userSequence - right.userSequence)
+        const next = this.queuedRuns.shift()!
+        try {
+          next.resolve(await this.run(next.binding, next.key, next.text))
+        } catch (error) {
+          next.reject(error)
+        } finally {
+          this.pendingTurns--
+          this.scheduled.delete(next.key)
+        }
+      }
+    })
+    this.queueDrain = drain
+    this.tail = drain.catch(() => {})
+    void drain.then(() => {
+      if (this.queueDrain === drain) this.queueDrain = undefined
+      this.scheduleQueuedRuns()
+    }, () => {
+      if (this.queueDrain === drain) this.queueDrain = undefined
+      this.scheduleQueuedRuns()
+    })
   }
 
   async stop(request: MainAddress & { commandId: string; messageId: string }) {
