@@ -2409,6 +2409,14 @@ export class Engine {
   }
 
   sendMainMessage(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+    return this.dispatchMainMessage(request, authorize, false)
+  }
+
+  queueMainMessage(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+    return this.dispatchMainMessage(request, authorize, true)
+  }
+
+  private dispatchMainMessage(request: MainSend, authorize: ((tx: AsyncTx) => Promise<void>) | undefined, queued: boolean) {
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
@@ -2426,7 +2434,8 @@ export class Engine {
       if (target === undefined) target = environment.kind === 'remote' ? 'remote-only' : 'local-only'
     }
     const main = this.mainFor(request)
-    const result = main.send({ ...request, ...(target === undefined ? {} : { target }) }, authorize)
+    const accepted = { ...request, ...(target === undefined ? {} : { target }) }
+    const result = queued ? main.queue(accepted, authorize) : main.send(accepted, authorize)
     const title = request.text.trim().replace(/\s+/gu, ' ').slice(0, 128) || 'New conversation'
     void result.then(async () => {
       const binding = await main.open(request)
@@ -2438,6 +2447,24 @@ export class Engine {
     return result
   }
   stopMainTurn(request: MainAddress & { commandId: string; messageId: string }) { return this.mainFor(request).stop(request) }
+  async stopMainSessionTurn(request: { instanceId: string; sessionId: string }) {
+    if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+    }
+    const binding = await this.getMainSession(request)
+    if (!binding) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions can be stopped.')
+    if (binding.mainSessionMode !== 'native') {
+      throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', 'Stop this Main conversation through product history.')
+    }
+    const page = await this.getMainConversation({ instanceId: request.instanceId,
+      conversationId: binding.conversationId, limit: 1 })
+    if (!page.activeTurn) throw new CoreError('MAIN_NOT_RUNNING', 'This Main conversation has no active turn.')
+    const commandId = `native-main-stop-${createHash('sha256').update(canonicalJson([
+      request.sessionId, page.activeTurn.messageId,
+    ])).digest('hex')}`
+    return this.stopMainTurn({ instanceId: request.instanceId, conversationId: binding.conversationId,
+      commandId, messageId: page.activeTurn.messageId })
+  }
   resumeMainInputs(request: MainAddress) { return this.mainFor(request).resume(request) }
   async schedulePendingMainInputs() {
     const pending = await this.scanAll<MainActiveCommand>('main-active-command')

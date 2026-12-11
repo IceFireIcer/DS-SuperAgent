@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { AdmittedPromptContentPart, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type RecordKind } from './model.js'
 import type { NativeSessions, NativeTool } from './native-sessions.js'
@@ -75,6 +76,8 @@ interface MainCommand {
   assets?: EnvironmentAssetReference[]
   attachmentIds?: string[]
   clientId?: string
+  nativeRequestId?: SessionRequestId
+  mode?: 'queue' | 'steer'
   status: MainMessage['status']
   replySequence?: number
   attempts?: number
@@ -141,7 +144,8 @@ export interface MainHealth {
   errorMessage?: string
 }
 export interface MainAddress { instanceId: string; conversationId?: string }
-export interface MainSend extends MainAddress { commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string; attachments?: string[] }
+export interface MainSend extends MainAddress { commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string;
+  attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
   workItemId: string
@@ -742,12 +746,46 @@ export class MainConversation {
   }
 
   async send(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+    const accepted = await this.accept(request, authorize)
+    return this.enqueue(accepted.binding, accepted.key, request.text)
+  }
+
+  async queue(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+    const accepted = await this.accept(request, authorize)
+    if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
+    void this.enqueue(accepted.binding, accepted.key, request.text).catch(() => {})
+    return { ...accepted.binding, messageId: accepted.messageId, status: 'queued' as const }
+  }
+
+  private async stopActiveForSteer(accepted: { binding: MainBinding; key: string }) {
+    const active = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const state = await this.state(tx)
+      if (!state.activeCommand || state.activeCommand === accepted.key) return undefined
+      const command = await tx.get<MainCommand>('main-command', state.activeCommand)
+      return command ? { key: state.activeCommand, messageId: command.messageId } : undefined
+    })
+    if (!active) return
+    const commandId = `main-steer-stop-${createHash('sha256').update(canonicalJson([
+      accepted.key, active.messageId,
+    ])).digest('hex')}`
+    try {
+      await this.stop({ ...accepted.binding, commandId, messageId: active.messageId })
+    } catch (error) {
+      if (!(error instanceof CoreError) || error.code !== 'MAIN_NOT_RUNNING') throw error
+    }
+  }
+
+  private async accept(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
     this.authorize(request)
     identifier(request.commandId, 'commandId')
     if (request.clientId !== undefined) identifier(request.clientId, 'clientId')
+    if (request.nativeRequestId !== undefined) identifier(request.nativeRequestId, 'nativeRequestId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
+    }
+    if (request.mode !== undefined && request.mode !== 'queue' && request.mode !== 'steer') {
+      throw new CoreError('INVALID_INPUT', 'A Main input mode is queue or steer.')
     }
     if (typeof request.text !== 'string' || Buffer.byteLength(request.text) > 32768
       || !request.text.trim() && !request.attachments?.length) throw new CoreError('INVALID_INPUT', 'Send text or an authorized attachment within the Main message limit.')
@@ -760,8 +798,10 @@ export class MainConversation {
     const fingerprint = createHash('sha256').update(canonicalJson([request.instanceId, request.text, request.attachments ?? [],
       ...(request.environmentId === undefined ? [] : [request.environmentId]),
       ...(request.target === undefined ? [] : [request.target]),
-      ...(request.clientId === undefined ? [] : [request.clientId])])).digest('hex')
-    await commandTransaction(this.storage, this.instanceId, async tx => {
+      ...(request.clientId === undefined ? [] : [request.clientId]),
+      ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
+      ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
+    const messageId = await commandTransaction(this.storage, this.instanceId, async tx => {
       await authorize?.(tx)
       const prior = await tx.get<MainCommand>('main-command', key)
       if (prior) {
@@ -771,7 +811,7 @@ export class MainConversation {
           const { error: _error, ...current } = prior
           await this.updateCommandIn(tx, key, { ...current, status: 'queued', updatedAt: Date.now() })
         }
-        return
+        return prior.messageId
       }
       const state = await this.state(tx)
       const sequence = state.sequence + 1
@@ -792,6 +832,8 @@ export class MainConversation {
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target,
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
+        ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
+        ...(request.mode === undefined ? {} : { mode: request.mode }),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
       await tx.insert<MainCommand>('main-command', key, command)
       await tx.insert('main-message-command', messageId, { commandKey: key })
@@ -799,8 +841,9 @@ export class MainConversation {
       const health = await this.healthHead(tx)
       await this.saveHealthHead(tx, { ...health, queuedInputs: health.queuedInputs + 1, lastStatus: 'queued', updatedAt: Date.now() })
       await tx.replace('main-state', 'main', { ...state, sequence })
+      return messageId
     })
-    return this.enqueue(binding, key, request.text)
+    return { binding, key, messageId }
   }
 
   async directWork(request: MainWorkDirection) {
@@ -874,6 +917,9 @@ export class MainConversation {
     commands.sort((left, right) => left.command.userSequence - right.command.userSequence)
     if (!commands.length) return []
     const binding = await this.open(request)
+    for (const entry of commands) {
+      if (entry.command.mode === 'steer') await this.stopActiveForSteer({ binding, key: entry.key })
+    }
     return commands.map(entry => this.enqueue(binding, entry.key, entry.text))
   }
 
@@ -1403,6 +1449,9 @@ export class MainConversation {
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
         requireExisting: current.generation > 0,
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
+        ...(!priorDelivery.found && command.nativeRequestId ? { source: {
+          kind: 'user' as const, rpcId: command.nativeRequestId as SessionRequestId,
+        } } : {}),
         ...(!priorDelivery.found && command.attachmentIds?.length ? { onDelivered: async () => {
           await this.storage.transaction(this.instanceId, tx => this.attachments!.resolve(tx, { instanceId: this.instanceId,
             actorId: this.source.actorId, ...(command.clientId ? { clientId: command.clientId } : {}),

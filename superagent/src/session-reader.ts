@@ -1,4 +1,8 @@
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import type { FileUploads } from '@deepseek-ai/dsh-client-file-upload'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionAddress, SessionCancelRequest, SessionControlFrame, SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord, SessionListRequest,
   SessionPageRequest, SessionPromptRequest, SessionProjectionsRequest, SessionRenameRequest, SessionSelectModelRequest,
@@ -11,6 +15,7 @@ import type { MainBinding } from './main-conversation.js'
 import { mainSourceText } from './main-source-text.js'
 import { CoreError } from './model.js'
 import type { ProductHost } from './product-host.js'
+import { maxProductAttachmentBytes } from './environment-assets.js'
 
 type SessionReads = Pick<SessionController, 'list' | 'events' | 'follow' | 'control' | 'create'>
 
@@ -25,6 +30,15 @@ function requireOwner(context: Context) {
   const invocation = context.invocation
   if (invocation && invocation.peer.principal.kind !== 'owner') {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the Host owner can read the native Main Session.')
+  }
+}
+
+function requireNativeMain(context: Context, binding: MainBinding & { mainSessionMode: 'native' | 'product-history' }, action: 'send' | 'stop') {
+  requireOwner(context)
+  if (binding.mainSessionMode !== 'native') {
+    const message = action === 'send' ? 'Send this Main conversation through product history.'
+      : 'Stop this Main conversation through product history.'
+    throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', message)
   }
 }
 
@@ -72,6 +86,73 @@ function receiveMainFrames(controller: SessionReads, request: SessionFollowReque
   })
 }
 
+async function readMainAttachment(data: AsyncIterable<Uint8Array>, signal: AbortSignal) {
+  const chunks: Uint8Array[] = []
+  let bytes = 0
+  for await (const chunk of data) {
+    signal.throwIfAborted()
+    bytes += chunk.byteLength
+    if (bytes > maxProductAttachmentBytes) {
+      throw new CoreError('INVALID_INPUT', 'A Main attachment exceeds the product file limit.')
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, bytes)
+}
+
+interface MainPromptAttachment {
+  kind: 'file' | 'image'
+  name: string
+  data: string
+  mediaType?: string
+}
+
+async function resolveMainPromptAttachment(scope: Context, sessionId: SessionId,
+  part: Exclude<SessionPromptRequest['content'][number], { type: 'text' }>, signal: AbortSignal): Promise<MainPromptAttachment> {
+  if (part.type === 'image') return { kind: 'image', name: part.name ?? 'image', data: part.data, mediaType: part.mediaType }
+  const agents = scope.get('agents') as { get(sessionId: SessionId): Agent | undefined } | undefined
+  const uploads = scope.get('fileUploads') as FileUploads | undefined
+  const attachmentStore = scope.get('attachments') as AttachmentStore | undefined
+  const agent = agents?.get(sessionId)
+  const staged = agent && uploads?.resolve(agent, part.receiptId)
+  if (!staged || !attachmentStore) {
+    throw new CoreError('ATTACHMENT_UNAVAILABLE', 'The native Main attachment is no longer available.')
+  }
+  if (staged.type === 'image') {
+    const image = await attachmentStore.readImage(staged.attachment, signal)
+    return { kind: 'image', name: image.ref.name ?? 'image', data: Buffer.from(image.data).toString('base64'),
+      mediaType: image.ref.mediaType }
+  }
+  if (staged.attachment.bytes > maxProductAttachmentBytes) {
+    throw new CoreError('INVALID_INPUT', 'A Main attachment exceeds the product file limit.')
+  }
+  const file = await readMainAttachment(attachmentStore.readFileStream(staged.attachment, signal), signal)
+  if (file.byteLength !== staged.attachment.bytes) {
+    throw new CoreError('ATTACHMENT_CORRUPT', 'The native Main attachment changed while it was being read.')
+  }
+  return { kind: 'file', name: staged.attachment.name, data: file.toString('base64') }
+}
+
+async function uploadMainPromptAttachments(scope: Context, host: ProductHost, binding: MainBinding,
+  sessionId: SessionId, commandId: string, content: SessionPromptRequest['content'], signal: AbortSignal) {
+  const parts = content.filter(part => part.type !== 'text')
+  if (!parts.length) return undefined
+  const directory = await host.dispatch('directory-options', { instanceId: binding.instanceId }) as {
+    default?: { environmentId?: string | null }
+  }
+  const environmentId = directory.default?.environmentId
+  if (!environmentId) throw new CoreError('UNAVAILABLE', 'Choose a Main work directory before sending attachments.')
+  const attachments: string[] = []
+  for (const [index, part] of parts.entries()) {
+    signal.throwIfAborted()
+    const attachment = await resolveMainPromptAttachment(scope, sessionId, part, signal)
+    const uploaded = await host.dispatch('attachment-upload', { instanceId: binding.instanceId,
+      commandId: `${commandId}-attachment-${index}`, environmentId, ...attachment }) as { id: string }
+    attachments.push(uploaded.id)
+  }
+  return { environmentId, attachments }
+}
+
 export function exposeMainSession(context: Context, host: ProductHost, desktop = false) {
   return context.inject(desktop ? ['superagentSessionReader', 'connection', 'workspaceRegistry'] : ['superagentSessionReader'], scope => {
     const controller = scope.get('superagentSessionReader') as SessionController
@@ -88,6 +169,9 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       scope.effect(() => () => classic.revoke())
     }
     const current = async () => await host.dispatch('open') as MainBinding & { mainSessionMode: 'native' | 'product-history' }
+    const mainBindingFor = async (sessionId: string) => await host.dispatch('main-session-read', {
+      instanceId: (await current()).instanceId, sessionId,
+    }) as MainBinding & { mainSessionMode: 'native' | 'product-history' } | undefined
     const classicFor = (context: Context) => classic?.forPeer(context.invocation?.peer)
     const requireClassic = (context: Context, sessionId: SessionId) => {
       const active = classicFor(context)
@@ -96,8 +180,7 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
     }
     const check = async (address: SessionAddress) => {
       if (address.kind !== 'session') throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
-      const binding = await host.dispatch('main-session-read', { instanceId: (await current()).instanceId,
-        sessionId: address.sessionId }).catch(error => {
+      const binding = await mainBindingFor(address.sessionId).catch(error => {
         if (error instanceof CoreError) throw error
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
       }) as MainBinding & { mainSessionMode: 'native' | 'product-history' } | undefined
@@ -207,11 +290,33 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       }
 
       async prompt(request: SessionPromptRequest, signal: AbortSignal) {
+        const binding = await mainBindingFor(request.sessionId)
+        if (binding) {
+          requireNativeMain(this.ctx, binding, 'send')
+          signal.throwIfAborted()
+          const text = request.content.map(part => part.type === 'text' ? part.text : '').join('\n')
+          const commandId = `native-main-${createHash('sha256').update(JSON.stringify([
+            request.sessionId, request.requestId,
+          ])).digest('hex')}`
+          const uploads = await uploadMainPromptAttachments(scope, host, binding, SessionId(request.sessionId), commandId,
+            request.content, signal)
+          return host.dispatch('session-main-send', { instanceId: binding.instanceId, sessionId: request.sessionId,
+            commandId, nativeRequestId: request.requestId, text,
+            mode: request.mode,
+            ...(uploads?.environmentId ? { environmentId: uploads.environmentId } : {}),
+            ...(uploads?.attachments ? { attachments: uploads.attachments } : {}) }) as Promise<{ accepted: true }>
+        }
         const { signal: lifetime } = requireClassic(this.ctx, request.sessionId)
         return controller.prompt(request, AbortSignal.any([signal, lifetime]))
       }
 
-      cancel(request: SessionCancelRequest) {
+      async cancel(request: SessionCancelRequest) {
+        const binding = await mainBindingFor(request.sessionId)
+        if (binding) {
+          requireNativeMain(this.ctx, binding, 'stop')
+          await host.dispatch('session-main-stop', { instanceId: binding.instanceId, sessionId: request.sessionId })
+          return { accepted: true as const }
+        }
         requireClassic(this.ctx, request.sessionId)
         return controller.cancel(request)
       }

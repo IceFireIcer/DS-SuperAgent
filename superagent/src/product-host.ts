@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
@@ -776,6 +777,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-adopt' || endpoint === 'main-session-read' ? ['instanceId', 'sessionId']
                 : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments']
+                  : endpoint === 'session-main-send' ? ['instanceId', 'sessionId', 'commandId', 'text', 'nativeRequestId', 'environmentId', 'attachments', 'mode']
+                    : endpoint === 'session-main-stop' ? ['instanceId', 'sessionId']
                   : endpoint === 'execution-options' ? ['instanceId']
                     : endpoint === 'execution-policy-save' ? ['instanceId', 'commandId', 'expectedRevision', 'policy']
                       : endpoint === 'remote-environment-pair' ? ['instanceId', 'commandId', 'environmentId', 'label', 'endpoint',
@@ -917,6 +920,26 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const commandId = client && payload.commandId !== undefined
           ? (() => { identifier(payload.commandId, 'commandId'); return `client:${client.id}:${createHash('sha256').update(payload.commandId).digest('hex')}` })()
           : payload.commandId as string
+        if (endpoint === 'session-main-send') {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Main commands require the local authorized product window.')
+          const binding = await engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
+          if (!binding) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions can receive product input.')
+          if (binding.mainSessionMode !== 'native') {
+            throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', 'Send this Main conversation through product history.')
+          }
+          await engine!.queueMainMessage({ instanceId, conversationId: binding.conversationId,
+            commandId, text: payload.text as string,
+            ...(payload.nativeRequestId === undefined ? {} : { nativeRequestId: payload.nativeRequestId as SessionRequestId }),
+            ...(payload.environmentId === undefined ? {} : { environmentId: payload.environmentId as string }),
+            ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
+            ...(payload.mode === undefined ? {} : { mode: payload.mode as 'queue' | 'steer' }) })
+          return { accepted: true }
+        }
+        if (endpoint === 'session-main-stop') {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Main commands require the local authorized product window.')
+          await engine!.stopMainSessionTurn({ instanceId, sessionId: payload.sessionId as string })
+          return { accepted: true }
+        }
         if (endpoint.startsWith('credential-import-')) {
           if (!credentialImportManager) throw new CoreError('UNAVAILABLE', 'This Host has no secure credential export import bridge.')
           if (endpoint === 'credential-import-list') return credentialImportManager.list({ instanceId,

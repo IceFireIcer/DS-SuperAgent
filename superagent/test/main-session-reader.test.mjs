@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createProductHost, Engine, NativeSessions } from '../dist/index.js'
@@ -272,6 +273,176 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   assert.deepEqual(await Array.fromAsync(reader.control(signal)), [{ type: 'baseline', value: { projections: {} } }])
   assert.equal(requests.length, 2)
   assert.equal(await native.sessionPersistence.stat(SessionId('unrelated')), undefined)
+})
+
+test('native Main prompt and cancel use product commands for default, second and adopted conversations', async context => {
+  const temp = await realpath(tmpdir())
+  const root = await mkdtemp(join(temp, 'superagent-main-native-commands-'))
+  const workspace = await mkdtemp(join(temp, 'superagent-main-native-workspace-'))
+  const stoppedTurn = Promise.withResolvers()
+  const modelEntered = Promise.withResolvers()
+  const steeringTurnEntered = Promise.withResolvers()
+  const native = await nativeContext(join(root, 'sessions'), async function* (request) {
+    const user = request.messages.filter(message => message.role === 'user').at(-1)
+    const text = user?.content.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
+    if (text.includes('Hold this Main turn for cancellation.') || text.includes('Hold this Main turn for steering.')) {
+      if (text.includes('cancellation')) modelEntered.resolve()
+      else steeringTurnEntered.resolve()
+      await new Promise((resolve, reject) => {
+        const cancel = () => reject(new Error('The Main turn was cancelled.'))
+        request.signal.addEventListener('abort', cancel, { once: true })
+        stoppedTurn.promise.then(resolve)
+      })
+    }
+    yield* textResponse(`Reply to ${text}`)
+  })
+  let host
+  context.after(async () => {
+    stoppedTurn.resolve()
+    await host?.close()
+    await native.fiber.dispose()
+    assert.equal(dirname(await realpath(root)), temp)
+    await rm(root, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  host = await createProductHost(native, { databasePath: join(root, 'state.sqlite'), workspaceRoot: workspace,
+    instanceId, actorId, ...routes })
+  const defaultMain = await host.dispatch('open')
+  const secondMain = (await host.dispatch('main-conversation-create', { instanceId })).binding
+  const adoptedHandle = await native.agents.create({ sessionId: SessionId('adopted-native-main'), meta: { cwd: workspace },
+    setup: (_scope, agent) => { agent.session.append('session/title', { title: 'Adopted Main', messageSeqs: [], source: { kind: 'user' } }) } })
+  try { await native.sessions.flush(adoptedHandle.agent.session) }
+  finally { await adoptedHandle.dispose() }
+  const adoptedMain = await host.dispatch('main-session-adopt', { instanceId, sessionId: 'adopted-native-main' })
+
+  const productCommands = []
+  const dispatch = host.dispatch.bind(host)
+  host.dispatch = async (endpoint, payload, ...rest) => {
+    if (endpoint.startsWith('session-main-')) productCommands.push({ endpoint, payload })
+    return dispatch(endpoint, payload, ...rest)
+  }
+  native.provide('superagentSessionReader', {
+    async prompt() { assert.fail('Main prompts must not write directly through the DSH Session controller.') },
+    cancel() { assert.fail('Main cancellation must not write directly through the DSH Session controller.') },
+    async *follow(request, signal) {
+      const sessionId = request.address.sessionId
+      let cursor = -1
+      let snapshot = true
+      while (!signal.aborted) {
+        const handle = await native.sessionPersistence.open(sessionId, 'read')
+        let events
+        try { events = (await handle.read()).events }
+        finally { await handle.close() }
+        if (snapshot) {
+          snapshot = false
+          cursor = events.at(-1)?.seq ?? -1
+          yield { type: 'snapshot', records: events.map(event => ({ type: 'event', event })), assistantStream: { revision: 0 } }
+        } else {
+          for (const event of events) {
+            if (event.seq <= cursor) continue
+            cursor = event.seq
+            yield { type: 'event', event }
+          }
+        }
+        if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    },
+    async events(request) {
+      const handle = await native.sessionPersistence.open(request.address.sessionId, 'read')
+      try {
+        const events = (await handle.read()).events
+        return { records: events.map(event => ({ type: 'event', event })), hasMore: false, cursor: events.at(-1)?.seq }
+      } finally { await handle.close() }
+    },
+  })
+  await exposeMainSession(native, host)
+  const readerFor = principal => native.extend({ invocation: { peer: { principal } } }).get('sessionController')
+  const owner = readerFor({ kind: 'owner' })
+  const remote = readerFor({ kind: 'remote' })
+  const signal = new AbortController().signal
+  const promptIds = new Map()
+  const send = (sessionId, text, mode = 'queue') => {
+    const requestId = randomUUID()
+    promptIds.set(text, requestId)
+    return owner.prompt({ sessionId: SessionId(sessionId), requestId, mode, content: [{ type: 'text', text }] }, signal)
+  }
+  const waitForHistory = async (conversationId, predicate) => {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const page = await host.dispatch('history', { instanceId, conversationId })
+      if (predicate(page)) return page
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.fail(`Main conversation ${conversationId} did not reach the expected state.`)
+  }
+
+  for (const [binding, text] of [
+    [defaultMain, 'Input through the default native Main.'],
+    [secondMain, 'Input through the second native Main.'],
+    [adoptedMain, 'Input through the adopted native Main.'],
+  ]) {
+    assert.deepEqual(await send(binding.mainSessionId, text), { accepted: true })
+    const page = await waitForHistory(binding.conversationId, current => current.messages.some(message => message.text === text)
+      && current.messages.some(message => message.text === `Reply to ${text}`))
+    assert.equal(page.mainId, binding.mainId)
+    const session = await owner.events({ address: { kind: 'session', sessionId: SessionId(binding.mainSessionId) } }, signal)
+    assert.ok(session.records.some(record => record.event?.type === 'user/message'
+      && record.event.data.source?.rpcId === promptIds.get(text)
+      && record.event.data.content?.some(part => part.type === 'text' && part.text === text)))
+  }
+
+  const followController = new AbortController()
+  const followed = owner.follow({ address: { kind: 'session', sessionId: SessionId(defaultMain.mainSessionId) }, assistantStream: true },
+    followController.signal)
+  assert.equal((await followed.next()).value.type, 'snapshot')
+  const liveText = 'Stream this native Main reply.'
+  assert.deepEqual(await send(defaultMain.mainSessionId, liveText), { accepted: true })
+  let liveReply
+  const liveDeadline = Date.now() + 5_000
+  while (Date.now() < liveDeadline && !liveReply) {
+    const frame = await followed.next()
+    if (frame.done) break
+    if (frame.value.type === 'event' && frame.value.event.type === 'assistant/message'
+      && frame.value.event.data.message?.content?.some(part => part.type === 'text' && part.text === `Reply to ${liveText}`)) {
+      liveReply = frame.value
+    }
+  }
+  followController.abort()
+  await followed.return()
+  assert.ok(liveReply, 'native follow publishes the assistant response written by the Main product command')
+  await waitForHistory(defaultMain.conversationId, page => page.messages.some(message => message.text === `Reply to ${liveText}`))
+
+  const stopText = 'Hold this Main turn for cancellation.'
+  assert.deepEqual(await send(defaultMain.mainSessionId, stopText), { accepted: true })
+  await modelEntered.promise
+  assert.deepEqual(await owner.cancel({ sessionId: SessionId(defaultMain.mainSessionId) }), { accepted: true })
+  const stopped = await waitForHistory(defaultMain.conversationId, page => !page.activeTurn
+    && page.messages.some(message => message.text === stopText && message.status === 'stopped'))
+  assert.equal(stopped.mainId, defaultMain.mainId)
+
+  const steeringHold = 'Hold this Main turn for steering.'
+  await send(defaultMain.mainSessionId, steeringHold)
+  await steeringTurnEntered.promise
+  const steeringText = 'Steer the next Main response.'
+  assert.deepEqual(await send(defaultMain.mainSessionId, steeringText, 'steer'), { accepted: true })
+  const steered = await waitForHistory(defaultMain.conversationId, page => !page.activeTurn
+    && page.messages.some(message => message.text === steeringHold && message.status === 'stopped')
+    && page.messages.some(message => message.text === `Reply to ${steeringText}`))
+  assert.equal(steered.mainId, defaultMain.mainId)
+
+  const commandCount = productCommands.length
+  const deniedPrompt = { sessionId: SessionId(defaultMain.mainSessionId), requestId: randomUUID(), mode: 'queue',
+    content: [{ type: 'text', text: 'Remote peers cannot write Main.' }] }
+  await assert.rejects(remote.prompt(deniedPrompt, signal), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(remote.cancel({ sessionId: SessionId(defaultMain.mainSessionId) }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  assert.throws(() => remote.updateQueue({ sessionId: SessionId(defaultMain.mainSessionId), itemId: 'pending', action: { kind: 'remove' } }),
+    { code: 'SOURCE_NOT_AUTHORIZED' })
+  assert.equal(productCommands.length, commandCount)
+  assert.deepEqual(productCommands.map(command => command.endpoint), [
+    'session-main-send', 'session-main-send', 'session-main-send', 'session-main-send', 'session-main-send',
+    'session-main-stop', 'session-main-send', 'session-main-send',
+  ])
 })
 
 test('Classic desktop mode creates new Sessions only inside its authorized workspace', async context => {
