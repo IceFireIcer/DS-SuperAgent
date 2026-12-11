@@ -100,12 +100,12 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
         sessionId: address.sessionId }).catch(error => {
         if (error instanceof CoreError) throw error
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
-      }) as { mainSessionMode: 'native' | 'product-history' } | undefined
+      }) as MainBinding & { mainSessionMode: 'native' | 'product-history' } | undefined
       if (!binding) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
       if (binding.mainSessionMode !== 'native') {
         throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', 'Read this Main conversation through product history.')
       }
-      return address.sessionId
+      return SessionId(binding.mainSessionId)
     }
     class MainSessionReader extends TypertRemoteService implements SessionReads {
       constructor() {
@@ -137,8 +137,8 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
           }
           return controller.events(request, AbortSignal.any([signal, active.signal]))
         }
-        await check(request.address)
-        const page = await controller.events(request, signal)
+        const sessionId = await check(request.address)
+        const page = await controller.events({ ...request, address: { kind: 'session', sessionId } }, signal)
         return { ...page, records: page.records.map(mainHistoryRecord) }
       }
 
@@ -153,7 +153,7 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
           return
         }
         const sessionId = await check(request.address)
-        for await (const frame of receiveMainFrames(controller, request, signal)) {
+        for await (const frame of receiveMainFrames(controller, { ...request, address: { kind: 'session', sessionId } }, signal)) {
           const binding = await current()
           if (classicFor(this.ctx)) return
           const live = sessionId === binding.mainSessionId ? binding
@@ -167,18 +167,20 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
 
       async *control(signal: AbortSignal): AsyncIterable<SessionControlFrame> {
         requireOwner(this.ctx)
-        let mainVisible: Set<string> | undefined
         for await (const frame of controller.control(signal)) {
           const active = classicFor(this.ctx)
           let visible: Set<string>
           if (active) visible = active.sessions
           else {
-            if (!mainVisible) {
-              const { instanceId } = await current()
-              const product = await host.dispatch('main-sessions', { instanceId }) as { items: { sessionId: string }[] }
-              mainVisible = new Set(product.items.map(item => item.sessionId))
+            const { instanceId } = await current()
+            if (frame.type !== 'baseline') {
+              const main = await host.dispatch('main-session-read', { instanceId, sessionId: frame.sessionId }) as
+                MainBinding & { mainSessionMode: string } | undefined
+              if (main?.mainSessionMode === 'native' && main.mainSessionId === frame.sessionId) yield frame
+              continue
             }
-            visible = mainVisible
+            const product = await host.dispatch('main-sessions', { instanceId }) as { items: { sessionId: string }[] }
+            visible = new Set(product.items.map(item => item.sessionId))
           }
           if (frame.type === 'baseline') {
             const projections = Object.fromEntries(Object.entries(frame.value.projections)
@@ -196,8 +198,8 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the Host owner can create a Main conversation.')
         }
         if (request.sessionId !== undefined) {
-          await host.dispatch('main-session-adopt', { instanceId: (await current()).instanceId, sessionId: request.sessionId })
-          return { sessionId: request.sessionId }
+          const binding = await host.dispatch('main-session-adopt', { instanceId: (await current()).instanceId, sessionId: request.sessionId }) as MainBinding
+          return { sessionId: SessionId(binding.mainSessionId) }
         }
         const created = await host.dispatch('main-conversation-create', { instanceId: (await current()).instanceId }) as {
           binding: MainBinding & { mainSessionMode: 'native' | 'product-history' } }

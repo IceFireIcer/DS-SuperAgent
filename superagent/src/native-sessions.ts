@@ -6,7 +6,7 @@ import { aborted, isDeepStrictEqual } from 'node:util'
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed, SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
-import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
+import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistenceNotFoundError, type SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-title'
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { CoreError, type IntakeAssessment } from './model.js'
@@ -26,7 +26,7 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-export interface NativeSessionRequest { sessionId: string; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: (sessionId: string) => Promise<void>; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
+export interface NativeSessionRequest { sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: (sessionId: string) => Promise<void>; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
 export interface NativeSessionsOptions { main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
 interface NativeSessionResult { sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
   turnStartSeq?: number; turnEndSeq?: number; stepCount: number }
@@ -107,7 +107,6 @@ export class NativeSessions {
   }
   private readonly handles = new Set<AgentHandle>()
   private readonly agents = new Map<string, Agent>()
-  private readonly mainSessionModes = new Map<string, 'native' | 'product-history'>()
   private readonly routerQueue: RouterTask[] = []
   private routerDraining = false
   private closed = false
@@ -172,7 +171,6 @@ export class NativeSessions {
         throw new CoreError('PERSISTENCE_REQUIRED', 'No persistence provider confirmed the Main Session flush.')
       }
     } finally { await handle.dispose() }
-    this.mainSessionModes.delete(sessionId)
   }
 
   /** Create one durable native Session for a new product Main conversation. */
@@ -184,7 +182,6 @@ export class NativeSessions {
       if (existing.header.cwd !== cwd || existing.header.parentSession !== undefined || existing.header.origin !== undefined) {
         throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'The selected Session is outside the authorized work directory.')
       }
-      this.mainSessionModes.delete(sessionId)
       return sessionId
     }
     const handle = await this.context.agents.create({ sessionId: SessionId(sessionId), meta: { cwd }, setup(_scope, agent) {
@@ -195,7 +192,6 @@ export class NativeSessions {
         throw new CoreError('PERSISTENCE_REQUIRED', 'No persistence provider confirmed the Main Session flush.')
       }
     } finally { await handle.dispose() }
-    this.mainSessionModes.delete(sessionId)
     return sessionId
   }
 
@@ -209,7 +205,16 @@ export class NativeSessions {
   async listPersistedSessions() {
     const persistence = this.context.get('sessionPersistence')
     if (!persistence) return []
-    return Promise.all((await persistence.list()).map(async snapshot => ({
+    return Promise.all((await persistence.list()).map(snapshot => this.sessionMetadata(snapshot)))
+  }
+
+  async persistedSession(sessionId: string) {
+    const snapshot = await this.context.get('sessionPersistence')?.stat(SessionId(sessionId))
+    return snapshot && this.sessionMetadata(snapshot)
+  }
+
+  private async sessionMetadata(snapshot: SessionPersistenceSnapshot) {
+    return {
       sessionId: String(snapshot.header.id),
       ...(snapshot.header.cwd === undefined ? {} : { cwd: await realpath(snapshot.header.cwd).catch(() => undefined) }),
       ...(snapshot.header.parentSession === undefined ? {} : { parentSessionId: String(snapshot.header.parentSession) }),
@@ -217,16 +222,12 @@ export class NativeSessions {
       ...(snapshot.header.delegationDepth === undefined ? {} : { delegationDepth: snapshot.header.delegationDepth }),
       ...(snapshot.formatStatus === undefined ? {} : { formatStatus: snapshot.formatStatus }),
       ...(snapshot.eventCount === undefined ? {} : { eventCount: snapshot.eventCount }),
-    })))
+    }
   }
 
   async mainSessionMode(sessionId: string): Promise<'native' | 'product-history'> {
-    const cached = this.mainSessionModes.get(sessionId)
-    if (cached !== undefined) return cached
     const snapshot = await this.context.get('sessionPersistence')?.stat(SessionId(sessionId))
-    const mode = snapshot?.header.cwd === undefined ? 'product-history' : 'native'
-    this.mainSessionModes.set(sessionId, mode)
-    return mode
+    return snapshot?.header.cwd === undefined || snapshot.formatStatus === 'migration-required' ? 'product-history' : 'native'
   }
 
   async upgradeLegacyMainSession(sessionId: string, publish: (childId: string) => Promise<void>) {
@@ -390,6 +391,9 @@ export class NativeSessions {
     const modelSelection = { provider: route.provider, model: route.model,
       ...(route.effort ? { reasoningEffort: ReasoningEffortId(route.effort) } : {}) }
     const persisted = await this.context.sessionPersistence.stat(SessionId(request.sessionId))
+    if (request.requireExisting && (!persisted || persisted.formatStatus === 'migration-required')) {
+      throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Restore the current Main Session generation before retrying this turn.')
+    }
     const cwd = request.cwd ?? (request.role === 'main' ? persisted?.header.cwd ?? this.options.mainCwd : undefined)
     const creation = {
       sessionId: SessionId(request.sessionId), agentOptions: { ...agentOptions, ...modelSelection },
@@ -539,7 +543,8 @@ export class NativeSessions {
   async readSessionEvents(sessionId: string) {
     const persistence = this.context.get('sessionPersistence')
     const id = SessionId(sessionId)
-    if (!persistence || !await persistence.stat(id)) return undefined
+    const snapshot = await persistence?.stat(id)
+    if (!persistence || !snapshot || snapshot.formatStatus === 'migration-required') return undefined
     try {
       await using handle = await persistence.open(id, 'read')
       return (await handle.read()).events

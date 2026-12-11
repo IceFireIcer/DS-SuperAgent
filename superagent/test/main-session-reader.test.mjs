@@ -578,4 +578,40 @@ test('context rollover keeps one logical Main entry while history spans both Ses
   assert.equal(history.mainSessionId, second.mainSessionId)
   assert.equal(history.mainRollover.previousSessionId, first.mainSessionId)
   assert.equal(history.mainRollover.sessionId, second.mainSessionId)
+  for (const sessionId of [first.mainSessionId, second.mainSessionId]) {
+    assert.deepEqual(await host.dispatch('main-session-adopt', { instanceId, sessionId }), second)
+  }
+  await host.dispatch('send', { instanceId, commandId: 'after', text: 'Continue here.' })
+  const turns = async () => (await host.dispatch('history', { instanceId })).messages
+    .filter(message => message.role !== 'system').map(message => message.text)
+  const expected = ['Hello.', 'Hello from Main.', 'Fill the main context.', 'Continue here.', 'Hello from Main.']
+  assert.deepEqual(await turns(), expected)
+
+  const persistence = native.sessionPersistence
+  const stat = persistence.stat.bind(persistence)
+  const listSessions = persistence.list.bind(persistence)
+  let unavailable = first.mainSessionId
+  context.mock.method(persistence, 'stat', id => id === unavailable ? undefined : stat(id))
+  context.mock.method(persistence, 'list', async (...args) => (await listSessions(...args)).filter(item => item.header.id !== unavailable))
+  assert.deepEqual(await turns(), expected, 'the current fork retains the unavailable predecessor’s events')
+  unavailable = second.mainSessionId
+  await host.close()
+  host = await createProductHost(native, { databasePath: join(root, 'state', 'state.sqlite'), instanceId, actorId,
+    workspaceRoot: workspace, ...routes })
+  const degraded = await host.dispatch('history', { instanceId })
+  assert.equal(degraded.health.state, 'degraded')
+  assert.equal(degraded.health.errorCode, 'MAIN_SESSION_UNAVAILABLE')
+  assert.equal(degraded.messages[0].text, 'Hello.')
+  const offline = await host.dispatch('main-sessions', { instanceId })
+  assert.deepEqual(offline.items.map(({ sessionId, mainId, errorCode }) => [sessionId, mainId, errorCode]),
+    [[first.mainSessionId, first.mainId, 'MAIN_SESSION_UNAVAILABLE']])
+  assert.equal((await host.dispatch('main-session-adopt', { instanceId, sessionId: first.mainSessionId })).mainSessionMode, 'product-history')
+  assert.deepEqual((await host.dispatch('main-conversations', { instanceId })).items.map(item => item.mainId), [first.mainId])
+  const retry = { instanceId, commandId: 'retry-after-restore', text: 'Continue after restoring the Session.' }
+  await assert.rejects(host.dispatch('send', retry), { code: 'MAIN_SESSION_UNAVAILABLE' })
+  unavailable = undefined
+  const restored = await host.dispatch('send', retry)
+  assert.equal(restored.mainSessionId, second.mainSessionId)
+  assert.equal(restored.status, 'completed')
+  assert.deepEqual(await turns(), [...expected, retry.text, 'Hello from Main.'])
 })

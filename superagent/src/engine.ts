@@ -67,6 +67,11 @@ interface StoredPolicy { revision: number; configuration: Omit<IntakePolicy, 'as
 interface ProcessingState { paused: boolean; revision: number; updatedAt: number }
 interface StoredPolicyNotice { key: string; ticketId: string; revision: number; reason: string }
 interface MainConversationIndex { conversationId: string; mainId: string; title: string; createdAt: number; updatedAt: number }
+type PersistedSession = Awaited<ReturnType<NativeSessions['listPersistedSessions']>>[number]
+function inMainDirectory(session: PersistedSession, root: string) {
+  return session.cwd === root && session.origin === undefined && (session.delegationDepth ?? 0) === 0
+    && session.formatStatus !== 'migration-required' && !/^im-[0-9a-f]{64}$/u.test(session.sessionId)
+}
 type LeasedBehaviorInstruction = BehaviorInstructionRecord & { leaseToken?: string }
 
 export class Engine {
@@ -1570,7 +1575,10 @@ export class Engine {
    */
   async acquireHost({ initializeMain = false } = {}) {
     const acquired = await this.host.acquireWithPrevious()
-    if (initializeMain) await this.main.initializeSession(await this.openMain({ instanceId: this.instanceId }))
+    if (initializeMain) {
+      await this.restoreMainSessionLinks()
+      await this.main.initializeSession(await this.openMain({ instanceId: this.instanceId }))
+    }
     if (!acquired.previous && !await this.storage.transaction(this.instanceId, transaction => this.hostTakeoverPending(transaction))) {
       return acquired.lease
     }
@@ -1724,6 +1732,36 @@ export class Engine {
     })
   }
 
+  /** Older Hosts recorded physical Session transitions before they indexed them for native navigation. */
+  private async restoreMainSessionLinks() {
+    const states = await this.scanAll<{ mainId: string; mainSessionId: string; conversationId?: string; generation?: number }>('main-state')
+    const owners = new Map(states.map(({ value }) => [value.mainId, value]))
+    const links = await this.scanAll<{ sessionId: string; current: boolean }>('main-session-link')
+    const known = new Map(links.map(({ value }) => [value.sessionId, value.current]))
+    const ensure = async (mainId: string, sessionId: string, createdAt: number) => {
+      const owner = owners.get(mainId)
+      if (!owner) return
+      const current = sessionId === owner.mainSessionId
+      if (known.get(sessionId) === current) return
+      await this.storage.transaction(this.instanceId, async tx => {
+        const prior = await tx.get<{ mainId: string }>('main-session-link', sessionId)
+        if (prior) {
+          if (prior.mainId === mainId) await tx.replace('main-session-link', sessionId, { ...prior, current })
+        } else await tx.insert('main-session-link', sessionId, { sessionId, mainId,
+          conversationId: owner.conversationId ?? 'main', adopted: false, current, createdAt })
+      })
+      known.set(sessionId, current)
+    }
+    for (const { value } of states) await ensure(value.mainId, value.mainSessionId, 0)
+    if (!states.some(({ value }) => value.generation)) return
+    for (const kind of ['main-session-rollover', 'main-source-rollover'] as const) {
+      for (const { value } of await this.scanAll<{ mainId: string; previousSessionId: string; sessionId: string; createdAt: number }>(kind)) {
+        await ensure(value.mainId, value.previousSessionId, value.createdAt)
+        await ensure(value.mainId, value.sessionId, value.createdAt)
+      }
+    }
+  }
+
   private async mainForId(mainId: string) {
     const existing = this.mainsById.get(mainId)
     if (existing) return existing
@@ -1808,14 +1846,12 @@ export class Engine {
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     const root = await this.authorizedWorkDirectory()
     if (!root) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'No authorized work directory is available for a Main conversation.')
-    const linked = await this.scanAll<{ sessionId: string; conversationId: string }>('main-session-link')
+    const linked = await this.scanAll<{ sessionId: string; conversationId: string; mainId: string; createdAt: number }>('main-session-link')
     const known = new Map(linked.map(item => [item.value.sessionId, item.value.conversationId]))
     const internalIds = await this.internalSessionIds()
     const persisted = await this.sessions.listPersistedSessions()
     const persistedById = new Map(persisted.map(item => [item.sessionId, item]))
-    const eligible = persisted.filter(item => item.cwd === root && item.parentSessionId === undefined
-      && item.origin === undefined && (item.delegationDepth ?? 0) === 0
-      && item.formatStatus !== 'migration-required' && !internalIds.has(item.sessionId))
+    const eligible = persisted.filter(item => inMainDirectory(item, root) && item.parentSessionId === undefined && !internalIds.has(item.sessionId))
     for (const item of eligible) {
       if (known.has(item.sessionId)) continue
       await this.adoptSessionAsMain(item.sessionId)
@@ -1828,11 +1864,17 @@ export class Engine {
       const binding = await main.open({ instanceId: this.instanceId, conversationId: index.conversationId })
       // A logical Main keeps one list entry across rollover: its current Session may be a fork
       // child of the previous generation, which must stay visible even though it is a child.
-      const current = persistedById.get(binding.mainSessionId)
-      if (!current || current.cwd !== root || current.origin !== undefined || (current.delegationDepth ?? 0) !== 0
-        || current.formatStatus === 'migration-required' || internalIds.has(current.sessionId)) continue
-      items.push({ sessionId: binding.mainSessionId, conversationId: binding.conversationId, mainId: binding.mainId,
-        title: index.title, updatedAt: index.updatedAt })
+      let entry = persistedById.get(binding.mainSessionId)
+      const offline = !entry
+      if (offline && binding.generation > 0) {
+        // DSH list rows require a physical Session. An available predecessor can still open product history.
+        entry = linked.filter(({ value }) => value.mainId === binding.mainId && value.conversationId === binding.conversationId)
+          .sort((a, b) => b.value.createdAt - a.value.createdAt).map(({ value }) => persistedById.get(value.sessionId))
+          .find(session => session && inMainDirectory(session, root) && !internalIds.has(session.sessionId))
+      }
+      if (!entry || !inMainDirectory(entry, root) || internalIds.has(entry.sessionId)) continue
+      items.push({ sessionId: entry.sessionId, conversationId: binding.conversationId, mainId: binding.mainId,
+        title: index.title, updatedAt: index.updatedAt, ...(offline ? { errorCode: 'MAIN_SESSION_UNAVAILABLE' } : {}) })
     }
     return { items: items.sort((left, right) => right.updatedAt - left.updatedAt) }
   }
@@ -1858,12 +1900,17 @@ export class Engine {
     }
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     identifier(request.sessionId, 'sessionId')
-    const authorized = await this.authorizedMainSession(request.sessionId)
-    if (!authorized) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
-    const binding = await this.mainForSession(request.sessionId) ?? await this.adoptSessionAsMain(request.sessionId)
-    if (binding.mainSessionId !== request.sessionId) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session belongs to an earlier Main generation.')
+    const linked = await this.mainForSession(request.sessionId)
+    const target = linked?.mainSessionId ?? request.sessionId
+    const candidate = await this.sessions.persistedSession(target)
+    const root = await this.authorizedWorkDirectory()
+    if (!candidate && linked && root && target !== request.sessionId) {
+      const predecessor = await this.sessions.persistedSession(request.sessionId)
+      if (predecessor && inMainDirectory(predecessor, root)) return { ...linked, mainSessionMode: 'product-history' as const }
     }
+    if (!candidate || !root || !inMainDirectory(candidate, root) || !linked && candidate.parentSessionId !== undefined
+      || (await this.internalSessionIds()).has(target)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
+    const binding = linked ?? await this.adoptSessionAsMain(request.sessionId)
     return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
   }
 
@@ -1902,20 +1949,11 @@ export class Engine {
     identifier(request.sessionId, 'sessionId')
     const binding = await this.mainForSession(request.sessionId)
     if (!binding) return undefined
-    return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
-  }
-
-  /** Whether a native Session is ordinary, current, and inside the authorized work directory. */
-  async authorizedMainSession(sessionId: string) {
-    if (!this.sessions) return false
-    const sessions = await this.sessions.listPersistedSessions()
-    const candidate = sessions.find(item => item.sessionId === sessionId)
-    if (!candidate || candidate.parentSessionId !== undefined || candidate.origin !== undefined
-      || (candidate.delegationDepth ?? 0) !== 0 || candidate.formatStatus === 'migration-required'
-      || (await this.internalSessionIds()).has(sessionId)) return false
+    const session = await this.sessions.persistedSession(binding.mainSessionId)
+    if (!session?.cwd || session.formatStatus === 'migration-required') return { ...binding, mainSessionMode: 'product-history' as const }
     const root = await this.authorizedWorkDirectory()
-    if (!root || candidate.cwd === undefined) return false
-    return candidate.cwd === root
+    if (!root || !inMainDirectory(session, root)) return undefined
+    return { ...binding, mainSessionMode: 'native' as const }
   }
 
   private async authorizedWorkDirectory() {

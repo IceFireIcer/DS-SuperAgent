@@ -523,7 +523,7 @@ export class MainConversation {
 
   async initializeSession(binding: MainBinding) {
     if (!this.sessions) return
-    await this.sessions.initializeMainSession(binding.mainSessionId)
+    if (!binding.generation) await this.sessions.initializeMainSession(binding.mainSessionId)
     if (await this.sessions.mainSessionMode(binding.mainSessionId) === 'native') return
     const canUpgrade = async (tx: AsyncTx, state: MainState) => {
       if (state.activeCommand || (await tx.scan('main-reconcile-command', { limit: 1 })).items.length) return false
@@ -633,14 +633,16 @@ export class MainConversation {
 
   private async withTranscript({ messages, unread, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
     prefix: MainMessage[], offset: number): Promise<MainPage> {
-    const projected = await this.projectTranscript(page.mainSessionId, [...messages, ...unread])
+    const { projected, unavailable } = await this.projectTranscript(page, [...messages, ...unread])
     const visible = projected.slice(0, messages.length).map(message => ({ ...message, sequence: message.sequence + offset }))
     const unreadInputs = projected.slice(messages.length).map(({ id, sequence, text }) => ({ id, sequence: sequence + offset, text }))
-    return { ...page, messages: [...prefix, ...visible], ...(mainRollover ? { mainRollover: { ...mainRollover, unreadInputs } } : {}) }
+    const health = unavailable ? { ...page.health, state: 'degraded' as const, errorCode: 'MAIN_SESSION_UNAVAILABLE',
+      errorMessage: 'A Main Session generation is unavailable. Restore its Session history and reopen this conversation.' } : page.health
+    return { ...page, health, messages: [...prefix, ...visible], ...(mainRollover ? { mainRollover: { ...mainRollover, unreadInputs } } : {}) }
   }
 
-  private async projectTranscript(mainSessionId: string, messages: MainMessageRecord[]) {
-    if (!this.sessions || !messages.length) return messages
+  private async projectTranscript({ mainSessionId, generation }: MainBinding, messages: MainMessageRecord[]) {
+    if (!this.sessions) return { projected: messages, unavailable: false }
     const fallback = await this.transcriptFallbackTexts(messages)
     const sessionIds = new Set<string>()
     for (const message of messages) {
@@ -649,25 +651,28 @@ export class MainConversation {
       else if (message.role === 'main' && message.id.startsWith('reply:')) sessionIds.add(mainSessionId)
     }
     const sessions = new Map<string, readonly MainEvent[]>()
+    if (generation) sessionIds.add(mainSessionId)
     for (const id of sessionIds) {
-      const events = await this.sessions.readSessionEvents(id) ?? []
-      sessions.set(id, events as readonly MainEvent[])
+      const events = await this.sessions.readSessionEvents(id)
+      if (events) sessions.set(id, events as readonly MainEvent[])
     }
+    // Forks inherit their parent's events. Use that copy if the original log is offline.
     const current = sessions.get(mainSessionId) ?? []
-    return messages.map(({ inputFrom, replyFrom, directionCommand, ...message }) => {
+    const projected = messages.map(({ inputFrom, replyFrom, directionCommand, ...message }) => {
       if (message.role === 'system') return message
       if (directionCommand) return { ...message, text: fallback.get(message.id) ?? message.text }
       const turn = message.role === 'user'
-        ? projectMainTurn(sessions.get(inputFrom ?? mainSessionId) ?? [], message.id) : undefined
+        ? projectMainTurn(sessions.get(inputFrom ?? mainSessionId) ?? current, message.id) : undefined
       const input = turn?.input
       const text = message.role === 'main'
-        ? replyFrom ? projectMainTurn(sessions.get(replyFrom.sessionId) ?? [], replyFrom.messageId).answer
+        ? replyFrom ? projectMainTurn(sessions.get(replyFrom.sessionId) ?? current, replyFrom.messageId).answer
           : message.id.startsWith('reply:') ? projectMainTurn(current, message.id.slice('reply:'.length)).answer : undefined
         : (input !== undefined && message.source && message.source.kind !== 'client' ? mainSourceText(input) : input)
           ?? fallback.get(message.id)
       return { ...message, text: text ?? message.text,
         ...(turn?.inputAttachments?.length ? { nativeAttachments: turn.inputAttachments } : {}) }
     })
+    return { projected, unavailable: generation > 0 && sessions.size < sessionIds.size }
   }
 
   private async adoptedMessages(mainSessionId: string, mainId: string) {
@@ -1230,6 +1235,7 @@ export class MainConversation {
             sessionGeneration, turnMessageId, attempt }
           await tx.replace('main-source-command', key, command)
           if (fromIm) return command
+          await this.linkNextSession(tx, state, childSessionId)
           await tx.replace('main-state', 'main', { ...state, mainSessionId: childSessionId, generation: sessionGeneration })
           const rollover: MainSourceRollover = {
             id: `${JSON.stringify(['main-source-rollover', handoff.id])}:${childSessionId}`,
@@ -1266,7 +1272,7 @@ export class MainConversation {
               ...(handoff.attachments ? { attachments: handoff.attachments.map(({ id, name, kind }) => ({ id, name, kind })) } : {}),
             })}`
         const result = await this.sessions!.run({ role: 'main', sessionId: prepared.sessionId, messageId: prepared.turnMessageId, signal,
-          timeoutMs: 15_000,
+          timeoutMs: 15_000, requireExisting: !fromIm && prepared.sessionGeneration > 0,
           onForkPrepared: prepareFork,
           text: prompt,
           ...(sourceContent ? { content: [{ type: 'text' as const, text: prompt }, ...sourceContent.content],
@@ -1395,6 +1401,7 @@ export class MainConversation {
       await this.sessions!.pendingTurn?.(current.mainSessionId)
       const prepared = await this.prepare?.(current.mainSessionId)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
+        requireExisting: current.generation > 0,
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
         ...(!priorDelivery.found && command.attachmentIds?.length ? { onDelivered: async () => {
           await this.storage.transaction(this.instanceId, tx => this.attachments!.resolve(tx, { instanceId: this.instanceId,
@@ -1523,14 +1530,18 @@ export class MainConversation {
       const { activeCommand: _active, ...settledState } = state
       await tx.replace('main-state', 'main', { ...settledState, mainSessionId: newSessionId,
         generation: record.generation, sequence })
-      const previous = await tx.get<{ current: boolean }>('main-session-link', state.mainSessionId)
-      if (previous) await tx.replace('main-session-link', state.mainSessionId, { ...previous, current: false })
-      const link = { sessionId: newSessionId, conversationId: this.conversationId, mainId: state.mainId,
-        current: true, adopted: false, createdAt: record.createdAt }
-      if (!await tx.replace('main-session-link', newSessionId, link)) await tx.insert('main-session-link', newSessionId, link)
+      await this.linkNextSession(tx, state, newSessionId)
       await settle(tx, record)
       return record
     })
+  }
+
+  private async linkNextSession(tx: AsyncTx, state: MainState, newSessionId: string) {
+    const link = { conversationId: this.conversationId, mainId: state.mainId, adopted: false, createdAt: Date.now() }
+    const previous = await tx.get<typeof link>('main-session-link', state.mainSessionId)
+    const old = { ...link, ...previous, sessionId: state.mainSessionId, current: false }
+    if (!await tx.replace('main-session-link', state.mainSessionId, old)) await tx.insert('main-session-link', state.mainSessionId, old)
+    await tx.insert('main-session-link', newSessionId, { ...link, sessionId: newSessionId, current: true })
   }
 
   notify(notification: MainWorkNotification, signal: AbortSignal, isCurrent: (transaction?: AsyncTx) => Promise<boolean>) {
@@ -1581,7 +1592,7 @@ export class MainConversation {
             execute: async () => JSON.stringify({ status: notification.update.status, createdNewWork: false,
               workBriefId: notification.update.workBriefId, summary: notification.update.summary }),
           }
-          const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId,
+          const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: binding.generation > 0,
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,

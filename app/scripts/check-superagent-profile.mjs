@@ -84,6 +84,12 @@ try {
       if (request.model === 'main') {
         const user = request.messages.filter(message => message.role === 'user').at(-1)
         const text = user?.content?.filter(block => block.type === 'text').map(block => block.text).join('') ?? ''
+        if (text === 'Fill the profile context.') {
+          for (const chunk of textResponse('Reached the context limit.')) {
+            yield chunk.type === 'finish' ? { ...chunk, reason: { kind: 'max-tokens' } } : chunk
+          }
+          return
+        }
         if (text === 'Finish while Classic Agent is open.') {
           classicMainEntered.resolve()
           await classicMainRelease.promise
@@ -259,6 +265,25 @@ try {
     instanceId: binding.instanceId, observationId: workerObservation.id, detailId: 'guessed-detail', write: true,
   }), { code: 'INVALID_INPUT' })
   if (ctx.get('botExecutionAdapter') !== undefined) throw new Error('The old execution adapter must not mount in the product profile.')
+  const rolledAddress = { instanceId: binding.instanceId, conversationId: productMain.conversationId }
+  const rolled = await ctx.superagentProduct.dispatch('send', { ...rolledAddress, commandId: 'profile-roll', text: 'Fill the profile context.' })
+  assert.equal(rolled.status, 'interrupted')
+  assert.equal(rolled.mainId, productMain.mainId)
+  assert.equal(rolled.routerSessionId, productMain.routerSessionId)
+  assert.notEqual(rolled.mainSessionId, productMain.mainSessionId)
+  await ctx.superagentProduct.dispatch('send', { ...rolledAddress, commandId: 'profile-after-roll', text: 'Continue the profile conversation.' })
+  const sessionCall = (method, args) => ctx.typertGateway.invoke({ namespace: 'session', method, args, peer: ctx.connection.browserPeer })
+  const catalog = await sessionCall('list', { _request: {} })
+  assert.deepEqual(catalog.items.map(item => item.sessionId).sort(), [binding.mainSessionId, nativeCreated.sessionId, rolled.mainSessionId].sort())
+  for (const sessionId of [productMain.mainSessionId, rolled.mainSessionId]) {
+    assert.equal((await sessionCall('create', { request: { sessionId } })).sessionId, rolled.mainSessionId)
+    const events = await sessionCall('events', { request: { address: { kind: 'session', sessionId } } })
+    const userIds = events.records.filter(record => record.event.type === 'user/message').map(record => record.event.data.id)
+    const page = await ctx.superagentProduct.dispatch('history', rolledAddress)
+    const inputs = page.messages.filter(message => message.role === 'user')
+    assert.deepEqual(inputs.map(input => input.text), ['Input through the product-created Main.', 'Fill the profile context.', 'Continue the profile conversation.'])
+    assert.deepEqual(userIds.filter(id => inputs.some(input => input.id === id)), inputs.map(input => input.id))
+  }
   if (checkClassic) {
     const { instanceId, mainSessionId, routerSessionId } = binding
     const origin = `http://127.0.0.1:${ctx.webServer.port}`
@@ -565,6 +590,8 @@ try {
     assert.ok(!discovered.items.some(item => item.sessionId === id), id)
     assert.ok(!nativeDiscovered.items.some(item => item.sessionId === id), id)
     await assert.rejects(adoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), { code: 'SOURCE_NOT_AUTHORIZED' })
+    await assert.rejects(profileContext.typertGateway.invoke({ namespace: 'session', method: 'prompt', peer: profileContext.connection.browserPeer,
+      args: { request: { sessionId: id, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: 'Forbidden input.' }] } } }))
   }
   assert.deepEqual(await adoptionHost.dispatch('main-sessions', { instanceId }), discovered)
   for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(profileContext, id), snapshot)
