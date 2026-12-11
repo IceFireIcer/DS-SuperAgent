@@ -17,6 +17,7 @@ import { once } from 'node:events'
 import WebSocket from 'ws'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { routerResponse, textResponse, toolResponse } from '../../superagent/dev/native-mock.mjs'
+import { checkAdoptedTurns } from './check-adopted-turn.mjs'
 import { backupBeforeProfileChange, completeProductRestore, restoreProductBackup } from '../src/product-backups.mjs'
 
 const log = console.log
@@ -578,6 +579,12 @@ try {
     assert.deepEqual(await restartedAdoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), adopted)
   }
   for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(application.ctx, id), snapshot)
+  await checkAdoptedTurns(application.ctx, sandbox, async () => {
+    await application.shutdown.shutdown(0)
+    application = undefined
+    application = await boot()
+    return application.ctx
+  })
   log('Verified in-place ordinary Session adoption, internal and ambiguous Session exclusion, unchanged DSH events and stable identities after profile restart.')
   console.log(JSON.stringify({ profile: SUPERAGENT_PROFILE, home, services, messages: history.messages.filter(message => !message.id.startsWith('reply:main-update:')).length,
     localWorkStatus: history.works.every(work => work.status === 'success') ? 'success' : 'failed', localWorkItems: history.works.length,

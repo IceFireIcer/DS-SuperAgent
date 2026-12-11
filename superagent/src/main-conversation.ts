@@ -109,7 +109,7 @@ interface MainSourceRollover {
   reason: 'CONTEXT_WINDOW'
   createdAt: number
 }
-interface MainActiveCommand {
+export interface MainActiveCommand {
   key: string
   userSequence: number
   status: 'queued' | 'running'
@@ -197,6 +197,13 @@ const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
 const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt: number) =>
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
 const activeCommandKey = (sequence: number, key: string) => JSON.stringify(['main-active-command', messageKey(sequence), key])
+export function pendingMainConversationId(record: { id: string; value: MainActiveCommand }) {
+  const key = activeCommandKey(record.value.userSequence, record.value.key)
+  if (record.id === key) return 'main'
+  const prefix = 'main-conversation:'
+  if (record.id.startsWith(prefix) && record.id.endsWith(':' + key)) return record.id.slice(prefix.length, -key.length - 1)
+  return undefined
+}
 const reconcileCommandKey = (key: string) => JSON.stringify(['main-reconcile-command', key])
 const scopedMainKinds = new Set<RecordKind>(['main-state', 'main-message', 'main-command', 'main-message-command',
   'main-turn-stop', 'main-turn-stop-command', 'main-update-command', 'main-active-command', 'main-reconcile-command',
@@ -647,6 +654,12 @@ export class MainConversation {
   }
 
   async resume(request: MainAddress) {
+    const resumed = await this.schedulePendingInputs(request)
+    await Promise.all(resumed)
+    return { resumed: resumed.length }
+  }
+
+  async schedulePendingInputs(request: MainAddress) {
     this.authorize(request)
     const commands: { key: string; command: MainCommand; text: string }[] = []
     await commandTransaction(this.storage, this.instanceId, async tx => {
@@ -654,6 +667,9 @@ export class MainConversation {
       for (let pageCount = 0; pageCount < 10; pageCount++) {
         const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
         for (const item of page.items) {
+          // Unscoped queue keys start with '[' and sort before every named conversation's prefix.
+          if (this.conversationId === 'main' && item.id.startsWith('main-conversation:')) return
+          if (item.id !== activeCommandKey(item.value.userSequence, item.value.key)) continue
           const command = await tx.get<MainCommand>('main-command', item.value.key)
           if (!command || command.status !== 'queued' && command.status !== 'running') {
             await tx.remove('main-active-command', item.id)
@@ -668,10 +684,9 @@ export class MainConversation {
       }
     })
     commands.sort((left, right) => left.command.userSequence - right.command.userSequence)
+    if (!commands.length) return []
     const binding = await this.open(request)
-    const resumed = commands.map(entry => this.enqueue(binding, entry.key, entry.text))
-    await Promise.all(resumed)
-    return { resumed: commands.length }
+    return commands.map(entry => this.enqueue(binding, entry.key, entry.text))
   }
 
   private async reconcileRecoverable() {
@@ -1159,6 +1174,17 @@ export class MainConversation {
         current = this.binding(state)
       }
       if (await this.reconcile(current, key)) return { ...current, messageId: command.messageId, status: 'completed' as const }
+      const link = await this.storage.transaction(this.instanceId, tx =>
+        tx.get<{ adopted: boolean }>('main-session-link', current.mainSessionId))
+      if (link?.adopted) {
+        await this.sessions!.settleAdoptedSession(current.mainSessionId, controller.signal, async childId => {
+          controller.signal.throwIfAborted()
+          await this.commitRollover(current, childId, async () => {})
+        })
+        state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
+        current = this.binding(state)
+      }
+      controller.signal.throwIfAborted()
       const priorDelivery = command.run
         ? await this.sessions!.hasMessage(command.run.sessionId, command.run.messageId)
         : await this.sessions!.hasMessage(current.mainSessionId, command.messageId)
@@ -1222,7 +1248,7 @@ export class MainConversation {
       }
       const code = error instanceof CoreError ? error.code : 'MAIN_TURN_FAILED'
       if (this.closing && controller.signal.aborted) {
-        await this.updateCommand(key, 'running', 'HOST_SHUTDOWN')
+        if (current?.status === 'running') await this.updateCommand(key, 'running', 'HOST_SHUTDOWN')
         throw new CoreError('HOST_SHUTDOWN', 'The Host stopped the Main turn; it will resume after reopen.')
       }
       const detail = failureMessage(error) || 'No error detail was reported.'

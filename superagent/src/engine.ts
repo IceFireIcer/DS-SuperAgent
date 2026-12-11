@@ -52,7 +52,7 @@ import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, ta
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
 import { compareWorkCopy, WorkCopyUnsupported, workCopyGaps,
   uniqueBlockers, type HandoffCopyView, type WorkCopyBlocker, type WorkCopyComparison, type WorkCopyFile, type WorkCopySnapshot } from './work-copy.js'
-import { MainConversation, type MainAddress, type MainSend } from './main-conversation.js'
+import { MainConversation, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainSend } from './main-conversation.js'
 import { WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
@@ -2401,6 +2401,15 @@ export class Engine {
   }
   stopMainTurn(request: MainAddress & { commandId: string; messageId: string }) { return this.mainFor(request).stop(request) }
   resumeMainInputs(request: MainAddress) { return this.mainFor(request).resume(request) }
+  async schedulePendingMainInputs() {
+    const pending = await this.scanAll<MainActiveCommand>('main-active-command')
+    for (const conversationId of new Set(pending.map(pendingMainConversationId))) {
+      if (!conversationId) continue
+      const address = { instanceId: this.instanceId, conversationId }
+      try { await this.mainFor(address).schedulePendingInputs(address) }
+      catch { /* Preserve this queue for recovery and continue opening the other conversations. */ }
+    }
+  }
   async directMainWork(request: import('./main-conversation.js').MainWorkDirection) {
     await this.assertHostAdmission()
     return this.mainFor(request).directWork(request)
@@ -3405,7 +3414,7 @@ export class Engine {
 
   /** Stops every managed background process range and releases this Host's lease. */
   async shutdown() {
-    try { await this.main.close(); await this.execution?.shutdown() }
+    try { await this.closeMainConversations(); await this.execution?.shutdown() }
     finally { await this.host.release().catch(() => {}) }
   }
 

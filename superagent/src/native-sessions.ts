@@ -2,10 +2,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
-import { isDeepStrictEqual } from 'node:util'
+import { aborted, isDeepStrictEqual } from 'node:util'
 import type { Agent, AgentHandle, AgentOptions } from '@deepseek-ai/dsh-agent'
 import { MessageId, ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { buildForkSeed, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { buildForkSeed, SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
 import { SessionAlreadyExistsError, SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-title'
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -256,22 +256,7 @@ export class NativeSessions {
       const header = { id: childId, version, createdAt, cwd, parentSession: parentId, isSeeded: Boolean(last),
         ...(agentPreset === undefined ? {} : { agentPreset }) }
       try {
-        const existing = await persistence.stat(childId)
-        const child = existing ? await persistence.open(childId, 'write')
-          : await persistence.create(header, { inheritedEventCount })
-        try {
-          const { events: saved } = await child.read(0, seed.length + 1)
-          const actual = { ...child.header, delegationDepth: child.header.delegationDepth ?? 0 }
-          if (!isDeepStrictEqual(actual, { ...header, delegationDepth: 0 }) || child.inheritedEventCount !== inheritedEventCount) {
-            throw new CoreError('MAIN_SESSION_UPGRADE_CONFLICT', 'The prepared Main Session has different metadata.')
-          }
-          if (saved.length > seed.length || saved.some((event, index) => !isDeepStrictEqual(event, seed[index]))) {
-            throw new CoreError('MAIN_SESSION_UPGRADE_CONFLICT', 'The prepared Main Session has different events.')
-          }
-          if (saved.length < seed.length) await child.append(seed.slice(saved.length))
-          await child.flush()
-          await publish(childId)
-        } finally { await child.close() }
+        await this.persistMainFork(header, inheritedEventCount, seed, publish)
       } catch (error) {
         if (error instanceof SessionAlreadyOwnedError || error instanceof SessionAlreadyExistsError) {
           throw new CoreError('MAIN_SESSION_UPGRADE_BUSY', 'Close the active legacy Main Session before upgrading its transcript.')
@@ -279,6 +264,53 @@ export class NativeSessions {
         throw error
       }
     } finally { await parent.close() }
+  }
+
+  private async persistMainFork(header: SessionHeader, inheritedEventCount: SessionLogOffset,
+    seed: readonly SessionEvent[], publish: (childId: string) => Promise<void>) {
+    const persistence = this.context.sessionPersistence
+    const existing = await persistence.stat(header.id)
+    const child = existing ? await persistence.open(header.id, 'write')
+      : await persistence.create(header, { inheritedEventCount })
+    try {
+      const { events: saved } = await child.read(0, seed.length + 1)
+      const actual = { ...child.header, delegationDepth: child.header.delegationDepth ?? 0 }
+      if (!isDeepStrictEqual(actual, { ...header, delegationDepth: 0 }) || child.inheritedEventCount !== inheritedEventCount) {
+        throw new CoreError('MAIN_SESSION_UPGRADE_CONFLICT', 'The prepared Main Session has different metadata.')
+      }
+      if (saved.length > seed.length || saved.some((event, index) => !isDeepStrictEqual(event, seed[index]))) {
+        throw new CoreError('MAIN_SESSION_UPGRADE_CONFLICT', 'The prepared Main Session has different events.')
+      }
+      if (saved.length < seed.length) await child.append(seed.slice(saved.length))
+      await child.flush()
+      await publish(header.id)
+    } finally { await child.close() }
+  }
+
+  /** An idle foreign Agent can retain the only writer. Fork its settled history under Main's own scope. */
+  async settleAdoptedSession(sessionId: string, signal: AbortSignal, publish: (childId: string) => Promise<void>) {
+    const id = SessionId(sessionId)
+    const registry = this.context.agents
+    for (;;) {
+      signal.throwIfAborted()
+      const owner = registry.get(id)
+      if (!owner) return
+      await Promise.race([owner.whenIdle(), aborted(signal, owner)])
+      signal.throwIfAborted()
+      if (registry.get(id) !== owner) continue
+      if (!await this.context.sessions.flush(owner.session)) throw new CoreError('PERSISTENCE_REQUIRED', 'The adopted Session could not be flushed.')
+      if (registry.get(id) !== owner || owner.status === 'running') continue
+      const events = owner.session.snapshotEvents()
+      const last = events.at(-1)
+      const { cwd, createdAt, version } = owner.session.header
+      if (!cwd) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'The adopted Session needs a work directory.')
+      const childId = SessionId('main-session-adopt-' + createHash('sha256').update(JSON.stringify([id, events.length])).digest('hex'))
+      const seed = last ? buildForkSeed(events, last.seq) : []
+      signal.throwIfAborted()
+      await this.persistMainFork({ id: childId, parentSession: id, cwd, createdAt, version, isSeeded: Boolean(last) },
+        SessionLogOffset(events.length), seed, publish)
+      return
+    }
   }
 
   run(request: NativeSessionRequest) {

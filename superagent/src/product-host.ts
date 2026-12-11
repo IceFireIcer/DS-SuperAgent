@@ -729,7 +729,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     if (githubRuntime) void githubRuntime.start().catch(() => {
       /* Source health reports setup failures; the Host and other sources stay available. */
     })
-    void engine.resumeMainInputs({ instanceId }).catch(() => { /* The persisted input and failed health remain visible for retry. */ })
+    await engine.schedulePendingMainInputs().catch(() => { /* A failed recovery scan leaves the durable inputs for retry. */ })
     const clients = engine.createClientAccess()
     const product: ProductHost = {
       clients,
