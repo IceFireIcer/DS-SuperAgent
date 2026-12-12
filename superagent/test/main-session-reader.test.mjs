@@ -443,7 +443,7 @@ test('native Main prompt and cancel use product commands for default, second and
     content: [{ type: 'text', text: 'Remote peers cannot write Main.' }] }
   await assert.rejects(remote.prompt(deniedPrompt, signal), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(remote.cancel({ sessionId: SessionId(defaultMain.mainSessionId) }), { code: 'SOURCE_NOT_AUTHORIZED' })
-  assert.throws(() => remote.updateQueue({ sessionId: SessionId(defaultMain.mainSessionId), itemId: 'pending', action: { kind: 'remove' } }),
+  await assert.rejects(remote.updateQueue({ sessionId: SessionId(defaultMain.mainSessionId), itemId: 'pending', action: { kind: 'remove' } }),
     { code: 'SOURCE_NOT_AUTHORIZED' })
   assert.equal(productCommands.length, commandCount)
   assert.deepEqual(productCommands.map(command => command.endpoint), [
@@ -452,7 +452,7 @@ test('native Main prompt and cancel use product commands for default, second and
   ])
 })
 
-test('Classic desktop mode creates new Sessions only inside its authorized workspace', async context => {
+test('Classic desktop mode opens and creates Main conversations through product commands', async context => {
   const temp = await realpath(tmpdir())
   const root = await mkdtemp(join(temp, 'superagent-classic-reader-'))
   const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Session creation must not call the model'))
@@ -467,20 +467,19 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
     await rm(root, { recursive: true, force: true })
   })
   host = await createProductHost(native, { databasePath: join(root, 'state.sqlite'), instanceId, actorId, ...routes })
-  const binding = await host.dispatch('open')
+  const binding = { ...await host.dispatch('open'), mainSessionMode: 'native' }
   const { mainSessionId } = binding
-  const sessions = new Map([[mainSessionId, { sessionId: SessionId(mainSessionId), cwd: root }]])
+  const sessions = new Map([
+    [mainSessionId, { sessionId: SessionId(mainSessionId), cwd: root }],
+    [binding.routerSessionId, { sessionId: SessionId(binding.routerSessionId), cwd: root }],
+  ])
   const mains = new Map([[mainSessionId, binding]])
   let mainCreatedCount = 0
-  let createdCount = 0
+  const productCommands = []
   const controller = {
     async list() { return { items: [...sessions.values()] } },
-    async create(request) {
-      const sessionId = request.sessionId ?? SessionId(`classic-created-${++createdCount}`)
-      sessions.set(sessionId, { sessionId, cwd: root })
-      return { sessionId }
-    },
-    async events() { return { events: [] } },
+    async create() { assert.fail('Classic Session creation must use the Main product command.') },
+    async events() { return { records: [] } },
     async *follow() { yield { type: 'snapshot', records: [], assistantStream: { revision: 0 } } },
     async *control() { yield { type: 'baseline', value: { projections: {} } } },
     async prompt() { return { accepted: true } },
@@ -502,14 +501,18 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
       assert.equal(payload.instanceId, instanceId)
       return { default: { root } }
     }
-    if (endpoint === 'main-sessions') return { items: [...mains.values()].map(main => ({ sessionId: main.mainSessionId })) }
+    if (endpoint === 'main-sessions') return { items: [...mains.values()].map(main => ({ sessionId: main.mainSessionId, conversationId: main.conversationId })) }
     if (endpoint === 'main-session-read') return mains.get(payload.sessionId)
     if (endpoint === 'main-conversation-create') {
       const sessionId = `main-created-${++mainCreatedCount}`
-      const main = { ...binding, mainSessionId: sessionId, mainSessionMode: 'native' }
+      const main = { ...binding, conversationId: `conversation-${mainCreatedCount}`, mainSessionId: sessionId, mainSessionMode: 'native' }
       mains.set(sessionId, main)
       sessions.set(sessionId, { sessionId: SessionId(sessionId), cwd: root })
       return { binding: main }
+    }
+    if (endpoint === 'session-main-send' || endpoint === 'session-main-stop') {
+      productCommands.push({ endpoint, payload })
+      return { accepted: true }
     }
     assert.fail(`Unexpected host call: ${endpoint}`)
   } }
@@ -522,22 +525,66 @@ test('Classic desktop mode creates new Sessions only inside its authorized works
   const reader = readerFor(desktopPeer)
   const signal = abort.signal
   assert.equal(opened.workspaceId, workspace.id)
-  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [opened.sessionId])
+  assert.equal(opened.sessionId, mainSessionId, 'Classic opens the existing default Main Session')
+  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId],
+    'the Classic Session list excludes internal Router Sessions')
   const created = await reader.create({ workspaceId: workspace.id })
-  assert.ok(created.sessionId !== opened.sessionId && created.sessionId !== mainSessionId)
+  assert.equal(created.sessionId, 'main-created-1', 'Classic creation allocates a product Main Session')
+  assert.deepEqual(workspace.sessionIds, [mainSessionId, created.sessionId])
   assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId).sort(),
-    [opened.sessionId, created.sessionId].sort())
-  assert.equal((await reader.prompt({ sessionId: created.sessionId }, signal)).accepted, true)
+    [mainSessionId, created.sessionId].sort())
+  assert.equal((await reader.create({ sessionId: created.sessionId })).sessionId, created.sessionId,
+    'continuing an existing Classic Session resolves to its logical Main')
+  assert.equal((await reader.prompt({ sessionId: created.sessionId, requestId: 'classic-main-request', mode: 'queue',
+    content: [{ type: 'text', text: 'Send through the Main command path.' }] }, signal)).accepted, true)
+  assert.equal(productCommands.length, 1)
+  assert.equal(productCommands[0].endpoint, 'session-main-send')
+  assert.deepEqual({ ...productCommands[0].payload, commandId: undefined }, {
+    instanceId, sessionId: created.sessionId, commandId: undefined,
+    nativeRequestId: 'classic-main-request', text: 'Send through the Main command path.', mode: 'queue',
+  })
+  assert.match(productCommands[0].payload.commandId, /^native-main-/u)
+  assert.deepEqual(await reader.cancel({ sessionId: created.sessionId }), { accepted: true })
+  assert.deepEqual(productCommands[1], { endpoint: 'session-main-stop', payload: { instanceId, sessionId: created.sessionId } })
   const denied = { code: 'SOURCE_NOT_AUTHORIZED' }
+  await assert.rejects(reader.rename({ sessionId: created.sessionId, title: 'Direct rename' }), denied)
+  const createdBinding = mains.get(created.sessionId)
+  mains.delete(created.sessionId)
+  const stale = { sessionId: created.sessionId }
+  await assert.rejects(reader.prompt({ ...stale, requestId: 'expired', mode: 'queue', content: [{ type: 'text', text: 'Expired' }] }, signal), denied)
+  await assert.rejects(reader.cancel(stale), denied)
+  await assert.rejects(reader.updateQueue(stale), denied)
+  await assert.rejects(reader.selectModel(stale), denied)
+  await assert.rejects(reader.rename({ ...stale, title: 'Expired' }), denied)
+  await assert.rejects(reader.create(stale), denied)
+  assert.equal(productCommands.length, 2)
+  mains.set(created.sessionId, createdBinding)
+  assert.deepEqual(workspace.sessionIds, [mainSessionId, created.sessionId], 'continuation attaches each Main exactly once')
   await assert.rejects(reader.create({ workspaceId: 'another-workspace' }), denied)
   await assert.rejects(reader.create({ cwd: join(root, 'outside') }), denied)
-  await assert.rejects(reader.create({ sessionId: SessionId(mainSessionId) }), denied)
+  assert.equal((await reader.create({ sessionId: SessionId(mainSessionId) })).sessionId, mainSessionId,
+    'continuing the default Main keeps its original logical identity')
+  await assert.rejects(reader.create({ sessionId: SessionId(binding.routerSessionId) }), denied)
+  await assert.rejects(reader.prompt({ sessionId: binding.routerSessionId, requestId: 'router-input', mode: 'queue',
+    content: [{ type: 'text', text: 'Do not write internal Sessions.' }] }, signal), denied)
   const browserReader = readerFor(browserPeer)
-  assert.equal((await browserReader.create({ workspaceId: workspace.id })).sessionId, 'main-created-1')
-  await assert.rejects(browserReader.events({ address: { kind: 'session', sessionId: created.sessionId } }, signal), denied)
+  assert.equal((await browserReader.create({ workspaceId: workspace.id })).sessionId, 'main-created-2')
+  assert.deepEqual(await browserReader.events({ address: { kind: 'session', sessionId: created.sessionId } }, signal), { records: [] })
+  await assert.rejects(browserReader.events({ address: { kind: 'session', sessionId: binding.routerSessionId } }, signal), denied)
+  const remoteReader = readerFor({ principal: { kind: 'remote' } })
+  await assert.rejects(remoteReader.create({ workspaceId: workspace.id }), denied)
+  await assert.rejects(remoteReader.prompt({ sessionId: created.sessionId, requestId: 'remote-input', mode: 'queue',
+    content: [{ type: 'text', text: 'Remote peers cannot write Main.' }] }, signal), denied)
   await classic.dispatch('classic-close', { instanceId }, 'desktop-proof', desktopPeer)
-  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId, 'main-created-1'])
-  assert.equal((await reader.create({ workspaceId: workspace.id })).sessionId, 'main-created-2')
+  const selected = { instanceId, conversationId: 'conversation-1' }
+  await assert.rejects(classic.dispatch('classic-open', { ...selected, conversationId: 'unknown' }, 'desktop-proof', desktopPeer),
+    { code: 'CLASSIC_UNAVAILABLE' })
+  assert.equal((await classic.dispatch('classic-open', selected, 'desktop-proof', desktopPeer)).sessionId, created.sessionId)
+  assert.equal((await classic.dispatch('classic-renew', { instanceId }, 'desktop-proof', desktopPeer)).sessionId, created.sessionId)
+  await classic.dispatch('classic-close', { instanceId }, 'desktop-proof', desktopPeer)
+  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId).sort(),
+    [mainSessionId, 'main-created-1', 'main-created-2'].sort())
+  assert.equal((await reader.create({ workspaceId: workspace.id })).sessionId, 'main-created-3')
 })
 
 test('Main follow keeps receiving frames while authorization or its consumer waits', async context => {

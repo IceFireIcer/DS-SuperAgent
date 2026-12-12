@@ -15,7 +15,7 @@ test('Classic mode returns to the original Main and preserves a new draft even w
     native: true,
     responses: {
       send: () => receipt.promise,
-      'classic-open': () => ({ sessionId: 'classic-fixture', workspaceId: 'classic-workspace-fixture' }),
+      'classic-open': () => ({ sessionId: 'main-fixture', workspaceId: 'classic-workspace-fixture' }),
       'classic-close': () => ({ closed: true }),
       history: () => ({ mainSessionId: 'main-fixture', messages, works, health: { state: 'ready' } }),
       'directory-options': () => ({ default: { environmentId: workspace.id, root: workspace.root }, directories: [workspace] }),
@@ -31,19 +31,19 @@ test('Classic mode returns to the original Main and preserves a new draft even w
   const classic = findButton('Classic Agent mode')
   assert.ok(classic)
   await click(classic)
-  assert.ok(document.querySelector('[aria-label="Native session classic-fixture"]'))
+  assert.ok(document.querySelector('[aria-label="Native session main-fixture"]'))
   assert.equal(document.querySelector('#main-message'), null)
   assert.equal(document.querySelector('[role="menu"]'), null)
   assert.equal(slots.entries('conversation.composer').length, 0)
   assert.equal(slots.entries('sidebar.workspaces').length, 0)
   assert.equal(document.activeElement, findButton('Back to DS SuperAgent'))
-  assert.equal(navigations.at(-1), 'classic-fixture')
+  assert.equal(navigations.at(-1), 'main-fixture')
 
   messages.push({ id: 'native-main-input', role: 'user', sequence: 1, text, status: 'completed' },
     { id: 'reply:native-main-input', role: 'main', sequence: 2, text: 'The original Main is here.', status: 'completed' })
   await act(async () => receipt.resolve({ messageId: 'native-main-input', status: 'completed' }))
   await click(findButton('Back to DS SuperAgent'))
-  assert.deepEqual(navigations, ['main-fixture', 'classic-fixture', 'main-fixture'])
+  assert.deepEqual(navigations, ['main-fixture', 'main-fixture', 'main-fixture'])
   assert.equal(document.querySelector('#main-message').value, text)
   assert.equal(document.activeElement.id, 'main-message')
   await key(document.activeElement, 'Escape')
@@ -60,7 +60,7 @@ test('Classic mode preserves the unsent attachment for the original Main and Env
   const { act, click, document, fill, findButton, navigations, requests, window } = await mountProduct(context, {
     native: true,
     responses: {
-      'classic-open': () => ({ sessionId: 'classic-fixture', workspaceId: 'classic-workspace-fixture' }),
+      'classic-open': () => ({ sessionId: 'main-fixture', workspaceId: 'classic-workspace-fixture' }),
       'classic-close': () => ({ closed: true }),
       'directory-options': () => ({ default: { environmentId: workspace.id, root: workspace.root }, directories: [workspace] }),
       'execution-options': () => environment,
@@ -83,7 +83,7 @@ test('Classic mode preserves the unsent attachment for the original Main and Env
   await click(findButton('Classic Agent mode'))
   await click(findButton('Back to DS SuperAgent'))
 
-  assert.deepEqual(navigations, ['main-fixture', 'classic-fixture', 'main-fixture'])
+  assert.deepEqual(navigations, ['main-fixture', 'main-fixture', 'main-fixture'])
   assert.equal(document.querySelector('#main-message').value, 'Review the attached note')
   assert.ok(findButton('Remove note.txt'))
   const attachmentActions = () => requests.filter(request => ['attachment-upload', 'attachment-revoke', 'send'].includes(request.endpoint))
@@ -100,7 +100,7 @@ test('Classic mode pauses product polling until Main returns', async context => 
   const { act, click, findButton, requests } = await mountProduct(context, {
     native: true,
     responses: {
-      'classic-open': () => ({ sessionId: 'classic-fixture', workspaceId: 'classic-workspace-fixture' }),
+      'classic-open': () => ({ sessionId: 'main-fixture', workspaceId: 'classic-workspace-fixture' }),
       'classic-close': () => ({ closed: true }),
     },
   })
@@ -118,15 +118,36 @@ test('Classic mode pauses product polling until Main returns', async context => 
   assert.ok(productPolls() > paused)
 })
 
+test('Classic opens the selected conversation even when it is not the default Main', async context => {
+  const conversations = [{ conversationId: 'main' }, { conversationId: 'second', title: 'Second conversation' }]
+  const { click, findButton, navigations, requests } = await mountProduct(context, { native: true,
+    extensions: window => window.localStorage.setItem('ds-superagent-main-conversation:fixture', 'second'),
+    responses: {
+      'main-conversations': () => ({ items: conversations }),
+      'classic-open': ({ conversationId }) => ({ sessionId: conversationId === 'second' ? 'second-main' : 'main-fixture',
+        workspaceId: 'classic-workspace-fixture' }),
+      'classic-close': () => ({ closed: true }),
+    },
+  })
+  await click(findButton('Account'))
+  await click(findButton('Classic Agent mode'))
+  assert.equal(requests.find(request => request.endpoint === 'classic-open').payload.conversationId, 'second')
+  assert.equal(navigations.at(-1), 'second-main')
+  conversations.push({ conversationId: 'created', title: 'Created in Classic' })
+  await click(findButton('Back to DS SuperAgent'))
+  assert.ok(findButton('Created in Classic'))
+  assert.equal(findButton('Second conversation').getAttribute('aria-current'), 'page')
+})
+
 test('Classic mode stays on Main when no native Session is granted', async context => {
   const { click, document, findButton, navigations, requests } = await mountProduct(context, { native: true, responses: {
-    'classic-open': () => { throw new Error('This Host has no authorized independent Session.') },
+    'classic-open': () => { throw new Error('The native Main Session is unavailable.') },
   } })
   const account = findButton('Account')
   await click(account)
   await click(findButton('Classic Agent mode'))
   assert.equal(document.activeElement, account)
-  assert.match(document.querySelector('[role="alert"]').textContent, /no authorized independent Session/u)
+  assert.match(document.querySelector('[role="alert"]').textContent, /native Main Session is unavailable/u)
   assert.equal(findButton('Back to DS SuperAgent'), undefined)
   assert.deepEqual(navigations, ['main-fixture'])
   assert.equal(requests.filter(request => request.endpoint === 'classic-open').length, 1)
@@ -146,7 +167,7 @@ test('a failed native navigation releases its grant and restores Main', async co
     native: true,
     classicNavigationError: new Error('The authorized native Session is no longer available.'),
     responses: {
-      'classic-open': () => ({ sessionId: 'classic-fixture', workspaceId: 'classic-workspace-fixture' }),
+      'classic-open': () => ({ sessionId: 'unavailable-main-fixture', workspaceId: 'classic-workspace-fixture' }),
       'classic-close': () => ({ closed: true }),
     },
   })

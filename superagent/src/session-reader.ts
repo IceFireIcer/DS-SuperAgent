@@ -5,9 +5,8 @@ import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { FileUploads } from '@deepseek-ai/dsh-client-file-upload'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionAddress, SessionCancelRequest, SessionControlFrame, SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord, SessionListRequest,
-  SessionPageRequest, SessionPromptRequest, SessionProjectionsRequest, SessionRenameRequest, SessionSelectModelRequest,
-  SessionCreateRequest, SessionCreateValue, SessionUpdateQueueRequest } from '@deepseek-ai/dsh-api-session-controller/types'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+  SessionPageRequest, SessionPromptRequest, SessionProjectionsRequest,
+  SessionCreateRequest, SessionCreateValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { ClassicSessionAccess, type ClassicWorkspaces } from './classic-session.js'
@@ -30,15 +29,6 @@ function requireOwner(context: Context) {
   const invocation = context.invocation
   if (invocation && invocation.peer.principal.kind !== 'owner') {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the Host owner can read the native Main Session.')
-  }
-}
-
-function requireNativeMain(context: Context, binding: MainBinding & { mainSessionMode: 'native' | 'product-history' }, action: 'send' | 'stop') {
-  requireOwner(context)
-  if (binding.mainSessionMode !== 'native') {
-    const message = action === 'send' ? 'Send this Main conversation through product history.'
-      : 'Stop this Main conversation through product history.'
-    throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', message)
   }
 }
 
@@ -159,11 +149,7 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
     const connection = scope.get('connection') as { browserPeer?: object; allowsRemoteAuthorities?: boolean } | undefined
     const workspaces = scope.get('workspaceRegistry') as ClassicWorkspaces | undefined
     const classic = desktop && connection?.browserPeer && connection.allowsRemoteAuthorities === false && workspaces
-      ? new ClassicSessionAccess(host, controller, workspaces, sessionId => {
-        const agent = scope.get('agents')?.get(sessionId)
-        const selection = agent?.model.current()
-        if (selection) agent?.model.select(selection)
-      }) : undefined
+      ? new ClassicSessionAccess(host, workspaces) : undefined
     if (classic) {
       scope.provide('superagentClassicSession', classic)
       scope.effect(() => () => classic.revoke())
@@ -173,21 +159,29 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       instanceId: (await current()).instanceId, sessionId,
     }) as MainBinding & { mainSessionMode: 'native' | 'product-history' } | undefined
     const classicFor = (context: Context) => classic?.forPeer(context.invocation?.peer)
-    const requireClassic = (context: Context, sessionId: SessionId) => {
+    const checkMain = async (context: Context, sessionId: SessionId, action: 'Read' | 'Send' | 'Stop') => {
+      requireOwner(context)
       const active = classicFor(context)
-      if (!active?.sessions.has(sessionId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native commands require an active Classic Agent session.')
-      return active
-    }
-    const check = async (address: SessionAddress) => {
-      if (address.kind !== 'session') throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
-      const binding = await mainBindingFor(address.sessionId).catch(error => {
+      if (active) {
+        await classic!.assertActiveWorkspace(context.invocation?.peer)
+        if (!active.sessions.has(sessionId)) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions in the authorized workspace are available.')
+        }
+      }
+      const binding = await mainBindingFor(sessionId).catch(error => {
         if (error instanceof CoreError) throw error
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
-      }) as MainBinding & { mainSessionMode: 'native' | 'product-history' } | undefined
+      })
+      active?.signal.throwIfAborted()
       if (!binding) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
       if (binding.mainSessionMode !== 'native') {
-        throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', 'Read this Main conversation through product history.')
+        throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', `${action} this Main conversation through product history.`)
       }
+      return { binding, active }
+    }
+    const check = async (context: Context, address: SessionAddress) => {
+      if (address.kind !== 'session') throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
+      const { binding } = await checkMain(context, address.sessionId, 'Read')
       return SessionId(binding.mainSessionId)
     }
     class MainSessionReader extends TypertRemoteService implements SessionReads {
@@ -199,6 +193,7 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
         requireOwner(this.ctx)
         const active = classicFor(this.ctx)
         if (active) {
+          await classic!.assertActiveWorkspace(this.ctx.invocation?.peer)
           const { items } = await controller.list(request, AbortSignal.any([signal, active.signal]))
           return { items: items.filter(item => active.sessions.has(item.sessionId)) }
         }
@@ -214,31 +209,20 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       async events(request: SessionPageRequest, signal: AbortSignal) {
         requireOwner(this.ctx)
         const active = classicFor(this.ctx)
-        if (active) {
-          if (request.address.kind !== 'session' || !active.sessions.has(request.address.sessionId)) {
-            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the active Classic Agent session is available.')
-          }
-          return controller.events(request, AbortSignal.any([signal, active.signal]))
-        }
-        const sessionId = await check(request.address)
-        const page = await controller.events({ ...request, address: { kind: 'session', sessionId } }, signal)
+        const sessionId = await check(this.ctx, request.address)
+        const page = await controller.events({ ...request, address: { kind: 'session', sessionId } },
+          active ? AbortSignal.any([signal, active.signal]) : signal)
         return { ...page, records: page.records.map(mainHistoryRecord) }
       }
 
       async *follow({ activate, ...request }: SessionFollowRequest, signal: AbortSignal) {
         requireOwner(this.ctx)
+        void activate
         const active = classicFor(this.ctx)
-        if (active) {
-          if (request.address.kind !== 'session' || !active.sessions.has(request.address.sessionId)) {
-            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the active Classic Agent session is available.')
-          }
-          yield* controller.follow({ ...request, ...(activate === undefined ? {} : { activate }) }, AbortSignal.any([signal, active.signal]))
-          return
-        }
-        const sessionId = await check(request.address)
-        for await (const frame of receiveMainFrames(controller, { ...request, address: { kind: 'session', sessionId } }, signal)) {
+        const sessionId = await check(this.ctx, request.address)
+        const lifetime = active ? AbortSignal.any([signal, active.signal]) : signal
+        for await (const frame of receiveMainFrames(controller, { ...request, address: { kind: 'session', sessionId } }, lifetime)) {
           const binding = await current()
-          if (classicFor(this.ctx)) return
           const live = sessionId === binding.mainSessionId ? binding
             : await host.dispatch('main-session-read', { instanceId: binding.instanceId, sessionId })
               .catch(() => undefined) as MainBinding & { mainSessionMode: 'native' | 'product-history' } | undefined
@@ -274,12 +258,9 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       }
 
       async create(request: SessionCreateRequest): Promise<SessionCreateValue> {
+        requireOwner(this.ctx)
         const access = classic
         if (access && classicFor(this.ctx)) return access.create(this.ctx.invocation?.peer, request)
-        const peer = this.ctx.invocation?.peer
-        if (peer && peer.principal.kind !== 'owner') {
-          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the Host owner can create a Main conversation.')
-        }
         if (request.sessionId !== undefined) {
           const binding = await host.dispatch('main-session-adopt', { instanceId: (await current()).instanceId, sessionId: request.sessionId }) as MainBinding
           return { sessionId: SessionId(binding.mainSessionId) }
@@ -290,63 +271,39 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       }
 
       async prompt(request: SessionPromptRequest, signal: AbortSignal) {
-        const binding = await mainBindingFor(request.sessionId)
-        if (binding) {
-          requireNativeMain(this.ctx, binding, 'send')
-          signal.throwIfAborted()
-          const text = request.content.map(part => part.type === 'text' ? part.text : '').join('\n')
-          const commandId = `native-main-${createHash('sha256').update(JSON.stringify([
-            request.sessionId, request.requestId,
-          ])).digest('hex')}`
-          const uploads = await uploadMainPromptAttachments(scope, host, binding, SessionId(request.sessionId), commandId,
-            request.content, signal)
-          return host.dispatch('session-main-send', { instanceId: binding.instanceId, sessionId: request.sessionId,
-            commandId, nativeRequestId: request.requestId, text,
-            mode: request.mode,
-            ...(uploads?.environmentId ? { environmentId: uploads.environmentId } : {}),
-            ...(uploads?.attachments ? { attachments: uploads.attachments } : {}) }) as Promise<{ accepted: true }>
-        }
-        const { signal: lifetime } = requireClassic(this.ctx, request.sessionId)
-        return controller.prompt(request, AbortSignal.any([signal, lifetime]))
+        const { binding, active } = await checkMain(this.ctx, request.sessionId, 'Send')
+        const lifetime = active ? AbortSignal.any([signal, active.signal]) : signal
+        lifetime.throwIfAborted()
+        const text = request.content.map(part => part.type === 'text' ? part.text : '').join('\n')
+        const commandId = `native-main-${createHash('sha256').update(JSON.stringify([
+          request.sessionId, request.requestId,
+        ])).digest('hex')}`
+        const uploads = await uploadMainPromptAttachments(scope, host, binding, request.sessionId, commandId,
+          request.content, lifetime)
+        lifetime.throwIfAborted()
+        return host.dispatch('session-main-send', { instanceId: binding.instanceId, sessionId: request.sessionId,
+          commandId, nativeRequestId: request.requestId, text,
+          mode: request.mode,
+          ...(uploads?.environmentId ? { environmentId: uploads.environmentId } : {}),
+          ...(uploads?.attachments ? { attachments: uploads.attachments } : {}) }) as Promise<{ accepted: true }>
       }
 
       async cancel(request: SessionCancelRequest) {
-        const binding = await mainBindingFor(request.sessionId)
-        if (binding) {
-          requireNativeMain(this.ctx, binding, 'stop')
-          await host.dispatch('session-main-stop', { instanceId: binding.instanceId, sessionId: request.sessionId })
-          return { accepted: true as const }
-        }
-        requireClassic(this.ctx, request.sessionId)
-        return controller.cancel(request)
+        const { binding } = await checkMain(this.ctx, request.sessionId, 'Stop')
+        await host.dispatch('session-main-stop', { instanceId: binding.instanceId, sessionId: request.sessionId })
+        return { accepted: true as const }
       }
 
-      updateQueue(request: SessionUpdateQueueRequest) {
-        requireClassic(this.ctx, request.sessionId)
-        return controller.updateQueue(request)
+      async updateQueue() {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main inputs must use the product command queue.')
       }
 
-      rename(request: SessionRenameRequest) {
-        requireClassic(this.ctx, request.sessionId)
-        return controller.rename(request)
+      async rename() {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Classic Agent mode cannot rename Main conversations.')
       }
 
-      async selectModel(request: SessionSelectModelRequest) {
-        const { signal } = requireClassic(this.ctx, request.sessionId)
-        const selection = { provider: request.provider, model: request.model,
-          ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }) }
-        const llm = scope.get('llm')
-        const catalog = await controller.modelCatalog()
-        const model = catalog.groups.find(group => group.id === selection.provider)?.models.find(entry => entry.id === selection.model)
-        if (!llm || !model || (selection.reasoningEffort && !model.reasoning?.efforts.some(effort => effort.id === selection.reasoningEffort))) {
-          throw new CoreError('CLASSIC_UNAVAILABLE', 'Choose a model and reasoning effort that are available to Classic Agent.')
-        }
-        await llm.resolveCallConfig(selection)
-        signal.throwIfAborted()
-        const agent = scope.get('agents')?.get(request.sessionId)
-        if (!agent) throw new CoreError('CLASSIC_UNAVAILABLE', 'Continue this Classic Agent session before changing its model.')
-        agent.model.select(selection)
-        return { selected: selection }
+      async selectModel() {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main model selection is managed by the product settings.')
       }
 
       modelCatalog() {
@@ -354,9 +311,10 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
         return controller.modelCatalog()
       }
 
-      projections(request: SessionProjectionsRequest, signal: AbortSignal) {
-        const { signal: lifetime } = requireClassic(this.ctx, request.sessionId)
-        return controller.projections(request, AbortSignal.any([signal, lifetime]))
+      async projections(request: SessionProjectionsRequest, signal: AbortSignal) {
+        const { active, binding } = await checkMain(this.ctx, request.sessionId, 'Read')
+        if (!active) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native projections require Classic Agent mode.')
+        return controller.projections({ ...request, sessionId: SessionId(binding.mainSessionId) }, AbortSignal.any([signal, active.signal]))
       }
     }
     new MainSessionReader()

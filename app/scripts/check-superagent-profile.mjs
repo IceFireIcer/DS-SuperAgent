@@ -42,7 +42,6 @@ writeFileSync(routePatch, [
   '    main: { provider: mock, model: main }',
   '    router: { provider: mock, model: router }',
   '    worker: { provider: mock, model: worker }',
-  ...(checkClassic ? ['- id: agent-default-model', '  config: { provider: mock, model: classic }'] : []),
   '',
 ].join('\n'))
 
@@ -66,22 +65,27 @@ try {
   const missing = services.filter(name => ctx.get(name) === undefined)
   if (missing.length) throw new Error(`The ds-superagent profile did not start: ${missing.join(', ')}`)
   const modelCalls = []
+  const existingMainText = 'Continue the original Main from Classic.'
+  const createdMainText = 'Create and use a Main from Classic.'
+  const classicInputs = []
   const classicMainEntered = Promise.withResolvers()
   const classicMainRelease = Promise.withResolvers()
   class MockRoleAdapter extends LlmAdapter {
     async listModels(provider) {
-      return ['main', 'router', 'worker', 'classic'].map(id => ({ provider, id, name: id }))
+      return ['main', 'router', 'worker'].map(id => ({ provider, id, name: id }))
     }
 
     async *stream(request) {
       modelCalls.push({ model: request.model,
         text: request.messages.filter(message => message.role === 'user').at(-1)?.content?.filter(block => block.type === 'text').map(block => block.text).join(''),
         tools: request.tools?.map(tool => tool.name) })
-      if (request.model === 'classic') {
-        yield* textResponse('The independent Classic Agent answered.')
-        return
-      }
       if (request.model === 'main') {
+        for (const message of request.messages.slice(request.messages.findLastIndex(item => item.role === 'assistant') + 1)) {
+          if (message.role !== 'user') continue
+          for (const block of message.content ?? []) {
+            if (block.type === 'text' && [existingMainText, createdMainText].includes(block.text)) classicInputs.push(block.text)
+          }
+        }
         const user = request.messages.filter(message => message.role === 'user').at(-1)
         const text = user?.content?.filter(block => block.type === 'text').map(block => block.text).join('') ?? ''
         if (text === 'Fill the profile context.') {
@@ -343,9 +347,9 @@ try {
       assert.fail('The desktop stream did not publish the expected notification.')
     }
     await awaitNotification(event => event?.type === 'ready')
-    const requestClassic = async (endpoint, desktopProof = proof, caller = desktop) => {
+    const requestClassic = async (endpoint, desktopProof = proof, caller = desktop, conversationId) => {
       const response = await fetch(`${origin}/api/product`, { method: 'POST', headers: { 'content-type': 'application/json',
-        cookie: caller.cookie, 'x-ds-superagent-desktop-proof': desktopProof }, body: JSON.stringify({ endpoint, payload: { instanceId } }) })
+        cookie: caller.cookie, 'x-ds-superagent-desktop-proof': desktopProof }, body: JSON.stringify({ endpoint, payload: { instanceId, conversationId } }) })
       return response.json()
     }
     const invoke = (method, args, peer = desktop.peer) => ctx.typertGateway.invoke({ namespace: 'session', method, args, peer })
@@ -355,73 +359,121 @@ try {
       return (await response.json()).result
     }
     const sessionEvents = sessionId => ({ request: { address: { kind: 'session', sessionId } } })
-    const prompt = sessionId => ({ request: { sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: 'Native Classic input.' }] } })
+    const prompt = (sessionId, text) => ({ request: { sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text }] } })
     const list = async peer => (await invoke('list', { _request: {} }, peer)).items.map(item => item.sessionId)
     const mainInput = { instanceId, commandId: 'classic-roundtrip-main', text: 'Finish while Classic Agent is open.' }
     const inFlight = ctx.superagentProduct.dispatch('send', mainInput)
     try {
       await Promise.race([classicMainEntered.promise, sleep(8000, undefined, { ref: false }).then(() => { throw new Error('Main did not start.') })])
-      assert.equal((await sessionRequest('create', { request: { cwd: workspace } })).ok, false)
+      const native = await sessionRequest('create', { request: { cwd: workspace } })
+      assert.equal(native.ok, true, JSON.stringify(native.error))
+      const nativeMain = await ctx.superagentProduct.dispatch('main-session-read', { instanceId, sessionId: native.value.sessionId })
+      assert.equal(nativeMain.mainSessionMode, 'native')
+      assert.equal(nativeMain.mainSessionId, native.value.sessionId)
+      assert.notEqual(nativeMain.mainId, binding.mainId)
+      assert.notEqual(nativeMain.routerSessionId, binding.routerSessionId)
+      const mainSessionsBeforeClassic = new Set((await ctx.superagentProduct.dispatch('main-sessions', { instanceId })).items
+        .map(item => item.sessionId))
+      assert.ok(mainSessionsBeforeClassic.has(native.value.sessionId))
       assert.equal((await requestClassic('classic-open', '')).error.code, 'CLASSIC_DENIED')
       assert.equal((await requestClassic('classic-open', proof, otherOwner)).error.code, 'CLASSIC_DENIED')
       const open = await requestClassic('classic-open')
       assert.equal(open.ok, true, JSON.stringify(open.error))
       const { sessionId, workspaceId } = open.value
-      assert.ok(sessionId && sessionId !== mainSessionId && sessionId !== routerSessionId)
+      assert.equal(sessionId, mainSessionId, 'Classic continues the existing default Main conversation')
       const classicWorkspace = ctx.workspaceRegistry.get(workspaceId)
       assert.equal(classicWorkspace.path, await realpath(workspace))
       assert.ok(classicWorkspace.sessionIds.includes(sessionId))
       const created = await sessionRequest('create', { request: { workspaceId } })
       assert.equal(created.ok, true, JSON.stringify(created.error))
       const createdSessionId = created.value.sessionId
-      assert.ok(createdSessionId && createdSessionId !== sessionId && createdSessionId !== mainSessionId
-        && createdSessionId !== routerSessionId)
+      assert.ok(createdSessionId && createdSessionId !== sessionId && createdSessionId !== routerSessionId)
+      const createdMain = await ctx.superagentProduct.dispatch('main-session-read', { instanceId, sessionId: createdSessionId })
+      assert.ok(createdMain?.mainId && createdMain.mainSessionMode === 'native')
+      assert.notEqual(createdMain.mainId, binding.mainId)
+      assert.notEqual(createdMain.routerSessionId, binding.routerSessionId)
+      assert.equal((await sessionRequest('create', { request: { sessionId: mainSessionId } })).value.sessionId, mainSessionId,
+        'continuing from Classic keeps the original Main and Router association')
       assert.ok((await list(desktop.peer)).includes(createdSessionId))
-      assert.equal((await sessionRequest('prompt', prompt(createdSessionId))).value.accepted, true)
-      assert.equal((await sessionRequest('create', { request: { workspaceId } }, browserCookie)).ok, false)
-      assert.deepEqual(ctx.agents.get(sessionId).model.current(), ctx.agentDefaultModel.currentSelection())
+      const existingMainRequest = prompt(mainSessionId, existingMainText)
+      const createdMainRequest = prompt(createdSessionId, createdMainText)
+      assert.equal((await sessionRequest('prompt', existingMainRequest)).value.accepted, true)
+      assert.equal((await sessionRequest('prompt', createdMainRequest)).value.accepted, true)
       desktopMux.send(JSON.stringify({ type: 'open', streamId: workspaceStreamId, endpoint: 'workspace/follow', payload: { args: {} } }))
       const workspaceDeadline = Date.now() + 4000
       while (workspaceFrames.length === 0 && Date.now() < workspaceDeadline) await sleep(20)
       const classicWorkspaceRow = workspaceFrames[0]?.value?.items.find(item => item.workspaceId === workspaceId)
-      assert.ok(classicWorkspaceRow?.sessionIds.includes(sessionId), 'the Workspace stream must show the Classic Agent landing Session')
-      assert.ok(classicWorkspaceRow?.sessionIds.includes(createdSessionId), 'the Workspace stream must show the new Classic Agent Session')
-      assert.deepEqual((await list(desktop.peer)).sort(), [sessionId, createdSessionId].sort())
+      assert.ok(classicWorkspaceRow?.sessionIds.includes(sessionId), 'the Classic workspace contains the existing Main Session')
+      assert.ok(classicWorkspaceRow?.sessionIds.includes(createdSessionId), 'the Classic workspace contains the new Main Session')
+      const expectedMainSessions = [...mainSessionsBeforeClassic, createdSessionId].sort()
+      assert.deepEqual((await list(desktop.peer)).sort(), expectedMainSessions)
       for (const peer of [ctx.connection.browserPeer, otherOwner.peer]) {
-        assert.deepEqual(await list(peer), [mainSessionId])
-        await assert.rejects(invoke('events', sessionEvents(sessionId), peer))
-        await assert.rejects(invoke('prompt', prompt(sessionId), peer))
+        assert.deepEqual((await list(peer)).sort(), expectedMainSessions)
       }
-      for (const forbiddenId of [mainSessionId, routerSessionId]) {
-        await assert.rejects(invoke('prompt', prompt(forbiddenId)))
+      const nonOwner = { principal: { kind: 'remote' }, signal: new AbortController().signal }
+      await assert.rejects(invoke('prompt', prompt(mainSessionId, 'A non-owner cannot write Main.'), nonOwner))
+      await assert.rejects(invoke('create', { request: { workspaceId } }, nonOwner))
+      assert.ok(workerObservation.sessionId)
+      for (const forbiddenId of [routerSessionId, workerObservation.sessionId]) {
+        await assert.rejects(invoke('create', { request: { sessionId: forbiddenId } }))
+        await assert.rejects(invoke('prompt', prompt(forbiddenId, 'Do not write internal Sessions.')))
+        await assert.rejects(invoke('cancel', { request: { sessionId: forbiddenId } }))
         await assert.rejects(invoke('events', sessionEvents(forbiddenId)))
       }
       const archive = await fetch(`${origin}/api/workspace/archiveSession`, { method: 'POST', headers: { cookie: desktop.cookie },
         body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: 'workspace/archiveSession',
           payload: { args: { request: { sessionId: mainSessionId, stopActivity: true } } } }) })
       assert.equal(archive.status, 403)
-      assert.equal((await sessionRequest('prompt', prompt(sessionId), browserCookie)).ok, false)
-      assert.equal((await sessionRequest('prompt', prompt(sessionId))).value.accepted, true)
-      await awaitNotification(event => event?.event === 'api-session/status' && event.args[0] === sessionId)
+      await awaitNotification(event => event?.event === 'api-session/status' && event.args[0] === createdSessionId)
       const start = notifications.length
       ctx.emit('api-session/status', routerSessionId, true)
-      ctx.emit('api-session/status', sessionId, true)
-      await awaitNotification(event => event?.event === 'api-session/status' && event.args[0] === sessionId && event.args[1] === true, start)
+      ctx.emit('api-session/status', createdSessionId, true)
+      await awaitNotification(event => event?.event === 'api-session/status' && event.args[0] === createdSessionId && event.args[1] === true, start)
       assert.equal(notifications.slice(start).some(event => event?.event === 'api-session/status' && event.args[0] === routerSessionId), false)
-      await assert.rejects(invoke('attachment', { request: { sessionId, attachment: {} } }))
-      const deadline = Date.now() + 8000
-      let classicHistory
-      while (Date.now() < deadline) {
-        classicHistory = await invoke('events', sessionEvents(sessionId))
-        if (JSON.stringify(classicHistory.records).includes('The independent Classic Agent answered.')) break
-        await sleep(50)
+      await assert.rejects(invoke('attachment', { request: { sessionId: createdSessionId, attachment: {} } }))
+      classicMainRelease.resolve()
+      await inFlight
+      const waitForReply = async (conversationId, text) => {
+        const deadline = Date.now() + 8000
+        let history
+        while (Date.now() < deadline) {
+          history = await ctx.superagentProduct.dispatch('history', { instanceId, conversationId })
+          const input = history.messages.findIndex(message => message.role === 'user' && message.text === text)
+          if (!history.activeTurn && input >= 0 && history.messages.slice(input + 1).some(message => message.role === 'main'
+            && message.text === 'The independent Main answered through the public DSH loop.')) return history
+          await sleep(30)
+        }
+        assert.fail(`Main did not receive the Classic input ${text}.`)
       }
-      assert.ok(JSON.stringify(classicHistory?.records).includes('The independent Classic Agent answered.'))
-      assert.equal((await requestClassic('classic-renew')).value.sessionId, sessionId)
+      const existingHistory = await waitForReply('main', existingMainText)
+      const createdHistory = await waitForReply(createdMain.conversationId, createdMainText)
+      assert.equal(existingHistory.mainId, binding.mainId)
+      assert.equal(createdHistory.mainId, createdMain.mainId)
+      assert.ok((await invoke('events', sessionEvents(createdSessionId))).records.length > 0,
+        'the Classic surface reads the Main DSH event transcript')
+      for (const [request, text] of [[existingMainRequest, existingMainText], [createdMainRequest, createdMainText]]) {
+        const events = await invoke('events', sessionEvents(request.request.sessionId))
+        assert.equal(events.records.filter(record => record.event?.type === 'user/message'
+          && record.event.data.source?.rpcId === request.request.requestId
+          && record.event.data.content?.some(part => part.type === 'text' && part.text === text)).length, 1)
+      }
+      assert.deepEqual(classicInputs.sort(), [existingMainText, createdMainText].sort())
+      assert.equal((await requestClassic('classic-renew')).value.sessionId, mainSessionId)
       assert.equal((await requestClassic('classic-close')).value.closed, true)
-      assert.deepEqual(await list(desktop.peer), [mainSessionId])
-      await assert.rejects(invoke('events', sessionEvents(sessionId)))
-      await assert.rejects(invoke('events', sessionEvents(createdSessionId)))
+      assert.deepEqual((await list(desktop.peer)).sort(), expectedMainSessions)
+      const selected = await requestClassic('classic-open', proof, desktop, createdMain.conversationId)
+      assert.deepEqual(selected.value, { sessionId: createdSessionId, workspaceId })
+      assert.equal((await requestClassic('classic-renew')).value.sessionId, createdSessionId)
+      const next = await ctx.superagentProduct.dispatch('send', { instanceId, conversationId: createdMain.conversationId,
+        commandId: 'classic-roll', text: 'Fill the profile context.' })
+      assert.equal(next.status, 'interrupted')
+      assert.notEqual(next.mainSessionId, createdSessionId)
+      assert.equal(next.mainId, createdMain.mainId)
+      assert.equal(next.routerSessionId, createdMain.routerSessionId)
+      assert.equal((await requestClassic('classic-renew')).value.sessionId, next.mainSessionId)
+      const afterRollover = [...mainSessionsBeforeClassic, next.mainSessionId].sort()
+      assert.deepEqual((await list(desktop.peer)).sort(), afterRollover)
+      assert.equal((await requestClassic('classic-close')).value.closed, true)
       const initialDirectory = (await ctx.superagentProduct.dispatch('directory-options', { instanceId })).default
       const newDirectory = join(sandbox, 'classic-unavailable')
       await mkdir(newDirectory)
@@ -432,23 +484,22 @@ try {
       assert.equal((await requestClassic('classic-open')).error.code, 'CLASSIC_UNAVAILABLE')
       await ctx.superagentProduct.dispatch('directory-default-save', { instanceId, commandId: 'classic-fixture-directory-restore',
         environmentId: initialDirectory.environmentId, expectedRevision: unavailable.revision })
-      assert.deepEqual((await requestClassic('classic-open')).value, { sessionId, workspaceId })
+      assert.deepEqual((await requestClassic('classic-open')).value, { sessionId: mainSessionId, workspaceId })
       const desktopClosed = once(desktopMux, 'close')
       desktopMux.close()
       await desktopClosed
       if (!desktop.peer.signal.aborted) await once(desktop.peer.signal, 'abort', { signal: AbortSignal.timeout(4000) })
       assert.equal((await requestClassic('classic-renew', proof, otherOwner)).error.code, 'CLASSIC_DENIED')
-      assert.deepEqual(await list(otherOwner.peer), [mainSessionId])
+      assert.deepEqual((await list(otherOwner.peer)).sort(), afterRollover)
       await otherOwner.peer.dispose()
       assert.equal((await ctx.superagentProduct.dispatch('open')).mainSessionId, mainSessionId)
     } finally {
-      desktopMux.close()
       classicMainRelease.resolve()
+      await inFlight.finally(() => desktopMux.close())
     }
-    await inFlight
     await ctx.superagentProduct.dispatch('send', mainInput)
     assert.equal(modelCalls.filter(call => call.text === mainInput.text && call.model === 'main').length, 1)
-    console.log('Classic Agent kept native Sessions inside the authorized workspace, revoked the Desktop peer, and preserved the original Main receipt.')
+    console.log('Classic Agent creation and continuation use Main commands, share Main transcripts, and exclude internal Sessions.')
   }
   if (process.argv.includes('--check-ui')) {
     const im = await ctx.superagentProduct.dispatch('im-accounts', { instanceId: binding.instanceId, operation: 'list' })
@@ -480,7 +531,7 @@ try {
     const before = await call('history')
     assert.equal(before.works.find(work => work.brief.workItemId === waiting.brief.workItemId).control.stop.state, 'stopped')
     const roles = await call('settings', { limit: 1 })
-    await application.shutdown.shutdown(0)
+    await application.ctx.fiber.dispose()
     application = undefined
     const backupRoot = join(sandbox, 'backups')
     const saved = await backupBeforeProfileChange({ home, backupRoot, version: 'profile-upgrade-fixture', assertProfile: () => assertLocalBackupProfile(home) })
@@ -601,9 +652,13 @@ try {
   }
   assert.deepEqual(await adoptionHost.dispatch('main-sessions', { instanceId }), discovered)
   for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(profileContext, id), snapshot)
-  await application.shutdown.shutdown(0)
-  application = undefined
-  application = await boot()
+  const restartProfile = async () => {
+    await application.ctx.fiber.dispose()
+    application = undefined
+    application = await boot()
+    return application.ctx
+  }
+  await checkAdoptedTurns(application.ctx, sandbox, restartProfile)
   const restartedAdoptionHost = application.ctx.superagentProduct
   assert.deepEqual((await nativeAdoptionList(application.ctx)).items.map(item => item.sessionId).sort(),
     nativeDiscovered.items.map(item => item.sessionId).sort())
@@ -612,18 +667,13 @@ try {
     assert.deepEqual(await restartedAdoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), adopted)
   }
   for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(application.ctx, id), snapshot)
-  await checkAdoptedTurns(application.ctx, sandbox, async () => {
-    await application.shutdown.shutdown(0)
-    application = undefined
-    application = await boot()
-    return application.ctx
-  })
   log('Verified in-place ordinary Session adoption, internal and ambiguous Session exclusion, unchanged DSH events and stable identities after profile restart.')
   console.log(JSON.stringify({ profile: SUPERAGENT_PROFILE, home, services, messages: history.messages.filter(message => !message.id.startsWith('reply:main-update:')).length,
     localWorkStatus: history.works.every(work => work.status === 'success') ? 'success' : 'failed', localWorkItems: history.works.length,
     observationItems: observations.items.length, observationHistoryEvents: observationHistory.events.length, observationWriteRejected: true,
     nativeSessionAccessDenied: true, nativeSessionExportDenied: true, nativeSessionReferenceDenied: true,
-    adoptedExistingSessions: adoptedBindings.size, sessionAdoptionRestartVerified: true }))
+    adoptedExistingSessions: adoptedBindings.size, sessionAdoptionRestartVerified: true,
+    ...(checkClassic ? { classicMainConverged: true } : {}) }))
 } finally {
   try { await application?.shutdown?.shutdown?.(0) } catch {}
   rmSync(sandbox, { recursive: true, force: true })

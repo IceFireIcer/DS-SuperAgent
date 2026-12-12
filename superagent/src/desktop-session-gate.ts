@@ -53,10 +53,12 @@ export function apply(context: Context) {
   })
   context.effect(() => () => revoke(true))
 
-  async function currentMainSessionId() {
-    const binding = await product.dispatch('open').catch(() => undefined) as
-      { mainSessionId: string; mainSessionMode: string } | undefined
-    return binding?.mainSessionMode === 'native' ? binding.mainSessionId : undefined
+  async function isMainSession(sessionId: string) {
+    const binding = await product.dispatch('open').catch(() => undefined) as { instanceId: string } | undefined
+    if (!binding) return false
+    const main = await product.dispatch('main-session-read', { instanceId: binding.instanceId, sessionId })
+      .catch(() => undefined) as { mainSessionId?: string; mainSessionMode?: string } | undefined
+    return main?.mainSessionMode === 'native' && main.mainSessionId === sessionId
   }
 
   context.provide('webServer', {
@@ -81,27 +83,24 @@ export function apply(context: Context) {
           for await (const event of events) {
             if ('context' in event) {
               const peer = desktopPeer
-              const grant = classic()?.forPeer(peer)
               const sessionId = event.context.agentId
-              if (peer && grant?.sessions.has(sessionId)) {
-                const lifetime = AbortSignal.any([peer.signal, grant.signal, ...(event.request.signal ? [event.request.signal] : [])])
+              if (peer && await isMainSession(sessionId)) {
+                const lifetime = AbortSignal.any([peer.signal, ...(event.request.signal ? [event.request.signal] : [])])
                 if (!lifetime.aborted) {
                   yield { ...event, request: { ...event.request, signal: lifetime } }
                   continue
                 }
-              } else if (sessionId === await currentMainSessionId()) {
-                yield event
-                continue
               }
               event.resolve({ kind: 'next' })
               continue
             }
             if (event.event.startsWith('api-session/')) {
+              if (!desktopPeer || desktopPeer.signal.aborted) continue
               const value = event.args[0]
               const sessionId = value && typeof value === 'object' && 'sessionId' in value ? value.sessionId : value
               if (typeof sessionId !== 'string') continue
               const grant = classic()?.forPeer(desktopPeer)
-              const visible = grant ? grant.sessions.has(sessionId) : sessionId === await currentMainSessionId()
+              const visible = grant ? grant.sessions.has(sessionId) : await isMainSession(sessionId)
               if (!visible) continue
             }
             yield event

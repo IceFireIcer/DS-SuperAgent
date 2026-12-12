@@ -11,7 +11,7 @@ _Avoid_：旧主代理、Router 的界面别名、把所有 Worker 细节塞进�
 **主对话（Main conversation）**：同一授权工作空间内用户与主 Agent 的连续讨论；切换执行观察页面不改变其身份，上下文换代不切断讨论的连续性。
 _Avoid_：某个 Worker 的执行日志、一个永不换代的原生 Session。
 
-**经典 Agent 模式（Classic Agent mode）**：DS SuperAgent 桌面中的 DSH 原生会话界面，供本机 Host 所有者使用已获授权的独立原生会话。
+**经典 Agent 模式（Classic Agent mode）**：本机 Host 所有者通过 DSH 原生界面创建或继续已授权的 Main 对话。切换界面保留同一个 Main、Router 关联和会话记录，消息和停止操作仍经过产品命令。
 
 **连续语音（Continuous voice）**：主对话的一种输入方式，将用户话音转为 Main 消息，并在朗读该消息的对应回复后继续收听。
 
