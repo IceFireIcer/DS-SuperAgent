@@ -33,7 +33,13 @@ default Main's state, update command and message.
   A missing source policy or replaced handoff still allowed a queued send.
   These cases now discard the stale answer or block the send. Separate cases
   cover an old Assignment, superseded report, foreign Session, changed Session
-  ownership after rollover and revoked actor.
+  ownership after rollover, changed request version and revoked actor.
+- With an expired report claim, five wakes during a delayed reply used to
+  exhaust the next Host's reconciliation budget. Deferring the claim now
+  preserves that budget and the original report reaches its requester.
+- Revoking the requester after a lost receipt used to let the channel attempt
+  reconciliation. The receipt now stays unknown until the requester is
+  authorized again. Reconciliation then uses the original key.
 - A Worker handing back a follow-up still notifies Main of the waiting state.
   The prior direction's report cannot become the result of that follow-up.
 
@@ -46,4 +52,5 @@ node --test test/router-ownership.test.mjs test/main-result.test.mjs test/main-f
 
 Local checks used temporary SQLite storage, native DSH Sessions, a mock model
 and a recording delivery channel on Windows. Host restarts reopen the same
-data under a new lease after a clean shutdown. No live channel was contacted.
+data under a new lease after a clean shutdown. The interrupted claim is
+simulated in SQLite. No live channel was contacted.

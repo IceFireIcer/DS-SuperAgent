@@ -28,6 +28,15 @@ interface SourceReplyChannel extends DeliveryChannel {
   reconcileSourceReply?(reply: FeishuSourceReply, context: { idempotencyKey: string; signal: AbortSignal }): Promise<EffectResult>
 }
 
+function matchesOrigin(origin: NonNullable<Work['trigger']['deliveryOrigin']>, record: MainSourceHandoff | SourceEvent) {
+  const handoff = 'sourceEventId' in record
+  const version = handoff ? record.nativeVersion : record.version
+  return origin.sourceEventId === (handoff ? record.sourceEventId : record.id)
+    && origin.source.sourceInstanceId === (handoff ? record.sourceInstanceId : record.source.sourceInstanceId)
+    && origin.authorId === record.authorId && origin.threadId === record.threadId && origin.eventId === record.objectId
+    && origin.nativeVersion.order === version.order && origin.nativeVersion.value === version.value
+}
+
 export class Outbox {
   private readonly channel: SourceReplyChannel
   constructor(
@@ -64,6 +73,11 @@ export class Outbox {
       if (reconciling) {
         const invalid = await this.validateImmutableDelivery(transaction, delivery, effect)
         if (invalid) return { invalid }
+        if (delivery.purpose === 'result' && (trigger.deliveryOrigin || trigger.source.sourceInstanceId === 'product-desktop'
+          || await transaction.get('work-ticket', ticketId))) {
+          const blocked = await this.validateDelivery(transaction, delivery, trigger, effect)
+          if (blocked) return { blocked }
+        }
         return { view: await this.deliveries.view(transaction, delivery) }
       }
       if (delivery.purpose === 'result') {
@@ -89,6 +103,7 @@ export class Outbox {
       return { view: await this.deliveries.view(transaction, delivery) }
     })
     if ('invalid' in prepared) return { type: 'permanent', reason: prepared.invalid }
+    if ('blocked' in prepared) return { type: 'defer', reason: prepared.blocked }
     const action = reconciling ? this.channel.reconcile?.bind(this.channel) : this.channel.deliver.bind(this.channel)
     if (!action) return { type: 'unknown', reason: 'The delivery channel cannot reconcile an unknown outcome.' }
     return action(prepared.view, context)
@@ -164,8 +179,7 @@ export class Outbox {
     if (!handoff || handoff.state !== 'delegated' || handoff.workBriefId !== brief.id || handoff.mainId !== brief.mainId) return false
     const origin = trigger.deliveryOrigin
     if (!origin) return (await tx.get<SourceEvent>('source-event', handoff.sourceEventId))?.source.kind === 'schedule'
-    return handoff.sourceEventId === origin.sourceEventId && handoff.sourceInstanceId === origin.source.sourceInstanceId
-      && handoff.authorId === origin.authorId && handoff.threadId === origin.threadId && handoff.objectId === origin.eventId
+    return matchesOrigin(origin, handoff)
   }
 
   private async validateDelivery(transaction: AsyncTx, delivery: Delivery, trigger: Work['trigger'], effect: Effect): Promise<string | undefined> {
@@ -179,9 +193,9 @@ export class Outbox {
       ? await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
         JSON.stringify(['policy-state', trigger.deliveryOrigin.source.sourceInstanceId])) : undefined
     if (trigger.deliveryOrigin && (!originEvent || !await isCurrentSourceEvent(transaction, originEvent)
-      || originEvent.authorId !== trigger.deliveryOrigin.authorId || originEvent.source.sourceInstanceId !== trigger.deliveryOrigin.source.sourceInstanceId
-      || originEvent.objectId !== trigger.deliveryOrigin.eventId || originEvent.threadId !== trigger.deliveryOrigin.threadId
-      || !originPolicy?.configuration.allowedRequesterIds.includes(originEvent.authorId))) {
+      || originEvent.authorId !== trigger.deliveryOrigin.authorId
+      || originPolicy && !originPolicy.configuration.allowedRequesterIds.includes(originEvent.authorId)
+      || delivery.purpose === 'result' && (!originPolicy || !matchesOrigin(trigger.deliveryOrigin, originEvent)))) {
       return 'SOURCE_NOT_CURRENT: the original Main source is no longer current and authorized.'
     }
     if (foreign && !authorizedTarget && delivery.purpose !== 'attention' && delivery.purpose !== 'answer') return 'SOURCE_MISMATCH: the delivery destination belongs to another source instance.'

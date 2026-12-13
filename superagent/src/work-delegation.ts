@@ -117,7 +117,7 @@ export interface MainWorkNotification {
 
 type MainResultReply = { text: string } | { sessionId: string; messageId: string; digest: string }
 
-async function currentMainReport(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false) {
+async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false) {
   const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
   const report = await tx.get<ReadyReport>('report', ticketId)
   const assignment = await tx.get<Assignment>('assignment', ticketId)
@@ -132,7 +132,7 @@ async function currentMainReport(tx: AsyncTx, ticketId: string, reportId: string
 /** Resolve only a completed Main reply for this exact current work result. */
 export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false): Promise<MainResultReply | undefined> {
   const link = await tx.get<{ workBriefId: string; workItemId?: string; ticketId?: string }>('work-ticket', ticketId)
-  if (!link || link.ticketId !== undefined && link.ticketId !== ticketId || !await currentMainReport(tx, ticketId, reportId, allowEnded)) return undefined
+  if (!link || link.ticketId !== undefined && link.ticketId !== ticketId || !await isCurrentMainReport(tx, ticketId, reportId, allowEnded)) return undefined
   const brief = await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
   const itemId = link.workItemId ?? link.workBriefId
   const update = await tx.get<MainWorkUpdate>('work-update-head', itemId)
@@ -1069,7 +1069,7 @@ export class WorkDelegation {
     const { ticketId } = notification.receipt
     const { reportId } = notification.outcome
     if (!ticketId || !reportId) return false
-    const check = (tx: AsyncTx) => currentMainReport(tx, ticketId, reportId)
+    const check = (tx: AsyncTx) => isCurrentMainReport(tx, ticketId, reportId)
     if (transaction) return check(transaction)
     return this.options.storage.transaction(this.options.instanceId, check)
   }
@@ -1160,7 +1160,7 @@ export class WorkDelegation {
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       const id = this.updateId(brief.id, item.id, receipt, outcome, followUps)
       if (await tx.get('work-update', id)) return
-      if (outcome?.status === 'success' && (!outcome.reportId || !await currentMainReport(tx, outcome.ticketId, outcome.reportId))) return
+      if (outcome?.status === 'success' && (!outcome.reportId || !await isCurrentMainReport(tx, outcome.ticketId, outcome.reportId))) return
       const latestFollowUp = followUps.at(-1)
       const followUpHandback = latestFollowUp?.status === 'handed-back'
       const status = outcome?.status ?? (followUpHandback ? 'waiting' : receipt.status)

@@ -405,7 +405,10 @@ export class Effects {
       }
       current.reason = result.reason.slice(0, 1024)
       // A defer means "not now", not "failed": keep the attempt budget intact so a bounded wait cannot exhaust it.
-      if (result.type === 'defer') current.attempts = Math.max(0, current.attempts - 1)
+      if (result.type === 'defer') {
+        current.attempts = Math.max(0, current.attempts - 1)
+        if (effect.state === 'unknown' && current.reconcileAttempts) current.reconcileAttempts--
+      }
       current.state = effect.state === 'unknown' && result.type !== 'not-applied' || result.type === 'unknown' ? 'unknown' : result.type === 'permanent' || current.attempts >= this.maxAttempts ? 'failed' : 'pending'
       current.availableAt = this.now() + (result.type === 'defer' ? 0 : Math.min(60000, this.retryDelayMs * 2 ** (current.attempts - 1)))
       delete current.token

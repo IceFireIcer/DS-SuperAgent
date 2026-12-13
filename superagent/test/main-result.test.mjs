@@ -20,13 +20,8 @@ async function until(check) {
 const home = { instanceId: 'personal' }
 const desktop = { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }
 
-async function resultHost(context, { channel, onMainResult } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'ds-main-result-'))
-  const root = join(directory, 'workspace')
-  await mkdir(root)
-  for (const name of ['issue', 'local']) await writeFile(join(root, `${name}.txt`), name)
-  const reports = []
-  async function* respond(options) {
+function resultModel(reports, onMainResult) {
+  return async function* respond(options) {
     const text = lastUserText(options)
     const calls = completedToolCount(options)
     if (options.model === 'router') return yield* routerResponse(options)
@@ -54,6 +49,15 @@ async function resultHost(context, { channel, onMainResult } = {}) {
     reports.push(options.messages.filter(message => message.role === 'tool').slice(-2).map(message => message.content))
     yield* textResponse('Finished.')
   }
+}
+
+async function resultHost(context, { channel, onMainResult } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-main-result-'))
+  const root = join(directory, 'workspace')
+  await mkdir(root)
+  for (const name of ['issue', 'local']) await writeFile(join(root, `${name}.txt`), name)
+  const reports = []
+  const respond = resultModel(reports, onMainResult)
   let close
   context.after(async () => { await close?.(); await rm(directory, { recursive: true, force: true }) })
   async function start(hostId) {
@@ -178,13 +182,77 @@ test('a delayed Main rollover and Host restart deliver only the original GitHub 
   }
 })
 
+test('an expired report claim survives repeated wakes while the next Host waits for Main', { timeout: 20000 }, async context => {
+  const release = Promise.withResolvers()
+  let waiting = false
+  const first = await resultHost(context, { async onMainResult() {
+    waiting = true
+    await release.promise
+  } })
+  const address = { ...home, conversationId: (await first.engine.createMainConversation(home)).conversationId }
+  await first.engine.sendMainMessage({ ...address, commandId: 'local', text: 'Read local.txt' })
+  let report
+  for (let pass = 0; pass < 10 && !report; pass++) {
+    await first.engine.effects.drain()
+    report = (await first.engine.effects.list()).items.find(effect => effect.payload.type === 'report-ready')
+  }
+  assert.equal(report?.state, 'pending')
+  await first.storage.transaction(home.instanceId, tx => tx.replace('effect', report.queueKey,
+    { ...report, state: 'running', attempts: 1, token: 'expired-claim', leaseUntil: 0, availableAt: 0 }))
+  const { engine } = await first.restart('second')
+  const active = engine.effects.drain()
+  try {
+    await until(() => waiting)
+    await until(async () => (await engine.effects.receipt(report.id, report.generation))?.state === 'unknown')
+    for (let pass = 0; pass < 5; pass++) await engine.effects.drain()
+    assert.equal((await engine.getTicketDeliveries(report.payload.ticketId)).some(item => item.purpose === 'result'), false)
+  } finally { release.resolve(); await active }
+  const sent = await drainToResult(engine, address, 'sent')
+  assert.equal(sent.reportId, report.payload.reportId)
+  assert.equal(sent.text, 'Main checked local.txt')
+})
+
+async function setRequesters(github, allowedRequesterIds) {
+  const { policy, revision } = await github.getIntakePolicy()
+  await github.updateIntakePolicy({ commandId: `policy-${revision}`, expectedRevision: revision, policy: { ...policy, allowedRequesterIds } })
+}
+
+test('unknown Main results cannot call a channel reconciler after requester revocation', { timeout: 20000 }, async context => {
+  const calls = []
+  const channel = {
+    async deliver(delivery, { idempotencyKey }) {
+      if (delivery.purpose !== 'result') return { type: 'success' }
+      calls.push(['send', idempotencyKey])
+      return { type: 'unknown', reason: 'Receipt delayed.' }
+    },
+    async reconcile(delivery, { idempotencyKey }) {
+      calls.push(['reconcile', idempotencyKey])
+      return { type: 'success' }
+    },
+  }
+  const { engine, github, receiveIssue } = await resultHost(context, { channel })
+  await receiveIssue()
+  const unknown = await drainToResult(engine, home, 'unknown')
+  const check = { commandId: 'check', ticketId: unknown.ticketId, deliveryId: unknown.id }
+  await setRequesters(github, ['carol'])
+  assert.equal((await engine.reconcileDelivery(check)).state, 'unknown')
+  assert.equal(calls.length, 1)
+  await setRequesters(github, ['bob'])
+  assert.equal((await engine.reconcileDelivery(check)).state, 'sent')
+  assert.deepEqual(calls, [['send', calls[0][1]], ['reconcile', calls[0][1]]])
+})
+
+async function changeDirection({ storage, ticketId }) {
+  await storage.transaction(home.instanceId, async tx => {
+    const ticket = await tx.get('ticket', ticketId)
+    await tx.replace('ticket', ticketId, { ...ticket, directionVersion: ticket.directionVersion + 1 })
+  })
+}
+
 test('a direction change during a named Main turn discards its late result', { timeout: 20000 }, async context => {
   let changed = false
   const { engine, storage } = await resultHost(context, { async onMainResult({ ticketId }) {
-    await storage.transaction(home.instanceId, async tx => {
-      const ticket = await tx.get('ticket', ticketId)
-      await tx.replace('ticket', ticketId, { ...ticket, directionVersion: ticket.directionVersion + 1 })
-    })
+    await changeDirection({ storage, ticketId })
     changed = true
   } })
   const address = { ...home, conversationId: (await engine.createMainConversation(home)).conversationId }
@@ -196,55 +264,69 @@ test('a direction change during a named Main turn discards its late result', { t
   assert.equal((await engine.getTicketDeliveries(works[0].receipt.ticketId)).some(item => item.purpose === 'result'), false)
 })
 
-for (const change of ['old direction', 'old Assignment', 'foreign Main reply', 'reassigned rollover Session',
-  'revoked requester', 'missing source policy', 'replaced handoff']) {
-  test(`an already queued Main result cannot be sent with ${change}`, { timeout: 20000 }, async context => {
+const invalidResults = [
+  { name: 'old direction', invalidate: changeDirection },
+  { name: 'old Assignment', async invalidate({ storage, ticketId }) {
+    await storage.transaction(home.instanceId, async tx => {
+      const assignment = await tx.get('assignment', ticketId)
+      await tx.replace('assignment', ticketId, { ...assignment, id: 'replacement' })
+    })
+  } },
+  { name: 'reassigned rollover Session', rollover: true, async invalidate({ engine, storage, address }) {
+    const other = await engine.openMain(home)
+    const current = await engine.openMain(address)
+    assert.equal(current.generation, 1)
+    await storage.transaction(home.instanceId, async tx => {
+      const link = await tx.get('main-session-link', current.mainSessionId)
+      await tx.replace('main-session-link', current.mainSessionId, { ...link, mainId: other.mainId })
+    })
+  } },
+  { name: 'foreign Main reply', async invalidate({ engine, storage }) {
+    const other = await engine.openMain(home)
+    await storage.transaction(home.instanceId, async tx => {
+      const { items } = await tx.scan('main-message', { limit: 50 })
+      const reply = items.findLast(item => item.value.id.startsWith('reply:main-update:'))
+      assert.notEqual(reply.value.replyFrom.sessionId, other.mainSessionId)
+      await tx.replace('main-message', reply.id, { ...reply.value, replyFrom: { ...reply.value.replyFrom, sessionId: other.mainSessionId } })
+    })
+  } },
+  { name: 'revoked requester', external: true, invalidate: ({ github }) => setRequesters(github, ['carol']) },
+  { name: 'missing source policy', external: true, async invalidate({ storage, queued }) {
+    await storage.transaction(home.instanceId, async tx => {
+      assert.equal(await tx.remove('policy-state', JSON.stringify(['policy-state', queued.destination.sourceInstanceId])), true)
+    })
+  } },
+  { name: 'replaced handoff', external: true, async invalidate({ storage }) {
+    await storage.transaction(home.instanceId, async tx => {
+      const [record] = (await tx.scan('main-source-handoff', { limit: 1 })).items
+      await tx.replace('main-source-handoff', record.id, { ...record.value, workBriefId: 'another-request' })
+    })
+  } },
+  { name: 'changed request version', external: true, async invalidate({ storage }) {
+    await storage.transaction(home.instanceId, async tx => {
+      const [record] = (await tx.scan('main-source-handoff', { limit: 1 })).items
+      const nativeVersion = { ...record.value.nativeVersion, value: 'another-version' }
+      await tx.replace('main-source-handoff', record.id, { ...record.value, nativeVersion })
+    })
+  } },
+]
+
+for (const { name, rollover, external, invalidate } of invalidResults) {
+  test(`an already queued Main result cannot be sent with ${name}`, { timeout: 20000 }, async context => {
     const sent = []
     const channel = { async deliver(item) {
       if (item.purpose === 'result') sent.push(item)
       return { type: 'success' }
     } }
-    let rollover = change === 'reassigned rollover Session'
-    const { engine, github, storage, receiveIssue } = await resultHost(context, { channel, onMainResult() {
-      if (!rollover) return false
-      rollover = false
-      return true
-    } })
-    const external = ['revoked requester', 'missing source policy', 'replaced handoff'].includes(change)
+    let attempts = 0
+    const host = await resultHost(context, { channel, onMainResult: () => rollover && ++attempts === 1 })
+    const { engine } = host
     const address = external ? home : { ...home, conversationId: (await engine.createMainConversation(home)).conversationId }
-    if (external) await receiveIssue()
+    if (external) await host.receiveIssue()
     else await engine.sendMainMessage({ ...address, commandId: 'local', text: 'Read local.txt' })
     const queued = await drainToResult(engine, address, 'pending')
     const { ticketId } = queued
-    const other = await engine.openMain(home)
-    if (change === 'revoked requester') {
-      const { policy, revision } = await github.getIntakePolicy()
-      await github.updateIntakePolicy({ commandId: 'revoke', expectedRevision: revision, policy: { ...policy, allowedRequesterIds: ['carol'] } })
-    } else await storage.transaction(home.instanceId, async tx => {
-      if (change === 'old direction') {
-        const ticket = await tx.get('ticket', ticketId)
-        await tx.replace('ticket', ticketId, { ...ticket, directionVersion: ticket.directionVersion + 1 })
-      } else if (change === 'old Assignment') {
-        const assignment = await tx.get('assignment', ticketId)
-        await tx.replace('assignment', ticketId, { ...assignment, id: 'replacement' })
-      } else if (change === 'reassigned rollover Session') {
-        const { items } = await tx.scan('main-session-link', { limit: 10 })
-        const links = items.filter(item => item.value.conversationId === address.conversationId)
-        assert.equal(links.length, 2)
-        const current = links.find(item => item.value.current)
-        await tx.replace('main-session-link', current.id, { ...current.value, mainId: other.mainId })
-      } else if (change === 'foreign Main reply') {
-        const { items } = await tx.scan('main-message', { limit: 50 })
-        const reply = items.findLast(item => item.value.id.startsWith('reply:main-update:'))
-        assert.notEqual(reply.value.replyFrom.sessionId, other.mainSessionId)
-        await tx.replace('main-message', reply.id, { ...reply.value, replyFrom: { ...reply.value.replyFrom, sessionId: other.mainSessionId } })
-      } else if (change === 'replaced handoff') {
-        const [record] = (await tx.scan('main-source-handoff', { limit: 1 })).items
-        await tx.replace('main-source-handoff', record.id, { ...record.value, workBriefId: 'another-request' })
-      } else {
-        assert.equal(await tx.remove('policy-state', JSON.stringify(['policy-state', queued.destination.sourceInstanceId])), true)
-      }
-    })
+    await invalidate({ ...host, address, queued, ticketId })
     await engine.effects.resume()
     assert.deepEqual(sent, [])
     const history = await engine.getTicketDeliveries(ticketId)
