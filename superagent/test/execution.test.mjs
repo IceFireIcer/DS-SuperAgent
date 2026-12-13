@@ -3,9 +3,37 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import * as core from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+
+function queueRouterNoticesTogether(sessions, count = 2) {
+  const originalRun = sessions.run
+  const queued = []
+  sessions.run = request => {
+    if (request.role !== 'router' || !request.text.startsWith('Accepted original request:')) return originalRun.call(sessions, request)
+    return new Promise((resolve, reject) => {
+      queued.push({ request, resolve, reject })
+      if (queued.length !== count) return
+      sessions.run = originalRun
+      const batch = queued.splice(0)
+      const results = batch.map(item => originalRun.call(sessions, item.request))
+      results.forEach((result, index) => result.then(batch[index].resolve, batch[index].reject))
+    })
+  }
+}
+
+async function waitForReceiptStates(engine, effects, matches) {
+  let receipts
+  for (let attempt = 0; attempt < 300; attempt++) {
+    await engine.effects.drain()
+    receipts = await Promise.all(effects.map(effect => engine.effects.receipt(effect.id, effect.generation)))
+    if (matches(receipts)) return receipts
+    await delay(10)
+  }
+  assert.fail(`Timed out waiting for effect receipts: ${JSON.stringify(receipts)}`)
+}
 
 for (const sourceMode of [false, true]) test(`a native Router keeps unowned ready evidence from becoming a ${sourceMode ? 'versioned source result' : 'desktop result'}`, { timeout: 15000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-native-loop-'))
@@ -179,6 +207,7 @@ test('a Router batch keeps the configuration captured at its request boundary', 
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }, { retryDelayMs: 1 }, sessions)
+  queueRouterNoticesTogether(sessions)
   const alpha = await engine.submit({ commandId: 'snapshot-alpha', eventId: 'snapshot-alpha', text: 'Snapshot this workspace.' })
   const beta = await engine.submit({ commandId: 'snapshot-beta', eventId: 'snapshot-beta', text: 'Snapshot this workspace.' })
   const running = engine.effects.drain()
@@ -226,6 +255,7 @@ test('a batched Router notice applies the current role configuration and records
   await engine.submit({ commandId: 'hold-config', eventId: 'hold-config', text: 'Hold the Router.' })
   const running = engine.effects.drain()
   await started
+  queueRouterNoticesTogether(sessions)
   const before = await engine.getRoleConfig()
   const changed = await engine.updateRoleConfig({ commandId: 'batch-roles', expectedRevision: before.revision,
     roles: { ...before.roles, router: { ...before.roles.router, model: { provider: 'mock', model: 'router-custom' },
@@ -277,21 +307,27 @@ for (const partial of [false, true]) test(`Engine notices share the next busy Ro
   await engine.submit({ commandId: 'hold', eventId: 'hold', text: 'Hold the Router.' })
   const running = engine.effects.drain()
   await started
+  queueRouterNoticesTogether(sessions)
   const alpha = await engine.submit({ commandId: 'alpha', eventId: 'alpha', text: 'Check this workspace.' })
   const beta = await engine.submit({ commandId: 'beta', eventId: 'beta', text: 'Check this workspace.' })
   const notices = (await engine.effects.list()).items.filter(effect => effect.stream === 'notice' && [alpha.ticketId, beta.ticketId].includes(effect.payload.ticketId))
   assert.equal(notices.length, 2)
   release()
   await running
-  for (let index = 0; index < 5; index++) await engine.effects.drain()
+  let receipts
+  if (partial) {
+    receipts = await waitForReceiptStates(engine, notices, current => current.filter(receipt => receipt.state === 'done').length === 1
+      && current.filter(receipt => receipt.state === 'pending').length === 1)
+  } else {
+    receipts = await waitForReceiptStates(engine, notices, current => current.every(receipt => receipt.state === 'done'))
+  }
   assert.ok(turns.some(text => text.includes(alpha.ticketId) && text.includes(beta.ticketId)), JSON.stringify(turns))
   if (partial) {
-    assert.equal((await engine.effects.receipt(notices[0].id, notices[0].generation)).state, 'done')
-    assert.equal((await engine.effects.receipt(notices[1].id, notices[1].generation)).state, 'pending')
-    assert.equal((await engine.conversation(beta.ticketId)).assignments.length, 0)
+    const pendingIndex = receipts.findIndex(receipt => receipt.state === 'pending')
+    assert.equal((await engine.conversation(notices[pendingIndex].payload.ticketId)).assignments.length, 0)
     now += 10
-    for (let index = 0; index < 5; index++) await engine.effects.drain()
+    receipts = await waitForReceiptStates(engine, notices, current => current.every(receipt => receipt.state === 'done'))
   }
-  for (const notice of notices) assert.equal((await engine.effects.receipt(notice.id, notice.generation)).state, 'done')
+  assert.equal(receipts.every(receipt => receipt.state === 'done'), true)
   for (const receipt of [alpha, beta]) assert.equal((await engine.conversation(receipt.ticketId)).assignments.length, 1)
 })

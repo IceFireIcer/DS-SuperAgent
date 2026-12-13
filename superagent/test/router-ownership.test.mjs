@@ -62,7 +62,7 @@ function successfulWorkUpdate(event) {
   return text.startsWith('[Work update]') && JSON.parse(text.split('\n').at(-1)).outcome?.status === 'success'
 }
 
-async function restartableHost(context, model = respond) {
+async function restartableHost(context, model = respond, beforeAcquire) {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-recovery-'))
   await mkdir(join(directory, 'workspace'))
   let runtime
@@ -70,6 +70,7 @@ async function restartableHost(context, model = respond) {
   async function restart() {
     await runtime?.close()
     runtime = await openEngine(directory, source, model)
+    await beforeAcquire?.(runtime)
     await runtime.engine.acquireHost({ initializeMain: true })
     return { ...runtime, restart }
   }
@@ -100,8 +101,40 @@ async function interruptSettlement({ engine, storage }, isTarget) {
   return interrupted
 }
 
+function watchReportReady({ engine, storage }, ticketId, onReport) {
+  const transaction = storage.transaction.bind(storage)
+  storage.transaction = (instance, operation) => transaction(instance, currentTransaction => operation({ ...currentTransaction,
+    async insert(kind, key, value) {
+      const delayed = kind === 'effect' && value.payload.type === 'report-ready' && value.payload.ticketId === ticketId
+        ? { ...value, availableAt: Date.now() + 60_000 } : value
+      const inserted = await currentTransaction.insert(kind, key, delayed)
+      if (delayed !== value) onReport(delayed)
+      return inserted
+    },
+  }))
+  return () => { storage.transaction = transaction }
+}
+
 test('restart reconciles committed dispatch and delivery before consuming the next Main input', { timeout: 30000 }, async context => {
-  const first = await restartableHost(context)
+  let captureReport = false
+  let pauseNextAcquire = false
+  let ticketId
+  let reportEffect
+  let restoreFourthTransaction = () => {}
+  let resolveReport
+  const reportQueued = new Promise(resolve => { resolveReport = resolve })
+  const first = await restartableHost(context, respond, runtime => {
+    if (pauseNextAcquire) {
+      pauseNextAcquire = false
+      runtime.engine.effects.setPaused(true)
+    }
+    if (!captureReport) return
+    if (reportEffect) return
+    restoreFourthTransaction = watchReportReady(runtime, ticketId, effect => {
+      reportEffect = effect
+      resolveReport(effect)
+    })
+  })
   const address = { instanceId }
   const command = { ...address, commandId: 'original', text: 'Create note-original.txt' }
   const { routerSessionId } = await first.engine.openMain(address)
@@ -112,23 +145,38 @@ test('restart reconciles committed dispatch and delivery before consuming the ne
   const { works } = await second.engine.getMainConversation(address)
   assert.equal(works[0].receipt.status, 'accepted')
   assert.equal(works[0].outcome, undefined)
-  const ticketId = works[0].receipt.ticketId
+  ticketId = works[0].receipt.ticketId
   const dispatch = (await second.engine.effects.list()).items.find(effect => effect.payload.type === 'request-accepted')
   assert.ok(brief.queueKey < dispatch.queueKey)
   assert.equal((await second.engine.effects.receipt(brief.id, brief.generation)).state, 'done')
+  pauseNextAcquire = true
   const third = await second.restart()
   assert.equal((await third.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'pending')
   assert.equal((await routerInputs(third.engine, routerSessionId)).some(text => text.includes('Accepted original request:')), false)
+  captureReport = true
+  const restoreThirdTransaction = watchReportReady(third, ticketId, effect => {
+    reportEffect = effect
+    resolveReport(effect)
+  })
   const interruptedDispatch = await interruptSettlement(third, current => current.id === dispatch.id)
   assert.equal(interruptedDispatch.attempts, 1)
   const fourth = await third.restart()
+  await reportQueued
   await fourth.engine.effects.drain()
+  restoreThirdTransaction()
+  restoreFourthTransaction()
   assert.equal((await fourth.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'done')
   const dispatchEvents = (await routerEvents(fourth.engine, routerSessionId)).filter(event =>
     event.data.content.some(block => block.type === 'text' && block.text.includes('Accepted original request:')))
   assert.equal(dispatchEvents.length, 1)
   assert.equal(dispatchEvents[0].data.id, `router-notice:${dispatch.id}:${dispatch.generation}`)
-  const report = await interruptSettlement(fourth, current => current.payload.type === 'report-ready' && current.payload.ticketId === ticketId)
+  fourth.engine.effects.setPaused(true)
+  await fourth.storage.transaction(instanceId, async transaction => {
+    const current = await transaction.get('effect', reportEffect.queueKey)
+    assert.ok(current)
+    await transaction.replace('effect', reportEffect.queueKey, { ...current, availableAt: 0 })
+  })
+  const report = await interruptSettlement(fourth, current => current.id === reportEffect.id)
   assert.ok(dispatch.queueKey < report.queueKey)
   const { engine } = await fourth.restart()
   await engine.effects.resume()
