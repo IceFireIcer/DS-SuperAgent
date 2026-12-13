@@ -189,6 +189,48 @@ test('restart reconciles a persisted Router notice before appending or dispatchi
   assert.equal(work.assignments.length, 1)
 })
 
+test('restart continues a persisted planning turn without repeating its initial instruction', { timeout: 30000 }, async context => {
+  let interruptPlan = true
+  const model = async function* (options) {
+    if (options.model === 'router' && options.tools.some(tool => tool.name === 'establish_work_plan')) {
+      if (interruptPlan) {
+        interruptPlan = false
+        yield* textResponse('The Router turn ended before persisting its plan.')
+        return
+      }
+    }
+    yield* respond(options)
+  }
+  const first = await restartableHost(context, model)
+  const address = { instanceId }
+  const { routerSessionId } = await first.engine.openMain(address)
+  await first.engine.sendMainMessage({ ...address, commandId: 'recover-plan', text: 'Create note-plan.txt' })
+  let planEffect
+  for (let attempt = 0; attempt < 100 && !planEffect; attempt++) {
+    planEffect = (await first.engine.effects.list()).items.find(effect => effect.payload.type === 'main-work-brief')
+    if (!planEffect) { await first.engine.effects.drain(); await delay(10) }
+  }
+  assert.ok(planEffect)
+  await first.engine.effects.drain()
+  assert.equal((await first.engine.effects.receipt(planEffect.id, planEffect.generation)).state, 'pending')
+  const interruptedPlan = (await routerEvents(first.engine, routerSessionId)).find(event =>
+    event.data.content.some(block => block.type === 'text' && block.text.includes('Decide the independent work items')))
+  assert.ok(interruptedPlan)
+
+  const second = await first.restart()
+  await second.engine.effects.drain()
+  assert.equal((await second.engine.effects.receipt(planEffect.id, planEffect.generation)).state, 'done')
+  const planEvents = (await routerEvents(second.engine, routerSessionId)).filter(event =>
+    event.data.content.some(block => block.type === 'text' && block.text.includes('Create note-plan.txt')))
+  assert.equal(planEvents.length, 2)
+  assert.equal(planEvents[0].data.id, interruptedPlan.data.id)
+  assert.notEqual(planEvents[1].data.id, interruptedPlan.data.id)
+  const continuation = planEvents[1].data.content.find(block => block.type === 'text').text
+  assert.match(continuation, /previous Router turn has no durable plan receipt/u)
+  assert.equal(continuation.includes('Decide the independent work items'), false)
+  assert.equal((await second.engine.listTickets()).items.length, 1)
+})
+
 test('a queued Main result update resumes after restart while another Main completes', { timeout: 45000 }, async context => {
   const first = await restartableHost(context)
   const address = await first.engine.openMain({ instanceId })

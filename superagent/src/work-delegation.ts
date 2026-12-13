@@ -318,6 +318,7 @@ export interface MainWorkPlan {
 interface WorkRouterTurn {
   version: 1
   id: string
+  messageId?: string
   workBriefId: string
   sessionId: string
   phase: 'route' | 'update'
@@ -711,8 +712,13 @@ export class WorkDelegation {
         id, name: asset.name, kind: image ? 'image' : 'file',
       })) } : {}),
     }
-    const planInstruction = brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
-      : 'Decide the independent work items for this versioned Main WorkBrief.'
+    const previousAttempt = await this.latestRouterTurn(brief.id, 'route')
+    const resumePreviousAttempt = previousAttempt?.messageId
+      ? (await this.options.sessions.hasMessage(brief.routerSessionId, previousAttempt.messageId)).found : false
+    const planInstruction = resumePreviousAttempt
+      ? 'Continue the existing Router plan for this accepted WorkBrief. The previous Router turn has no durable plan receipt. Keep the original request unchanged and call establish_work_plan once to persist only the missing plan.'
+      : brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
+        : 'Decide the independent work items for this versioned Main WorkBrief.'
     const tool: NativeTool = {
       name: 'establish_work_plan',
       description: 'Establish each missing Ticket for this authorized WorkBrief. Each item gets a durable Engine identity, Mandate, acceptance criteria and delivery. Repeating the same plan reuses it. A different plan for this brief is a target conflict.',
@@ -741,6 +747,7 @@ export class WorkDelegation {
     try {
       result = await this.options.sessions.run({ sessionId: brief.routerSessionId, role: 'router', signal,
         stepBudget: routerStepBudget,
+        ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
         onBeforeModel: async () => { await this.options.recordRouterUse(brief.routerSessionId, config) },
         profile: structuredClone(config.roles.router), text: `${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
         tools: [tool] })
@@ -1120,11 +1127,30 @@ export class WorkDelegation {
   private async startRouterTurn(brief: MainWorkBrief, phase: WorkRouterTurn['phase'], configurationRevision: number) {
     const prefix = `${JSON.stringify(['work-router-turn', brief.id])}:`
     const id = `${prefix}${randomUUID()}`
-    const turn: WorkRouterTurn = { version: 1, id, workBriefId: brief.id, sessionId: brief.routerSessionId,
+    const turn: WorkRouterTurn = { version: 1, id, messageId: `work-router-turn:${id}`, workBriefId: brief.id, sessionId: brief.routerSessionId,
       phase, status: 'pending', configurationRevision, budget: routerStepBudget, createdAt: this.now(), updatedAt: this.now() }
     await this.options.storage.transaction(this.options.instanceId,
       transaction => transaction.insert('work-router-turn', id, turn))
     return turn
+  }
+
+  private async latestRouterTurn(workBriefId: string, phase: WorkRouterTurn['phase']) {
+    const prefix = `${JSON.stringify(['work-router-turn', workBriefId])}:`
+    return this.options.storage.transaction(this.options.instanceId, async transaction => {
+      let cursor: string | undefined = prefix.slice(0, -1)
+      let latest: WorkRouterTurn | undefined
+      for (let pageCount = 0; pageCount < 10; pageCount++) {
+        const page: { items: { id: string; value: WorkRouterTurn }[]; cursor?: string } = await transaction.scan<WorkRouterTurn>(
+          'work-router-turn', { limit: 100, ...(cursor ? { after: cursor } : {}) })
+        for (const item of page.items) {
+          if (!item.id.startsWith(prefix)) return latest
+          if (item.value.phase === phase && (!latest || item.value.createdAt > latest.createdAt)) latest = item.value
+        }
+        if (!page.cursor) return latest
+        cursor = page.cursor
+      }
+      throw new CoreError('ROUTER_BUDGET', 'The Router observation scan exceeded its 1000-record budget.')
+    })
   }
 
   private finishRouterTurn(turn: WorkRouterTurn, result: { status: 'completed' | 'failed'; sessionId?: string
