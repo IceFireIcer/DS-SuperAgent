@@ -371,6 +371,8 @@ export class Engine {
         catch { /* Keep the independent Input recovery scan running when the remote recovery budget is exhausted. */ }
         try { await this.recoverInterruptedHandoffs() }
         catch { /* Keep ordinary Input recovery available when the handoff reconciliation is blocked. */ }
+        try { await this.workDelegation?.recoverContextHandoffs() }
+        catch { /* The durable Router handoff remains available for the next owned Router turn. */ }
         await this.execution!.recoverInputs()
       })
     }
@@ -387,7 +389,7 @@ export class Engine {
           && candidate.config.permissions.includes('read') && candidate.config.permissions.includes('write'))?.config.root,
         environmentKind: id => this.environments.find(candidate => candidate.config.id === id
           && candidate.config.instanceId === instanceId && candidate.config.allowedActorIds.includes(source.actorId))?.kind,
-        createTicket: (brief, item) => this.createDelegatedWorkItem(brief, item),
+        createTicket: (brief, item, binding) => this.createDelegatedWorkItem(brief, item, binding),
         readTicket: async ticketId => {
           const conversation = await this.conversation(ticketId)
           const report = conversation.reports[0]
@@ -523,6 +525,10 @@ export class Engine {
         applyFollowUp: (tx, request) => this.inputs.attachMainFollowUp(tx, request),
         readContext: request => this.context.read(request),
       })
+    }
+    if (this.execution && this.workDelegation) {
+      this.execution.setRouterTurnObserver((workBriefId, binding, messageId, result, config) =>
+        this.workDelegation!.recordExecutionRouterTurn(workBriefId, binding, messageId, result, config))
     }
     const handlers = this.execution?.handlers()
     this.effects.configure({ ...(handlers && this.workDelegation ? this.workDelegation.handlers(handlers, proactiveOptions?.route) : handlers), outbox: this.outbox.handler() })
@@ -810,7 +816,8 @@ export class Engine {
     })
   }
 
-  private async createDelegatedWorkItem(brief: import('./work-delegation.js').MainWorkBrief, item: MainWorkItem): Promise<Receipt> {
+  private async createDelegatedWorkItem(brief: import('./work-delegation.js').MainWorkBrief, item: MainWorkItem,
+    binding?: import('./work-delegation.js').WorkRouterBinding): Promise<Receipt> {
     await this.ensurePolicy()
     if (this.processingPaused) throw new CoreError('PROCESSING_PAUSED', 'New work cannot be accepted while processing is paused.')
     await this.assertHostAdmission()
@@ -859,6 +866,12 @@ export class Engine {
       ...(brief.pathGrants?.length ? [brief.pathGrants] : []),
     ])).digest('hex')}`
     return commandTransaction(this.storage, this.instanceId, async transaction => {
+      if (binding) {
+        const state = await transaction.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+        if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation || state.pendingHandoffId) {
+          throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
+        }
+      }
       await this.sourceEvents.requireDirectMode(transaction)
       const existing = await transaction.get<CommandRecord>('command', commandId)
       if (existing) return this.replay(existing, fingerprint, 'command')
@@ -1699,7 +1712,48 @@ export class Engine {
 
   async getSessionHistory(sessionId: string, options: { limit?: number; after?: number } = {}) {
     if (!this.sessions) throw new CoreError('RUNTIME_NOT_ENABLED', 'Session history requires a configured native runtime.')
+    const state = await this.storage.transaction(this.instanceId,
+      transaction => transaction.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', sessionId))
+    if (state) return this.getLogicalRouterHistory(sessionId, state, options)
     return this.sessions.readSession(sessionId, options)
+  }
+
+  private async getLogicalRouterHistory(sessionId: string, state: import('./work-delegation.js').WorkRouterSessionState,
+    options: { limit?: number; after?: number }) {
+    const limit = options.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || options.after !== undefined
+      && (!Number.isSafeInteger(options.after) || options.after < 0)) {
+      throw new CoreError('INVALID_INPUT', 'Use a bounded Session page and a non-negative sequence cursor.')
+    }
+    const generations = await this.storage.transaction(this.instanceId, async transaction => {
+      const sessions = new Map<number, string>([[0, sessionId]])
+      let cursor: string | undefined
+      for (let pageCount = 0; pageCount < 10; pageCount++) {
+        const page = await transaction.scan<import('./work-delegation.js').WorkRouterHandoff>('work-router-handoff',
+          { limit: 100, ...(cursor ? { after: cursor } : {}) })
+        for (const record of page.items) {
+          if (record.value.routerSessionId === sessionId) sessions.set(record.value.generation, record.value.sessionId)
+        }
+        if (!page.cursor) break
+        cursor = page.cursor
+        if (pageCount === 9) throw new CoreError('ROUTER_HISTORY_BUDGET', 'Router history exceeds its 1000-generation read budget.')
+      }
+      sessions.set(state.generation, state.sessionId)
+      return [...sessions.entries()].sort(([left], [right]) => left - right)
+    })
+    const events: { seq: number; physicalSessionId: string; physicalSeq: number; [key: string]: unknown }[] = []
+    for (const [, physicalSessionId] of generations) {
+      const history = await this.sessions!.readSessionEvents(physicalSessionId)
+      for (const event of history ?? []) {
+        const physicalSeq = Number((event as { seq?: unknown }).seq)
+        if (!Number.isSafeInteger(physicalSeq) || physicalSeq < 0) continue
+        events.push({ ...(event as Record<string, unknown>), seq: events.length, physicalSessionId, physicalSeq })
+      }
+    }
+    if (!events.length) throw new CoreError('NOT_FOUND', 'The logical Router history does not exist.')
+    const page = events.filter(event => options.after === undefined || event.seq > options.after).slice(0, limit)
+    return { sessionId, events: page, ...(page.length && events.some(event => event.seq > page.at(-1)!.seq)
+      ? { cursor: page.at(-1)!.seq } : {}) }
   }
 
   private mainFor(request: MainAddress) {

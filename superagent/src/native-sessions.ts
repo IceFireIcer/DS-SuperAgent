@@ -108,6 +108,7 @@ export class NativeSessions {
   private readonly handles = new Set<AgentHandle>()
   private readonly agents = new Map<string, Agent>()
   private readonly routerQueue: RouterTask[] = []
+  private readonly contextWindows = new Map<string, Promise<number | undefined>>()
   private routerDraining = false
   private closed = false
   constructor(readonly context: Context, private readonly options: NativeSessionsOptions) {
@@ -140,6 +141,26 @@ export class NativeSessions {
   }
 
   getRoutes() { return structuredClone(this.routes) }
+
+  resolveContextWindow(model: RoleModel): Promise<number | undefined> {
+    const key = `${model.provider}/${model.model}`
+    let pending = this.contextWindows.get(key)
+    if (!pending) {
+      pending = (async () => {
+        const llm = this.context.get('llm') as { resolveModelInfo?: (provider: string, model: string) => Promise<{ context?: { contextWindow?: number } }> } | undefined
+        if (!llm?.resolveModelInfo) return undefined
+        const resolved = await llm.resolveModelInfo(model.provider, model.model).catch(() => undefined)
+        const contextWindow = resolved?.context?.contextWindow
+        if (!Number.isSafeInteger(contextWindow) || Number(contextWindow) < 1) {
+          this.contextWindows.delete(key)
+          return undefined
+        }
+        return Number(contextWindow)
+      })()
+      this.contextWindows.set(key, pending)
+    }
+    return pending
+  }
 
   /** The product's own authorized root, used when no product work directory is selected. */
   get defaultMainCwd() { return this.options.mainCwd }

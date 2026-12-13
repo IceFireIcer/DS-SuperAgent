@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { CoreError, identifier, type DesktopSource, type PathGrant, type Work } from './model.js'
+import { CoreError, identifier, type DesktopSource, type PathGrant, type RecordKind, type Work } from './model.js'
 import type { RoleConfigView } from './config.js'
 import type { NativeSessions, NativeTool } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -8,7 +8,8 @@ import type { Effect, EffectHandler, EffectResult, Effects } from './effects.js'
 import type { InputDelivery, MainFollowUpAttachment, MainFollowUpAttachmentRequest, WorkInput, WorkOwnership } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
 import { completedMainUpdateReply } from './main-conversation.js'
-import type { Assignment, ReadyReport } from './execution.js'
+import type { Assignment, ReadyReport, StopState } from './execution.js'
+import type { Attention } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
 import { authorizedScheduleEvent, scheduleSourceEnabled } from './product-schedules.js'
 import type { ContextCard, ContextRef, ContextRequest } from './context.js'
@@ -320,17 +321,59 @@ interface WorkRouterTurn {
   id: string
   messageId?: string
   workBriefId: string
+  routerSessionId: string
   sessionId: string
+  generation: number
   phase: 'route' | 'update'
   status: 'pending' | 'completed' | 'failed'
+  sourceFactId?: string
+  acknowledgedAt?: number
   configurationRevision: number
+  contextWindowTokens?: number
   startSeq?: number
   endSeq?: number
   stepCount?: number
+  endReason?: string
+  handoffReason?: WorkRouterHandoff['reason']
   budget: number
   errorCode?: string
   createdAt: number
   updatedAt: number
+}
+
+export interface WorkRouterSessionState {
+  version: 1
+  routerSessionId: string
+  sessionId: string
+  generation: number
+  pendingHandoffId?: string
+  handoffContextId?: string
+  updatedAt: number
+}
+
+export interface WorkRouterHandoff {
+  version: 1
+  id: string
+  routerSessionId: string
+  fromSessionId: string
+  sessionId: string
+  fromGeneration: number
+  generation: number
+  reason: 'CONTEXT_WINDOW' | 'MAX_TOKENS'
+  phase: 'prepared' | 'active'
+  consumedThroughSeq?: number
+  sourceTurnId: string
+  context: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface WorkRouterBinding {
+  routerSessionId: string
+  sessionId: string
+  generation: number
+  workBriefId?: string
+  handoff?: WorkRouterHandoff
 }
 
 export interface MainAttentionAnswerFact {
@@ -419,7 +462,7 @@ export interface WorkDelegationOptions {
   environmentRoot?: (environmentId: string) => string | undefined
   environmentKind?: (environmentId: string) => EnvironmentKind | undefined
   now?: () => number
-  createTicket(brief: MainWorkBrief, item: MainWorkItem): Promise<{ ticketId: string }>
+  createTicket(brief: MainWorkBrief, item: MainWorkItem, binding?: WorkRouterBinding): Promise<{ ticketId: string }>
   readTicket(ticketId: string): Promise<MainWorkTicketSnapshot>
   routerProfile(): Promise<RoleConfigView>
   recordRouterUse(sessionId: string, config: RoleConfigView): Promise<void>
@@ -439,6 +482,24 @@ const followUpCardStatus: Record<MainWorkFollowUpStatus, MainWorkStatus> = {
   waiting: 'waiting', 'handed-back': 'waiting', stopped: 'stopped', expired: 'unknown',
 }
 const routerStepBudget = 8
+const routerHandoffContextBytes = 24_576
+
+export async function clearRouterHandoffContext(storage: Storage, instanceId: string, binding?: WorkRouterBinding,
+  now: () => number = Date.now) {
+  const handoff = binding?.handoff
+  if (!binding || !handoff) return
+  await storage.transaction(instanceId, async transaction => {
+    const state = await transaction.get<WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+    if (state?.sessionId !== binding.sessionId || state.generation !== binding.generation
+      || state.handoffContextId !== handoff.id) return
+    const { handoffContextId: _handoffContextId, ...current } = state
+    await transaction.replace('work-router-state', binding.routerSessionId, { ...current, updatedAt: now() })
+  })
+}
+
+function handoffText(value: string) {
+  return value.replace(/\s+/gu, ' ').trim()
+}
 
 function boundedText(value: unknown, label: string, maximum: number) {
   if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > maximum) {
@@ -484,6 +545,359 @@ export class WorkDelegation {
   private readonly now: () => number
 
   constructor(private readonly options: WorkDelegationOptions) { this.now = options.now ?? Date.now }
+
+  private async routerBinding(routerSessionId: string, workBriefId?: string): Promise<WorkRouterBinding> {
+    let state = await commandTransaction(this.options.storage, this.options.instanceId, async transaction => {
+      const existing = await transaction.get<WorkRouterSessionState>('work-router-state', routerSessionId)
+      if (existing) return existing
+      const initial: WorkRouterSessionState = { version: 1, routerSessionId, sessionId: routerSessionId, generation: 0, updatedAt: this.now() }
+      await transaction.insert('work-router-state', routerSessionId, initial)
+      return initial
+    })
+    if (state.pendingHandoffId) {
+      state = await this.activateRouterHandoff(routerSessionId, state.pendingHandoffId)
+    }
+    const handoff = state.handoffContextId
+      ? await this.options.storage.transaction(this.options.instanceId,
+        transaction => transaction.get<WorkRouterHandoff>('work-router-handoff', state.handoffContextId!))
+      : undefined
+    if (state.handoffContextId && (!handoff || handoff.sessionId !== state.sessionId || handoff.generation !== state.generation)) {
+      throw new CoreError('INCOMPLETE_STATE', 'The active Router generation is missing its durable handoff checkpoint.')
+    }
+    return { routerSessionId, sessionId: state.sessionId, generation: state.generation,
+      ...(workBriefId ? { workBriefId } : {}), ...(handoff ? { handoff } : {}) }
+  }
+
+  async recordExecutionRouterTurn(workBriefId: string, binding: WorkRouterBinding, messageId: string,
+    result: Awaited<ReturnType<NativeSessions['run']>>, config: RoleConfigView,
+    status: 'completed' | 'failed' = 'completed', error?: unknown) {
+    const brief = await this.options.storage.transaction(this.options.instanceId,
+      transaction => transaction.get<MainWorkBrief>('work-brief', workBriefId))
+    if (!brief || brief.routerSessionId !== binding.routerSessionId) {
+      throw new CoreError('INCOMPLETE_STATE', 'The Router notice has no matching logical WorkBrief.')
+    }
+    const prior = await this.latestRouterTurn(workBriefId, 'update')
+    if (result.turnStartSeq !== undefined && result.turnEndSeq !== undefined) {
+      if (prior?.sessionId === binding.sessionId && prior.generation === binding.generation
+        && prior.startSeq === result.turnStartSeq && prior.endSeq === result.turnEndSeq) return
+    }
+    const attempt = prior?.status === 'pending' && prior.sessionId === binding.sessionId
+      && prior.generation === binding.generation && prior.messageId === messageId
+      ? prior : await this.startRouterTurn(brief, 'update', config.revision, binding, undefined, messageId, config.roles.router)
+    const reason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
+    await this.finishRouterTurn(attempt, { ...result, status, ...(reason ? { handoffReason: reason } : {}), ...(error ? { error } : {}) })
+    if (reason) await this.rotateRouter(brief, binding, attempt, reason)
+  }
+
+  async recoverContextHandoffs() {
+    const { states, turns } = await this.options.storage.transaction(this.options.instanceId, async transaction => {
+      const states: WorkRouterSessionState[] = []
+      let cursor: string | undefined
+      for (let pageCount = 0; pageCount < 10; pageCount++) {
+        const page: { items: { id: string; value: WorkRouterSessionState }[]; cursor?: string } = await transaction.scan<WorkRouterSessionState>(
+          'work-router-state', { limit: 100, ...(cursor ? { after: cursor } : {}) })
+        states.push(...page.items.map(item => item.value))
+        if (!page.cursor) break
+        cursor = page.cursor
+        if (pageCount === 9) throw new CoreError('ROUTER_HANDOFF_BUDGET', 'Router state recovery exceeds its 1000-owner budget.')
+      }
+      const turns: WorkRouterTurn[] = []
+      cursor = undefined
+      for (let pageCount = 0; pageCount < 10; pageCount++) {
+        const page: { items: { id: string; value: WorkRouterTurn }[]; cursor?: string } = await transaction.scan<WorkRouterTurn>(
+          'work-router-turn', { limit: 100, ...(cursor ? { after: cursor } : {}) })
+        turns.push(...page.items.map(item => item.value))
+        if (!page.cursor) break
+        cursor = page.cursor
+        if (pageCount === 9) throw new CoreError('ROUTER_HANDOFF_BUDGET', 'Router turn recovery exceeds its 1000-record budget.')
+      }
+      return { states, turns }
+    })
+    for (const state of states) {
+      if (state.pendingHandoffId) {
+        await this.activateRouterHandoff(state.routerSessionId, state.pendingHandoffId)
+        continue
+      }
+      const stateTurns = turns.filter(candidate => candidate.routerSessionId === state.routerSessionId
+        && candidate.generation === state.generation && candidate.sessionId === state.sessionId)
+        .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
+      let turn = stateTurns.find(candidate => candidate.handoffReason)
+      let reason = turn?.handoffReason
+      if (!turn) {
+        turn = stateTurns.find(candidate => candidate.status === 'pending')
+        if (turn) {
+          const result = await this.persistedRouterTurnResult(turn)
+          if (result) {
+            const config = await this.options.routerProfile()
+            reason = await this.routerHandoffReason(result, config.roles.router, turn.contextWindowTokens)
+            await this.finishRouterTurn(turn, { ...result, status: 'completed', ...(reason ? { handoffReason: reason } : {}) })
+          }
+        }
+      }
+      if (!turn || !reason) continue
+      const brief = await this.options.storage.transaction(this.options.instanceId,
+        transaction => transaction.get<MainWorkBrief>('work-brief', turn.workBriefId))
+      if (!brief) throw new CoreError('INCOMPLETE_STATE', 'A Router handoff turn is missing its durable WorkBrief.')
+      await this.rotateRouter(brief, { routerSessionId: state.routerSessionId, sessionId: state.sessionId,
+        generation: state.generation, workBriefId: brief.id }, turn, reason)
+    }
+  }
+
+  private async persistedRouterTurnResult(turn: WorkRouterTurn): Promise<Awaited<ReturnType<NativeSessions['run']>> | undefined> {
+    if (!turn.messageId) return undefined
+    const events = await this.options.sessions.readSessionEvents(turn.sessionId)
+    if (!events) return undefined
+    const messageIndex = events.findIndex(event => event.type === 'user/message'
+      && (event.data as { id?: string }).id === turn.messageId)
+    if (messageIndex < 0) return undefined
+    let endIndex = -1
+    for (let index = messageIndex + 1; index < events.length; index++) {
+      if (events[index]!.type === 'user/message') return undefined
+      if (events[index]!.type === 'turn/end') {
+        endIndex = index
+        break
+      }
+    }
+    if (endIndex < 0) return undefined
+    const turnEvents = events.slice(messageIndex, endIndex + 1)
+    const startSeq = Number((turnEvents[0] as { seq?: unknown } | undefined)?.seq)
+    const endSeq = Number((turnEvents.at(-1) as { seq?: unknown } | undefined)?.seq)
+    return { sessionId: turn.sessionId, status: 'completed', events: turnEvents,
+      ...(Number.isSafeInteger(startSeq) ? { turnStartSeq: startSeq } : {}),
+      ...(Number.isSafeInteger(endSeq) ? { turnEndSeq: endSeq } : {}), stepCount: turn.stepCount ?? 0 }
+  }
+
+  private async activateRouterHandoff(routerSessionId: string, handoffId: string) {
+    return commandTransaction(this.options.storage, this.options.instanceId, async transaction => {
+      const state = await transaction.get<WorkRouterSessionState>('work-router-state', routerSessionId)
+      const handoff = await transaction.get<WorkRouterHandoff>('work-router-handoff', handoffId)
+      if (!state || !handoff || handoff.routerSessionId !== routerSessionId) {
+        throw new CoreError('INCOMPLETE_STATE', 'The prepared Router handoff is missing its durable owner or checkpoint.')
+      }
+      if (state.sessionId === handoff.sessionId && state.generation === handoff.generation) {
+        if (handoff.phase === 'active' && state.handoffContextId === handoff.id) return state
+        const { pendingHandoffId: _pending, ...current } = state
+        const active: WorkRouterSessionState = { ...current, handoffContextId: handoff.id, updatedAt: this.now() }
+        await transaction.replace('work-router-state', routerSessionId, active)
+        await transaction.replace('work-router-handoff', handoff.id, { ...handoff, phase: 'active', updatedAt: this.now() })
+        return active
+      }
+      if (state.pendingHandoffId !== handoff.id || state.sessionId !== handoff.fromSessionId
+        || state.generation !== handoff.fromGeneration) {
+        throw new CoreError('STALE_ROUTER', 'A prepared Router handoff no longer owns the current logical generation.')
+      }
+      const { pendingHandoffId: _pending, ...current } = state
+      const next: WorkRouterSessionState = { ...current, sessionId: handoff.sessionId, generation: handoff.generation,
+        handoffContextId: handoff.id, updatedAt: this.now() }
+      await transaction.replace('work-router-state', routerSessionId, next)
+      await transaction.replace('work-router-handoff', handoff.id, { ...handoff, phase: 'active', updatedAt: this.now() })
+      return next
+    })
+  }
+
+  private async rotateRouter(brief: MainWorkBrief, binding: WorkRouterBinding, turn: WorkRouterTurn,
+    reason: WorkRouterHandoff['reason']): Promise<WorkRouterHandoff | undefined> {
+    const handoffId = `${JSON.stringify(['work-router-handoff', binding.routerSessionId])}:${String(binding.generation + 1).padStart(10, '0')}`
+    const handoff = await commandTransaction(this.options.storage, this.options.instanceId, async transaction => {
+      const state = await transaction.get<WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+      if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation) return undefined
+      if (state.pendingHandoffId) {
+        const pending = await transaction.get<WorkRouterHandoff>('work-router-handoff', state.pendingHandoffId)
+        if (!pending || pending.fromSessionId !== state.sessionId || pending.fromGeneration !== state.generation) {
+          throw new CoreError('INCOMPLETE_STATE', 'The pending Router handoff no longer matches its owner generation.')
+        }
+        return pending
+      }
+      const prior = await transaction.get<WorkRouterHandoff>('work-router-handoff', handoffId)
+      if (prior) {
+        await transaction.replace('work-router-state', binding.routerSessionId, { ...state, pendingHandoffId: prior.id, updatedAt: this.now() })
+        return prior
+      }
+      const context = await this.routerHandoffContext(transaction, brief.routerSessionId, {
+        fromSessionId: binding.sessionId, fromGeneration: binding.generation, generation: binding.generation + 1,
+        reason, ...(turn.endSeq === undefined ? {} : { sourceSeq: turn.endSeq }), sourceTurnId: turn.id,
+      })
+      const prepared: WorkRouterHandoff = { version: 1, id: handoffId, routerSessionId: binding.routerSessionId,
+        fromSessionId: binding.sessionId, sessionId: `router-${randomUUID()}`, fromGeneration: binding.generation,
+        generation: binding.generation + 1, reason, phase: 'prepared', ...(turn.endSeq === undefined ? {} : { consumedThroughSeq: turn.endSeq }),
+        sourceTurnId: turn.id, context, createdAt: this.now(), updatedAt: this.now() }
+      await transaction.insert('work-router-handoff', prepared.id, prepared)
+      await transaction.replace('work-router-state', binding.routerSessionId, { ...state, pendingHandoffId: prepared.id, updatedAt: this.now() })
+      return prepared
+    })
+    if (!handoff) return undefined
+    await this.activateRouterHandoff(binding.routerSessionId, handoff.id)
+    return handoff
+  }
+
+  private async scanRouterHandoffRecords<T>(transaction: AsyncTx, kind: RecordKind, label: string) {
+    const records: T[] = []
+    let cursor: string | undefined
+    for (let pageCount = 0; pageCount < 10; pageCount++) {
+      const page = await transaction.scan<T>(kind, { limit: 100, ...(cursor ? { after: cursor } : {}) })
+      records.push(...page.items.map(item => item.value))
+      if (!page.cursor) return records
+      cursor = page.cursor
+      if (pageCount === 9) throw new CoreError('ROUTER_HANDOFF_BUDGET', `${label} exceeds its 1000-record handoff budget.`)
+    }
+    return records
+  }
+
+  private async routerHandoffBriefLines(transaction: AsyncTx, brief: MainWorkBrief, briefAnswers: MainAttentionAnswerFact[],
+    acknowledgedFacts: Set<string>) {
+    const receipt = await transaction.get<MainWorkReceipt>('work-receipt', brief.id)
+    const split = await transaction.get<MainWorkSplit>('work-split', brief.id)
+    const lines = [
+      `WorkBrief ${brief.id}; Main ${brief.mainId}; Main Session ${brief.mainSessionId}; message ${brief.mainMessageId}; source ${brief.sourceEventId ?? brief.evidence.id}.`,
+      `Authorization: ${brief.authorization.sourceInstanceId}/${brief.authorization.actorId}; target ${brief.target}; Environment ${brief.environmentId ?? 'default'}; capabilities ${(brief.capabilities ?? []).join(', ') || 'none'}; path grants ${handoffText((brief.pathGrants ?? []).map(grant => `${grant.operations.join('+')}:${grant.path}`).join('; ') || 'none')}.`,
+      `Goal: ${handoffText(brief.goal)}; constraints: ${handoffText(brief.constraints)}; acceptance: ${handoffText(brief.acceptanceCriteria)}.`,
+      `Receipt: ${receipt?.status ?? 'missing'}; plan item order and stable IDs follow.`,
+    ]
+    let active = receipt?.status === 'routing' || !split || briefAnswers.some(fact => !acknowledgedFacts.has(fact.id))
+    lines.push(...briefAnswers.map(fact => `  Attention answer fact ${fact.id} for ${fact.attentionId} v${fact.attentionVersion}; ${acknowledgedFacts.has(fact.id) ? 'consumed' : 'pending'}; answer ${handoffText(fact.answer)}.`))
+    for (const [position, itemId] of (split?.itemIds ?? []).entries()) {
+      const item = await transaction.get<MainWorkItem>('work-item', itemId)
+      const itemReceipt = await transaction.get<MainWorkReceipt>('work-receipt', itemId)
+      const ticketIndex = await transaction.get<{ ticketId: string }>('work-item-ticket', itemId)
+      const ticketId = itemReceipt?.ticketId ?? ticketIndex?.ticketId
+      const ticket = ticketId ? await transaction.get<Work['ticket']>('ticket', ticketId) : undefined
+      const intent = ticketId ? await transaction.get<Work['intent']>('intent', ticketId) : undefined
+      const mandate = ticket ? await transaction.get<Work['mandate']>('mandate', ticket.mandateId) : undefined
+      const assignment = ticketId ? await transaction.get<Assignment>('assignment', ticketId) : undefined
+      const report = ticketId ? await transaction.get<ReadyReport>('report', ticketId) : undefined
+      const outcome = await transaction.get<{ status?: string; summary?: string; evidence?: string; updatedAt?: number }>('work-outcome', itemId)
+      const updateHead = await transaction.get<{ id: string }>('work-update-head', itemId)
+      const update = updateHead ? await transaction.get<MainWorkUpdate>('work-update', updateHead.id) : undefined
+      const attentionHead = ticketId ? await transaction.get<{ attentionId: string }>('attention-head', JSON.stringify(['attention-head', ticketId])) : undefined
+      const attention = attentionHead ? await transaction.get<Attention>('attention', attentionHead.attentionId) : undefined
+      const stopHead = ticketId ? await transaction.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticketId])) : undefined
+      const stop = stopHead ? await transaction.get<StopState>('stop-state', stopHead.stopId) : undefined
+      const itemActive = itemReceipt?.status === 'routing' || intent?.state === 'pending' || intent?.state === 'running'
+        || attention?.status === 'waiting' || stop?.state === 'stopping' || report !== undefined && update === undefined
+      active ||= itemActive
+      lines.push(`  Ordered plan item ${position + 1}: ${itemId}; goal ${handoffText(item?.goal ?? 'missing')}; constraints ${handoffText(item?.constraints ?? 'missing')}; acceptance ${handoffText(item?.acceptanceCriteria ?? 'missing')}; receipt ${itemReceipt?.status ?? 'missing'}; Ticket ${ticketId ?? 'not established'}.`)
+      if (ticketId) {
+        lines.push(`    Mandate ${ticket?.mandateId ?? 'missing'} with scope ${handoffText(mandate?.scope ?? 'missing')}; execution ${assignment?.state ?? intent?.reason ?? 'pending'}; Assignment ${assignment?.id ?? 'none'} generation ${assignment?.generation ?? 'none'} Session ${assignment?.sessionId ?? 'none'}; Environment ${assignment?.environment?.id ?? brief.environmentId ?? 'default'}.`)
+        if (attention) lines.push(`    Attention ${attention.id} v${attention.sequence} ${attention.status}; question ${handoffText(attention.question)}; answer ${handoffText(attention.answerText ?? 'unanswered')}.`)
+        if (stop) lines.push(`    Stop ${stop.id} ${stop.state}; reason ${handoffText(stop.reason)}; confirmed ${stop.cancellationConfirmedAt ?? 'pending'}.`)
+        if (intent?.failure) lines.push(`    Failure ${intent.failure.code ?? 'unknown'}: ${handoffText(intent.failure.message)}; Assignment ${intent.failure.assignmentId}.`)
+        if (report) lines.push(`    Report ${report.id} ${report.kind}; result ${handoffText(report.result)}; evidence ${handoffText(report.evidence)}; artifacts ${handoffText(report.artifacts.map(artifact => artifact.path).join(', ') || 'none')}; Main update ${update?.id ?? 'not yet consumed'}.`)
+        else if (outcome) lines.push(`    Outcome ${outcome.status ?? 'unknown'}: ${handoffText(outcome.summary ?? '')}; evidence ${handoffText(outcome.evidence ?? '')}; updated ${outcome.updatedAt ?? 'unknown'}; Main update ${update?.id ?? 'not yet consumed'}.`)
+      }
+    }
+    return { active, lines }
+  }
+
+  private async routerHandoffContext(transaction: AsyncTx, routerSessionId: string, metadata: {
+    fromSessionId: string; fromGeneration: number; generation: number; reason: WorkRouterHandoff['reason'];
+    sourceSeq?: number; sourceTurnId: string
+  }) {
+    const briefs = (await this.scanRouterHandoffRecords<MainWorkBrief>(transaction, 'work-brief', 'The logical Router work index'))
+      .filter(brief => brief.routerSessionId === routerSessionId)
+    const workBriefIds = new Set(briefs.map(brief => brief.id))
+    const turns = (await this.scanRouterHandoffRecords<WorkRouterTurn>(transaction, 'work-router-turn', 'Router consumption history'))
+      .filter(turn => turn.routerSessionId === routerSessionId || !turn.routerSessionId && workBriefIds.has(turn.workBriefId))
+    const acknowledgedFacts = new Set(turns.filter(turn => turn.sourceFactId && turn.acknowledgedAt !== undefined)
+      .map(turn => turn.sourceFactId!))
+    const answerFacts = (await this.scanRouterHandoffRecords<MainAttentionAnswerFact>(transaction, 'work-attention-answer', 'Router answer facts'))
+      .filter(fact => workBriefIds.has(fact.workBriefId))
+    const detailed: { active: boolean; createdAt: number; lines: string[] }[] = []
+    for (const brief of briefs.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))) {
+      const briefAnswers = answerFacts.filter(fact => fact.workBriefId === brief.id)
+      const entry = await this.routerHandoffBriefLines(transaction, brief, briefAnswers, acknowledgedFacts)
+      detailed.push({ ...entry, createdAt: brief.createdAt })
+    }
+    const activeEntries = detailed.filter(entry => entry.active)
+    const completedEntries = detailed.filter(entry => !entry.active)
+    const historicalEntries = completedEntries.slice(-20)
+    const requiredLines = [
+      `Router context handoff from generation ${metadata.fromGeneration} to ${metadata.generation}.`,
+      `Logical Router ${routerSessionId}; predecessor Session ${metadata.fromSessionId}; reason ${metadata.reason}.`,
+      `Consumption cursor: turn ${metadata.sourceTurnId}; Session sequence ${metadata.sourceSeq ?? 'not reported'}. Original Session histories and Engine records remain addressable; this is a bounded checkpoint, not copied history.`,
+      'Keep accepted targets, dependencies represented by plan order, authority, constraints, Assignments, questions, stops, failures, evidence and Main delivery state unchanged.',
+      ...activeEntries.flatMap(entry => entry.lines),
+    ]
+    let context = ''
+    for (const line of requiredLines) {
+      const next = `${context}${context ? '\n' : ''}${line}`
+      if (Buffer.byteLength(next) > routerHandoffContextBytes) {
+        throw new CoreError('ROUTER_HANDOFF_BUDGET', 'The active Router checkpoint exceeds its 24 KiB handoff budget.')
+      }
+      context = next
+    }
+    if (historicalEntries.length) {
+      const references = `Completed work references (latest ${historicalEntries.length} of ${completedEntries.length}): ${historicalEntries.map(entry =>
+        entry.lines[0]!.replace(/^WorkBrief /u, '')).join(' | ')}`
+      const next = `${context}\n${references}`
+      if (Buffer.byteLength(next) <= routerHandoffContextBytes) context = next
+    }
+    if (completedEntries.length > historicalEntries.length) {
+      const note = `Additional completed work remains addressable in the durable Engine index (${completedEntries.length - historicalEntries.length} older references).`
+      if (Buffer.byteLength(`${context}\n${note}`) <= routerHandoffContextBytes) context += `\n${note}`
+    }
+    return context
+  }
+
+  private async assertRouterGeneration(transaction: AsyncTx, binding: WorkRouterBinding) {
+    const state = await transaction.get<WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+    if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation || state.pendingHandoffId) {
+      throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
+    }
+  }
+
+  private async routerInputConsumed(workBriefId: string, factId: string) {
+    const prefix = `${JSON.stringify(['work-router-turn', workBriefId])}:`
+    return this.options.storage.transaction(this.options.instanceId, async transaction => {
+      let cursor: string | undefined = prefix.slice(0, -1)
+      for (let pageCount = 0; pageCount < 10; pageCount++) {
+        const page: { items: { id: string; value: WorkRouterTurn }[]; cursor?: string } = await transaction.scan<WorkRouterTurn>(
+          'work-router-turn', { limit: 100, ...(cursor ? { after: cursor } : {}) })
+        for (const item of page.items) {
+          if (!item.id.startsWith(prefix)) return false
+          if (item.value.sourceFactId === factId && item.value.acknowledgedAt !== undefined) return true
+        }
+        if (!page.cursor) return false
+        cursor = page.cursor
+        if (pageCount === 9) throw new CoreError('ROUTER_BUDGET', 'The Router input consumption scan exceeded its 1000-turn budget.')
+      }
+      return false
+    })
+  }
+
+  private async acknowledgeRouterInput(turn: WorkRouterTurn, factId: string) {
+    await this.options.storage.transaction(this.options.instanceId, async transaction => {
+      const brief = await transaction.get<MainWorkBrief>('work-brief', turn.workBriefId)
+      if (!brief) throw new CoreError('INCOMPLETE_STATE', 'The Router answer owner brief is missing.')
+      await this.assertRouterGeneration(transaction, { routerSessionId: brief.routerSessionId,
+        sessionId: turn.sessionId, generation: turn.generation })
+      const current = await transaction.get<WorkRouterTurn>('work-router-turn', turn.id)
+      if (!current || current.sourceFactId !== factId) throw new CoreError('INCOMPLETE_STATE', 'The Router answer consumption record is missing.')
+      if (current.acknowledgedAt !== undefined) return
+      await transaction.replace('work-router-turn', turn.id, { ...current, acknowledgedAt: this.now(), updatedAt: this.now() })
+    })
+  }
+
+  private async routerHandoffReason(result: Awaited<ReturnType<NativeSessions['run']>>,
+    profile: RoleConfigView['roles']['router'], savedContextWindow?: number) {
+    const endSeq = result.turnEndSeq
+    const events = result.events as { type?: string; seq?: unknown; data?: { reason?: { kind?: unknown }; usage?: Record<string, unknown> } }[]
+    const turnEnd = events.findLast(event => event.type === 'turn/end' && (endSeq === undefined || Number(event.seq) === endSeq))
+    if (turnEnd?.data?.reason?.kind === 'max-tokens') return 'MAX_TOKENS' as const
+    const window = savedContextWindow ?? await this.options.sessions.resolveContextWindow(profile.model)
+    if (!window) return undefined
+    let peak = 0
+    for (const event of events) {
+      const sequence = Number(event.seq)
+      if (event.type !== 'assistant/message' || !event.data?.usage
+        || result.turnStartSeq !== undefined && sequence < result.turnStartSeq
+        || endSeq !== undefined && sequence > endSeq) continue
+      const usage = event.data.usage
+      const values = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']
+        .map(key => usage[key]).filter(value => Number.isSafeInteger(value) && Number(value) >= 0).map(Number)
+      if (values.length) peak = Math.max(peak, Number.isSafeInteger(usage.totalTokens) ? Number(usage.totalTokens) : values.reduce((sum, value) => sum + value, 0))
+    }
+    return peak >= Math.ceil(window * 0.85) ? 'CONTEXT_WINDOW' as const : undefined
+  }
 
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
@@ -699,7 +1113,10 @@ export class WorkDelegation {
       return stored
     })
     const priorSplit = await this.readSplit(workBriefId)
-    if (priorSplit) return this.establishPlan(brief, priorSplit.items, signal)
+    if (priorSplit) {
+      const binding = await this.routerBinding(brief.routerSessionId, brief.id)
+      return this.establishPlan(brief, priorSplit.items, signal, binding)
+    }
     const existing = await this.itemReceipt(workBriefId)
     if (existing?.status === 'accepted' || existing?.status === 'rejected') {
       await this.publishUpdate(brief, this.legacyItem(brief), existing)
@@ -712,13 +1129,7 @@ export class WorkDelegation {
         id, name: asset.name, kind: image ? 'image' : 'file',
       })) } : {}),
     }
-    const previousAttempt = await this.latestRouterTurn(brief.id, 'route')
-    const resumePreviousAttempt = previousAttempt?.messageId
-      ? (await this.options.sessions.hasMessage(brief.routerSessionId, previousAttempt.messageId)).found : false
-    const planInstruction = resumePreviousAttempt
-      ? 'Continue the existing Router plan for this accepted WorkBrief. The previous Router turn has no durable plan receipt. Keep the original request unchanged and call establish_work_plan once to persist only the missing plan.'
-      : brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
-        : 'Decide the independent work items for this versioned Main WorkBrief.'
+    let routerBinding: WorkRouterBinding | undefined
     const tool: NativeTool = {
       name: 'establish_work_plan',
       description: 'Establish each missing Ticket for this authorized WorkBrief. Each item gets a durable Engine identity, Mandate, acceptance criteria and delivery. Repeating the same plan reuses it. A different plan for this brief is a target conflict.',
@@ -737,24 +1148,71 @@ export class WorkDelegation {
       },
       execute: async (args, callSignal) => {
         callSignal.throwIfAborted()
-        const decision = await this.persistSplit(brief, workIntents(args.items, 'Router work item'))
-        await this.establishPlan(decision.brief, decision.items, callSignal)
+        if (!routerBinding) throw new CoreError('STALE_ROUTER', 'The Router turn has no active generation binding.')
+        const decision = await this.persistSplit(brief, workIntents(args.items, 'Router work item'), routerBinding)
+        await this.establishPlan(decision.brief, decision.items, callSignal, routerBinding)
         return JSON.stringify(await this.plan(brief.mainId, brief.id))
       },
     }
-    const attempt = await this.startRouterTurn(brief, 'route', config.revision)
-    let result
-    try {
-      result = await this.options.sessions.run({ sessionId: brief.routerSessionId, role: 'router', signal,
-        stepBudget: routerStepBudget,
-        ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
-        onBeforeModel: async () => { await this.options.recordRouterUse(brief.routerSessionId, config) },
-        profile: structuredClone(config.roles.router), text: `${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
-        tools: [tool] })
-      await this.finishRouterTurn(attempt, { ...result, status: 'completed' })
-    } catch (error) {
-      await this.finishRouterTurn(attempt, { status: 'failed', error }).catch(() => {})
-      throw error
+    let handoffs = 0
+    while (true) {
+      signal.throwIfAborted()
+      const binding = await this.routerBinding(brief.routerSessionId, brief.id)
+      const previousAttempt = await this.latestRouterTurn(brief.id, 'route')
+      if (previousAttempt?.sessionId === binding.sessionId && previousAttempt.generation === binding.generation
+        && previousAttempt.handoffReason) {
+        await this.rotateRouter(brief, binding, previousAttempt, previousAttempt.handoffReason)
+        const splitAfterHandoff = await this.readSplit(brief.id)
+        if (splitAfterHandoff) {
+          const successor = await this.routerBinding(brief.routerSessionId, brief.id)
+          return this.establishPlan(brief, splitAfterHandoff.items, signal, successor)
+        }
+        handoffs++
+        if (handoffs > 3) throw new CoreError('ROUTER_CONTEXT_EXHAUSTED', 'The Router could not establish a durable plan after three bounded context handoffs.')
+        continue
+      }
+      const resumePreviousAttempt = previousAttempt?.messageId && previousAttempt.sessionId === binding.sessionId
+        ? (await this.options.sessions.hasMessage(binding.sessionId, previousAttempt.messageId)).found : false
+      const planInstruction = resumePreviousAttempt
+        ? 'Continue the existing Router plan for this accepted WorkBrief. The previous Router turn has no durable plan receipt. Keep the original request unchanged and call establish_work_plan once to persist only the missing plan.'
+        : brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
+          : 'Decide the independent work items for this versioned Main WorkBrief.'
+      const attempt = await this.startRouterTurn(brief, 'route', config.revision, binding, undefined, undefined, config.roles.router)
+      routerBinding = binding
+      let result: Awaited<ReturnType<NativeSessions['run']>>
+      let handoffReason: WorkRouterHandoff['reason'] | undefined
+      try {
+        result = await this.options.sessions.run({ sessionId: binding.sessionId, role: 'router', signal,
+          stepBudget: routerStepBudget,
+          ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
+          onBeforeModel: async () => {
+            await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
+            await this.options.recordRouterUse(binding.sessionId, config)
+          },
+          profile: structuredClone(config.roles.router),
+          text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
+          tools: [tool] })
+        handoffReason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
+        await this.finishRouterTurn(attempt, { ...result, status: 'completed', ...(handoffReason ? { handoffReason } : {}) })
+      } catch (error) {
+        await this.finishRouterTurn(attempt, { status: 'failed', error }).catch(() => {})
+        throw error
+      }
+      await clearRouterHandoffContext(this.options.storage, this.options.instanceId, binding, this.now)
+      const reason = handoffReason
+      if (!reason) break
+      const handoff = await this.rotateRouter(brief, binding, attempt, reason)
+      if (!handoff) {
+        const current = await this.routerBinding(brief.routerSessionId, brief.id)
+        if (current.generation === binding.generation) throw new CoreError('STALE_ROUTER', 'The Router generation changed before its handoff could be committed.')
+      }
+      const splitAfterHandoff = await this.readSplit(brief.id)
+      if (splitAfterHandoff) {
+        const successor = await this.routerBinding(brief.routerSessionId, brief.id)
+        return this.establishPlan(brief, splitAfterHandoff.items, signal, successor)
+      }
+      handoffs++
+      if (handoffs > 3) throw new CoreError('ROUTER_CONTEXT_EXHAUSTED', 'The Router could not establish a durable plan after three bounded context handoffs.')
     }
     const split = await this.readSplit(brief.id)
     if (!split) throw new CoreError('ROUTER_NOTICE_UNHANDLED', 'Router did not establish a durable work plan.')
@@ -846,7 +1304,9 @@ export class WorkDelegation {
           return { type: effect.state === 'unknown' ? 'not-applied' : 'transient', reason: error.message }
         }
         if (error instanceof CoreError && error.code === 'MAIN_UPDATE_INTERRUPTED') return { type: 'transient', reason: error.message }
-        if (error instanceof CoreError && error.code === 'ROUTER_NOTICE_UNHANDLED') return { type: 'transient', reason: error.message }
+        if (error instanceof CoreError && ['ROUTER_NOTICE_UNHANDLED', 'ROUTER_HANDOFF_PENDING', 'STALE_ROUTER'].includes(error.code)) {
+          return { type: 'transient', reason: error.message }
+        }
         throw error
       }
     }
@@ -875,27 +1335,61 @@ export class WorkDelegation {
     const brief = await this.options.storage.transaction(this.options.instanceId,
       tx => tx.get<MainWorkBrief>('work-brief', fact.workBriefId))
     if (!brief || brief.instanceId !== this.options.instanceId) throw new CoreError('NOT_FOUND', 'The Attention answer Router brief is missing.')
-    const messageId = `attention-router-notice:${fact.id}`
-    if ((await this.options.sessions.hasMessage(brief.routerSessionId, messageId)).found) return
     const config = await this.options.routerProfile()
-    let acknowledged = false
-    const attempt = await this.startRouterTurn(brief, 'update', config.revision)
-    try {
-      const result = await this.options.sessions.run({ role: 'router', sessionId: brief.routerSessionId, signal,
-        profile: structuredClone(config.roles.router), stepBudget: 2, messageId,
-        onBeforeModel: async () => { await this.options.recordRouterUse(brief.routerSessionId, config) },
-        text: `Record this authorized human answer as a durable Router fact. Do not alter the user's choice.\n${JSON.stringify(fact)}`,
-        tools: [{ name: 'acknowledge_attention_answer', description: 'Acknowledge the supplied authorized Attention answer fact.',
-          parameters: {}, execute: async () => { acknowledged = true; return 'Attention answer fact acknowledged.' } }] })
-      await this.finishRouterTurn(attempt, { ...result, status: 'completed' })
-    } catch (error) {
-      await this.finishRouterTurn(attempt, { status: 'failed', error }).catch(() => {})
-      throw error
+    for (let handoffs = 0; handoffs <= 3; handoffs++) {
+      const binding = await this.routerBinding(brief.routerSessionId, brief.id)
+      const previousAttempt = await this.latestRouterTurn(brief.id, 'update')
+      if (previousAttempt?.sourceFactId === fact.id && previousAttempt.sessionId === binding.sessionId
+        && previousAttempt.generation === binding.generation && previousAttempt.handoffReason) {
+        await this.rotateRouter(brief, binding, previousAttempt, previousAttempt.handoffReason)
+        if (await this.routerInputConsumed(brief.id, fact.id)) return
+        continue
+      }
+      if (await this.routerInputConsumed(brief.id, fact.id)) return
+      const resumePreviousAttempt = previousAttempt?.sourceFactId === fact.id && previousAttempt.sessionId === binding.sessionId
+        && previousAttempt.generation === binding.generation && previousAttempt.status === 'pending' && previousAttempt.messageId
+        ? (await this.options.sessions.hasMessage(binding.sessionId, previousAttempt.messageId)).found : false
+      const attempt = await this.startRouterTurn(brief, 'update', config.revision, binding, fact.id, undefined, config.roles.router)
+      let acknowledged = false
+      let result: Awaited<ReturnType<NativeSessions['run']>>
+      let handoffReason: WorkRouterHandoff['reason'] | undefined
+      try {
+        result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
+          profile: structuredClone(config.roles.router), stepBudget: 2,
+          ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
+          onBeforeModel: async () => {
+            await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
+            await this.options.recordRouterUse(binding.sessionId, config)
+          },
+          text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${resumePreviousAttempt
+            ? 'Continue the existing Router turn. The authorized human answer is already present in this Session; acknowledge that durable fact once without repeating or changing it.'
+            : `Record this authorized human answer as a durable Router fact. Do not alter the user's choice.\n${JSON.stringify(fact)}`}`,
+          tools: [{ name: 'acknowledge_attention_answer', description: 'Acknowledge the supplied authorized Attention answer fact.',
+            parameters: {}, execute: async () => {
+              await this.acknowledgeRouterInput(attempt, fact.id)
+              acknowledged = true
+              return 'Attention answer fact acknowledged.'
+            } }] })
+        handoffReason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
+        await this.finishRouterTurn(attempt, { ...result, status: acknowledged ? 'completed' : 'failed',
+          ...(handoffReason ? { handoffReason } : {}) })
+      } catch (error) {
+        await this.finishRouterTurn(attempt, { status: 'failed', error }).catch(() => {})
+        throw error
+      }
+      await clearRouterHandoffContext(this.options.storage, this.options.instanceId, binding, this.now)
+      if (handoffReason) {
+        await this.rotateRouter(brief, binding, attempt, handoffReason)
+        if (acknowledged) return
+        continue
+      }
+      if (!acknowledged) throw new CoreError('ROUTER_NOTICE_UNHANDLED', 'Router did not acknowledge the Attention answer fact.')
+      return
     }
-    if (!acknowledged) throw new CoreError('ROUTER_NOTICE_UNHANDLED', 'Router did not acknowledge the Attention answer fact.')
+    throw new CoreError('ROUTER_CONTEXT_EXHAUSTED', 'The Router could not consume an authorized answer after three bounded context handoffs.')
   }
 
-  private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[]) {
+  private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding) {
     if (brief.attachments?.length && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
       throw new CoreError('ATTACHMENT_SCOPE_AMBIGUOUS', 'Router must confirm each Main-authorized work item and its exact attachment IDs.')
     }
@@ -905,6 +1399,7 @@ export class WorkDelegation {
     const sourceEventId = brief.sourceEventId ?? `main-work-source:${brief.id}`
     const fingerprint = createHash('sha256').update(canonicalJson(['main-work-split-v1', brief.id, sourceEventId, suggestions])).digest('hex')
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
+      await this.assertRouterGeneration(tx, binding)
       const prior = await tx.get<MainWorkSplit>('work-split', brief.id)
       const persistedSourceEventId = prior?.sourceEventId ?? sourceEventId
       const normalizedBrief: MainWorkBrief = brief.sourceEventId === persistedSourceEventId ? brief
@@ -940,21 +1435,22 @@ export class WorkDelegation {
     })
   }
 
-  private async establishPlan(brief: MainWorkBrief, items: MainWorkItem[], signal: AbortSignal) {
+  private async establishPlan(brief: MainWorkBrief, items: MainWorkItem[], signal: AbortSignal, binding?: WorkRouterBinding) {
     for (const item of items) {
+      if (binding) await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
       const receipt = await this.itemReceipt(item.id)
       if (!receipt || receipt.workBriefId !== brief.id || receipt.workItemId !== item.id || item.workBriefId !== brief.id) {
         throw new CoreError('INCOMPLETE_STATE', 'The saved plan has no matching work item receipt.')
       }
-      if (receipt.status === 'routing') await this.establishItem(brief, item, signal)
-      else await this.publishUpdate(brief, item, receipt)
+      if (receipt.status === 'routing') await this.establishItem(brief, item, signal, binding)
+      else await this.publishUpdate(brief, item, receipt, undefined, [], binding)
     }
   }
 
-  private async establishItem(brief: MainWorkBrief, item: MainWorkItem, signal: AbortSignal) {
+  private async establishItem(brief: MainWorkBrief, item: MainWorkItem, signal: AbortSignal, binding?: WorkRouterBinding) {
     signal.throwIfAborted()
     const existing = await this.options.storage.transaction(this.options.instanceId, tx => tx.get<{ ticketId: string }>('work-item-ticket', item.id))
-    if (existing) return this.acceptItem(brief, item, existing.ticketId)
+    if (existing) return this.acceptItem(brief, item, existing.ticketId, binding)
     let ticket: { ticketId: string }
     try {
       if (brief.attachments?.length) {
@@ -968,9 +1464,9 @@ export class WorkDelegation {
           this.checkAttachments(tx, granted, environmentId,
             brief.attachmentOwner?.actorId ?? this.options.source.actorId, brief.attachmentOwner?.clientId))
       }
-      ticket = await this.options.createTicket(brief, item)
+      ticket = await this.options.createTicket(brief, item, binding)
     } catch (error) {
-      if (error instanceof CoreError && ['COMMIT_UNKNOWN', 'STORAGE_UNAVAILABLE', 'HOST_LEASE_LOST'].includes(error.code)) throw error
+      if (error instanceof CoreError && ['COMMIT_UNKNOWN', 'STORAGE_UNAVAILABLE', 'HOST_LEASE_LOST', 'STALE_ROUTER'].includes(error.code)) throw error
       const reason = error instanceof CoreError ? error.code : 'WORK_REJECTED'
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'rejected', reason,
         nextStep: 'No Ticket was established for this item. Resolve the stated blocker before a new decision.', createdAt: this.now() }
@@ -978,10 +1474,10 @@ export class WorkDelegation {
         await tx.replace('work-receipt', item.id, receipt)
         await this.syncPlanReceiptByBriefIn(tx, brief)
       })
-      await this.publishUpdate(brief, item, receipt)
+      await this.publishUpdate(brief, item, receipt, undefined, [], binding)
       return receipt
     }
-    return this.acceptItem(brief, item, ticket.ticketId)
+    return this.acceptItem(brief, item, ticket.ticketId, binding)
   }
 
   private async checkAttachments(tx: AsyncTx, attachments: MainWorkAttachment[], environmentId: string, actorId: string, clientId?: string) {
@@ -997,7 +1493,7 @@ export class WorkDelegation {
     }
   }
 
-  private async acceptItem(brief: MainWorkBrief, item: MainWorkItem, ticketId: string) {
+  private async acceptItem(brief: MainWorkBrief, item: MainWorkItem, ticketId: string, binding?: WorkRouterBinding) {
     const current = await this.itemReceipt(item.id)
     const receipt: MainWorkReceipt = current?.status === 'accepted' && current.ticketId === ticketId ? current
       : { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'accepted', ticketId,
@@ -1009,7 +1505,7 @@ export class WorkDelegation {
       if (!await tx.get('work-item-ticket', item.id)) await tx.insert('work-item-ticket', item.id, { workBriefId: brief.id, workItemId: item.id, ticketId })
       await this.syncPlanReceiptByBriefIn(tx, brief)
     })
-    await this.publishUpdate(brief, item, receipt)
+    await this.publishUpdate(brief, item, receipt, undefined, [], binding)
     return receipt
   }
 
@@ -1096,21 +1592,34 @@ export class WorkDelegation {
     if (await this.options.storage.transaction(this.options.instanceId, tx => tx.get('work-update', updateId))) return
     const config = await this.options.routerProfile()
     let recorded = false
-    const attempt = await this.startRouterTurn(source.brief, 'update', config.revision)
-    let result
-    try {
-      result = await this.options.sessions.run({ role: 'router', sessionId: source.brief.routerSessionId, signal, profile: structuredClone(config.roles.router),
-        stepBudget: routerStepBudget,
-        onBeforeModel: async () => { await this.options.recordRouterUse(source.brief.routerSessionId, config) },
-        text: `Return this bounded, verified work item state to Main. Call record_work_update once now for this notification, then finish the turn. Keep its source, stable item identity and follow-up delivery facts; no Worker transcript is included.\n${JSON.stringify({
-          workBriefId: source.brief.id, workItemId: source.item.id, receipt, outcome, followUps,
-        })}`,
-        tools: [{ name: 'record_work_update', description: 'Record the supplied work status and evidence exactly and notify Main once.', parameters: {},
-          execute: async () => { await this.publishUpdate(source.brief, source.item, receipt, outcome, followUps); recorded = true; return 'The bounded work update is queued for Main.' } }] })
-      await this.finishRouterTurn(attempt, { ...result, status: 'completed' })
-    } catch (error) {
-      await this.finishRouterTurn(attempt, { status: 'failed', error }).catch(() => {})
-      throw error
+    for (let handoffs = 0; handoffs <= 3 && !recorded; handoffs++) {
+      const binding = await this.routerBinding(source.brief.routerSessionId, source.brief.id)
+      const attempt = await this.startRouterTurn(source.brief, 'update', config.revision, binding, undefined, undefined, config.roles.router)
+      let result: Awaited<ReturnType<NativeSessions['run']>>
+      let handoffReason: WorkRouterHandoff['reason'] | undefined
+      try {
+        result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
+          profile: structuredClone(config.roles.router),
+          stepBudget: routerStepBudget,
+          onBeforeModel: async () => {
+            await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
+            await this.options.recordRouterUse(binding.sessionId, config)
+          },
+          text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}Return this bounded, verified work item state to Main. Call record_work_update once now for this notification, then finish the turn. Keep its source, stable item identity and follow-up delivery facts; no Worker transcript is included.\n${JSON.stringify({
+            workBriefId: source.brief.id, workItemId: source.item.id, receipt, outcome, followUps,
+          })}`,
+          tools: [{ name: 'record_work_update', description: 'Record the supplied work status and evidence exactly and notify Main once.', parameters: {},
+            execute: async () => { await this.publishUpdate(source.brief, source.item, receipt, outcome, followUps, binding); recorded = true; return 'The bounded work update is queued for Main.' } }] })
+        handoffReason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
+        await this.finishRouterTurn(attempt, { ...result, status: recorded ? 'completed' : 'failed',
+          ...(handoffReason ? { handoffReason } : {}) })
+      } catch (error) {
+        await this.finishRouterTurn(attempt, { status: 'failed', error }).catch(() => {})
+        throw error
+      }
+      await clearRouterHandoffContext(this.options.storage, this.options.instanceId, binding, this.now)
+      if (handoffReason) await this.rotateRouter(source.brief, binding, attempt, handoffReason)
+      if (!recorded && !handoffReason) throw new CoreError('ROUTER_NOTICE_UNHANDLED', 'Router did not record the bounded work result.')
     }
     if (!recorded) throw new CoreError('ROUTER_NOTICE_UNHANDLED', 'Router did not record the bounded work result.')
   }
@@ -1124,13 +1633,20 @@ export class WorkDelegation {
     return createHash('sha256').update(canonicalJson([workBriefId, workItemId, receipt, facts, followUpFacts])).digest('hex')
   }
 
-  private async startRouterTurn(brief: MainWorkBrief, phase: WorkRouterTurn['phase'], configurationRevision: number) {
+  private async startRouterTurn(brief: MainWorkBrief, phase: WorkRouterTurn['phase'], configurationRevision: number,
+    binding: WorkRouterBinding, sourceFactId?: string, messageId?: string, profile?: RoleConfigView['roles']['router']) {
     const prefix = `${JSON.stringify(['work-router-turn', brief.id])}:`
     const id = `${prefix}${randomUUID()}`
-    const turn: WorkRouterTurn = { version: 1, id, messageId: `work-router-turn:${id}`, workBriefId: brief.id, sessionId: brief.routerSessionId,
-      phase, status: 'pending', configurationRevision, budget: routerStepBudget, createdAt: this.now(), updatedAt: this.now() }
-    await this.options.storage.transaction(this.options.instanceId,
-      transaction => transaction.insert('work-router-turn', id, turn))
+    const contextWindowTokens = profile ? await this.options.sessions.resolveContextWindow(profile.model) : undefined
+    const turn: WorkRouterTurn = { version: 1, id, messageId: messageId ?? `work-router-turn:${id}`, workBriefId: brief.id,
+      routerSessionId: binding.routerSessionId, sessionId: binding.sessionId, generation: binding.generation, phase, status: 'pending',
+      ...(sourceFactId ? { sourceFactId } : {}), configurationRevision,
+      ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }), budget: routerStepBudget,
+      createdAt: this.now(), updatedAt: this.now() }
+    await commandTransaction(this.options.storage, this.options.instanceId, async transaction => {
+      await this.assertRouterGeneration(transaction, binding)
+      await transaction.insert('work-router-turn', id, turn)
+    })
     return turn
   }
 
@@ -1154,28 +1670,38 @@ export class WorkDelegation {
   }
 
   private finishRouterTurn(turn: WorkRouterTurn, result: { status: 'completed' | 'failed'; sessionId?: string
-    turnStartSeq?: number; turnEndSeq?: number; stepCount?: number; error?: unknown }) {
+    turnStartSeq?: number; turnEndSeq?: number; stepCount?: number; events?: readonly unknown[];
+    handoffReason?: WorkRouterHandoff['reason']; error?: unknown }) {
     const failure = result.error && typeof result.error === 'object' ? result.error as { code?: unknown } : undefined
-    const finished: WorkRouterTurn = {
-      ...turn,
-      status: result.status,
-      ...(result.sessionId ? { sessionId: result.sessionId } : {}),
-      ...(result.turnStartSeq === undefined ? {} : { startSeq: result.turnStartSeq }),
-      ...(result.turnEndSeq === undefined ? {} : { endSeq: result.turnEndSeq }),
-      ...(result.stepCount === undefined ? {} : { stepCount: result.stepCount }),
-      ...(result.status === 'failed' && typeof failure?.code === 'string' ? { errorCode: failure.code } : {}),
-      updatedAt: this.now(),
-    }
+    const events = result.events as { type?: string; seq?: unknown; data?: { reason?: { kind?: unknown } } }[] | undefined
+    const turnEnd = events?.findLast(event => event.type === 'turn/end'
+      && (result.turnEndSeq === undefined || Number(event.seq) === result.turnEndSeq))
+    const endReason = typeof turnEnd?.data?.reason?.kind === 'string' ? turnEnd.data.reason.kind : undefined
     return this.options.storage.transaction(this.options.instanceId, async transaction => {
-      if (!await transaction.replace('work-router-turn', turn.id, finished)) {
+      const current = await transaction.get<WorkRouterTurn>('work-router-turn', turn.id)
+      if (!current) {
         throw new CoreError('INCOMPLETE_STATE', 'The Router observation attempt disappeared before completion.')
       }
+      const state = await transaction.get<WorkRouterSessionState>('work-router-state', turn.routerSessionId ?? '')
+      const stale = !state || state.sessionId !== turn.sessionId || state.generation !== turn.generation || !!state.pendingHandoffId
+      const finished: WorkRouterTurn = { ...current, status: stale ? 'failed' : result.status,
+        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+        ...(result.turnStartSeq === undefined ? {} : { startSeq: result.turnStartSeq }),
+        ...(result.turnEndSeq === undefined ? {} : { endSeq: result.turnEndSeq }),
+        ...(result.stepCount === undefined ? {} : { stepCount: result.stepCount }),
+        ...(endReason ? { endReason } : {}),
+        ...(result.handoffReason ? { handoffReason: result.handoffReason } : {}),
+        ...(stale ? { errorCode: 'STALE_ROUTER' }
+          : result.status === 'failed' && typeof failure?.code === 'string' ? { errorCode: failure.code } : {}),
+        updatedAt: this.now() }
+      await transaction.replace('work-router-turn', turn.id, finished)
     })
   }
 
   private async publishUpdate(brief: MainWorkBrief, item: MainWorkItem, receipt: MainWorkReceipt, outcome?: MainWorkOutcome,
-    followUps: MainWorkFollowUpView[] = []) {
+    followUps: MainWorkFollowUpView[] = [], binding?: WorkRouterBinding) {
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
+      if (binding) await this.assertRouterGeneration(tx, binding)
       const id = this.updateId(brief.id, item.id, receipt, outcome, followUps)
       if (await tx.get('work-update', id)) return
       if (!outcome && !followUps.length && await tx.get('work-update-head', item.id)) return
