@@ -120,13 +120,14 @@ test('restart reconciles committed dispatch and delivery before consuming the ne
   assert.equal((await third.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'pending')
   assert.equal((await routerInputs(third.engine, routerSessionId)).some(text => text.includes('Accepted original request:')), false)
   const interruptedDispatch = await interruptSettlement(third, current => current.id === dispatch.id)
+  assert.equal(interruptedDispatch.attempts, 1)
   const fourth = await third.restart()
   await fourth.engine.effects.drain()
   assert.equal((await fourth.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'done')
   const dispatchEvents = (await routerEvents(fourth.engine, routerSessionId)).filter(event =>
     event.data.content.some(block => block.type === 'text' && block.text.includes('Accepted original request:')))
   assert.equal(dispatchEvents.length, 1)
-  assert.equal(dispatchEvents[0].data.id, `router-notice:${dispatch.id}:${dispatch.generation}:${interruptedDispatch.attempts}`)
+  assert.equal(dispatchEvents[0].data.id, `router-notice:${dispatch.id}:${dispatch.generation}`)
   const report = await interruptSettlement(fourth, current => current.payload.type === 'report-ready' && current.payload.ticketId === ticketId)
   assert.ok(dispatch.queueKey < report.queueKey)
   const { engine } = await fourth.restart()
@@ -135,7 +136,7 @@ test('restart reconciles committed dispatch and delivery before consuming the ne
   const reportEvents = (await routerEvents(engine, routerSessionId)).filter(event =>
     event.data.content.some(block => block.type === 'text' && block.text.includes('Ready report:')))
   assert.equal(reportEvents.length, 1)
-  assert.equal(reportEvents[0].data.id, `router-notice:${report.id}:${report.generation}:${report.attempts}`)
+  assert.equal(reportEvents[0].data.id, `router-notice:${report.id}:${report.generation}`)
   assert.deepEqual((await engine.getTicketDeliveries(ticketId)).filter(item => item.purpose === 'result').map(item => item.reportId),
     [report.payload.reportId])
   await engine.sendMainMessage(command)
@@ -147,6 +148,45 @@ test('restart reconciles committed dispatch and delivery before consuming the ne
     [command.text, 'Create note-later.txt'])
   assert.equal(new Set(history.works.map(work => work.receipt.ticketId)).size, 2)
   assert.deepEqual(history.works.map(work => work.outcome?.summary).sort(), ['Verified note-later.txt', 'Verified note-original.txt'])
+})
+
+test('restart reconciles a persisted Router notice before appending or dispatching again', { timeout: 30000 }, async context => {
+  let skipFirstDispatch = true
+  let dispatchTurns = 0
+  const model = async function* (options) {
+    if (options.model === 'router' && options.tools.some(tool => tool.name.includes('assign_worker'))) {
+      dispatchTurns++
+      if (skipFirstDispatch) {
+        skipFirstDispatch = false
+        yield* textResponse('The dispatch decision was interrupted.')
+        return
+      }
+    }
+    yield* respond(options)
+  }
+  const first = await restartableHost(context, model)
+  const address = { instanceId }
+  const { routerSessionId } = await first.engine.openMain(address)
+  await first.engine.sendMainMessage({ ...address, commandId: 'recover-notice', text: 'Create note-recovered.txt' })
+  let dispatch
+  for (let attempt = 0; attempt < 100 && !dispatch; attempt++) {
+    dispatch = (await first.engine.effects.list()).items.find(effect => effect.payload.type === 'request-accepted')
+    if (!dispatch) { await first.engine.effects.drain(); await delay(10) }
+  }
+  assert.ok(dispatch)
+  await first.engine.effects.drain()
+  assert.equal((await first.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'pending')
+  const firstInputs = (await routerInputs(first.engine, routerSessionId)).filter(text => text.includes('Accepted original request:'))
+  assert.equal(firstInputs.length, 1, JSON.stringify({ inputs: await routerInputs(first.engine, routerSessionId), dispatchTurns,
+    effect: await first.engine.effects.receipt(dispatch.id, dispatch.generation) }))
+  const second = await first.restart()
+  await second.engine.effects.drain()
+  assert.equal((await second.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'done')
+  const recoveredInputs = (await routerInputs(second.engine, routerSessionId)).filter(text => text.includes('Accepted original request:'))
+  assert.equal(recoveredInputs.length, 1)
+  assert.equal(dispatchTurns, 1)
+  const work = await second.engine.conversation((await second.engine.getMainConversation(address)).works[0].receipt.ticketId)
+  assert.equal(work.assignments.length, 1)
 })
 
 test('a queued Main result update resumes after restart while another Main completes', { timeout: 45000 }, async context => {
