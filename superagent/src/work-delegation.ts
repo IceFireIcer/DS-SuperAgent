@@ -709,7 +709,6 @@ export class WorkDelegation {
     }
 
     const config = await this.options.routerProfile()
-    this.options.sessions.routerSessionId = brief.routerSessionId
     const routerBrief = { ...brief,
       ...(brief.attachments?.length ? { attachments: brief.attachments.map(({ id, asset, image }) => ({
         id, name: asset.name, kind: image ? 'image' : 'file',
@@ -888,7 +887,6 @@ export class WorkDelegation {
     const messageId = `attention-router-notice:${fact.id}`
     if ((await this.options.sessions.hasMessage(brief.routerSessionId, messageId)).found) return
     const config = await this.options.routerProfile()
-    this.options.sessions.routerSessionId = brief.routerSessionId
     let acknowledged = false
     const attempt = await this.startRouterTurn(brief, 'update', config.revision)
     try {

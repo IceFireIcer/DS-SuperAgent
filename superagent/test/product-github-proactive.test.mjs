@@ -286,6 +286,7 @@ test('auto CI preparation enters a real bounded Router Ticket without treating p
       transport: { listEvents: async () => ({ events }) }, intervalMs: 40, maxBackoffMs: 40 } }
   host = await createProductHost(native, config)
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId: 'private', ...payload })
+  const main = await host.dispatch('open')
   await call('proactive-save', { commandId: 'ci-auto', expectedRevision: 1, rules: [{
     id: 'ci-work', name: 'Inspect CI', mode: 'auto', enabled: true,
     match: { sourceInstanceIds: ['github:acme/repo'], actorKinds: ['ci'], addressing: ['direct'] },
@@ -342,6 +343,13 @@ test('auto CI preparation enters a real bounded Router Ticket without treating p
     await delay(30)
   }
   assert.ok(verified?.work?.ticketId)
+  assert.equal(new Set([main.routerSessionId, prepared.work.routerSessionId, verified.work.routerSessionId]).size, 3)
+  for (const { work } of [prepared, verified]) {
+    await using reader = await native.sessionPersistence.open(work.routerSessionId, 'read')
+    const inputs = (await reader.read()).events.filter(event => event.type === 'user/message')
+    assert.equal(inputs.length, 1)
+    assert.ok(inputs[0].data.content.some(block => block.text?.includes(work.eventId)))
+  }
   assert.equal(verified.work.control.canStop, false)
   assert.equal(verified.work.report.result, 'Verified the isolated CI finding.')
   assert.equal(originalSourceRead, true, 'the Worker read the current original CI event before reporting')
@@ -360,6 +368,7 @@ test('auto CI preparation enters a real bounded Router Ticket without treating p
   assert.match((await call('proactive-work-artifact', { runId: verified.id, path: 'verified.txt' })).text,
     /Confirmed on the isolated CI evidence/u)
   assert.equal(routerCalls, 2, 'Host restart does not repeat either Router decision')
+  assert.equal((await call('proactive-read', { runId: verified.id })).work.routerSessionId, verified.work.routerSessionId)
   events.push({ ...events[0], deliveryId: 'ci-13', cursor: '3', id: 'check-13', body: 'A third failing check on PR 13.',
     updatedAt: '2026-11-16T00:02:00Z' })
   let third

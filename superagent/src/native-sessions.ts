@@ -26,7 +26,7 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-export interface NativeSessionRequest { sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: (sessionId: string) => Promise<void>; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
+export interface NativeSessionRequest { sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: (sessionId: string) => Promise<void>; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
 export interface NativeSessionsOptions { main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
 interface NativeSessionResult { sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
   turnStartSeq?: number; turnEndSeq?: number; stepCount: number }
@@ -96,7 +96,7 @@ function addSessionUsage(target: SessionTokenUsage, usage: TokenUsage | undefine
 
 export class NativeSessions {
   readonly timeoutMs: number
-  routerSessionId = `router-${randomUUID()}`
+  readonly routerSessionId = `router-${randomUUID()}`
   /** The Worker route a delegated child inherits; a child never gets the Router's model or tools. */
   readonly workerRoute: { provider: string; model: string }
   readonly routerRoute: { provider: string; model: string }
@@ -330,10 +330,12 @@ export class NativeSessions {
         const firstTask = this.routerQueue.shift()
         if (!firstTask) continue
         const batch = [firstTask]
-        if (firstTask.request.coalesce) {
+        const first = firstTask.request
+        if (first.coalesce && first.routerScope) {
           await new Promise<void>(resolve => setImmediate(resolve))
           while (this.routerQueue[0]?.request.coalesce) {
             const next = this.routerQueue[0]
+            if (next.request.sessionId !== first.sessionId || next.request.routerScope !== first.routerScope) break
             const requests = [...batch.map(task => task.request), next.request]
             const toolCount = requests.reduce((count, task) => count + task.tools.length, 0)
             const byteCount = Buffer.byteLength(JSON.stringify(requests.map(task => ({ text: task.text, tools: task.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }))))
@@ -341,7 +343,6 @@ export class NativeSessions {
             batch.push(this.routerQueue.shift()!)
           }
         }
-        const first = firstTask.request
         const handled = batch.map(() => false)
         const toolNameCounts = new Map<string, number>()
         for (const task of batch) for (const tool of task.request.tools) toolNameCounts.set(tool.name, (toolNameCounts.get(tool.name) ?? 0) + 1)

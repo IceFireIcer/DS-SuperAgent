@@ -1974,7 +1974,6 @@ export class Engine {
     const index = await this.storage.transaction(this.instanceId,
       tx => tx.get<MainConversationIndex>('main-conversation', binding.conversationId))
     if (!index) await this.saveMainConversationIndex(binding, binding.conversationId === 'main' ? 'Main conversation' : 'New conversation')
-    if (this.sessions) this.sessions.routerSessionId = binding.routerSessionId
     return binding
   }
 
