@@ -247,6 +247,10 @@ test('an explicit Main follow-up changes only the named original work item and r
   assert.equal(handedBackCard?.status, 'waiting')
   await until(async () => (await engine.getMainConversation({ instanceId: 'personal' })).messages
     .some(message => message.text.includes('handed the direction back')), 'the bounded Main handback update')
+  const handback = (await engine.getMainConversation({ instanceId: 'personal' })).works
+    .find(work => work.brief.workItemId === alpha.brief.workItemId)
+  assert.equal(handback.update.status, 'waiting')
+  assert.equal(handback.outcome, undefined)
   assert.equal((await engine.listTickets()).items.length, 2)
   assert.equal((await engine.conversation(alpha.receipt.ticketId)).assignments[0].sessionId, alphaSession)
 

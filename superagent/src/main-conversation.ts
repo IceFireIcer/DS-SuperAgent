@@ -255,6 +255,7 @@ const delegationParameters: NativeTool['parameters'] = {
   },
 }
 const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
+const mainPrefix = (conversationId: string) => conversationId === 'main' ? '' : `main-conversation:${conversationId}:`
 const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt: number) =>
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
 const activeCommandKey = (sequence: number, key: string) => JSON.stringify(['main-active-command', messageKey(sequence), key])
@@ -271,7 +272,7 @@ const scopedMainKinds = new Set<RecordKind>(['main-state', 'main-message', 'main
   'main-health', 'main-source-command', 'main-session-rollover', 'main-work-direction'])
 
 function scopedMainStorage(storage: Storage, conversationId: string): Storage {
-  const prefix = `main-conversation:${conversationId}:`
+  const prefix = mainPrefix(conversationId)
   const key = (kind: RecordKind, id: string) => scopedMainKinds.has(kind) ? `${prefix}${id}` : id
   return {
     transaction: (instanceId, operation) => storage.transaction(instanceId, transaction => operation({
@@ -299,6 +300,33 @@ function scopedMainStorage(storage: Storage, conversationId: string): Storage {
     ...(storage.acquireWriterLease ? { acquireWriterLease: (leaseKey: string) => storage.acquireWriterLease!(leaseKey) } : {}),
   }
 }
+
+type MainSessionLink = { sessionId: string; conversationId: string; mainId: string }
+
+export async function completedMainUpdateReply(tx: AsyncTx, owner: Pick<MainBinding, 'mainId' | 'mainSessionId'>, updateId: string) {
+  const origin = await tx.get<MainSessionLink>('main-session-link', owner.mainSessionId)
+  if (origin && (origin.sessionId !== owner.mainSessionId || origin.mainId !== owner.mainId)) return undefined
+  const conversationId = origin?.conversationId ?? 'main'
+  const prefix = mainPrefix(conversationId)
+  const state = await tx.get<MainState>('main-state', `${prefix}main`)
+  if (!state || state.instanceId !== tx.instanceId || state.mainId !== owner.mainId || (state.conversationId ?? 'main') !== conversationId
+    || !origin && owner.mainSessionId !== state.mainSessionId) return undefined
+  const command = await tx.get<MainUpdateCommand>('main-update-command', prefix + updateId)
+  if (command?.state !== 'completed' || !command.sequence || !Number.isSafeInteger(command.sequence) || command.sequence < 1
+    || command.messageId !== `main-update:${updateId}:${command.attempt}`) return undefined
+  const message = await tx.get<MainMessageRecord>('main-message', prefix + messageKey(command.sequence))
+  if (message?.id !== `reply:${command.messageId}` || message.sequence !== command.sequence
+    || message.role !== 'main' || message.status !== 'completed') return undefined
+  if (!message.replyFrom && !command.replyDigest) return message.text.trim() ? { text: message.text } : undefined
+  if (!command.replyDigest || message.replyFrom?.messageId !== command.messageId) return undefined
+  const { sessionId } = message.replyFrom
+  if (sessionId !== owner.mainSessionId) {
+    const link = await tx.get<MainSessionLink>('main-session-link', sessionId)
+    if (link?.sessionId !== sessionId || link.mainId !== owner.mainId || link.conversationId !== conversationId) return undefined
+  }
+  return { ...message.replyFrom, digest: command.replyDigest }
+}
+
 const failureMessage = (error: unknown) => sanitizeSecrets(error instanceof Error ? error.message : String(error))
   .replace(/\s+/gu, ' ').trim().slice(0, 1024)
 
@@ -474,13 +502,14 @@ export class MainConversation {
       routerSessionId: state.routerSessionId, generation: state.generation }
   }
 
-  private async latestRollover(tx: AsyncTx): Promise<MainSessionRolloverRecord | undefined> {
+  private async latestRollover(tx: AsyncTx, mainId: string): Promise<MainSessionRolloverRecord | undefined> {
     let latest: MainSessionRolloverRecord | undefined
-    let after: string | undefined
+    let after = 'main-session-rollover:'
     for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await tx.scan<MainSessionRolloverRecord>('main-session-rollover', { limit: 100,
-        ...(after === undefined ? {} : { after }) })
-      for (const item of page.items) if (!latest || item.value.createdAt > latest.createdAt) latest = item.value
+      const page = await tx.scan<MainSessionRolloverRecord>('main-session-rollover', { limit: 100, after })
+      for (const { value } of page.items) {
+        if (value.mainId === mainId && (!latest || value.createdAt > latest.createdAt)) latest = value
+      }
       if (!page.cursor) break
       after = page.cursor
       if (pageCount === 9) throw new CoreError('MAIN_ROLLOVER_BUDGET', 'Main rollover history exceeds its 1000-record budget.')
@@ -592,9 +621,9 @@ export class MainConversation {
       const records = slots > 0 ? await tx.scan<MainMessageRecord>('main-message', {
         limit: slots, after: messageKey(Math.max(0, after - offset)),
       }) : undefined
-      const messages = records?.items.map(item => item.value) ?? []
-      const hasMore = prefix.length > limit || Boolean(records?.cursor) || slots === 0 && current.sequence > 0
+      const messages = records?.items.filter(item => item.id === messageKey(item.value.sequence)).map(item => item.value) ?? []
       const last = messages.at(-1)
+      const hasMore = prefix.length > limit || (last?.sequence ?? Math.max(0, after - offset)) < current.sequence
       const cursor = last ? last.sequence + offset : prefix[limit - 1]?.sequence
       return this.historyPage(tx, current, messages, hasMore ? cursor : undefined)
     })
@@ -636,7 +665,7 @@ export class MainConversation {
 
   private async historyPage(tx: AsyncTx, state: MainState, messages: MainMessageRecord[], cursor?: number) {
     const activeTurn = state.activeCommand ? await this.activeTurnIn(tx, state.activeCommand) : undefined
-    const mainRollover = await this.latestRollover(tx)
+    const mainRollover = await this.latestRollover(tx, state.mainId)
     const unread = await Promise.all((mainRollover?.unreadInputs ?? []).map(async input => {
       const message = await tx.get<MainMessageRecord>('main-message', messageKey(input.sequence))
       return message?.id === input.id ? { ...message, text: input.text ?? message.text }
@@ -1658,7 +1687,7 @@ export class MainConversation {
     this.pendingTurns++
     const turn = this.tail.then(async () => {
       signal.throwIfAborted()
-      const binding = await this.open({ instanceId: this.instanceId })
+      const binding = await this.open({ instanceId: this.instanceId, conversationId: this.conversationId })
       if (notification.mainId !== binding.mainId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The work update belongs to another Main.')
       const key = notification.update.id
       const prior = await commandTransaction(this.storage, this.instanceId, tx => tx.get<MainUpdateCommand>('main-update-command', key))

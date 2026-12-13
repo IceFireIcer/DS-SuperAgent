@@ -19,7 +19,7 @@ function respond(options) {
   if (options.model === 'main') {
     if (text.startsWith('[Work update]')) {
       const update = JSON.parse(text.split('\n').at(-1))
-      return textResponse(update.outcome?.summary ?? 'Work accepted.')
+      return textResponse(update.outcome ? `Main confirmed: ${update.outcome.summary}` : 'Work accepted.')
     }
     return calls ? textResponse('Delegated.') : toolResponse('delegate_work', {
       goal: text, constraints: 'Write only the requested note.', acceptanceCriteria: 'Read it back before reporting.',
@@ -152,7 +152,8 @@ test('accepted work keeps its Router when another Main is open at restart and di
   await engine.openMain(owners[1].address)
   await engine.effects.resume()
   for (const [index, { address, routerSessionId, file }] of owners.entries()) {
-    const { works } = await engine.getMainConversation(address)
+    const { works, messages, cursor } = await engine.getMainConversation(address)
+    assert.equal(cursor, undefined)
     assert.deepEqual(works.map(work => work.receipt.ticketId), [tickets[index]])
     assert.equal(works[0].outcome?.status, 'success')
     assert.equal(works[0].outcome.summary, `Verified ${file}`)
@@ -161,6 +162,11 @@ test('accepted work keeps its Router when another Main is open at restart and di
     const log = inputs.join('\n')
     assert.ok(inputs.some(text => text.includes(works[0].outcome.reportId) && text.includes(tickets[index])))
     assert.deepEqual([...new Set(log.match(/note-\w+\.txt/gu))], [file])
-    if (index === 0) assert.ok(inputs.some(text => text.includes('Ready report:') && text.includes(works[0].outcome.reportId)))
+    const reply = `Main confirmed: Verified ${file}`
+    assert.deepEqual(messages.filter(message => message.text.startsWith('Main confirmed:')).map(message => message.text), [reply])
+    assert.ok(inputs.some(text => text.includes('Ready report:') && text.includes(works[0].outcome.reportId)))
+    const deliveries = await engine.getTicketDeliveries(tickets[index])
+    assert.deepEqual(deliveries.filter(item => item.purpose === 'result').map(item => [item.state, item.reportId, item.text]),
+      [['sent', works[0].outcome.reportId, reply]])
   }
 })

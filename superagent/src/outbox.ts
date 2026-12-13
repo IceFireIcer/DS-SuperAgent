@@ -12,7 +12,7 @@ import type { DeliveryState } from './delivery-state.js'
 import { associatedInput, type WorkInputs } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
 import type { FeishuSourceReply } from './feishu-delivery.js'
-import { mainResultReply } from './work-delegation.js'
+import { mainResultReply, type MainWorkBrief } from './work-delegation.js'
 
 interface MainReplyRecord extends FeishuSourceReply {
   handoffId: string
@@ -155,6 +155,19 @@ export class Outbox {
     return trigger
   }
 
+  private async matchesMainRequest(tx: AsyncTx, workBriefId: string, trigger: Work['trigger']) {
+    const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
+    if (brief?.authorization?.kind !== 'authorized-main-actor' || brief.sourceEventId && trigger.eventId !== brief.sourceEventId
+      || trigger.source.sourceInstanceId !== brief.authorization.sourceInstanceId || trigger.source.actorId !== brief.authorization.actorId) return false
+    if (!brief.sourceHandoffId) return !trigger.deliveryOrigin
+    const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', brief.sourceHandoffId)
+    if (!handoff || handoff.state !== 'delegated' || handoff.workBriefId !== brief.id || handoff.mainId !== brief.mainId) return false
+    const origin = trigger.deliveryOrigin
+    if (!origin) return (await tx.get<SourceEvent>('source-event', handoff.sourceEventId))?.source.kind === 'schedule'
+    return handoff.sourceEventId === origin.sourceEventId && handoff.sourceInstanceId === origin.source.sourceInstanceId
+      && handoff.authorId === origin.authorId && handoff.threadId === origin.threadId && handoff.objectId === origin.eventId
+  }
+
   private async validateDelivery(transaction: AsyncTx, delivery: Delivery, trigger: Work['trigger'], effect: Effect): Promise<string | undefined> {
     if (!await transaction.get<Work['ticket']>('ticket', delivery.ticketId)) return 'NOT_FOUND: the delivery Ticket does not exist.'
     const authorizedTarget = delivery.purpose === 'result' ? await this.deliveryState.target(transaction, delivery.ticketId, 'result') : undefined
@@ -166,8 +179,9 @@ export class Outbox {
       ? await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
         JSON.stringify(['policy-state', trigger.deliveryOrigin.source.sourceInstanceId])) : undefined
     if (trigger.deliveryOrigin && (!originEvent || !await isCurrentSourceEvent(transaction, originEvent)
-      || originEvent.authorId !== trigger.deliveryOrigin.authorId
-      || originPolicy && !originPolicy.configuration.allowedRequesterIds.includes(originEvent.authorId))) {
+      || originEvent.authorId !== trigger.deliveryOrigin.authorId || originEvent.source.sourceInstanceId !== trigger.deliveryOrigin.source.sourceInstanceId
+      || originEvent.objectId !== trigger.deliveryOrigin.eventId || originEvent.threadId !== trigger.deliveryOrigin.threadId
+      || !originPolicy?.configuration.allowedRequesterIds.includes(originEvent.authorId))) {
       return 'SOURCE_NOT_CURRENT: the original Main source is no longer current and authorized.'
     }
     if (foreign && !authorizedTarget && delivery.purpose !== 'attention' && delivery.purpose !== 'answer') return 'SOURCE_MISMATCH: the delivery destination belongs to another source instance.'
@@ -179,7 +193,7 @@ export class Outbox {
       return undefined
     }
     if (delivery.purpose === 'result') {
-      const mainWork = await transaction.get('work-ticket', delivery.ticketId)
+      const mainWork = await transaction.get<{ workBriefId: string }>('work-ticket', delivery.ticketId)
       if (trigger.source.sourceInstanceId === 'product-desktop' && !mainWork) {
         return 'MAIN_RESULT_REQUIRED: a product result needs its Main work ownership.'
       }
@@ -207,6 +221,9 @@ export class Outbox {
       if (ticket.constraint?.kind === 'stopped') return 'TICKET_STOPPED: a stopped Ticket cannot deliver a result.'
       if (ticket.constraint) return 'TICKET_CONSTRAINED: the Ticket is waiting for a person before delivery.'
       if (mainWork) {
+        if (!await this.matchesMainRequest(transaction, mainWork.workBriefId, trigger)) {
+          return 'MAIN_RESULT_REQUIRED: the result no longer belongs to the original Main request.'
+        }
         const allowEnded = ticket.state === 'ended' && effect.attempts > 1
           && delivery.effectId === effect.id && delivery.effectGeneration === effect.generation
         const reply = await mainResultReply(transaction, delivery.ticketId, report.id, allowEnded)

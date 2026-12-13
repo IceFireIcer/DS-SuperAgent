@@ -7,6 +7,8 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { Effect, EffectHandler, EffectResult, Effects } from './effects.js'
 import type { InputDelivery, MainFollowUpAttachment, MainFollowUpAttachmentRequest, WorkInput, WorkOwnership } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
+import { completedMainUpdateReply } from './main-conversation.js'
+import type { Assignment, ReadyReport } from './execution.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
 import { authorizedScheduleEvent, scheduleSourceEnabled } from './product-schedules.js'
 import type { ContextCard, ContextRef, ContextRequest } from './context.js'
@@ -115,36 +117,34 @@ export interface MainWorkNotification {
 
 type MainResultReply = { text: string } | { sessionId: string; messageId: string; digest: string }
 
+async function currentMainReport(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false) {
+  const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+  const report = await tx.get<ReadyReport>('report', ticketId)
+  const assignment = await tx.get<Assignment>('assignment', ticketId)
+  const intent = await tx.get<Work['intent']>('intent', ticketId)
+  return ticket?.id === ticketId && ticket.instanceId === tx.instanceId && !ticket.constraint
+    && (ticket.state === 'open' || allowEnded && ticket.state === 'ended')
+    && report?.id === reportId && report.ticketId === ticketId && report.kind === 'ready' && report.directionVersion === ticket.directionVersion
+    && assignment?.ticketId === ticketId && report.assignmentId === assignment.id
+    && intent?.ticketId === ticketId && intent.state === 'ready' && intent.reason === 'ready-report'
+}
+
 /** Resolve only a completed Main reply for this exact current work result. */
 export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: string, allowEnded = false): Promise<MainResultReply | undefined> {
-  const link = await tx.get<{ workBriefId: string; workItemId?: string }>('work-ticket', ticketId)
-  if (!link) return undefined
-  const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
-  const report = await tx.get<{ id: string; assignmentId: string; directionVersion: number }>('report', ticketId)
-  const assignment = await tx.get<{ id: string }>('assignment', ticketId)
-  const intent = await tx.get<Work['intent']>('intent', ticketId)
-  if ((ticket?.state !== 'open' && !(allowEnded && ticket?.state === 'ended')) || ticket.constraint
-    || report?.id !== reportId || report.assignmentId !== assignment?.id
-    || report.directionVersion !== ticket.directionVersion || intent?.state !== 'ready' || intent.reason !== 'ready-report') return undefined
+  const link = await tx.get<{ workBriefId: string; workItemId?: string; ticketId?: string }>('work-ticket', ticketId)
+  if (!link || link.ticketId !== undefined && link.ticketId !== ticketId || !await currentMainReport(tx, ticketId, reportId, allowEnded)) return undefined
   const brief = await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
   const itemId = link.workItemId ?? link.workBriefId
   const update = await tx.get<MainWorkUpdate>('work-update-head', itemId)
   const notification = update && await tx.get<MainWorkNotification>('work-update', update.id)
-  const state = await tx.get<{ mainId: string }>('main-state', 'main')
-  if (!brief || !state || brief.mainId !== state.mainId || !update || !notification || notification.mainId !== brief.mainId
-    || notification.receipt.ticketId !== ticketId || notification.update.workItemId !== link.workItemId
-    || notification.outcome?.status !== 'success' || notification.outcome.ticketId !== ticketId
-    || notification.outcome.reportId !== reportId) return undefined
-  const command = await tx.get<{ state: string; messageId: string; sequence?: number; replyDigest?: string }>('main-update-command', update.id)
-  if (command?.state !== 'completed' || !Number.isSafeInteger(command.sequence) || command.sequence! < 1) return undefined
-  const message = await tx.get<{ id: string; role: string; status: string; text: string;
-    replyFrom?: { sessionId: string; messageId: string } }>('main-message',
-    String(command.sequence).padStart(16, '0'))
-  if (message?.id !== `reply:${command.messageId}` || message.role !== 'main' || message.status !== 'completed') return undefined
-  if (command.replyDigest && message.replyFrom?.messageId === command.messageId) {
-    return { ...message.replyFrom, digest: command.replyDigest }
+  if (!brief || brief.id !== link.workBriefId || brief.instanceId !== tx.instanceId || !update || !notification
+    || notification.mainId !== brief.mainId || notification.update.id !== update.id || update.status !== 'success'
+    || notification.update.status !== 'success' || notification.receipt.status !== 'accepted'
+    || notification.outcome?.status !== 'success' || notification.outcome.reportId !== reportId) return undefined
+  for (const fact of [update, notification.update, notification.receipt, notification.outcome]) {
+    if (fact.ticketId !== ticketId || fact.workBriefId !== brief.id || (fact.workItemId ?? fact.workBriefId) !== itemId) return undefined
   }
-  return message.text.trim() ? { text: message.text } : undefined
+  return completedMainUpdateReply(tx, brief, update.id)
 }
 export interface MainWorkCardBrief extends MainWorkIntent {
   id: string
@@ -1066,15 +1066,10 @@ export class WorkDelegation {
 
   private async isCurrent(notification: MainWorkNotification, transaction?: AsyncTx) {
     if (notification.outcome?.status !== 'success') return true
-    if (!notification.receipt.ticketId) return false
-    const check = async (tx: AsyncTx) => {
-      const ticket = await tx.get<Work['ticket']>('ticket', notification.receipt.ticketId!)
-      const report = await tx.get<{ id: string; assignmentId: string }>('report', notification.receipt.ticketId!)
-      const assignment = await tx.get<{ id: string }>('assignment', notification.receipt.ticketId!)
-      const intent = await tx.get<Work['intent']>('intent', notification.receipt.ticketId!)
-      return !!ticket && !ticket.constraint && !!report && report.id === notification.outcome!.reportId
-        && report.assignmentId === assignment?.id && intent?.state === 'ready' && intent.reason === 'ready-report'
-    }
+    const { ticketId } = notification.receipt
+    const { reportId } = notification.outcome
+    if (!ticketId || !reportId) return false
+    const check = (tx: AsyncTx) => currentMainReport(tx, ticketId, reportId)
     if (transaction) return check(transaction)
     return this.options.storage.transaction(this.options.instanceId, check)
   }
@@ -1089,10 +1084,10 @@ export class WorkDelegation {
     })
     if (!source) return
     const snapshot = await this.options.readTicket(ticketId)
-    const outcome = this.outcome(source.brief.id, source.item.id, snapshot)
     const followUps = await this.options.storage.transaction(this.options.instanceId,
       transaction => this.followUpsForItem(transaction, source.item))
     const latestFollowUp = followUps.at(-1)
+    const outcome = this.outcome(source.brief.id, source.item.id, snapshot, latestFollowUp)
     if (!outcome && latestFollowUp?.status !== 'handed-back') return
     let receipt = await this.itemReceipt(source.item.id)
       ?? await this.options.storage.transaction(this.options.instanceId, tx => tx.get<MainWorkReceipt>('work-receipt', source.brief.id))
@@ -1165,12 +1160,7 @@ export class WorkDelegation {
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       const id = this.updateId(brief.id, item.id, receipt, outcome, followUps)
       if (await tx.get('work-update', id)) return
-      if (outcome?.status === 'success') {
-        const ticket = await tx.get<Work['ticket']>('ticket', outcome.ticketId)
-        const report = await tx.get<{ id: string; assignmentId: string }>('report', outcome.ticketId)
-        const assignment = await tx.get<{ id: string }>('assignment', outcome.ticketId)
-        if (!ticket || ticket.constraint || !report || report.id !== outcome.reportId || report.assignmentId !== assignment?.id) return
-      }
+      if (outcome?.status === 'success' && (!outcome.reportId || !await currentMainReport(tx, outcome.ticketId, outcome.reportId))) return
       const latestFollowUp = followUps.at(-1)
       const followUpHandback = latestFollowUp?.status === 'handed-back'
       const status = outcome?.status ?? (followUpHandback ? 'waiting' : receipt.status)
@@ -1654,11 +1644,11 @@ export class WorkDelegation {
     if (!receipt.ticketId) return { brief: cardBrief, receipt, status: receipt.status,
       ...(projection.update ? { update: projection.update } : {}), ...followUps }
     const snapshot = await this.options.readTicket(receipt.ticketId)
-    const current = this.outcome(brief.id, item.id, snapshot)
+    const latestFollowUp = projection.followUps.at(-1)
+    const current = this.outcome(brief.id, item.id, snapshot, latestFollowUp)
     const persisted = !!current && projection.outcome?.status === current.status && projection.outcome.reportId === current.reportId
     const outcome = persisted ? projection.outcome : current
     const update = !current ? projection.update : persisted ? projection.update : undefined
-    const latestFollowUp = projection.followUps.at(-1)
     const snapshotStatus = this.status(snapshot)
     const authoritative = ['stopped', 'waiting', 'blocked', 'unknown'].includes(snapshotStatus)
     const status = authoritative ? snapshotStatus
@@ -1689,9 +1679,12 @@ export class WorkDelegation {
     return snapshot.status
   }
 
-  private outcome(workBriefId: string, workItemId: string, snapshot: MainWorkTicketSnapshot): MainWorkOutcome | undefined {
+  private outcome(workBriefId: string, workItemId: string, snapshot: MainWorkTicketSnapshot,
+    latestFollowUp?: MainWorkFollowUpView): MainWorkOutcome | undefined {
     const report = snapshot.report
     const status = this.status(snapshot)
+    if (status === 'success' && latestFollowUp?.status === 'handed-back'
+      && latestFollowUp.directionVersion === snapshot.control?.ticketVersion) return undefined
     if (report && status === 'success') return { version: 1, workBriefId, workItemId, ticketId: snapshot.ticketId, status: 'success',
       summary: report.result.slice(0, 2048), evidence: report.evidence.slice(0, 2048),
       artifacts: report.artifacts.slice(0, 10).map(({ path, bytes, sha256, reference }) => ({ path, bytes, sha256, ...(reference === undefined ? {} : { reference }) })),
