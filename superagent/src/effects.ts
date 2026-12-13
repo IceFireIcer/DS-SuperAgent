@@ -27,7 +27,11 @@ export type EffectResult = { type: 'success' } | { type: 'transient' | 'permanen
 export interface EffectHandler {
   execute(effect: Effect, context: { idempotencyKey: string; signal: AbortSignal }): Promise<EffectResult>
   reconcile?(effect: Effect, context: { idempotencyKey: string; signal: AbortSignal }): Promise<EffectResult>
-  batch?: { maxSize: number; execute(effects: Effect[], context: { signal: AbortSignal }): Promise<EffectResult[]> }
+  batch?: {
+    maxSize: number
+    key?(transaction: AsyncTx, effect: Effect): Promise<string | undefined>
+    execute(effects: Effect[], context: { signal: AbortSignal }): Promise<EffectResult[]>
+  }
 }
 export interface EffectsOptions {
   handlers?: Partial<Record<EffectStream, EffectHandler>>
@@ -362,8 +366,11 @@ export class Effects {
       const first = await this.claim(transaction, queueKey)
       if (!first) return undefined
       const batch = [first]
-      const batched = first.state !== 'unknown' && Boolean(this.handlers[first.stream]?.batch)
-      const limit = batched ? this.handlers[first.stream]!.batch!.maxSize : 1
+      const adapter = this.handlers[first.stream]?.batch
+      if (!adapter || first.state === 'unknown') return batch
+      const key = await adapter.key?.(transaction, first)
+      if (adapter.key && key === undefined) return batch
+      const limit = adapter.maxSize
       const batchKeys = new Set([first.queueKey])
       let cursor: string = first.queueKey
       for (let pageCount = 0; pageCount < 10 && batch.length < limit; pageCount++) {
@@ -371,8 +378,8 @@ export class Effects {
         for (const entry of page.items) {
           const candidate = entry.value
           if (candidate.stream !== first.stream || candidate.state === 'failed') continue
-          if (!batched && candidate.scope !== first.scope) continue
           if (candidate.state !== 'pending') return batch
+          if (adapter.key && await adapter.key(transaction, candidate) !== key) return batch
           const claimed = await this.claim(transaction, entry.id, batchKeys)
           if (!claimed) return batch
           batch.push(claimed); batchKeys.add(claimed.queueKey)

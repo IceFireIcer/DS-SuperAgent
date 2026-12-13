@@ -857,12 +857,7 @@ export class WorkDelegation {
     const wrap = (handler: EffectHandler): EffectHandler => ({
       execute: (effect, context) => execute(effect, context, handler),
       reconcile: (effect, context) => execute(effect, context, { ...handler, execute: handler.reconcile ?? handler.execute }),
-      ...(handler.batch ? { batch: { maxSize: handler.batch.maxSize, execute: async (effects, context) => {
-        if (effects.some(effect => ['proactive-work', 'main-source-handoff', 'main-work-brief', 'main-work-update', 'work-attention-answer']
-          .includes(String(effect.payload.type)))) {
-          return Promise.all(effects.map(effect => execute(effect,
-            { idempotencyKey: JSON.stringify([effect.id, effect.generation]), signal: context.signal }, handler)))
-        }
+      ...(handler.batch ? { batch: { ...handler.batch, execute: async (effects, context) => {
         const results = await handler.batch!.execute(effects, context)
         return Promise.all(results.map(async (result, index) => {
           const ticketId = effects[index]?.payload.ticketId

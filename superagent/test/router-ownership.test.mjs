@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
@@ -31,12 +32,12 @@ function respond(options) {
   return textResponse('Done.')
 }
 
-async function openEngine(directory, binding = source) {
+async function openEngine(directory, binding = source, model = respond) {
   const root = join(directory, 'workspace')
   const environment = await LocalEnvironment.open({ instanceId, id: 'product-workspace', root,
     allowedActorIds: ['alice'], permissions: ['read', 'write'], commands: {} })
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
-  const native = await nativeContext(join(directory, 'sessions'), respond)
+  const native = await nativeContext(join(directory, 'sessions'), model)
   const sessions = new NativeSessions(native, { mainCwd: root, main: { provider: 'mock', model: 'main' },
     router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   const engine = new Engine(storage, instanceId, binding, { retryDelayMs: 1 }, sessions, [environment])
@@ -60,17 +61,54 @@ test('source requests from different authors stay outside the open Main and in s
   const { engine, standaloneRouter } = runtime
   const { conversationId } = await engine.createMainConversation({ instanceId })
   const selected = await engine.openMain({ instanceId, conversationId })
+  const tickets = []
   for (const authorId of ['alice', 'bob']) {
     const address = { objectId: `object-${authorId}`, threadId: 'room' }
     const received = await engine.receiveSource({ ...address, commandId: `receive-${authorId}`, type: 'created', version: '1',
-      authorId, text: `Create note-${authorId}.txt` })
-    await engine.acceptSource({ ...address, commandId: `accept-${authorId}`, expectedEventId: received.eventId })
+      authorId, text: 'Create note-room.txt' })
+    const receipt = await engine.acceptSource({ ...address, commandId: `accept-${authorId}`, expectedEventId: received.eventId })
+    tickets.push(receipt.ticketId)
   }
   await engine.effects.drain()
   const inputs = await routerInputs(engine, standaloneRouter)
-  assert.deepEqual(inputs.map(text => text.match(/note-\w+\.txt/gu)).sort(), [['note-alice.txt'], ['note-bob.txt']])
+  assert.deepEqual(inputs.map(text => tickets.filter(id => text.includes(id))).sort(), tickets.map(id => [id]).sort())
   assert.deepEqual((await engine.getMainConversation({ instanceId, conversationId })).works, [])
   await assert.rejects(engine.getSessionHistory(selected.routerSessionId), { code: 'NOT_FOUND' })
+})
+
+test('a delayed dispatch cannot hold another Main’s completed receipt', { timeout: 20000 }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-receipt-'))
+  await mkdir(join(directory, 'workspace'))
+  const delayed = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const runtime = await openEngine(directory, source, async function* (options) {
+    if (options.model === 'router' && !completedToolCount(options) && lastUserText(options).includes('Accepted original request:')
+      && lastUserText(options).includes('note-slow.txt')) {
+      delayed.resolve()
+      await release.promise
+    }
+    yield* respond(options)
+  })
+  const { engine } = runtime
+  context.after(async () => { release.resolve(); await runtime.close(); await rm(directory, { recursive: true, force: true }) })
+  const first = await engine.openMain({ instanceId })
+  const second = (await engine.createMainConversation({ instanceId })).binding
+  for (const [owner, name] of [[first, 'fast'], [second, 'slow']]) {
+    await engine.sendMainMessage({ instanceId, conversationId: owner.conversationId, commandId: name, text: `Create note-${name}.txt` })
+  }
+  await engine.effects.drain()
+  const { works } = await engine.getMainConversation({ instanceId })
+  const notice = (await engine.effects.list()).items.find(effect => effect.payload.type === 'request-accepted'
+    && effect.payload.ticketId === works[0].receipt.ticketId)
+  const running = engine.effects.drain()
+  try {
+    await delayed.promise
+    const receipt = () => engine.effects.receipt(notice.id, notice.generation)
+    const deadline = Date.now() + 3000
+    while ((await receipt()).state !== 'done' && Date.now() < deadline) await delay(20)
+    const settled = await receipt()
+    assert.equal(settled.state, 'done', settled.reason)
+  } finally { release.resolve(); await running }
 })
 
 test('accepted work keeps its Router when another Main is open at restart and dispatch', { timeout: 45000 }, async context => {
@@ -107,8 +145,8 @@ test('accepted work keeps its Router when another Main is open at restart and di
     const history = await engine.getMainConversation(address)
     assert.equal(history.routerSessionId, routerSessionId)
     const inputs = await routerInputs(engine, routerSessionId)
-    const dispatch = inputs.filter(text => text.includes('Accepted original request:')).join('\n')
-    return [...new Set(dispatch.match(/note-\w+\.txt/gu))].sort()
+    const dispatches = inputs.filter(text => text.includes('Accepted original request:'))
+    return dispatches.map(text => text.match(/note-\w+\.txt/u)?.[0])
   }))
   assert.deepEqual(dispatches, [['note-0.txt'], ['note-1.txt'], ['note-2.txt']])
   await engine.openMain(owners[1].address)

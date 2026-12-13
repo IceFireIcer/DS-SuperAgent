@@ -168,7 +168,7 @@ test('a Router batch keeps the configuration captured at its request boundary', 
     const user = options.messages.filter(message => message.role === 'user').at(-1)
     const text = user.content.map(block => block.text ?? '').join('')
     const results = options.messages.slice(options.messages.lastIndexOf(user) + 1).filter(message => message.role === 'tool')
-    if (!results.length && text.includes('Snapshot alpha.') && text.includes('Snapshot beta.')) {
+    if (!results.length && text.includes(alpha.ticketId) && text.includes(beta.ticketId)) {
       entered()
       await gate
     }
@@ -179,8 +179,8 @@ test('a Router batch keeps the configuration captured at its request boundary', 
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }, { retryDelayMs: 1 }, sessions)
-  const alpha = await engine.submit({ commandId: 'snapshot-alpha', eventId: 'snapshot-alpha', text: 'Snapshot alpha.' })
-  const beta = await engine.submit({ commandId: 'snapshot-beta', eventId: 'snapshot-beta', text: 'Snapshot beta.' })
+  const alpha = await engine.submit({ commandId: 'snapshot-alpha', eventId: 'snapshot-alpha', text: 'Snapshot this workspace.' })
+  const beta = await engine.submit({ commandId: 'snapshot-beta', eventId: 'snapshot-beta', text: 'Snapshot this workspace.' })
   const running = engine.effects.drain()
   await started
   const current = await engine.getRoleConfig()
@@ -231,8 +231,8 @@ test('a batched Router notice applies the current role configuration and records
     roles: { ...before.roles, router: { ...before.roles.router, model: { provider: 'mock', model: 'router-custom' },
       instructions: 'Use the current batch role. {{goal}}' } } })
   assert.equal(changed.revision, before.revision + 1)
-  const alpha = await engine.submit({ commandId: 'batch-alpha', eventId: 'batch-alpha', text: 'Request alpha.' })
-  const beta = await engine.submit({ commandId: 'batch-beta', eventId: 'batch-beta', text: 'Request beta.' })
+  const alpha = await engine.submit({ commandId: 'batch-alpha', eventId: 'batch-alpha', text: 'Check this workspace.' })
+  const beta = await engine.submit({ commandId: 'batch-beta', eventId: 'batch-beta', text: 'Check this workspace.' })
   release()
   await running
   for (let index = 0; index < 5; index++) await engine.effects.drain()
@@ -266,7 +266,7 @@ for (const partial of [false, true]) test(`Engine notices share the next busy Ro
       turns.push(text)
       if (text.includes('Hold the Router.')) { entered(); await gate }
     }
-    if (partial && text.includes('Request alpha.') && text.includes('Request beta.') && results.length === 1) { yield* textResponse('Only the first notice was handled.'); return }
+    if (partial && results.length === 1 && options.tools.length === 2) { yield* textResponse('Only the first notice was handled.'); return }
     const tool = options.tools[results.length]
     if (tool) yield* toolResponse(tool.name, {}, `call-${results.length}`)
     else yield* textResponse('Assigned.')
@@ -277,14 +277,14 @@ for (const partial of [false, true]) test(`Engine notices share the next busy Ro
   await engine.submit({ commandId: 'hold', eventId: 'hold', text: 'Hold the Router.' })
   const running = engine.effects.drain()
   await started
-  const alpha = await engine.submit({ commandId: 'alpha', eventId: 'alpha', text: 'Request alpha.' })
-  const beta = await engine.submit({ commandId: 'beta', eventId: 'beta', text: 'Request beta.' })
+  const alpha = await engine.submit({ commandId: 'alpha', eventId: 'alpha', text: 'Check this workspace.' })
+  const beta = await engine.submit({ commandId: 'beta', eventId: 'beta', text: 'Check this workspace.' })
   const notices = (await engine.effects.list()).items.filter(effect => effect.stream === 'notice' && [alpha.ticketId, beta.ticketId].includes(effect.payload.ticketId))
   assert.equal(notices.length, 2)
   release()
   await running
   for (let index = 0; index < 5; index++) await engine.effects.drain()
-  assert.ok(turns.some(text => text.includes('Request alpha.') && text.includes('Request beta.')), JSON.stringify(turns))
+  assert.ok(turns.some(text => text.includes(alpha.ticketId) && text.includes(beta.ticketId)), JSON.stringify(turns))
   if (partial) {
     assert.equal((await engine.effects.receipt(notices[0].id, notices[0].generation)).state, 'done')
     assert.equal((await engine.effects.receipt(notices[1].id, notices[1].generation)).state, 'pending')

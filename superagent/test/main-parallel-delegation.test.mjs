@@ -27,6 +27,7 @@ test('one Main request creates two independent work items and lets the fast one 
   await mkdir(root)
   const updates = []
   const roles = []
+  const dispatches = []
   let releaseBeta
   const betaReady = new Promise(resolve => { releaseBeta = resolve })
   const bothStarted = Promise.withResolvers()
@@ -57,6 +58,7 @@ test('one Main request creates two independent work items and lets the fast one 
       return
     }
     if (options.model === 'router') {
+      if (!calls && text.includes('Accepted original request:')) dispatches.push(text)
       yield* routerResponse(options)
       return
     }
@@ -146,6 +148,7 @@ test('one Main request creates two independent work items and lets the fast one 
   assert.deepEqual(new Set(tickets.map(work => work.mandate.scope)), new Set([
     'Prepare the alpha note.', 'Independently investigate the beta note.',
   ]))
+  assert.deepEqual(dispatches.map(text => tickets.filter(work => text.includes(work.ticket.id)).length), [1, 1])
   await until(async () => updates.filter(update => update.outcome?.status === 'success').length >= 2, 'two bounded Main result updates')
 })
 

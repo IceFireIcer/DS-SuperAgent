@@ -369,7 +369,8 @@ export class Execution {
           if (error instanceof CoreError && error.code === 'ROUTER_NOTICE_UNHANDLED') return { type: 'transient', reason: error.message }
           throw error
         }
-      }, batch: { maxSize: 7, execute: (effects, context) => this.routerBatch(effects, context.signal) } },
+      }, batch: { maxSize: 7, key: (transaction, effect) => this.routerBatchKey(transaction, effect),
+        execute: (effects, context) => this.routerBatch(effects, context.signal) } },
       relay: { execute: relay, reconcile: relay },
     }
   }
@@ -722,6 +723,17 @@ export class Execution {
     return this.blockEnvironmentHandoff(record, [{ code: 'handoff-recovery-failed', message }], 'recovered')
   }
 
+  private async routerBatchKey(transaction: AsyncTx, { payload }: Effect) {
+    if (payload.type !== 'request-accepted' && payload.type !== 'report-ready') return undefined
+    try {
+      const target = await this.routerNoticeTarget(transaction, String(payload.ticketId), payload.type === 'report-ready')
+      return target?.routerScope && JSON.stringify([target.sessionId, target.routerScope])
+    } catch (error) {
+      if (error instanceof CoreError && ['NOT_FOUND', 'INCOMPLETE_STATE'].includes(error.code)) return undefined
+      throw error
+    }
+  }
+
   private async routerNoticeTarget(transaction: AsyncTx, ticketId: string, ready: boolean) {
     const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
     if (ticket?.constraint) return undefined
@@ -748,7 +760,8 @@ export class Execution {
     if (!mandate || decision?.triggerId !== trigger.id) return undefined
     return canonicalJson({
       instanceId: this.instanceId, mainId: brief?.mainId ?? null, authorization: brief?.authorization ?? null,
-      strength: mandate.strength, policyVersion: decision.policyVersion, configurationRevision: brief?.configurationRevision ?? null,
+      scope: mandate.scope, strength: mandate.strength, policyVersion: decision.policyVersion,
+      configurationRevision: brief?.configurationRevision ?? null,
       source: trigger.source, threadId: trigger.threadId ?? null, author: event ? [event.authorKind, event.authorId] : null,
       handoff: brief?.sourceHandoffId ?? trigger.deliveryOrigin?.sourceEventId ?? null,
       environmentId: trigger.environmentId ?? null, target: trigger.target ?? null, capabilities: trigger.capabilities ?? [],
