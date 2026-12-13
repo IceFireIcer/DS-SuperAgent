@@ -152,6 +152,14 @@ test('remote-only waits with selection evidence and retries by command when an e
   const afterWake = await engine.conversation(receipt.ticketId)
   assert.deepEqual(afterWake.assignments, [])
   assert.equal(afterWake.reason, 'environment-waiting')
+  const routerHistory = await engine.getSessionHistory(sessions.routerSessionId, { limit: 100 })
+  const staleNotice = await storage.transaction('private', transaction => engine.effects.enqueue(transaction, {
+    key: 'stale-router-dispatch', stream: 'notice', scope: `router:${receipt.ticketId}`,
+    payload: { type: 'request-accepted', ticketId: receipt.ticketId, triggerId: receipt.triggerId },
+  }))
+  await engine.effects.drain()
+  assert.equal((await engine.effects.receipt(staleNotice.id, staleNotice.generation)).state, 'done')
+  assert.deepEqual((await engine.getSessionHistory(sessions.routerSessionId, { limit: 100 })).events, routerHistory.events)
   const foreign = new core.Engine(storage, 'private', { sourceInstanceId: 'other', actorId: 'user', allowedActorIds: ['user'] },
     {}, sessions, [local, remote])
   await assert.rejects(foreign.getExecutionSelection(receipt.ticketId), { code: 'SOURCE_NOT_AUTHORIZED' })

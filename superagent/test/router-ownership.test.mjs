@@ -41,17 +41,107 @@ async function openEngine(directory, binding = source, model = respond) {
   const sessions = new NativeSessions(native, { mainCwd: root, main: { provider: 'mock', model: 'main' },
     router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   const engine = new Engine(storage, instanceId, binding, { retryDelayMs: 1 }, sessions, [environment])
-  return { engine, standaloneRouter: sessions.routerSessionId, async close() {
+  return { engine, storage, standaloneRouter: sessions.routerSessionId, async close() {
     await engine.effects.stop(); await engine.shutdown(); await sessions.close()
     await native.fiber.dispose(); await storage.close(); await environment.close()
   } }
 }
 
 async function routerInputs(engine, sessionId) {
+  return (await routerEvents(engine, sessionId)).map(event => event.data.content.filter(block => block.type === 'text').map(block => block.text).join(''))
+}
+
+async function routerEvents(engine, sessionId) {
   const { events } = await engine.getSessionHistory(sessionId, { limit: 100 })
   return events.filter(event => event.type === 'user/message')
-    .map(event => event.data.content.filter(block => block.type === 'text').map(block => block.text).join(''))
 }
+
+async function restartableHost(context, model = respond) {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-recovery-'))
+  await mkdir(join(directory, 'workspace'))
+  let runtime
+  context.after(async () => { await runtime?.close(); await rm(directory, { recursive: true, force: true }) })
+  async function restart() {
+    await runtime?.close()
+    runtime = await openEngine(directory, source, model)
+    await runtime.engine.acquireHost({ initializeMain: true })
+    return { ...runtime, restart }
+  }
+  return restart()
+}
+
+async function interruptSettlement({ engine, storage }, isTarget) {
+  const transaction = storage.transaction.bind(storage)
+  let interrupted
+  storage.transaction = (instance, operation) => transaction(instance, tx => operation({ ...tx,
+    async remove(kind, key) {
+      const current = kind === 'effect' ? await tx.get(kind, key) : undefined
+      if (current && isTarget(current)) {
+        interrupted = current
+        throw new Error('Interrupted before settlement')
+      }
+      return tx.remove(kind, key)
+    },
+  }))
+  try { await assert.rejects(engine.effects.resume(), /Interrupted before settlement/u) }
+  finally { storage.transaction = transaction }
+  assert.ok(interrupted, 'the target effect reached its external side effect before settlement')
+  await storage.transaction(instanceId, async tx => {
+    const claim = await tx.get('effect', interrupted.queueKey)
+    assert.equal(claim.state, 'running')
+    await tx.replace('effect', interrupted.queueKey, { ...claim, leaseUntil: 0, availableAt: 0 })
+  })
+  return interrupted
+}
+
+test('restart reconciles committed dispatch and delivery before consuming the next Main input', { timeout: 30000 }, async context => {
+  const first = await restartableHost(context)
+  const address = { instanceId }
+  const command = { ...address, commandId: 'original', text: 'Create note-original.txt' }
+  const { routerSessionId } = await first.engine.openMain(address)
+  await first.engine.sendMainMessage(command)
+  const brief = (await first.engine.effects.list()).items.find(effect => effect.payload.type === 'main-work-brief')
+  const second = await first.restart()
+  await second.engine.effects.drain()
+  const { works } = await second.engine.getMainConversation(address)
+  assert.equal(works[0].receipt.status, 'accepted')
+  assert.equal(works[0].outcome, undefined)
+  const ticketId = works[0].receipt.ticketId
+  const dispatch = (await second.engine.effects.list()).items.find(effect => effect.payload.type === 'request-accepted')
+  assert.ok(brief.queueKey < dispatch.queueKey)
+  assert.equal((await second.engine.effects.receipt(brief.id, brief.generation)).state, 'done')
+  const third = await second.restart()
+  assert.equal((await third.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'pending')
+  assert.equal((await routerInputs(third.engine, routerSessionId)).some(text => text.includes('Accepted original request:')), false)
+  const interruptedDispatch = await interruptSettlement(third, current => current.id === dispatch.id)
+  const fourth = await third.restart()
+  await fourth.engine.effects.drain()
+  assert.equal((await fourth.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'done')
+  const dispatchEvents = (await routerEvents(fourth.engine, routerSessionId)).filter(event =>
+    event.data.content.some(block => block.type === 'text' && block.text.includes('Accepted original request:')))
+  assert.equal(dispatchEvents.length, 1)
+  assert.equal(dispatchEvents[0].data.id, `router-notice:${dispatch.id}:${dispatch.generation}:${interruptedDispatch.attempts}`)
+  const report = await interruptSettlement(fourth, current => current.payload.type === 'report-ready' && current.payload.ticketId === ticketId)
+  assert.ok(dispatch.queueKey < report.queueKey)
+  const { engine } = await fourth.restart()
+  await engine.effects.resume()
+  assert.equal((await engine.effects.receipt(report.id, report.generation)).state, 'done')
+  const reportEvents = (await routerEvents(engine, routerSessionId)).filter(event =>
+    event.data.content.some(block => block.type === 'text' && block.text.includes('Ready report:')))
+  assert.equal(reportEvents.length, 1)
+  assert.equal(reportEvents[0].data.id, `router-notice:${report.id}:${report.generation}:${report.attempts}`)
+  assert.deepEqual((await engine.getTicketDeliveries(ticketId)).filter(item => item.purpose === 'result').map(item => item.reportId),
+    [report.payload.reportId])
+  await engine.sendMainMessage(command)
+  await engine.sendMainMessage({ ...address, commandId: 'later', text: 'Create note-later.txt' })
+  await engine.effects.resume()
+  const history = await engine.getMainConversation(address)
+  assert.equal(history.works.length, 2)
+  assert.deepEqual(history.messages.filter(message => message.role === 'user').map(message => message.text),
+    [command.text, 'Create note-later.txt'])
+  assert.equal(new Set(history.works.map(work => work.receipt.ticketId)).size, 2)
+  assert.deepEqual(history.works.map(work => work.outcome?.summary).sort(), ['Verified note-later.txt', 'Verified note-original.txt'])
+})
 
 test('source requests from different authors stay outside the open Main and in separate turns', async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-source-router-'))

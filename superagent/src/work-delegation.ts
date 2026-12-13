@@ -698,13 +698,10 @@ export class WorkDelegation {
       return stored
     })
     const priorSplit = await this.readSplit(workBriefId)
-    if (!priorSplit) {
-      const existing = await this.options.storage.transaction(this.options.instanceId, tx => tx.get<MainWorkReceipt>('work-receipt', workBriefId))
-      if (existing?.status === 'accepted' || existing?.status === 'rejected') {
-        await this.publishUpdate(brief, this.legacyItem(brief), existing)
-        return
-      }
-    } else if ((await Promise.all(priorSplit.items.map(item => this.itemReceipt(item.id)))).every(receipt => receipt?.status !== 'routing')) {
+    if (priorSplit) return this.establishPlan(brief, priorSplit.items, signal)
+    const existing = await this.itemReceipt(workBriefId)
+    if (existing?.status === 'accepted' || existing?.status === 'rejected') {
+      await this.publishUpdate(brief, this.legacyItem(brief), existing)
       return
     }
 
@@ -713,13 +710,9 @@ export class WorkDelegation {
       ...(brief.attachments?.length ? { attachments: brief.attachments.map(({ id, asset, image }) => ({
         id, name: asset.name, kind: image ? 'image' : 'file',
       })) } : {}),
-      ...(priorSplit ? { requestedItems: priorSplit.items.map(({ goal, constraints, acceptanceCriteria, attachmentIds }) => ({
-        goal, constraints, acceptanceCriteria, ...(attachmentIds === undefined ? {} : { attachmentIds }),
-      })) } : {}),
     }
-    const planInstruction = priorSplit ? 'Reuse the saved plan in requestedItems exactly to establish only the missing Tickets.'
-      : brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
-        : 'Decide the independent work items for this versioned Main WorkBrief.'
+    const planInstruction = brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
+      : 'Decide the independent work items for this versioned Main WorkBrief.'
     const tool: NativeTool = {
       name: 'establish_work_plan',
       description: 'Establish each missing Ticket for this authorized WorkBrief. Each item gets a durable Engine identity, Mandate, acceptance criteria and delivery. Repeating the same plan reuses it. A different plan for this brief is a target conflict.',
@@ -739,11 +732,7 @@ export class WorkDelegation {
       execute: async (args, callSignal) => {
         callSignal.throwIfAborted()
         const decision = await this.persistSplit(brief, workIntents(args.items, 'Router work item'))
-        for (const item of decision.items) {
-          const receipt = await this.itemReceipt(item.id)
-          if (receipt?.status !== 'routing') continue
-          await this.establishItem(decision.brief, item, callSignal)
-        }
+        await this.establishPlan(decision.brief, decision.items, callSignal)
         return JSON.stringify(await this.plan(brief.mainId, brief.id))
       },
     }
@@ -944,6 +933,17 @@ export class WorkDelegation {
     })
   }
 
+  private async establishPlan(brief: MainWorkBrief, items: MainWorkItem[], signal: AbortSignal) {
+    for (const item of items) {
+      const receipt = await this.itemReceipt(item.id)
+      if (!receipt || receipt.workBriefId !== brief.id || receipt.workItemId !== item.id || item.workBriefId !== brief.id) {
+        throw new CoreError('INCOMPLETE_STATE', 'The saved plan has no matching work item receipt.')
+      }
+      if (receipt.status === 'routing') await this.establishItem(brief, item, signal)
+      else await this.publishUpdate(brief, item, receipt)
+    }
+  }
+
   private async establishItem(brief: MainWorkBrief, item: MainWorkItem, signal: AbortSignal) {
     signal.throwIfAborted()
     const existing = await this.options.storage.transaction(this.options.instanceId, tx => tx.get<{ ticketId: string }>('work-item-ticket', item.id))
@@ -967,8 +967,10 @@ export class WorkDelegation {
       const reason = error instanceof CoreError ? error.code : 'WORK_REJECTED'
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'rejected', reason,
         nextStep: 'No Ticket was established for this item. Resolve the stated blocker before a new decision.', createdAt: this.now() }
-      await this.replaceItemReceipt(item, receipt)
-      await this.syncPlanReceiptByBrief(brief)
+      await this.options.storage.transaction(this.options.instanceId, async tx => {
+        await tx.replace('work-receipt', item.id, receipt)
+        await this.syncPlanReceiptByBriefIn(tx, brief)
+      })
       await this.publishUpdate(brief, item, receipt)
       return receipt
     }
@@ -1002,16 +1004,6 @@ export class WorkDelegation {
     })
     await this.publishUpdate(brief, item, receipt)
     return receipt
-  }
-
-  private async replaceItemReceipt(item: MainWorkItem, receipt: MainWorkReceipt) {
-    await this.options.storage.transaction(this.options.instanceId,
-      tx => tx.replace('work-receipt', item.id, receipt))
-  }
-
-  private async syncPlanReceiptByBrief(brief: MainWorkBrief) {
-    const { items } = await this.readPlan(brief.id)
-    await this.options.storage.transaction(this.options.instanceId, tx => this.syncPlanReceipt(tx, brief, items))
   }
 
   private async syncPlanReceiptByBriefIn(tx: AsyncTx, brief: MainWorkBrief) {
@@ -1160,6 +1152,7 @@ export class WorkDelegation {
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       const id = this.updateId(brief.id, item.id, receipt, outcome, followUps)
       if (await tx.get('work-update', id)) return
+      if (!outcome && !followUps.length && await tx.get('work-update-head', item.id)) return
       if (outcome?.status === 'success' && (!outcome.reportId || !await isCurrentMainReport(tx, outcome.ticketId, outcome.reportId))) return
       const latestFollowUp = followUps.at(-1)
       const followUpHandback = latestFollowUp?.status === 'handed-back'

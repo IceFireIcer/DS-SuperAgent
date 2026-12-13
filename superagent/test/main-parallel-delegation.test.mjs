@@ -343,7 +343,7 @@ test('a partial work-plan commit survives restart and fills only the missing ite
       return
     }
     if (options.model === 'router') {
-      if (changePlanOnRestart && calls === 0) {
+      if (changePlanOnRestart && calls === 0 && options.tools.some(tool => tool.name === 'establish_work_plan')) {
         changedPlanAttempted = true
         yield* toolResponse('establish_work_plan', {
           items: [
@@ -353,7 +353,7 @@ test('a partial work-plan commit survives restart and fills only the missing ite
         }, 'changed-plan')
         return
       }
-      if (changePlanOnRestart) {
+      if (changedPlanAttempted) {
         yield* textResponse('Recorded the existing plan conflict.')
         return
       }
@@ -436,10 +436,8 @@ test('a partial work-plan commit survives restart and fills only the missing ite
   }, 'the missing Ticket after restart')
   const recovered = await engine.getMainWorkPlan({ instanceId: 'personal', workBriefId: briefId })
   assert.equal(recovered.status, 'accepted')
-  if (changedPlanAttempted) {
-    assert.match(recovered.conflict.message, /different target decision|new Main request/iu)
-    assert.equal(recovered.conflict.attemptedItems.some(item => item.goal.includes('gamma')), true)
-  } else assert.equal(recovered.conflict, undefined)
+  assert.equal(changedPlanAttempted, false, 'the saved plan already authorizes the missing item')
+  assert.equal(recovered.conflict, undefined)
   assert.deepEqual(recovered.items.map(item => item.goal), partial.items.map(item => item.goal))
   assert.equal(recovered.items.find(item => item.id === firstItemId)?.ticketId, firstTicketId)
   assert.equal(recovered.items.find(item => item.id === missing.id)?.ticketId !== undefined, true)
