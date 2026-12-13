@@ -101,7 +101,7 @@ async function interruptSettlement({ engine, storage }, isTarget) {
   return interrupted
 }
 
-function watchReportReady({ engine, storage }, ticketId, onReport) {
+function watchReportReady({ storage }, ticketId, onReport) {
   const transaction = storage.transaction.bind(storage)
   storage.transaction = (instance, operation) => transaction(instance, currentTransaction => operation({ ...currentTransaction,
     async insert(kind, key, value) {
