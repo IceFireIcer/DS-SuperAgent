@@ -33,7 +33,7 @@ test('Router context pressure and output exhaustion change only its physical gen
   let native, storage, sessions, environment, engine
   const routerSessionIds = []
   const constraintTailMarker = 'HANDOFF_CONSTRAINT_TAIL_MUST_SURVIVE'
-  const longConstraints = `Use only the authorized local workspace. ${'Keep the active Assignment and authorization unchanged during handoff. '.repeat(9)}${constraintTailMarker}`
+  const longConstraints = `Use only the authorized local workspace. ${'Keep  the active Assignment and authorization unchanged during handoff. '.repeat(9)}${constraintTailMarker}`
   let handoffDispatches = 0
   let pressureTriggered = false
   native = await nativeContext(join(directory, 'sessions'), function* (options) {
@@ -163,6 +163,7 @@ test('Router context pressure and output exhaustion change only its physical gen
   assert.match(successorText, /Router context handoff/u)
   assert.match(successorText, /Keep the Worker build running/u)
   assert.match(successorText, /authorized local workspace/u)
+  assert.match(successorText, /Keep  the active Assignment/u)
   assert.match(successorText, new RegExp(constraintTailMarker, 'u'))
   assert.match(successorText, /start_command|Assignment/u)
 

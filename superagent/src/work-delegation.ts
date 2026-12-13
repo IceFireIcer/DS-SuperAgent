@@ -498,7 +498,7 @@ export async function clearRouterHandoffContext(storage: Storage, instanceId: st
 }
 
 function handoffText(value: string) {
-  return value.replace(/\s+/gu, ' ').trim()
+  return JSON.stringify(value)
 }
 
 function boundedText(value: unknown, label: string, maximum: number) {
@@ -749,7 +749,7 @@ export class WorkDelegation {
     const split = await transaction.get<MainWorkSplit>('work-split', brief.id)
     const lines = [
       `WorkBrief ${brief.id}; Main ${brief.mainId}; Main Session ${brief.mainSessionId}; message ${brief.mainMessageId}; source ${brief.sourceEventId ?? brief.evidence.id}.`,
-      `Authorization: ${brief.authorization.sourceInstanceId}/${brief.authorization.actorId}; target ${brief.target}; Environment ${brief.environmentId ?? 'default'}; capabilities ${(brief.capabilities ?? []).join(', ') || 'none'}; path grants ${handoffText((brief.pathGrants ?? []).map(grant => `${grant.operations.join('+')}:${grant.path}`).join('; ') || 'none')}.`,
+      `Authorization: ${brief.authorization.sourceInstanceId}/${brief.authorization.actorId}; target ${brief.target}; Environment ${brief.environmentId ?? 'default'}; capabilities ${(brief.capabilities ?? []).join(', ') || 'none'}; path grants ${canonicalJson(brief.pathGrants ?? [])}.`,
       `Goal: ${handoffText(brief.goal)}; constraints: ${handoffText(brief.constraints)}; acceptance: ${handoffText(brief.acceptanceCriteria)}.`,
       `Receipt: ${receipt?.status ?? 'missing'}; plan item order and stable IDs follow.`,
     ]
@@ -781,7 +781,7 @@ export class WorkDelegation {
         if (attention) lines.push(`    Attention ${attention.id} v${attention.sequence} ${attention.status}; question ${handoffText(attention.question)}; answer ${handoffText(attention.answerText ?? 'unanswered')}.`)
         if (stop) lines.push(`    Stop ${stop.id} ${stop.state}; reason ${handoffText(stop.reason)}; confirmed ${stop.cancellationConfirmedAt ?? 'pending'}.`)
         if (intent?.failure) lines.push(`    Failure ${intent.failure.code ?? 'unknown'}: ${handoffText(intent.failure.message)}; Assignment ${intent.failure.assignmentId}.`)
-        if (report) lines.push(`    Report ${report.id} ${report.kind}; result ${handoffText(report.result)}; evidence ${handoffText(report.evidence)}; artifacts ${handoffText(report.artifacts.map(artifact => artifact.path).join(', ') || 'none')}; Main update ${update?.id ?? 'not yet consumed'}.`)
+        if (report) lines.push(`    Report ${report.id} ${report.kind}; result ${handoffText(report.result)}; evidence ${handoffText(report.evidence)}; artifacts ${canonicalJson(report.artifacts.map(artifact => artifact.path))}; Main update ${update?.id ?? 'not yet consumed'}.`)
         else if (outcome) lines.push(`    Outcome ${outcome.status ?? 'unknown'}: ${handoffText(outcome.summary ?? '')}; evidence ${handoffText(outcome.evidence ?? '')}; updated ${outcome.updatedAt ?? 'unknown'}; Main update ${update?.id ?? 'not yet consumed'}.`)
       }
     }
