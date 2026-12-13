@@ -221,6 +221,90 @@ test('restart keeps an unlinked ordinary Ticket on its persisted Router Session'
   assert.equal((await second.engine.conversation(accepted.ticketId)).assignments.length, 1)
 })
 
+test('restart reconciles every notice consumed by one coalesced Router message', { timeout: 30000 }, async context => {
+  let releaseRouter = () => {}
+  let signalRouterStarted = () => {}
+  const routerGate = new Promise(resolve => { releaseRouter = resolve })
+  const routerStarted = new Promise(resolve => { signalRouterStarted = resolve })
+  let releaseBatch = () => {}
+  let signalBatchStarted = () => {}
+  const batchGate = new Promise(resolve => { releaseBatch = resolve })
+  const batchStarted = new Promise(resolve => { signalBatchStarted = resolve })
+  let signalNoticesQueued = () => {}
+  const noticesQueued = new Promise(resolve => { signalNoticesQueued = resolve })
+  context.after(() => { releaseRouter(); releaseBatch() })
+  let interruptBatch = true
+  let routerTurns = 0
+  const model = async function* (options) {
+    if (options.model === 'router' && lastUserText(options).includes('Block Router')) {
+      signalRouterStarted()
+      await routerGate
+      yield* textResponse('Router is unblocked.')
+      return
+    }
+    if (options.model === 'router' && options.tools.some(tool => tool.name.includes('assign_worker'))) {
+      routerTurns++
+      if (interruptBatch) {
+        interruptBatch = false
+        signalBatchStarted()
+        await batchGate
+        throw new Error('Simulated interruption after the coalesced Router message was persisted.')
+      }
+    }
+    yield* respond(options)
+  }
+  const first = await restartableHost(context, model)
+  first.engine.effects.setPaused(true)
+  const blocked = first.engine.sessions.run({ sessionId: first.standaloneRouter, role: 'router', text: 'Block Router until both notices are queued.', tools: [] })
+  await routerStarted
+  const accepted = await Promise.all(['batch-one', 'batch-two'].map(eventId => first.engine.submit({
+    commandId: eventId, eventId, text: 'Create note-batched.txt',
+  })))
+  const notices = (await first.engine.effects.list()).items.filter(effect => effect.payload.type === 'request-accepted')
+  assert.equal(notices.length, 2)
+  const sessions = first.engine.sessions
+  const originalRun = sessions.run
+  let queuedNotices = 0
+  sessions.run = request => {
+    const result = originalRun.call(sessions, request)
+    if (request.role === 'router' && request.text.startsWith('Accepted original request:')) {
+      queuedNotices++
+      if (queuedNotices === 2) signalNoticesQueued()
+    }
+    return result
+  }
+  first.engine.effects.setPaused(false)
+  await noticesQueued
+  sessions.run = originalRun
+  releaseRouter()
+  await blocked
+  await batchStarted
+  first.engine.effects.setPaused(true)
+  releaseBatch()
+  let firstInputs = []
+  let pendingReceipts = false
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await delay(10)
+    firstInputs = (await routerInputs(first.engine, first.standaloneRouter)).filter(text => text.includes('Process these queued Router notifications together.'))
+    const receipts = await Promise.all(notices.map(effect => first.engine.effects.receipt(effect.id, effect.generation)))
+    if (firstInputs.length === 1 && receipts.every(receipt => receipt?.state === 'pending')) {
+      pendingReceipts = true
+      break
+    }
+  }
+  assert.equal(pendingReceipts, true)
+  const routerSessionId = first.standaloneRouter
+  assert.equal(firstInputs.length, 1)
+  for (const receipt of accepted) assert.ok(firstInputs[0].includes(receipt.ticketId))
+
+  const second = await first.restart()
+  await second.engine.effects.drain()
+  for (const effect of notices) assert.equal((await second.engine.effects.receipt(effect.id, effect.generation)).state, 'done')
+  assert.equal((await routerInputs(second.engine, routerSessionId)).filter(text => text.includes('Process these queued Router notifications together.')).length, 1)
+  assert.equal(routerTurns, 1)
+  for (const receipt of accepted) assert.equal((await second.engine.conversation(receipt.ticketId)).assignments.length, 1)
+})
+
 test('restart continues a persisted planning turn without repeating its initial instruction', { timeout: 30000 }, async context => {
   let interruptPlan = true
   const model = async function* (options) {

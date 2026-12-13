@@ -856,7 +856,13 @@ export class Execution {
   }
 
   private async reconcilePersistedRouterNotice(request: { sessionId: string; messageId: string; text: string; tools: NativeTool[] }, signal: AbortSignal) {
-    if (!(await this.sessions.hasMessage(request.sessionId, request.messageId)).found) return false
+    const events = await this.sessions.readSessionEvents(request.sessionId)
+    const persisted = events?.some(event => {
+      if (event.type !== 'user/message') return false
+      const message = event.data as { id?: string; content?: readonly { type: string; text?: string }[] }
+      return message.id === request.messageId || message.content?.some(block => block.type === 'text' && block.text?.includes(request.text))
+    })
+    if (!persisted) return false
     const tool = request.tools[0]
     if (!tool) throw new CoreError('INCOMPLETE_STATE', 'The persisted Router notice has no matching Engine action.')
     const args = tool.name === 'deliver_result'
