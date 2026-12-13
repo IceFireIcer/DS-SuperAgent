@@ -56,6 +56,12 @@ async function routerEvents(engine, sessionId) {
   return events.filter(event => event.type === 'user/message')
 }
 
+function successfulWorkUpdate(event) {
+  if (event.type !== 'user/message' || !Array.isArray(event.data.content)) return false
+  const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
+  return text.startsWith('[Work update]') && JSON.parse(text.split('\n').at(-1)).outcome?.status === 'success'
+}
+
 async function restartableHost(context, model = respond) {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-recovery-'))
   await mkdir(join(directory, 'workspace'))
@@ -141,6 +147,53 @@ test('restart reconciles committed dispatch and delivery before consuming the ne
     [command.text, 'Create note-later.txt'])
   assert.equal(new Set(history.works.map(work => work.receipt.ticketId)).size, 2)
   assert.deepEqual(history.works.map(work => work.outcome?.summary).sort(), ['Verified note-later.txt', 'Verified note-original.txt'])
+})
+
+test('a queued Main result update resumes after restart while another Main completes', { timeout: 45000 }, async context => {
+  const first = await restartableHost(context)
+  const address = await first.engine.openMain({ instanceId })
+  const other = (await first.engine.createMainConversation({ instanceId })).binding
+  const transaction = first.storage.transaction.bind(first.storage)
+  let deferredUpdate
+  first.storage.transaction = (instance, operation) => transaction(instance, tx => operation({ ...tx,
+    insert: async (kind, key, value) => {
+      if (kind === 'effect' && value.scope === `main:${address.mainId}` && value.payload.type === 'main-work-update') {
+        const notification = await tx.get('work-update', value.payload.updateId)
+        if (notification?.outcome?.status === 'success') {
+          deferredUpdate = { id: value.id, generation: value.generation, queueKey: key }
+          return tx.insert(kind, key, { ...value, availableAt: Date.now() + 60_000 })
+        }
+      }
+      return tx.insert(kind, key, value)
+    },
+  }))
+  await first.engine.sendMainMessage({ instanceId, conversationId: address.conversationId, commandId: 'deferred', text: 'Create note-deferred.txt' })
+  await first.engine.sendMainMessage({ instanceId, conversationId: other.conversationId, commandId: 'independent', text: 'Create note-independent.txt' })
+  await first.engine.effects.resume()
+  assert.ok(deferredUpdate)
+  assert.equal((await first.engine.effects.receipt(deferredUpdate.id, deferredUpdate.generation)).state, 'pending')
+  const firstHistory = await first.engine.getMainConversation({ instanceId, conversationId: address.conversationId })
+  const otherHistory = await first.engine.getMainConversation({ instanceId, conversationId: other.conversationId })
+  assert.equal(firstHistory.works[0].outcome?.summary, 'Verified note-deferred.txt')
+  assert.equal(otherHistory.works[0].outcome?.summary, 'Verified note-independent.txt')
+  assert.equal((await first.engine.getSessionHistory(address.mainSessionId, { limit: 100 })).events.filter(successfulWorkUpdate).length, 0)
+  first.storage.transaction = transaction
+
+  const { engine, storage } = await first.restart()
+  await storage.transaction(instanceId, async tx => {
+    const effect = await tx.get('effect', deferredUpdate.queueKey)
+    assert.equal(effect.state, 'pending')
+    await tx.replace('effect', deferredUpdate.queueKey, { ...effect, availableAt: 0 })
+  })
+  await engine.effects.resume()
+  assert.equal((await engine.effects.receipt(deferredUpdate.id, deferredUpdate.generation)).state, 'done',
+    JSON.stringify({ effects: await engine.effects.list(), status: await engine.effects.status() }))
+  const resumed = await engine.getMainConversation({ instanceId, conversationId: address.conversationId })
+  assert.deepEqual(resumed.messages.filter(message => message.text === 'Main confirmed: Verified note-deferred.txt').map(message => message.text),
+    ['Main confirmed: Verified note-deferred.txt'])
+  assert.equal((await engine.getSessionHistory(address.mainSessionId, { limit: 100 })).events.filter(successfulWorkUpdate).length, 1)
+  assert.equal((await engine.getMainConversation({ instanceId, conversationId: other.conversationId })).works[0].outcome?.summary,
+    'Verified note-independent.txt')
 })
 
 test('source requests from different authors stay outside the open Main and in separate turns', async context => {
