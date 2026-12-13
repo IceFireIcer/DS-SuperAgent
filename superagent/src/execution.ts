@@ -751,6 +751,10 @@ export class Execution {
     if (trigger.proactive) return undefined
     if (!ready && !await this.needsDispatch(transaction, ticketId, await transaction.get<Assignment>('assignment', ticketId))) return undefined
     const link = await transaction.get<{ workBriefId: string; ticketId?: string }>('work-ticket', ticketId)
+    const binding = await transaction.get<{ ticketId: string; sessionId: string }>('work-router-binding', ticketId)
+    if (binding && (binding.ticketId !== ticketId || !binding.sessionId)) {
+      throw new CoreError('INCOMPLETE_STATE', 'The Ticket has no verifiable Router binding.')
+    }
     if (ready && !link) return undefined
     const brief = link && await transaction.get<MainWorkBrief>('work-brief', link.workBriefId)
     if (link && (!brief || brief.id !== link.workBriefId || brief.instanceId !== this.instanceId || !brief.routerSessionId
@@ -758,7 +762,7 @@ export class Execution {
       throw new CoreError('INCOMPLETE_STATE', 'The Ticket has no verifiable Router binding.')
     }
     const routerScope = await this.routerNoticeScope(transaction, ticket, trigger, brief)
-    return { trigger, sessionId: brief?.routerSessionId ?? this.sessions.routerSessionId, routerScope }
+    return { trigger, sessionId: brief?.routerSessionId ?? binding?.sessionId ?? this.sessions.routerSessionId, routerScope }
   }
 
   private async routerNoticeScope(transaction: AsyncTx, ticket: Work['ticket'], trigger: Work['trigger'], brief?: MainWorkBrief) {

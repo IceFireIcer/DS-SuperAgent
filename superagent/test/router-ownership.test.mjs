@@ -189,6 +189,38 @@ test('restart reconciles a persisted Router notice before appending or dispatchi
   assert.equal(work.assignments.length, 1)
 })
 
+test('restart keeps an unlinked ordinary Ticket on its persisted Router Session', { timeout: 30000 }, async context => {
+  let interruptDispatch = true
+  let dispatchTurns = 0
+  const model = async function* (options) {
+    if (options.model === 'router' && options.tools.some(tool => tool.name.includes('assign_worker'))) {
+      dispatchTurns++
+      if (interruptDispatch) {
+        interruptDispatch = false
+        yield* textResponse('The dispatch was interrupted before its Engine action.')
+        return
+      }
+    }
+    yield* respond(options)
+  }
+  const first = await restartableHost(context, model)
+  const originalRouterSessionId = first.standaloneRouter
+  const accepted = await first.engine.submit({ commandId: 'direct-recovery', eventId: 'direct-recovery', text: 'Create note-direct.txt' })
+  await first.engine.effects.drain()
+  const dispatch = (await first.engine.effects.list()).items.find(effect => effect.payload.type === 'request-accepted')
+  assert.equal((await first.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'pending')
+  assert.equal((await routerInputs(first.engine, originalRouterSessionId)).filter(text => text.includes('Accepted original request:')).length, 1)
+
+  const second = await first.restart()
+  assert.notEqual(second.standaloneRouter, originalRouterSessionId)
+  await second.engine.effects.drain()
+  assert.equal((await second.engine.effects.receipt(dispatch.id, dispatch.generation)).state, 'done')
+  assert.equal((await routerInputs(second.engine, originalRouterSessionId)).filter(text => text.includes('Accepted original request:')).length, 1)
+  await assert.rejects(second.engine.getSessionHistory(second.standaloneRouter), { code: 'NOT_FOUND' })
+  assert.equal(dispatchTurns, 1)
+  assert.equal((await second.engine.conversation(accepted.ticketId)).assignments.length, 1)
+})
+
 test('restart continues a persisted planning turn without repeating its initial instruction', { timeout: 30000 }, async context => {
   let interruptPlan = true
   const model = async function* (options) {

@@ -918,6 +918,9 @@ export class Engine {
     await tx.insert('command', commandId, { fingerprint, receipt })
     await options.linkTicket?.(tx, receipt)
     if (options.proactive) return receipt
+    if (!options.linkTicket && this.sessions) {
+      await tx.insert('work-router-binding', ticketId, { ticketId, sessionId: this.sessions.routerSessionId })
+    }
     await this.effects.enqueue(tx, { key: ticketId, stream: 'notice', scope: `router:${ticketId}`,
       payload: { type: 'request-accepted', ticketId, triggerId } })
     const deliveryId = `${ticketId}:acknowledgement`
