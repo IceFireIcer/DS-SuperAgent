@@ -1089,8 +1089,12 @@ export class Execution {
     if (request.assignmentId && gate.assignment?.id !== request.assignmentId) return 'skipped' as const
     if (gate.input?.ticketId === ticketId && gate.input.delivery?.completedAt !== undefined) {
       await this.reconcileInputReceipt(gate.input)
+      if (gate.input.delivery.outcome === 'ready' && gate.assignment?.id === gate.input.delivery.assignmentId) {
+        await this.finishInterruptedReport(gate.assignment, gate.input.id)
+      }
       return 'skipped' as const
     }
+    if (!inputId && gate.assignment && await this.finishInterruptedReport(gate.assignment)) return 'skipped' as const
     if (gate.record && isEnvironmentHandoffActive(gate.record)) return 'waiting' as const
     if (environmentHandoffId && gate.record?.id !== environmentHandoffId) return 'waiting' as const
     if (!environmentHandoffId && isHandoffPromptPending(gate.record, gate.assignment?.id)) return 'waiting' as const
@@ -1257,9 +1261,16 @@ export class Execution {
       return await this.runTurn({ ticketId, assignment, trigger, environment, input, cause, status, job, subagent, configuration,
         profile, bindings })
     } catch (error) {
+      this.clearWorkerTurn(assignment)
       await this.releaseSlot(ticketId, assignment.id)
       throw error
     }
+  }
+
+  private clearWorkerTurn(assignment: Assignment) {
+    if (this.workerControllers.get(assignment.ticketId)?.assignmentId !== assignment.id) return
+    this.workerControllers.delete(assignment.ticketId)
+    this.computer?.endTurn({ assignmentId: assignment.id, generation: assignment.generation })
   }
 
   private async currentPathGrants(ticketId: string, trigger: Work['trigger']): Promise<PathGrant[]> {
@@ -1330,7 +1341,7 @@ export class Execution {
         if (controller.signal.aborted || await this.storage.transaction(this.instanceId, async transaction => Boolean(await this.activeStop(transaction, ticketId)))) {
           await this.storage.transaction(this.instanceId, transaction => this.slots?.release(transaction, { ticketId, assignmentId: assignment.id }) ?? Promise.resolve(false))
           await this.confirmStop(assignment.id, ticketId)
-          this.workerControllers.delete(ticketId)
+          this.clearWorkerTurn(assignment)
           return
         }
         await this.storage.transaction(this.instanceId, async transaction => {
@@ -1346,7 +1357,7 @@ export class Execution {
           await this.saveAssignment(transaction, { ...assignment, state: 'pending' })
           await this.slots?.release(transaction, { ticketId, assignmentId: assignment.id })
         })
-        this.workerControllers.delete(ticketId)
+        this.clearWorkerTurn(assignment)
         return
       }
     }
@@ -1927,7 +1938,7 @@ export class Execution {
       if (await this.reconcileInputReceipt(input)) {
         if (delivery.recoveryAttempts >= maxRecoveryAttempts) {
           await this.storage.transaction(this.instanceId, transaction => this.exhaustInput(transaction, input))
-          this.workerControllers.delete(ticketId)
+          this.clearWorkerTurn(assignment)
           await this.releaseSlot(ticketId, assignment.id)
           return
         }
@@ -2016,6 +2027,10 @@ export class Execution {
             if (ownership.state === 'handed-back') {
               handedBack = true
               await this.inputs.completeDelivery(transaction, input.id, 'handback')
+              const intent = await transaction.get<Work['intent']>('intent', ticketId)
+              if (intent?.reason === 'worker-running') {
+                await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'worker-handback' })
+              }
             }
             return JSON.stringify({ ticketId, inputId: input.id, state: ownership.state, reason })
           })
@@ -2146,8 +2161,7 @@ export class Execution {
       await this.failWorkerAssignment(ticketId, assignment, error)
       return 'ran' as const
     } finally {
-      this.workerControllers.delete(ticketId)
-      this.computer?.endTurn({ assignmentId: assignment.id, generation: assignment.generation })
+      this.clearWorkerTurn(assignment)
     }
     assignment = {
       ...assignment,
@@ -2228,7 +2242,7 @@ export class Execution {
         const ended = await this.finishReadyReport(transaction, assignment, trigger, intent, currentReport)
         endedJobs = ended.jobIds
         endedSubagents = ended.subagentIds
-      } else await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-idle' })
+      } else if (!handedBack) await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-idle' })
       await this.slots?.release(transaction, { ticketId, assignmentId: assignment.id })
       releasedInTransaction = true
       return false
@@ -2248,6 +2262,30 @@ export class Execution {
       scope: `router:${ticketId}`, payload: { type: 'report-ready', ticketId, reportId: report.id } })
     return { jobIds: await this.endAssignmentJobs(transaction, ticketId, assignment.id),
       subagentIds: await this.endAssignmentSubagents(transaction, ticketId, assignment.id) }
+  }
+
+  private async finishInterruptedReport(assignment: Assignment, inputId?: string) {
+    const { ticketId } = assignment
+    if (assignment.state !== 'running' || assignment.runtimeToken === this.runtimeToken || this.workerControllers.has(ticketId)) return false
+    const ended = await this.storage.transaction(this.instanceId, async transaction => {
+      const current = await transaction.get<Assignment>('assignment', ticketId)
+      const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
+      const intent = await transaction.get<Work['intent']>('intent', ticketId)
+      const report = await transaction.get<ReadyReport>('report', ticketId)
+      if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running'
+        || ticket?.state !== 'open' || ticket.constraint || intent?.reason !== 'worker-running'
+        || report?.assignmentId !== current.id || report.inputId !== inputId || report.directionVersion !== (ticket.directionVersion ?? 1)
+        || await this.inputs.latestPendingInput(transaction, ticketId)) return
+      const trigger = await this.trigger(transaction, ticketId)
+      await this.requireCurrentAuthorization(transaction, ticketId, trigger.source.actorId, 'recover a report')
+      await this.slots?.release(transaction, { ticketId, assignmentId: current.id })
+      return this.finishReadyReport(transaction, current, trigger, intent, report)
+    })
+    if (!ended) return false
+    await this.stopJobs(ticketId, ended.jobIds)
+    await this.stopSubagents(ticketId, ended.subagentIds)
+    await this.wakeForFreedSlot()
+    return true
   }
 
   private async failWorkerAssignment(ticketId: string, assignment: Assignment, error: unknown) {
@@ -3024,27 +3062,7 @@ export class Execution {
         transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'followup-pending' }))
       return { ...base, outcome: 'input-pending', blockers: [] }
     }
-    if (assignment.state === 'running' && report?.assignmentId === assignment.id && report.directionVersion === (ticket.directionVersion ?? 1)) {
-      const ended = await this.storage.transaction(this.instanceId, async transaction => {
-        const currentTicket = await transaction.get<Work['ticket']>('ticket', ticketId)
-        const currentAssignment = await transaction.get<Assignment>('assignment', ticketId)
-        const currentIntent = await transaction.get<Work['intent']>('intent', ticketId)
-        const report = await transaction.get<ReadyReport>('report', ticketId)
-        if (currentTicket?.state !== 'open' || currentTicket.constraint || currentAssignment?.id !== assignment.id
-          || currentAssignment.generation !== assignment.generation || currentAssignment.state !== 'running' || !currentIntent
-          || report?.assignmentId !== assignment.id || report.directionVersion !== (currentTicket.directionVersion ?? 1)
-          || await this.inputs.latestPendingInput(transaction, ticketId)
-          || await this.hasBackgroundWork(transaction, ticketId, assignment.id)) return undefined
-        const trigger = await this.trigger(transaction, ticketId)
-        await this.slots?.release(transaction, { ticketId, assignmentId: assignment.id })
-        return this.finishReadyReport(transaction, currentAssignment, trigger, currentIntent, report)
-      })
-      if (ended) {
-        await this.stopJobs(ticketId, ended.jobIds)
-        await this.stopSubagents(ticketId, ended.subagentIds)
-        return { ...base, outcome: 'ended', blockers: [] }
-      }
-    }
+    if (report && await this.finishInterruptedReport(assignment, report.inputId)) return { ...base, outcome: 'ended', blockers: [] }
     if (this.jobs) {
       const next = this.successorAssignment(assignment, 'running', takeoverId)
       // The durable active index decides whether reassignment is needed; a display

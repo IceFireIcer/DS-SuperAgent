@@ -98,6 +98,12 @@ async function settle(predicate) {
 
 async function* respond(options) {
   if (options.model === 'router') { yield* routerResponse(options); return }
+  if (phase === 'after-initial-report' && completedToolCount(options)) process.exit(30)
+  if (phase === 'after-handback' && lastUserText(options) === 'Follow-up change.') {
+    if (completedToolCount(options)) { await waitForMessage(); process.exit(31) }
+    yield* toolResponse('handback_input', { reason: 'This change needs a separate decision.' })
+    return
+  }
   if (phase === 'after-report' && lastUserText(options) === 'Follow-up change.' && completedToolCount(options)) {
     await waitForMessage()
     process.exit(26)
@@ -190,7 +196,7 @@ if (phase === 'flush-failure') {
   await waitForMessage()
   process.exit(24)
 }
-if (['after-claim', 'after-append', 'after-receipt', 'after-report'].includes(phase)) {
+if (['after-claim', 'after-append', 'after-receipt', 'after-report', 'after-handback'].includes(phase)) {
   engine.effects.wake()
   await new Promise(() => {})
 }

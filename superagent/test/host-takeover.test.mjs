@@ -325,7 +325,7 @@ test('unknown jobs and effects block the successor before a conflicting turn can
   assert.notEqual(answered.assignments[0].id, previous.id)
 })
 
-test('a live remote job is adopted and rebound to the successor Assignment, then wakes it', { timeout: 20000 }, async t => {
+async function takeOverLiveJob(t, { reported = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-host-takeover-live-job-'))
   const root = join(directory, 'device')
   await mkdir(root)
@@ -356,7 +356,12 @@ test('a live remote job is adopted and rebound to the successor Assignment, then
     const assignment = await transaction.get('assignment', receipt.ticketId)
     await transaction.replace('assignment', receipt.ticketId, { ...assignment, state: 'running', runtimeToken: 'prior-host-runtime' })
     const intent = await transaction.get('intent', receipt.ticketId)
-    await transaction.replace('intent', receipt.ticketId, { ...intent, state: 'running', reason: 'worker-background' })
+    await transaction.replace('intent', receipt.ticketId, { ...intent, state: 'running', reason: reported ? 'worker-running' : 'worker-background' })
+    if (reported) await transaction.insert('report', receipt.ticketId, {
+      id: 'committed-report', ticketId: receipt.ticketId, assignmentId: previous.id, sessionId: previous.sessionId,
+      kind: 'ready', result: 'Finished before replacement.', evidence: 'Verified the result.', artifacts: [], toolFacts: [],
+      directionVersion: 1, createdAt: now,
+    })
   })
 
   now += 200
@@ -364,6 +369,25 @@ test('a live remote job is adopted and rebound to the successor Assignment, then
   runtimes.push(second)
   await second.engine.acquireHost()
   const takeover = await second.engine.getHostTakeover()
+  return { second, receipt, previous, takeover, workerTurns, finish }
+}
+
+test('a committed report ends its live job on takeover without another Worker turn', { timeout: 20000 }, async t => {
+  const { second, receipt, previous, takeover, workerTurns } = await takeOverLiveJob(t, { reported: true })
+  assert.equal(takeover.tickets[0].outcome, 'ended')
+  await settle(second.engine)
+  const work = await second.engine.conversation(receipt.ticketId)
+  assert.equal(work.assignments[0].id, previous.id)
+  assert.equal(work.assignments[0].state, 'ended')
+  assert.equal(work.stage, 'ready')
+  assert.equal(work.reports[0].id, 'committed-report')
+  assert.equal(work.jobs[0].state, 'cancelled')
+  assert.equal(work.jobs[0].cancelReason, 'assignment-ended')
+  assert.deepEqual(workerTurns, ['Start a device job.'])
+})
+
+test('a live remote job is adopted and rebound to the successor Assignment, then wakes it', { timeout: 20000 }, async t => {
+  const { second, receipt, previous, takeover, workerTurns, finish } = await takeOverLiveJob(t)
   assert.equal(takeover.tickets[0].outcome, 'waiting-job')
 
   const waiting = await second.engine.conversation(receipt.ticketId)

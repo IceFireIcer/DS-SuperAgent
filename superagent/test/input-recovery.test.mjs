@@ -36,7 +36,7 @@ function respond(options) {
 
 const messageText = event => event.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
 
-async function reopen(directory, databasePath, sessionDatabasePath, t, { takeover = false, responder = respond } = {}) {
+async function reopen(directory, databasePath, sessionDatabasePath, t, { takeover = false, responder = respond, now = () => Date.now() + 600000 } = {}) {
   const storage = await SqliteStorage.open(databasePath)
   if (!takeover) await storage.transaction('private', async transaction => {
     const key = JSON.stringify(['host-lease', 'private'])
@@ -46,7 +46,6 @@ async function reopen(directory, databasePath, sessionDatabasePath, t, { takeove
   const native = await nativeContext(directory, responder,
     { persistence: SqlitePersistence, persistenceConfig: { databasePath: sessionDatabasePath } })
   const sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
-  const now = () => Date.now() + 600000
   const engine = new Engine(storage, 'private', sourceConfig(), { now }, sessions, [], {}, {}, {}, {},
     { hostId: takeover ? 'input-successor' : 'input-crash', leaseMs: 60000, now })
   t.after(async () => { await engine.effects.stop(); await sessions.close(); await native.fiber.dispose(); await storage.close(); await rm(directory, { recursive: true, force: true }) })
@@ -76,6 +75,61 @@ async function crashAndReopen(t, phase, code, options) {
   return { ...await reopen(directory, databasePath, sessionDatabasePath, t, options), before }
 }
 
+test('restart without takeover finishes the initial report without repeating the request', { timeout: 40000 }, async t => {
+  const workerTurns = []
+  const { engine } = await crashAndReopen(t, 'after-initial-report', 30, { responder: options => {
+    if (options.model === 'worker') workerTurns.push(lastUserText(options))
+    return respond(options)
+  } })
+  const ticketId = (await engine.listTickets()).items[0].ticket.id
+  const committed = (await engine.conversation(ticketId)).reports[0]
+  engine.effects.start()
+  await engine.effects.drain()
+  const work = await engine.conversation(ticketId)
+  assert.equal(work.stage, 'ready')
+  assert.equal(work.assignments[0].state, 'ended')
+  assert.deepEqual(work.reportHistory, [committed])
+  assert.deepEqual(workerTurns, [])
+})
+
+test('a Host replacing an interrupted handback leaves the decision with the user', { timeout: 40000 }, async t => {
+  const { engine, before } = await crashAndReopen(t, 'after-handback', 31, { takeover: true })
+  const [input] = before.inputs
+  assert.equal(input.delivery.outcome, 'handback')
+  await engine.effects.resume()
+  const work = await engine.conversation(input.ticketId)
+  assert.equal(work.assignments[0].id, input.delivery.assignmentId)
+  assert.equal(work.assignments[0].state, 'ended')
+  assert.equal(work.assignmentHistory.length, 1)
+  const { events } = await engine.getSessionHistory(input.delivery.sessionId)
+  assert.deepEqual(events.filter(event => event.type === 'user/message').map(messageText), ['Initial request.', input.text])
+  const [recovered] = (await engine.getTicketDirection(input.ticketId)).inputs
+  assert.equal(recovered.delivery.outcome, 'handback')
+  assert.equal(recovered.delivery.persistedSeq, events.find(event => event.data?.id === input.delivery.messageId).seq)
+})
+
+test('restart without takeover finishes a committed follow-up report without replaying the Worker', { timeout: 40000 }, async t => {
+  const { engine, before } = await crashAndReopen(t, 'after-report', 26)
+  const [input] = before.inputs
+  const { ticketId } = input
+  const committed = (await engine.conversation(ticketId)).reports[0]
+  assert.equal(committed.inputId, input.id)
+  assert.equal(await engine.getHostTakeover(), undefined)
+
+  engine.effects.start()
+  await engine.effects.drain()
+  const work = await engine.conversation(ticketId)
+  assert.equal(work.stage, 'ready')
+  assert.equal(work.assignments[0].state, 'ended')
+  assert.equal(work.assignments[0].id, committed.assignmentId)
+  assert.deepEqual(work.reports, [committed])
+  const { events } = await engine.getSessionHistory(input.delivery.sessionId)
+  assert.deepEqual(events.filter(event => event.type === 'user/message').map(messageText), ['Initial request.', input.text])
+  const [recovered] = (await engine.getTicketDirection(ticketId)).inputs
+  assert.equal(recovered.delivery.persistedSeq, events.find(event => event.data?.id === input.delivery.messageId).seq)
+  assert.equal(recovered.delivery.outcome, 'ready')
+})
+
 test('a replacement Host finishes a committed report without starting another Worker turn', { timeout: 40000 }, async t => {
   const { engine } = await crashAndReopen(t, 'after-report', 26, { takeover: true })
   const takeover = await engine.getHostTakeover()
@@ -101,6 +155,34 @@ test('a replacement Host finishes a committed report without starting another Wo
   assert.deepEqual(history.events.filter(event => event.type === 'user/message').map(messageText), ['Initial request.', 'Follow-up change.'])
   const original = history.events.find(event => event.type === 'user/message' && event.data.id === input.delivery.messageId)
   assert.equal(input.delivery.persistedSeq, original.seq)
+})
+
+test('a transient history read failure does not strand the next unread input', { timeout: 40000 }, async t => {
+  let time = Date.now() + 600000
+  const { engine, native, before } = await crashAndReopen(t, 'after-append', 23, { takeover: true, scenario: 'parallel', now: () => time })
+  const first = before.inputs.find(input => input.threadId === 'room' && input.delivery)
+  const persistence = native.get('sessionPersistence')
+  const open = persistence.open.bind(persistence)
+  let failed = false
+  persistence.open = async (id, access, options) => {
+    if (!failed && id === first.delivery.sessionId && access === 'read') {
+      failed = true
+      throw new Error('Session history is temporarily unavailable.')
+    }
+    return open(id, access, options)
+  }
+  await engine.effects.resume()
+  assert.equal(failed, true)
+  assert.equal((await engine.getTicketDirection(first.ticketId)).inputs[1].delivery, undefined)
+  time += 10000
+  await engine.effects.resume()
+  const { inputs } = await engine.getTicketDirection(first.ticketId)
+  assert.deepEqual(inputs.map(input => input.delivery?.outcome), ['ready', 'ready'])
+  const { events } = await engine.getSessionHistory(first.delivery.sessionId)
+  const messages = events.filter(event => event.type === 'user/message').map(messageText)
+  assert.equal(messages.filter(text => text === first.text).length, 1)
+  assert.match(messages.at(-2), /persisted follow-up/u)
+  assert.equal(messages.at(-1), 'Later change.')
 })
 
 test('a recovery interrupted before append reuses its stable message identity on the next Host', { timeout: 60000 }, async t => {
