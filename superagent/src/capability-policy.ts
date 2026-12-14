@@ -98,7 +98,7 @@ function evaluate(item: Capability, context: CapabilityContext) {
   if (outsideTasks) active.push(...tasks)
   const selected = context.userSelectedIds?.includes(item.id)
     || context.workItemId !== undefined && item.selectedWorkItemIds?.includes(context.workItemId)
-  const requested = context.requestedIds?.includes(item.id) || context.role !== 'worker' && context.query?.toLowerCase().includes(item.name.toLowerCase())
+  const requested = context.requestedIds?.includes(item.id) || context.query?.toLowerCase().includes(item.name.toLowerCase())
   const disabled = active.some(policy => policy.mode === 'disabled')
   const wrongWork = active.some(policy => policy.mode === 'task' && policy.workItemId !== context.workItemId)
   const manual = active.some(policy => policy.mode === 'manual')

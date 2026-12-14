@@ -1274,7 +1274,7 @@ export class Execution {
       let library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined
       if (this.capabilities) {
         const window = await this.sessions.resolveContextWindow?.(profile.model)
-        const context = await this.capabilities.runtime({ role: 'worker', query: trigger.text,
+        const context = await this.capabilities.runtime({ role: 'worker',
           ...(window ? { budgetTokens: Math.floor(window / 10) } : {}),
           ...(trigger.workspace ? { workspaceIds: [trigger.workspace.workspaceId], projectIds: [trigger.workspace.projectId] } : {}),
           ...(environment ? { environmentKind: environment.kind } : {}),
