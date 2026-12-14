@@ -14,6 +14,18 @@ import { IM_ZH } from './im-settings-zh.js'
 export const NAMESPACE = 'ds-superagent'
 
 const ZH = {
+  'Allow a Ticket for each verified result within this rule’s scope. High-risk actions still require confirmation.': '允许在规则范围内为每个核验结果创建工单。高风险操作仍需确认。',
+  'Prepare files in isolation and wait for your approval before opening a Ticket.': '在隔离目录准备文件，等你批准后再创建工单。',
+  'Record matches without calling a model.': '只记录匹配事件，跳过模型调用。',
+  'Approved for bounded work.': '已批准在指定范围内工作。',
+  'Execution authorized by rule.': '规则已授权执行。',
+  'Approving…': '正在批准…',
+  'Approve for one Ticket': '批准创建一张工单',
+  'Concurrent preparations': '并发准备数',
+  'Cooldown (seconds)': '冷却时间（秒）',
+  'Keep preparation files (hours)': '准备文件保留时长（小时）',
+  'Prepare': '准备',
+  'Execute': '执行',
   'Installed': '已安装',
   'Authorized': '已授权',
   'Loaded this turn': '本轮已加载',

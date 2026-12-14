@@ -99,6 +99,8 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'work-split', 'work-plan-conflict', 'work-plan-conflict-head', 'work-item', 'work-item-ticket', 'work-receipt',
   'work-ticket', 'work-router-binding', 'work-router-turn', 'work-router-state', 'work-router-handoff', 'work-follow-up', 'work-follow-up-command', 'work-update', 'work-update-head',
   'work-attention-answer', 'work-outcome', 'instance-directory', 'instance-directory-command', 'product-directory',
+  'project-index',
+  'context-checkpoint',
   'workspace-registry', 'operation-policy', 'auxiliary-model', 'auxiliary-usage', 'context-evidence', 'product-remote-environment', 'product-remote-environment-command',
   'resource-credential', 'resource-command', 'resource-request', 'resource-vault-intent', 'resource-rotation-intent', 'product-attachment',
     'browser-resource', 'browser-command', 'browser-grant', 'browser-lease', 'browser-operation', 'browser-control',

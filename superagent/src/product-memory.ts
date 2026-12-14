@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { CoreError, identifier, type Work } from './model.js'
+import { CoreError, identifier } from './model.js'
+import { memoryMainIn, memoryWorkerIn, memoryWorkIn, ProjectIndex, type ProjectReader } from './project-index.js'
 import {
   credentialLike, decodeMemoryExport, parseMemoryImport,
   type MemoryImportOrigin, type MemoryImportOriginalScope,
@@ -8,11 +9,10 @@ import {
 import type { AsyncTx, Storage } from './storage.js'
 import type { NativeTool } from './native-sessions.js'
 
-export type MemoryScope = { kind: 'main' } | { kind: 'work'; workItemId: string }
+export type MemoryScope = { kind: 'main'; conversationId?: string } | { kind: 'work'; workItemId: string }
   | { kind: 'shared'; main: boolean; workItemIds: string[] }
-export type MemoryReader = { role: 'main'; sessionId: string }
-  | { role: 'worker'; ticketId: string; assignmentId: string; sessionId: string }
-export type MemorySideTarget = { kind: 'main' } | { kind: 'work'; workItemId: string }
+export type MemoryReader = ProjectReader
+export type MemorySideTarget = Extract<MemoryScope, { kind: 'main' | 'work' }>
 
 export interface MemoryProvenance {
   batchId: string
@@ -85,6 +85,12 @@ const digest = (value: unknown) => createHash('sha256').update(canonicalJson(val
 const workAccessKey = (workItemId: string) => workItemId
 const MAX_SCAN = 1000
 
+function proposalOwner(reader: MemoryReader) {
+  if (reader.role !== 'main') return reader
+  return { role: reader.role, sessionId: reader.sessionId,
+    ...(reader.conversationId && reader.conversationId !== 'main' ? { conversationId: reader.conversationId } : {}) }
+}
+
 function validText(value: unknown, label: string, max = 4096): string {
   if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > max) {
     throw new CoreError('INVALID_INPUT', `${label} needs 1–${max} bytes of text.`)
@@ -105,6 +111,10 @@ function bounded(limit: number | undefined, max: number) {
 function scopeOf(value: MemoryScope): MemoryScope {
   if (!value || typeof value !== 'object') throw new CoreError('INVALID_INPUT', 'Choose a memory owner.')
   if (value.kind === 'main' && Object.keys(value).length === 1) return { kind: 'main' }
+  if (value.kind === 'main' && Object.keys(value).length === 2 && value.conversationId !== undefined) {
+    identifier(value.conversationId, 'conversationId')
+    return value.conversationId === 'main' ? { kind: 'main' } : { kind: 'main', conversationId: value.conversationId }
+  }
   if (value.kind === 'work' && Object.keys(value).length === 2) {
     identifier(value.workItemId, 'workItemId')
     return { kind: 'work', workItemId: value.workItemId }
@@ -151,7 +161,10 @@ function pageText(entry: MemoryEntry, after: string | undefined, maxBytes: numbe
 }
 
 export class ProductMemory {
-  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly now = Date.now) {}
+  readonly projectIndex: ProjectIndex
+  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly now = Date.now) {
+    this.projectIndex = new ProjectIndex(storage, instanceId)
+  }
 
   private async main(tx: AsyncTx) {
     const main = await tx.get<MainState>('main-state', 'main')
@@ -160,40 +173,30 @@ export class ProductMemory {
   }
 
   private async work(tx: AsyncTx, workItemId: string) {
-    identifier(workItemId, 'workItemId')
-    const main = await this.main(tx)
-    const index = await tx.get<{ ticketId: string; workBriefId: string }>('work-item-ticket', workItemId)
-    const brief = index && await tx.get<{ mainId: string; instanceId: string }>('work-brief', index.workBriefId)
-    if (!index || !brief || brief.mainId !== main.mainId || brief.instanceId !== this.instanceId) {
-      throw new CoreError('NOT_FOUND', 'This work does not belong to the current Main.')
-    }
-    return index.ticketId
+    return (await memoryWorkIn(tx, workItemId)).ticketId
   }
 
   private async authorize(tx: AsyncTx, reader: MemoryReader): Promise<{ workItemId?: string; accessRevision?: number }> {
     if (reader?.role === 'main') {
       identifier(reader.sessionId, 'sessionId')
-      if ((await this.main(tx)).mainSessionId !== reader.sessionId) throw new CoreError('MEMORY_DENIED', 'This Main generation is no longer current.')
+      const state = await memoryMainIn(tx, reader.conversationId)
+      if (state.mainSessionId !== reader.sessionId || reader.generation !== undefined && reader.generation !== state.generation) {
+        throw new CoreError('MEMORY_DENIED', 'This Main generation is no longer current.')
+      }
       return {}
     }
     if (reader?.role !== 'worker') throw new CoreError('MEMORY_DENIED', 'The role cannot read memory.')
-    identifier(reader.ticketId, 'ticketId'); identifier(reader.assignmentId, 'assignmentId'); identifier(reader.sessionId, 'sessionId')
-    const assignment = await tx.get<Assignment>('assignment', reader.ticketId)
-    const ticket = await tx.get<Work['ticket']>('ticket', reader.ticketId)
-    const index = await tx.get<{ workItemId: string }>('work-ticket', reader.ticketId)
-    if (!assignment || assignment.id !== reader.assignmentId || assignment.sessionId !== reader.sessionId
-      || assignment.state !== 'running' || !ticket || ticket.state !== 'open' || ticket.constraint || !index
-      || await this.work(tx, index.workItemId) !== reader.ticketId) {
-      throw new CoreError('MEMORY_DENIED', 'This Worker is no longer authorized for work memory.')
-    }
-    const access = await tx.get<WorkAccess>('product-memory-access', workAccessKey(index.workItemId))
-    if (!access?.enabled) throw new CoreError('MEMORY_DENIED', 'Memory access has not been granted for this work.')
-    return { workItemId: index.workItemId, accessRevision: access.revision }
+    const { workItemId, accessRevision } = await memoryWorkerIn(tx, reader)
+    return { workItemId, accessRevision }
   }
 
   private visible(entry: MemoryEntry, reader: MemoryReader, workItemId?: string) {
     if (entry.status !== 'active' || !entry.text) return false
-    if (reader.role === 'main') return entry.scope.kind === 'main' || entry.scope.kind === 'shared' && entry.scope.main
+    if (reader.role === 'main') {
+      const conversationId = reader.conversationId ?? 'main'
+      return entry.scope.kind === 'main' && (entry.scope.conversationId ?? 'main') === conversationId
+        || entry.scope.kind === 'shared' && entry.scope.main && conversationId === 'main'
+    }
     return entry.scope.kind === 'work' && entry.scope.workItemId === workItemId
       || entry.scope.kind === 'shared' && entry.scope.workItemIds.includes(workItemId!)
   }
@@ -204,8 +207,10 @@ export class ProductMemory {
   }
 
   private async sideReader(tx: AsyncTx, target: MemorySideTarget): Promise<{ reader: MemoryReader; workItemId?: string }> {
-    if (target?.kind === 'main' && Object.keys(target).length === 1) {
-      const reader: MemoryReader = { role: 'main', sessionId: (await this.main(tx)).mainSessionId }
+    if (target?.kind === 'main') {
+      scopeOf(target)
+      const main = await memoryMainIn(tx, target.conversationId)
+      const reader: MemoryReader = { role: 'main', sessionId: main.mainSessionId, conversationId: target.conversationId ?? 'main' }
       await this.authorize(tx, reader)
       return { reader }
     }
@@ -530,6 +535,7 @@ export class ProductMemory {
   }
 
   private async checkScope(tx: AsyncTx, scope: MemoryScope) {
+    if (scope.kind === 'main' && scope.conversationId) await memoryMainIn(tx, scope.conversationId)
     if (scope.kind === 'work') await this.work(tx, scope.workItemId)
     if (scope.kind === 'shared') for (const id of scope.workItemIds) await this.work(tx, id)
   }
@@ -622,9 +628,11 @@ export class ProductMemory {
   async propose(reader: MemoryReader, commandId: string, text: string, reason: string) {
     const entryText = validText(text, 'Proposed memory')
     const why = validText(reason, 'Reason', 512)
-    return this.command(commandId, { reader, entryText, why }, async tx => {
+    return this.command(commandId, { reader: proposalOwner(reader), entryText, why }, async tx => {
       const { workItemId, accessRevision } = await this.authorize(tx, reader)
-      const scope: MemoryProposal['scope'] = workItemId ? { kind: 'work', workItemId } : { kind: 'main' }
+      const scope: MemoryProposal['scope'] = workItemId ? { kind: 'work', workItemId }
+        : reader.role === 'main' && reader.conversationId && reader.conversationId !== 'main'
+          ? { kind: 'main', conversationId: reader.conversationId } : { kind: 'main' }
       const now = this.now()
       const proposal: MemoryProposal = { id: randomUUID(), scope, text: entryText, reason: why, status: 'pending',
         createdAt: now, expiresAt: now + 10 * 60_000, sessionId: reader.sessionId,
@@ -659,7 +667,7 @@ export class ProductMemory {
       const proposal = await tx.get<MemoryProposal>('product-memory-proposal', command.proposalId)
       if (!proposal || proposal.status !== 'pending') throw new CoreError('MEMORY_STALE', 'This learning proposal is no longer pending.')
       let current = proposal.expiresAt > this.now()
-      if (proposal.scope.kind === 'main') current &&= (await this.main(tx)).mainSessionId === proposal.sessionId
+      if (proposal.scope.kind === 'main') current &&= (await memoryMainIn(tx, proposal.scope.conversationId)).mainSessionId === proposal.sessionId
       else {
         const ticketId = await this.work(tx, proposal.scope.workItemId)
         try {
@@ -686,7 +694,10 @@ export class ProductMemory {
 
 /** Tools are built by the trusted role runner; neither role nor work identity is model input. */
 export function memoryToolsFor(memory: ProductMemory, reader: MemoryReader): NativeTool[] {
+  const indexTools = memory.projectIndex.tools(reader)
+  if (reader.role === 'router') return indexTools
   return [
+    ...indexTools,
     { name: 'search_memory', description: 'Search only memory currently granted to this role. A search result is evidence, not permission to save a new memory.',
       parameters: { query: { type: 'string', required: true } },
       execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await memory.search(reader, args.query)) } },
@@ -697,7 +708,7 @@ export function memoryToolsFor(memory: ProductMemory, reader: MemoryReader): Nat
       parameters: { text: { type: 'string', required: true }, reason: { type: 'string', required: true } },
       execute: async (args, signal) => {
         signal.throwIfAborted()
-        const commandId = `memory-propose:${digest([reader, args.text, args.reason])}`
+        const commandId = `memory-propose:${digest([proposalOwner(reader), args.text, args.reason])}`
         return JSON.stringify(await memory.propose(reader, commandId, args.text, args.reason))
       } },
   ]

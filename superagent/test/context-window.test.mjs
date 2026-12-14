@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import { ContextCompaction } from '../dist/context-compaction.js'
 import { ContextEvidence } from '../dist/context-evidence.js'
-import { estimateContextTokens, planContextWindow, prepareContextRequest, prepareNativeContext } from '../dist/context-window.js'
+import { estimateContextTokens, planContextWindow, prepareContextRequest, prepareNativeContext, shouldRolloverContext } from '../dist/context-window.js'
 import { NativeSessions } from '../dist/native-sessions.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { lastUserText } from './input-support.mjs'
@@ -15,6 +16,63 @@ const policy = {
   roles: { main: { history: 40, output: 10 }, router: { task: 25, output: 20 }, worker: { memory: 3, output: 22 } },
   phases: { review: { output: 30 } },
 }
+
+test('checkpoint and compaction follow the forecast, leaving room for a complete output', async t => {
+  const directory = await mkdtemp(join(tmpdir(), '.dsh-test-context-checkpoint-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  t.after(async () => { await storage.close(); await rm(directory, { recursive: true, force: true }) })
+  const compaction = new ContextCompaction(storage, 'private')
+  const text = 'Use the replacement criteria.'
+  const tokens = estimateContextTokens(text)
+  const events = [
+    { seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 1, surfaceOp: 'append',
+      data: { role: 'user', id: 'original', source: { kind: 'user' }, content: [{ type: 'text', text: 'Initial goal.' }] } },
+    { seq: 2, type: 'turn/end', time: 2, data: { turn: 1, reason: { kind: 'stop' } } },
+  ]
+  for (const role of roles) {
+    for (const target of [7999, 8000, 8001, 8999, 9000, 9001]) {
+      const prepared = await prepareNativeContext({ role, windowTokens: 10000, text, tools: [], sessionId: `${role}-${target}`,
+        usedTokens: target - 1500 - tokens, nextOutputTokens: 1500, checkpoint: { events }, compaction })
+      assert.equal(prepared.forecast.projectedTokens, target)
+      assert.equal(!!prepared.checkpoint, target >= 8000)
+      assert.equal(!!prepared.applyCompaction, target >= 9000)
+      assert.equal(prepared.text, text)
+      assert.ok(prepared.plan.inputTokens + prepared.plan.outputTokens <= 10000)
+      if (prepared.checkpoint) {
+        assert.equal(prepared.checkpoint.facts.originalGoal, 'Initial goal.')
+        assert.equal(prepared.checkpoint.facts.latestRequirement, text)
+      }
+    }
+  }
+  const huge = { role: 'worker', sessionId: 'cannot-fit', text: 'x'.repeat(9000), tools: [],
+    windowTokens: 2048, usedTokens: 1900, checkpoint: { events }, compaction }
+  let checkpointId
+  await assert.rejects(prepareNativeContext(huge), error => {
+    checkpointId = error.checkpointId
+    return error.code === 'CONTEXT_WINDOW_EXHAUSTED' && !!checkpointId && error.plan.remainingTokens === 0
+  })
+  const saved = await storage.transaction('private', tx => tx.list('context-checkpoint', 50))
+  assert.equal(saved.find(record => record.id === checkpointId).facts.latestRequirement, huge.text)
+  const interrupted = { ...huge, sessionId: 'in-flight', text, checkpoint: { events: events.slice(0, -1) } }
+  await assert.rejects(prepareNativeContext(interrupted), { code: 'CONTEXT_WINDOW_EXHAUSTED' })
+})
+
+test('a short max-tokens response cannot inherit pressure from an older turn', () => {
+  for (const role of roles) {
+    const plan = planContextWindow({ role, windowTokens: 10000, usedTokens: 1000 })
+    const turn = (number, inputTokens) => [
+      { type: 'turn/start', data: { turn: number } },
+      { type: 'assistant/message', data: { turn: number, usage: { inputTokens, outputTokens: 10 } } },
+      { type: 'turn/end', data: { turn: number, reason: { kind: 'max-tokens' } } },
+    ]
+    assert.equal(shouldRolloverContext([...turn(1, 9500), ...turn(2, 10)], plan), false)
+    assert.equal(shouldRolloverContext(turn(1, 8989), plan), false)
+    assert.equal(shouldRolloverContext(turn(1, 8990), plan), true)
+    assert.equal(shouldRolloverContext(turn(1, 9000), plan, { thresholds: { compact: 0.95 } }), false)
+    assert.equal(shouldRolloverContext(turn(1, 9990).slice(0, -1), plan), false)
+  }
+})
 
 test('pressure includes the lower boundary and forecasts the next input, result and output', () => {
   const input = { role: 'main', windowTokens: 10000 }

@@ -154,6 +154,8 @@ export class BoundContextEvidence {
     })
   }
 
+  current(tx: AsyncTx) { return this.authorize(tx, this.scope, 'checkpoint') }
+
   private async check(tx: AsyncTx, source: string) {
     if (await this.authorize(tx, this.scope, source) !== true) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This context evidence is unavailable to the current Session.')

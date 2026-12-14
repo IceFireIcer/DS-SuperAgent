@@ -1,3 +1,4 @@
+import type { ContextCompaction, ContextCheckpointInput } from './context-compaction.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AdmittedPromptContentPart } from '@deepseek-ai/dsh-attachment'
 import { createHash, randomUUID } from 'node:crypto'
@@ -10,7 +11,7 @@ import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistence
 import type {} from '@deepseek-ai/dsh-session-title'
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { CoreError, type IntakeAssessment } from './model.js'
-import { estimateContextTokens, prepareNativeContext, type ContextWindowPlan, type ContextWindowPolicy } from './context-window.js'
+import { estimateContextTokens, prepareNativeContext, shouldRolloverContext, type ContextWindowPlan, type ContextWindowPolicy } from './context-window.js'
 import type { BoundContextEvidence } from './context-evidence.js'
 import type { ProductUsageCall } from './product-usage.js'
 import type { RoleModel } from './config.js'
@@ -31,6 +32,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 type PublishFork = (childId: string, inheritedThroughSeq: number) => Promise<void>
 export interface NativeSessionRequest {
+  checkpoint?: ContextCheckpointInput
   evidence?: BoundContextEvidence
   phase?: string
   injections?: readonly string[]
@@ -420,10 +422,14 @@ export class NativeSessions {
     }
   }
 
-  private async historyTokens(sessionId: string) {
-    const events = await this.readSessionEvents(sessionId) ?? []
+  private compaction: ContextCompaction | undefined
+
+  configureCompaction(compaction: ContextCompaction) { this.compaction = compaction }
+
+  private historyTokens(events: readonly SessionEvent[]) {
     let tokens = 0
     for (const event of events) {
+      if (event.type === 'user/message' && event.surfaceOp !== 'append' && event.data.source.kind === 'superagent-checkpoint') tokens = 0
       if (event.type === 'assistant/message') {
         const usage = (event.data as { usage?: TokenUsage }).usage
         if (usage && tokenCount(usage.totalTokens)) {
@@ -475,9 +481,19 @@ export class NativeSessions {
       + (renderedInstructions.trim() ? `\n\nConfigured role instructions:\n${renderedInstructions}` : '')
       + (skills.length ? `\n\nConfigured skills: ${skills.join(', ')}. Use only tools already authorized for this role.` : '')
     const windowTokens = await this.resolveContextWindow(route)
+    const history = windowTokens && persisted ? await this.readSessionEvents(request.sessionId) ?? [] : []
+    const evidence = request.evidence
+    const checkpoint: ContextCheckpointInput = { events: history,
+      ...(request.signal ? { signal: request.signal } : {}),
+      ...(evidence ? { isCurrent: tx => evidence.current(tx), allowForward: true,
+        canForward: async tx => await evidence.current(tx),
+        process: history.flatMap(event => event.type === 'assistant/message' ? event.data.message.content
+          .flatMap(part => part.type === 'text' ? [part.text] : []) : []).slice(-32) } : {}),
+      ...request.checkpoint }
     const prepared = windowTokens ? await prepareNativeContext({ role: request.role, windowTokens,
       sessionId: request.sessionId, text: request.text, tools: request.tools, system,
-      usedTokens: persisted ? await this.historyTokens(request.sessionId) : 0,
+      usedTokens: this.historyTokens(history),
+      ...(this.compaction && evidence ? { compaction: this.compaction, checkpoint } : {}),
       ...(request.phase ? { phase: request.phase } : {}),
       ...(request.evidence ? { evidence: request.evidence } : {}),
       ...(request.injections ? { injections: request.injections } : {}),
@@ -544,6 +560,7 @@ export class NativeSessions {
     try {
       request.signal?.throwIfAborted()
       await request.onBeforeModel?.()
+      if (prepared?.applyCompaction) await prepared.applyCompaction(handle.agent)
       if (persisted) handle.agent.model.select(modelSelection)
       await request.onDelivered?.()
       handle.agent.followup({ id: MessageId(messageId), role: 'user', content: request.content ?? [{ type: 'text', text: prepared?.text ?? request.text }], source: request.source ?? { kind: 'user' } })
@@ -565,7 +582,9 @@ export class NativeSessions {
       const turnEndSeq = turnEvents.length ? Number((turnEvents.at(-1) as { seq?: unknown }).seq) : undefined
       const turnEnd = events.findLast(event => (event as { type?: string }).type === 'turn/end') as { data?: { reason?: { kind?: string } } } | undefined
       let forkedSessionId: string | undefined
-      if ((request.role === 'worker' || request.role === 'main') && turnEnd?.data?.reason?.kind === 'max-tokens') {
+      const atCapacity = prepared ? shouldRolloverContext(turnEvents, prepared.currentPlan(), this.options.contextWindowPolicy)
+        : turnEnd?.data?.reason?.kind === 'max-tokens'
+      if (atCapacity && (request.role === 'worker' || request.role === 'main')) {
         const childSessionId = request.role === 'main' ? `main-session-${randomUUID()}` : `worker-${randomUUID()}`
         const last = events.at(-1)
         if (last) {

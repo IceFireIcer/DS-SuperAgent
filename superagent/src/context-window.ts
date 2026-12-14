@@ -1,4 +1,6 @@
 import type { RequestMessage } from '@deepseek-ai/dsh-llm'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { ContextCheckpointInput, ContextCompaction } from './context-compaction.js'
 import { contextPageLimit, contextReferenceBytes, type BoundContextEvidence, type ContextEvidenceRef, type ContextEvidenceScope } from './context-evidence.js'
 import { CoreError } from './model.js'
 import type { NativeTool } from './native-sessions.js'
@@ -114,15 +116,30 @@ export function planContextWindow(input: ContextWindowInput) {
 
 export type ContextWindowPlan = ReturnType<typeof planContextWindow>
 
+/** Only a settled turn can yield ownership. A provider output cap alone says nothing about input pressure. */
+export function shouldRolloverContext(turnEvents: readonly unknown[], plan?: ContextWindowPlan, policy?: ContextWindowPolicy) {
+  if (!plan) return false
+  const events = turnEvents as readonly SessionEvent[]
+  const boundary = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end')
+  if (boundary?.type !== 'turn/end' || !['stop', 'max-tokens'].includes(boundary.data.reason.kind)) return false
+  const last = events.findLast(event => event.type === 'assistant/message' && event.data.turn === boundary.data.turn)
+  const usage = last?.type === 'assistant/message' ? last.data.usage : undefined
+  if (!usage) return plan.compact || plan.exhausted
+  const total = usage.totalTokens ?? usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  if (!Number.isSafeInteger(total) || total <= 0) return plan.compact || plan.exhausted
+  return total >= Math.ceil(plan.windowTokens * (policy?.thresholds?.compact ?? initialThresholds.compact))
+}
+
 /** Approximation for text and JSON before the provider reports its own token usage. */
 export function estimateContextTokens(text: string) {
   return Math.ceil(Buffer.byteLength(text) / 3)
 }
 
-function requireSpace(plan: ContextWindowPlan, reference?: ContextEvidenceRef) {
+function requireSpace(plan: ContextWindowPlan, reference?: ContextEvidenceRef, checkpointId?: string) {
   if (plan.exhausted) {
     const message = `The ${plan.role} context needs ${plan.inputTokens} input tokens with ${plan.outputTokens} reserved for output in a ${plan.windowTokens}-token window. Resume from the saved progress after freeing context.`
-    throw Object.assign(new CoreError('CONTEXT_WINDOW_EXHAUSTED', message), { plan, ...(reference ? { evidenceId: reference.id } : {}) })
+    throw Object.assign(new CoreError('CONTEXT_WINDOW_EXHAUSTED', message), { plan, ...(reference ? { evidenceId: reference.id } : {}),
+      ...(checkpointId ? { checkpointId } : {}) })
   }
 }
 
@@ -202,6 +219,8 @@ export async function prepareContextRequest(options: RequestOptions & { messages
 
 export interface NativeContextInput extends RequestOptions {
   text: string
+  compaction?: ContextCompaction
+  checkpoint?: ContextCheckpointInput
   /** Optional recall in descending order of relevance. User instructions always belong in text. */
   injections?: readonly string[]
 }
@@ -228,9 +247,19 @@ export async function prepareNativeContext(options: NativeContextInput) {
   const predictSpill = evidence && predictedResult * 3 > resultLimit(forecast, policy)
   // Forecast a bounded reference and the reader schema in place of a raw result that cannot be sent inline.
   const nextToolTokens = predictSpill ? Math.ceil(contextReferenceBytes / 3) + (readerActive ? 0 : readerCost) : predictedResult
-  const plan = planContextWindow({ ...options, nextToolTokens,
-    nextInputTokens: base + toolTokens(active) + (readerActive ? readerCost : 0) + estimateContextTokens(text) })
-  requireSpace(plan)
+  const budget = { ...options, nextToolTokens,
+    nextInputTokens: base + toolTokens(active) + (readerActive ? readerCost : 0) + estimateContextTokens(text) }
+  const initial = planContextWindow(budget)
+  const { compaction, checkpoint, sessionId } = options
+  const scope = evidence?.scope
+  if (scope && (checkpoint?.generation !== undefined && checkpoint.generation !== scope.generation
+    || checkpoint?.ticketId !== undefined && checkpoint.ticketId !== scope.ticketId)) {
+    throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Bind the checkpoint to the current Session generation and Ticket.')
+  }
+  const prepared = compaction && sessionId && (initial.checkpoint || initial.exhausted)
+    ? await compaction.prepare({ ...scope, ...checkpoint, sessionId, role, text: options.text, plan: initial }) : undefined
+  const plan = prepared?.applyCompaction ? planContextWindow({ ...budget, usedTokens: prepared.historyTokens }) : initial
+  requireSpace(plan, undefined, prepared?.checkpoint.id)
   let occupied = plan.inputTokens - nextToolTokens
   let resultBytes = 0
   let latest = plan
@@ -239,12 +268,23 @@ export async function prepareNativeContext(options: NativeContextInput) {
   const followup = (tokens: number) => planContextWindow({ role, windowTokens, phase, usedTokens: occupied,
     nextToolTokens: tokens, nextOutputTokens: plan.outputTokens, ...(policy ? { policy } : {}) })
 
-  function account(value: string, extraTokens = 0, reference?: ContextEvidenceRef) {
-    latest = followup(estimateContextTokens(value) + extraTokens)
-    requireSpace(latest, reference)
-    occupied = latest.inputTokens
+  let saved = prepared?.checkpoint
+  let saving: Promise<void> | undefined
+  async function account(value: string, extraTokens = 0, reference?: ContextEvidenceRef) {
+    const next = followup(estimateContextTokens(value) + extraTokens)
+    latest = next
+    // A live step can save progress but cannot replace either half of an unfinished tool exchange.
+    if (!saved && !saving && compaction && sessionId && (next.checkpoint || next.exhausted)) {
+      const facts = { ...checkpoint?.facts }
+      if (reference) facts.evidence = [...(facts.evidence ?? []), reference.id]
+      saving = compaction.prepare({ ...scope, ...checkpoint, sessionId, role, text: options.text, plan: next,
+        facts, allowForward: false }).then(result => { saved = result.checkpoint })
+    }
+    if (!next.exhausted) occupied = next.inputTokens
     resultBytes += Buffer.byteLength(value)
-    externalize ||= latest.externalize
+    externalize ||= next.externalize
+    if (saving) await saving
+    requireSpace(next, reference, saved?.id)
     return value
   }
 
@@ -279,5 +319,6 @@ export async function prepareNativeContext(options: NativeContextInput) {
     if (tool.name === evidence?.tool.name) return readerActive
     return !externalize || !lowFrequencyTool(tool, policy)
   }
-  return { text, tools, when, plan, forecast, currentPlan: () => latest }
+  return { text, tools, when, plan, forecast, currentPlan: () => latest,
+    get checkpoint() { return saved }, applyCompaction: prepared?.applyCompaction }
 }

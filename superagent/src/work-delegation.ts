@@ -477,6 +477,7 @@ export interface WorkDelegationOptions {
   now?: () => number
   createTicket(brief: MainWorkBrief, item: MainWorkItem, binding?: WorkRouterBinding): Promise<{ ticketId: string }>
   readTicket(ticketId: string): Promise<MainWorkTicketSnapshot>
+  routerMemory?(binding: WorkRouterBinding, workBriefId: string): NativeTool[]
   routerProfile(brief?: MainWorkBrief): Promise<RoleConfigView & { revalidate?: () => Promise<void> }>
   recordRouterUse(sessionId: string, config: RoleConfigView): Promise<void>
   notifyMain(notification: MainWorkNotification, signal: AbortSignal, isCurrent: (transaction?: AsyncTx) => Promise<boolean>): Promise<void>
@@ -1198,6 +1199,8 @@ export class WorkDelegation {
       try {
         result = await this.options.sessions.run({ sessionId: binding.sessionId, role: 'router', signal,
           stepBudget: routerStepBudget,
+          checkpoint: { facts: { originalGoal: brief.goal, constraints: [brief.constraints],
+            permissions: [brief.target ?? 'local-only'], acceptanceCriteria: [brief.acceptanceCriteria] } },
           phase: 'planning', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
           onBeforeModel: async () => {
@@ -1207,7 +1210,7 @@ export class WorkDelegation {
           ...(config.revalidate ? { revalidate: config.revalidate } : {}),
           profile: structuredClone(config.roles.router),
           text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
-          tools: [tool] })
+          tools: [tool, ...this.options.routerMemory?.(binding, brief.id) ?? []] })
         handoffReason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
         await this.finishRouterTurn(attempt, { ...result, status: 'completed', ...(handoffReason ? { handoffReason } : {}) })
       } catch (error) {

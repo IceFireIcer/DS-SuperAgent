@@ -357,7 +357,7 @@ export class MainConversation {
     private readonly work?: () => WorkDelegation | undefined,
     private readonly defaultEnvironment?: (transaction: AsyncTx) => Promise<string | undefined>,
     private readonly attachments?: ProductAttachments,
-    private readonly memoryTools: (binding: MainBinding) => NativeTool[] = () => [],
+    private readonly memoryTools: (binding: MainBinding, messageId?: string) => NativeTool[] = () => [],
     private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>,
     private readonly conversationId = 'main',
     private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>,
@@ -1146,7 +1146,7 @@ export class MainConversation {
         environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
     }
     return [
-      ...this.memoryTools(binding),
+      ...this.memoryTools(binding, command.messageId),
       { name: 'delegate_work', description: 'Create one durable WorkBrief for one to four independent items on the execution target selected by the user. Give every item a clear goal, strict constraints and observable acceptance criteria. When attachments are present, assign their exact IDs to each item with attachmentIds; an item without attachments uses an empty array. Set capabilities to browser, mcp or office when the request requires one. Use pathGrants only for exact absolute paths and operations the user explicitly authorized for this task; never infer or expand them, and ask before adding access that the user has not granted. The Router cannot expand these grants. The Router decides and establishes the Tickets; this tool does not mean any Worker started or completed.'
           + (command.attachmentIds?.length ? ` Available attachments: ${JSON.stringify(command.attachmentIds.map((id, index) => ({ id, name: command.assets?.[index]?.name ?? '' })))}.` : ''),
         parameters: delegationParameters,

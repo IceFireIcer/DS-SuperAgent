@@ -285,8 +285,9 @@ export class Engine {
       && candidate.config.allowedActorIds.includes(source.actorId) && candidate.config.permissions.includes('read')
       && candidate.config.permissions.includes('write')) ? this.workDelegation : undefined,
     async transaction => (await this.instanceDirectoryIn(transaction))?.environmentId, attachments,
-    binding => source.sourceInstanceId === 'product-desktop'
-      ? memoryToolsFor(this.memory, { role: 'main', sessionId: binding.mainSessionId }) : [],
+    (binding, messageId) => source.sourceInstanceId === 'product-desktop'
+      ? memoryToolsFor(this.memory, { role: 'main', sessionId: binding.mainSessionId, conversationId: binding.conversationId,
+        generation: binding.generation, ...(messageId ? { messageId } : {}) }) : [],
     (tx, request) => this.effects.enqueue(tx, request), 'main',
     () => this.createNativeMainSession(), (tx, selection) => {
       if (!this.workspaces) throw new CoreError('UNAVAILABLE', 'Workspace selection is unavailable on this Host.')
@@ -332,7 +333,8 @@ export class Engine {
     this.proactive = proactiveOptions ? new Proactive(storage, instanceId, { ...proactiveOptions,
       guard: async (tx, candidate) => {
         const event = await tx.get<SourceEvent>('source-event', candidate.eventId)
-        if (!event || event.source.kind !== this.sourceEvents.kind || !this.sourceEvents.belongsToSource(event)
+        const scheduled = candidate.scheduleActorId === source.actorId && event?.source.kind === 'schedule'
+        if (!event || !scheduled && (event.source.kind !== this.sourceEvents.kind || !this.sourceEvents.belongsToSource(event))
           || event.source.sourceInstanceId !== candidate.sourceInstanceId || event.threadId !== candidate.threadId
           || event.objectId !== candidate.objectId || event.text !== candidate.text || event.authorId !== candidate.authorId
           || event.authorKind !== candidate.authorKind || event.addressing !== candidate.addressing
@@ -533,6 +535,9 @@ export class Engine {
               ...(report.view ? { view: structuredClone(report.view) } : {}) } } : {}),
             control }
         },
+        routerMemory: (binding, workBriefId) => source.sourceInstanceId === 'product-desktop'
+          ? memoryToolsFor(this.memory, { role: 'router', sessionId: binding.sessionId, routerSessionId: binding.routerSessionId,
+            generation: binding.generation, workBriefId }) : [],
         routerProfile: async brief => {
           const config = await this.roleConfig.currentView()
           if (!this.capabilityLibrary) return config
@@ -2186,7 +2191,7 @@ export class Engine {
   private async authorizeScheduledTarget(tx: AsyncTx, target: ScheduleTarget) {
     const binding = await tx.get<{ mainId: string }>('main-state', 'main')
     if (!binding) throw new CoreError('MAIN_NOT_CONFIGURED', 'Open the authorized Main before creating schedules.')
-    if (target.kind === 'main') return
+    if (target.kind === 'main' || target.kind === 'proactive') return
     const item = await tx.get<MainWorkItem>('work-item', target.workItemId)
     const brief = item ? await tx.get<import('./work-delegation.js').MainWorkBrief>('work-brief', item.workBriefId) : undefined
     const receipt = await tx.get<import('./work-delegation.js').MainWorkReceipt>('work-receipt', target.workItemId)
@@ -2361,7 +2366,7 @@ export class Engine {
     return this.schedules.create(request, family)
   }
   cancelSchedule(request: { instanceId: string; commandId: string; ruleId: string }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.cancel(request, family) }
-  listSchedules(request: { instanceId: string }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.list(request, family) }
+  listSchedules(request: { instanceId: string }, family: ScheduleFamily | 'all' = 'calendar') { this.requireProductScheduleActor(); return this.schedules.list(request, family) }
   getSchedule(request: { instanceId: string; ruleId: string }, family: ScheduleFamily = 'calendar') {
     this.requireProductScheduleActor(); return this.schedules.get(request, family)
   }
@@ -2384,7 +2389,10 @@ export class Engine {
       if (!pending) throw new CoreError('INCOMPLETE_STATE', 'The scheduled occurrence is missing.')
       let state: Partial<ScheduledOccurrence>
       if (this.processingPaused) state = { status: 'blocked', reason: 'PROCESSING_PAUSED' }
-      else if (current.target.kind === 'main') {
+      else if (current.target.kind === 'proactive') {
+        state = this.proactive ? await this.proactive.enqueueScheduled(tx, event, this.source.actorId)
+          : { status: 'blocked', reason: 'PROACTIVE_UNAVAILABLE' }
+      } else if (current.target.kind === 'main') {
         const binding = await tx.get<{ mainId: string }>('main-state', 'main')
         if (!binding) throw new CoreError('MAIN_NOT_CONFIGURED', 'The scheduled Main is unavailable.')
         const handoff = await this.mainSources.create(tx, { event, mainId: binding.mainId,
@@ -2408,6 +2416,7 @@ export class Engine {
       await tx.replace('product-schedule-occurrence', key, { ...pending, ...state, eventId: event.id, updatedAt: Date.now() })
     })
     if (receipt.status === 'filtered') return { status: 'blocked', reason: receipt.reason ?? 'SOURCE_FILTERED' }
+    if (rule.target.kind === 'proactive') await this.reconcileProactiveCandidates()
     return this.storage.transaction(this.instanceId, async tx => {
       const recorded = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', scheduledOccurrenceKey(rule.ruleId, occurrence.dueAt))
       if (!recorded || !recorded.eventId) throw new CoreError('INCOMPLETE_STATE', 'The scheduled source receipt is missing.')
@@ -3360,6 +3369,12 @@ export class Engine {
     return this.proactive.readArtifact(runId, path, offset, maxBytes)
   }
 
+  async approveProactiveRun(command: import('./proactive-actions.js').ProactiveApproval, ownerId: string) {
+    await this.assertHostAdmission()
+    if (!this.proactive) throw new CoreError('UNAVAILABLE', 'Proactive work is unavailable.')
+    return this.proactive.approve(command, ownerId)
+  }
+
   async stopProactiveRun(command: { commandId: string; runId: string; reason: string }): Promise<ProactiveRun> {
     if (!this.proactive) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Configure a proactive root directory before stopping runs.')
     if (!this.source.allowedActorIds.includes(this.source.actorId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This actor cannot stop a preparation.')
@@ -3375,6 +3390,8 @@ export class Engine {
     if (!this.proactive) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Configure a proactive root directory before recovering runs.')
     return this.proactive.recoverInterrupted()
   }
+
+  async cleanupProactiveRuns() { return this.proactive?.cleanupExpired() }
 
   async reconcileProactiveCandidates() {
     if (!this.proactive) return 0

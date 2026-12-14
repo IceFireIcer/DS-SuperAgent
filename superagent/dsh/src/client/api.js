@@ -10,6 +10,8 @@ const productEndpoints = new Set(`
   settings settings-save settings-efforts providers provider-key provider-check provider-models provider-add provider-models-save
   provider-remove builtin-plugins directory-options directory-pick directory-list
   directory-register directory-default-save execution-options execution-policy-save
+  project-index-save project-index-share project-index-forget project-index-query project-index-read
+  proactive-approve
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage

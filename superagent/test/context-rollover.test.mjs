@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as core from '../dist/index.js'
+import { ContextCompaction } from '../dist/context-compaction.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText, sourceConfig } from './input-support.mjs'
@@ -18,12 +19,45 @@ async function until(check, label, timeout = 15000) {
   }
 }
 
-function* maxTokensResponse(text) {
+function* maxTokensResponse(text, inputTokens = 29900) {
   yield { type: 'block-start', index: 0, blockType: 'text' }
   yield { type: 'text-delta', index: 0, text }
   yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+  yield { type: 'usage', usage: { inputTokens, outputTokens: 20, totalTokens: inputTokens + 20 } }
   yield { type: 'finish', reason: { kind: 'max-tokens' } }
 }
+
+function configureWindows(native, storage, SessionClass = core.NativeSessions) {
+  native.llm.resolveModelInfo = async (provider, model) => ({ provider, id: model,
+    context: { contextWindow: 32768 }, reasoning: { efforts: [] } })
+  const sessions = new SessionClass(native, { main: { provider: 'mock', model: 'main' },
+    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  sessions.configureCompaction(new ContextCompaction(storage, 'private'))
+  return sessions
+}
+
+test('a small input and capped output retain the same physical Session for the next turn', async t => {
+  const directory = await mkdtemp(join(tmpdir(), '.dsh-test-output-cap-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const native = await nativeContext(join(directory, 'sessions'), options => lastUserText(options) === 'Draft.'
+    ? maxTokensResponse('Partial draft.', 10) : textResponse('Finished.'))
+  const sessions = configureWindows(native, storage)
+  t.after(async () => {
+    await sessions.close()
+    await native.fiber.dispose()
+    await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  for (const role of ['main', 'router', 'worker']) {
+    const request = { sessionId: `cap-${role}`, role, tools: [] }
+    const first = await sessions.run({ ...request, text: 'Draft.' })
+    assert.equal(first.events.findLast(event => event.type === 'turn/end').data.reason.kind, 'max-tokens')
+    assert.equal(first.forkedSessionId, undefined)
+    const next = await sessions.run({ ...request, text: 'Continue.' })
+    assert.equal(next.sessionId, first.sessionId)
+    assert.equal(next.events.filter(event => event.type === 'user/message').length, 2)
+  }
+})
 
 test('a context-full Worker forks a new Session, hands off its constraints and completes the request', { timeout: 25000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-context-rollover-'))
@@ -57,7 +91,7 @@ test('a context-full Worker forks a new Session, hands off its constraints and c
     } else yield* toolResponse(tool.name, {}, `router-${completed}`)
   })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
-  sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  sessions = configureWindows(native, storage)
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }, {}, sessions)
   const receipt = await engine.submit({ commandId: 'rollover', eventId: 'rollover-message', text: 'Complete this long-running task.' })
   for (let index = 0; index < 30; index++) {
@@ -83,6 +117,9 @@ test('a context-full Worker forks a new Session, hands off its constraints and c
   assert.ok(oldHistory.events.some(event => event.type === 'user/message'))
   const newHistory = await engine.getSessionHistory(conversation.handoff.sessionId)
   assert.ok(newHistory.events.length > 0, 'the forked Session retains an inherited prefix')
+  const active = await sessions.readSessionEvents(conversation.handoff.sessionId)
+  assert.ok(active.some(event => event.type === 'user/message' && event.data.source.kind === 'superagent-checkpoint'
+    && event.surfaceOp.op === 'replace'), 'the active Session must compact the inherited history')
 })
 
 test('a follow-up keeps its direction, evidence and delivery across rollover and rejects the old report tool', { timeout: 20000 }, async t => {
@@ -104,7 +141,7 @@ test('a follow-up keeps its direction, evidence and delivery across rollover and
     }
   }
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
-  const sessions = new RolloverSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  const sessions = configureWindows(native, storage, RolloverSessions)
   const engine = new core.Engine(storage, 'private', sourceConfig(), {}, sessions)
   t.after(async () => {
     await engine.effects.stop(); await sessions.close(); await native.fiber.dispose(); await storage.close()
@@ -186,7 +223,7 @@ test('a context rollover cancels the previous generation background work', { tim
       verify: { argv: [process.execPath, '-e', 'if (require("node:fs").readFileSync("existing.txt", "utf8") !== "verified\n") process.exit(1)'], timeoutMs: 5000 },
     } })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
-  sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  sessions = configureWindows(native, storage)
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     { retryDelayMs: 10, scanIntervalMs: 20 }, sessions, [environment])
   engine.effects.start()

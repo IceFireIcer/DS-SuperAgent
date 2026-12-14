@@ -57,6 +57,34 @@ test('Main, private work and explicit sharing stay isolated across search and fu
   await assert.rejects(engine.readProductMemory({ instanceId, reader: { ...workerA, assignmentId: 'forged' }, id: privateA.id }), { code: 'MEMORY_DENIED' })
 })
 
+test('private Main memory and proposals follow their logical conversation through a session rollover', async t => {
+  const { storage, main } = await fixture(t)
+  const key = 'main-conversation:other:main'
+  const state = { instanceId, conversationId: 'other', mainId: 'other-main', mainSessionId: 'other-session', generation: 0 }
+  await storage.transaction(instanceId, tx => tx.insert('main-state', key, state))
+  const memory = new ProductMemory(storage, instanceId)
+  const reader = { role: 'main', conversationId: 'other', sessionId: state.mainSessionId, generation: 0, workspace: undefined }
+  const scope = { kind: 'main', conversationId: 'other' }
+  const own = await memory.save({ commandId: 'other-save', scope, text: 'Private conversation note' })
+  const legacy = await memory.save({ commandId: 'legacy-save', scope: { kind: 'shared', main: true, workItemIds: [] }, text: 'Legacy note' })
+  assert.deepEqual((await memory.search(reader, 'note')).map(row => row.id), [own.id])
+  assert.deepEqual((await memory.sideSearch(scope, 'note')).map(row => row.id), [own.id])
+  assert.deepEqual((await memory.search(main, 'note')).map(row => row.id), [legacy.id])
+  await assert.rejects(memory.read(main, own.id), { code: 'NOT_FOUND' })
+  await assert.rejects(memory.sideRead(scope, legacy.id), { code: 'NOT_FOUND' })
+  const propose = memoryToolsFor(memory, reader).find(tool => tool.name === 'propose_memory')
+  const proposal = JSON.parse(await propose.execute({ text: 'Another note', reason: 'For this conversation' }, new AbortController().signal))
+  const approved = await memory.decide({ commandId: 'approve', proposalId: proposal.id, approve: true })
+  assert.deepEqual((await memory.read(reader, approved.entryId)).scope, scope)
+  await assert.rejects(memory.read(main, approved.entryId), { code: 'NOT_FOUND' })
+  const pending = await memory.propose(reader, 'pending', 'Time sensitive note', 'For review')
+  const next = { ...reader, generation: 1, sessionId: 'next-session' }
+  await storage.transaction(instanceId, tx => tx.replace('main-state', key, { ...state, generation: 1, mainSessionId: next.sessionId }))
+  await assert.rejects(memory.read(reader, own.id), { code: 'MEMORY_DENIED' })
+  assert.equal((await memory.read(next, own.id)).text, 'Private conversation note')
+  assert.equal((await memory.decide({ commandId: 'late', proposalId: pending.id, approve: true })).status, 'stale')
+})
+
 test('side queries derive current roles and recheck work grants, scopes, and page versions', { timeout: 15000 }, async t => {
   const { engine, storage, work } = await fixture(t)
   await work('item-a', 'ticket-a'); await work('item-b', 'ticket-b')
@@ -197,6 +225,12 @@ test('the product Host serves local memory settings and rejects remote clients a
   assert.equal((await host.dispatch('memory-read', { instanceId, id: saved.id })).text, 'Fictional Main fact')
   assert.deepEqual((await host.dispatch('memory-side-query', { instanceId, target: { kind: 'main' }, query: 'Fictional' })).map(item => item.id), [saved.id])
   assert.equal((await host.dispatch('memory-side-read', { instanceId, target: { kind: 'main' }, id: saved.id })).text, 'Fictional Main fact')
+  const fact = await host.dispatch('project-index-save', { instanceId, commandId: 'publish', scope: { kind: 'global' }, text: 'Prefer short summaries' })
+  const matches = await host.dispatch('project-index-query', { instanceId, scope: 'global', query: 'summaries' })
+  assert.deepEqual(matches.items.map(item => item.id), [fact.id])
+  assert.equal((await host.dispatch('project-index-read', { instanceId, id: fact.id })).text, 'Prefer short summaries')
+  await assert.rejects(host.dispatch('project-index-query', { instanceId, role: 'main' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(host.dispatch('project-index-read', { instanceId, id: saved.id }), { code: 'NOT_FOUND' })
   const importData = JSON.stringify({ schema: 'ds-bot-memory-export', version: 1,
     origin: { owner: 'Fictional source' }, items: [{ id: 'source-1', text: 'Portable fictional note',
       originalScope: { kind: 'main' } }] })
@@ -208,6 +242,10 @@ test('the product Host serves local memory settings and rejects remote clients a
   assert.equal((await host.dispatch('memory-import-read', { instanceId, batchId: preview.id })).items[0].status, 'ready')
   assert.deepEqual((await host.dispatch('memory-import-list', { instanceId })).items.map(batch => batch.id), [preview.id])
   const remote = { id: 'remote', label: 'Reader', grants: [{ instanceId, capabilities: ['read', 'command'] }] }
+  await assert.rejects(host.dispatch('project-index-query', { instanceId }, remote), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('project-index-read', { instanceId, id: fact.id }, remote), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(host.dispatch('project-index-forget', { instanceId, commandId: 'remote-forget', id: fact.id, expectedRevision: 1 }, remote),
+    { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(host.dispatch('memory-list', { instanceId }, remote), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(host.dispatch('memory-read', { instanceId, id: saved.id }, remote), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(host.dispatch('memory-side-query', { instanceId, target: { kind: 'main' }, query: 'Fictional' }, remote), { code: 'SOURCE_NOT_AUTHORIZED' })

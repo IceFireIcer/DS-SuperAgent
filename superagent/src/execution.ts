@@ -1,3 +1,5 @@
+import { skillDiscoveryTools } from './skill-discovery.js'
+import { workerMcpDiscoveryTools } from './mcp-discovery.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
 import type { OperationPolicy } from './operation-policy.js'
 import { ContextEvidence } from './context-evidence.js'
@@ -1269,7 +1271,7 @@ export class Execution {
       const bindings = this.workerMcp ? [this.workerMcp] : []
       const link = this.capabilities || this.operations ? await this.storage.transaction(this.instanceId,
         tx => tx.get<{ workItemId?: string }>('work-ticket', ticketId)) : undefined
-      let checkCapabilities: (() => Promise<void>) | undefined
+      let library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined
       if (this.capabilities) {
         const window = await this.sessions.resolveContextWindow?.(profile.model)
         const context = await this.capabilities.runtime({ role: 'worker', query: trigger.text,
@@ -1279,15 +1281,15 @@ export class Execution {
           ...(link?.workItemId === undefined ? {} : { workItemId: link.workItemId }),
           ...(assignment.environment === undefined ? {} : { environmentId: assignment.environment.id }),
         })
-        if (context.statuses.length) checkCapabilities = async () => { await context.revalidate(); await context.recordLoaded() }
+        library = context
         profile = withCapabilityInstructions(profile, context.instructions)
-        if (environment?.kind === 'local') bindings.push(...context.bindings)
+        // Host-pinned tools retain their stable names. Library services are selected on demand.
       }
       if (new Set(bindings.map(binding => workerMcpName(binding.config))).size !== bindings.length) {
         throw new CoreError('CAPABILITY_TOOL_CONFLICT', 'More than one bound capability exposes the same MCP tool name.')
       }
       return await this.runTurn({ ticketId, assignment, trigger, environment, input, cause, status, job, subagent, configuration,
-        profile, bindings, checkCapabilities, workItemId: link?.workItemId })
+        profile, bindings, library, workItemId: link?.workItemId })
     } catch (error) {
       this.clearWorkerTurn(assignment)
       await this.releaseSlot(ticketId, assignment.id)
@@ -1331,8 +1333,8 @@ export class Execution {
   }
 
   private async runTurn({ ticketId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
-    profile, bindings, checkCapabilities, workItemId }: {
-    checkCapabilities: (() => Promise<void>) | undefined; workItemId: string | undefined
+    profile, bindings, library, workItemId }: {
+    library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
     ticketId: string; assignment: Assignment; trigger: Work['trigger']; environment: ExecutionEnvironment | undefined; input: WorkInput | undefined
     cause: TurnCause; status: boolean; job: JobRecord | undefined; subagent: SubagentRecord | undefined; configuration: RoleConfigView
     profile: RoleConfigView['roles']['worker']; bindings: WorkerMcpBinding[]
@@ -1355,7 +1357,10 @@ export class Execution {
     }
     const checkScope = async () => {
       if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
-      await checkCapabilities?.()
+      if (library?.statuses.length) {
+        await library.revalidate()
+        await library.recordLoaded()
+      }
     }
     const checkProactive = async () => {
       if (trigger.proactive) await this.storage.transaction(this.instanceId,
@@ -1596,7 +1601,7 @@ export class Execution {
       writeTool, readTool, globTool, grepTool,
       ...(assets?.attachments ? [saveAttachmentTool] : []),
       ...(readAsset ? [readAssetTool] : []),
-      ...(assets?.skills ? [listSkillsTool] : []),
+
       ...(office ? [stageTool, officeTool] : []),
       ...(commandNames.length ? [commandTool] : []),
       ...(environment?.config.allowShell ? [shellTool] : []),
@@ -1631,7 +1636,7 @@ export class Execution {
           await checkWorkspace(tx)
         })
       }
-    const workScope = (bindings.length || this.browser || this.computer) && bound && environment?.kind === 'local' && assignment.environment ? async (): Promise<BrowserWork> => {
+    const workScope = (bindings.length || library?.available.length || this.browser || this.computer) && bound && environment?.kind === 'local' && assignment.environment ? async (): Promise<BrowserWork> => {
       if (reported || askedAttention) throw new CoreError('REPORT_SEALED', 'Tools are sealed after the report or a human question.')
       if (controller.signal.aborted) throw new CoreError('TICKET_BLOCKED', 'The Worker turn was stopped.')
       return this.storage.transaction(this.instanceId, async tx => {
@@ -1670,7 +1675,26 @@ export class Execution {
         return tool.execute(args, signal)
       } }
     }) : []
-    const mcpTools = buildMcpTools(true)
+    const discoverMcp = (record: boolean) => library && workScope ? workerMcpDiscoveryTools(library.available, workScope, this.mcpCalls, {
+      selected: library.selected,
+      beforeStep: () => {
+        if (toolFacts.length >= 24) throw new CoreError('TOOL_BUDGET', 'The Worker tool-call budget was exhausted.')
+      },
+      record: (tool, outcome, output) => { if (record) toolFacts.push({ tool, outcome, output }) },
+    }) : []
+    const discoverSkills = () => skillDiscoveryTools({ environment, bound, library: library?.skills, query: trigger.text,
+      revalidate: async () => {
+        if (controller.signal.aborted || reported || askedAttention) throw new CoreError('TICKET_BLOCKED', 'The Worker turn is sealed.')
+        await checkScope()
+        await this.storage.transaction(this.instanceId, async tx => {
+          const current = await tx.get<Assignment>('assignment', ticketId)
+          if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running'
+            || !environment || !sameEnvironment(current.environment, environment)) {
+            throw new CoreError('STALE_ASSIGNMENT', 'The skill belongs to another Assignment.')
+          }
+        })
+      } })
+    const mcpTools = [...buildMcpTools(true), ...discoverMcp(true)]
     const browserTools = this.browser && workScope ? await this.browser.workerTools(workScope, {
       beforeStep: () => {
         if (toolFacts.length >= 24) throw new CoreError('TOOL_BUDGET', 'The Worker tool-call budget was exhausted.')
@@ -1696,7 +1720,7 @@ export class Execution {
         if (tool.name === 'save_attachment') await recordSavedAsset(output)
         return JSON.stringify(output)
       }),
-    })), ...buildMcpTools(false), ...childBrowserTools, ...scopedMemoryTools] : []
+    })), ...discoverSkills(), ...buildMcpTools(false), ...discoverMcp(false), ...childBrowserTools, ...scopedMemoryTools] : []
     // Background work outlives the turn: the tool returns a job identity at once, and the completion event
     // arrives as a later turn on this same Session instead of holding the Router or this step open.
     const startLocalJob = async (name: string, start: (jobId: string) => Promise<LocalJob>, path?: string) => {
@@ -2028,7 +2052,9 @@ export class Execution {
         return true
       })
       outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause,
-        ...(checkCapabilities || trigger.workspace ? { revalidate: checkScope } : {}),
+        checkpoint: { facts: { originalGoal: trigger.text, latestRequirement: input?.text ?? trigger.text,
+          permissions: [trigger.target ?? 'local-only', ...allowed], ...(job ? { dependencies: [job.id] } : {}) } },
+        ...(library?.statuses.length || trigger.workspace ? { revalidate: checkScope } : {}),
         ...(cause === 'launch' ? { onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => currentGranted(tx)) } } : {}),
         ...(turnMessageId === undefined ? {} : { messageId: turnMessageId }),
         ...(input ? { onMessagePersisted: async (seq: number) => {
@@ -2049,6 +2075,7 @@ export class Execution {
       contextTool,
       ...(trigger.proactive ? [proactiveSourceTool] : []),
       ...environmentTools,
+      ...discoverSkills(),
       ...mcpTools,
       ...browserTools,
       ...computerTools,
@@ -2251,7 +2278,8 @@ export class Execution {
       await this.failWorkerAssignment(ticketId, assignment, new Error(turnEnd.data.reason.message ?? 'The Worker turn ended with an error.'))
       return 'ran' as const
     }
-    if (turnEnd?.data?.reason?.kind === 'max-tokens' && !reported && !askedAttention && !handedBack) {
+    if ((outcome.forkedSessionId || !outcome.contextPlan && turnEnd?.data?.reason?.kind === 'max-tokens')
+      && !reported && !askedAttention && !handedBack) {
       const rollover = await this.rolloverSession(ticketId, assignment, trigger, outcome.forkedSessionId, input)
       if (rollover) {
         await this.releaseSlot(ticketId, assignment.id)
