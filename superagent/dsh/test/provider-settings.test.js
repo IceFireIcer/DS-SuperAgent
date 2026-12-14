@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mountProduct } from './helpers/mount-product.js'
+
+const protocols = ['openai-completions', 'openai-responses', 'anthropic-messages']
+const models = [{ id: 'family/chat', name: 'Chat' }, { id: 'family/reply', name: 'Reply' }]
+  .map(model => ({ ...model, ref: `relay/${model.id}` }))
+const relay = { id: 'relay', name: 'Relay', api: 'openai-responses', endpoint: 'https://relay.example/…/v1',
+  checkable: true, key: { configured: true, writable: true }, models, declaredModels: models }
+const view = { available: true, revision: 19, providers: [relay], protocols, addable: [] }
+
+async function openProviders(context, responses) {
+  const ui = await mountProduct(context, {
+    responses: { providers: () => view, ...responses },
+    settings: snapshot => ({ ...snapshot, revision: 4,
+      roles: { ...snapshot.roles, main: { ...snapshot.roles.main, model: { provider: 'relay', model: 'family/reply', effort: 'high' } } },
+      providers: [...snapshot.providers, { ...relay, models: models.map(model => ({ ...model, provider: 'relay', model: model.id })) }],
+    }),
+  })
+  await ui.click(ui.findButton('Account'))
+  await ui.click(ui.findButton('Models and API keys', ui.document.querySelector('[role=menu]')))
+  const page = ui.document.querySelector('.bt-provider-settings')
+  assert.ok(page)
+  const select = (label, value) => ui.act(async () => {
+    const field = page.querySelector(`select[aria-label="${label}"]`)
+    field.value = value
+    field.dispatchEvent(new ui.window.Event('change', { bubbles: true }))
+  })
+  return { ...ui, page, select }
+}
+
+test('Models shows the saved endpoint, protocol, role model and role revision separately from the provider revision', async context => {
+  const { click, findButton, page, requests, select } = await openProviders(context, {
+    'provider-check': payload => ({ ...payload, api: relay.api, endpoint: relay.endpoint }),
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  const details = page.querySelector('.bt-provider-route').textContent
+  assert.match(details, /OpenAI Responses/u)
+  assert.ok(details.includes(relay.endpoint))
+  assert.match(details, /Main · relay\/family\/reply · high/u)
+  assert.match(details, /Configuration v4/u)
+  assert.doesNotMatch(details, /v19|Router|Worker/u)
+  assert.match(details, /turn already running keeps the version/u)
+  assert.match(page.textContent, /Reply · family\/reply/u)
+  assert.match(page.textContent, /may incur a charge/u)
+  assert.equal(page.querySelector('select[aria-label="Model ID"]').value, 'family/reply')
+  assert.equal(requests.filter(item => item.endpoint === 'provider-check').length, 0)
+  await click(findButton('Check connection', page))
+  const checks = requests.filter(item => item.endpoint === 'provider-check')
+  assert.equal(checks.length, 1)
+  assert.deepEqual(checks[0].payload, { instanceId: 'fixture', provider: 'relay', model: 'family/reply', revision: 19 })
+  assert.match(page.textContent, /Model responded\./u)
+  await select('Model ID', 'family/chat')
+  assert.doesNotMatch(page.textContent, /Model responded\./u)
+})
+
+test('model check failures point to the correct field without displaying raw upstream diagnostics', async context => {
+  let failure
+  const { click, findButton, page } = await openProviders(context, {
+    'provider-check': () => { throw Object.assign(new Error('private-upstream-text'), { code: failure }) },
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  for (const [code, hint] of [
+    ['PROVIDER_PROTOCOL_MISMATCH', /base URL and protocol/u],
+    ['MODEL_NOT_FOUND', /model ID/u],
+    ['PROVIDER_UNAVAILABLE', /try again later/u],
+  ]) {
+    failure = code
+    await click(findButton('Check connection', page))
+    assert.match(page.querySelector('[role=alert]').textContent, hint)
+    assert.doesNotMatch(page.textContent, /private-upstream-text/u)
+  }
+})
+
+test('changing a custom endpoint or protocol discards old discovery results and saves only the selected model IDs', async context => {
+  const pending = Promise.withResolvers()
+  const { act, click, fill, findButton, page, requests, select } = await openProviders(context, {
+    providers: () => ({ ...view, providers: [] }),
+    'provider-models': payload => payload.api === 'openai-completions' ? pending.promise : [{ id: 'family/reply', name: 'Reply' }],
+    'provider-add': () => view,
+  })
+  await click(findButton('Add a provider', page))
+  const form = page.querySelector('.bt-provider-add > div:not([hidden]) .bt-provider-form')
+  const input = (label, value) => fill(form.querySelector(`input[aria-label="${label}"]`), value)
+  await input('Provider ID', 'relay')
+  await input('Endpoint', 'https://old.example/v1')
+  await click(findButton('Fetch models', form))
+  await select('Protocol', 'openai-responses')
+  await click(findButton('Fetch models', form))
+  await click(findButton('family/reply', form))
+  assert.equal(findButton('Add', form).disabled, false)
+  await input('Endpoint', 'https://relay.example/v1')
+  assert.equal(findButton('Add', form).disabled, true)
+  await act(async () => { pending.resolve([{ id: 'old-model' }]) })
+  assert.doesNotMatch(form.textContent, /old-model|family\/reply/u)
+  await click(findButton('Fetch models', form))
+  await click(findButton('family/reply', form))
+  await input('Model ids', 'family/chat, family/chat, family/reply')
+  await click(findButton('Add', form))
+  const added = requests.find(item => item.endpoint === 'provider-add').payload
+  assert.equal(added.api, 'openai-responses')
+  assert.equal(added.baseURL, 'https://relay.example/v1')
+  assert.deepEqual(added.models, [{ id: 'family/reply', name: 'Reply' }, { id: 'family/chat' }])
+  assert.match(page.querySelector('.bt-provider-route').textContent, /OpenAI Responses/u)
+})

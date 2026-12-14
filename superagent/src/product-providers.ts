@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { CoreError } from './model.js'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { CoreError, identifier } from './model.js'
 
 const PI_AI = 'llm-pi-ai'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u
@@ -24,6 +25,7 @@ interface ProviderEntry {
   settingsNs: string
   settingsPath: string[]
   declared?: boolean
+  defaultBaseURL?: string
   error?: string
 }
 
@@ -39,6 +41,7 @@ interface ProviderLlm {
   listConfigurableProviders?(): ProviderEntry[]
   listModels(provider: string): Promise<Array<{ id: string; name?: string }>>
   discoverModels?(namespace: string, request: JsonRecord): Promise<ModelInfo[]>
+  stream?(request: GenerateOptions): AsyncIterable<StreamChunk>
 }
 
 interface ProviderSettings {
@@ -89,7 +92,59 @@ function checkEndpoint(value: unknown) {
   let url: URL
   try { url = new URL(text) } catch { throw invalid('Enter the endpoint as an http or https address.') }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw invalid('Enter the endpoint as an http or https address.')
+  if (url.username || url.password || text.includes('?') || text.includes('#')) {
+    throw invalid('Enter a base URL without credentials, a query or a fragment.')
+  }
   return text
+}
+
+// Gateway paths can contain credentials. Only expose the origin and standard API suffixes.
+export function providerRouteInfo(profile: unknown, defaultBaseURL?: string) {
+  const value = recordOf(profile)
+  const api = typeof value?.api === 'string' && ROUTE_ID.test(value.api) ? value.api : undefined
+  const base = typeof value?.baseURL === 'string' ? value.baseURL : defaultBaseURL
+  const url = base && URL.canParse(base) ? new URL(base) : undefined
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return { api }
+  const path = url.pathname.replace(/\/+$/u, '')
+  const suffix = path.match(/\/(?:v1|v1beta|anthropic)$/u)?.[0] ?? ''
+  return { api, endpoint: `${url.origin}${path === suffix ? '' : '/…'}${suffix}` }
+}
+
+function protocolMismatch() {
+  return new CoreError('PROVIDER_PROTOCOL_MISMATCH', 'The endpoint did not accept this protocol. Check the base URL and protocol.')
+}
+
+function missingModel() {
+  return new CoreError('MODEL_NOT_FOUND', 'The provider could not find this model. Check the model ID or refresh the model list.')
+}
+
+function authFailed() {
+  return new CoreError('PROVIDER_AUTH_FAILED', 'Check the provider API key and model access.')
+}
+
+// Both thrown LlmErrors and terminal stream failures can include provider-controlled diagnostics.
+export function classifyProviderError(error: unknown) {
+  const outer = recordOf(error)
+  const failure = recordOf(outer?.failure) ?? outer
+  const code = typeof failure?.code === 'string' ? failure.code : ''
+  const message = typeof failure?.message === 'string' ? failure.message.slice(0, 2048) : ''
+  const detail = `${code} ${message}`
+  const status = Number(failure?.status ?? failure?.statusCode ?? message.match(/(?:^|\b(?:http|status)[: ]+)([45]\d\d)\b/iu)?.[1])
+  if (status === 401 || status === 403 || /^(?:INVALID|MISSING)_CREDENTIAL$/iu.test(code)) return authFailed()
+  if (status >= 500 || status === 408 || status === 429 || /timeout|timed out|unavailable|connection|network|fetch failed|ECONNREFUSED|ENOTFOUND/iu.test(detail)) {
+    return new CoreError('PROVIDER_UNAVAILABLE', 'The model service is unavailable. Check the endpoint or try again later.')
+  }
+  if (/model[ _-](?:not[ _-]found|unknown)|(?:unknown|invalid|unsupported)[ _-]model|\bmodel\b.{0,120}\b(?:not found|does not exist)\b/iu.test(detail)) {
+    return missingModel()
+  }
+  if ([400, 404, 405, 415, 422].includes(status) || /protocol|unsupported api|empty_response|invalid response|unexpected token/iu.test(detail)) {
+    return protocolMismatch()
+  }
+  return new CoreError('PROVIDER_REQUEST_FAILED', 'The model request failed. Check the provider settings.')
+}
+
+function revisionConflict() {
+  return new CoreError('CONFIG_REVISION_CONFLICT', 'The provider settings changed in another window; refresh the models and try again.')
 }
 
 export function createProductProviders(context: Context) {
@@ -98,7 +153,7 @@ export function createProductProviders(context: Context) {
     const settings = context.get('settings') as unknown as ProviderSettings | undefined
     const credentials = context.get('credentials') as unknown as ProviderCredentials | undefined
     const service = llm()
-    return settings && credentials && service.listConfigurableProviders
+    return settings && credentials && service?.listConfigurableProviders
       ? { settings, credentials, llm: service } : undefined
   }
   const usable = () => {
@@ -134,6 +189,7 @@ export function createProductProviders(context: Context) {
     const value = typeof model === 'string' ? { id: model } : recordOf(model)
     const id = typeof value?.id === 'string' ? value.id.trim() : ''
     if (id === '') throw invalid('Every model needs an id.')
+    identifier(id, 'Model ID')
     const name = typeof value?.name === 'string' && value.name.trim() ? value.name.trim() : undefined
     const contextWindow = Number.isInteger(value?.contextWindow) && Number(value?.contextWindow) > 0 ? Number(value?.contextWindow) : undefined
     const maxTokens = Number.isInteger(value?.maxTokens) && Number(value?.maxTokens) > 0 ? Number(value?.maxTokens) : undefined
@@ -144,10 +200,16 @@ export function createProductProviders(context: Context) {
       ...(maxTokens ? { maxTokens } : {}), ...(input.length ? { input } : {}) }
   }
 
+  const checkedProtocol = (value: unknown, protocols: string[]) => {
+    const api = value === undefined ? protocols[0] : value
+    if (typeof api !== 'string' || !protocols.includes(api)) throw protocolMismatch()
+    return api
+  }
+
   const customProfile = (body: JsonRecord, protocols: string[]) => {
-    const api = typeof body.api === 'string' ? body.api : protocols[0] ?? 'openai-completions'
-    if (!protocols.includes(api)) throw invalid(`The protocol must be one of ${protocols.join(', ')}.`)
-    const models = Array.isArray(body.models) ? body.models.slice(0, MAX_MODELS).map(modelEntry) : []
+    const api = checkedProtocol(body.api, protocols)
+    if (Array.isArray(body.models) && body.models.length > MAX_MODELS) throw invalid(`At most ${MAX_MODELS} models can be kept.`)
+    const models = Array.isArray(body.models) ? body.models.map(modelEntry) : []
     if (models.length === 0) throw invalid('Add at least one model.')
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id.')
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : ''
@@ -174,12 +236,12 @@ export function createProductProviders(context: Context) {
       }
       const ref = refOf(profile)
       let models: Array<{ id: string; ref: string; name: string }> = []
+      let problem = entry.error ? classifyProviderError({ message: entry.error }) : undefined
       try {
         models = (await found.llm.listModels(entry.provider)).map(model => ({
           id: model.id, ref: `${entry.provider}/${model.id}`, name: model.name ?? model.id,
         }))
-      } catch { /* A provider that cannot enumerate now still keeps its declared models. */ }
-      if (ref === undefined && models.length === 0 && entry.error === undefined) continue
+      } catch (error) { problem = classifyProviderError(error) }
       const info = ref === undefined ? undefined : await found.credentials.describe(ref).catch(() => undefined)
       const profileModels = recordOf(profile)?.models
       const declared = (Array.isArray(profileModels) ? profileModels as unknown[] : []).map(model => {
@@ -192,19 +254,23 @@ export function createProductProviders(context: Context) {
       const byRef = new Map(models.map(model => [model.ref, model]))
       for (const model of declared) if (!byRef.has(model.ref)) byRef.set(model.ref, model)
       models = [...byRef.values()]
+      if (ref === undefined && models.length === 0 && !problem) continue
+      const route = providerRouteInfo(profile, entry.defaultBaseURL)
       const listable = entry.settingsNs === PI_AI && profile !== undefined
         && typeof recordOf(profile)?.baseURL === 'string' && recordOf(profile)?.baseURL !== ''
         && LISTABLE_PROTOCOLS.has(typeof recordOf(profile)?.api === 'string' ? String(recordOf(profile)?.api) : 'openai-completions')
       providers.push({
         id: entry.provider,
         name: displayNameOf(entry.displayName, entry.provider),
+        ...route,
         models,
         declaredModels: declared,
+        checkable: entry.settingsNs === PI_AI && typeof found.llm.stream === 'function' && models.length > 0,
         refreshable: listable && profileOf(entry, map, 'user') !== undefined,
         key: ref === undefined ? null : { configured: info?.configured === true, writable: info?.writable !== false },
         removable: entry.settingsNs === PI_AI && profileOf(entry, map, 'user') !== undefined && profileOf(entry, map, 'base') === undefined,
         custom: entry.declared === true,
-        ...(entry.error ? { error: entry.error } : {}),
+        ...(problem ? { error: problem.message, errorCode: problem.code } : {}),
       })
     }
     providers.sort((a, b) => Number(a.removable) - Number(b.removable))
@@ -223,13 +289,23 @@ export function createProductProviders(context: Context) {
     if (custom && entry !== undefined) throw invalid(`DSH already offers ${provider}; add it from its list.`)
     const key = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
     const ref = keyRefFor(provider)
-    const info = await credentials.describe(ref)
+    const info = await credentials.describe(ref).catch(() => { throw new CoreError('INVALID_CONFIG', 'Could not check the provider API key.') })
     if (key !== undefined && info.writable === false) throw invalid(`The API key for ${provider} is set outside this product and cannot be changed here.`)
     const profile: JsonRecord = custom ? customProfile(body, protocolsOf(map.get(PI_AI))) : {}
     if (custom || key !== undefined || info.configured === true) profile.apiKeyEnv = ref
-    await settings.mutate(PI_AI, [{ op: 'set', path: entry?.settingsPath ?? ['providers', provider], value: profile }], map.get(PI_AI)?.revision)
-    if (key !== undefined) await credentials.set(ref, key)
+    await updateProviders(settings, [{ op: 'set', path: entry?.settingsPath ?? ['providers', provider], value: profile }], map.get(PI_AI)?.revision)
+    if (key !== undefined) await credentials.set(ref, key).catch(() => {
+      throw new CoreError('INVALID_CONFIG', 'The provider was added. Save its API key in Models.')
+    })
     return providersView()
+  }
+
+  async function updateProviders(settings: ProviderSettings, operations: Parameters<ProviderSettings['mutate']>[1], revision?: number) {
+    try { await settings.mutate(PI_AI, operations, revision) }
+    catch (error) {
+      if (recordOf(error)?.code === 'CONFIG_REVISION_CONFLICT' || sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
+      throw new CoreError('INVALID_CONFIG', 'Could not save provider settings. Check the protocol, endpoint and model IDs.')
+    }
   }
 
   async function discoverModels(body: JsonRecord) {
@@ -237,19 +313,67 @@ export function createProductProviders(context: Context) {
     if (!service.discoverModels) throw new CoreError('INVALID_CONFIG', 'This DSH cannot discover models.')
     const map = sections(settings)
     const protocols = protocolsOf(map.get(PI_AI))
-    const provider = typeof body.provider === 'string' && body.provider ? body.provider : undefined
-    const entry = provider === undefined ? undefined : entryOf(provider)
-    const profile = entry !== undefined && entry.settingsNs === PI_AI ? profileOf(entry, map) : undefined
-    const stored = entry !== undefined && entry.settingsNs === PI_AI && (profile !== undefined || entry.declared === false)
-    const request: JsonRecord = stored
-      ? { provider, ...(typeof recordOf(profile)?.baseURL === 'string' ? { baseURL: recordOf(profile)?.baseURL } : {}),
-        ...(typeof recordOf(profile)?.api === 'string' ? { api: recordOf(profile)?.api } : {}) }
-      : { baseURL: checkEndpoint(body.baseURL), ...(protocols.includes(String(body.api)) ? { api: body.api } : {}),
-        ...(typeof body.key === 'string' && body.key.trim() ? { apiKey: checkKey(body.key) } : {}) }
-    const models = await service.discoverModels(PI_AI, request)
+    let request: JsonRecord
+    if (body.provider !== undefined) {
+      const entry = typeof body.provider === 'string' ? entryOf(body.provider) : undefined
+      if (!entry || entry.settingsNs !== PI_AI) throw invalid('The provider is no longer available.')
+      const profile = recordOf(profileOf(entry, map))
+      if (!profile && entry.declared !== false) throw invalid('The provider is no longer available.')
+      request = { provider: entry.provider }
+      if (profile?.baseURL !== undefined) request.baseURL = checkEndpoint(profile.baseURL)
+      if (profile?.api !== undefined) request.api = checkedProtocol(profile.api, protocols)
+    } else {
+      request = { baseURL: checkEndpoint(body.baseURL), api: checkedProtocol(body.api, protocols) }
+      if (typeof body.key === 'string' && body.key.trim()) request.apiKey = checkKey(body.key)
+    }
+    let models: ModelInfo[]
+    try { models = await service.discoverModels(PI_AI, request) }
+    catch (error) { throw classifyProviderError(error) }
     return models.slice(0, MAX_MODELS).map(model => ({ id: model.id, ...(model.name ? { name: model.name } : {}),
       ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}), ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
       ...(model.inputModalities ? { inputModalities: [...model.inputModalities] } : {}) }))
+  }
+
+  async function checkProviderModel(body: JsonRecord) {
+    const { settings, credentials, llm: service } = usable()
+    if (!service.stream) throw new CoreError('INVALID_CONFIG', 'This DSH cannot check model connections.')
+    const { provider, model } = body
+    identifier(provider, 'Provider ID')
+    identifier(model, 'Model ID')
+    const map = sections(settings)
+    const entry = entryOf(provider)
+    if (!entry || entry.settingsNs !== PI_AI) throw invalid('The provider is no longer available.')
+    const profile = recordOf(profileOf(entry, map))
+    if (!profile) throw invalid('The provider is no longer available.')
+    const revision = map.get(PI_AI)?.revision
+    if (body.revision !== revision) throw revisionConflict()
+    if (profile.api !== undefined) checkedProtocol(profile.api, protocolsOf(map.get(PI_AI)))
+    if (profile.baseURL !== undefined) checkEndpoint(profile.baseURL)
+    const ref = refOf(profile)
+    if (ref && !(await credentials.describe(ref).catch(() => undefined))?.configured) throw authFailed()
+    const models = await service.listModels(provider).catch(error => { throw classifyProviderError(error) })
+    if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
+    if (!models.some(candidate => candidate.id === model)) throw missingModel()
+
+    // Only an explicit check sends this fixed input. Never replay conversation history or try another route.
+    let answered = false
+    let finished = false
+    let problem: unknown
+    try {
+      const response = service.stream({ provider, model, signal: AbortSignal.timeout(15_000), maxTokens: 32,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with OK.' }] }] })
+      for await (const chunk of response) {
+        if (chunk.type === 'block-end' && chunk.block.type === 'text' && chunk.block.text.trim()) answered = true
+        if (chunk.type !== 'finish') continue
+        finished = chunk.reason.kind === 'stop' || chunk.reason.kind === 'max-tokens'
+        if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') problem = chunk.reason.failure
+        break
+      }
+    } catch (error) { problem = error }
+    if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
+    if (problem) throw classifyProviderError(problem)
+    if (!answered || !finished) throw protocolMismatch()
+    return { provider, model, revision, ...providerRouteInfo(profile, entry.defaultBaseURL) }
   }
 
   async function saveProviderModels(body: JsonRecord) {
@@ -266,7 +390,7 @@ export function createProductProviders(context: Context) {
     if (!listable) throw invalid(`${provider} has no model list to refresh here.`)
     const section = map.get(PI_AI)
     if (body.revision !== undefined && section?.revision !== undefined && body.revision !== section.revision) {
-      throw new CoreError('CONFIG_REVISION_CONFLICT', 'The provider settings changed in another window; refresh the models and try again.')
+      throw revisionConflict()
     }
     const list = Array.isArray(body.models) ? body.models : []
     if (list.length === 0) throw invalid('Select at least one model.')
@@ -285,7 +409,7 @@ export function createProductProviders(context: Context) {
       return { ...saved, ...incoming, id: incoming.id }
     })
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id.')
-    await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
+    await updateProviders(settings, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
     return providersView()
   }
 
@@ -300,7 +424,7 @@ export function createProductProviders(context: Context) {
     const ref = refOf(profileOf(entry, map))
     const shared = (llm().listConfigurableProviders?.() ?? []).some(other => other.provider !== provider
       && refOf(profileOf(other, map)) === ref)
-    await settings.mutate(PI_AI, [{ op: 'unset', path: entry.settingsPath }], map.get(PI_AI)?.revision)
+    await updateProviders(settings, [{ op: 'unset', path: entry.settingsPath }], map.get(PI_AI)?.revision)
     if (ref === keyRefFor(provider) && !shared) {
       const info = await credentials.describe(ref)
       if (info.configured && info.writable !== false) await credentials.unset(ref)
@@ -308,5 +432,5 @@ export function createProductProviders(context: Context) {
     return providersView()
   }
 
-  return { providersView, addProvider, discoverModels, saveProviderModels, removeProvider }
+  return { providersView, addProvider, discoverModels, checkProviderModel, saveProviderModels, removeProvider }
 }

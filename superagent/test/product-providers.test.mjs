@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createProductProviders } from '../dist/product-providers.js'
+import { textResponse } from '../dev/native-mock.mjs'
 
 test('custom providers are added, discovered, saved and removed through the DSH settings seams', async () => {
   const user = { providers: {} }
@@ -27,7 +28,7 @@ test('custom providers are added, discovered, saved and removed through the DSH 
         if (!target || !id) continue
         if (operation.op === 'unset') delete target[id]
         else if (operation.path.length === 2) target[id] = operation.value
-        else target[id] = { ...(target[id] ?? {}), [operation.path[2]]: operation.value }
+        else target[id] = { ...target[id], [operation.path[2]]: operation.value }
       }
       revision += 1
     },
@@ -92,4 +93,113 @@ test('provider input refuses a credential-shaped key and an invalid endpoint', a
     api: 'openai-completions', key: 'sk-good', models: [{ id: 'a' }] }), /http or https/u)
   await assert.rejects(product.addProvider({ provider: 'relay', custom: true, baseURL: 'https://relay.example/v1',
     api: 'openai-completions', key: 'NAME=value', models: [{ id: 'a' }] }), /NAME=value/u)
+})
+
+function configuredProvider() {
+  const profile = { api: 'openai-responses', baseURL: 'https://relay.example/private-path/v1',
+    apiKeyEnv: 'TEST_REFERENCE', headers: { 'X-Test': 'fixture-only' }, models: [{ id: 'family/model', name: 'Display name' }] }
+  const section = { ns: 'llm-pi-ai', value: { providers: { relay: profile } }, revision: 7 }
+  const entry = { provider: 'relay', settingsPath: ['providers', 'relay'], settingsNs: section.ns, declared: true }
+  const requests = []
+  const llm = {
+    listConfigurableProviders: () => [entry],
+    listModels: async () => profile.models,
+    discoverModels: async (namespace, request) => { requests.push({ namespace, request }); return profile.models },
+    stream: async function* (request) { requests.push(request); yield* textResponse('fixture-response') },
+  }
+  const services = { llm, credentials: { describe: async () => ({ configured: true }) },
+    settings: { describe: options => { assert.deepEqual(options, { redactSecrets: true }); return [section] } } }
+  const product = createProductProviders({ get: name => services[name] })
+  return { product, llm, profile, entry, section, requests }
+}
+
+const selected = { provider: 'relay', model: 'family/model', revision: 7 }
+
+test('provider views show the saved protocol and model mapping while keeping connection details private', async () => {
+  const { product, llm, profile, entry, requests } = configuredProvider()
+  const view = await product.providersView()
+  assert.equal(view.revision, 7)
+  const [provider] = view.providers
+  assert.equal(provider.endpoint, 'https://relay.example/…/v1')
+  assert.equal(provider.api, 'openai-responses')
+  assert.equal(provider.checkable, true)
+  assert.deepEqual(provider.models, [{ id: 'family/model', name: 'Display name', ref: 'relay/family/model' }])
+  assert.doesNotMatch(JSON.stringify(view), /TEST_REFERENCE|fixture-only|private-path/u)
+  assert.deepEqual(requests, [])
+
+  profile.baseURL = 'https://private-user:private-password@relay.example/private-path?private-query#private-fragment'
+  entry.error = 'Invalid protocol. private-diagnostic'
+  delete profile.apiKeyEnv
+  llm.listModels = async () => { throw new Error('private-diagnostic') }
+  const repaired = await product.providersView()
+  assert.deepEqual(repaired.providers[0].models, provider.models)
+  assert.doesNotMatch(JSON.stringify(repaired), /private-|fixture-only/u)
+  assert.ok(repaired.providers[0].error)
+})
+
+test('discovery validates drafts and uses only the selected saved provider for refresh', async () => {
+  const { product, profile, requests } = configuredProvider()
+  const draft = { api: 'openai-completions', baseURL: 'https://other.example/v1', key: 'fixture-only' }
+  await assert.rejects(product.discoverModels({ ...draft, api: 'unsupported' }), { code: 'PROVIDER_PROTOCOL_MISMATCH' })
+  await assert.rejects(product.discoverModels({ ...draft, provider: 'removed' }), { code: 'INVALID_INPUT' })
+  for (const baseURL of ['https://example.test/v1?key=private', 'https://user:private@example.test/', 'https://example.test/#private']) {
+    await assert.rejects(product.discoverModels({ ...draft, baseURL }), { code: 'INVALID_INPUT' })
+  }
+  assert.deepEqual(requests, [])
+  await product.discoverModels({ ...draft, provider: 'relay' })
+  assert.deepEqual(requests, [{ namespace: 'llm-pi-ai', request: { provider: 'relay', baseURL: profile.baseURL, api: profile.api } }])
+  profile.api = 'unrecognized'
+  await assert.rejects(product.discoverModels({ provider: 'relay' }), { code: 'PROVIDER_PROTOCOL_MISMATCH' })
+  assert.equal(requests.length, 1)
+})
+
+test('a model check requires the selected route and revision, including changes during catalog loading', async () => {
+  const { product, llm, section, requests } = configuredProvider()
+  await assert.rejects(product.checkProviderModel({ ...selected, provider: 'removed' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(product.checkProviderModel({ ...selected, revision: 6 }), { code: 'CONFIG_REVISION_CONFLICT' })
+  await assert.rejects(product.checkProviderModel({ ...selected, model: 'Display name' }), { code: 'MODEL_NOT_FOUND' })
+  const list = llm.listModels
+  llm.listModels = async () => { section.revision++; return list() }
+  await assert.rejects(product.checkProviderModel(selected), { code: 'CONFIG_REVISION_CONFLICT' })
+  assert.deepEqual(requests, [])
+  llm.listModels = list
+  const result = await product.checkProviderModel({ ...selected, revision: 8, text: 'private-input', baseURL: 'https://other.example' })
+  assert.deepEqual(result, { ...selected, revision: 8, api: 'openai-responses', endpoint: 'https://relay.example/…/v1' })
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].model, selected.model)
+  assert.equal(requests[0].provider, selected.provider)
+  assert.equal(requests[0].messages.length, 1)
+  assert.doesNotMatch(JSON.stringify([result, requests]), /private-|fixture-response|other\.example|TEST_REFERENCE/u)
+  llm.stream = async function* () {
+    section.revision++
+    yield* textResponse('stale-result')
+  }
+  await assert.rejects(product.checkProviderModel({ ...selected, revision: 8 }), { code: 'CONFIG_REVISION_CONFLICT' })
+})
+
+test('model discovery and DSH stream failures return actionable, bounded diagnostics without upstream text', async () => {
+  const { product, llm } = configuredProvider()
+  for (const [failure, code, guidance] of [
+    [{ status: 404, message: 'No route' }, 'PROVIDER_PROTOCOL_MISMATCH', /protocol/u],
+    [{ status: 404, code: 'model_not_found' }, 'MODEL_NOT_FOUND', /model ID/u],
+    [{ message: 'The model `fixture` does not exist' }, 'MODEL_NOT_FOUND', /model ID/u],
+    [{ status: 503 }, 'PROVIDER_UNAVAILABLE', /try again/u],
+    [{ code: 'NETWORK_ERROR' }, 'PROVIDER_UNAVAILABLE', /try again/u],
+    [{ code: 'INVALID_CREDENTIAL' }, 'PROVIDER_AUTH_FAILED', /API key/u],
+    [{ code: 'UNKNOWN' }, 'PROVIDER_REQUEST_FAILED', /provider settings/u],
+  ]) {
+    const detail = { ...failure, message: `${failure.message ?? ''} private-diagnostic https://private.example/` }
+    llm.discoverModels = async () => { throw Object.assign(new Error('private-outer'), { failure: detail }) }
+    llm.stream = async function* () { yield { type: 'finish', reason: { kind: 'error', failure: detail } } }
+    for (const operation of [() => product.discoverModels({ provider: 'relay' }), () => product.checkProviderModel(selected)]) {
+      await assert.rejects(operation, error => {
+        assert.equal(error.code, code)
+        assert.match(error.message, guidance)
+        assert.doesNotMatch(error.message, /private/u)
+        return true
+      })
+    }
+  }
+  llm.stream = async function* () { yield { type: 'finish', reason: { kind: 'stop' } } }
+  await assert.rejects(product.checkProviderModel(selected), { code: 'PROVIDER_PROTOCOL_MISMATCH' })
 })
