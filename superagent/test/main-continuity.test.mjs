@@ -132,6 +132,48 @@ test('pending Main input resumes after restart without creating the work twice',
   assert.equal(history.mainId, binding.mainId)
 })
 
+test('pending Main steer resumes before earlier queued input', { timeout: 30_000 }, async t => {
+  const modelInputs = []
+  const { engine } = await fixture(t, function* (request) {
+    const text = lastUserText(request)
+    modelInputs.push(text)
+    yield* textResponse(`Reply to ${text}`)
+  })
+  await engine.openMain({ instanceId: 'personal' })
+  const commands = [
+    { commandId: 'recovered-queue', text: 'Earlier queued input.', mode: 'queue' },
+    { commandId: 'recovered-steer', text: 'Recovered steer input.', mode: 'steer' },
+  ]
+  await engine.storage.transaction('personal', async transaction => {
+    const state = await transaction.get('main-state', 'main')
+    let sequence = state.sequence
+    for (const command of commands) {
+      sequence++
+      const commandKey = createHash('sha256').update(JSON.stringify([source.sourceInstanceId, source.actorId, command.commandId])).digest('hex')
+      const messageId = `main-input-${command.commandId}`
+      const fingerprint = createHash('sha256').update(JSON.stringify(['personal', command.text])).digest('hex')
+      const index = String(sequence).padStart(16, '0')
+      await transaction.insert('main-message', index, {
+        id: messageId, sequence, role: 'user', text: command.text, createdAt: Date.now(), status: 'queued',
+      })
+      await transaction.insert('main-command', commandKey, {
+        fingerprint, messageId, userSequence: sequence, text: command.text, mode: command.mode,
+        status: 'queued', updatedAt: Date.now(),
+      })
+      await transaction.insert('main-active-command', JSON.stringify(['main-active-command', index, commandKey]), {
+        key: commandKey, userSequence: sequence, status: 'queued',
+      })
+    }
+    await transaction.replace('main-state', 'main', { ...state, sequence })
+    await transaction.insert('main-health', 'main', {
+      queuedInputs: commands.length, failedInputs: 0, lastStatus: 'queued', updatedAt: Date.now(),
+    })
+  })
+
+  await engine.resumeMainInputs({ instanceId: 'personal' })
+  assert.deepEqual(modelInputs, ['Recovered steer input.', 'Earlier queued input.'])
+})
+
 test('more than one thousand completed Main commands do not burden an empty active queue', { timeout: 15_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-main-command-history-'))
   const native = await nativeContext(join(directory, 'sessions'), () => textResponse('Unused.'))

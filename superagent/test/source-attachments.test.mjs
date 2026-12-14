@@ -300,11 +300,15 @@ test('revoking one grant before Router establishment rejects only its own work i
   const delegation = new WorkDelegation({ storage, instanceId: 'private',
     source: { sourceInstanceId: 'desktop', actorId: 'owner', allowedActorIds: ['owner'] },
     environmentId: 'work', environmentRoot: () => work,
-    sessions: { routerSessionId: 'router-session', run: async request => {
-      const brief = JSON.parse(request.text.slice(request.text.indexOf('{')))
-      await request.tools[0].execute({ items: brief.requestedItems }, new AbortController().signal)
-      return { sessionId: request.sessionId, events: [], stepCount: 1 }
-    } },
+    sessions: {
+      routerSessionId: 'router-session',
+      resolveContextWindow: async () => undefined,
+      run: async request => {
+        const brief = JSON.parse(request.text.slice(request.text.indexOf('{')))
+        await request.tools[0].execute({ items: brief.requestedItems }, new AbortController().signal)
+        return { sessionId: request.sessionId, events: [], stepCount: 1 }
+      },
+    },
     effects: { enqueue: async () => {} },
     createTicket: async (_brief, item) => { created.push(item.goal); return { ticketId: `ticket-${item.goal[0]}` } },
     readTicket: async () => { throw new Error('No Worker was started by this test.') },

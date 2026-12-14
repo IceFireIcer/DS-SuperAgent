@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { CoreError } from './model.js'
 import { triggerDeliveryTarget, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -11,7 +12,7 @@ import type { DeliveryState } from './delivery-state.js'
 import { associatedInput, type WorkInputs } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
 import type { FeishuSourceReply } from './feishu-delivery.js'
-import { mainResultReply } from './work-delegation.js'
+import { mainResultReply, type MainWorkBrief } from './work-delegation.js'
 
 interface MainReplyRecord extends FeishuSourceReply {
   handoffId: string
@@ -25,6 +26,15 @@ interface MainReplyRecord extends FeishuSourceReply {
 interface SourceReplyChannel extends DeliveryChannel {
   deliverSourceReply?(reply: FeishuSourceReply, context: { idempotencyKey: string; signal: AbortSignal }): Promise<EffectResult>
   reconcileSourceReply?(reply: FeishuSourceReply, context: { idempotencyKey: string; signal: AbortSignal }): Promise<EffectResult>
+}
+
+function matchesOrigin(origin: NonNullable<Work['trigger']['deliveryOrigin']>, record: MainSourceHandoff | SourceEvent) {
+  const handoff = 'sourceEventId' in record
+  const version = handoff ? record.nativeVersion : record.version
+  return origin.sourceEventId === (handoff ? record.sourceEventId : record.id)
+    && origin.source.sourceInstanceId === (handoff ? record.sourceInstanceId : record.source.sourceInstanceId)
+    && origin.authorId === record.authorId && origin.threadId === record.threadId && origin.eventId === record.objectId
+    && origin.nativeVersion.order === version.order && origin.nativeVersion.value === version.value
 }
 
 export class Outbox {
@@ -63,6 +73,11 @@ export class Outbox {
       if (reconciling) {
         const invalid = await this.validateImmutableDelivery(transaction, delivery, effect)
         if (invalid) return { invalid }
+        if (delivery.purpose === 'result' && (trigger.deliveryOrigin || trigger.source.sourceInstanceId === 'product-desktop'
+          || await transaction.get('work-ticket', ticketId))) {
+          const blocked = await this.validateDelivery(transaction, delivery, trigger, effect)
+          if (blocked) return { blocked }
+        }
         return { view: await this.deliveries.view(transaction, delivery) }
       }
       if (delivery.purpose === 'result') {
@@ -88,6 +103,7 @@ export class Outbox {
       return { view: await this.deliveries.view(transaction, delivery) }
     })
     if ('invalid' in prepared) return { type: 'permanent', reason: prepared.invalid }
+    if ('blocked' in prepared) return { type: 'defer', reason: prepared.blocked }
     const action = reconciling ? this.channel.reconcile?.bind(this.channel) : this.channel.deliver.bind(this.channel)
     if (!action) return { type: 'unknown', reason: 'The delivery channel cannot reconcile an unknown outcome.' }
     return action(prepared.view, context)
@@ -154,6 +170,18 @@ export class Outbox {
     return trigger
   }
 
+  private async matchesMainRequest(tx: AsyncTx, workBriefId: string, trigger: Work['trigger']) {
+    const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
+    if (brief?.authorization?.kind !== 'authorized-main-actor' || brief.sourceEventId && trigger.eventId !== brief.sourceEventId
+      || trigger.source.sourceInstanceId !== brief.authorization.sourceInstanceId || trigger.source.actorId !== brief.authorization.actorId) return false
+    if (!brief.sourceHandoffId) return !trigger.deliveryOrigin
+    const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', brief.sourceHandoffId)
+    if (!handoff || handoff.state !== 'delegated' || handoff.workBriefId !== brief.id || handoff.mainId !== brief.mainId) return false
+    const origin = trigger.deliveryOrigin
+    if (!origin) return (await tx.get<SourceEvent>('source-event', handoff.sourceEventId))?.source.kind === 'schedule'
+    return matchesOrigin(origin, handoff)
+  }
+
   private async validateDelivery(transaction: AsyncTx, delivery: Delivery, trigger: Work['trigger'], effect: Effect): Promise<string | undefined> {
     if (!await transaction.get<Work['ticket']>('ticket', delivery.ticketId)) return 'NOT_FOUND: the delivery Ticket does not exist.'
     const authorizedTarget = delivery.purpose === 'result' ? await this.deliveryState.target(transaction, delivery.ticketId, 'result') : undefined
@@ -166,7 +194,8 @@ export class Outbox {
         JSON.stringify(['policy-state', trigger.deliveryOrigin.source.sourceInstanceId])) : undefined
     if (trigger.deliveryOrigin && (!originEvent || !await isCurrentSourceEvent(transaction, originEvent)
       || originEvent.authorId !== trigger.deliveryOrigin.authorId
-      || originPolicy && !originPolicy.configuration.allowedRequesterIds.includes(originEvent.authorId))) {
+      || originPolicy && !originPolicy.configuration.allowedRequesterIds.includes(originEvent.authorId)
+      || delivery.purpose === 'result' && (!originPolicy || !matchesOrigin(trigger.deliveryOrigin, originEvent)))) {
       return 'SOURCE_NOT_CURRENT: the original Main source is no longer current and authorized.'
     }
     if (foreign && !authorizedTarget && delivery.purpose !== 'attention' && delivery.purpose !== 'answer') return 'SOURCE_MISMATCH: the delivery destination belongs to another source instance.'
@@ -178,7 +207,7 @@ export class Outbox {
       return undefined
     }
     if (delivery.purpose === 'result') {
-      const mainWork = await transaction.get('work-ticket', delivery.ticketId)
+      const mainWork = await transaction.get<{ workBriefId: string }>('work-ticket', delivery.ticketId)
       if (trigger.source.sourceInstanceId === 'product-desktop' && !mainWork) {
         return 'MAIN_RESULT_REQUIRED: a product result needs its Main work ownership.'
       }
@@ -206,10 +235,15 @@ export class Outbox {
       if (ticket.constraint?.kind === 'stopped') return 'TICKET_STOPPED: a stopped Ticket cannot deliver a result.'
       if (ticket.constraint) return 'TICKET_CONSTRAINED: the Ticket is waiting for a person before delivery.'
       if (mainWork) {
+        if (!await this.matchesMainRequest(transaction, mainWork.workBriefId, trigger)) {
+          return 'MAIN_RESULT_REQUIRED: the result no longer belongs to the original Main request.'
+        }
         const allowEnded = ticket.state === 'ended' && effect.attempts > 1
           && delivery.effectId === effect.id && delivery.effectGeneration === effect.generation
         const reply = await mainResultReply(transaction, delivery.ticketId, report.id, allowEnded)
-        if (!reply || delivery.text !== reply || delivery.basis.directionVersion !== report.directionVersion) {
+        if (!reply || ('text' in reply ? delivery.text !== reply.text
+          : createHash('sha256').update(delivery.text).digest('hex') !== reply.digest)
+          || delivery.basis.directionVersion !== report.directionVersion) {
           return 'MAIN_RESULT_REQUIRED: the result Delivery needs the current durable Main reply.'
         }
       }

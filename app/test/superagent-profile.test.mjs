@@ -25,8 +25,8 @@ async function waitForClose(closed, timeoutMs = 5000) {
   ])
 }
 
-test('the real ds-superagent profile boots Main and verifies delegated local work', { timeout: 60000 }, async t => {
-  const child = spawn(process.execPath, ['scripts/check-superagent-profile.mjs'], {
+async function runProfileProbe(t, args = []) {
+  const child = spawn(process.execPath, ['scripts/check-superagent-profile.mjs', ...args], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: process.platform !== 'win32',
@@ -61,7 +61,10 @@ test('the real ds-superagent profile boots Main and verifies delegated local wor
   }
   if (timedOut) throw new Error(`the profile probe did not finish within ${probeTimeoutMs} ms and was terminated`)
   assert.equal(result.code, 0, stderr)
-  const report = JSON.parse(stdout.trim().split(/\r?\n/u).at(-1))
+  return JSON.parse(stdout.trim().split(/\r?\n/u).at(-1))
+}
+
+function assertProfileReport(report) {
   assert.equal(report.profile, 'ds-superagent')
   assert.equal(report.messages, 4)
   assert.equal(report.localWorkStatus, 'success')
@@ -77,4 +80,14 @@ test('the real ds-superagent profile boots Main and verifies delegated local wor
   assert.equal(report.nativeSessionReferenceDenied, true)
   assert.equal(report.adoptedExistingSessions, 2)
   assert.equal(report.sessionAdoptionRestartVerified, true)
+}
+
+test('the real ds-superagent profile boots Main and verifies delegated local work', { timeout: 60000 }, async t => {
+  assertProfileReport(await runProfileProbe(t))
+})
+
+test('the Classic surface creates and continues Main conversations', { timeout: 60000 }, async t => {
+  const report = await runProfileProbe(t, ['--check-classic'])
+  assertProfileReport(report)
+  assert.equal(report.classicMainConverged, true)
 })

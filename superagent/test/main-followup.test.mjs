@@ -247,8 +247,17 @@ test('an explicit Main follow-up changes only the named original work item and r
   assert.equal(handedBackCard?.status, 'waiting')
   await until(async () => (await engine.getMainConversation({ instanceId: 'personal' })).messages
     .some(message => message.text.includes('handed the direction back')), 'the bounded Main handback update')
+  const handback = (await engine.getMainConversation({ instanceId: 'personal' })).works
+    .find(work => work.brief.workItemId === alpha.brief.workItemId)
+  const handbackTicket = await engine.conversation(alpha.receipt.ticketId)
+  assert.notEqual(handbackTicket.status, 'ready', 'the previous report cannot complete a handed-back direction')
+  assert.equal(handback.update.status, 'waiting')
+  assert.equal(handback.update.owner, 'user')
+  assert.equal(handback.update.needsDecision, true)
+  assert.match(handback.update.summary, /outside this alpha note/u)
+  assert.equal(handback.outcome, undefined)
   assert.equal((await engine.listTickets()).items.length, 2)
-  assert.equal((await engine.conversation(alpha.receipt.ticketId)).assignments[0].sessionId, alphaSession)
+  assert.equal(handbackTicket.assignments[0].sessionId, alphaSession)
 
   await engine.sendMainMessage({ instanceId: 'personal', commandId: 'ask-alpha', text: 'Ask me for the alpha decision.' })
   await until(async () => (await engine.conversation(alpha.receipt.ticketId)).status === 'waiting-human', 'the alpha human question')

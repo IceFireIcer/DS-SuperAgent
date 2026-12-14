@@ -104,7 +104,7 @@ export async function mountProduct(context, { connection = { connected: false },
   const module = { exports: {} }
   runInNewContext(outputFiles[0].text, { module, exports: module.exports,
     require: name => name.startsWith('@deepseek-ai/') ? { MarkdownText: ({ text }) => h('p', null, text) } : require(name),
-    window, document, fetch, console, crypto: globalThis.crypto, sessionStorage: window.sessionStorage,
+    window, document, fetch, console, crypto: globalThis.crypto, sessionStorage: window.sessionStorage, localStorage: window.localStorage,
     setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, AbortController, btoa, TextEncoder,
     navigator: window.navigator, MutationObserver: window.MutationObserver, requestAnimationFrame: window.requestAnimationFrame,
     cancelAnimationFrame: window.cancelAnimationFrame, performance: window.performance })

@@ -14,7 +14,7 @@ const digest = value => createHash('sha256').update(value).digest('hex')
 
 async function openRuntime(directory, options = {}) {
   const { hostId, leaseMs = 100, now = () => Date.now(), allowedActorIds = ['user'], workerTurns = [], environments = [],
-    sessionsEnabled = true } = options
+    sessionsEnabled = true, reportGate } = options
   const native = await nativeContext(join(directory, `sessions-${hostId ?? 'default'}`), response => {
     const user = response.messages.filter(message => message.role === 'user').at(-1)
     const text = user.content.filter(block => block.type === 'text').map(block => block.text).join('')
@@ -22,6 +22,7 @@ async function openRuntime(directory, options = {}) {
     if (response.model === 'worker') {
       workerTurns.push(text)
       if (text.includes('Host was replaced')) return textResponse('Recovered.')
+      if (!completed && reportGate) return toolResponse('report_ready', { result: 'Late result.', evidence: 'Returned after replacement.' })
       return completed ? textResponse('Recorded.') : textResponse('First turn completed without a ready report.')
     }
     const tool = response.tools[completed]
@@ -34,6 +35,15 @@ async function openRuntime(directory, options = {}) {
   })
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   const sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  if (reportGate) {
+    const run = sessions.run.bind(sessions)
+    sessions.run = request => run({ ...request, tools: request.tools.map(tool => tool.name === 'report_ready'
+      ? { ...tool, execute: async (...args) => {
+        reportGate.started.resolve()
+        await reportGate.release.promise
+        return tool.execute(...args)
+      } } : tool) })
+  }
   const engine = new core.Engine(storage, 'private', { ...source, allowedActorIds }, {}, sessionsEnabled ? sessions : undefined, environments,
     {}, {}, {}, {}, { hostId, leaseMs, now })
   return { engine, storage, sessions, native, hostId,
@@ -146,6 +156,39 @@ test('a legal Host takeover ends the previous Assignment and resumes with a reco
   const final = await second.engine.conversation(receipt.ticketId)
   assert.equal(final.assignments[0].id, successor.id)
   assert.equal(final.assignments[0].state, 'running')
+})
+
+test('a late report from the replaced Host cannot advance the successor Assignment', { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-host-takeover-late-result-'))
+  let now = 1000
+  const reportGate = { started: Promise.withResolvers(), release: Promise.withResolvers() }
+  const first = await openRuntime(directory, { hostId: 'host-a', leaseMs: 100, now: () => now, reportGate })
+  const runtimes = [first]
+  t.after(async () => { reportGate.release.resolve(); for (const runtime of runtimes) await runtime.close(); await rm(directory, { recursive: true, force: true }) })
+
+  const receipt = await first.engine.submit({ commandId: 'late-result', eventId: 'late-result-event', text: 'Finish after replacement.' })
+  const firstDrain = settle(first.engine)
+  await reportGate.started.promise
+  const previous = (await first.engine.conversation(receipt.ticketId)).assignments[0]
+
+  now += 200
+  const second = await openRuntime(directory, { hostId: 'host-b', leaseMs: 100, now: () => now })
+  second.engine.effects.setPaused(true)
+  runtimes.push(second)
+  await second.engine.acquireHost()
+  const takeover = await second.engine.getHostTakeover()
+  assert.equal(takeover.tickets[0].outcome, 'resumed')
+  const successor = (await second.engine.conversation(receipt.ticketId)).assignments[0]
+  assert.notEqual(successor.id, previous.id)
+  assert.equal(successor.state, 'pending')
+
+  reportGate.release.resolve()
+  await assert.rejects(firstDrain, { code: 'HOST_LEASED' })
+  const current = await second.engine.conversation(receipt.ticketId)
+  assert.equal(current.assignments[0].id, successor.id)
+  assert.equal(current.assignments[0].state, 'pending')
+  assert.equal(current.reason, 'recovery-pending')
+  assert.equal(current.reports.length, 0)
 })
 
 test('a Host takeover preserves an unconfirmed stop and does not create a successor', { timeout: 20000 }, async t => {
@@ -282,7 +325,7 @@ test('unknown jobs and effects block the successor before a conflicting turn can
   assert.notEqual(answered.assignments[0].id, previous.id)
 })
 
-test('a live remote job is adopted and rebound to the successor Assignment, then wakes it', { timeout: 20000 }, async t => {
+async function takeOverLiveJob(t, { reported = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-host-takeover-live-job-'))
   const root = join(directory, 'device')
   await mkdir(root)
@@ -313,7 +356,12 @@ test('a live remote job is adopted and rebound to the successor Assignment, then
     const assignment = await transaction.get('assignment', receipt.ticketId)
     await transaction.replace('assignment', receipt.ticketId, { ...assignment, state: 'running', runtimeToken: 'prior-host-runtime' })
     const intent = await transaction.get('intent', receipt.ticketId)
-    await transaction.replace('intent', receipt.ticketId, { ...intent, state: 'running', reason: 'worker-background' })
+    await transaction.replace('intent', receipt.ticketId, { ...intent, state: 'running', reason: reported ? 'worker-running' : 'worker-background' })
+    if (reported) await transaction.insert('report', receipt.ticketId, {
+      id: 'committed-report', ticketId: receipt.ticketId, assignmentId: previous.id, sessionId: previous.sessionId,
+      kind: 'ready', result: 'Finished before replacement.', evidence: 'Verified the result.', artifacts: [], toolFacts: [],
+      directionVersion: 1, createdAt: now,
+    })
   })
 
   now += 200
@@ -321,6 +369,25 @@ test('a live remote job is adopted and rebound to the successor Assignment, then
   runtimes.push(second)
   await second.engine.acquireHost()
   const takeover = await second.engine.getHostTakeover()
+  return { second, receipt, previous, takeover, workerTurns, finish }
+}
+
+test('a committed report ends its live job on takeover without another Worker turn', { timeout: 20000 }, async t => {
+  const { second, receipt, previous, takeover, workerTurns } = await takeOverLiveJob(t, { reported: true })
+  assert.equal(takeover.tickets[0].outcome, 'ended')
+  await settle(second.engine)
+  const work = await second.engine.conversation(receipt.ticketId)
+  assert.equal(work.assignments[0].id, previous.id)
+  assert.equal(work.assignments[0].state, 'ended')
+  assert.equal(work.stage, 'ready')
+  assert.equal(work.reports[0].id, 'committed-report')
+  assert.equal(work.jobs[0].state, 'cancelled')
+  assert.equal(work.jobs[0].cancelReason, 'assignment-ended')
+  assert.deepEqual(workerTurns, ['Start a device job.'])
+})
+
+test('a live remote job is adopted and rebound to the successor Assignment, then wakes it', { timeout: 20000 }, async t => {
+  const { second, receipt, previous, takeover, workerTurns, finish } = await takeOverLiveJob(t)
   assert.equal(takeover.tickets[0].outcome, 'waiting-job')
 
   const waiting = await second.engine.conversation(receipt.ticketId)

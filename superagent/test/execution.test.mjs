@@ -3,9 +3,37 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import * as core from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+
+function queueRouterNoticesTogether(sessions, count = 2) {
+  const originalRun = sessions.run
+  const queued = []
+  sessions.run = request => {
+    if (request.role !== 'router' || !request.text.startsWith('Accepted original request:')) return originalRun.call(sessions, request)
+    return new Promise((resolve, reject) => {
+      queued.push({ request, resolve, reject })
+      if (queued.length !== count) return
+      sessions.run = originalRun
+      const batch = queued.splice(0)
+      const results = batch.map(item => originalRun.call(sessions, item.request))
+      results.forEach((result, index) => result.then(batch[index].resolve, batch[index].reject))
+    })
+  }
+}
+
+async function waitForReceiptStates(engine, effects, matches) {
+  let receipts
+  for (let attempt = 0; attempt < 300; attempt++) {
+    await engine.effects.drain()
+    receipts = await Promise.all(effects.map(effect => engine.effects.receipt(effect.id, effect.generation)))
+    if (matches(receipts)) return receipts
+    await delay(10)
+  }
+  assert.fail(`Timed out waiting for effect receipts: ${JSON.stringify(receipts)}`)
+}
 
 for (const sourceMode of [false, true]) test(`a native Router keeps unowned ready evidence from becoming a ${sourceMode ? 'versioned source result' : 'desktop result'}`, { timeout: 15000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-native-loop-'))
@@ -168,7 +196,7 @@ test('a Router batch keeps the configuration captured at its request boundary', 
     const user = options.messages.filter(message => message.role === 'user').at(-1)
     const text = user.content.map(block => block.text ?? '').join('')
     const results = options.messages.slice(options.messages.lastIndexOf(user) + 1).filter(message => message.role === 'tool')
-    if (!results.length && text.includes('Snapshot alpha.') && text.includes('Snapshot beta.')) {
+    if (!results.length && text.includes(alpha.ticketId) && text.includes(beta.ticketId)) {
       entered()
       await gate
     }
@@ -179,8 +207,9 @@ test('a Router batch keeps the configuration captured at its request boundary', 
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }, { retryDelayMs: 1 }, sessions)
-  const alpha = await engine.submit({ commandId: 'snapshot-alpha', eventId: 'snapshot-alpha', text: 'Snapshot alpha.' })
-  const beta = await engine.submit({ commandId: 'snapshot-beta', eventId: 'snapshot-beta', text: 'Snapshot beta.' })
+  queueRouterNoticesTogether(sessions)
+  const alpha = await engine.submit({ commandId: 'snapshot-alpha', eventId: 'snapshot-alpha', text: 'Snapshot this workspace.' })
+  const beta = await engine.submit({ commandId: 'snapshot-beta', eventId: 'snapshot-beta', text: 'Snapshot this workspace.' })
   const running = engine.effects.drain()
   await started
   const current = await engine.getRoleConfig()
@@ -226,13 +255,14 @@ test('a batched Router notice applies the current role configuration and records
   await engine.submit({ commandId: 'hold-config', eventId: 'hold-config', text: 'Hold the Router.' })
   const running = engine.effects.drain()
   await started
+  queueRouterNoticesTogether(sessions)
   const before = await engine.getRoleConfig()
   const changed = await engine.updateRoleConfig({ commandId: 'batch-roles', expectedRevision: before.revision,
     roles: { ...before.roles, router: { ...before.roles.router, model: { provider: 'mock', model: 'router-custom' },
       instructions: 'Use the current batch role. {{goal}}' } } })
   assert.equal(changed.revision, before.revision + 1)
-  const alpha = await engine.submit({ commandId: 'batch-alpha', eventId: 'batch-alpha', text: 'Request alpha.' })
-  const beta = await engine.submit({ commandId: 'batch-beta', eventId: 'batch-beta', text: 'Request beta.' })
+  const alpha = await engine.submit({ commandId: 'batch-alpha', eventId: 'batch-alpha', text: 'Check this workspace.' })
+  const beta = await engine.submit({ commandId: 'batch-beta', eventId: 'batch-beta', text: 'Check this workspace.' })
   release()
   await running
   for (let index = 0; index < 5; index++) await engine.effects.drain()
@@ -266,7 +296,7 @@ for (const partial of [false, true]) test(`Engine notices share the next busy Ro
       turns.push(text)
       if (text.includes('Hold the Router.')) { entered(); await gate }
     }
-    if (partial && text.includes('Request alpha.') && text.includes('Request beta.') && results.length === 1) { yield* textResponse('Only the first notice was handled.'); return }
+    if (partial && results.length === 1 && options.tools.length === 2) { yield* textResponse('Only the first notice was handled.'); return }
     const tool = options.tools[results.length]
     if (tool) yield* toolResponse(tool.name, {}, `call-${results.length}`)
     else yield* textResponse('Assigned.')
@@ -277,21 +307,27 @@ for (const partial of [false, true]) test(`Engine notices share the next busy Ro
   await engine.submit({ commandId: 'hold', eventId: 'hold', text: 'Hold the Router.' })
   const running = engine.effects.drain()
   await started
-  const alpha = await engine.submit({ commandId: 'alpha', eventId: 'alpha', text: 'Request alpha.' })
-  const beta = await engine.submit({ commandId: 'beta', eventId: 'beta', text: 'Request beta.' })
+  queueRouterNoticesTogether(sessions)
+  const alpha = await engine.submit({ commandId: 'alpha', eventId: 'alpha', text: 'Check this workspace.' })
+  const beta = await engine.submit({ commandId: 'beta', eventId: 'beta', text: 'Check this workspace.' })
   const notices = (await engine.effects.list()).items.filter(effect => effect.stream === 'notice' && [alpha.ticketId, beta.ticketId].includes(effect.payload.ticketId))
   assert.equal(notices.length, 2)
   release()
   await running
-  for (let index = 0; index < 5; index++) await engine.effects.drain()
-  assert.ok(turns.some(text => text.includes('Request alpha.') && text.includes('Request beta.')), JSON.stringify(turns))
+  let receipts
   if (partial) {
-    assert.equal((await engine.effects.receipt(notices[0].id, notices[0].generation)).state, 'done')
-    assert.equal((await engine.effects.receipt(notices[1].id, notices[1].generation)).state, 'pending')
-    assert.equal((await engine.conversation(beta.ticketId)).assignments.length, 0)
-    now += 10
-    for (let index = 0; index < 5; index++) await engine.effects.drain()
+    receipts = await waitForReceiptStates(engine, notices, current => current.filter(receipt => receipt.state === 'done').length === 1
+      && current.filter(receipt => receipt.state === 'pending').length === 1)
+  } else {
+    receipts = await waitForReceiptStates(engine, notices, current => current.every(receipt => receipt.state === 'done'))
   }
-  for (const notice of notices) assert.equal((await engine.effects.receipt(notice.id, notice.generation)).state, 'done')
+  assert.ok(turns.some(text => text.includes(alpha.ticketId) && text.includes(beta.ticketId)), JSON.stringify(turns))
+  if (partial) {
+    const pendingIndex = receipts.findIndex(receipt => receipt.state === 'pending')
+    assert.equal((await engine.conversation(notices[pendingIndex].payload.ticketId)).assignments.length, 0)
+    now += 10
+    receipts = await waitForReceiptStates(engine, notices, current => current.every(receipt => receipt.state === 'done'))
+  }
+  assert.equal(receipts.every(receipt => receipt.state === 'done'), true)
   for (const receipt of [alpha, beta]) assert.equal((await engine.conversation(receipt.ticketId)).assignments.length, 1)
 })

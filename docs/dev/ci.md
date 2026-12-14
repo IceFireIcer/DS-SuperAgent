@@ -6,7 +6,11 @@ The repository has six workflows covering daily checks, release preparation, rel
 
 ## 1. Daily checks on `dev`
 
-`.github/workflows/ci.yml` runs for pull requests into `dev` and manual dispatches. The PR run is the merge gate, so merges do not repeat the same tests. `dorny/paths-filter` selects checks by changed paths. The repository scan always runs. Super-agent changes run the generated-bundle check, build, typecheck, lint, client tests, and targeted Server tests. App, mobile, or Docker changes select their corresponding checks. Small Server changes use one shard. Changes touching at least 30 files under `superagent/` use four shards.
+`.github/workflows/ci.yml` runs on pushes to `dev`, pull requests targeting `dev` and manual dispatches. The repository scan always runs. `dorny/paths-filter` selects Super-agent, desktop, mobile and Docker checks by changed paths. A manual dispatch enables every scope. Super-agent checks cover generated bundles, build, typecheck, lint, client tests and targeted Server tests.
+
+**Change scope** selects the Server smoke tests and tests affected by the diff once. A manual run without a base uses the smoke set. The planner assigns `product-terminal.test.mjs` to a separate Ubuntu runner when selected. It targets 90 seconds of estimated work per Windows runner, using two to six parallel runners, or one for a single file. Each runner processes its files serially. The planner places the longest tests first on the least loaded runner. The initial estimates in `scripts/superagent-ci-tests.mjs` come from [daily CI](https://github.com/IceFireIcer/DS-SuperAgent/actions/runs/49210266006) and [release validation](https://github.com/IceFireIcer/DS-SuperAgent/actions/runs/48471838428). Unlisted files count as eight seconds each.
+
+The Actions summary lists files and estimated time by shard. Each shard reports its elapsed time including the local build. **Super-agent CI** requires every planned shard to succeed and return its own completion record. To preview a plan without running tests, set `CI_TEST_BASE` to the base commit and run `node scripts/superagent-ci-tests.mjs --plan-daily` from the repository root.
 
 Daily CI does not build installers. The stable **Dev CI status** check waits for the selected jobs and can be required for `dev` branch protection.
 

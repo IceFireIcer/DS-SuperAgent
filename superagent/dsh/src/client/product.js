@@ -2259,8 +2259,8 @@ export function applyProduct(ctx) {
 
   const classicAvailable = state => Boolean(nativeSession && nativeWorkspaces && classicBridge()?.call && state.binding && !state.connection?.connected)
   let classicTimer
-  async function callClassic(endpoint, instanceId) {
-    const response = await classicBridge()?.call(endpoint, { instanceId })
+  async function callClassic(endpoint, instanceId, conversationId) {
+    const response = await classicBridge()?.call(endpoint, { instanceId, ...(conversationId ? { conversationId } : {}) })
     if (response?.ok === true) return response.value
     throw new Error(t(response?.error?.message ?? 'Classic Agent mode is unavailable here.'))
   }
@@ -2268,7 +2268,7 @@ export function applyProduct(ctx) {
   async function returnToMain() {
     await Promise.resolve(ctx.sessions.refresh?.()).catch(() => {})
     if (stopped) return
-    view.set(current => ({ ...current, surface: 'product', route: 'main', restoreMainFocus: true }))
+    view.set(current => ({ ...current, surface: 'product', route: 'main', conversationsLoaded: false, restoreMainFocus: true }))
     void refresh()
   }
 
@@ -2276,8 +2276,13 @@ export function applyProduct(ctx) {
     classicTimer = setTimeout(async () => {
       try {
         const renewed = await callClassic('classic-renew', instanceId)
-        if (renewed.sessionId !== sessionId) throw new Error(t('No authorized classic Agent Session is available.'))
-        if (!stopped && view.getSnapshot().surface === 'classic' && !view.getSnapshot().surfaceChanging) renewClassic(instanceId, sessionId)
+        if (stopped || view.getSnapshot().surface !== 'classic' || view.getSnapshot().surfaceChanging) return
+        if (renewed.sessionId !== sessionId) {
+          await loadClassicSession(renewed.sessionId, renewed.workspaceId)
+          if (stopped || view.getSnapshot().surface !== 'classic' || view.getSnapshot().surfaceChanging) return
+          openNativeMain(renewed.sessionId)
+        }
+        renewClassic(instanceId, renewed.sessionId)
       } catch (error) {
         if (!stopped && view.getSnapshot().surface === 'classic' && !view.getSnapshot().surfaceChanging) {
           void setSurface('product', error)
@@ -2297,6 +2302,16 @@ export function applyProduct(ctx) {
     })
   }
 
+  async function loadClassicSession(sessionId, workspaceId) {
+    if (typeof sessionId !== 'string' || !sessionId || typeof workspaceId !== 'string' || !workspaceId) {
+      throw new Error(t('Select an available Main conversation and reopen Classic Agent mode.'))
+    }
+    const [, hasWorkspace] = await Promise.all([ctx.sessions.refresh?.(), waitForClassicWorkspace(sessionId, workspaceId)])
+    if (!hasWorkspace || !ctx.sessions.list.getSnapshot().byId?.[sessionId]) {
+      throw new Error(t('Select an available Main conversation and reopen Classic Agent mode.'))
+    }
+  }
+
   async function setSurface(surface, failure) {
     const state = view.getSnapshot()
     if (!state.binding || state.surfaceChanging || state.surface === surface) return
@@ -2306,19 +2321,12 @@ export function applyProduct(ctx) {
     try {
       if (surface === 'classic') {
         if (!classicAvailable(state)) throw new Error(t('Classic Agent mode is unavailable here.'))
-        const { sessionId, workspaceId } = await callClassic('classic-open', instanceId)
+        const { sessionId, workspaceId } = await callClassic('classic-open', instanceId, state.conversationId)
         granted = true
-        if (typeof sessionId !== 'string' || !sessionId || typeof workspaceId !== 'string' || !workspaceId
-          || sessionId === state.binding.mainSessionId) {
-          throw new Error(t('No authorized classic Agent Session is available.'))
-        }
-        const [, hasWorkspace] = await Promise.all([ctx.sessions.refresh?.(), waitForClassicWorkspace(sessionId, workspaceId)])
+        await loadClassicSession(sessionId, workspaceId)
         const current = view.getSnapshot()
-        if (stopped || current.binding?.instanceId !== instanceId || !classicAvailable(current)) {
+        if (stopped || current.binding?.instanceId !== instanceId || current.conversationId !== state.conversationId || !classicAvailable(current)) {
           throw new Error(t('Classic Agent mode is unavailable here.'))
-        }
-        if (!hasWorkspace || !ctx.sessions.list.getSnapshot().byId?.[sessionId]) {
-          throw new Error(t('No authorized classic Agent Session is available.'))
         }
         mainVoice.close()
         closeOverlays()
@@ -2326,8 +2334,7 @@ export function applyProduct(ctx) {
           connectOpen: false, mainEvidence: null, mainEvidenceWorkItemId: null, restoreMainFocus: false }))
         await Promise.resolve()
         if (stopped) return
-        ctx.layout.beginNavigation()
-        ctx.uiWorkspace.openSession(sessionId)
+        openNativeMain(sessionId)
         renewClassic(instanceId, sessionId)
       } else {
         clearTimeout(classicTimer)

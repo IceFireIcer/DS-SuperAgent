@@ -52,7 +52,7 @@ import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, ta
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
 import { compareWorkCopy, WorkCopyUnsupported, workCopyGaps,
   uniqueBlockers, type HandoffCopyView, type WorkCopyBlocker, type WorkCopyComparison, type WorkCopyFile, type WorkCopySnapshot } from './work-copy.js'
-import { MainConversation, type MainAddress, type MainSend } from './main-conversation.js'
+import { MainConversation, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainSend, type MainSessionLink } from './main-conversation.js'
 import { WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
@@ -67,6 +67,16 @@ interface StoredPolicy { revision: number; configuration: Omit<IntakePolicy, 'as
 interface ProcessingState { paused: boolean; revision: number; updatedAt: number }
 interface StoredPolicyNotice { key: string; ticketId: string; revision: number; reason: string }
 interface MainConversationIndex { conversationId: string; mainId: string; title: string; createdAt: number; updatedAt: number }
+type PersistedSession = Awaited<ReturnType<NativeSessions['listPersistedSessions']>>[number]
+function inMainDirectory(session: PersistedSession, root: string) {
+  return session.cwd === root && session.origin === undefined && (session.delegationDepth ?? 0) === 0
+    && session.formatStatus !== 'migration-required' && !/^im-[0-9a-f]{64}$/u.test(session.sessionId)
+}
+
+function mainPredecessors(binding: MainBinding, links: { value: MainSessionLink }[]) {
+  return links.filter(({ value }) => value.mainId === binding.mainId && value.conversationId === binding.conversationId
+    && value.sessionId !== binding.mainSessionId).sort((left, right) => right.value.createdAt - left.value.createdAt)
+}
 type LeasedBehaviorInstruction = BehaviorInstructionRecord & { leaseToken?: string }
 
 export class Engine {
@@ -366,6 +376,8 @@ export class Engine {
         catch { /* Keep the independent Input recovery scan running when the remote recovery budget is exhausted. */ }
         try { await this.recoverInterruptedHandoffs() }
         catch { /* Keep ordinary Input recovery available when the handoff reconciliation is blocked. */ }
+        try { await this.workDelegation?.recoverContextHandoffs() }
+        catch { /* The durable Router handoff remains available for the next owned Router turn. */ }
         await this.execution!.recoverInputs()
       })
     }
@@ -382,7 +394,7 @@ export class Engine {
           && candidate.config.permissions.includes('read') && candidate.config.permissions.includes('write'))?.config.root,
         environmentKind: id => this.environments.find(candidate => candidate.config.id === id
           && candidate.config.instanceId === instanceId && candidate.config.allowedActorIds.includes(source.actorId))?.kind,
-        createTicket: (brief, item) => this.createDelegatedWorkItem(brief, item),
+        createTicket: (brief, item, binding) => this.createDelegatedWorkItem(brief, item, binding),
         readTicket: async ticketId => {
           const conversation = await this.conversation(ticketId)
           const report = conversation.reports[0]
@@ -518,6 +530,10 @@ export class Engine {
         applyFollowUp: (tx, request) => this.inputs.attachMainFollowUp(tx, request),
         readContext: request => this.context.read(request),
       })
+    }
+    if (this.execution && this.workDelegation) {
+      this.execution.setRouterTurnObserver((workBriefId, binding, messageId, result, config) =>
+        this.workDelegation!.recordExecutionRouterTurn(workBriefId, binding, messageId, result, config))
     }
     const handlers = this.execution?.handlers()
     this.effects.configure({ ...(handlers && this.workDelegation ? this.workDelegation.handlers(handlers, proactiveOptions?.route) : handlers), outbox: this.outbox.handler() })
@@ -805,7 +821,8 @@ export class Engine {
     })
   }
 
-  private async createDelegatedWorkItem(brief: import('./work-delegation.js').MainWorkBrief, item: MainWorkItem): Promise<Receipt> {
+  private async createDelegatedWorkItem(brief: import('./work-delegation.js').MainWorkBrief, item: MainWorkItem,
+    binding?: import('./work-delegation.js').WorkRouterBinding): Promise<Receipt> {
     await this.ensurePolicy()
     if (this.processingPaused) throw new CoreError('PROCESSING_PAUSED', 'New work cannot be accepted while processing is paused.')
     await this.assertHostAdmission()
@@ -854,6 +871,12 @@ export class Engine {
       ...(brief.pathGrants?.length ? [brief.pathGrants] : []),
     ])).digest('hex')}`
     return commandTransaction(this.storage, this.instanceId, async transaction => {
+      if (binding) {
+        const state = await transaction.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+        if (!state || state.sessionId !== binding.sessionId || state.generation !== binding.generation || state.pendingHandoffId) {
+          throw new CoreError('STALE_ROUTER', 'This Router generation no longer has scheduling authority.')
+        }
+      }
       await this.sourceEvents.requireDirectMode(transaction)
       const existing = await transaction.get<CommandRecord>('command', commandId)
       if (existing) return this.replay(existing, fingerprint, 'command')
@@ -913,6 +936,9 @@ export class Engine {
     await tx.insert('command', commandId, { fingerprint, receipt })
     await options.linkTicket?.(tx, receipt)
     if (options.proactive) return receipt
+    if (!options.linkTicket && this.sessions) {
+      await tx.insert('work-router-binding', ticketId, { ticketId, sessionId: this.sessions.routerSessionId })
+    }
     await this.effects.enqueue(tx, { key: ticketId, stream: 'notice', scope: `router:${ticketId}`,
       payload: { type: 'request-accepted', ticketId, triggerId } })
     const deliveryId = `${ticketId}:acknowledgement`
@@ -1570,7 +1596,10 @@ export class Engine {
    */
   async acquireHost({ initializeMain = false } = {}) {
     const acquired = await this.host.acquireWithPrevious()
-    if (initializeMain) await this.main.initializeSession(await this.openMain({ instanceId: this.instanceId }))
+    if (initializeMain) {
+      await this.restoreMainSessionLinks()
+      await this.main.initializeSession(await this.openMain({ instanceId: this.instanceId }))
+    }
     if (!acquired.previous && !await this.storage.transaction(this.instanceId, transaction => this.hostTakeoverPending(transaction))) {
       return acquired.lease
     }
@@ -1688,7 +1717,48 @@ export class Engine {
 
   async getSessionHistory(sessionId: string, options: { limit?: number; after?: number } = {}) {
     if (!this.sessions) throw new CoreError('RUNTIME_NOT_ENABLED', 'Session history requires a configured native runtime.')
+    const state = await this.storage.transaction(this.instanceId,
+      transaction => transaction.get<import('./work-delegation.js').WorkRouterSessionState>('work-router-state', sessionId))
+    if (state) return this.getLogicalRouterHistory(sessionId, state, options)
     return this.sessions.readSession(sessionId, options)
+  }
+
+  private async getLogicalRouterHistory(sessionId: string, state: import('./work-delegation.js').WorkRouterSessionState,
+    options: { limit?: number; after?: number }) {
+    const limit = options.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || options.after !== undefined
+      && (!Number.isSafeInteger(options.after) || options.after < 0)) {
+      throw new CoreError('INVALID_INPUT', 'Use a bounded Session page and a non-negative sequence cursor.')
+    }
+    const generations = await this.storage.transaction(this.instanceId, async transaction => {
+      const sessions = new Map<number, string>([[0, sessionId]])
+      let cursor: string | undefined
+      for (let pageCount = 0; pageCount < 10; pageCount++) {
+        const page = await transaction.scan<import('./work-delegation.js').WorkRouterHandoff>('work-router-handoff',
+          { limit: 100, ...(cursor ? { after: cursor } : {}) })
+        for (const record of page.items) {
+          if (record.value.routerSessionId === sessionId) sessions.set(record.value.generation, record.value.sessionId)
+        }
+        if (!page.cursor) break
+        cursor = page.cursor
+        if (pageCount === 9) throw new CoreError('ROUTER_HISTORY_BUDGET', 'Router history exceeds its 1000-generation read budget.')
+      }
+      sessions.set(state.generation, state.sessionId)
+      return [...sessions.entries()].sort(([left], [right]) => left - right)
+    })
+    const events: { seq: number; physicalSessionId: string; physicalSeq: number; [key: string]: unknown }[] = []
+    for (const [, physicalSessionId] of generations) {
+      const history = await this.sessions!.readSessionEvents(physicalSessionId)
+      for (const event of history ?? []) {
+        const physicalSeq = Number((event as { seq?: unknown }).seq)
+        if (!Number.isSafeInteger(physicalSeq) || physicalSeq < 0) continue
+        events.push({ ...(event as Record<string, unknown>), seq: events.length, physicalSessionId, physicalSeq })
+      }
+    }
+    if (!events.length) throw new CoreError('NOT_FOUND', 'The logical Router history does not exist.')
+    const page = events.filter(event => options.after === undefined || event.seq > options.after).slice(0, limit)
+    return { sessionId, events: page, ...(page.length && events.some(event => event.seq > page.at(-1)!.seq)
+      ? { cursor: page.at(-1)!.seq } : {}) }
   }
 
   private mainFor(request: MainAddress) {
@@ -1722,6 +1792,36 @@ export class Engine {
       }
       return records
     })
+  }
+
+  /** Older Hosts recorded physical Session transitions before they indexed them for native navigation. */
+  private async restoreMainSessionLinks() {
+    const states = await this.scanAll<{ mainId: string; mainSessionId: string; conversationId?: string; generation?: number }>('main-state')
+    const owners = new Map(states.map(({ value }) => [value.mainId, value]))
+    const links = await this.scanAll<{ sessionId: string; current: boolean }>('main-session-link')
+    const known = new Map(links.map(({ value }) => [value.sessionId, value.current]))
+    const ensure = async (mainId: string, sessionId: string, createdAt: number) => {
+      const owner = owners.get(mainId)
+      if (!owner) return
+      const current = sessionId === owner.mainSessionId
+      if (known.get(sessionId) === current) return
+      await this.storage.transaction(this.instanceId, async tx => {
+        const prior = await tx.get<{ mainId: string }>('main-session-link', sessionId)
+        if (prior) {
+          if (prior.mainId === mainId) await tx.replace('main-session-link', sessionId, { ...prior, current })
+        } else await tx.insert('main-session-link', sessionId, { sessionId, mainId,
+          conversationId: owner.conversationId ?? 'main', adopted: false, current, createdAt })
+      })
+      known.set(sessionId, current)
+    }
+    for (const { value } of states) await ensure(value.mainId, value.mainSessionId, 0)
+    if (!states.some(({ value }) => value.generation)) return
+    for (const kind of ['main-session-rollover', 'main-source-rollover'] as const) {
+      for (const { value } of await this.scanAll<{ mainId: string; previousSessionId: string; sessionId: string; createdAt: number }>(kind)) {
+        await ensure(value.mainId, value.previousSessionId, value.createdAt)
+        await ensure(value.mainId, value.sessionId, value.createdAt)
+      }
+    }
   }
 
   private async mainForId(mainId: string) {
@@ -1808,14 +1908,12 @@ export class Engine {
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     const root = await this.authorizedWorkDirectory()
     if (!root) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'No authorized work directory is available for a Main conversation.')
-    const linked = await this.scanAll<{ sessionId: string; conversationId: string }>('main-session-link')
+    const linked = await this.scanAll<MainSessionLink>('main-session-link')
     const known = new Map(linked.map(item => [item.value.sessionId, item.value.conversationId]))
     const internalIds = await this.internalSessionIds()
     const persisted = await this.sessions.listPersistedSessions()
     const persistedById = new Map(persisted.map(item => [item.sessionId, item]))
-    const eligible = persisted.filter(item => item.cwd === root && item.parentSessionId === undefined
-      && item.origin === undefined && (item.delegationDepth ?? 0) === 0
-      && item.formatStatus !== 'migration-required' && !internalIds.has(item.sessionId))
+    const eligible = persisted.filter(item => inMainDirectory(item, root) && item.parentSessionId === undefined && !internalIds.has(item.sessionId))
     for (const item of eligible) {
       if (known.has(item.sessionId)) continue
       await this.adoptSessionAsMain(item.sessionId)
@@ -1828,11 +1926,15 @@ export class Engine {
       const binding = await main.open({ instanceId: this.instanceId, conversationId: index.conversationId })
       // A logical Main keeps one list entry across rollover: its current Session may be a fork
       // child of the previous generation, which must stay visible even though it is a child.
-      const current = persistedById.get(binding.mainSessionId)
-      if (!current || current.cwd !== root || current.origin !== undefined || (current.delegationDepth ?? 0) !== 0
-        || current.formatStatus === 'migration-required' || internalIds.has(current.sessionId)) continue
-      items.push({ sessionId: binding.mainSessionId, conversationId: binding.conversationId, mainId: binding.mainId,
-        title: index.title, updatedAt: index.updatedAt })
+      let entry = persistedById.get(binding.mainSessionId)
+      const offline = !entry
+      if (offline && binding.generation > 0) {
+        entry = mainPredecessors(binding, linked).map(({ value }) => persistedById.get(value.sessionId))
+          .find(session => session && inMainDirectory(session, root) && !internalIds.has(session.sessionId))
+      }
+      if (!entry || !inMainDirectory(entry, root) || internalIds.has(entry.sessionId)) continue
+      items.push({ sessionId: entry.sessionId, conversationId: binding.conversationId, mainId: binding.mainId,
+        title: index.title, updatedAt: index.updatedAt, ...(offline ? { errorCode: 'MAIN_SESSION_UNAVAILABLE' } : {}) })
     }
     return { items: items.sort((left, right) => right.updatedAt - left.updatedAt) }
   }
@@ -1858,12 +1960,17 @@ export class Engine {
     }
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     identifier(request.sessionId, 'sessionId')
-    const authorized = await this.authorizedMainSession(request.sessionId)
-    if (!authorized) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
-    const binding = await this.mainForSession(request.sessionId) ?? await this.adoptSessionAsMain(request.sessionId)
-    if (binding.mainSessionId !== request.sessionId) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session belongs to an earlier Main generation.')
+    const linked = await this.mainForSession(request.sessionId)
+    const target = linked?.mainSessionId ?? request.sessionId
+    const candidate = await this.sessions.persistedSession(target)
+    const root = await this.authorizedWorkDirectory()
+    if (!candidate && linked && root && target !== request.sessionId) {
+      const predecessor = await this.sessions.persistedSession(request.sessionId)
+      if (predecessor && inMainDirectory(predecessor, root)) return { ...linked, mainSessionMode: 'product-history' as const }
     }
+    if (!candidate || !root || !inMainDirectory(candidate, root) || !linked && candidate.parentSessionId !== undefined
+      || (await this.internalSessionIds()).has(target)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
+    const binding = linked ?? await this.adoptSessionAsMain(request.sessionId)
     return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
   }
 
@@ -1900,22 +2007,32 @@ export class Engine {
     }
     if (!this.sessions) return undefined
     identifier(request.sessionId, 'sessionId')
+    const pendingCut = this.sessions.adoptionCut(request.sessionId)
     const binding = await this.mainForSession(request.sessionId)
     if (!binding) return undefined
-    return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
-  }
-
-  /** Whether a native Session is ordinary, current, and inside the authorized work directory. */
-  async authorizedMainSession(sessionId: string) {
-    if (!this.sessions) return false
-    const sessions = await this.sessions.listPersistedSessions()
-    const candidate = sessions.find(item => item.sessionId === sessionId)
-    if (!candidate || candidate.parentSessionId !== undefined || candidate.origin !== undefined
-      || (candidate.delegationDepth ?? 0) !== 0 || candidate.formatStatus === 'migration-required'
-      || (await this.internalSessionIds()).has(sessionId)) return false
+    const session = await this.sessions.persistedSession(binding.mainSessionId)
+    if (!session && binding.generation > 0) {
+      const root = await this.authorizedWorkDirectory()
+      if (root) {
+        const internal = await this.internalSessionIds()
+        const linked = await this.scanAll<MainSessionLink>('main-session-link')
+        for (const { value } of mainPredecessors(binding, linked)) {
+          const { readableThroughSeq } = value
+          if (internal.has(value.sessionId) || readableThroughSeq === undefined || !Number.isSafeInteger(readableThroughSeq)
+            || readableThroughSeq < -1) continue
+          const predecessor = await this.sessions.persistedSession(value.sessionId)
+          if (predecessor && inMainDirectory(predecessor, root)) {
+            return { ...binding, mainSessionMode: 'product-history' as const, readableSessionId: value.sessionId, readableThroughSeq }
+          }
+        }
+      }
+    }
+    if (!session?.cwd || session.formatStatus === 'migration-required') return { ...binding, mainSessionMode: 'product-history' as const }
     const root = await this.authorizedWorkDirectory()
-    if (!root || candidate.cwd === undefined) return false
-    return candidate.cwd === root
+    if (!root || !inMainDirectory(session, root)) return undefined
+    const readableThroughSeq = this.sessions.adoptionCut(binding.mainSessionId)
+      ?? (binding.mainSessionId === request.sessionId ? pendingCut : undefined)
+    return { ...binding, mainSessionMode: 'native' as const, ...(readableThroughSeq === undefined ? {} : { readableThroughSeq }) }
   }
 
   private async authorizedWorkDirectory() {
@@ -1936,7 +2053,6 @@ export class Engine {
     const index = await this.storage.transaction(this.instanceId,
       tx => tx.get<MainConversationIndex>('main-conversation', binding.conversationId))
     if (!index) await this.saveMainConversationIndex(binding, binding.conversationId === 'main' ? 'Main conversation' : 'New conversation')
-    if (this.sessions) this.sessions.routerSessionId = binding.routerSessionId
     return binding
   }
 
@@ -2371,6 +2487,14 @@ export class Engine {
   }
 
   sendMainMessage(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+    return this.dispatchMainMessage(request, authorize, false)
+  }
+
+  queueMainMessage(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+    return this.dispatchMainMessage(request, authorize, true)
+  }
+
+  private dispatchMainMessage(request: MainSend, authorize: ((tx: AsyncTx) => Promise<void>) | undefined, queued: boolean) {
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
@@ -2388,7 +2512,8 @@ export class Engine {
       if (target === undefined) target = environment.kind === 'remote' ? 'remote-only' : 'local-only'
     }
     const main = this.mainFor(request)
-    const result = main.send({ ...request, ...(target === undefined ? {} : { target }) }, authorize)
+    const accepted = { ...request, ...(target === undefined ? {} : { target }) }
+    const result = queued ? main.queue(accepted, authorize) : main.send(accepted, authorize)
     const title = request.text.trim().replace(/\s+/gu, ' ').slice(0, 128) || 'New conversation'
     void result.then(async () => {
       const binding = await main.open(request)
@@ -2400,7 +2525,34 @@ export class Engine {
     return result
   }
   stopMainTurn(request: MainAddress & { commandId: string; messageId: string }) { return this.mainFor(request).stop(request) }
+  async stopMainSessionTurn(request: { instanceId: string; sessionId: string }) {
+    if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+    }
+    const binding = await this.getMainSession(request)
+    if (!binding) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions can be stopped.')
+    if (binding.mainSessionMode !== 'native') {
+      throw new CoreError('MAIN_SESSION_REQUIRES_PRODUCT_HISTORY', 'Stop this Main conversation through product history.')
+    }
+    const page = await this.getMainConversation({ instanceId: request.instanceId,
+      conversationId: binding.conversationId, limit: 1 })
+    if (!page.activeTurn) throw new CoreError('MAIN_NOT_RUNNING', 'This Main conversation has no active turn.')
+    const commandId = `native-main-stop-${createHash('sha256').update(canonicalJson([
+      request.sessionId, page.activeTurn.messageId,
+    ])).digest('hex')}`
+    return this.stopMainTurn({ instanceId: request.instanceId, conversationId: binding.conversationId,
+      commandId, messageId: page.activeTurn.messageId })
+  }
   resumeMainInputs(request: MainAddress) { return this.mainFor(request).resume(request) }
+  async schedulePendingMainInputs() {
+    const pending = await this.scanAll<MainActiveCommand>('main-active-command')
+    for (const conversationId of new Set(pending.map(pendingMainConversationId))) {
+      if (!conversationId) continue
+      const address = { instanceId: this.instanceId, conversationId }
+      try { await this.mainFor(address).schedulePendingInputs(address) }
+      catch { /* Preserve this queue for recovery and continue opening the other conversations. */ }
+    }
+  }
   async directMainWork(request: import('./main-conversation.js').MainWorkDirection) {
     await this.assertHostAdmission()
     return this.mainFor(request).directWork(request)
@@ -3405,7 +3557,7 @@ export class Engine {
 
   /** Stops every managed background process range and releases this Host's lease. */
   async shutdown() {
-    try { await this.main.close(); await this.execution?.shutdown() }
+    try { await this.closeMainConversations(); await this.execution?.shutdown() }
     finally { await this.host.release().catch(() => {}) }
   }
 

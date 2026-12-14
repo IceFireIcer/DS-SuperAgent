@@ -525,11 +525,7 @@ export class WorkInputs {
   }
 
   async latestPendingInput(tx: AsyncTx, ticketId: string) {
-    const pending = await this.scanAll<{ ticketId: string; inputId: string }>(tx, 'pending-input', pendingInputPrefix(ticketId),
-      entry => entry.ticketId === ticketId, 'WORK_INPUT_BUDGET')
-    const inputs = await Promise.all(pending.map(entry => tx.get<WorkInput>('work-input', entry.inputId)))
-    return inputs.filter((input): input is WorkInput => input !== undefined && input.state === 'pending')
-      .sort((left, right) => right.directionVersion - left.directionVersion)[0]
+    return (await this.pendingInputsForTicket(tx, ticketId)).at(-1)
   }
 
   async getInput(tx: AsyncTx, inputId: string) {
@@ -671,9 +667,12 @@ export class WorkInputs {
     await tx.replace('work-input', inputId, { ...current, delivery: { ...current.delivery, sentAt: this.now() } })
   }
 
-  async recordPersisted(tx: AsyncTx, inputId: string, messageId: string, seq: number) {
+  async recordPersisted(tx: AsyncTx, inputId: string, assignmentId: string, messageId: string, seq: number) {
     const current = await tx.get<WorkInput>('work-input', inputId)
     if (!current?.delivery) throw new CoreError('STALE_INPUT', 'The Input has no delivery claim.')
+    const { delivery } = current
+    if (delivery.assignmentId !== assignmentId || (delivery.recoveryMessageId ?? delivery.messageId) !== messageId) return
+    if (delivery.persistedMessageId === messageId && delivery.persistedSeq === seq && delivery.persistedAt !== undefined) return
     await tx.replace('work-input', inputId, { ...current, delivery: { ...current.delivery, persistedAt: this.now(), persistedMessageId: messageId, persistedSeq: seq } })
   }
 
@@ -705,33 +704,20 @@ export class WorkInputs {
     await tx.remove('pending-input', pendingInputKey(current.ticketId, inputId))
   }
 
-  /** One page of pending Inputs, for the restart recovery scan. */
-  async pendingInputs(tx: AsyncTx, after?: string) {
+  async pendingInputTickets(tx: AsyncTx, after?: string) {
     const page = await tx.scan<{ ticketId: string; inputId: string }>('pending-input', { limit: 100, ...(after === undefined ? {} : { after }) })
-    const inputs = await Promise.all(page.items.map(async item => {
-      const input = await tx.get<WorkInput>('work-input', item.value.inputId)
-      return input && input.state === 'pending' && !input.delivery?.completedAt ? input : undefined
-    }))
-    return { items: inputs.filter((input): input is WorkInput => input !== undefined), ...(page.cursor === undefined ? {} : { cursor: page.cursor }) }
+    return { ticketIds: new Set(page.items.map(item => item.value.ticketId)), cursor: page.cursor }
   }
 
   /** Pending Inputs of exactly one Ticket, without treating the Ticket ID as a scan cursor. */
   async pendingInputsForTicket(tx: AsyncTx, ticketId: string): Promise<WorkInput[]> {
     identifier(ticketId, 'ticketId')
-    const prefix = pendingInputPrefix(ticketId)
-    const items: WorkInput[] = []
-    let cursor = prefix
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await tx.scan<{ ticketId: string; inputId: string }>('pending-input', { limit: 100, after: cursor })
-      for (const item of page.items) {
-        if (!item.id.startsWith(prefix)) return items
-        const input = await tx.get<WorkInput>('work-input', item.value.inputId)
-        if (input && input.ticketId === ticketId && input.state === 'pending' && !input.delivery?.completedAt) items.push(input)
-      }
-      if (!page.cursor || !page.cursor.startsWith(prefix)) return items
-      cursor = page.cursor
-    }
-    throw new CoreError('WORK_INPUT_BUDGET', 'The Ticket pending-input scan exceeded its bounded budget.')
+    const pending = await this.scanAll<{ ticketId: string; inputId: string }>(tx, 'pending-input', pendingInputPrefix(ticketId),
+      entry => entry.ticketId === ticketId, 'WORK_INPUT_BUDGET')
+    const inputs = await Promise.all(pending.map(entry => this.getInput(tx, entry.inputId)))
+    return inputs.filter((input): input is WorkInput => input?.ticketId === ticketId && input.state === 'pending'
+      && input.delivery?.completedAt === undefined && input.delivery?.exhaustedAt === undefined)
+      .sort((left, right) => left.directionVersion - right.directionVersion)
   }
 
   /** The current ownership fact for one Input, if it still exists. */

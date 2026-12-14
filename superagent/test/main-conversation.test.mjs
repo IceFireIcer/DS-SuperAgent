@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Engine, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 
 const source = { sourceInstanceId: 'desktop', actorId: 'alice', allowedActorIds: ['alice'] }
 const routes = { main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
@@ -52,6 +53,101 @@ test('one Instance keeps a distinct Main conversation across windows and restart
   assert.deepEqual(requests[0].tools.map(tool => tool.name).sort(), ['delegate_work', 'follow_up_work', 'query_work', 'read_work_evidence'])
   assert.deepEqual((await engine.getRoleConfigUses(first.mainSessionId)).map(use => [use.role, use.revision, use.main.model]), [['main', 1, 'main'], ['main', 1, 'main']])
   assert.deepEqual((await engine.listTickets()).items, [])
+})
+
+test('Main history projects native user and assistant bodies without exposing internal Session instructions', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'r5-main-event-history-'))
+  const native = await nativeContext(join(directory, 'sessions'), function* () { yield* textResponse('Reply from DSH events.') })
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const sessions = new NativeSessions(native, routes)
+  const engine = new Engine(storage, 'personal', source, {}, sessions)
+  t.after(async () => {
+    await engine.shutdown(); await sessions.close(); await native.fiber.dispose(); await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  await engine.sendMainMessage({ instanceId: 'personal', commandId: 'event-history', text: 'Input from DSH events.' })
+  const stored = await storage.transaction('personal', tx => tx.scan('main-message', { limit: 10 }))
+  assert.deepEqual(stored.items.map(item => item.value.text), ['', ''], 'the durable Main message index stores no DSH transcript bodies')
+  const commands = await storage.transaction('personal', tx => tx.scan('main-command', { limit: 10 }))
+  assert.equal(commands.items.some(item => Object.hasOwn(item.value, 'text')), false,
+    'completed Main commands release their temporary recovery input after DSH records it')
+  for (const item of stored.items) {
+    const message = item.value
+    await storage.transaction('personal', tx => tx.replace('main-message', item.id, { ...message, text: 'Legacy body must not win.' }))
+  }
+
+  const history = await engine.getMainConversation({ instanceId: 'personal' })
+  assert.deepEqual(history.messages.map(message => [message.role, message.text]), [
+    ['user', 'Input from DSH events.'], ['main', 'Reply from DSH events.'],
+  ])
+  assert.equal(history.messages.some(message => message.text.includes('user-facing collaborator')), false)
+})
+
+test('an adopted DSH Session keeps its transcript through paging, new input and Engine restart', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'r5-main-adopted-history-'))
+  const native = await nativeContext(join(directory, 'sessions'), function* (request) {
+    const lastUser = request.messages.filter(message => message.role === 'user').at(-1)
+    yield* textResponse(lastUser?.content?.[0]?.text === 'Earlier DSH input.' ? 'Earlier DSH reply.' : 'New Main reply.')
+  })
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const workspace = await realpath(directory)
+  const sessions = new NativeSessions(native, { ...routes, mainCwd: workspace })
+  let engine = new Engine(storage, 'personal', source, {}, sessions)
+  t.after(async () => {
+    await engine.shutdown(); await sessions.close(); await native.fiber.dispose(); await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  await sessions.createMainSession(workspace, 'adopted-session')
+  await sessions.run({ role: 'main', sessionId: 'adopted-session', messageId: 'ordinary-input', text: 'Earlier DSH input.', tools: [] })
+  const binding = await engine.adoptMainSession({ instanceId: 'personal', sessionId: 'adopted-session' })
+  const address = { instanceId: 'personal', conversationId: binding.conversationId }
+  const adopted = await engine.getMainConversation({ ...address, limit: 1 })
+  assert.deepEqual(adopted.messages.map(message => [message.role, message.text]), [['user', 'Earlier DSH input.']])
+  assert.equal(adopted.cursor, 1)
+  const adoptedReply = await engine.getMainConversation({ ...address, after: adopted.cursor })
+  assert.deepEqual(adoptedReply.messages.map(message => [message.role, message.text]), [['main', 'Earlier DSH reply.']])
+  assert.deepEqual((await engine.getMainConversation({ instanceId: 'personal' })).messages, [])
+
+  await engine.sendMainMessage({ ...address, commandId: 'after-adoption', text: 'New Main input.' })
+  const history = await engine.getMainConversation(address)
+  assert.deepEqual(history.messages.map(message => [message.role, message.text]), [
+    ['user', 'Earlier DSH input.'], ['main', 'Earlier DSH reply.'], ['user', 'New Main input.'], ['main', 'New Main reply.'],
+  ])
+  await engine.shutdown()
+  engine = new Engine(storage, 'personal', source, {}, sessions)
+  const recent = await engine.getRecentMainConversation({ ...address, limit: 2 })
+  assert.equal(recent.mainId, binding.mainId)
+  assert.equal(recent.routerSessionId, binding.routerSessionId)
+  assert.deepEqual(recent.messages, history.messages.slice(2))
+  const earlier = await engine.getRecentMainConversation({ ...address, before: recent.cursor })
+  assert.deepEqual(earlier.messages, history.messages.slice(0, 2))
+})
+
+test('adopted attachment-only Session input remains in the Main transcript', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'r5-main-adopted-attachment-'))
+  const native = await nativeContext(join(directory, 'sessions'), function* () { yield* textResponse('Image received.') })
+  await native.plugin(LocalAttachmentStore, { dshHome: join(directory, 'harness-home') })
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const workspace = await realpath(directory)
+  const sessions = new NativeSessions(native, { ...routes, mainCwd: workspace })
+  const engine = new Engine(storage, 'personal', source, {}, sessions)
+  t.after(async () => {
+    await engine.shutdown(); await sessions.close(); await native.fiber.dispose(); await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  await sessions.createMainSession(workspace, 'adopted-attachment-session')
+  const nativeAttachment = await native.attachments.admitEncodedFile({ data: Buffer.from('attachment without a text block').toString('base64'),
+    name: 'source.txt' })
+  await sessions.run({ role: 'main', sessionId: 'adopted-attachment-session', messageId: 'attachment-input',
+    text: '', content: [{ type: 'file', attachment: nativeAttachment }], tools: [] })
+  const binding = await engine.adoptMainSession({ instanceId: 'personal', sessionId: 'adopted-attachment-session' })
+  const history = await engine.getMainConversation({ instanceId: 'personal', conversationId: binding.conversationId })
+  assert.equal(history.messages.length, 2)
+  assert.deepEqual(history.messages[0].nativeAttachments, [{ type: 'file', attachment: nativeAttachment }])
+  assert.equal(history.messages[0].text, '')
 })
 
 test('an exact remote Environment infers the remote execution target from a Main message', async t => {

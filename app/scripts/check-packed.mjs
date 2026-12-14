@@ -1068,7 +1068,7 @@ async function checkClassicRoundTrip(cdp) {
     })()`), label)
     await key('Enter', 13, '\r')
   }
-  const history = async () => evaluate(`(async () => {
+  const productCall = async (endpoint, payload = {}) => evaluate(`(async () => {
     const call = async (endpoint, payload) => {
       const response = await fetch('/api/product', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ endpoint, payload }) });
@@ -1076,8 +1076,18 @@ async function checkClassicRoundTrip(cdp) {
       if (!result.ok) throw new Error(result.error.message);
       return result.value;
     };
-    const { instanceId } = await call('open', {});
-    return call('history', { instanceId });
+    const result = await call(${JSON.stringify(endpoint)}, ${JSON.stringify(payload)});
+    return result;
+  })()`)
+  const instanceId = (await productCall('open')).instanceId
+  const history = async (conversationId = 'main') => productCall('history', { instanceId,
+    ...(conversationId === 'main' ? {} : { conversationId }) })
+  const nativeSessionIds = async () => evaluate(`(async () => {
+    const response = await fetch('/api/session/list', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method: 'session/list', payload: { args: { _request: {} } } }) });
+    const result = (await response.json()).result;
+    if (!result?.ok) throw new Error(result?.error?.message ?? 'The native Main Session list is unavailable.');
+    return result.value.items.map(item => item.sessionId);
   })()`)
   const send = async (selector, text) => {
     await wait(() => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)});
@@ -1088,6 +1098,7 @@ async function checkClassicRoundTrip(cdp) {
   const initial = await history()
   await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true })
   await cdp.call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  const originalSessions = new Set(await nativeSessionIds())
   await send('#main-message', t55Request)
   const work = await wait(async () => {
     const page = await history()
@@ -1135,9 +1146,19 @@ async function checkClassicRoundTrip(cdp) {
   await sleep(500)
   await wait(() => evaluate(`Boolean(document.querySelector('${nativeComposer}'))
     && !/(New session failed|新建会话失败)/u.test(document.body.innerText)`), 'the new native session')
+  const createdSessionId = await wait(async () => (await nativeSessionIds()).find(id => !originalSessions.has(id)),
+    'the new Main Session')
+  const createdMain = await productCall('main-session-read', { instanceId, sessionId: createdSessionId })
+  assert.equal(createdMain.mainSessionMode, 'native')
+  assert.notEqual(createdMain.mainId, initial.mainId)
   const nativeText = 'Classic fixture prompt'
   await send(nativeComposer, nativeText)
-  await wait(() => evaluate(`document.body.innerText.includes(${JSON.stringify(`收到：${nativeText}`)})`), 'the native reply')
+  await wait(() => evaluate(`document.body.innerText.includes(${JSON.stringify(`收到：${nativeText}`)})`), 'the visible Classic reply')
+  await wait(async () => {
+    const page = await history(createdMain.conversationId)
+    return page.messages.some(message => message.text === nativeText)
+      && page.messages.some(message => message.text === `收到：${nativeText}`)
+  }, 'the Main command reply from the native composer')
   await wait(async () => {
     const { messages } = await history()
     return messages.some(message => message.id === `reply:${working.id}` && message.status === 'completed'
@@ -1324,7 +1345,6 @@ try {
     `    main: { provider: deepseek-official, model: ${firstModel ? 'unconfigured' : 'deepseek-flash'} }`,
     '    router: { provider: deepseek-official, model: deepseek-flash }',
     '    worker: { provider: deepseek-official, model: deepseek-flash }',
-    ...(classic ? ['- id: agent-default-model', '  config: { provider: deepseek-official, model: deepseek-flash }'] : []),
     '',
   ].join('\n'))
   const port = await freePort()

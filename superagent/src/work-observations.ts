@@ -89,6 +89,7 @@ interface WorkObservationGeneration {
 }
 
 interface WorkObservationRange {
+  sessionId?: string
   startSeq?: number
   endSeq?: number
   startTime: number
@@ -414,7 +415,8 @@ export class WorkObservations {
     let label = 'Work detail'
     let text: string
     if (locator.kind === 'event') {
-      if (locator.sessionId !== resolved.sessionId || !this.inRanges(locator.seq, resolved.ranges)) {
+      if (resolved.role !== 'router' && locator.sessionId !== resolved.sessionId
+        || !this.inRanges(locator.seq, resolved.ranges, locator.sessionId)) {
         throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
       }
       let raw: unknown
@@ -755,7 +757,7 @@ export class WorkObservations {
       const page = await transaction.scan<WorkRouterTurn>('work-router-turn', { limit: 100, after })
       for (const entry of page.items) {
         if (!entry.id.startsWith(prefix)) break
-        if (entry.value.sessionId === brief.routerSessionId) turns.push(entry.value)
+        turns.push(entry.value)
       }
       if (!page.cursor || !page.cursor.startsWith(prefix)) break
       after = page.cursor
@@ -765,6 +767,7 @@ export class WorkObservations {
     if (ordered.length) return {
       turns: ordered,
       ranges: ordered.map(turn => ({
+        sessionId: turn.sessionId,
         ...(turn.startSeq === undefined ? {} : { startSeq: turn.startSeq }),
         ...(turn.endSeq === undefined ? {} : { endSeq: turn.endSeq }),
         startTime: turn.createdAt,
@@ -856,6 +859,39 @@ export class WorkObservations {
   private async readSession(sessionId: string | undefined, ranges: WorkObservationRange[], sessionExpectedToExist: boolean,
     after: number | undefined, limit: number) {
     if (!sessionId) return { historyStatus: 'not-started' as const, events: [] as WorkObservationEvent[], next: after, hasMore: false }
+    if (ranges.some(range => range.sessionId !== undefined)) {
+      const grouped = new Map<string, WorkObservationRange[]>()
+      for (const range of ranges) {
+        const owner = range.sessionId ?? sessionId
+        const current = grouped.get(owner) ?? []
+        current.push(range)
+        grouped.set(owner, current)
+      }
+      const orderedEvents: { order: number; seq: number; event: WorkObservationEvent }[] = []
+      let missing = false
+      for (const [owner, ownerRanges] of grouped) {
+        const history = await this.sessions.readSessionEvents(owner)
+        if (!history) { missing = true; continue }
+        for (const rawEvent of history) {
+          const raw = rawEvent as unknown as { seq?: unknown; time?: unknown }
+          const seq = Number(raw.seq)
+          const time = Number(raw.time)
+          const range = ownerRanges.find(candidate => candidate.startSeq !== undefined || candidate.endSeq !== undefined
+            ? (candidate.startSeq === undefined || seq >= candidate.startSeq) && (candidate.endSeq === undefined || seq <= candidate.endSeq)
+            : Number.isFinite(time) && time >= candidate.startTime && (candidate.endTime === undefined || time < candidate.endTime))
+          if (!range) continue
+          const event = projectEvent(rawEvent, owner)
+          if (event) orderedEvents.push({ order: range.startTime, seq, event })
+        }
+      }
+      orderedEvents.sort((left, right) => left.order - right.order || left.seq - right.seq)
+      const offset = after === undefined ? 0 : Math.max(0, after + 1)
+      const page = orderedEvents.slice(offset, offset + limit)
+      const next = page.length ? offset + page.length - 1 : after
+      return { historyStatus: orderedEvents.length || !missing ? 'available' as const
+        : sessionExpectedToExist ? 'missing' as const : 'not-started' as const,
+        events: page.map(entry => entry.event), next, hasMore: offset + page.length < orderedEvents.length }
+    }
     const events: WorkObservationEvent[] = []
     const orderedRanges = ranges.sort((left, right) => left.startTime - right.startTime || (left.startSeq ?? Infinity) - (right.startSeq ?? Infinity))
     const firstStart = orderedRanges.find(range => range.startSeq !== undefined)?.startSeq
@@ -893,9 +929,10 @@ export class WorkObservations {
     return { historyStatus: 'available' as const, events, next, hasMore: true }
   }
 
-  private inRanges(seq: number, ranges: WorkObservationRange[]) {
+  private inRanges(seq: number, ranges: WorkObservationRange[], sessionId?: string) {
     return ranges.some(range => range.startSeq !== undefined || range.endSeq !== undefined
-      ? (range.startSeq === undefined || seq >= range.startSeq) && (range.endSeq === undefined || seq <= range.endSeq)
+      ? (range.sessionId === undefined || sessionId === undefined || range.sessionId === sessionId)
+        && (range.startSeq === undefined || seq >= range.startSeq) && (range.endSeq === undefined || seq <= range.endSeq)
       : false)
   }
 }

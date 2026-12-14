@@ -71,7 +71,8 @@ export function createDesktopClassicAgent({ window, remote, request = fetch }) {
   }
 
   async function call(sender, endpoint, payload) {
-    if (!endpoints.has(endpoint) || typeof payload?.instanceId !== 'string' || Object.keys(payload).length !== 1) {
+    if (!endpoints.has(endpoint) || typeof payload?.instanceId !== 'string' || Object.keys(payload).some(key =>
+      key !== 'instanceId' && !(endpoint === 'classic-open' && key === 'conversationId' && typeof payload.conversationId === 'string'))) {
       return failed('INVALID_INPUT', 'Classic Agent mode requires the current Instance.')
     }
     if (remote() || sender !== window()?.webContents || !launchUrl || !cookie) {

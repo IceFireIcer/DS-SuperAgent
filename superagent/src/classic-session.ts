@@ -1,35 +1,41 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { timingSafeEqual } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
-import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionCreateRequest, SessionCreateValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { CoreError } from './model.js'
 import type { ProductHost } from './product-host.js'
 
-type ClassicController = Pick<SessionController, 'create' | 'list'>
-type WorkspaceId = NonNullable<Parameters<ClassicController['create']>[0]['workspaceId']>
+type WorkspaceId = NonNullable<SessionCreateRequest['workspaceId']>
+type ClassicWorkspace = { id: WorkspaceId; sessionIds: readonly SessionId[]; attachSession(id: SessionId): Promise<void> }
 type ClassicLanding = { sessionId: SessionId; workspaceId: WorkspaceId }
-type ActiveSession = ClassicLanding & { cwd: string; sessions: Set<string>;
-  lifetime: AbortController; expires: NodeJS.Timeout }
+type ActiveMain = ClassicLanding & { cwd: string; conversationId: string; mainIds: Set<string>; workspace: ClassicWorkspace;
+  lifetime: AbortController; expires?: NodeJS.Timeout }
 export interface ClassicWorkspaces {
-  create(path: string): Promise<{ id: WorkspaceId; sessionIds: readonly SessionId[]; attachSession(id: SessionId): Promise<void> }>
+  create(path: string): Promise<ClassicWorkspace>
 }
 type DesktopPeer = object & { signal: AbortSignal }
+type MainSessionList = { items: { sessionId: string; conversationId: string; mainId: string; errorCode?: string }[] }
+type MainSessionBinding = { mainId: string; mainSessionId: string; mainSessionMode: 'native' | 'product-history' }
 
 export const classicProofHeader = 'x-ds-superagent-desktop-proof'
 export const classicEndpoints = new Set(['classic-open', 'classic-renew', 'classic-close'])
 const leaseMs = 90_000
 
+function requireNativeSession(binding: MainSessionBinding) {
+  if (binding.mainSessionMode !== 'native') {
+    throw new CoreError('CLASSIC_UNAVAILABLE', 'Select an available Main conversation and reopen Classic Agent mode.')
+  }
+}
+
 export class ClassicSessionAccess {
   #peer: DesktopPeer | undefined
   #proof: Buffer | undefined
-  #active: ActiveSession | undefined
+  #active: ActiveMain | undefined
   #request = 0
-  #opening: Promise<ClassicLanding & { cwd: string; sessions: Set<string> }> | undefined
+  #opening: Promise<ActiveMain> | undefined
 
   constructor(private readonly host: Pick<ProductHost, 'dispatch'>,
-    private readonly controller: ClassicController, private readonly workspaces: ClassicWorkspaces,
-    private readonly recordInitialModel: (sessionId: SessionId) => void) {}
+    private readonly workspaces: ClassicWorkspaces) {}
 
   bindDesktop(peer: DesktopPeer, proof: string) {
     this.revoke()
@@ -43,25 +49,28 @@ export class ClassicSessionAccess {
     return desktop !== undefined && peer === desktop && !desktop.signal.aborted
   }
 
-  async visibleSessionId() {
-    const current = () => this.#active?.sessionId
-    const active = current()
-    if (active) return active
-    const binding = await this.host.dispatch('open') as { mainSessionId: string; mainSessionMode: string }
-    return current() ?? (binding.mainSessionMode === 'native' ? binding.mainSessionId : undefined)
+  forPeer(peer: object | undefined): { sessionId: string; mainIds: ReadonlySet<string>; signal: AbortSignal } | undefined {
+    if (!this.#active || !this.isDesktopPeer(peer)) return undefined
+    return { sessionId: this.#active.sessionId, mainIds: this.#active.mainIds,
+      signal: this.#active.lifetime.signal }
   }
 
-  forPeer(peer: object | undefined): { sessionId: string; sessions: Set<string>; signal: AbortSignal } | undefined {
-    if (!this.#active || !this.isDesktopPeer(peer)) return undefined
-    return { sessionId: this.#active.sessionId, sessions: this.#active.sessions,
-      signal: this.#active.lifetime.signal }
+  async assertActiveWorkspace(peer: object | undefined) {
+    const active = this.#active
+    if (!active || !this.isDesktopPeer(peer) || active.lifetime.signal.aborted) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The Classic surface requires the active local desktop window.')
+    }
+    const binding = await this.host.dispatch('open') as MainSessionBinding & { instanceId: string }
+    await this.assertAuthorizedWorkspace(binding.instanceId, active.cwd)
+    active.lifetime.signal.throwIfAborted()
+    return binding.instanceId
   }
 
   revoke() {
     this.#request += 1
     if (!this.#active) return
     this.#active.lifetime.abort()
-    clearTimeout(this.#active.expires)
+    if (this.#active.expires) clearTimeout(this.#active.expires)
     this.#active = undefined
   }
 
@@ -72,100 +81,124 @@ export class ClassicSessionAccess {
       || candidate.length !== this.#proof.length || !timingSafeEqual(candidate, this.#proof)) {
       throw new CoreError('CLASSIC_DENIED', 'Classic Agent mode is available from the local desktop window only.')
     }
-    if (!payload || Object.keys(payload).length !== 1 || typeof payload.instanceId !== 'string') {
+    if (!classicEndpoints.has(endpoint) || typeof payload?.instanceId !== 'string' || Object.keys(payload).some(key =>
+      key !== 'instanceId' && !(endpoint === 'classic-open' && key === 'conversationId' && typeof payload.conversationId === 'string'))) {
       throw new CoreError('INVALID_INPUT', 'Classic Agent mode requires the current Instance.')
     }
     const request = this.#request
-    const binding = await this.host.dispatch('open') as { instanceId: string; mainSessionId: string; routerSessionId: string }
+    const binding = await this.host.dispatch('open') as MainSessionBinding & { instanceId: string }
     if (payload.instanceId !== binding.instanceId) throw new CoreError('CLASSIC_DENIED', 'This Instance is outside the desktop window.')
     if (request !== this.#request) throw new CoreError('CLASSIC_UNAVAILABLE', 'The Classic Agent request ended. Open it again from Main.')
     if (endpoint === 'classic-close') {
       this.revoke()
       return { closed: true }
     }
-    if (endpoint === 'classic-renew' && !this.#active) throw new CoreError('CLASSIC_UNAVAILABLE', 'The Classic Agent session has expired. Open it again from Main.')
-    const opened = this.#active ?? await this.#open(binding)
+    if (endpoint === 'classic-renew' && !this.#active) {
+      throw new CoreError('CLASSIC_UNAVAILABLE', 'Main Session access has expired. Reopen Classic Agent mode from Main.')
+    }
+    const existing = this.#active
+    const active = existing ?? await this.open(binding)
     if (request !== this.#request) throw new CoreError('CLASSIC_UNAVAILABLE', 'The Classic Agent request ended. Open it again from Main.')
-    clearTimeout(this.#active?.expires)
-    const expires = setTimeout(() => this.revoke(), leaseMs)
-    expires.unref()
-    this.#active = { sessionId: opened.sessionId, workspaceId: opened.workspaceId, cwd: opened.cwd,
-      sessions: opened.sessions, lifetime: this.#active?.lifetime ?? new AbortController(), expires }
-    return { sessionId: opened.sessionId, workspaceId: opened.workspaceId }
+    await this.assertAuthorizedWorkspace(binding.instanceId, active.cwd)
+    const conversationId = endpoint === 'classic-renew' ? active.conversationId
+      : typeof payload.conversationId === 'string' ? payload.conversationId : 'main'
+    await this.attachMainSessions(active, binding.instanceId, conversationId)
+    if (request !== this.#request) throw new CoreError('CLASSIC_UNAVAILABLE', 'The Classic Agent request ended. Open it again from Main.')
+    if (active.expires) clearTimeout(active.expires)
+    active.expires = setTimeout(() => this.revoke(), leaseMs)
+    active.expires.unref()
+    this.#active = active
+    return { sessionId: active.sessionId, workspaceId: active.workspaceId }
   }
 
   async create(peer: object | undefined, request: SessionCreateRequest): Promise<SessionCreateValue> {
     const active = this.#active
     if (!active || !this.isDesktopPeer(peer) || active.lifetime.signal.aborted) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Session creation requires Classic Agent mode.')
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main Session creation requires the active local desktop window.')
     }
     if (request.workspaceId !== undefined && request.workspaceId !== active.workspaceId) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the active Classic Agent workspace is available.')
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the authorized Main workspace is available.')
     }
-    if (request.cwd !== undefined) {
-      const cwd = await realpath(request.cwd).catch(() => undefined)
-      if (cwd !== active.cwd) {
-        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the active Classic Agent workspace is available.')
+    if (request.cwd !== undefined && await realpath(request.cwd).catch(() => undefined) !== active.cwd) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the authorized Main workspace is available.')
+    }
+    active.lifetime.signal.throwIfAborted()
+    const instanceId = await this.assertActiveWorkspace(peer)
+    let binding: MainSessionBinding
+    if (request.sessionId !== undefined) {
+      const selected = await this.host.dispatch('main-session-read', { instanceId,
+        sessionId: request.sessionId }) as MainSessionBinding | undefined
+      if (!selected || !active.mainIds.has(selected.mainId)) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions in the authorized workspace are available.')
       }
-    }
-    if (request.sessionId !== undefined && !active.sessions.has(request.sessionId)) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the active Classic Agent Sessions are available.')
-    }
-    const binding = await this.host.dispatch('open') as { mainSessionId: string; routerSessionId: string }
-    if (request.sessionId === binding.mainSessionId || request.sessionId === binding.routerSessionId) {
-      throw new CoreError('CLASSIC_DENIED', 'Classic Agent needs an independent Session.')
-    }
-    active.lifetime.signal.throwIfAborted()
-    const created = await this.controller.create({
-      workspaceId: active.workspaceId,
-      ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-      ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
-    })
-    if (created.sessionId === binding.mainSessionId || created.sessionId === binding.routerSessionId) {
-      throw new CoreError('CLASSIC_DENIED', 'Classic Agent needs an independent Session.')
+      binding = selected
+    } else {
+      const created = await this.host.dispatch('main-conversation-create', { instanceId }) as {
+        binding: MainSessionBinding
+      }
+      binding = created.binding
     }
     active.lifetime.signal.throwIfAborted()
-    const fresh = !active.sessions.has(created.sessionId)
-    active.sessions.add(created.sessionId)
-    if (fresh) this.recordInitialModel(created.sessionId)
-    clearTimeout(active.expires)
-    active.expires = setTimeout(() => this.revoke(), leaseMs)
-    active.expires.unref()
-    return created
+    requireNativeSession(binding)
+    const sessionId = SessionId(binding.mainSessionId)
+    if (!active.workspace.sessionIds.includes(sessionId)) await active.workspace.attachSession(sessionId)
+    active.lifetime.signal.throwIfAborted()
+    active.mainIds.add(binding.mainId)
+    return { sessionId }
   }
 
-  async #open(binding: { instanceId: string; mainSessionId: string; routerSessionId: string }): Promise<ClassicLanding & {
-    cwd: string; sessions: Set<string> }> {
-    this.#opening ??= this.#locate(binding).finally(() => { this.#opening = undefined })
+  private async open(binding: MainSessionBinding & { instanceId: string }) {
+    this.#opening ??= this.locate(binding).finally(() => { this.#opening = undefined })
     return this.#opening
   }
 
-  async #locate({ instanceId, mainSessionId, routerSessionId }: { instanceId: string; mainSessionId: string; routerSessionId: string }) {
-    const options = await this.host.dispatch('directory-options', { instanceId }) as { default: { root: string | null } | null }
+  private async attachMainSessions(active: ActiveMain, instanceId: string, conversationId: string) {
+    const { items } = await this.host.dispatch('main-sessions', { instanceId }) as MainSessionList
+    const available = items.filter(item => !item.errorCode)
+    const selected = available.find(item => item.conversationId === conversationId)
+    if (!selected) throw new CoreError('CLASSIC_UNAVAILABLE', 'Select an available Main conversation and reopen Classic Agent mode.')
+    const binding = await this.host.dispatch('main-session-read', { instanceId, sessionId: selected.sessionId }) as MainSessionBinding | undefined
+    if (!binding || binding.mainId !== selected.mainId || binding.mainSessionId !== selected.sessionId) {
+      throw new CoreError('CLASSIC_UNAVAILABLE', 'The Main Session changed. Reopen Classic Agent mode.')
+    }
+    requireNativeSession(binding)
+    active.lifetime.signal.throwIfAborted()
+    for (const { sessionId } of available) {
+      if (!active.workspace.sessionIds.includes(SessionId(sessionId))) await active.workspace.attachSession(SessionId(sessionId))
+    }
+    active.sessionId = SessionId(selected.sessionId)
+    active.conversationId = conversationId
+    active.mainIds.clear()
+    for (const item of available) active.mainIds.add(item.mainId)
+  }
+
+  private async assertAuthorizedWorkspace(instanceId: string, authorizedPath: string) {
+    const directory = await this.host.dispatch('directory-options', { instanceId }) as {
+      default?: { root?: string | null }
+    }
+    const root = directory.default?.root
+    if (!root || await realpath(root).catch(() => undefined) !== authorizedPath) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The authorized Main workspace changed. Return to Main and reopen Classic Agent mode.')
+    }
+  }
+
+  private async locate(binding: MainSessionBinding & { instanceId: string }): Promise<ActiveMain> {
+    const options = await this.host.dispatch('directory-options', { instanceId: binding.instanceId }) as {
+      default?: { root: string | null }
+    }
     const root = options.default?.root
     const cwd = root ? await realpath(root).catch(() => undefined) : undefined
     if (!cwd || !await stat(cwd).then(entry => entry.isDirectory(), () => false)) {
       throw new CoreError('CLASSIC_UNAVAILABLE', 'Set an available default work directory before opening Classic Agent mode.')
     }
-    const sessionId = SessionId(`classic-${createHash('sha256').update(JSON.stringify([instanceId, cwd])).digest('hex')}`)
-    if (sessionId === mainSessionId || sessionId === routerSessionId) throw new CoreError('CLASSIC_DENIED', 'Classic Agent needs an independent session.')
-    const catalog = await this.controller.list({}, AbortSignal.timeout(15_000))
-    const existing = catalog.items.find(session => session.sessionId === sessionId)
-    if (existing && (existing.cwd !== cwd || existing.parentSessionId !== undefined)) {
-      throw new CoreError('CLASSIC_UNAVAILABLE', 'The Classic Agent session is outside the authorized work directory.')
-    }
     try {
       const workspace = await this.workspaces.create(cwd)
-      if (existing) {
-        if (!workspace.sessionIds.includes(sessionId)) await workspace.attachSession(sessionId)
-      } else {
-        const created = await this.controller.create({ sessionId, workspaceId: workspace.id })
-        if (created.sessionId !== sessionId) throw new Error('The native session identity changed.')
-        this.recordInitialModel(sessionId)
-      }
-      return { sessionId, workspaceId: workspace.id, cwd, sessions: new Set([sessionId]) }
-    } catch {
-      throw new CoreError('CLASSIC_UNAVAILABLE', 'The Host could not open an independent Classic Agent session in the authorized work directory.')
+      const active: ActiveMain = { sessionId: SessionId(binding.mainSessionId), conversationId: 'main', workspaceId: workspace.id, cwd,
+        workspace, mainIds: new Set(), lifetime: new AbortController() }
+      return active
+    } catch (error) {
+      if (error instanceof CoreError && error.code === 'CLASSIC_UNAVAILABLE') throw error
+      throw new CoreError('CLASSIC_UNAVAILABLE', 'The Host could not open the Main Session in the authorized work directory.')
     }
   }
 }

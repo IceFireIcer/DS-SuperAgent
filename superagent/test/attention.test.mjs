@@ -43,15 +43,28 @@ async function runtimeFixture(t) {
     intake: { mode: 'auto', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 5000, allowedRequesterIds: ['user'], allowedBotActorIds: [],
       rules: [{ id: 'human-direct', actorKinds: ['human'], addressing: ['direct'], mode: 'explicit' }] },
   }, {}, sessions)
-  return { engine, workerTurns }
+  return { engine, storage, sessions, workerTurns }
+}
+
+async function assertRouterNoticeIgnored({ engine, storage, sessions }, receipt, key) {
+  const before = await engine.getSessionHistory(sessions.routerSessionId, { limit: 100 })
+  const effect = await storage.transaction('private', transaction => engine.effects.enqueue(transaction, {
+    key, stream: 'notice', scope: `router:${receipt.ticketId}`,
+    payload: { type: 'request-accepted', ticketId: receipt.ticketId, triggerId: receipt.triggerId },
+  }))
+  await engine.effects.drain()
+  assert.equal((await engine.effects.receipt(effect.id, effect.generation)).state, 'done')
+  assert.deepEqual((await engine.getSessionHistory(sessions.routerSessionId, { limit: 100 })).events, before.events)
 }
 
 test('a Worker question persists waiting-human and an authorized answer resumes the same Session', { timeout: 15000 }, async t => {
-  const { engine, workerTurns } = await runtimeFixture(t)
+  const runtime = await runtimeFixture(t)
+  const { engine, workerTurns } = runtime
   const receipt = await engine.submit({ commandId: 'question-request', eventId: 'question-message', text: 'Request a human decision.' })
   for (let index = 0; index < 6; index++) await engine.effects.drain()
   let conversation = await engine.conversation(receipt.ticketId)
   assert.equal(conversation.status, 'waiting-human', JSON.stringify({ conversation, effects: await engine.effects.list() }))
+  await assertRouterNoticeIgnored(runtime, receipt, 'stale-router-waiting-human')
   assert.equal(conversation.attention.question, 'Which color should be used?')
   assert.deepEqual(conversation.attention.options, ['Blue', 'Green'])
   assert.equal(conversation.attention.destination.eventId, 'question-message')
@@ -287,7 +300,8 @@ test('answering before a question Outbox is delivered records a confirmed stale 
 })
 
 test('an explicit stop retires a waiting-human question and rejects its late answer', { timeout: 15000 }, async t => {
-  const { engine } = await runtimeFixture(t)
+  const runtime = await runtimeFixture(t)
+  const { engine } = runtime
   const receipt = await engine.submit({ commandId: 'stopped-question', eventId: 'stopped-question-message', text: 'Request a human decision.' })
   for (let index = 0; index < 6; index++) await engine.effects.drain()
   assert.equal((await engine.conversation(receipt.ticketId)).status, 'waiting-human')
@@ -295,6 +309,7 @@ test('an explicit stop retires a waiting-human question and rejects its late ans
   assert.equal(stopped.status, 'stopped')
   assert.equal(stopped.stop?.previousConstraint?.kind, 'waiting-human')
   assert.equal(stopped.attention?.status, 'superseded')
+  await assertRouterNoticeIgnored(runtime, receipt, 'stale-router-stopped')
   await assert.rejects(engine.answerAttention({ commandId: 'answer-stopped-question', attentionId: stopped.attention.id, text: 'Use the blue option.' }),
     { code: 'TICKET_STOPPED' })
   assert.equal((await engine.getTicketDirection(receipt.ticketId)).constraint?.kind, 'stopped')

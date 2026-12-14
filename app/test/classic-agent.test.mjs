@@ -29,8 +29,8 @@ test('the local window uses one attested DSH Peer for Native Agent requests', as
       if (url.pathname === '/connect') return new Response(null, { status: 302, headers: { 'set-cookie': `${ownerCookie}; HttpOnly` } })
       assert.equal(options.headers.Cookie, ownerCookie)
       assert.ok(options.headers['x-ds-superagent-desktop-proof'])
-      assert.deepEqual(JSON.parse(options.body), { endpoint: 'classic-open', payload: { instanceId: 'personal' } })
-      return Response.json({ ok: true, value: { sessionId: 'classic-session' } })
+      assert.deepEqual(JSON.parse(options.body), { endpoint: 'classic-open', payload: { instanceId: 'personal', conversationId: 'second' } })
+      return Response.json({ ok: true, value: { sessionId: 'second-main' } })
     } })
   bridge.replaceHost(host, `${origin}/?token=fixture`)
   bridge.install({ webRequest: { onBeforeSendHeaders(_filter, callback) { listener = callback } } })
@@ -47,7 +47,10 @@ test('the local window uses one attested DSH Peer for Native Agent requests', as
   assert.deepEqual(await headers({ initiatorOrigin: undefined }), {})
   assert.deepEqual(await headers({ initiatorOrigin: 'http://127.0.0.1:8892' }), {})
   assert.deepEqual(await headers({ url: 'http://127.0.0.1:8892/api/session/list' }), {})
-  assert.equal((await bridge.call(renderer, 'classic-open', { instanceId: 'personal' })).value.sessionId, 'classic-session')
+  const selected = { instanceId: 'personal', conversationId: 'second' }
+  assert.equal((await bridge.call(renderer, 'classic-open', selected)).value.sessionId, 'second-main')
+  assert.equal((await bridge.call(renderer, 'classic-open', { ...selected, sessionId: 'internal' })).error.code, 'INVALID_INPUT')
+  assert.equal((await bridge.call(renderer, 'classic-renew', selected)).error.code, 'INVALID_INPUT')
   assert.equal((await bridge.call({}, 'classic-open', { instanceId: 'personal' })).error.code, 'CLASSIC_DENIED')
   bridge.revoke()
   assert.deepEqual(await headers({}), accepted)
@@ -92,7 +95,11 @@ function gateFixture() {
   const services = new Map([
     ['superagentDesktopWebServer', { registerUpgrade(route) { upgrade = route.handler } }],
     ['superagentDesktopGateway', { registerRemoteEvents(source) { forwarded = source } }],
-    ['superagentProduct', { async dispatch() { return { mainSessionId: 'main', mainSessionMode: 'native' } } }],
+    ['superagentProduct', { async dispatch(endpoint, payload) {
+      if (endpoint === 'open') return { instanceId: 'personal', mainSessionId: 'main', mainSessionMode: 'native' }
+      assert.equal(endpoint, 'main-session-read')
+      if (['main', 'second'].includes(payload.sessionId)) return { mainSessionId: payload.sessionId, mainSessionMode: 'native' }
+    } }],
     ['connection', { browserPeer, admit: request => ({ peer: request.peer }) }],
   ])
   applyDesktopSessionGate({ get: name => services.get(name), provide: (name, value) => services.set(name, value), effect() {} })
@@ -137,7 +144,7 @@ test('the desktop gate serves Main when Classic is disabled and releases superse
   assert.equal(active.destroyed, true)
 })
 
-test('the desktop event source delegates unrelated callbacks and cancels withdrawn Classic callbacks', async () => {
+test('Main questions survive Classic close until their desktop peer disconnects', async () => {
   const { gate, makePeer, services, forward } = gateFixture()
   const peer = makePeer()
   const lease = new AbortController()
@@ -149,25 +156,28 @@ test('the desktop event source delegates unrelated callbacks and cancels withdra
     bindDesktop(candidate) { bound = candidate },
     revoke() { if (bound) lease.abort() },
     forPeer: candidate => candidate && candidate === bound && !lease.signal.aborted
-      ? { sessionId: 'classic', sessions: new Set(['classic']), signal: lease.signal } : undefined,
+      ? { sessionId: 'second', sessions: new Set(['main', 'second']), signal: lease.signal } : undefined,
   })
   assert.equal(gate.bindDesktop(peer, 'fixture'), true)
   const original = new AbortController()
   const main = capture('approval/request', 'main')
   const router = capture('approval/request', 'router')
-  const classic = capture('user-questions/request', 'classic', original.signal)
+  const classic = capture('user-questions/request', 'second', original.signal)
   const pulled = await forward([main, router, classic, { event: 'api-session/status', args: ['router', true] },
-    { event: 'api-session/status', args: ['classic', true] }])
+    { event: 'api-session/status', args: ['second', true] }])
   assert.deepEqual(pending, [['router', 'next']])
   assert.equal(pulled.length, 3)
-  assert.equal(pulled[0], main)
+  assert.equal(pulled[0].context.agentId, 'main')
   assert.equal(pulled[1].request.agent, classic.request.agent)
   assert.notEqual(pulled[1].request.signal, original.signal)
   assert.equal(pulled[1].request.signal.aborted, false)
-  assert.deepEqual(pulled[2].args, ['classic', true])
+  assert.deepEqual(pulled[2].args, ['second', true])
   gate.revoke()
+  assert.equal(pulled[1].request.signal.aborted, false)
+  assert.deepEqual((await forward([classic, main])).map(event => event.context.agentId), ['second', 'main'])
+  gate.revoke(true)
   assert.equal(pulled[1].request.signal.aborted, true)
   assert.equal(original.signal.aborted, false)
-  assert.deepEqual(await forward([classic, main]), [main])
-  assert.deepEqual(pending.at(-1), ['classic', 'next'])
+  assert.deepEqual(await forward([classic]), [])
+  assert.deepEqual(pending.at(-1), ['second', 'next'])
 })

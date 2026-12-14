@@ -28,7 +28,6 @@ jobs:
       mobile: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.mobile == 'true' }}
       docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docker == 'true' }}
       shards: ${{ steps.shards.outputs.shards }}
-      shard_count: ${{ steps.shards.outputs.shard_count }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,23 +85,16 @@ jobs:
               - 'docker/**'
               - 'docker-compose.yml'
               - '.dockerignore'
-      - name: Choose daily test shards
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'workflow_dispatch' || steps.filter.outputs.superagent == 'true'
+        with:
+          node-version: 24
+      - name: Plan daily Server tests
         id: shards
+        if: github.event_name == 'workflow_dispatch' || steps.filter.outputs.superagent == 'true'
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            changed=999
-          else
-            changed="$(git diff --name-only "$BASE" HEAD -- superagent/ | wc -l)"
-          fi
-          if [ "$changed" -ge 30 ]; then
-            echo 'shards=[1,2,3,4]' >> "$GITHUB_OUTPUT"
-            echo 'shard_count=4' >> "$GITHUB_OUTPUT"
-          else
-            echo 'shards=[1]' >> "$GITHUB_OUTPUT"
-            echo 'shard_count=1' >> "$GITHUB_OUTPUT"
-          fi
+          CI_TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/superagent-ci-tests.mjs --plan-daily
 
   scan:
     name: Leak scan
@@ -148,15 +140,23 @@ jobs:
       - run: npm run test:client
 
   superagent-tests:
-    name: Super-agent daily tests · shard ${{ matrix.shard }}/${{ needs.changes.outputs.shard_count }}
+    name: Super-agent daily tests · ${{ matrix.label }}
     needs: changes
-    if: needs.changes.outputs.superagent == 'true'
-    runs-on: windows-latest
+    if: needs.changes.outputs.superagent == 'true' && needs.changes.outputs.shards != '[]'
+    runs-on: ${{ matrix.id == 'pty' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 45
+    outputs:
+      win1: ${{ steps.server.outputs.win1 }}
+      win2: ${{ steps.server.outputs.win2 }}
+      win3: ${{ steps.server.outputs.win3 }}
+      win4: ${{ steps.server.outputs.win4 }}
+      win5: ${{ steps.server.outputs.win5 }}
+      win6: ${{ steps.server.outputs.win6 }}
+      pty: ${{ steps.server.outputs.pty }}
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+        include: ${{ fromJSON(needs.changes.outputs.shards) }}
     defaults:
       run:
         shell: bash
@@ -165,7 +165,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -174,26 +173,37 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: superagent
-      - name: Run smoke and changed Server tests
+      - name: Run assigned Server tests
+        id: server
         env:
-          CI_TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: node ../scripts/superagent-ci-tests.mjs --daily --test-shard=${{ matrix.shard }}/${{ needs.changes.outputs.shard_count }}
+          CI_TEST_SHARD: ${{ toJSON(matrix) }}
+        run: node ../scripts/superagent-ci-tests.mjs --daily
 
   superagent:
     name: Super-agent CI
     needs: [changes, superagent-check, superagent-tests]
-    if: always() && needs.changes.result == 'success'
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Require the Super-agent jobs
         env:
+          CHANGES: ${{ needs.changes.result }}
           CHECK_RESULT: ${{ needs.superagent-check.result }}
           TEST_RESULT: ${{ needs.superagent-tests.result }}
           REQUIRED: ${{ needs.changes.outputs.superagent }}
+          PLAN: ${{ needs.changes.outputs.shards }}
+          COMPLETED: ${{ toJSON(needs.superagent-tests.outputs) }}
         run: |
+          test "$CHANGES" = success
           if [ "$REQUIRED" = true ]; then
             test "$CHECK_RESULT" = success
-            test "$TEST_RESULT" = success
+            if [ "$PLAN" = '[]' ]; then
+              test "$TEST_RESULT" = skipped
+            else
+              test "$TEST_RESULT" = success
+              jq -en --argjson plan "$PLAN" --argjson completed "$COMPLETED" \
+                '($plan | length > 0) and all($plan[]; .id as $id | $completed[$id] == "passed")'
+            fi
           fi
 
   app:

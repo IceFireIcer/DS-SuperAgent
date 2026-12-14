@@ -10,7 +10,8 @@ import * as core from '../dist/index.js'
 import { Engine } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import * as SqlitePersistence from '../dist/session-persistence.js'
-import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import { completedToolCount, lastUserText } from './input-support.mjs'
 
 test('the native Session adapter preserves original input and an idle turn is not a ready report', { timeout: 10000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-native-'))
@@ -107,12 +108,15 @@ test('an inferred source batch is evaluated by one native DSH Router Session', {
     routerToolSteps.push({ candidates: candidates.length, tools: options.tools?.map(tool => tool.name) })
     return toolResponse('record_batch_assessment', { results: JSON.stringify(candidates.map(item => ({ eventId: item.eventId, outcome: 'accept', reason: 'Actionable request.', evidence: 'The CI report asks for a bounded fix.' }))) })
   })
-  runtime = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  runtime = new core.NativeSessions(native, { main: { provider: 'mock', model: 'main' },
+    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   const engine = new Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'], allowedThreadIds: ['room'], versionOrder: 'sequence', intake: {
     mode: 'auto', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 5000, allowedRequesterIds: ['alice'], allowedBotActorIds: ['ci-bot'],
     rules: [{ id: 'ci-mention', actorKinds: ['ci'], addressing: ['mention'], mode: 'inferred' }],
   } }, {}, runtime)
+  const standaloneRouter = runtime.routerSessionId
+  const main = await engine.openMain({ instanceId: 'private' })
   const received = await engine.receiveSource({ commandId: 'ci-event', threadId: 'room', objectId: 'report-9', type: 'created', version: '1', text: 'Please fix the reported failing check.', authorId: 'ci-bot', authorKind: 'ci', addressing: 'mention' })
   const result = await engine.assessSourceBatch({ commandId: 'eval-ci', threadId: 'room', eventIds: [received.eventId] })
   assert.equal(result.status, 'completed', JSON.stringify({ result, routerRequests: routerRequests.map(request => ({ role: request.model, tools: request.tools?.map(tool => tool.name), tail: request.messages.at(-1) })), routerToolSteps }))
@@ -120,6 +124,9 @@ test('an inferred source batch is evaluated by one native DSH Router Session', {
   assert.equal(result.items[0].evidence, 'The CI report asks for a bounded fix.')
   assert.equal((await engine.getTicket(result.receipts[0].ticketId)).mandate.strength, 'inferred')
   assert.equal(routerRequests.length, 2)
+  assert.notEqual(standaloneRouter, main.routerSessionId)
+  assert.ok((await engine.getSessionHistory(standaloneRouter)).events.some(event => event.type === 'user/message'
+    && event.data.content.some(block => block.text?.includes('Please fix the reported failing check.'))))
   assert.ok(routerRequests[0].messages.at(-1).content.some(block => block.text.includes('Candidates JSON:')))
   assert.deepEqual(routerRequests[0].tools.map(tool => tool.name), ['record_batch_assessment'])
 })
@@ -144,7 +151,7 @@ test('busy Router notifications coalesce into one subsequent Session turn', { ti
   runtime = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   const blocked = runtime.run({ sessionId: runtime.routerSessionId, role: 'router', text: 'Block Router until the burst is queued.', tools: [] })
   await started
-  const notification = text => runtime.run({ sessionId: runtime.routerSessionId, role: 'router', coalesce: true, text, tools: [{ name: 'assign_worker', description: 'Handle this notification.', parameters: {}, execute: async () => 'done' }] })
+  const notification = text => runtime.run({ sessionId: runtime.routerSessionId, role: 'router', routerScope: 'alice', coalesce: true, text, tools: [{ name: 'assign_worker', description: 'Handle this notification.', parameters: {}, execute: async () => 'done' }] })
   const notifications = Array.from({ length: 8 }, (_, index) => notification(`Notification ${index + 1}.`))
   releaseBlocker()
   await Promise.all([blocked, ...notifications])
@@ -160,6 +167,27 @@ test('busy Router notifications coalesce into one subsequent Session turn', { ti
   assert.match(burst.tools[6].description, /notification 7 only/u)
   const finalPrompt = routerRequests.at(-2).messages.filter(message => message.role === 'user').at(-1).content.map(block => block.text ?? '').join('')
   assert.match(finalPrompt, /Notification 8\./u)
+})
+
+test('adjacent Router notices share a turn only within the same owner, Session and authority', { timeout: 15000 }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-isolation-'))
+  const turns = []
+  const native = await nativeContext(directory, options => {
+    if (!completedToolCount(options)) turns.push(lastUserText(options).match(/marker-\d/gu))
+    return routerResponse(options)
+  })
+  const runtime = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  context.after(async () => { await runtime.close(); await native.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
+  const notice = (text, sessionId, routerScope) => runtime.run({ role: 'router', sessionId, routerScope, coalesce: true, text,
+    tools: [{ name: 'assign_worker', description: 'Handle this notification.', parameters: {}, execute: async () => 'done' }] })
+  const results = await Promise.all([
+    notice('marker-1', 'router-a', 'alice'), notice('marker-2', 'router-a', 'alice'),
+    notice('marker-3', 'router-b', 'alice'), notice('marker-4', 'router-b', 'bob'),
+    notice('marker-5', 'router-b-next', 'bob'), notice('marker-6', 'router-a', 'alice'),
+    notice('marker-7', 'router-a'), notice('marker-8', 'router-a'),
+  ])
+  assert.deepEqual(turns, [['marker-1', 'marker-2'], ['marker-3'], ['marker-4'], ['marker-5'], ['marker-6'], ['marker-7'], ['marker-8']])
+  assert.deepEqual(results.map(result => result.sessionId), ['router-a', 'router-a', 'router-b', 'router-b', 'router-b-next', 'router-a', 'router-a', 'router-a'])
 })
 
 test('a coalesced notice is retriable when its tool was not invoked', { timeout: 15000 }, async context => {
