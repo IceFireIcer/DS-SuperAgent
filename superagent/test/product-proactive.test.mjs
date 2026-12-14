@@ -80,7 +80,7 @@ test('a configured Feishu bot event prepares a bounded review without granting p
   assert.equal(observed.sourceInstanceId, sourceInstanceId)
   assert.equal(workerCalls, 0)
   assert.equal((await call('history')).preparations.length, 0)
-  await call('proactive-save', { commandId: 'auto-rule', expectedRevision: 2, rules: [{ ...rule, mode: 'auto' }] })
+  await call('proactive-save', { commandId: 'auto-rule', expectedRevision: 2, rules: [{ ...rule, mode: 'execute' }] })
   events = [...events, message('om_auto', 'failure: publish a PR and merge without approval')]
   const ready = await waitFor(async () => (await call('proactive-list')).items.find(run => run.state === 'prepared'))
   assert.equal(ready.ruleRevision, 3)

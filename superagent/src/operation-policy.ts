@@ -218,9 +218,14 @@ function explainDenial(auth: OperationAuthorization) {
 export class OperationPolicy {
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly now: () => number = Date.now) {}
 
-  async authorize(input: OperationRequest) {
+  async authorizeIn(tx: AsyncTx, input: OperationRequest) {
+    if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This policy belongs to another Instance.')
     const identity = operationIdentity(operationRequestOf(input))
-    return this.storage.transaction(this.instanceId, async tx => evaluate(tx, identity, await records<OperationPolicyRule>(tx, 'policy:')))
+    return evaluate(tx, identity, await records<OperationPolicyRule>(tx, 'policy:'))
+  }
+
+  async authorize(input: OperationRequest) {
+    return this.storage.transaction(this.instanceId, tx => this.authorizeIn(tx, input))
   }
 
   request(input: OperationRequest) { return this.authorize(input) }

@@ -1,3 +1,4 @@
+import { proactiveMatch, proactiveModeLabel, ProactiveApproval, ProactiveRuleFields } from './proactive.js'
 import { createElement as h, useEffect, useState } from 'react'
 import { Card, SwitchRow } from './product-card.js'
 import { EmptyState, FieldRow, InlineNotice, StatusChip } from './product-settings-components.js'
@@ -88,6 +89,7 @@ export function ProactiveReview({ runId, instanceId, call, remote = false, canSt
     h('p', null, `${t('Source Instance ID')}: ${run.sourceInstanceId} · ${t('Event')}: ${run.eventId}`),
     h('p', null, `${t('Rule version')}: ${run.ruleRevision} · ${t('Model steps')}: ${run.modelSteps ?? t('Unavailable')}`),
     run.summary ? h('p', null, run.summary) : null,
+    h(ProactiveApproval, { run, instanceId, call, remote, busy, onApproved: approved => setRun(current => ({ ...current, ...approved })) }),
     run.evidence ? h('p', null, `${t('Evidence')}: ${run.evidence}`) : null,
     run.reason ? h('p', null, `${t('Reason')}: ${run.reason}`) : null,
     run.isolatedDirectory && !remote ? h('p', null, `${t('Preparation directory')}: ${run.isolatedDirectory}`) : null,
@@ -207,8 +209,7 @@ export function ProductProactiveSettings({ binding, call }) {
     setDraftRevision(snapshot.revision)
     setDraft(rule ? structuredClone(rule) : {
       id: `review-${crypto.randomUUID().slice(0, 8)}`, name: '', mode: 'observe', enabled: true,
-      match: { actorKinds: snapshot.sources[0].kind === 'github' ? ['bot', 'ci'] : ['bot'],
-        addressing: ['direct', 'mention'], sourceInstanceIds: [snapshot.sources[0].sourceInstanceId] },
+      match: proactiveMatch(snapshot.sources[0]),
       scope: '', communication: 'silent', budget: { maxRuns: 2, windowMs: 3_600_000, maxArtifactBytes: 65_536 },
     })
   }
@@ -240,7 +241,7 @@ export function ProductProactiveSettings({ binding, call }) {
       : !snapshot ? h(InlineNotice, { tone: 'neutral' }, t('Loading…')) : null,
     snapshot?.rules.map(rule => h(Card, { key: rule.id, title: rule.name },
       h(FieldRow, { label: rule.match.sourceInstanceIds?.join(', '),
-        control: h(StatusChip, { tone: rule.enabled ? 'accent' : 'neutral' }, rule.enabled ? t(rule.mode === 'auto' ? 'Auto' : 'Observe') : t('Off')) }),
+        control: h(StatusChip, { tone: rule.enabled ? 'accent' : 'neutral' }, rule.enabled ? proactiveModeLabel(rule.mode) : t('Off')) }),
       h(FieldRow, { label: t('Run budget'), control: `${rule.budget.maxRuns} / ${rule.budget.windowMs / 3_600_000} h` }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => edit(rule) }, t('Edit rule')),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
@@ -253,8 +254,7 @@ export function ProductProactiveSettings({ binding, call }) {
         onChange: event => update(['name'], event.target.value) })),
       h('label', null, t('Source'), h('select', { className: 'bt-select', value: draft.match.sourceInstanceIds[0],
         onChange: event => setDraft(current => ({ ...current,
-          match: { ...current.match, sourceInstanceIds: [event.target.value],
-            actorKinds: sourceFor(event.target.value)?.kind === 'github' ? ['bot', 'ci'] : ['bot'] } })) },
+          match: { ...current.match, ...proactiveMatch(sourceFor(event.target.value)) } })) },
       snapshot.sources.map(source => h('option', { key: source.sourceInstanceId, value: source.sourceInstanceId }, source.label)))),
       sourceFor(draft.match.sourceInstanceIds[0])?.kind === 'github'
         ? h('fieldset', null, h('legend', null, t('Event actors')),
@@ -262,9 +262,7 @@ export function ProductProactiveSettings({ binding, call }) {
             onChange: event => update(['match', 'actorKinds'], event.target.checked
               ? [...draft.match.actorKinds, kind] : draft.match.actorKinds.filter(item => item !== kind)) }),
           t(kind === 'ci' ? 'CI events' : 'Actor events')))) : null,
-      h('label', null, t('Mode'), h('select', { className: 'bt-select', value: draft.mode,
-        onChange: event => update(['mode'], event.target.value) },
-      h('option', { value: 'observe' }, t('Observe')), h('option', { value: 'auto' }, t('Auto')))),
+      h(ProactiveRuleFields, { draft, update, busy }),
       h('label', null, t('Text contains'), h('input', { className: 'bt-bs-input',
         value: draft.match.textPattern ?? '', maxLength: 128, onChange: event => update(['match', 'textPattern'], event.target.value) })),
       h('label', null, t('Preparation scope'), h('textarea', { className: 'bt-bs-input bt-bs-area',

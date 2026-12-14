@@ -271,3 +271,56 @@ test('a persisted candidate is consumed once by a replacement Engine after recep
     assert.deepEqual(await queue.pending('desktop'), [])
   } finally { await replacement.shutdown() }
 })
+
+test('concurrent receivers share a rule reservation, cooldown and budget across cleanup and restart', async t => {
+  const { root, storage, directory } = await fixture(t)
+  let now = 10_000, calls = 0
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const options = { rootDirectory: root, now: () => now, prepare: async ({ candidate, isolatedDirectory }) => {
+    calls++
+    if (candidate.eventId === 'first') {
+      entered.resolve()
+      await release.promise
+    }
+    await writeFile(join(isolatedDirectory, 'plan.txt'), candidate.text)
+    return { summary: 'Review ready.' }
+  } }
+  const first = new core.Proactive(storage, 'private', options)
+  const second = new core.Proactive(storage, 'private', options)
+  const rule = id => ({ id, name: id, enabled: true, mode: 'prepare', communication: 'silent',
+    match: { actorKinds: ['ci'], addressing: ['direct'], sourceInstanceIds: [`github:acme/${id}`] },
+    budget: { maxRuns: 2, windowMs: 1000, maxConcurrent: 1, cooldownMs: 200, retentionMs: 50 } })
+  const candidate = (eventId, repo = 'one') => ({ sourceInstanceId: `github:acme/${repo}`, eventId,
+    objectId: eventId, threadId: 'pull:7', text: `Failed check ${eventId}`, authorKind: 'ci', authorId: 'ci', addressing: 'direct' })
+  await storage.transaction('private', tx => first.setRules(tx, 1, [rule('one'), rule('two'), { ...rule('off'), enabled: false }]))
+  assert.deepEqual(await second.evaluate(candidate('disabled', 'off')), [])
+  const active = first.evaluate(candidate('first'))
+  try {
+    await entered.promise
+    assert.equal((await second.evaluate(candidate('first')))[0].state, 'running')
+    assert.equal((await second.evaluate(candidate('parallel')))[0].reason, 'CONCURRENCY_LIMIT')
+    assert.equal((await second.evaluate(candidate('independent', 'two')))[0].state, 'prepared')
+    assert.equal(calls, 2)
+  } finally { release.resolve() }
+  const [result] = await active
+  assert.equal(result.state, 'prepared')
+  assert.equal((await first.evaluate(candidate('first')))[0].id, result.id)
+  await writeFile(join(directory, 'project.txt'), 'untouched')
+  now += 49
+  assert.equal(await second.cleanupExpired(), 0)
+  now++
+  assert.equal(await second.cleanupExpired(), 2)
+  assert.equal(await second.cleanupExpired(), 0)
+  await assert.rejects(readFile(join(result.isolatedDirectory, 'plan.txt')), { code: 'ENOENT' })
+  assert.equal(await readFile(join(directory, 'project.txt'), 'utf8'), 'untouched')
+  assert.equal((await second.getRun(result.id)).reason, 'PREPARATION_EXPIRED')
+  assert.equal((await second.evaluate(candidate('cooling')))[0].reason, 'COOLDOWN')
+  now += 150
+  assert.equal((await first.evaluate(candidate('next')))[0].budgetSnapshot.remainingRuns, 0)
+  now += 200
+  assert.equal((await second.evaluate(candidate('exhausted')))[0].state, 'budget-exhausted')
+  now = 11_000
+  assert.equal((await second.evaluate(candidate('new-window')))[0].state, 'prepared')
+  assert.equal(calls, 4)
+})
