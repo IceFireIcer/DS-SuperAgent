@@ -30,7 +30,7 @@ export class ImMainRelay {
     private readonly accept: (event: ReceiveSourceEvent) => Promise<unknown>, private readonly accounts: Pick<ImAccounts, 'send' | 'isPaired'>) {}
 
   async receive(message: ImInbound) {
-    const { text, ...address } = message
+    const { text, addressing = 'direct', ...address } = message
     if (!this.accounts.isPaired(address)) return
     const { threadId, objectId } = imMessageIdentity(address)
     await this.storage.transaction(this.instanceId, async tx => {
@@ -38,7 +38,7 @@ export class ImMainRelay {
     })
     if (!this.accounts.isPaired(address)) return
     await this.accept({ type: 'created', commandId: objectId, threadId, objectId, text,
-      version: '1', authorId: this.actorId, authorKind: 'human', addressing: 'direct' })
+      version: '1', authorId: this.actorId, authorKind: 'human', addressing })
   }
 
   private async pairedAddress(tx: AsyncTx, threadId: string, objectId: string) {

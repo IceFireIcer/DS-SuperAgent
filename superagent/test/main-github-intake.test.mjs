@@ -10,6 +10,70 @@ import { nativeContext, routerResponse, textResponse, toolResponse } from '../de
 
 const githubEffects = { claimUnowned: false, streamOwners: { notice: 'desktop', relay: 'desktop' } }
 
+test('GitHub polling evaluates only enabled CI candidates using the checked classification route', { timeout: 20000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-github-classification-'))
+  const calls = []
+  let storage, engine, native, runtime
+  t.after(async () => {
+    await runtime?.stop()
+    await engine?.shutdown()
+    await storage?.close()
+    await native?.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  native = await nativeContext(join(root, 'sessions'), function* (options) {
+    const text = options.messages[0].content[0].text
+    if (text.startsWith('Classify "Please close')) { yield* textResponse('{"kind":"request"}'); return }
+    const events = JSON.parse(text.split('\n').at(-1))
+    calls.push({ model: options.model, events })
+    yield* textResponse(JSON.stringify(events.map(event => ({ eventId: event.eventId, outcome: 'reject',
+      reason: 'No intervention needed.', evidence: 'Check passed.' }))))
+  })
+  storage = await SqliteStorage.open(join(root, 'state.sqlite'))
+  const instanceId = 'private'
+  const auxiliary = new core.AuxiliaryModels(storage, instanceId, native)
+  await auxiliary.configure({ instanceId, purpose: 'classification', commandId: 'model', expectedRevision: 0,
+    enabled: true, provider: 'mock', model: 'checks-classifier', scopes: ['github'] })
+  await auxiliary.dispatch('auxiliary-model-check', { instanceId, purpose: 'classification', expectedRevision: 1 })
+  let events = []
+  runtime = new core.GitHubRuntime({ storage, instanceId, owner: 'acme', repo: 'repo', actorId: 'receiver',
+    allowedActorIds: ['receiver'], transport: { listEvents: async () => ({ events }) },
+    intake: { mode: 'off', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 3000, allowedRequesterIds: ['alice'],
+      allowedBotActorIds: ['checks'], rules: [{ id: 'ci', actorKinds: ['ci'], addressing: ['direct'], mode: 'inferred' }] } })
+  engine = new core.Engine(storage, instanceId, runtime.sourceBinding)
+  await engine.configureSourceClassification(auxiliary)
+  runtime.bind(engine)
+  const check = (id, overrides = {}) => ({ cursor: String(id), deliveryId: `check-${id}`, repo: 'acme/repo', number: 99,
+    kind: 'ci', action: 'completed', id: String(id), authorId: 'checks', body: `Check passed ${id}.`,
+    updatedAt: '2026-11-15T00:00:00Z', ...overrides })
+  const receive = async (mode, page) => {
+    const { policy, revision } = await engine.getIntakePolicy()
+    if (policy.mode !== mode) await engine.updateIntakePolicy({ commandId: mode, expectedRevision: revision, policy: { ...policy, mode } })
+    events = page
+    await runtime.start()
+    for (let round = 0; round < 200 && !runtime.health().passes; round++) await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(runtime.health().failedItems, 0, runtime.health().lastError)
+    await engine.drainClassifications()
+    await runtime.stop()
+    return (await engine.getSourceReceipt(`github:${page[0].deliveryId}`)).intake
+  }
+  assert.equal((await receive('off', [check(1)])).reason, 'INFERENCE_OFF')
+  assert.equal((await receive('observe', [check(2)])).routeReason, 'OBSERVE_ONLY')
+  assert.deepEqual(calls, [])
+  const auto = await receive('auto', [check(3), check(4, { authorId: 'unlisted' }),
+    check(5, { number: 100, kind: 'issue', action: 'created', authorId: 'alice', body: 'Please fix this.' })])
+  assert.deepEqual([auto.classificationCalls, auto.evidence.evaluationOutcome], [1, 'rejected'])
+  assert.equal((await engine.getSourceReceipt('github:check-4')).intake.reason, 'ACTOR_NOT_ALLOWED')
+  assert.equal((await engine.getSourceReceipt('github:check-5')).intake.route, 'main')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].model, 'checks-classifier')
+  assert.deepEqual(calls[0].events.map(event => event.eventId), [auto.evidence.eventId])
+  const batches = (await engine.listEvaluations('github:acme/repo#99')).items
+  assert.deepEqual(batches.map(item => [item.classification.mode, item.classification.calls]), [['observe', 0], ['auto', 1]])
+  assert.equal(batches[1].id, auto.evidence.evaluationId)
+  assert.deepEqual((await engine.listTickets()).items, [])
+})
+
 function* maxTokensResponse(text) {
   yield { type: 'block-start', index: 0, blockType: 'text' }
   yield { type: 'text-delta', index: 0, text }

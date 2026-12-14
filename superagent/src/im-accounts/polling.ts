@@ -106,6 +106,7 @@ export function telegramAdapter(transport: ImTransport): ImAdapter {
               const sender = object(item.from)
               if (chat.type === 'private' && sender.is_bot === false && id(sender.id) === id(chat.id)) {
                 const incoming = message(sender.id, chat.id, item.message_id, item.text)
+                if (incoming && (item.forward_origin || item.forward_date)) incoming.addressing = 'ambient'
                 if (incoming) await hooks.message(incoming)
               }
               await hooks.checkpoint(String(next))

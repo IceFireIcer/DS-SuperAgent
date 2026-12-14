@@ -11,10 +11,12 @@ export interface ImAddress {
 }
 
 export interface ImInbound extends ImAddress {
+  addressing?: 'direct' | 'ambient'
   text: string
 }
 
 export interface NativeImMessage {
+  addressing?: 'direct' | 'ambient'
   senderId: string
   conversationId: string
   messageId: string

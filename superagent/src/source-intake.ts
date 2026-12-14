@@ -1,6 +1,7 @@
 import type { MainSourceHandoff } from './main-source.js'
 import type { DesktopSource, IntakePolicy, Source } from './model.js'
 import type { Proactive } from './proactive.js'
+import type { SourceEvaluations } from './source-evaluations.js'
 import type { SourceEvent, SourceProjection } from './source-events.js'
 import { sourceControl, type SourceAttentions } from './source-ownership.js'
 import type { AsyncTx } from './storage.js'
@@ -11,7 +12,7 @@ export interface SourceIntake {
   reason: string
   route: 'none' | 'background' | 'main' | 'existing-work' | 'candidate'
   routeReason: string
-  classificationCalls: 0
+  classificationCalls: number
   evidence: {
     instanceId: string
     eventId?: string
@@ -26,6 +27,10 @@ export interface SourceIntake {
     mode?: IntakePolicy['mode']
     policyRevision?: number
     matchedRules: string[]
+    evaluationId?: string
+    batchId?: string
+    evaluationOutcome?: 'pending' | 'accepted' | 'rejected' | 'unavailable'
+    evaluationReason?: string
     currentEventId?: string
     projectionState?: SourceProjection['state']
     workerSubscription?: boolean
@@ -45,6 +50,7 @@ export interface SourceIntakeOptions {
   attentions: SourceAttentions
   authorizeImSource?: ((tx: AsyncTx, event: SourceEvent) => Promise<boolean>) | undefined
   proactive?: Pick<Proactive, 'enqueue'> | undefined
+  evaluations?: Pick<SourceEvaluations, 'enqueueClassification'> | undefined
   mainId?: string | undefined
   handoff?: (tx: AsyncTx, event: SourceEvent) => Promise<MainSourceHandoff>
 }
@@ -105,20 +111,22 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
   if (policy?.selfActorIds?.includes(event.authorId) || event.authorKind !== 'human' && event.authorId === source.actorId) {
     return ignore('SOURCE_SELF_MESSAGE')
   }
-  if (source.kind === 'im' && (event.authorKind !== 'human' || event.authorId !== source.actorId || event.addressing !== 'direct'
+  if (source.kind === 'im' && (event.authorKind !== 'human' || event.authorId !== source.actorId || event.addressing === 'mention'
     || !await options.authorizeImSource?.(tx, event))) return ignore('IM_AUDIENCE_CHANGED')
   if (event.authorKind === 'human' && !(policy?.allowedRequesterIds ?? source.allowedActorIds).includes(event.authorId)) {
     return ignore('ACTOR_NOT_ALLOWED')
   }
   const intake = { ...classify(event, policy, evidence), classificationCalls: 0 as const, evidence }
   const addressed = intake.decision === 'explicit'
-  const control = sourceControl(event)
+  // A forwarded message can quote a question code or command. Only the paired sender's direct reply can answer it.
+  const forwarded = source.kind === 'im' && event.addressing === 'ambient'
+  const control = forwarded ? undefined : sourceControl(event)
   const waiting = (source.kind === 'feishu' || source.kind === 'im') && event.authorKind === 'human'
     && control?.kind !== 'stop' && await options.hasWaitingSourceAttention(tx, event)
   const subscribed = await inputs.threadHasWorkerSubscriptions(tx, event.threadId, event.source.sourceInstanceId)
   evidence.workerSubscription = subscribed
   evidence.waitingAttention = waiting
-  if (!event.attachments?.length) await inputs.recordFanout(tx, event)
+  if (!event.attachments?.length && !forwarded) await inputs.recordFanout(tx, event)
   if (control) {
     if (event.attachments?.length) return ignore('ATTACHMENT_SCOPE_AMBIGUOUS')
     const result = await inputs.controlFromSource(tx, event, control, options.attentions)
@@ -151,6 +159,17 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
   }
   if (addressed) return { ...intake, route: 'none', routeReason: 'MAIN_INTAKE_DISABLED' }
   if (intake.decision === 'candidate') {
+    if (event.attachments?.length) return ignore('ATTACHMENT_SCOPE_AMBIGUOUS')
+    if (policy && options.evaluations) {
+      const evaluation = await options.evaluations.enqueueClassification(tx, event, policy, options.policyRevision)
+      if (evaluation) {
+        evidence.evaluationId = evaluation.id
+        evidence.batchId = evaluation.batchId
+        const item = evaluation.items.find(candidate => candidate.eventId === event.id)!
+        evidence.evaluationOutcome = item.outcome
+        evidence.evaluationReason = item.reason
+      }
+    }
     return evidence.mode === 'observe' ? { ...intake, route: 'background', routeReason: 'OBSERVE_ONLY' }
       : { ...intake, route: 'candidate', routeReason: 'AWAITING_ASSESSMENT' }
   }

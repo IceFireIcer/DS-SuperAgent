@@ -8,6 +8,66 @@ import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 
+test('Feishu evaluates authorized group context only in auto and keeps addressed requests on Main', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-feishu-classification-'))
+  const calls = []
+  let storage, engine, native
+  t.after(async () => {
+    await engine?.shutdown()
+    await storage?.close()
+    await native?.fiber.dispose()
+    await rm(directory, { recursive: true, force: true })
+  })
+  native = await nativeContext(join(directory, 'sessions'), function* (options) {
+    const text = options.messages[0].content[0].text
+    if (text.startsWith('Classify "Please close')) { yield* textResponse('{"kind":"request"}'); return }
+    const candidates = JSON.parse(text.split('\n').at(-1))
+    calls.push({ candidates, model: options.model })
+    yield* textResponse(JSON.stringify(candidates.map(({ eventId }) => ({ eventId, outcome: 'accept',
+      reason: 'A group member needs a follow-up.', evidence: 'Unresolved group incident.' }))))
+  })
+  const instanceId = 'private'
+  storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const auxiliary = new core.AuxiliaryModels(storage, instanceId, native)
+  await auxiliary.configure({ instanceId, commandId: 'enable', expectedRevision: 0, purpose: 'classification',
+    enabled: true, provider: 'mock', model: 'group-classifier', scopes: ['feishu'] })
+  await auxiliary.dispatch('auxiliary-model-check', { instanceId, purpose: 'classification', expectedRevision: 1 })
+  engine = new core.Engine(storage, instanceId, { kind: 'feishu', sourceInstanceId: 'feishu:tenant:group', actorId: 'bot',
+    allowedActorIds: ['bot'], allowedThreadPrefixes: ['feishu:tenant:group:message:'], versionOrder: 'sequence',
+    intake: { mode: 'off', maxBatchSize: 4, maxAttempts: 1, timeoutMs: 3000, allowedRequesterIds: ['alice'],
+      allowedBotActorIds: [], rules: [{ id: 'discussion', mode: 'inferred', actorKinds: ['human'], addressing: ['ambient'] }] } })
+  await engine.configureSourceClassification(auxiliary)
+  const source = new core.FeishuSource(storage, instanceId, engine, { tenantKey: 'tenant', chatIds: ['group'], selfActorIds: ['bot'], mainIntake: true })
+  const event = (id, overrides = {}) => ({ eventId: `event-${id}`, cursor: String(id), tenantKey: 'tenant', chatId: 'group', chatType: 'group',
+    messageId: `message-${id}`, rootId: 'incident', senderId: 'alice', senderKind: 'human', mentionIds: [], text: `Incident ${id}`,
+    createTime: String(1700000000000 + id), updateTime: String(1700000000000 + id), ...overrides })
+  const mode = async value => {
+    const { policy, revision } = await engine.getIntakePolicy()
+    await engine.updateIntakePolicy({ commandId: value, expectedRevision: revision, policy: { ...policy, mode: value } })
+  }
+  assert.equal((await source.receive(event(1))).intake.reason, 'INFERENCE_OFF')
+  await mode('observe')
+  assert.equal((await source.receive(event(2))).intake.routeReason, 'OBSERVE_ONLY')
+  await mode('auto')
+  assert.equal((await source.receive(event(3, { senderId: 'guest' }))).intake.reason, 'ACTOR_NOT_ALLOWED')
+  const direct = await source.receive(event(4, { rootId: 'direct', mentionIds: ['bot'] }))
+  assert.equal(direct.intake.route, 'main')
+  assert.deepEqual(calls, [])
+  const candidate = await source.receive(event(5))
+  await engine.drainClassifications()
+  const { items } = await engine.listEvaluations(candidate.intake.evidence.threadId)
+  assert.deepEqual(items.map(batch => [batch.classification.mode, batch.classification.calls]), [['observe', 0], ['auto', 1]])
+  assert.equal(items[1].items[0].outcome, 'accepted')
+  assert.equal(items[1].items[0].eventId, candidate.eventId)
+  assert.equal((await engine.listTickets()).items.length, 1)
+  assert.equal((await source.receive(event(5))).reason, 'SOURCE_REPLAY')
+  await engine.drainClassifications()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].model, 'group-classifier')
+  assert.deepEqual(calls[0].candidates.map(item => item.text), ['Incident 5'])
+  assert.equal((await engine.getSourceReceipt('feishu:event-5')).intake.evidence.ticketIds[0], items[1].receipts[0].ticketId)
+})
+
 test('an addressed Feishu request enters Main while discussion and bot messages do not', { timeout: 20000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-main-feishu-'))
   const turns = []
