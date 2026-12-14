@@ -53,12 +53,13 @@ export function apply(context: Context) {
   })
   context.effect(() => () => revoke(true))
 
-  async function isMainSession(sessionId: string) {
+  async function isMainSession(sessionId: string, allowed?: ReadonlySet<string>) {
     const binding = await product.dispatch('open').catch(() => undefined) as { instanceId: string } | undefined
     if (!binding) return false
     const main = await product.dispatch('main-session-read', { instanceId: binding.instanceId, sessionId })
-      .catch(() => undefined) as { mainSessionId?: string; mainSessionMode?: string } | undefined
-    return main?.mainSessionMode === 'native' && main.mainSessionId === sessionId
+      .catch(() => undefined) as { mainId: string; mainSessionId?: string; mainSessionMode?: string; readableThroughSeq?: number } | undefined
+    return main?.mainSessionMode === 'native' && main.mainSessionId === sessionId && main.readableThroughSeq === undefined
+      && (!allowed || allowed.has(main.mainId))
   }
 
   context.provide('webServer', {
@@ -100,8 +101,7 @@ export function apply(context: Context) {
               const sessionId = value && typeof value === 'object' && 'sessionId' in value ? value.sessionId : value
               if (typeof sessionId !== 'string') continue
               const grant = classic()?.forPeer(desktopPeer)
-              const visible = grant ? grant.sessions.has(sessionId) : await isMainSession(sessionId)
-              if (!visible) continue
+              if (!await isMainSession(sessionId, grant?.mainIds) || grant?.signal.aborted) continue
             }
             yield event
           }

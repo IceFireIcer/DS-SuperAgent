@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createProductHost, Engine, NativeSessions } from '../dist/index.js'
 import { exposeMainSession } from '../dist/session-reader.js'
@@ -20,6 +22,36 @@ function* maxTokensResponse(text) {
   yield { type: 'text-delta', index: 0, text }
   yield { type: 'block-end', index: 0, block: { type: 'text', text } }
   yield { type: 'finish', reason: { kind: 'max-tokens' } }
+}
+
+function persistedReader(native) {
+  async function events({ address, throughSeq, beforeSeq }) {
+    const handle = await native.sessionPersistence.open(address.sessionId, 'read')
+    try {
+      const log = (await handle.read()).events
+      const cursor = throughSeq ?? log.at(-1)?.seq ?? -1
+      const records = log.filter(event => event.seq <= cursor && (beforeSeq === undefined || event.seq < beforeSeq))
+        .map(event => ({ type: 'event', event }))
+      return { records, hasMore: false, cursor }
+    } finally { await handle.close() }
+  }
+  return {
+    events,
+    async *follow(request, signal) {
+      const page = await events(request)
+      let cursor = page.cursor
+      yield { type: 'snapshot', header: { id: request.address.sessionId }, ...page, projections: {}, assistantStream: { revision: 0 } }
+      while (!signal.aborted) {
+        await delay(10)
+        if (signal.aborted) return
+        for (const record of (await events(request)).records) {
+          if (record.event.seq <= cursor) continue
+          cursor = record.event.seq
+          yield record
+        }
+      }
+    },
+  }
 }
 
 test('a pre-navigation Main state starts the Host and retains its conversation across restart', async context => {
@@ -325,38 +357,9 @@ test('native Main prompt and cancel use product commands for default, second and
     return dispatch(endpoint, payload, ...rest)
   }
   native.provide('superagentSessionReader', {
+    ...persistedReader(native),
     async prompt() { assert.fail('Main prompts must not write directly through the DSH Session controller.') },
     cancel() { assert.fail('Main cancellation must not write directly through the DSH Session controller.') },
-    async *follow(request, signal) {
-      const sessionId = request.address.sessionId
-      let cursor = -1
-      let snapshot = true
-      while (!signal.aborted) {
-        const handle = await native.sessionPersistence.open(sessionId, 'read')
-        let events
-        try { events = (await handle.read()).events }
-        finally { await handle.close() }
-        if (snapshot) {
-          snapshot = false
-          cursor = events.at(-1)?.seq ?? -1
-          yield { type: 'snapshot', records: events.map(event => ({ type: 'event', event })), assistantStream: { revision: 0 } }
-        } else {
-          for (const event of events) {
-            if (event.seq <= cursor) continue
-            cursor = event.seq
-            yield { type: 'event', event }
-          }
-        }
-        if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 10))
-      }
-    },
-    async events(request) {
-      const handle = await native.sessionPersistence.open(request.address.sessionId, 'read')
-      try {
-        const events = (await handle.read()).events
-        return { records: events.map(event => ({ type: 'event', event })), hasMore: false, cursor: events.at(-1)?.seq }
-      } finally { await handle.close() }
-    },
   })
   await exposeMainSession(native, host)
   const readerFor = principal => native.extend({ invocation: { peer: { principal } } }).get('sessionController')
@@ -480,7 +483,7 @@ test('Classic desktop mode opens and creates Main conversations through product 
     async list() { return { items: [...sessions.values()] } },
     async create() { assert.fail('Classic Session creation must use the Main product command.') },
     async events() { return { records: [] } },
-    async *follow() { yield { type: 'snapshot', records: [], assistantStream: { revision: 0 } } },
+    async *follow({ address }) { yield { type: 'snapshot', header: { id: address.sessionId }, records: [], assistantStream: { revision: 0 } } },
     async *control() { yield { type: 'baseline', value: { projections: {} } } },
     async prompt() { return { accepted: true } },
     async cancel() { return { cancelled: true } },
@@ -501,11 +504,13 @@ test('Classic desktop mode opens and creates Main conversations through product 
       assert.equal(payload.instanceId, instanceId)
       return { default: { root } }
     }
-    if (endpoint === 'main-sessions') return { items: [...mains.values()].map(main => ({ sessionId: main.mainSessionId, conversationId: main.conversationId })) }
+    if (endpoint === 'main-sessions') return { items: [...new Set(mains.values())].map(main => ({ sessionId: main.mainSessionId,
+      conversationId: main.conversationId, mainId: main.mainId })) }
     if (endpoint === 'main-session-read') return mains.get(payload.sessionId)
     if (endpoint === 'main-conversation-create') {
       const sessionId = `main-created-${++mainCreatedCount}`
-      const main = { ...binding, conversationId: `conversation-${mainCreatedCount}`, mainSessionId: sessionId, mainSessionMode: 'native' }
+      const main = { ...binding, mainId: `logical-${mainCreatedCount}`, conversationId: `conversation-${mainCreatedCount}`,
+        mainSessionId: sessionId, mainSessionMode: 'native' }
       mains.set(sessionId, main)
       sessions.set(sessionId, { sessionId: SessionId(sessionId), cwd: root })
       return { binding: main }
@@ -581,9 +586,22 @@ test('Classic desktop mode opens and creates Main conversations through product 
     { code: 'CLASSIC_UNAVAILABLE' })
   assert.equal((await classic.dispatch('classic-open', selected, 'desktop-proof', desktopPeer)).sessionId, created.sessionId)
   assert.equal((await classic.dispatch('classic-renew', { instanceId }, 'desktop-proof', desktopPeer)).sessionId, created.sessionId)
+  const rolled = { ...createdBinding, mainSessionId: 'created-next', generation: 1 }
+  mains.set(created.sessionId, rolled)
+  mains.set(rolled.mainSessionId, rolled)
+  sessions.set(rolled.mainSessionId, { sessionId: rolled.mainSessionId, cwd: root })
+  assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId).sort(),
+    [mainSessionId, rolled.mainSessionId, 'main-created-2'].sort())
+  const reconnect = async sessionId => {
+    const frames = await Array.fromAsync(reader.follow({ address: { kind: 'session', sessionId } }, signal))
+    assert.equal(frames[0].header.id, rolled.mainSessionId)
+  }
+  await reconnect(rolled.mainSessionId)
+  assert.equal((await classic.dispatch('classic-renew', { instanceId }, 'desktop-proof', desktopPeer)).sessionId, rolled.mainSessionId)
+  await reconnect(created.sessionId)
   await classic.dispatch('classic-close', { instanceId }, 'desktop-proof', desktopPeer)
   assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId).sort(),
-    [mainSessionId, 'main-created-1', 'main-created-2'].sort())
+    [mainSessionId, rolled.mainSessionId, 'main-created-2'].sort())
   assert.equal((await reader.create({ workspaceId: workspace.id })).sessionId, 'main-created-3')
 })
 
@@ -596,7 +614,7 @@ test('Main follow keeps receiving frames while authorization or its consumer wai
     await native.fiber.dispose()
     await rm(root, { recursive: true, force: true })
   })
-  const binding = { mainSessionId: 'main-follow', mainSessionMode: 'native' }
+  const binding = { mainSessionId: 'main-follow', mainId: 'logical-main', conversationId: 'main', mainSessionMode: 'native' }
   const address = { kind: 'session', sessionId: binding.mainSessionId }
   const authorization = Promise.withResolvers()
   const checking = Promise.withResolvers()
@@ -622,7 +640,7 @@ test('Main follow keeps receiving frames while authorization or its consumer wai
     } finally { closed.resolve() }
   } })
   await exposeMainSession(native, { dispatch: async endpoint => {
-    if (endpoint === 'main-session-read') return binding
+    if (endpoint !== 'main-session-read') return binding
     reads++
     if (reads === 2) {
       checking.resolve()
@@ -654,8 +672,102 @@ test('Main follow keeps receiving frames while authorization or its consumer wai
   const revoked = native.get('sessionController').follow({ address, assistantStream: true }, abort.signal)
   assert.deepEqual((await revoked.next()).value, frames[0])
   binding.mainSessionId = 'another-main'
+  binding.mainId = 'another-logical-main'
   assert.equal((await revoked.next()).done, true)
   assert.equal(upstreamSignal.aborted, true)
+})
+
+test('an idle Main follow bridges a limited rollover snapshot and restarts assistant streaming in order', { timeout: 10_000 }, async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-stream-'))
+  const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Reading must not call the model'))
+  const abort = new AbortController()
+  context.after(async () => {
+    abort.abort()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const binding = { instanceId, mainSessionId: 'original', mainId: 'logical', conversationId: 'selected', routerSessionId: 'router',
+    mainSessionMode: 'native', generation: 0 }
+  const message = (seq, id) => ({ type: 'event', event: { type: 'user/message', seq, time: seq, data: { id,
+    content: [{ type: 'text', text: id }, { type: 'file', attachment: { name: `${id}.txt` } }] } } })
+  const original = message(1, 'one')
+  const missed = message(2, 'two')
+  const latest = message(3, 'three')
+  const reply = { type: 'event', event: { type: 'assistant/message', seq: 4, time: 4, data: { message: { id: 'reply' } } } }
+  const stream = frame => ({ type: 'assistant-stream', frame })
+  const pages = []
+  let oldSignal
+  native.provide('superagentSessionReader', {
+    async events(request) {
+      pages.push(request)
+      return { records: [original, missed], hasMore: false, cursor: 3 }
+    },
+    async *follow({ address, activate }, signal) {
+      assert.equal(activate, undefined)
+      if (address.sessionId === 'original') {
+        oldSignal = signal
+        yield { type: 'snapshot', cursor: 1, records: [original], hasMore: false, assistantStream: { revision: 7 } }
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+        return
+      }
+      assert.equal(address.sessionId, 'new')
+      yield { type: 'snapshot', cursor: 3, records: [latest], hasMore: true, assistantStream: { revision: 0 } }
+      yield stream({ type: 'start', revision: 1, attemptId: 'next', startedAfterSeq: 3, turn: 2, step: 1 })
+      yield stream({ type: 'chunk', revision: 2, attemptId: 'next', index: 0, time: 4, chunk: { type: 'block-start', index: 0, blockType: 'text' } })
+      yield reply
+      yield stream({ type: 'end', revision: 3, attemptId: 'next', index: 1, outcome: { kind: 'committed', seq: 4, eventType: 'assistant/message' } })
+    },
+  })
+  await exposeMainSession(native, { dispatch: async () => binding })
+  const follow = native.get('sessionController').follow({ address: { kind: 'session', sessionId: 'original' }, activate: true,
+    maxMessages: 1, assistantStream: true }, abort.signal)
+  const opening = (await follow.next()).value
+  assert.deepEqual(opening.records, [original])
+  binding.mainSessionId = 'new'
+  binding.generation++
+  const frames = await Array.fromAsync(follow)
+  assert.equal(oldSignal.aborted, true)
+  assert.deepEqual(frames.filter(frame => frame.type !== 'assistant-stream'), [missed, latest, reply])
+  assert.deepEqual(frames.map(frame => frame.frame?.revision ?? frame.event.seq), [2, 3, 8, 9, 4, 10])
+  assert.deepEqual(pages.map(page => [page.address.sessionId, page.beforeSeq, page.throughSeq]), [['new', 3, 3]])
+})
+
+test('a disconnected predecessor cannot leave an orphaned assistant stream on the new Main', { timeout: 10_000 }, async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-disconnect-'))
+  const native = await nativeContext(join(root, 'sessions'), () => assert.fail('Reading must not call the model'))
+  const disconnect = Promise.withResolvers()
+  context.after(async () => {
+    disconnect.resolve()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const binding = { instanceId, mainSessionId: 'old', mainId: 'logical', conversationId: 'selected', routerSessionId: 'router',
+    mainSessionMode: 'native', generation: 0 }
+  const reply = { type: 'event', event: { type: 'assistant/message', seq: 1, time: 1, data: { message: { id: 'reply' } } } }
+  native.provide('superagentSessionReader', {
+    async *follow({ address }) {
+      const attemptId = address.sessionId
+      yield { type: 'snapshot', cursor: 0, records: [], hasMore: false, assistantStream: { revision: 4,
+        activeAttempt: { attemptId, nextIndex: 2, startedAfterSeq: 0, turn: 1, step: 1, stream: [] } } }
+      if (attemptId === 'old') {
+        await disconnect.promise
+        throw new Error('Previous Session disconnected')
+      }
+      yield { type: 'assistant-stream', frame: { type: 'chunk', revision: 5, attemptId, index: 2, time: 1, chunk: {} } }
+      yield reply
+      yield { type: 'assistant-stream', frame: { type: 'end', revision: 6, attemptId, index: 3,
+        outcome: { kind: 'committed', seq: 1, eventType: 'assistant/message' } } }
+    },
+  })
+  await exposeMainSession(native, { dispatch: async () => binding })
+  const follow = native.get('sessionController').follow({ address: { kind: 'session', sessionId: 'old' }, assistantStream: true }, context.signal)
+  assert.equal((await follow.next()).value.assistantStream.activeAttempt.attemptId, 'old')
+  binding.mainSessionId = 'new'
+  binding.generation++
+  disconnect.resolve()
+  assert.deepEqual(await Array.fromAsync(follow), [
+    { type: 'assistant-stream', frame: { type: 'end', revision: 5, attemptId: 'old', index: 2, outcome: { kind: 'abandoned' } } }, reply,
+  ])
 })
 
 test('ordinary product Sessions become Main conversations in place and only inside the authorized directory', async context => {
@@ -770,7 +882,157 @@ test('Main creation refuses missing native persistence or an unavailable authori
   assert.equal((await noDirectoryNative.get('sessionPersistence').list()).length, 0)
 })
 
-test('context rollover keeps one logical Main entry while history spans both Session generations', async context => {
+async function checkInheritedHistory(context, native, reader, old, currentId) {
+  const persistence = native.sessionPersistence
+  const current = await persistence.open(SessionId(currentId), 'read')
+  const inheritedThrough = Number(current.inheritedEventCount) - 1
+  await current.close()
+  old.agent.followup({ id: 'outside-fork', role: 'user', content: [{ type: 'text', text: 'Only on the old branch.' }], source: { kind: 'user' } })
+  await old.agent.whenIdle()
+  await native.sessions.flush(old.agent.session)
+  const stat = persistence.stat.bind(persistence)
+  const missing = context.mock.method(persistence, 'stat', id => id === currentId ? undefined : stat(id))
+  const address = { kind: 'session', sessionId: old.agent.session.id }
+  const signal = AbortSignal.timeout(8_000)
+  const page = await reader.events({ address, throughSeq: inheritedThrough + 100 }, signal)
+  assert.equal(page.cursor, inheritedThrough)
+  assert.equal(page.records.some(record => record.event.data.id === 'outside-fork'), false)
+  assert.equal(page.records.filter(record => record.event.data.id === 'original').length, 1)
+  const follow = reader.follow({ address, assistantStream: true }, signal)
+  try {
+    const opening = (await follow.next()).value
+    assert.equal(opening.cursor, inheritedThrough)
+    assert.deepEqual(opening.records, page.records)
+    assert.deepEqual(opening.projections, { asOfSeq: inheritedThrough, values: {} })
+    assert.deepEqual(opening.assistantStream, { revision: 0 })
+    missing.mock.restore()
+    const received = []
+    while (received.length < 2) {
+      const { value, done } = await follow.next()
+      assert.equal(done, false)
+      if (value.event?.type === 'user/message') received.push(value.event.data.content[0].text)
+    }
+    assert.deepEqual(received, ['First', 'Second'])
+  } finally { await follow.return() }
+}
+
+for (const retained of [false, true]) {
+  test(`adopted Main resumes two queued inputs after restart with the writer ${retained ? 'retained' : 'released'}`,
+    { timeout: 20_000 }, async context => {
+      const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-queue-'))
+      const workspace = join(root, 'workspace')
+      await Promise.all([mkdir(workspace), mkdir(join(root, 'state'))])
+      const entered = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      const preparing = Promise.withResolvers()
+      const publish = Promise.withResolvers()
+      const calls = []
+      const native = await nativeContext(join(root, 'sessions'), async function* (request) {
+        if (request.model === 'previous') {
+          entered.resolve()
+          await release.promise
+          yield* textResponse('Original reply.')
+          return
+        }
+        const text = lastUserText(request)
+        const prompt = request.messages.findLast(message => message.role === 'system')
+        calls.push([text, request.model, JSON.stringify(prompt).includes('Use the latest Main instructions.')])
+        yield* textResponse(`Reply to ${text}`)
+      })
+      native.llm.listProviders = () => [{ id: 'mock' }]
+      native.llm.listModels = async () => ['main', 'main-next', 'router', 'worker'].map(id => ({ id }))
+      await native.plugin(LocalAttachmentStore, { dshHome: join(root, 'harness-home') })
+      const config = { databasePath: join(root, 'state', 'state.sqlite'), workspaceRoot: workspace, instanceId, actorId, ...routes }
+      let host, old, reader
+      context.after(async () => {
+        release.resolve()
+        publish.resolve()
+        await host?.close()
+        await old?.dispose()
+        await native.fiber.dispose()
+        await rm(root, { recursive: true, force: true })
+      })
+      host = await createProductHost(native, config)
+      const sessionId = SessionId('ordinary-running')
+      old = await native.agents.create({ sessionId, meta: { cwd: workspace }, agentOptions: { provider: 'mock', model: 'previous' } })
+      const attachment = await native.attachments.admitEncodedFile({ name: 'original.txt', data: Buffer.from('Test').toString('base64') })
+      old.agent.followup({ id: 'original', role: 'user', content: [{ type: 'text', text: 'Original input.' },
+        { type: 'file', attachment }], source: { kind: 'user' } })
+      await entered.promise
+      const main = await host.dispatch('main-session-adopt', { instanceId, sessionId })
+      const address = { instanceId, conversationId: main.conversationId }
+      assert.deepEqual((await host.dispatch('history', address)).messages.map(message => message.text), ['Original input.'])
+      const inputs = ['First', 'Second'].map(text => ({ instanceId, sessionId, commandId: `queued-${text}`, text }))
+      for (const input of inputs) assert.deepEqual(await host.dispatch('session-main-send', input), { accepted: true })
+      const queued = (await host.dispatch('history', address)).messages.filter(message => message.status === 'queued')
+      assert.deepEqual(queued.map(message => message.text), ['First', 'Second'])
+      const { roles, revision } = await host.dispatch('settings', { instanceId })
+      await host.dispatch('settings-save', { instanceId, commandId: 'latest-main', expectedRevision: revision, roles: {
+        ...roles, main: { ...roles.main, model: { provider: 'mock', model: 'main-next' }, instructions: 'Use the latest Main instructions.' },
+      } })
+      await host.close()
+      assert.equal(old.agent.status, 'running')
+      if (retained) {
+        const persistence = native.sessionPersistence
+        const create = persistence.create.bind(persistence)
+        context.mock.method(persistence, 'create', async (header, options) => {
+          if (header.parentSession === sessionId) {
+            preparing.resolve(Number(options.inheritedEventCount) - 1)
+            await publish.promise
+          }
+          return create(header, options)
+        })
+        host = await createProductHost(native, config)
+        native.provide('superagentSessionReader', persistedReader(native))
+        await exposeMainSession(native, host)
+        reader = native.extend({ invocation: { peer: { principal: { kind: 'owner' } } } }).get('sessionController')
+      }
+      assert.deepEqual(calls, [])
+      release.resolve()
+      await old.agent.whenIdle()
+      if (retained) {
+        const throughSeq = await preparing.promise
+        old.agent.followup({ id: 'during-fork', role: 'user', content: [{ type: 'text', text: 'Not inherited.' }], source: { kind: 'user' } })
+        await old.agent.whenIdle()
+        await native.sessions.flush(old.agent.session)
+        const follow = reader.follow({ address: { kind: 'session', sessionId } }, context.signal)
+        try {
+          const opening = (await follow.next()).value
+          assert.equal(opening.cursor, throughSeq)
+          assert.equal(opening.records.some(record => record.event.data.id === 'during-fork'), false)
+        } finally { publish.resolve(); await follow.return() }
+      } else {
+        await old.dispose()
+        old = undefined
+        host = await createProductHost(native, config)
+      }
+      let history
+      const deadline = Date.now() + 8_000
+      do {
+        history = await host.dispatch('history', address)
+        if (history.messages.some(message => message.text === 'Reply to Second')) break
+        await delay(20)
+      } while (Date.now() < deadline)
+      assert.deepEqual(history.messages.filter(message => message.role !== 'system').map(message => message.text),
+        ['Original input.', 'Original reply.', 'First', 'Second', 'Reply to First', 'Reply to Second'])
+      assert.deepEqual(history.messages.flatMap(message => message.nativeAttachments ?? []), [{ type: 'file', attachment }])
+      assert.deepEqual(history.messages.filter(message => queued.some(input => input.id === message.id)).map(message => [message.id, message.status]),
+        queued.map(message => [message.id, 'completed']))
+      assert.equal(history.generation, retained ? 1 : 0)
+      assert.equal(history.mainSessionId === sessionId, !retained)
+      for (const id of new Set([sessionId, history.mainSessionId])) {
+        const binding = await host.dispatch('main-session-read', { instanceId, sessionId: id })
+        assert.deepEqual([binding.mainId, binding.routerSessionId, binding.mainSessionId], [main.mainId, main.routerSessionId, history.mainSessionId])
+      }
+      const visible = (await host.dispatch('main-sessions', { instanceId })).items.filter(item => item.mainId === main.mainId)
+      assert.deepEqual(visible.map(item => item.sessionId), [history.mainSessionId])
+      for (const input of inputs) await host.dispatch('session-main-send', input)
+      assert.deepEqual(calls, [['First', 'main-next', true], ['Second', 'main-next', true]])
+      if (retained) await checkInheritedHistory(context, native, reader, old, history.mainSessionId)
+    })
+}
+
+test('context rollover keeps one logical Main entry while history spans both Session generations', { timeout: 30_000 }, async context => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-main-list-rollover-'))
   const workspace = join(root, 'workspace')
   await mkdir(workspace)
@@ -823,6 +1085,10 @@ test('context rollover keeps one logical Main entry while history spans both Ses
   await host.close()
   host = await createProductHost(native, { databasePath: join(root, 'state', 'state.sqlite'), instanceId, actorId,
     workspaceRoot: workspace, ...routes })
+  native.provide('superagentSessionReader', persistedReader(native))
+  await exposeMainSession(native, host)
+  const owner = native.extend({ invocation: { peer: { principal: { kind: 'owner' } } } }).get('sessionController')
+  const signal = AbortSignal.timeout(20_000)
   const degraded = await host.dispatch('history', { instanceId })
   assert.equal(degraded.health.state, 'degraded')
   assert.equal(degraded.health.errorCode, 'MAIN_SESSION_UNAVAILABLE')
@@ -831,6 +1097,28 @@ test('context rollover keeps one logical Main entry while history spans both Ses
   assert.deepEqual(offline.items.map(({ sessionId, mainId, errorCode }) => [sessionId, mainId, errorCode]),
     [[first.mainSessionId, first.mainId, 'MAIN_SESSION_UNAVAILABLE']])
   assert.equal((await host.dispatch('main-session-adopt', { instanceId, sessionId: first.mainSessionId })).mainSessionMode, 'product-history')
+  const address = { kind: 'session', sessionId: SessionId(first.mainSessionId) }
+  const predecessor = await owner.events({ address }, signal)
+  const predecessorMessages = predecessor.records.filter(record => record.event?.type === 'user/message'
+    || record.event?.type === 'assistant/message')
+  assert.equal(predecessorMessages.some(record => JSON.stringify(record).includes('Hello.')), true)
+  assert.equal(new Set(predecessorMessages.map(record => record.event.seq)).size, predecessorMessages.length)
+  const following = owner.follow({ address }, signal)
+  const snapshot = await following.next()
+  assert.equal(snapshot.value.type, 'snapshot')
+  assert.equal(snapshot.value.records.some(record => JSON.stringify(record).includes('Hello.')), true)
+  await following.return()
+  await assert.rejects(owner.prompt({ sessionId: address.sessionId, requestId: randomUUID(), content: [
+    { type: 'text', text: 'Do not write to the previous generation.' },
+  ] }, signal), { code: 'MAIN_SESSION_REQUIRES_PRODUCT_HISTORY' })
+  const unresolvedCurrent = await host.dispatch('main-session-read', { instanceId, sessionId: second.mainSessionId })
+  assert.equal(unresolvedCurrent.mainId, first.mainId)
+  assert.equal(unresolvedCurrent.routerSessionId, first.routerSessionId)
+  assert.equal(unresolvedCurrent.mainSessionMode, 'product-history')
+  const currentAddress = { kind: 'session', sessionId: SessionId(second.mainSessionId) }
+  assert.deepEqual(await owner.events({ address: currentAddress }, signal), predecessor)
+  await assert.rejects(owner.cancel({ sessionId: currentAddress.sessionId }), { code: 'MAIN_SESSION_REQUIRES_PRODUCT_HISTORY' })
+  await assert.rejects(owner.events({ address: { kind: 'session', sessionId: first.routerSessionId } }, signal), { code: 'SOURCE_NOT_AUTHORIZED' })
   assert.deepEqual((await host.dispatch('main-conversations', { instanceId })).items.map(item => item.mainId), [first.mainId])
   const retry = { instanceId, commandId: 'retry-after-restore', text: 'Continue after restoring the Session.' }
   await assert.rejects(host.dispatch('send', retry), { code: 'MAIN_SESSION_UNAVAILABLE' })
@@ -839,4 +1127,37 @@ test('context rollover keeps one logical Main entry while history spans both Ses
   assert.equal(restored.mainSessionId, second.mainSessionId)
   assert.equal(restored.status, 'completed')
   assert.deepEqual(await turns(), [...expected, retry.text, 'Hello from Main.'])
+
+  const liveFollow = owner.follow({ address: currentAddress, assistantStream: true }, signal)
+  context.after(async () => { await liveFollow.return() })
+  const opening = await liveFollow.next()
+  assert.equal(opening.value.type, 'snapshot')
+  const seenSequences = new Set(opening.value.records.map(record => record.event?.seq).filter(Number.isSafeInteger))
+  const rollover = await host.dispatch('send', { instanceId, commandId: 'live-follow-rollover', text: 'Fill the main context.' })
+  assert.equal(rollover.status, 'interrupted')
+  const continuedText = 'Continue while the native follow stays open.'
+  await host.dispatch('send', { instanceId, commandId: 'live-follow-continuation', text: continuedText })
+  let continued = false
+  while (!continued) {
+    const next = await liveFollow.next()
+    assert.equal(next.done, false, 'native follow remains open after Main rollover')
+    const frame = next.value
+    if (frame.type !== 'event') continue
+    const event = frame.event
+    if (Number.isSafeInteger(event.seq)) {
+      assert.equal(seenSequences.has(event.seq), false, `Session event ${event.seq} is not repeated after rollover`)
+      seenSequences.add(event.seq)
+    }
+    continued = event.type === 'user/message' && event.data.content?.some(part => part.type === 'text' && part.text === continuedText)
+  }
+  await liveFollow.return()
+  const third = await host.dispatch('open')
+  for (const sessionId of [first.mainSessionId, second.mainSessionId, third.mainSessionId]) {
+    const reconnect = owner.follow({ address: { kind: 'session', sessionId } }, signal)
+    const snapshot = (await reconnect.next()).value
+    await reconnect.return()
+    assert.equal(snapshot.header.id, third.mainSessionId)
+    assert.equal(snapshot.records.filter(record => record.event.type === 'user/message'
+      && record.event.data.content.some(part => part.text === continuedText)).length, 1)
+  }
 })

@@ -301,7 +301,10 @@ function scopedMainStorage(storage: Storage, conversationId: string): Storage {
   }
 }
 
-type MainSessionLink = { sessionId: string; conversationId: string; mainId: string }
+export interface MainSessionLink {
+  sessionId: string; conversationId: string; mainId: string; createdAt: number
+  adopted?: boolean; adoptedThroughSeq?: number; readableThroughSeq?: number
+}
 
 export async function completedMainUpdateReply(tx: AsyncTx, owner: Pick<MainBinding, 'mainId' | 'mainSessionId'>, updateId: string) {
   const origin = await tx.get<MainSessionLink>('main-session-link', owner.mainSessionId)
@@ -531,7 +534,7 @@ export class MainConversation {
     this.authorize(request)
     identifier(request.sessionId, 'sessionId')
     if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
-    const initialEvents = await this.sessions.readSessionEvents(request.sessionId)
+    const initialEvents = await this.sessions.readAdoptionEvents(request.sessionId)
     if (!initialEvents) throw new CoreError('NOT_FOUND', 'The Session history does not exist.')
     const adoptedThroughSeq = initialEvents.reduce((last, event) => Math.max(last,
       Number.isSafeInteger((event as { seq?: unknown }).seq) ? Number((event as { seq?: unknown }).seq) : -1), -1)
@@ -593,8 +596,8 @@ export class MainConversation {
     }
     if (!await commandTransaction(this.storage, this.instanceId, async tx => canUpgrade(tx, await this.state(tx)))) return
     try {
-      await this.sessions.upgradeLegacyMainSession(binding.mainSessionId, async childId => {
-        const record = await this.commitRollover(binding, childId, async () => {}, undefined, canUpgrade)
+      await this.sessions.upgradeLegacyMainSession(binding.mainSessionId, async (childId, throughSeq) => {
+        const record = await this.commitRollover(binding, childId, throughSeq, async () => {}, undefined, canUpgrade)
         if (!record) throw new CoreError('MAIN_SESSION_UPGRADE_DEFERRED', 'Main changed before the upgrade could be published.')
       })
     } catch (error) {
@@ -724,9 +727,9 @@ export class MainConversation {
     if (!this.sessions) return []
     const sourceSessionId = this.conversationId.startsWith('session:') ? this.conversationId.slice('session:'.length) : mainSessionId
     const link = await this.storage.transaction(this.instanceId, tx =>
-      tx.get<{ adopted?: boolean; mainId: string; adoptedThroughSeq?: number }>('main-session-link', sourceSessionId))
+      tx.get<MainSessionLink>('main-session-link', sourceSessionId))
     if (!link?.adopted || link.mainId !== mainId) return []
-    const sourceEvents = await this.sessions.readSessionEvents(sourceSessionId) ?? []
+    const sourceEvents = await this.sessions.readSessionEvents(sourceSessionId, link.readableThroughSeq) ?? []
     const currentEvents = mainSessionId === sourceSessionId ? [] : await this.sessions.readSessionEvents(mainSessionId) ?? []
     const messages: MainMessage[] = []
     const seen = new Set<string>()
@@ -1352,7 +1355,7 @@ export class MainConversation {
         })
       }
       let rolloverPrepared = false
-      const prepareFork = async (childSessionId: string) => {
+      const prepareFork = async (childSessionId: string, throughSeq?: number) => {
         prepared = await commandTransaction(this.storage, this.instanceId, async tx => {
           const current = await tx.get<MainSourceCommand>('main-source-command', key)
           if (!current || current.state === 'completed') throw new CoreError('MAIN_SOURCE_FAILED', 'The source recovery receipt disappeared.')
@@ -1369,7 +1372,7 @@ export class MainConversation {
             sessionGeneration, turnMessageId, attempt }
           await tx.replace('main-source-command', key, command)
           if (fromIm) return command
-          await this.linkNextSession(tx, state, childSessionId)
+          await this.linkNextSession(tx, state, childSessionId, throughSeq)
           await tx.replace('main-state', 'main', { ...state, mainSessionId: childSessionId, generation: sessionGeneration })
           const rollover: MainSourceRollover = {
             id: `${JSON.stringify(['main-source-rollover', handoff.id])}:${childSessionId}`,
@@ -1414,7 +1417,7 @@ export class MainConversation {
           tools: [this.sourceTool(binding, handoff, prepared.messageId, configured?.revision ?? 1), ...(fromIm ? [] : this.memoryTools(binding))],
           ...(configured ? { profile: configured.profile } : {}) })
         if (result.forkedSessionId) {
-          if (!rolloverPrepared) await prepareFork(result.forkedSessionId)
+          if (!rolloverPrepared) await prepareFork(result.forkedSessionId, result.turnEndSeq)
           throw new CoreError('MAIN_SOURCE_ROLLOVER', 'Main reached its context limit and prepared a new Session for the same source handoff.')
         }
         answer = projectMainTurn(result.events as MainEvent[], prepared.turnMessageId).answer
@@ -1501,9 +1504,9 @@ export class MainConversation {
       const link = await this.storage.transaction(this.instanceId, tx =>
         tx.get<{ adopted: boolean }>('main-session-link', current.mainSessionId))
       if (link?.adopted) {
-        await this.sessions!.settleAdoptedSession(current.mainSessionId, controller.signal, async childId => {
+        await this.sessions!.settleAdoptedSession(current.mainSessionId, controller.signal, async (childId, throughSeq) => {
           controller.signal.throwIfAborted()
-          await this.commitRollover(current, childId, async () => {})
+          await this.commitRollover(current, childId, throughSeq, async () => {})
         })
         state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
         current = this.binding(state)
@@ -1546,7 +1549,7 @@ export class MainConversation {
             environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
         } } : {}),
         tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
-        onForkPrepared: async childSessionId => { await this.rollover(key, current, childSessionId) },
+        onForkPrepared: async (childSessionId, throughSeq) => { await this.rollover(key, current, childSessionId, throughSeq) },
         ...(prepared ? { profile: prepared.profile } : {}) })
       if (await this.confirmStopped(key, command.messageId, 'runtime-cancelled')) {
         return { ...current, messageId: command.messageId, status: 'stopped' as const }
@@ -1588,10 +1591,10 @@ export class MainConversation {
     }
   }
 
-  private async rollover(key: string, run: MainBinding, newSessionId: string) {
+  private async rollover(key: string, run: MainBinding, newSessionId: string, throughSeq: number) {
     const command = await commandTransaction(this.storage, this.instanceId, tx => tx.get<MainCommand>('main-command', key))
     if (!command) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing during rollover.')
-    return this.commitRollover(run, newSessionId, async (tx, record) => {
+    return this.commitRollover(run, newSessionId, throughSeq, async (tx, record) => {
       const current = await tx.get<MainCommand>('main-command', key)
       if (!current) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing during rollover.')
       const { error: _error, ...settled } = current
@@ -1599,8 +1602,8 @@ export class MainConversation {
     }, messageKey(command.userSequence))
   }
 
-  private async rolloverUpdate(key: string, run: MainBinding, newSessionId: string) {
-    return this.commitRollover(run, newSessionId, async (tx, record) => {
+  private async rolloverUpdate(key: string, run: MainBinding, newSessionId: string, throughSeq?: number) {
+    return this.commitRollover(run, newSessionId, throughSeq, async (tx, record) => {
       const prior = await tx.get<MainUpdateCommand>('main-update-command', key)
       if (!prior) throw new CoreError('INCOMPLETE_STATE', 'The Main update receipt is missing during rollover.')
       const next: MainUpdateCommand = { ...prior, state: 'interrupted', updatedAt: record.createdAt }
@@ -1609,7 +1612,7 @@ export class MainConversation {
     })
   }
 
-  private async commitRollover(run: MainBinding, newSessionId: string,
+  private async commitRollover(run: MainBinding, newSessionId: string, throughSeq: number | undefined,
     settle: (tx: AsyncTx, record: MainSessionRolloverRecord) => Promise<void>, activeAfterSequence?: string,
     canCommit?: (tx: AsyncTx, state: MainState) => Promise<boolean>) {
     const rolloverId = `main-session-rollover:${newSessionId}`
@@ -1667,16 +1670,17 @@ export class MainConversation {
       const { activeCommand: _active, ...settledState } = state
       await tx.replace('main-state', 'main', { ...settledState, mainSessionId: newSessionId,
         generation: record.generation, sequence })
-      await this.linkNextSession(tx, state, newSessionId)
+      await this.linkNextSession(tx, state, newSessionId, throughSeq)
       await settle(tx, record)
       return record
     })
   }
 
-  private async linkNextSession(tx: AsyncTx, state: MainState, newSessionId: string) {
+  private async linkNextSession(tx: AsyncTx, state: MainState, newSessionId: string, readableThroughSeq?: number) {
     const link = { conversationId: this.conversationId, mainId: state.mainId, adopted: false, createdAt: Date.now() }
     const previous = await tx.get<typeof link>('main-session-link', state.mainSessionId)
-    const old = { ...link, ...previous, sessionId: state.mainSessionId, current: false }
+    const old = { ...link, ...previous, sessionId: state.mainSessionId, current: false,
+      ...(readableThroughSeq === undefined ? {} : { readableThroughSeq }) }
     if (!await tx.replace('main-session-link', state.mainSessionId, old)) await tx.insert('main-session-link', state.mainSessionId, old)
     await tx.insert('main-session-link', newSessionId, { ...link, sessionId: newSessionId, current: true })
   }
@@ -1723,6 +1727,7 @@ export class MainConversation {
         signal.throwIfAborted()
         await record('running')
         let forkedSessionId: string | undefined
+        let inheritedThroughSeq: number | undefined
         try {
           const receiptTool: NativeTool = { name: 'delegate_work', parameters: delegationParameters,
             description: 'During a Router notification, this tool only returns the existing work receipt. Reply with the verified status. A new or repeated assignment requires a new user request.',
@@ -1735,6 +1740,7 @@ export class MainConversation {
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
             ...(prepared ? { profile: prepared.profile } : {}) })
           forkedSessionId = result.forkedSessionId
+          inheritedThroughSeq = result.turnEndSeq
           if (forkedSessionId) answer = undefined
           else {
             const events = result.events as MainEvent[]
@@ -1750,7 +1756,7 @@ export class MainConversation {
           answer = turn.answer
         }
         if (forkedSessionId) {
-          await this.rolloverUpdate(key, binding, forkedSessionId)
+          await this.rolloverUpdate(key, binding, forkedSessionId, inheritedThroughSeq)
           throw new CoreError('MAIN_UPDATE_INTERRUPTED', 'Main rolled over while handling this work update.')
         }
         if (!answer) { await record('failed'); throw new CoreError('MAIN_UPDATE_FAILED', 'Main ended this notification without a visible reply.') }

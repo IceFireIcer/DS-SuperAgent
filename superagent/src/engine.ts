@@ -52,7 +52,7 @@ import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, ta
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
 import { compareWorkCopy, WorkCopyUnsupported, workCopyGaps,
   uniqueBlockers, type HandoffCopyView, type WorkCopyBlocker, type WorkCopyComparison, type WorkCopyFile, type WorkCopySnapshot } from './work-copy.js'
-import { MainConversation, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainSend } from './main-conversation.js'
+import { MainConversation, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainSend, type MainSessionLink } from './main-conversation.js'
 import { WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
@@ -71,6 +71,11 @@ type PersistedSession = Awaited<ReturnType<NativeSessions['listPersistedSessions
 function inMainDirectory(session: PersistedSession, root: string) {
   return session.cwd === root && session.origin === undefined && (session.delegationDepth ?? 0) === 0
     && session.formatStatus !== 'migration-required' && !/^im-[0-9a-f]{64}$/u.test(session.sessionId)
+}
+
+function mainPredecessors(binding: MainBinding, links: { value: MainSessionLink }[]) {
+  return links.filter(({ value }) => value.mainId === binding.mainId && value.conversationId === binding.conversationId
+    && value.sessionId !== binding.mainSessionId).sort((left, right) => right.value.createdAt - left.value.createdAt)
 }
 type LeasedBehaviorInstruction = BehaviorInstructionRecord & { leaseToken?: string }
 
@@ -1903,7 +1908,7 @@ export class Engine {
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     const root = await this.authorizedWorkDirectory()
     if (!root) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'No authorized work directory is available for a Main conversation.')
-    const linked = await this.scanAll<{ sessionId: string; conversationId: string; mainId: string; createdAt: number }>('main-session-link')
+    const linked = await this.scanAll<MainSessionLink>('main-session-link')
     const known = new Map(linked.map(item => [item.value.sessionId, item.value.conversationId]))
     const internalIds = await this.internalSessionIds()
     const persisted = await this.sessions.listPersistedSessions()
@@ -1924,9 +1929,7 @@ export class Engine {
       let entry = persistedById.get(binding.mainSessionId)
       const offline = !entry
       if (offline && binding.generation > 0) {
-        // DSH list rows require a physical Session. An available predecessor can still open product history.
-        entry = linked.filter(({ value }) => value.mainId === binding.mainId && value.conversationId === binding.conversationId)
-          .sort((a, b) => b.value.createdAt - a.value.createdAt).map(({ value }) => persistedById.get(value.sessionId))
+        entry = mainPredecessors(binding, linked).map(({ value }) => persistedById.get(value.sessionId))
           .find(session => session && inMainDirectory(session, root) && !internalIds.has(session.sessionId))
       }
       if (!entry || !inMainDirectory(entry, root) || internalIds.has(entry.sessionId)) continue
@@ -2004,13 +2007,32 @@ export class Engine {
     }
     if (!this.sessions) return undefined
     identifier(request.sessionId, 'sessionId')
+    const pendingCut = this.sessions.adoptionCut(request.sessionId)
     const binding = await this.mainForSession(request.sessionId)
     if (!binding) return undefined
     const session = await this.sessions.persistedSession(binding.mainSessionId)
+    if (!session && binding.generation > 0) {
+      const root = await this.authorizedWorkDirectory()
+      if (root) {
+        const internal = await this.internalSessionIds()
+        const linked = await this.scanAll<MainSessionLink>('main-session-link')
+        for (const { value } of mainPredecessors(binding, linked)) {
+          const { readableThroughSeq } = value
+          if (internal.has(value.sessionId) || readableThroughSeq === undefined || !Number.isSafeInteger(readableThroughSeq)
+            || readableThroughSeq < -1) continue
+          const predecessor = await this.sessions.persistedSession(value.sessionId)
+          if (predecessor && inMainDirectory(predecessor, root)) {
+            return { ...binding, mainSessionMode: 'product-history' as const, readableSessionId: value.sessionId, readableThroughSeq }
+          }
+        }
+      }
+    }
     if (!session?.cwd || session.formatStatus === 'migration-required') return { ...binding, mainSessionMode: 'product-history' as const }
     const root = await this.authorizedWorkDirectory()
     if (!root || !inMainDirectory(session, root)) return undefined
-    return { ...binding, mainSessionMode: 'native' as const }
+    const readableThroughSeq = this.sessions.adoptionCut(binding.mainSessionId)
+      ?? (binding.mainSessionId === request.sessionId ? pendingCut : undefined)
+    return { ...binding, mainSessionMode: 'native' as const, ...(readableThroughSeq === undefined ? {} : { readableThroughSeq }) }
   }
 
   private async authorizedWorkDirectory() {

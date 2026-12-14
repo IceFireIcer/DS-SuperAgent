@@ -8,14 +8,14 @@ import type { ProductHost } from './product-host.js'
 type WorkspaceId = NonNullable<SessionCreateRequest['workspaceId']>
 type ClassicWorkspace = { id: WorkspaceId; sessionIds: readonly SessionId[]; attachSession(id: SessionId): Promise<void> }
 type ClassicLanding = { sessionId: SessionId; workspaceId: WorkspaceId }
-type ActiveMain = ClassicLanding & { cwd: string; conversationId: string; sessions: Set<string>; workspace: ClassicWorkspace;
+type ActiveMain = ClassicLanding & { cwd: string; conversationId: string; mainIds: Set<string>; workspace: ClassicWorkspace;
   lifetime: AbortController; expires?: NodeJS.Timeout }
 export interface ClassicWorkspaces {
   create(path: string): Promise<ClassicWorkspace>
 }
 type DesktopPeer = object & { signal: AbortSignal }
-type MainSessionList = { items: { sessionId: string; conversationId: string; errorCode?: string }[] }
-type MainSessionBinding = { mainSessionId: string; mainSessionMode: 'native' | 'product-history' }
+type MainSessionList = { items: { sessionId: string; conversationId: string; mainId: string; errorCode?: string }[] }
+type MainSessionBinding = { mainId: string; mainSessionId: string; mainSessionMode: 'native' | 'product-history' }
 
 export const classicProofHeader = 'x-ds-superagent-desktop-proof'
 export const classicEndpoints = new Set(['classic-open', 'classic-renew', 'classic-close'])
@@ -49,9 +49,9 @@ export class ClassicSessionAccess {
     return desktop !== undefined && peer === desktop && !desktop.signal.aborted
   }
 
-  forPeer(peer: object | undefined): { sessionId: string; sessions: Set<string>; signal: AbortSignal } | undefined {
+  forPeer(peer: object | undefined): { sessionId: string; mainIds: ReadonlySet<string>; signal: AbortSignal } | undefined {
     if (!this.#active || !this.isDesktopPeer(peer)) return undefined
-    return { sessionId: this.#active.sessionId, sessions: this.#active.sessions,
+    return { sessionId: this.#active.sessionId, mainIds: this.#active.mainIds,
       signal: this.#active.lifetime.signal }
   }
 
@@ -126,12 +126,11 @@ export class ClassicSessionAccess {
     const instanceId = await this.assertActiveWorkspace(peer)
     let binding: MainSessionBinding
     if (request.sessionId !== undefined) {
-      if (!active.sessions.has(request.sessionId)) {
-        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions in the authorized workspace are available.')
-      }
       const selected = await this.host.dispatch('main-session-read', { instanceId,
         sessionId: request.sessionId }) as MainSessionBinding | undefined
-      if (!selected) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions in the authorized workspace are available.')
+      if (!selected || !active.mainIds.has(selected.mainId)) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions in the authorized workspace are available.')
+      }
       binding = selected
     } else {
       const created = await this.host.dispatch('main-conversation-create', { instanceId }) as {
@@ -144,7 +143,7 @@ export class ClassicSessionAccess {
     const sessionId = SessionId(binding.mainSessionId)
     if (!active.workspace.sessionIds.includes(sessionId)) await active.workspace.attachSession(sessionId)
     active.lifetime.signal.throwIfAborted()
-    active.sessions.add(binding.mainSessionId)
+    active.mainIds.add(binding.mainId)
     return { sessionId }
   }
 
@@ -159,17 +158,18 @@ export class ClassicSessionAccess {
     const selected = available.find(item => item.conversationId === conversationId)
     if (!selected) throw new CoreError('CLASSIC_UNAVAILABLE', 'Select an available Main conversation and reopen Classic Agent mode.')
     const binding = await this.host.dispatch('main-session-read', { instanceId, sessionId: selected.sessionId }) as MainSessionBinding | undefined
-    if (!binding || binding.mainSessionId !== selected.sessionId) throw new CoreError('CLASSIC_UNAVAILABLE', 'The Main Session changed. Reopen Classic Agent mode.')
+    if (!binding || binding.mainId !== selected.mainId || binding.mainSessionId !== selected.sessionId) {
+      throw new CoreError('CLASSIC_UNAVAILABLE', 'The Main Session changed. Reopen Classic Agent mode.')
+    }
     requireNativeSession(binding)
-    const sessions = new Set(available.map(item => item.sessionId))
     active.lifetime.signal.throwIfAborted()
-    for (const sessionId of sessions) {
+    for (const { sessionId } of available) {
       if (!active.workspace.sessionIds.includes(SessionId(sessionId))) await active.workspace.attachSession(SessionId(sessionId))
     }
     active.sessionId = SessionId(selected.sessionId)
     active.conversationId = conversationId
-    active.sessions.clear()
-    for (const sessionId of sessions) active.sessions.add(sessionId)
+    active.mainIds.clear()
+    for (const item of available) active.mainIds.add(item.mainId)
   }
 
   private async assertAuthorizedWorkspace(instanceId: string, authorizedPath: string) {
@@ -194,7 +194,7 @@ export class ClassicSessionAccess {
     try {
       const workspace = await this.workspaces.create(cwd)
       const active: ActiveMain = { sessionId: SessionId(binding.mainSessionId), conversationId: 'main', workspaceId: workspace.id, cwd,
-        workspace, sessions: new Set(), lifetime: new AbortController() }
+        workspace, mainIds: new Set(), lifetime: new AbortController() }
       return active
     } catch (error) {
       if (error instanceof CoreError && error.code === 'CLASSIC_UNAVAILABLE') throw error

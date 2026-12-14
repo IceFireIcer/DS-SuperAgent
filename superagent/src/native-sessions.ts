@@ -26,7 +26,8 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-export interface NativeSessionRequest { sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: (sessionId: string) => Promise<void>; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
+type PublishFork = (childId: string, inheritedThroughSeq: number) => Promise<void>
+export interface NativeSessionRequest { sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
 export interface NativeSessionsOptions { main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
 interface NativeSessionResult { sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
   turnStartSeq?: number; turnEndSeq?: number; stepCount: number }
@@ -107,6 +108,7 @@ export class NativeSessions {
   }
   private readonly handles = new Set<AgentHandle>()
   private readonly agents = new Map<string, Agent>()
+  private readonly adoptionCuts = new Map<string, number>()
   private readonly routerQueue: RouterTask[] = []
   private readonly contextWindows = new Map<string, Promise<number | undefined>>()
   private routerDraining = false
@@ -222,6 +224,20 @@ export class NativeSessions {
     return agent?.status === 'running' ? agent.whenIdle() : undefined
   }
 
+  private async flushAdoptedSession(owner: Agent) {
+    if (!await this.context.sessions.flush(owner.session)) {
+      throw new CoreError('PERSISTENCE_REQUIRED', 'The adopted Session could not be flushed.')
+    }
+  }
+
+  async readAdoptionEvents(sessionId: string) {
+    const owner = this.context.agents.get(SessionId(sessionId))
+    if (owner) await this.flushAdoptedSession(owner)
+    return this.readSessionEvents(sessionId)
+  }
+
+  adoptionCut(sessionId: string) { return this.adoptionCuts.get(sessionId) }
+
   /** Persisted ordinary Sessions, without activating an Agent. */
   async listPersistedSessions() {
     const persistence = this.context.get('sessionPersistence')
@@ -251,7 +267,7 @@ export class NativeSessions {
     return snapshot?.header.cwd === undefined || snapshot.formatStatus === 'migration-required' ? 'product-history' : 'native'
   }
 
-  async upgradeLegacyMainSession(sessionId: string, publish: (childId: string) => Promise<void>) {
+  async upgradeLegacyMainSession(sessionId: string, publish: PublishFork) {
     const cwd = this.options.mainCwd
     const persistence = this.context.get('sessionPersistence')
     if (!cwd || !persistence) return
@@ -289,7 +305,7 @@ export class NativeSessions {
   }
 
   private async persistMainFork(header: SessionHeader, inheritedEventCount: SessionLogOffset,
-    seed: readonly SessionEvent[], publish: (childId: string) => Promise<void>) {
+    seed: readonly SessionEvent[], publish: PublishFork) {
     const persistence = this.context.sessionPersistence
     const existing = await persistence.stat(header.id)
     const child = existing ? await persistence.open(header.id, 'write')
@@ -305,12 +321,12 @@ export class NativeSessions {
       }
       if (saved.length < seed.length) await child.append(seed.slice(saved.length))
       await child.flush()
-      await publish(header.id)
+      await publish(header.id, Number(inheritedEventCount) - 1)
     } finally { await child.close() }
   }
 
   /** An idle foreign Agent can retain the only writer. Fork its settled history under Main's own scope. */
-  async settleAdoptedSession(sessionId: string, signal: AbortSignal, publish: (childId: string) => Promise<void>) {
+  async settleAdoptedSession(sessionId: string, signal: AbortSignal, publish: PublishFork) {
     const id = SessionId(sessionId)
     const registry = this.context.agents
     for (;;) {
@@ -320,7 +336,7 @@ export class NativeSessions {
       await Promise.race([owner.whenIdle(), aborted(signal, owner)])
       signal.throwIfAborted()
       if (registry.get(id) !== owner) continue
-      if (!await this.context.sessions.flush(owner.session)) throw new CoreError('PERSISTENCE_REQUIRED', 'The adopted Session could not be flushed.')
+      await this.flushAdoptedSession(owner)
       if (registry.get(id) !== owner || owner.status === 'running') continue
       const events = owner.session.snapshotEvents()
       const last = events.at(-1)
@@ -329,8 +345,11 @@ export class NativeSessions {
       const childId = SessionId('main-session-adopt-' + createHash('sha256').update(JSON.stringify([id, events.length])).digest('hex'))
       const seed = last ? buildForkSeed(events, last.seq) : []
       signal.throwIfAborted()
-      await this.persistMainFork({ id: childId, parentSession: id, cwd, createdAt, version, isSeeded: Boolean(last) },
-        SessionLogOffset(events.length), seed, publish)
+      this.adoptionCuts.set(sessionId, events.length - 1)
+      try {
+        await this.persistMainFork({ id: childId, parentSession: id, cwd, createdAt, version, isSeeded: Boolean(last) },
+          SessionLogOffset(events.length), seed, publish)
+      } finally { this.adoptionCuts.delete(sessionId) }
       return
     }
   }
@@ -518,7 +537,7 @@ export class NativeSessions {
             }
           } finally { await child.dispose() }
           forkedSessionId = childSessionId
-          await request.onForkPrepared?.(childSessionId)
+          await request.onForkPrepared?.(childSessionId, Number(last.seq))
         }
       }
       return { sessionId: request.sessionId, status: handle.agent.status, events: structuredClone(events),
@@ -562,14 +581,15 @@ export class NativeSessions {
     return { sessionId, events: events.slice(0, limit), ...(events.length > limit ? { cursor: Number(events[limit - 1]!.seq) } : {}) }
   }
 
-  async readSessionEvents(sessionId: string) {
+  async readSessionEvents(sessionId: string, throughSeq?: number) {
     const persistence = this.context.get('sessionPersistence')
     const id = SessionId(sessionId)
     const snapshot = await persistence?.stat(id)
     if (!persistence || !snapshot || snapshot.formatStatus === 'migration-required') return undefined
     try {
       await using handle = await persistence.open(id, 'read')
-      return (await handle.read()).events
+      if (throughSeq === -1) return []
+      return (await handle.read(0, throughSeq === undefined ? undefined : throughSeq + 1)).events
     } catch (error) {
       if (error instanceof SessionPersistenceNotFoundError) return undefined
       throw error
