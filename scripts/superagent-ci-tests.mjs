@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 // Daily CI exercises the product loop without replaying every database/process fixture.
@@ -10,6 +11,78 @@ export const smokeTests = [
 ].map(name => `test/${name}.test.mjs`)
 
 const terminalTest = 'test/product-terminal.test.mjs'
+const estimatedSeconds = new Map([
+  ['test/cli.test.mjs', 15],
+  ['test/concurrency.test.mjs', 25],
+  ['test/handoff-recovery.test.mjs', 20],
+  ['test/hosted-product-postgres.test.mjs', 71],
+  ['test/main-parallel-delegation.test.mjs', 16],
+  ['test/postgres-storage.test.mjs', 32],
+  ['test/product-attachments.test.mjs', 16],
+  ['test/product-execution.test.mjs', 37],
+  ['test/product-github-delivery.test.mjs', 24],
+  ['test/product-github-proactive.test.mjs', 15],
+  ['test/product-mcp-configuration.test.mjs', 28],
+  ['test/product-office.test.mjs', 22],
+  ['test/product-scenario.test.mjs', 19],
+  ['test/product-watchdog.test.mjs', 78],
+  ['test/remote-command.test.mjs', 34],
+  ['test/remote-recovery.test.mjs', 180],
+  ['test/remote-stop.test.mjs', 19],
+  ['test/work-observations.test.mjs', 63],
+  ['test/worker-mcp-credential.test.mjs', 33],
+])
+
+const weight = file => estimatedSeconds.get(file) ?? 8
+
+export function planDailyShards(selected) {
+  const windows = selected.filter(file => file !== terminalTest)
+    .sort((left, right) => weight(right) - weight(left) || left.localeCompare(right, 'en'))
+  const seconds = windows.reduce((total, file) => total + weight(file), 0)
+  const count = Math.min(windows.length, 6, Math.max(2, Math.ceil(seconds / 90)))
+  const shards = Array.from({ length: count }, (_, index) => ({
+    id: `win${index + 1}`, label: `Windows ${index + 1}/${count}`, seconds: 0, files: [],
+  }))
+  for (const file of windows) {
+    const lightest = shards.reduce((best, shard) => shard.seconds < best.seconds ? shard : best)
+    lightest.files.push(file)
+    lightest.seconds += weight(file)
+  }
+  if (selected.includes(terminalTest)) {
+    shards.push({ id: 'pty', label: 'Ubuntu PTY', seconds: weight(terminalTest), files: [terminalTest] })
+  }
+  const assigned = new Set(shards.flatMap(shard => shard.files))
+  if (assigned.size !== selected.length || selected.some(file => !assigned.has(file))) {
+    throw new Error('Daily shards must cover each selected Server test exactly once.')
+  }
+  return shards
+}
+
+export function selectDailyShard(shard, tests, platform) {
+  const files = shard?.files
+  if (!Array.isArray(files) || !files.length || new Set(files).size !== files.length || files.some(file => !tests.has(file))) {
+    throw new Error('A daily shard needs a nonempty list of unique, known Server test files.')
+  }
+  const windows = platform === 'win32' && /^win[1-6]$/u.test(shard.id) && !files.includes(terminalTest)
+  const pty = platform === 'linux' && shard.id === 'pty' && files.length === 1 && files[0] === terminalTest
+  if (!windows && !pty) throw new Error('Invalid daily shard or test platform.')
+  return files
+}
+
+function report(markdown) {
+  console.log(markdown)
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`)
+}
+
+function publishDailyPlan(selected) {
+  const shards = planDailyShards(selected)
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `shards=${JSON.stringify(shards)}\n`)
+  report([
+    `### Daily Server plan · ${selected.length} files across ${shards.length} shards`,
+    '', '| Runner | Files | Estimate | Test files |', '| --- | ---: | ---: | --- |',
+    ...shards.map(shard => `| ${shard.label} | ${shard.files.length} | ${shard.seconds}s | ${shard.files.map(file => `\`${file}\``).join(', ')} |`),
+  ].join('\n'))
+}
 
 export function selectFullServerTests(files, platform) {
   if (platform !== 'win32' && platform !== 'linux') throw new Error(`Full Server tests: unsupported platform ${platform}.`)
@@ -61,34 +134,43 @@ export function selectSuperagentTests(paths, tests) {
 
 function main() {
   const root = fileURLToPath(new URL('../', import.meta.url))
-  const directory = new URL('../superagent/test/', import.meta.url)
-  const tests = new Map(readdirSync(directory).filter(name => name.endsWith('.test.mjs'))
-    .map(name => [`test/${name}`, readFileSync(new URL(name, directory), 'utf8')]))
+  const directory = join(root, 'superagent')
+  const files = readdirSync(join(directory, 'test')).filter(name => name.endsWith('.test.mjs')).map(name => `test/${name}`)
   const [mode, ...flags] = process.argv.slice(2)
   let selected
+  let shard
   if (mode === '--full') {
-    selected = selectFullServerTests([...tests.keys()], process.platform)
+    selected = selectFullServerTests(files, process.platform)
     const correctFlags = process.platform === 'win32' ? flags.length === 1 && /^--test-shard=[1-4]\/4$/u.test(flags[0]) : !flags.length
     if (!correctFlags) throw new Error('Full Server tests require one of four Windows shards or one unsharded Ubuntu PTY job.')
-    console.log(`Full Super-agent Server selection for ${process.platform}: ${selected.length}/${tests.size} test files${flags.length ? ` (${flags[0]})` : ''}.`)
-  } else if (mode === '--daily' || mode === undefined) {
-    if (mode === '--daily' && (flags.length !== 1 || !/^--test-shard=[1-4]\/[1-4]$/u.test(flags[0]))) {
-      throw new Error('Daily Server tests require one shard, such as --test-shard=1/1 or --test-shard=2/4.')
-    }
+    console.log(`Full Super-agent Server selection for ${process.platform}: ${selected.length}/${files.length} test files${flags.length ? ` (${flags[0]})` : ''}.`)
+  } else if (mode === '--daily') {
+    if (flags.length || !process.env.CI_TEST_SHARD) throw new Error('Daily Server tests require the planned CI_TEST_SHARD and no additional flags.')
+    shard = JSON.parse(process.env.CI_TEST_SHARD)
+    selected = selectDailyShard(shard, new Set(files), process.platform)
+  } else if (mode === '--plan-daily' || mode === undefined) {
+    if (flags.length || !files.length) throw new Error('Daily planning requires a Server test directory and no additional flags.')
+    const tests = new Map(files.map(file => [file, readFileSync(join(directory, file), 'utf8')]))
     const base = process.env.CI_TEST_BASE
     const paths = !base || /^0+$/u.test(base) ? [] : execFileSync('git', [
-      'diff', '--name-only', base, 'HEAD', '--', 'superagent/',
-    ], { cwd: root, encoding: 'utf8' }).trim().split(/\r?\n/u).filter(Boolean)
+      'diff', '--name-only', '-z', base, 'HEAD', '--', 'superagent/',
+    ], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
     selected = selectSuperagentTests(paths, tests)
-    console.log(`Daily Super-agent CI: ${selected.length}/${tests.size} test files${flags.length ? ` (${flags[0]})` : ''}. Remaining suites run in full release validation.`)
+    if (mode === '--plan-daily') return publishDailyPlan(selected)
   } else {
     throw new Error(`Unknown Server test selection mode ${mode}.`)
   }
   if (!selected.length) throw new Error('Refuse to pass an empty Server test selection.')
   console.log(selected.join('\n'))
+  const started = performance.now()
   const result = spawnSync(process.execPath, ['scripts/test.mjs', ...flags, ...selected], {
-    cwd: fileURLToPath(new URL('../superagent/', import.meta.url)), stdio: 'inherit',
+    cwd: directory, stdio: 'inherit',
   })
+  if (shard) {
+    const elapsed = ((performance.now() - started) / 1000).toFixed(1)
+    report(`### ${shard.label} · ${selected.length} files · ${shard.seconds}s estimated · ${elapsed}s elapsed including build`)
+    if (result.status === 0 && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${shard.id}=passed\n`)
+  }
   if (result.error) throw result.error
   process.exitCode = result.status ?? 1
 }

@@ -4,7 +4,11 @@
 
 ## 一、`dev` 日常检查
 
-`.github/workflows/ci.yml` 在 PR 目标为 `dev` 或手动运行时触发。PR 检查就是合并门禁，合并后不会重复同一套测试。`dorny/paths-filter` 按改动路径选择检查。仓库扫描始终运行。修改 Super-agent 时会检查生成文件、构建、类型、lint、客户端测试和定向 Server 测试。桌面、移动端或 Docker 变化时再运行对应检查。小改动使用一个 Server shard，`superagent/` 下变更文件达到 30 个时使用四个 shard。
+`.github/workflows/ci.yml` 在推送到 `dev`、PR 目标为 `dev` 或手动运行时触发。仓库扫描始终运行。`dorny/paths-filter` 按改动路径选择 Super-agent、桌面、移动端和 Docker 检查，手动运行会启用全部范围。Super-agent 检查覆盖生成文件、构建、类型、lint、客户端测试和定向 Server 测试。
+
+**Change scope** 统一选出 Server 冒烟测试和本次改动影响的测试。手动运行且没有基准提交时使用冒烟集。选中的 `product-terminal.test.mjs` 由独立的 Ubuntu Runner 执行。其余文件以每个 Windows Runner 预计 90 秒为目标，分配给 2 至 6 台并行 Runner，只有一个文件时使用一台。每台 Runner 内部串行执行。分片时按预计耗时从长到短依次分配给当前负载最小的 Runner。`scripts/superagent-ci-tests.mjs` 的初始权重取自[日常 CI](https://github.com/IceFireIcer/DS-SuperAgent/actions/runs/49210266006) 和[发布验证](https://github.com/IceFireIcer/DS-SuperAgent/actions/runs/48471838428)，未列出的文件按 8 秒估算。
+
+Actions 摘要列出各分片的文件和预计耗时，每个分片还会报告包含本机构建的实际耗时。**Super-agent CI** 要求计划中的每个分片都成功并返回各自的完成回执。要预览分片计划，可将 `CI_TEST_BASE` 设为基准提交，在仓库根目录运行 `node scripts/superagent-ci-tests.mjs --plan-daily`，该命令不会执行测试。
 
 日常 CI 不打 Windows、macOS 或 Linux 安装包。稳定检查 **Dev CI status** 等待本次被选中的检查完成，可设为 `dev` 的 Required check。
 
