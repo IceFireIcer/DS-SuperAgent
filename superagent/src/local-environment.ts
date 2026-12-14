@@ -466,7 +466,8 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
         [environmentAssetGaps.localSkillStore])
     }
     const summaries = await this.context.skills.list({ cwd: this.cwd })
-    return summaries.slice(0, 100).map(summary => ({ name: summary.name, description: summary.description,
+    return summaries.map(summary => ({ name: summary.name, description: summary.description,
+      ...(summary.whenToUse ? { whenToUse: summary.whenToUse } : {}),
       ...(summary.path ? { path: summary.path } : {}), source: summary.source, provider: summary.provider,
       modelInvocable: summary.invocation.modelInvocable }))
   }
@@ -480,6 +481,7 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
     if (!isSkillName(name)) throw new CoreError('INVALID_INPUT', 'A skill reference needs its kebab-case name.')
     const skill = await this.context.skills.get(name, { cwd: this.cwd })
     if (!skill) throw new CoreError('NOT_FOUND', 'The skill is no longer available in this execution world.')
+    if (!skill.invocation.modelInvocable) throw new CoreError('GRANT_DENIED', 'This skill is unavailable to the Worker.')
     const content = Buffer.from(skill.content, 'utf8')
     const sha256 = createHash('sha256').update(content).digest('hex')
     if (reference.bytes > 0 && (reference.bytes !== content.length || reference.sha256 !== sha256)) {
@@ -755,7 +757,7 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
     if (name === 'run_office') return this.runOffice(args, signal)
     if (name === 'save_attachment') return this.saveAttachmentTool(args)
     if (name === 'read_asset') return this.readAssetTool(args)
-    if (name === 'list_skills') return { skills: await this.listSkills() }
+    if (name === 'list_skills') return { skills: (await this.listSkills()).slice(0, 100) }
     if (name === 'run_shell') return this.runShell(args.command!, signal, args.path)
     if (name === 'run_command') {
       if (args.name === this.owner.config.setup) throw new CoreError('UNSUPPORTED_CAPABILITY', 'Setup is controlled by preparation and explicit retry, not model tools.')

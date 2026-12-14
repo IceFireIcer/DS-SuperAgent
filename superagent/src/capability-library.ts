@@ -1,3 +1,5 @@
+import { skillResourcePath } from './skill-resources.js'
+import type { SkillLibrary } from './skill-discovery.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { matches, planCapabilities, policyOf, type Capability, type CapabilityGrant,
@@ -6,7 +8,7 @@ import type { RoleProfile } from './config.js'
 import { CoreError, identifier } from './model.js'
 import type { CredentialResourceView, CredentialUse } from './resource-credentials.js'
 import type { AsyncTx, Storage } from './storage.js'
-import { workerMcpName, type WorkerMcpBinding, type WorkerMcpConfig } from './worker-mcp-tool.js'
+import { validateMcpCapability, type WorkerMcpBinding, type WorkerMcpConfig } from './worker-mcp-tool.js'
 
 export type { CapabilityRuntimeScope, CapabilityStatus } from './capability-policy.js'
 export type CapabilityRuntime = Awaited<ReturnType<CapabilityLibrary['runtime']>>
@@ -102,8 +104,20 @@ function runtimeScopeOf(value: unknown, trusted = false): CapabilityRuntimeScope
 function definitionOf(value: unknown): Definition {
   if (!value || typeof value !== 'object' || !('kind' in value)) throw new CoreError('INVALID_INPUT', 'Choose a capability kind.')
   if (value.kind === 'skill') {
-    const { instructions } = checkedObject(value, ['kind', 'instructions'], 'skill')
-    return { kind: 'skill', instructions: text(instructions, 'skill instructions', 16384) }
+    const { instructions, description, whenToUse, resources } = checkedObject(value,
+      ['kind', 'instructions', 'description', 'whenToUse', 'resources'], 'skill')
+    const definition: Extract<Definition, { kind: 'skill' }> = { kind: 'skill', instructions: text(instructions, 'skill instructions', 16384) }
+    if (description !== undefined) definition.description = text(description, 'skill description', 512)
+    if (whenToUse !== undefined) definition.whenToUse = text(whenToUse, 'skill use case', 512)
+    if (resources !== undefined) {
+      if (!resources || typeof resources !== 'object' || Array.isArray(resources) || Object.keys(resources).length > 64
+        || Buffer.byteLength(JSON.stringify(resources)) > 262144) throw new CoreError('INVALID_INPUT', 'Provide up to 64 bounded skill resources.')
+      definition.resources = Object.fromEntries(Object.entries(resources).map(([path, content]) => {
+        if (typeof content !== 'string') throw new CoreError('INVALID_INPUT', 'Skill resources must contain text.')
+        return [skillResourcePath(path), content]
+      }))
+    }
+    return definition
   }
   if (value.kind === 'mcp') {
     const { tool } = checkedObject(value, ['kind', 'tool'], 'MCP capability')
@@ -113,7 +127,7 @@ function definitionOf(value: unknown): Definition {
     }
     identifier(resourceId, 'resourceId')
     const config = { serverName, toolName, url, resourceId }
-    workerMcpName(config)
+    validateMcpCapability(config)
     if (new URL(url).search) throw new CoreError('INVALID_INPUT', 'Use a credential resource for authentication instead of URL parameters.')
     return { kind: 'mcp', tool: config }
   }
@@ -226,16 +240,17 @@ export class CapabilityLibrary {
       ...(workItemId ? { workItemId } : {}), ...(environmentId ? { environmentId } : {}),
       items: initial.statuses.map(status => ({ id: status.id, loaded: status.loaded, version: authorizationVersion(status),
         ...(status.reason ? { reason: status.reason } : {}), ...(status.demand ? { demand: status.demand } : {}) })) }
+    const visible = new Set(initial.statuses.filter(status => status.discoverable).map(status => status.id))
+    const candidates = initial.catalog.filter(item => visible.has(item.id))
     const expected = turn.items.filter(entry => entry.loaded)
     const check = async (tx: AsyncTx, id?: string) => {
       await this.assertHost(tx)
-      if (!expected.length) return
+      if (!expected.length && !id) return
       const current = await this.plan(tx, scope)
       const active = new Map(current.statuses.map(status => [status.id, status]))
-      for (const entry of expected) {
-        if (id && id !== entry.id) continue
+      for (const entry of id ? turn.items.filter(item => item.id === id) : expected) {
         const status = active.get(entry.id)
-        if (current.context.environmentId !== environmentId || !status?.loaded || authorizationVersion(status) !== entry.version) {
+        if (current.context.environmentId !== environmentId || !status?.discoverable || authorizationVersion(status) !== entry.version) {
           throw new CoreError('GRANT_DENIED', 'The capability or its authorization changed before the next call.')
         }
       }
@@ -256,13 +271,46 @@ export class CapabilityLibrary {
     }
     const items = initial.loaded
     const instructions = items.flatMap(item => item.definition.kind === 'skill' ? [item.definition.instructions] : [])
-    const bindings: WorkerMcpBinding[] = items.flatMap(item => {
+    const markLoaded = async (id: string, version?: string) => {
+      const item = turn.items.find(entry => entry.id === id)
+      if (!item || !visible.has(id) || version && item.version !== version) throw new CoreError('GRANT_DENIED', 'This capability is unavailable.')
+      await this.storage.transaction(this.instanceId, tx => check(tx, id))
+      if (!item.loaded) {
+        item.loaded = true
+        item.demand = 'requested'
+        delete item.reason
+        expected.push(item)
+        recorded = false
+        await recordLoaded()
+      }
+    }
+    const skills = candidates.filter(item => item.definition.kind === 'skill')
+    const skillLibrary: SkillLibrary | undefined = skills.length ? {
+      list: () => this.storage.transaction(this.instanceId, async tx => {
+        await this.assertHost(tx)
+        const current = await this.plan(tx, scope)
+        const active = new Map(current.statuses.filter(status => status.discoverable).map(status => [status.id, authorizationVersion(status)]))
+        return skills.flatMap(({ id, definition, name }) => {
+          const version = active.get(id)
+          if (!version || version !== turn.items.find(entry => entry.id === id)?.version || definition.kind !== 'skill') return []
+          const { description, whenToUse } = definition
+          return [{ id, version, name, ...(description ? { description } : {}), ...(whenToUse ? { whenToUse } : {}) }]
+        })
+      }),
+      read: async (id, version) => {
+        const item = skills.find(skill => skill.id === id)
+        if (item?.definition.kind !== 'skill') throw new CoreError('GRANT_DENIED', 'This skill is unavailable.')
+        await markLoaded(id, version)
+        return structuredClone(item.definition)
+      },
+    } : undefined
+    const available = candidates.flatMap(item => {
       if (item.definition.kind !== 'mcp' || !this.credentials) return []
       const tool = Object.freeze({ ...item.definition.tool })
       const credentials = this.credentials
       const id = item.id
       const authorize = () => this.storage.transaction(this.instanceId, tx => check(tx, id))
-      return [{ config: tool, credentials: { use: async <Result>(use: CredentialUse,
+      return [{ id, config: tool, revalidate: (tx: AsyncTx) => check(tx, id), credentials: { use: async <Result>(use: CredentialUse,
         consume: (secret: string) => Promise<Result>) => {
         if (use.instanceId !== this.instanceId || use.resourceId !== tool.resourceId || use.purpose !== 'tool'
           || use.sourceInstanceId !== undefined || !matches(turn, use) || !mcpScope(use)) {
@@ -275,7 +323,14 @@ export class CapabilityLibrary {
         })
       } } }]
     })
-    return { instructions, bindings, statuses: initial.statuses, loaded: items, turnId: turn.turnId, revalidate, recordLoaded }
+    const bindings = available.filter(binding => items.some(item => item.id === binding.id))
+    const selected = async (binding: WorkerMcpBinding) => {
+      const match = available.find(item => item.credentials === binding.credentials)
+      if (!match) throw new CoreError('GRANT_DENIED', 'Choose a currently authorized MCP service.')
+      await markLoaded(match.id)
+    }
+    return { instructions, bindings, available, selected, skills: skillLibrary, statuses: initial.statuses, loaded: items,
+      turnId: turn.turnId, revalidate, recordLoaded }
   }
 
   async profile(profile: RoleProfile, scope: CapabilityRuntimeScope) {

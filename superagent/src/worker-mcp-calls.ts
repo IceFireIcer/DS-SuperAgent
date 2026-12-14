@@ -17,6 +17,7 @@ export interface WorkerMcpCall {
   environmentId: string
   serverName: string
   toolName: string
+  toolVersion?: string
   resourceId: string
   inputSha256: string
   state: 'unknown' | 'confirmed'
@@ -92,7 +93,8 @@ export class WorkerMcpCalls {
   }
 
   async begin(ticketId: string, assignment: Pick<Assignment, 'id' | 'generation'>,
-    use: CredentialUse, config: WorkerMcpConfig, input: Record<string, unknown>) {
+    use: CredentialUse, config: WorkerMcpConfig, input: Record<string, unknown>,
+    selection?: { toolVersion: string; revalidate?: (tx: AsyncTx) => Promise<void> }) {
     const inputSha256 = createHash('sha256').update(canonicalJson(input)).digest('hex')
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const current = await tx.get<Assignment>('assignment', ticketId)
@@ -102,16 +104,20 @@ export class WorkerMcpCalls {
         || current.state !== 'running' || !ticket || ticket.state !== 'open' || ticket.constraint
         || !link || link.workItemId !== use.workItemId || current.environment?.id !== use.environmentId
         || use.instanceId !== this.instanceId || use.role !== 'worker' || use.purpose !== 'tool'
-        || use.resourceId !== config.resourceId) {
+        || use.resourceId !== config.resourceId || current.environment?.kind === 'remote'
+        || (selection && current.environment?.kind !== 'local')) {
         throw new CoreError('STALE_ASSIGNMENT', 'The original Worker scope changed before MCP dispatch.')
       }
       if (await tx.get('worker-mcp-block', blockKey(ticketId))) {
         throw new CoreError('MCP_OUTCOME_UNKNOWN', 'Reconcile the original MCP request before another call on this Ticket.')
       }
+      // The same transaction checks the live library grant and reserves the external request.
+      await selection?.revalidate?.(tx)
       const requestId = randomUUID()
       const call: WorkerMcpCall = { id: `${callPrefix(ticketId)}${requestId}`, requestId, ticketId,
         assignmentId: current.id, generation: current.generation, workItemId: use.workItemId!,
         environmentId: use.environmentId!, serverName: config.serverName, toolName: config.toolName,
+        ...(selection ? { toolVersion: selection.toolVersion } : {}),
         resourceId: config.resourceId, inputSha256, state: 'unknown', startedAt: Date.now() }
       await tx.insert('worker-mcp-call', call.id, call)
       await tx.insert('worker-mcp-block', blockKey(ticketId), { callId: call.id })

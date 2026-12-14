@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as core from '../dist/index.js'
+import { skillDiscoveryTools } from '../dist/skill-discovery.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
@@ -36,7 +37,7 @@ async function readAll(bound, reference, pageBytes = 4096) {
   return pages.join('')
 }
 
-async function localFixture(context, { assets = true, skills = false, commands = big } = {}) {
+async function localFixture(context, { assets = true, skills = false, commands = big, setupSkills } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-local-assets-'))
   const root = join(directory, 'work')
   await mkdir(root)
@@ -48,6 +49,7 @@ async function localFixture(context, { assets = true, skills = false, commands =
     await rm(directory, { recursive: true, force: true })
   })
   if (skills) await writeSkill(skillsPath)
+  if (setupSkills) await setupSkills(skillsPath)
   environment = await core.LocalEnvironment.open({ id: 'project', instanceId: 'private', root, allowedActorIds: ['user'],
     permissions: allPermissions, commands, ...(assets ? { assetsPath } : {}), ...(skills ? { skillsPath } : {}) })
   const bound = await environment.prepare({ instanceId: 'private', actorId: 'user' })
@@ -86,6 +88,75 @@ async function writeSkill(skillsPath) {
   await mkdir(bundle, { recursive: true })
   await writeFile(join(bundle, 'SKILL.md'), '---\nname: office\ndescription: Office routing helper.\n---\nUse the office bundle for document work.\n')
 }
+
+test('the local provider discloses only matching summaries, then instructions, then selected resources', async t => {
+  const { skillsPath, environment, bound, directory } = await localFixture(t, { skills: true })
+  const bundle = join(skillsPath, 'office')
+  const references = join(bundle, 'references')
+  const scripts = join(bundle, 'scripts')
+  await Promise.all([mkdir(references), mkdir(scripts)])
+  const text = '检查资料 🧾 and document totals.'
+  const script = 'throw new Error("Read only.")'
+  await writeFile(join(references, 'guide.txt'), text)
+  await writeFile(join(scripts, 'verify.js'), script)
+  const tools = skillDiscoveryTools({ environment, bound, query: 'Office', revalidate: async () => {} })
+  const call = async (name, args = {}) => JSON.parse(await tools.find(tool => tool.name === name).execute(args, new AbortController().signal))
+  const name = 'office'
+  const path = 'references/guide.txt'
+  assert.deepEqual(await call('list_skills', { query: 'missing' }), { skills: [] })
+  await assert.rejects(call('read_skill', { name }), { code: 'GRANT_DENIED' })
+  const list = await call('list_skills')
+  assert.deepEqual(list.skills, [{ name, description: 'Office routing helper.', whenToUse: '' }])
+  await assert.rejects(call('read_skill_resource', { name, path }), { code: 'GRANT_DENIED' })
+  const instructions = await call('read_skill', { name })
+  assert.match(instructions.text, /Use the office bundle/u)
+  assert.equal(instructions.text.includes(text), false)
+  assert.equal(JSON.stringify(instructions).includes('SKILL.md'), false)
+  const first = await call('read_skill_resource', { name, path, maxBytes: '5' })
+  assert.equal(first.text, '检')
+  assert.equal(first.nextOffset, 3)
+  assert.equal(first.truncated, true)
+  const last = await call('read_skill_resource', { name, path, offset: String(first.nextOffset) })
+  assert.equal(first.text + last.text, text)
+  assert.equal(last.truncated, false)
+  assert.equal((await call('read_skill_resource', { name, path: 'scripts/verify.js' })).text, script)
+  assert.deepEqual(tools.map(tool => tool.name), ['list_skills', 'read_skill', 'read_skill_resource'])
+  for (const invalid of ['../office/SKILL.md', 'SKILL.md', 'references/../../other.md', 'C:/outside', '/outside',
+    'references\\..\\other', 'references/guide.txt:stream', '.private', 'NUL']) {
+    await assert.rejects(call('read_skill_resource', { name, path: invalid }), { code: 'PATH_DENIED' })
+  }
+  const outside = join(directory, 'outside')
+  await mkdir(outside)
+  await writeFile(join(outside, 'other.txt'), 'Other skill')
+  await symlink(outside, join(bundle, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')
+  await link(join(outside, 'other.txt'), join(references, 'alias.txt'))
+  for (const invalid of ['alias/other.txt', 'references/alias.txt']) {
+    await assert.rejects(call('read_skill_resource', { name, path: invalid }), { code: 'PATH_DENIED' })
+  }
+  await writeFile(join(references, 'guide.txt'), 'Different resource')
+  await assert.rejects(call('read_skill_resource', { name, path, offset: '3' }), { code: 'REFERENCE_STALE' })
+  await writeFile(join(bundle, 'SKILL.md'), '---\nname: office\ndescription: Changed.\n---\nReplacement content.\n')
+  await assert.rejects(call('read_skill', { name }), { code: 'REFERENCE_STALE' })
+  await assert.rejects(call('read_skill_resource', { name, path: 'scripts/verify.js' }), { code: 'REFERENCE_STALE' })
+})
+
+test('system discovery can match late local skills by use case and excludes user-only skills', async t => {
+  const { environment, bound } = await localFixture(t, { skills: true, async setupSkills(skillsPath) {
+    const create = (name, policy) => writeFile(join(skillsPath, `${name}.md`),
+      `---\nname: ${name}\ndescription: Directory entry.\n${policy}\n---\nPrivate body for ${name}.\n`)
+    await Promise.all(Array.from({ length: 103 }, (_, index) => create(`early-${index}`, 'whenToUse: Calendar planning.')))
+    await create('private', 'whenToUse: Reconcile orders.\ndisable-model-invocation: true')
+    await create('z-orders', 'whenToUse: Reconcile orders.')
+  } })
+  const tools = skillDiscoveryTools({ environment, bound, revalidate: async () => {} })
+  const call = async (name, args) => JSON.parse(await tools.find(tool => tool.name === name).execute(args, new AbortController().signal))
+  const list = await call('list_skills', { query: 'Reconcile' })
+  assert.deepEqual(list.skills, [{ name: 'z-orders', description: 'Directory entry.', whenToUse: 'Reconcile orders.' }])
+  assert.equal((await call('list_skills', { query: 'Calendar' })).skills.length, 8)
+  await assert.rejects(call('read_skill', { name: 'private' }), { code: 'GRANT_DENIED' })
+  assert.match((await call('read_skill', { name: 'z-orders' })).text, /Private body for z-orders/u)
+  await assert.rejects(call('read_skill_resource', { name: 'z-orders', path: 'private.md' }), { code: 'PATH_DENIED' })
+})
 
 test('local attachments are content-addressed and every page stays bound to the local Environment identity', { timeout: 20000 }, async context => {
   const { bound, assetsPath } = await localFixture(context, { skills: true })

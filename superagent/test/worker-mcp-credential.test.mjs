@@ -60,8 +60,8 @@ test('the product Worker calls only its approved MCP tool through the live tool 
     else if (message.method === 'tools/list') {
       if (pauseList) { listStarted(); await heldList }
       if (afterList) { const action = afterList; afterList = undefined; await action() }
-      result = { tools: [{ name: 'check', inputSchema: { type: 'object',
-        properties: { text: { type: 'string' } }, required: ['text'] } }] }
+      result = { tools: [{ name: 'other', inputSchema: { type: 'object', properties: { neverDiscloseThisField: { type: 'string' } } } },
+        { name: 'check', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }] }
     }
     else if (message.method === 'tools/call') {
       calls.push({ name: message.params.name, input: message.params.arguments })
@@ -81,6 +81,9 @@ test('the product Worker calls only its approved MCP tool through the live tool 
     const text = lastUserText(options)
     const count = completedToolCount(options)
     modelMessages.push(JSON.stringify(options.messages))
+    assert.equal(options.tools.some(tool => tool.name === 'mcp_search' || tool.name === 'mcp__approved__other'), false,
+      'a single explicit Host tool does not grant discovery of the service')
+    assert.equal(JSON.stringify(options.tools).includes('neverDiscloseThisField'), false)
     if (options.model === 'main') {
       mainTools.push(...options.tools.map(tool => tool.name))
       if (text.startsWith('[Work update]')) { yield* textResponse('The result was received.'); return }
@@ -266,6 +269,7 @@ test('the product Worker calls only its approved MCP tool through the live tool 
   assert.ok(routerTools.every(name => !name.startsWith('mcp__')))
   assert.equal(globalCalls, 0)
   assert.equal(modelMessages.some(message => message.includes(secret)), false)
+  assert.equal(modelMessages.some(message => message.includes('neverDiscloseThisField')), false)
   assert.equal(JSON.stringify(await host.dispatch('history', { instanceId: 'personal' })).includes(secret), false)
 
   echoSecret = false
