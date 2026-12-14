@@ -1,23 +1,24 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
+import { matches, planCapabilities, policyOf, type Capability, type CapabilityGrant,
+  type CapabilityRuntimeScope, type CapabilityScope, type CapabilityStatus, type Definition } from './capability-policy.js'
 import type { RoleProfile } from './config.js'
 import { CoreError, identifier } from './model.js'
 import type { CredentialResourceView, CredentialUse } from './resource-credentials.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { workerMcpName, type WorkerMcpBinding, type WorkerMcpConfig } from './worker-mcp-tool.js'
 
-type CapabilityScope = { role: 'main' | 'router' | 'worker'; workItemId?: string; environmentId?: string }
-type Definition = { kind: 'skill'; instructions: string }
-  | { kind: 'mcp'; tool: WorkerMcpConfig }
-  | { kind: 'bundle'; members: string[] }
-interface Capability {
-  id: string
-  name: string
-  revision: number
-  definition: Definition
-  approved: boolean
-  bindings: CapabilityScope[]
+export type { CapabilityRuntimeScope, CapabilityStatus } from './capability-policy.js'
+export type CapabilityRuntime = Awaited<ReturnType<CapabilityLibrary['runtime']>>
+
+interface TurnRecord extends CapabilityScope {
+  turnId: string
+  recordedAt: number
+  workspaceIds: readonly string[]
+  projectIds: readonly string[]
+  items: { id: string; version: string; loaded: boolean; reason?: CapabilityStatus['reason']; demand?: CapabilityStatus['demand'] }[]
 }
+interface Membership { projectIds?: string[]; environmentIds?: string[] }
 type Receipt = { fingerprint: string; result: Capability | { id: string; deleted: true } }
 const appFields = ['instanceId', 'id', 'expectedRevision', 'commandId'] as const
 export const capabilityFields = {
@@ -27,6 +28,8 @@ export const capabilityFields = {
   'capability-delete': appFields,
   'capability-approve': [...appFields, 'approved'],
   'capability-bind': [...appFields, 'scope', 'enabled'],
+  'capability-policy': [...appFields, 'policy', 'enabled'],
+  'capability-select': [...appFields, 'workItemId', 'enabled'],
 } as const
 
 const catalogLimit = 200
@@ -45,15 +48,55 @@ function text(value: unknown, label: string, limit: number) {
   return value.trim()
 }
 
-function scopeOf(value: unknown): CapabilityScope {
+function scopeOf(value: unknown, binding = true): CapabilityScope {
   const { role, workItemId, environmentId } = checkedObject(value, ['role', 'workItemId', 'environmentId'], 'capability scope')
   if (role !== 'main' && role !== 'router' && role !== 'worker') throw new CoreError('INVALID_INPUT', 'Choose Main, Router or Worker.')
-  if (role !== 'worker' && (workItemId !== undefined || environmentId !== undefined)) {
+  if (binding && role !== 'worker' && (workItemId !== undefined || environmentId !== undefined)) {
     throw new CoreError('INVALID_INPUT', 'Work and Environment selectors are only available for Worker.')
   }
   if (workItemId !== undefined) identifier(workItemId, 'workItemId')
   if (environmentId !== undefined) identifier(environmentId, 'environmentId')
   return { role, ...(workItemId === undefined ? {} : { workItemId }), ...(environmentId === undefined ? {} : { environmentId }) }
+}
+
+function identifiers(value: unknown, label: string) {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 64 || new Set(value).size !== value.length) {
+    throw new CoreError('INVALID_INPUT', `Choose up to 64 distinct ${label}.`)
+  }
+  for (const id of value) identifier(id, label)
+  return [...value] as string[]
+}
+
+function runtimeScopeOf(value: unknown, trusted = false): CapabilityRuntimeScope {
+  const fields = ['role', 'workItemId', 'environmentId', 'environmentKind', 'turnId', 'budgetTokens', 'requestedIds', 'query', 'workspaceIds', 'projectIds']
+  if (trusted) fields.push('userSelectedIds')
+  const input = checkedObject(value, fields, 'capability runtime scope')
+  const { role, workItemId, environmentId, environmentKind, turnId, budgetTokens, query } = input
+  const scope: CapabilityRuntimeScope = scopeOf({ role, workItemId, environmentId }, false)
+  if (environmentKind !== undefined && environmentKind !== 'local' && environmentKind !== 'remote') {
+    throw new CoreError('INVALID_INPUT', 'Choose a local or remote execution environment.')
+  }
+  if (environmentKind !== undefined) scope.environmentKind = environmentKind
+  if (turnId !== undefined) {
+    identifier(turnId, 'turnId')
+    scope.turnId = turnId
+  }
+  if (budgetTokens !== undefined) {
+    if (typeof budgetTokens !== 'number' || !Number.isSafeInteger(budgetTokens) || budgetTokens < 0) {
+      throw new CoreError('INVALID_INPUT', 'Use a nonnegative capability token budget.')
+    }
+    scope.budgetTokens = budgetTokens
+  }
+  if (query !== undefined) {
+    if (typeof query !== 'string') throw new CoreError('INVALID_INPUT', 'Enter a capability search query.')
+    scope.query = query.slice(0, 16384)
+  }
+  if (input.userSelectedIds !== undefined) scope.userSelectedIds = identifiers(input.userSelectedIds, 'user-selected capability')
+  if (input.requestedIds !== undefined) scope.requestedIds = identifiers(input.requestedIds, 'requested capability')
+  if (input.workspaceIds !== undefined) scope.workspaceIds = identifiers(input.workspaceIds, 'workspace')
+  if (input.projectIds !== undefined) scope.projectIds = identifiers(input.projectIds, 'project')
+  return scope
 }
 
 function definitionOf(value: unknown): Definition {
@@ -85,12 +128,55 @@ function definitionOf(value: unknown): Definition {
   throw new CoreError('INVALID_INPUT', 'Choose a skill, MCP tool or bundle.')
 }
 
-const matches = (binding: CapabilityScope, scope: CapabilityScope) => binding.role === scope.role
-  && (binding.workItemId === undefined || binding.workItemId === scope.workItemId)
-  && (binding.environmentId === undefined || binding.environmentId === scope.environmentId)
-
 function mcpScope(scope: CapabilityScope) {
   return scope.role === 'worker' && scope.workItemId !== undefined && scope.environmentId !== undefined
+}
+
+function turnKey(scope: CapabilityScope) {
+  return createHash('sha256').update(canonicalJson([scope.role, scope.workItemId ?? null])).digest('hex')
+}
+
+function authorizationVersion(status: CapabilityStatus) {
+  // A bundle and a credential can both be revoked and re-granted without editing the member itself.
+  return createHash('sha256').update(canonicalJson([status.revision, status.binding ?? null, status.bundleId ?? null,
+    status.bundleRevision ?? null, status.credential ?? null, status.policies])).digest('hex')
+}
+
+async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
+  if (!scope.workItemId) return scope
+  const item = await tx.get<{ workBriefId: string }>('work-item', scope.workItemId)
+  if (!item) return scope
+  const brief = await tx.get<{ environmentId?: string; workspace?: { workspaceId: string; projectId: string } }>('work-brief', item.workBriefId)
+  const link = await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
+  const assignment = link && await tx.get<{ environment?: { id: string; kind: 'local' | 'remote' } }>('assignment', link.ticketId)
+  const environmentId = assignment?.environment?.id ?? brief?.environmentId
+  if ((scope.environmentId && environmentId && scope.environmentId !== environmentId)
+    || (scope.environmentKind && assignment?.environment?.kind && scope.environmentKind !== assignment.environment.kind)) {
+    throw new CoreError('ENVIRONMENT_DENIED', 'The work uses a different execution environment.')
+  }
+  return { ...scope, ...(environmentId ? { environmentId } : {}),
+    ...(assignment?.environment?.kind ? { environmentKind: assignment.environment.kind } : {}),
+    ...(brief?.workspace ? { workspaceIds: [brief.workspace.workspaceId], projectIds: [brief.workspace.projectId] } : {}) }
+}
+
+async function memberships(tx: AsyncTx, scope: CapabilityRuntimeScope) {
+  const projectIds = new Set(scope.projectIds)
+  const workspaceIds = new Set(scope.workspaceIds)
+  // Older work has only a directory. All matching links may contribute restrictions.
+  if (scope.environmentId && (!projectIds.size || !workspaceIds.size)) {
+    const inferProjects = !projectIds.size
+    let after: string | undefined = 'project-'
+    while (after) {
+      const page: { items: { id: string; value: Membership }[]; cursor?: string } =
+        await tx.scan<Membership>('workspace-registry', { limit: 100, after })
+      for (const { id, value } of page.items) {
+        if (inferProjects && value.environmentIds?.includes(scope.environmentId)) projectIds.add(id)
+        if (value.projectIds?.some(project => projectIds.has(project))) workspaceIds.add(id)
+      }
+      after = page.cursor
+    }
+  }
+  return { workspaceIds: [...workspaceIds], projectIds: [...projectIds] }
 }
 
 export class CapabilityLibrary {
@@ -109,60 +195,90 @@ export class CapabilityLibrary {
     return rows
   }
 
-  private async toolAuthorized(tx: AsyncTx, tool: WorkerMcpConfig, scope: CapabilityScope) {
-    if (!this.credentials || !mcpScope(scope)) return false
+  private async toolGrant(tx: AsyncTx, tool: WorkerMcpConfig, scope: CapabilityScope) {
+    if (!this.credentials || !mcpScope(scope)) return undefined
     const resource = await tx.get<CredentialResourceView>('resource-credential', tool.resourceId)
-    return resource?.status === 'active' && resource.grants.some(grant => grant.purposes.includes('tool')
-      && grant.scope.sourceInstanceId === undefined && matches(grant.scope, scope))
+    if (resource?.status !== 'active' || resource.instanceId !== this.instanceId) return undefined
+    const grant = resource.grants.find(candidate => candidate.purposes.includes('tool')
+      && candidate.scope.sourceInstanceId === undefined && (candidate.scope.workItemId || candidate.scope.environmentId)
+      && matches(candidate.scope, scope))
+    return grant ? { grantId: grant.id, resourceRevision: resource.revision } : undefined
   }
 
-  private async resolve(tx: AsyncTx, scope: CapabilityScope) {
+  private async plan(tx: AsyncTx, request: CapabilityRuntimeScope) {
     const catalog = await this.catalog(tx)
-    const byId = new Map(catalog.map(record => [record.id, record]))
-    const effective = new Map<string, Capability>()
-    for (const record of catalog) {
-      if (!record.approved || !record.bindings.some(binding => matches(binding, scope))) continue
-      const members = record.definition.kind === 'bundle' ? record.definition.members.map(id => byId.get(id)) : [record]
-      for (const member of members) {
-        if (!member?.approved || member.definition.kind === 'bundle') continue
-        if (member.definition.kind === 'mcp' && !await this.toolAuthorized(tx, member.definition.tool, scope)) continue
-        effective.set(member.id, member)
+    const scope = await workScope(tx, request)
+    const context = { ...scope, ...await memberships(tx, scope) }
+    const grants = new Map<string, CapabilityGrant>()
+    for (const item of catalog) {
+      if (item.definition.kind !== 'mcp' || scope.environmentKind !== 'local') continue
+      const grant = await this.toolGrant(tx, item.definition.tool, scope)
+      if (grant) grants.set(item.id, grant)
+    }
+    return { catalog, context, ...planCapabilities(catalog, context, grants) }
+  }
+
+  async runtime(request: CapabilityRuntimeScope) {
+    const scope = runtimeScopeOf(request, true)
+    const initial = await this.storage.transaction(this.instanceId, tx => this.plan(tx, scope))
+    const { role, workItemId, environmentId, workspaceIds, projectIds } = initial.context
+    const turn: TurnRecord = { role, workspaceIds, projectIds, turnId: scope.turnId ?? randomUUID(), recordedAt: Date.now(),
+      ...(workItemId ? { workItemId } : {}), ...(environmentId ? { environmentId } : {}),
+      items: initial.statuses.map(status => ({ id: status.id, loaded: status.loaded, version: authorizationVersion(status),
+        ...(status.reason ? { reason: status.reason } : {}), ...(status.demand ? { demand: status.demand } : {}) })) }
+    const expected = turn.items.filter(entry => entry.loaded)
+    const check = async (tx: AsyncTx, id?: string) => {
+      await this.assertHost(tx)
+      if (!expected.length) return
+      const current = await this.plan(tx, scope)
+      const active = new Map(current.statuses.map(status => [status.id, status]))
+      for (const entry of expected) {
+        if (id && id !== entry.id) continue
+        const status = active.get(entry.id)
+        if (current.context.environmentId !== environmentId || !status?.loaded || authorizationVersion(status) !== entry.version) {
+          throw new CoreError('GRANT_DENIED', 'The capability or its authorization changed before the next call.')
+        }
       }
     }
-    return [...effective.values()]
-  }
-
-  async runtime(scope: CapabilityScope) {
-    const items = await this.storage.transaction(this.instanceId, tx => this.resolve(tx, scope))
-    const instructions = items.flatMap(item => item.definition.kind === 'skill' ? [item.definition.instructions] : [])
-    if (Buffer.byteLength(instructions.join('\n\n')) > 32768) {
-      throw new CoreError('CAPABILITY_BUDGET', 'The bound skills exceed the execution instruction budget.')
+    const revalidate = () => this.storage.transaction(this.instanceId, tx => check(tx))
+    let recorded = false
+    const recordLoaded = async () => {
+      if (recorded || !turn.items.length) return
+      await this.storage.transaction(this.instanceId, async tx => {
+        await check(tx)
+        const key = turnKey(turn)
+        const last = await tx.get<TurnRecord>('capability-turn', key)
+        if (last && last.recordedAt > turn.recordedAt) return
+        if (last) await tx.replace('capability-turn', key, turn)
+        else await tx.insert('capability-turn', key, turn)
+      })
+      recorded = true
     }
+    const items = initial.loaded
+    const instructions = items.flatMap(item => item.definition.kind === 'skill' ? [item.definition.instructions] : [])
     const bindings: WorkerMcpBinding[] = items.flatMap(item => {
       if (item.definition.kind !== 'mcp' || !this.credentials) return []
-      const tool = item.definition.tool
+      const tool = Object.freeze({ ...item.definition.tool })
       const credentials = this.credentials
+      const id = item.id
+      const authorize = () => this.storage.transaction(this.instanceId, tx => check(tx, id))
       return [{ config: tool, credentials: { use: async <Result>(use: CredentialUse,
         consume: (secret: string) => Promise<Result>) => {
         if (use.instanceId !== this.instanceId || use.resourceId !== tool.resourceId || use.purpose !== 'tool'
-          || !matches(scope, use) || !mcpScope(use)) throw new CoreError('GRANT_DENIED', 'The MCP request is outside the current execution scope.')
-        const check = () => this.storage.transaction(this.instanceId, async tx => {
-          await this.assertHost(tx)
-          const current = (await this.resolve(tx, scope)).find(entry => entry.id === item.id)
-          if (current?.revision !== item.revision) throw new CoreError('GRANT_DENIED', 'The capability or its credential grant changed.')
-        })
-        await check()
+          || use.sourceInstanceId !== undefined || !matches(turn, use) || !mcpScope(use)) {
+          throw new CoreError('GRANT_DENIED', 'The MCP request is outside the current execution scope.')
+        }
+        await authorize()
         return credentials.use(use, async secret => {
-          await check()
+          await authorize()
           return consume(secret)
         })
       } } }]
     })
-    if (bindings.length > 8) throw new CoreError('CAPABILITY_BUDGET', 'Bind at most eight MCP tools to one execution.')
-    return { instructions, bindings }
+    return { instructions, bindings, statuses: initial.statuses, loaded: items, turnId: turn.turnId, revalidate, recordLoaded }
   }
 
-  async profile(profile: RoleProfile, scope: CapabilityScope) {
+  async profile(profile: RoleProfile, scope: CapabilityRuntimeScope) {
     const { instructions } = await this.runtime(scope)
     return withCapabilityInstructions(profile, instructions)
   }
@@ -173,11 +289,37 @@ export class CapabilityLibrary {
     checkedObject(payload, capabilityFields[action], 'capability request')
     if (payload.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The capability belongs to another Instance.')
     if (action === 'capability-list' || action === 'capability-resolve') {
-      const scope = action === 'capability-resolve' ? scopeOf(payload.scope) : undefined
+      const scope = action === 'capability-resolve' ? runtimeScopeOf(payload.scope) : undefined
       return this.storage.transaction(this.instanceId, async tx => {
-        const items = scope ? await this.resolve(tx, scope) : await this.catalog(tx)
-        return { items: summaryOnly ? items.map(({ id, name, revision, definition, approved }) =>
-          ({ id, name, revision, kind: definition.kind, approved })) : items }
+        const last = scope && !summaryOnly ? await tx.get<TurnRecord>('capability-turn', turnKey(scope)) : undefined
+        // Main and Router settings can inspect the last turn without knowing its workspace snapshot.
+        const inspectLast = scope && last && scope.role !== 'worker' && !scope.workItemId && !scope.environmentId
+          && !scope.workspaceIds && !scope.projectIds && (!scope.turnId || scope.turnId === last.turnId)
+        const request = inspectLast && last ? { ...scope, role: last.role, workspaceIds: last.workspaceIds,
+          projectIds: last.projectIds, ...(last.environmentId ? { environmentId: last.environmentId } : {}) } : scope
+        const planned = request ? await this.plan(tx, request) : undefined
+        const visible = new Set(planned?.statuses.filter(status => status.discoverable).map(status => status.id))
+        const items = planned ? planned.catalog.filter(item => item.definition.kind !== 'bundle' && visible.has(item.id))
+          : await this.catalog(tx)
+        if (summaryOnly) return { items: items.map(({ id, name, revision, definition, approved }) =>
+          ({ id, name, revision, kind: definition.kind, approved })) }
+        if (!planned) return { items }
+        const { context } = planned
+        const turn = last && (!context.turnId || context.turnId === last.turnId) && last.environmentId === context.environmentId
+          && canonicalJson([last.workspaceIds, last.projectIds]) === canonicalJson([context.workspaceIds, context.projectIds])
+          ? last : undefined
+        const records = new Map(turn?.items.map(item => [item.id, item]))
+        const statuses = planned.statuses.map(status => {
+          const recorded = records.get(status.id)
+          const { loaded: wouldLoad, reason, demand, ...state } = status
+          if (!turn || !recorded || recorded.version !== authorizationVersion(status)) {
+            return { ...state, wouldLoad, loaded: false, ...(reason ? { reason } : {}), ...(demand ? { demand } : {}) }
+          }
+          return { ...state, wouldLoad, loaded: recorded.loaded, turnId: turn.turnId,
+            ...(recorded.reason ? { reason: recorded.reason } : {}), ...(recorded.demand ? { demand: recorded.demand } : {}) }
+        })
+        return { items, statuses, workspaceIds: context.workspaceIds, projectIds: context.projectIds,
+          ...(context.environmentId ? { environmentId: context.environmentId } : {}), ...(turn ? { turnId: turn.turnId } : {}) }
       })
     }
     if (summaryOnly) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Capability administration requires the local product window.')
@@ -217,7 +359,7 @@ export class CapabilityLibrary {
         }
         if (create && (await this.catalog(tx)).length >= catalogLimit) throw new CoreError('CAPABILITY_BUDGET', 'The capability library is full.')
         result = { id: current?.id ?? randomUUID(), name: text(payload.name, 'a capability name', 128), revision: expectedRevision + 1,
-          definition, approved: false, bindings: current?.bindings ?? [] }
+          definition, approved: false, bindings: current?.bindings ?? [], policies: current?.policies ?? [] }
       } else if (action === 'capability-delete') {
         await tx.remove('capability-definition', current!.id)
         result = { id: current!.id, deleted: true }
@@ -226,6 +368,31 @@ export class CapabilityLibrary {
         if (action === 'capability-approve') {
           if (typeof payload.approved !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose approval or revocation.')
           result.approved = payload.approved
+          if (!payload.approved) delete result.selectedWorkItemIds
+        } else if (action === 'capability-select') {
+          const { workItemId, enabled } = payload
+          identifier(workItemId, 'workItemId')
+          if (typeof enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to select this capability.')
+          if (enabled && !await tx.get('work-item', workItemId)) throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
+          const selected = (result.selectedWorkItemIds ?? []).filter(work => work !== workItemId)
+          if (enabled) selected.push(workItemId)
+          if (selected.length > bindingLimit) throw new CoreError('CAPABILITY_BUDGET', 'This capability has too many selected work items.')
+          result.selectedWorkItemIds = selected
+        } else if (action === 'capability-policy') {
+          const policy = policyOf(payload.policy)
+          if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to enable the capability policy.')
+          const workId = policy.level === 'work' ? policy.targetId : policy.workItemId
+          if (payload.enabled && workId && !await tx.get('work-item', workId)) throw new CoreError('NOT_FOUND', 'Choose an existing work item.')
+          if (payload.enabled && (policy.level === 'workspace' || policy.level === 'project')
+            && (!policy.targetId?.startsWith(`${policy.level}-`) || !await tx.get('workspace-registry', policy.targetId))) {
+            throw new CoreError('NOT_FOUND', 'Choose an existing workspace or project.')
+          }
+          const next = (result.policies ?? []).filter(candidate => payload.enabled
+            ? candidate.level !== policy.level || candidate.targetId !== policy.targetId
+            : canonicalJson(candidate) !== canonicalJson(policy))
+          if (payload.enabled) next.push(policy)
+          if (next.length > 32) throw new CoreError('CAPABILITY_BUDGET', 'A capability can have at most 32 policies.')
+          result.policies = next
         } else {
           const scope = scopeOf(payload.scope)
           if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to bind the capability.')

@@ -1,3 +1,5 @@
+import type { OperationPolicy } from './operation-policy.js'
+import type { MainWorkBrief } from './work-delegation.js'
 import { createHash } from 'node:crypto'
 import { canonicalJson } from './commands.js'
 import { CoreError, identifier } from './model.js'
@@ -21,7 +23,7 @@ export interface GitHubPlatformReceipt {
   marker: string
   recordedAt: number
 }
-export interface GitHubDeliveryChannelOptions { storage: Storage; instanceId: string; sources: GitHubReplySource[] }
+export interface GitHubDeliveryChannelOptions { storage: Storage; instanceId: string; sources: GitHubReplySource[]; operations?: () => OperationPolicy }
 interface Dispatch { fingerprint: string; state: 'posting' | 'sent'; receipt?: GitHubPlatformReceipt }
 
 export function isGitHubDeliveryComment(body: string | undefined) {
@@ -101,19 +103,37 @@ export class GitHubDeliveryChannel implements DeliveryChannel {
       if (matches.length > 1) return { type: 'unknown', reason: 'MARKER_CONFLICT: more than one platform message has this outbound identity.' }
       if (matches[0]) return await this.record(key, fingerprint, source, number, marker, matches[0])
       if (reconcile || previous) return { type: 'unknown', reason: 'GITHUB_OUTCOME_UNKNOWN: no exact platform receipt was found; an uncertain POST is never repeated.' }
-      const claimed = await this.options.storage.transaction(this.options.instanceId, async tx => {
-        if (await tx.get<Dispatch>('work-command', key)) return false
-        await tx.insert<Dispatch>('work-command', key, { fingerprint, state: 'posting' })
-        return true
+      const post = async (): Promise<DeliveryResult> => {
+        const claimed = await this.options.storage.transaction(this.options.instanceId, async tx => {
+          if (await tx.get<Dispatch>('work-command', key)) return false
+          await tx.insert<Dispatch>('work-command', key, { fingerprint, state: 'posting' })
+          return true
+        })
+        if (!claimed) return { type: 'unknown', reason: 'GITHUB_POST_IN_PROGRESS: reconcile the original outbound identity.' }
+        claimedHere = true
+        mayHavePosted = true
+        context.signal.throwIfAborted()
+        const posted = await transport.createComment({ ...request, body })
+        if (posted.body !== body || posted.authorId !== source.actorId) return { type: 'unknown', reason: 'GITHUB_RECEIPT_INVALID: the API response did not confirm the expected body and posting actor.' }
+        return await this.record(key, fingerprint, source, number, marker, posted)
+      }
+      const operations = this.options.operations?.()
+      if (!operations) return await post()
+      const { workItemId, workspace } = await this.options.storage.transaction(this.options.instanceId, async tx => {
+        const link = await tx.get<{ workBriefId: string; workItemId: string }>('work-ticket', delivery.ticketId)
+        const brief = link ? await tx.get<MainWorkBrief>('work-brief', link.workBriefId) : undefined
+        return { workItemId: link?.workItemId, workspace: brief?.workspace }
       })
-      if (!claimed) return { type: 'unknown', reason: 'GITHUB_POST_IN_PROGRESS: reconcile the original outbound identity.' }
-      claimedHere = true
-      mayHavePosted = true
-      context.signal.throwIfAborted()
-      const posted = await transport.createComment({ ...request, body })
-      if (posted.body !== body || posted.authorId !== source.actorId) return { type: 'unknown', reason: 'GITHUB_RECEIPT_INVALID: the API response did not confirm the expected body and posting actor.' }
-      return await this.record(key, fingerprint, source, number, marker, posted)
+      return await operations.enforceConfigured({ operationId: delivery.id, capability: 'github', action: 'comment',
+        resource: source.owner + '/' + source.repo, params: { destination: delivery.destination, body, actorId: source.actorId },
+        ticketId: delivery.ticketId, generation: delivery.effectGeneration, ...(workItemId ? { workItemId } : {}),
+        ...(workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : {}) }, post,
+      () => context.signal.throwIfAborted())
     } catch (error) {
+      if (error instanceof CoreError && error.code.startsWith('OPERATION_')) {
+        if (error.code === 'OPERATION_NOT_AUTHORIZED') return { type: 'permanent', reason: error.code }
+        return { type: error.code === 'OPERATION_APPROVAL_REQUIRED' ? 'transient' : 'unknown', reason: error.code }
+      }
       if (error instanceof CoreError && ['GRANT_DENIED', 'RESOURCE_UNAVAILABLE', 'RESOURCE_STALE'].includes(error.code)) {
         if (claimedHere) {
           await this.options.storage.transaction(this.options.instanceId, async tx => {

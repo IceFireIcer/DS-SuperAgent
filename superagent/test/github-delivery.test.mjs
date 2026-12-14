@@ -1,3 +1,4 @@
+import { OperationPolicy } from '../dist/operation-policy.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -202,4 +203,21 @@ test('a retargeted direct Ticket persists its destination but sends no Worker re
   { sourceInstanceId: 'github:acme/repo', objectId: 'pr:12:comment:41', threadId: 'github:acme/repo#12' })
   assert.equal(outbound, undefined)
   assert.equal(posts.length, 0)
+})
+
+test('the GitHub delivery channel requires an exact approval and posts once after retry', async t => {
+  const { transport, channelOptions, posts, storage } = await fixture(t)
+  const operations = new OperationPolicy(storage, 'private')
+  const channel = new core.GitHubDeliveryChannel(transport, { ...channelOptions, operations: () => operations })
+  const scope = { instanceId: 'private' }
+  await operations.dispatch('operation-policy-save', { ...scope, commandId: 'rule', expectedRevision: 0,
+    id: 'github-review', level: 'global', capability: 'github', resource: 'acme/repo', action: 'comment', decision: 'confirm' })
+  assert.equal((await channel.deliver(delivery, context)).reason, 'OPERATION_APPROVAL_REQUIRED')
+  const { approvals } = await operations.dispatch('operation-approval-list', scope)
+  assert.equal(approvals.length, 1)
+  assert.equal(posts.length, 0)
+  await operations.dispatch('operation-approval-decide', { ...scope, commandId: 'allow', approvalId: approvals[0].id, approved: true })
+  assert.equal((await channel.deliver(delivery, context)).type, 'success')
+  await channel.deliver(delivery, context)
+  assert.equal(posts.length, 1)
 })
