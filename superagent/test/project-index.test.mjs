@@ -3,6 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { nativeContext, textResponse } from '../dev/native-mock.mjs'
+import { prepareContextRecall } from '../dist/context-recall.js'
+import { NativeSessions } from '../dist/index.js'
 import { ProductMemory, memoryToolsFor } from '../dist/product-memory.js'
 import { ProjectIndex } from '../dist/project-index.js'
 import { SqliteStorage } from '../dist/storage.js'
@@ -71,7 +74,7 @@ async function fixture(t) {
   const memory = new ProductMemory(storage, instanceId)
   const index = memory.projectIndex
   const save = (commandId, scope, text, options = {}) => index.dispatch('project-index-save', { instanceId, commandId, scope, text, ...options })
-  return { storage, memory, index, save }
+  return { root, storage, memory, index, save }
 }
 
 test('two Main conversations search persisted preferences, conventions and only their current project facts', async t => {
@@ -178,6 +181,61 @@ test('Router and Worker tools recheck the live work, grant and generation for ev
   })
   await assert.rejects(runWorker('read_project_index', { id: fact.id }), { code: 'MEMORY_DENIED' })
   await assert.rejects(runRouter('read_project_index', { id: fact.id }), { code: 'MEMORY_DENIED' })
+})
+
+test('reused tools recheck both project sharing and Worker grants before sending a new model request', { timeout: 20000 }, async t => {
+  const { root, storage, memory, index, save } = await fixture(t)
+  const calls = []
+  const native = await nativeContext(join(root, 'sessions'), function* (options) {
+    calls.push(JSON.stringify([options.system, options.messages]))
+    yield* textResponse('Received.')
+  })
+  native.llm.resolveModelInfo = async (provider, model) => ({ provider, id: model, context: { contextWindow: 32768 }, reasoning: { efforts: [] } })
+  const sessions = new NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  try {
+    await save('personal', { kind: 'global' }, 'Blue contract personal details')
+    await save('common', team, 'Blue contract team convention')
+    const { id } = await save('web', web, 'Blue contract shared change')
+    await save('hidden', web, 'Blue contract hidden change')
+    const note = await memory.save({ commandId: 'worker-note', scope: { kind: 'work', workItemId: 'edit' },
+      text: 'Blue contract work detail ' + 'a'.repeat(600) })
+    const share = (commandId, expectedRevision, projectIds) => index.dispatch('project-index-share',
+      { instanceId, commandId, id, expectedRevision, projectIds })
+    const grant = (expectedRevision, enabled) => memory.grant({ commandId: `permission-${expectedRevision}`, workItemId: 'edit', expectedRevision, enabled })
+    const request = reader => ({ role: reader.role, sessionId: reader.sessionId, text: 'Review the blue contract', tools: memoryToolsFor(memory, reader) })
+    const routing = request(router)
+    const editing = request(worker)
+    assert.doesNotMatch(await prepareContextRecall(routing), /shared change/u)
+    assert.equal(await prepareContextRecall(editing), '')
+    await share('grant-project', 1, [api.projectId])
+    await grant(0, true)
+    await sessions.run(routing)
+    assert.match(calls.at(-1), /team convention/u)
+    assert.match(calls.at(-1), /shared change/u)
+    assert.doesNotMatch(calls.at(-1), /personal details|hidden change|work detail/u)
+    await sessions.run(editing)
+    assert.match(calls.at(-1), /work detail/u)
+    assert.match(calls.at(-1), /shared change/u)
+    assert.doesNotMatch(calls.at(-1), /personal details|hidden change/u)
+    const first = await memory.read(worker, note.id, undefined, 256)
+    await share('remove-project', 2, [])
+    await sessions.run(routing)
+    assert.match(calls.at(-1), /team convention/u)
+    assert.doesNotMatch(calls.at(-1), /shared change/u)
+    await grant(1, false)
+    await sessions.run(editing)
+    assert.doesNotMatch(calls.at(-1), /work detail|team convention|shared change/u)
+    await grant(2, true)
+    await assert.rejects(memory.read(worker, note.id, first.pagination.cursor), { code: 'MEMORY_CURSOR_STALE' })
+    await storage.transaction(instanceId, async tx => {
+      const state = await tx.get('work-router-state', router.routerSessionId)
+      await tx.replace('work-router-state', router.routerSessionId, { ...state, pendingHandoffId: 'rotate' })
+    })
+    assert.equal(await prepareContextRecall(routing), '')
+  } finally {
+    await sessions.close()
+    await native.fiber.dispose()
+  }
 })
 
 test('published occupancy and result references follow the current assignment, report and project association', async t => {

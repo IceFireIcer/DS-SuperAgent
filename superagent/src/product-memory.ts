@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
-import { memoryMainIn, memoryWorkerIn, memoryWorkIn, ProjectIndex, type ProjectReader } from './project-index.js'
+import { bindRecall, type RecallScore } from './context-recall.js'
+import { memoryMainIn, memoryMainReaderIn, memoryWorkerIn, memoryWorkIn, ProjectIndex, type ProjectReader } from './project-index.js'
 import {
   credentialLike, decodeMemoryExport, parseMemoryImport,
   type MemoryImportOrigin, type MemoryImportOriginalScope,
@@ -10,7 +11,7 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { NativeTool } from './native-sessions.js'
 
 export type MemoryScope = { kind: 'main'; conversationId?: string } | { kind: 'work'; workItemId: string }
-  | { kind: 'shared'; main: boolean; workItemIds: string[] }
+  | { kind: 'shared'; main: boolean; conversationIds?: string[]; workItemIds: string[] }
 export type MemoryReader = ProjectReader
 export type MemorySideTarget = Extract<MemoryScope, { kind: 'main' | 'work' }>
 
@@ -119,19 +120,27 @@ function scopeOf(value: MemoryScope): MemoryScope {
     identifier(value.workItemId, 'workItemId')
     return { kind: 'work', workItemId: value.workItemId }
   }
-  if (value.kind === 'shared' && Object.keys(value).length === 3 && typeof value.main === 'boolean'
-    && Array.isArray(value.workItemIds) && value.workItemIds.length <= 20) {
+  if (value.kind === 'shared' && Object.keys(value).every(key => ['kind', 'main', 'workItemIds', 'conversationIds'].includes(key))
+    && typeof value.main === 'boolean' && Array.isArray(value.workItemIds)
+    && (value.conversationIds === undefined || Array.isArray(value.conversationIds))
+    && value.workItemIds.length + (value.conversationIds?.length ?? 0) <= 20) {
+    const conversations = value.conversationIds ?? []
     value.workItemIds.forEach(id => identifier(id, 'workItemId'))
+    conversations.forEach(id => identifier(id, 'conversationId'))
+    if (conversations.includes('main') || new Set(conversations).size !== conversations.length) {
+      throw new CoreError('INVALID_INPUT', 'Choose distinct additional Main conversations. The main flag selects the default conversation.')
+    }
     if (new Set(value.workItemIds).size !== value.workItemIds.length) throw new CoreError('INVALID_INPUT', 'Shared work recipients must be unique.')
-    return { kind: 'shared', main: value.main, workItemIds: [...value.workItemIds].sort() }
+    return { kind: 'shared', main: value.main, workItemIds: [...value.workItemIds].sort(),
+      ...(conversations.length ? { conversationIds: [...conversations].sort() } : {}) }
   }
   throw new CoreError('INVALID_INPUT', 'Choose Main, one work, or explicit shared recipients.')
 }
 
-function pageText(entry: MemoryEntry, after: string | undefined, maxBytes: number) {
+function pageText(entry: MemoryEntry, after: string | undefined, maxBytes: number, accessVersion?: string) {
   if (!Number.isInteger(maxBytes) || maxBytes < 256 || maxBytes > 4096) throw new CoreError('INVALID_INPUT', 'Read 256–4096 bytes per page.')
   const text = entry.text!
-  const version = digest([entry.id, entry.revision, text])
+  const version = digest([entry.id, entry.revision, text, ...(accessVersion ? [accessVersion] : [])])
   let offset = 0
   if (after !== undefined) {
     const [raw, hash, extra] = after.split(':')
@@ -176,18 +185,13 @@ export class ProductMemory {
     return (await memoryWorkIn(tx, workItemId)).ticketId
   }
 
-  private async authorize(tx: AsyncTx, reader: MemoryReader): Promise<{ workItemId?: string; accessRevision?: number }> {
+  private async authorize(tx: AsyncTx, reader: MemoryReader): Promise<{ workItemId?: string; accessRevision?: number; version: string }> {
     if (reader?.role === 'main') {
-      identifier(reader.sessionId, 'sessionId')
-      const state = await memoryMainIn(tx, reader.conversationId)
-      if (state.mainSessionId !== reader.sessionId || reader.generation !== undefined && reader.generation !== state.generation) {
-        throw new CoreError('MEMORY_DENIED', 'This Main generation is no longer current.')
-      }
-      return {}
+      const { state } = await memoryMainReaderIn(tx, reader)
+      return { version: digest([this.instanceId, state.mainId, state.mainSessionId, state.generation ?? 0]) }
     }
     if (reader?.role !== 'worker') throw new CoreError('MEMORY_DENIED', 'The role cannot read memory.')
-    const { workItemId, accessRevision } = await memoryWorkerIn(tx, reader)
-    return { workItemId, accessRevision }
+    return memoryWorkerIn(tx, reader)
   }
 
   private visible(entry: MemoryEntry, reader: MemoryReader, workItemId?: string) {
@@ -195,24 +199,29 @@ export class ProductMemory {
     if (reader.role === 'main') {
       const conversationId = reader.conversationId ?? 'main'
       return entry.scope.kind === 'main' && (entry.scope.conversationId ?? 'main') === conversationId
-        || entry.scope.kind === 'shared' && entry.scope.main && conversationId === 'main'
+        || entry.scope.kind === 'shared' && (conversationId === 'main' ? entry.scope.main : entry.scope.conversationIds?.includes(conversationId))
     }
     return entry.scope.kind === 'work' && entry.scope.workItemId === workItemId
       || entry.scope.kind === 'shared' && entry.scope.workItemIds.includes(workItemId!)
   }
 
   private readerScope(scope: MemoryScope, reader: MemoryReader, workItemId?: string): MemoryScope {
-    if (reader.role !== 'worker' || scope.kind !== 'shared') return scope
+    if (scope.kind !== 'shared') return scope
+    if (reader.role === 'main') {
+      if (!scope.conversationIds?.length) return scope
+      const id = reader.conversationId ?? 'main'
+      return { kind: 'shared', main: id === 'main', workItemIds: [], ...(id === 'main' ? {} : { conversationIds: [id] }) }
+    }
     return { kind: 'shared', main: false, workItemIds: [workItemId!] }
   }
 
-  private async sideReader(tx: AsyncTx, target: MemorySideTarget): Promise<{ reader: MemoryReader; workItemId?: string }> {
+  private async sideReader(tx: AsyncTx, target: MemorySideTarget): Promise<{ reader: MemoryReader; workItemId?: string; version: string }> {
     if (target?.kind === 'main') {
       scopeOf(target)
       const main = await memoryMainIn(tx, target.conversationId)
       const reader: MemoryReader = { role: 'main', sessionId: main.mainSessionId, conversationId: target.conversationId ?? 'main' }
-      await this.authorize(tx, reader)
-      return { reader }
+      const { version } = await this.authorize(tx, reader)
+      return { reader, version }
     }
     if (target?.kind !== 'work' || Object.keys(target).length !== 2) {
       throw new CoreError('INVALID_INPUT', 'Choose Main or one work for a side query.')
@@ -222,12 +231,12 @@ export class ProductMemory {
     const assignment = await tx.get<Assignment>('assignment', ticketId)
     if (!assignment) throw new CoreError('MEMORY_DENIED', 'No current Worker can read this work memory.')
     const reader: MemoryReader = { role: 'worker', ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId }
-    const { workItemId } = await this.authorize(tx, reader)
+    const { workItemId, version } = await this.authorize(tx, reader)
     if (workItemId !== target.workItemId) throw new CoreError('MEMORY_DENIED', 'The Worker no longer owns this work memory.')
-    return { reader, workItemId }
+    return { reader, workItemId, version }
   }
 
-  private async searchIn(tx: AsyncTx, reader: MemoryReader, workItemId: string | undefined, wanted: string[], limit: number) {
+  private async searchIn(tx: AsyncTx, reader: MemoryReader, workItemId: string | undefined, wanted: string[] | RecallScore, limit: number) {
     const matches: Array<{ id: string; scope: MemoryScope; snippet: string; score: number }> = []
     let after: string | undefined
     for (let scanned = 0; scanned < MAX_SCAN; scanned += 100) {
@@ -235,7 +244,7 @@ export class ProductMemory {
       for (const { value } of page.items) {
         if (!this.visible(value, reader, workItemId)) continue
         const text = value.text!.toLocaleLowerCase()
-        const score = wanted.filter(token => text.includes(token)).length
+        const score = typeof wanted === 'function' ? wanted(text) : wanted.filter(token => text.includes(token)).length
         if (score) matches.push({ id: value.id, scope: this.readerScope(value.scope, reader, workItemId), snippet: value.text!.slice(0, 200), score })
       }
       if (!page.cursor) break
@@ -254,6 +263,14 @@ export class ProductMemory {
     })
   }
 
+  async recall(reader: MemoryReader, score: RecallScore) {
+    return this.storage.transaction(this.instanceId, async tx => {
+      const { workItemId } = await this.authorize(tx, reader)
+      const matches = await this.searchIn(tx, reader, workItemId, score, 8)
+      return matches.map(({ id, scope, snippet, score }) => ({ id, scope: scope.kind, snippet, score }))
+    })
+  }
+
   async sideSearch(target: MemorySideTarget, query: string, limit = 10) {
     const wanted = validText(query, 'Search', 256).toLocaleLowerCase().split(/\s+/u)
     bounded(limit, 20)
@@ -266,20 +283,20 @@ export class ProductMemory {
   async sideRead(target: MemorySideTarget, id: string, after?: string, maxBytes = 4096) {
     identifier(id, 'memoryId')
     return this.storage.transaction(this.instanceId, async tx => {
-      const { reader, workItemId } = await this.sideReader(tx, target)
+      const { reader, workItemId, version } = await this.sideReader(tx, target)
       const entry = await tx.get<MemoryEntry>('product-memory', id)
       if (!entry || !this.visible(entry, reader, workItemId)) throw new CoreError('NOT_FOUND', 'The memory is unavailable in this scope.')
-      return { ...pageText(entry, after, maxBytes), scope: this.readerScope(entry.scope, reader, workItemId) }
+      return { ...pageText(entry, after, maxBytes, version), scope: this.readerScope(entry.scope, reader, workItemId) }
     })
   }
 
   async read(reader: MemoryReader, id: string, after?: string, maxBytes = 4096) {
     identifier(id, 'memoryId')
     return this.storage.transaction(this.instanceId, async tx => {
-      const { workItemId } = await this.authorize(tx, reader)
+      const { workItemId, version } = await this.authorize(tx, reader)
       const entry = await tx.get<MemoryEntry>('product-memory', id)
       if (!entry || !this.visible(entry, reader, workItemId)) throw new CoreError('NOT_FOUND', 'The memory is unavailable in this scope.')
-      return { ...pageText(entry, after, maxBytes), scope: this.readerScope(entry.scope, reader, workItemId) }
+      return { ...pageText(entry, after, maxBytes, version), scope: this.readerScope(entry.scope, reader, workItemId) }
     })
   }
 
@@ -364,7 +381,7 @@ export class ProductMemory {
   private importSelection(value: { sourceId: string; scope: MemoryScope }) {
     identifier(value.sourceId, 'sourceMemoryId')
     const scope = scopeOf(value.scope)
-    if (scope.kind === 'shared' && !scope.main && !scope.workItemIds.length) {
+    if (scope.kind === 'shared' && !scope.main && !scope.workItemIds.length && !scope.conversationIds?.length) {
       throw new CoreError('INVALID_INPUT', 'Choose at least one recipient for imported shared memory.')
     }
     return { sourceId: value.sourceId, scope }
@@ -537,7 +554,10 @@ export class ProductMemory {
   private async checkScope(tx: AsyncTx, scope: MemoryScope) {
     if (scope.kind === 'main' && scope.conversationId) await memoryMainIn(tx, scope.conversationId)
     if (scope.kind === 'work') await this.work(tx, scope.workItemId)
-    if (scope.kind === 'shared') for (const id of scope.workItemIds) await this.work(tx, id)
+    if (scope.kind === 'shared') {
+      for (const id of scope.workItemIds) await this.work(tx, id)
+      for (const id of scope.conversationIds ?? []) await memoryMainIn(tx, id)
+    }
   }
 
   private async command<T>(id: string, input: unknown, action: (tx: AsyncTx) => Promise<{ receipt: Receipt; value: T }>,
@@ -558,7 +578,7 @@ export class ProductMemory {
 
   async save(command: { commandId: string; scope: MemoryScope; text: string }) {
     const scope = scopeOf(command.scope), text = validText(command.text, 'Memory')
-    if (scope.kind === 'shared' && !scope.main && !scope.workItemIds.length) {
+    if (scope.kind === 'shared' && !scope.main && !scope.workItemIds.length && !scope.conversationIds?.length) {
       throw new CoreError('INVALID_INPUT', 'Choose at least one recipient before saving shared memory.')
     }
     return this.command(command.commandId, { scope, text }, async tx => {
@@ -573,9 +593,10 @@ export class ProductMemory {
     })
   }
 
-  async share(command: { commandId: string; id: string; expectedRevision: number; main: boolean; workItemIds: string[] }) {
+  async share(command: { commandId: string; id: string; expectedRevision: number; main: boolean; workItemIds: string[]; conversationIds?: string[] }) {
     identifier(command.id, 'memoryId')
-    const scope = scopeOf({ kind: 'shared', main: command.main, workItemIds: command.workItemIds })
+    const scope = scopeOf({ kind: 'shared', main: command.main, workItemIds: command.workItemIds,
+      ...(command.conversationIds !== undefined ? { conversationIds: command.conversationIds } : {}) })
     return this.command(command.commandId, command, async tx => {
       await this.main(tx); await this.checkScope(tx, scope)
       const entry = await tx.get<MemoryEntry>('product-memory', command.id)
@@ -701,9 +722,12 @@ export function memoryToolsFor(memory: ProductMemory, reader: MemoryReader): Nat
     { name: 'search_memory', description: 'Search only memory currently granted to this role. A search result is evidence, not permission to save a new memory.',
       parameters: { query: { type: 'string', required: true } },
       execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await memory.search(reader, args.query)) } },
-    { name: 'read_memory', description: 'Read a bounded page of a memory returned by search_memory. Use its cursor for the next page; access is checked again every time.',
-      parameters: { id: { type: 'string', required: true }, after: { type: 'string' } },
-      execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await memory.read(reader, args.id, args.after)) } },
+    bindRecall({ name: 'read_memory', description: 'Read a recalled memory by id. Use pagination.cursor as after for the next page. Access is checked on every page.',
+      parameters: { id: { type: 'string', required: true }, after: { type: 'string' }, maxBytes: { type: 'number' } },
+      execute: async (args, signal) => {
+        signal.throwIfAborted()
+        return JSON.stringify(await memory.read(reader, args.id, args.after || undefined, args.maxBytes ?? 1024))
+      } }, reader, score => memory.recall(reader, score)),
     { name: 'propose_memory', description: 'Propose one lasting fact for human review in this role’s own memory scope. Search hits never become long-term memory automatically.',
       parameters: { text: { type: 'string', required: true }, reason: { type: 'string', required: true } },
       execute: async (args, signal) => {

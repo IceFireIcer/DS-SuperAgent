@@ -1,3 +1,5 @@
+import { isRecallTool } from './context-recall.js'
+import { isCapabilityResult } from './capability-lifecycle.js'
 import type { RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ContextCheckpointInput, ContextCompaction } from './context-compaction.js'
@@ -170,6 +172,7 @@ function resultLimit(plan: ContextWindowPlan, policy?: ContextWindowPolicy) {
 }
 
 function lowFrequencyTool(tool: NativeTool, policy?: ContextWindowPolicy) {
+  if (!policy?.lowFrequencyTools && tool.name === 'list_skills' && tool.parameters.query) return false
   return (policy?.lowFrequencyTools ?? ['list_skills', 'propose_memory']).includes(tool.name)
 }
 
@@ -293,7 +296,7 @@ export async function prepareNativeContext(options: NativeContextInput) {
     const next = followup(estimateContextTokens(value))
     externalize ||= next.externalize
     const inline = resultBytes + Buffer.byteLength(value) <= resultLimit(next, policy)
-    if (!evidence || (!next.exhausted && inline)) return account(value)
+    if (!evidence || isRecallTool(tool.name) || isCapabilityResult(tool.name) || (!next.exhausted && inline)) return account(value)
     const ref = await evidence.store(value, tool.name)
     const charge = readerActive ? 0 : readerCost
     readerActive = true

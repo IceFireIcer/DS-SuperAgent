@@ -1,3 +1,5 @@
+import { isRecallTool } from './context-recall.js'
+import { isCapabilityResult } from './capability-lifecycle.js'
 import { createHash } from 'node:crypto'
 import { CoreError, identifier } from './model.js'
 import type { NativeTool } from './native-sessions.js'
@@ -103,7 +105,7 @@ export class BoundContextEvidence {
         for (const item of page.items) {
           if (!item.id.startsWith(prefix)) return false
           const { source } = item.value
-          if (denied.has(source)) continue
+          if (denied.has(source) || isRecallTool(source) || isCapabilityResult(source)) continue
           if (await this.authorize(tx, this.scope, source) === true) return true
           denied.add(source)
         }
@@ -138,7 +140,9 @@ export class BoundContextEvidence {
     const key = `ref:${this.prefix}${id}`
     return this.storage.transaction(this.instanceId, async tx => {
       const header = await tx.get<EvidenceHeader>('context-evidence', key)
-      if (!header) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This context evidence is unavailable to the current Session.')
+      if (!header || isRecallTool(header.source) || isCapabilityResult(header.source)) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This context evidence is unavailable to the current Session.')
+      }
       await this.check(tx, header.source)
       const { totalBytes } = header
       const offset = contextOffset(after, id, totalBytes)

@@ -9,6 +9,52 @@ import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 
+test('work-scoped revocation retires only that work and a reconstructed runtime uses current grants', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-capability-generation-'))
+  const storage = await SqliteStorage.open(join(root, 'state.sqlite'))
+  const instanceId = 'personal'
+  const engine = new Engine(storage, instanceId, { sourceInstanceId: 'desktop', actorId: 'owner', allowedActorIds: ['owner'] })
+  t.after(async () => { await engine.shutdown(); await storage.close(); await rm(root, { recursive: true, force: true }) })
+  const library = engine.configureCapabilityLibrary()
+  const tx = fn => storage.transaction(instanceId, fn)
+  const assignment = { id: 'assigned', generation: 'first', sessionId: 'session-a', environment: { kind: 'local', id: 'desk' } }
+  const scope = { role: 'worker', phase: 'research', generation: assignment.generation, sessionId: assignment.sessionId,
+    environmentKind: 'local', environmentId: 'desk', budgetTokens: 1000 }
+  await tx(async transaction => {
+    for (const id of ['a', 'b']) {
+      await transaction.insert('work-item', id, { id, workBriefId: `brief-${id}` })
+      await transaction.insert('work-item-ticket', id, { ticketId: `ticket-${id}` })
+      await transaction.insert('assignment', `ticket-${id}`, { ...assignment, sessionId: `session-${id}` })
+    }
+    for (const id of ['guide', 'other']) await transaction.insert('capability-definition', id, { id, name: id, revision: 1,
+      approved: true, bindings: [{ role: 'worker' }], policies: [{ level: 'global', mode: 'always' }],
+      definition: { kind: 'skill', instructions: `Use ${id}.` } })
+  })
+  const first = await library.runtime({ ...scope, workItemId: 'a' })
+  const second = await library.runtime({ ...scope, workItemId: 'b', sessionId: 'session-b' })
+  const [guide] = await first.skills.list()
+  assert.equal(guide.name, 'guide')
+  const edit = (enabled, expectedRevision) => library.dispatch('capability-policy', { instanceId, id: 'guide',
+    commandId: `policy-${expectedRevision}`, expectedRevision, policy: { level: 'work', targetId: 'a', mode: 'disabled' }, enabled })
+  await edit(true, 1)
+  await first.lifecycle.beforeStep()
+  assert.deepEqual(first.lifecycle.instructions(), ['Use other.'])
+  await assert.rejects(first.skills.read(guide.id, guide.version), { code: 'GRANT_DENIED' })
+  assert.equal((await second.skills.read(guide.id, guide.version)).instructions, 'Use guide.')
+  await tx(transaction => transaction.replace('assignment', 'ticket-a', { ...assignment, generation: 'next', sessionId: 'session-next' }))
+  await assert.rejects(first.revalidate(), { code: 'STALE_ASSIGNMENT' })
+  const next = { ...scope, workItemId: 'a', phase: 'verification', generation: 'next', sessionId: 'session-next' }
+  const rebuilt = await library.runtime(next)
+  assert.deepEqual(rebuilt.lifecycle.instructions(), ['Use other.'])
+  assert.deepEqual((await rebuilt.skills.list()).map(entry => entry.name), ['other'])
+  await edit(false, 2)
+  assert.deepEqual((await rebuilt.skills.list()).map(entry => entry.name), ['other'])
+  const fresh = await library.runtime(next)
+  await assert.rejects(fresh.skills.read(guide.id, guide.version), { code: 'GRANT_DENIED' })
+  assert.equal((await second.skills.read(guide.id, guide.version)).instructions, 'Use guide.')
+  assert.deepEqual((await library.runtime({ ...next, budgetTokens: 1 })).lifecycle.instructions(), [])
+})
+
 test('the product capability library requires local approval and an exact execution scope', async context => {
   const root = await mkdtemp(join(tmpdir(), 'ds-capability-contract-'))
   const native = await nativeContext(join(root, 'sessions'), () => textResponse('Ready.'))

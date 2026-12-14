@@ -1,8 +1,9 @@
 import { skillResourcePath } from './skill-resources.js'
 import type { SkillLibrary } from './skill-discovery.js'
+import { CapabilityLifecycle } from './capability-lifecycle.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { matches, planCapabilities, policyOf, type Capability, type CapabilityGrant,
+import { authorizationRevision, matches, planCapabilities, policyOf, type Capability, type CapabilityGrant, type ScopeChange,
   type CapabilityRuntimeScope, type CapabilityScope, type CapabilityStatus, type Definition } from './capability-policy.js'
 import type { RoleProfile } from './config.js'
 import { CoreError, identifier } from './model.js'
@@ -14,6 +15,9 @@ export type { CapabilityRuntimeScope, CapabilityStatus } from './capability-poli
 export type CapabilityRuntime = Awaited<ReturnType<CapabilityLibrary['runtime']>>
 
 interface TurnRecord extends CapabilityScope {
+  generation?: string
+  sessionId?: string
+  phase?: string
   turnId: string
   recordedAt: number
   workspaceIds: readonly string[]
@@ -21,6 +25,11 @@ interface TurnRecord extends CapabilityScope {
   items: { id: string; version: string; loaded: boolean; reason?: CapabilityStatus['reason']; demand?: CapabilityStatus['demand'] }[]
 }
 interface Membership { projectIds?: string[]; environmentIds?: string[] }
+type StoredCapability = Capability & { scopeChanges?: ScopeChange[] }
+interface GrantSnapshot {
+  grant: CapabilityGrant
+  otherIds: Set<string>
+}
 type Receipt = { fingerprint: string; result: Capability | { id: string; deleted: true } }
 const appFields = ['instanceId', 'id', 'expectedRevision', 'commandId'] as const
 export const capabilityFields = {
@@ -72,10 +81,17 @@ function identifiers(value: unknown, label: string) {
 
 function runtimeScopeOf(value: unknown, trusted = false): CapabilityRuntimeScope {
   const fields = ['role', 'workItemId', 'environmentId', 'environmentKind', 'turnId', 'budgetTokens', 'requestedIds', 'query', 'workspaceIds', 'projectIds']
-  if (trusted) fields.push('userSelectedIds')
+  if (trusted) fields.push('userSelectedIds', 'phase', 'generation', 'sessionId')
   const input = checkedObject(value, fields, 'capability runtime scope')
   const { role, workItemId, environmentId, environmentKind, turnId, budgetTokens, query } = input
   const scope: CapabilityRuntimeScope = scopeOf({ role, workItemId, environmentId }, false)
+  for (const key of ['phase', 'generation', 'sessionId'] as const) {
+    const field = input[key]
+    if (field !== undefined) {
+      identifier(field, key)
+      scope[key] = field
+    }
+  }
   if (environmentKind !== undefined && environmentKind !== 'local' && environmentKind !== 'remote') {
     throw new CoreError('INVALID_INPUT', 'Choose a local or remote execution environment.')
   }
@@ -150,10 +166,10 @@ function turnKey(scope: CapabilityScope) {
   return createHash('sha256').update(canonicalJson([scope.role, scope.workItemId ?? null])).digest('hex')
 }
 
-function authorizationVersion(status: CapabilityStatus) {
+function authorizationVersion(status: CapabilityStatus, revisions: ReadonlyMap<string, number>) {
   // A bundle and a credential can both be revoked and re-granted without editing the member itself.
-  return createHash('sha256').update(canonicalJson([status.revision, status.binding ?? null, status.bundleId ?? null,
-    status.bundleRevision ?? null, status.credential ?? null, status.policies])).digest('hex')
+  return createHash('sha256').update(canonicalJson([revisions.get(status.id) ?? status.revision, status.binding ?? null, status.bundleId ?? null,
+    status.bundleId ? revisions.get(status.bundleId) ?? status.bundleRevision ?? null : null, status.credential ?? null, status.policies])).digest('hex')
 }
 
 async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
@@ -162,7 +178,10 @@ async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
   if (!item) return scope
   const brief = await tx.get<{ environmentId?: string; workspace?: { workspaceId: string; projectId: string } }>('work-brief', item.workBriefId)
   const link = await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
-  const assignment = link && await tx.get<{ environment?: { id: string; kind: 'local' | 'remote' } }>('assignment', link.ticketId)
+  const assignment = link && await tx.get<{ generation: string; sessionId: string; environment?: { id: string; kind: 'local' | 'remote' } }>('assignment', link.ticketId)
+  if (link && (scope.generation && scope.generation !== assignment?.generation || scope.sessionId && scope.sessionId !== assignment?.sessionId)) {
+    throw new CoreError('STALE_ASSIGNMENT', 'The capability belongs to an earlier Worker generation.')
+  }
   const environmentId = assignment?.environment?.id ?? brief?.environmentId
   if ((scope.environmentId && environmentId && scope.environmentId !== environmentId)
     || (scope.environmentKind && assignment?.environment?.kind && scope.environmentKind !== assignment.environment.kind)) {
@@ -170,6 +189,8 @@ async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
   }
   return { ...scope, ...(environmentId ? { environmentId } : {}),
     ...(assignment?.environment?.kind ? { environmentKind: assignment.environment.kind } : {}),
+    ...(scope.role === 'worker' && assignment?.generation ? { generation: assignment.generation } : {}),
+    ...(scope.role === 'worker' && assignment?.sessionId ? { sessionId: assignment.sessionId } : {}),
     ...(brief?.workspace ? { workspaceIds: [brief.workspace.workspaceId], projectIds: [brief.workspace.projectId] } : {}) }
 }
 
@@ -198,10 +219,10 @@ export class CapabilityLibrary {
     private readonly assertHost: (tx: AsyncTx) => Promise<void>, private readonly credentials?: WorkerMcpBinding['credentials']) {}
 
   private async catalog(tx: AsyncTx) {
-    const rows: Capability[] = []
+    const rows: StoredCapability[] = []
     let after: string | undefined
     do {
-      const page = await tx.scan<Capability>('capability-definition', { limit: 100, ...(after ? { after } : {}) })
+      const page = await tx.scan<StoredCapability>('capability-definition', { limit: 100, ...(after ? { after } : {}) })
       rows.push(...page.items.map(item => item.value))
       after = page.cursor
       if (rows.length > catalogLimit) throw new CoreError('CAPABILITY_BUDGET', 'The capability library exceeds its size limit.')
@@ -209,53 +230,90 @@ export class CapabilityLibrary {
     return rows
   }
 
-  private async toolGrant(tx: AsyncTx, tool: WorkerMcpConfig, scope: CapabilityScope) {
+  private async toolGrant(tx: AsyncTx, tool: WorkerMcpConfig, scope: CapabilityScope, previous?: GrantSnapshot) {
     if (!this.credentials || !mcpScope(scope)) return undefined
     const resource = await tx.get<CredentialResourceView>('resource-credential', tool.resourceId)
     if (resource?.status !== 'active' || resource.instanceId !== this.instanceId) return undefined
-    const grant = resource.grants.find(candidate => candidate.purposes.includes('tool')
+    const applies = (candidate: CredentialResourceView['grants'][number]) => candidate.purposes.includes('tool')
       && candidate.scope.sourceInstanceId === undefined && (candidate.scope.workItemId || candidate.scope.environmentId)
-      && matches(candidate.scope, scope))
-    return grant ? { grantId: grant.id, resourceRevision: resource.revision } : undefined
+      && matches(candidate.scope, scope)
+    const grant = resource.grants.find(applies)
+    if (!grant) return
+    const otherIds = new Set(resource.grants.filter(candidate => !applies(candidate)).map(candidate => candidate.id))
+    let resourceRevision = resource.revision
+    // Each grant addition or removal consumes one resource revision. Any unaccounted change may be a rotation.
+    if (previous?.grant.grantId === grant.id) {
+      const added = [...otherIds].filter(id => !previous.otherIds.has(id)).length
+      const removed = [...previous.otherIds].filter(id => !otherIds.has(id)).length
+      if (previous.grant.resourceRevision + added + removed === resource.revision) resourceRevision = previous.grant.resourceRevision
+    }
+    return { grant: { grantId: grant.id, resourceRevision }, otherIds }
   }
 
-  private async plan(tx: AsyncTx, request: CapabilityRuntimeScope) {
-    const catalog = await this.catalog(tx)
+  private async plan(tx: AsyncTx, request: CapabilityRuntimeScope, previous?: ReadonlyMap<string, GrantSnapshot>) {
+    const stored = await this.catalog(tx)
     const scope = await workScope(tx, request)
     const context = { ...scope, ...await memberships(tx, scope) }
+    const revisions = new Map<string, number>()
+    const catalog = stored.map(({ scopeChanges = [], ...item }) => {
+      revisions.set(item.id, authorizationRevision(item.revision, scopeChanges, context))
+      return item
+    })
     const grants = new Map<string, CapabilityGrant>()
+    const snapshots = new Map<string, GrantSnapshot>()
     for (const item of catalog) {
       if (item.definition.kind !== 'mcp' || scope.environmentKind !== 'local') continue
-      const grant = await this.toolGrant(tx, item.definition.tool, scope)
-      if (grant) grants.set(item.id, grant)
+      const snapshot = await this.toolGrant(tx, item.definition.tool, scope, previous?.get(item.id))
+      if (snapshot) {
+        grants.set(item.id, snapshot.grant)
+        snapshots.set(item.id, snapshot)
+      }
     }
-    return { catalog, context, ...planCapabilities(catalog, context, grants) }
+    const plan = planCapabilities(catalog, context, grants)
+    const versions = new Map(plan.statuses.map(status => [status.id, authorizationVersion(status, revisions)]))
+    return { catalog, context, versions, snapshots, ...plan }
   }
 
   async runtime(request: CapabilityRuntimeScope) {
     const scope = runtimeScopeOf(request, true)
     const initial = await this.storage.transaction(this.instanceId, tx => this.plan(tx, scope))
-    const { role, workItemId, environmentId, workspaceIds, projectIds } = initial.context
+    const { role, workItemId, environmentId, workspaceIds, projectIds, generation, sessionId } = initial.context
     const turn: TurnRecord = { role, workspaceIds, projectIds, turnId: scope.turnId ?? randomUUID(), recordedAt: Date.now(),
       ...(workItemId ? { workItemId } : {}), ...(environmentId ? { environmentId } : {}),
-      items: initial.statuses.map(status => ({ id: status.id, loaded: status.loaded, version: authorizationVersion(status),
+      ...(generation ? { generation } : {}), ...(sessionId ? { sessionId } : {}),
+      ...(scope.phase ? { phase: scope.phase } : {}),
+      items: initial.statuses.map(status => ({ id: status.id, loaded: status.loaded, version: initial.versions.get(status.id)!,
         ...(status.reason ? { reason: status.reason } : {}), ...(status.demand ? { demand: status.demand } : {}) })) }
     const visible = new Set(initial.statuses.filter(status => status.discoverable).map(status => status.id))
     const candidates = initial.catalog.filter(item => visible.has(item.id))
-    const expected = turn.items.filter(entry => entry.loaded)
+    const expected = initial.loaded.map(item => item.id)
+    const managed = role === 'worker' && !!(scope.phase || scope.generation || scope.sessionId)
+    const injected = initial.loaded.flatMap(item => item.definition.kind === 'skill' ? [{ id: item.id, name: item.name,
+      text: item.definition.instructions, persistent: initial.statuses.find(status => status.id === item.id)?.demand !== 'requested' }] : [])
+    const lifecycle: CapabilityLifecycle = new CapabilityLifecycle(initial.context, injected, () => revalidate())
     const check = async (tx: AsyncTx, id?: string) => {
+      lifecycle.assertCurrent()
       await this.assertHost(tx)
-      if (!expected.length && !id) return
-      const current = await this.plan(tx, scope)
-      const active = new Map(current.statuses.map(status => [status.id, status]))
-      for (const entry of id ? turn.items.filter(item => item.id === id) : expected) {
-        const status = active.get(entry.id)
-        if (current.context.environmentId !== environmentId || !status?.discoverable || authorizationVersion(status) !== entry.version) {
-          throw new CoreError('GRANT_DENIED', 'The capability or its authorization changed before the next call.')
-        }
+      if (!initial.catalog.length && !id) return
+      const current = await this.plan(tx, scope, initial.snapshots)
+      lifecycle.assertCurrent()
+      if (current.context.generation !== generation || current.context.sessionId !== sessionId) {
+        throw new CoreError('STALE_ASSIGNMENT', 'The Worker session or generation changed during this turn.')
+      }
+      if (current.context.environmentId !== environmentId || current.context.environmentKind !== initial.context.environmentKind) {
+        throw new CoreError('ENVIRONMENT_DENIED', 'The execution environment changed during this turn.')
+      }
+      const active = new Set(current.statuses.filter(status => status.discoverable).map(status => status.id))
+      for (const candidate of visible) {
+        if (active.has(candidate) && current.versions.get(candidate) === initial.versions.get(candidate)) continue
+        visible.delete(candidate)
+        lifecycle.revoke(candidate)
+      }
+      if (id ? !visible.has(id) : !managed && expected.some(key => !visible.has(key))) {
+        throw new CoreError('GRANT_DENIED', 'The capability or its authorization changed before the next call.')
       }
     }
-    const revalidate = () => this.storage.transaction(this.instanceId, tx => check(tx))
+    const revalidate = (): Promise<void> => this.storage.transaction(this.instanceId, tx => check(tx))
     let recorded = false
     const recordLoaded = async () => {
       if (recorded || !turn.items.length) return
@@ -273,13 +331,12 @@ export class CapabilityLibrary {
     const instructions = items.flatMap(item => item.definition.kind === 'skill' ? [item.definition.instructions] : [])
     const markLoaded = async (id: string, version?: string) => {
       const item = turn.items.find(entry => entry.id === id)
-      if (!item || !visible.has(id) || version && item.version !== version) throw new CoreError('GRANT_DENIED', 'This capability is unavailable.')
+      if (!item || !visible.has(id) || version !== undefined && item.version !== version) throw new CoreError('GRANT_DENIED', 'This capability is unavailable.')
       await this.storage.transaction(this.instanceId, tx => check(tx, id))
       if (!item.loaded) {
         item.loaded = true
         item.demand = 'requested'
         delete item.reason
-        expected.push(item)
         recorded = false
         await recordLoaded()
       }
@@ -287,19 +344,17 @@ export class CapabilityLibrary {
     const skills = candidates.filter(item => item.definition.kind === 'skill')
     const skillLibrary: SkillLibrary | undefined = skills.length ? {
       list: () => this.storage.transaction(this.instanceId, async tx => {
-        await this.assertHost(tx)
-        const current = await this.plan(tx, scope)
-        const active = new Map(current.statuses.filter(status => status.discoverable).map(status => [status.id, authorizationVersion(status)]))
+        await check(tx)
         return skills.flatMap(({ id, definition, name }) => {
-          const version = active.get(id)
-          if (!version || version !== turn.items.find(entry => entry.id === id)?.version || definition.kind !== 'skill') return []
+          const version = initial.versions.get(id)
+          if (!version || !visible.has(id) || definition.kind !== 'skill') return []
           const { description, whenToUse } = definition
           return [{ id, version, name, ...(description ? { description } : {}), ...(whenToUse ? { whenToUse } : {}) }]
         })
       }),
       read: async (id, version) => {
         const item = skills.find(skill => skill.id === id)
-        if (item?.definition.kind !== 'skill') throw new CoreError('GRANT_DENIED', 'This skill is unavailable.')
+        if (item?.definition.kind !== 'skill' || !version) throw new CoreError('GRANT_DENIED', 'This skill is unavailable.')
         await markLoaded(id, version)
         return structuredClone(item.definition)
       },
@@ -329,7 +384,7 @@ export class CapabilityLibrary {
       if (!match) throw new CoreError('GRANT_DENIED', 'Choose a currently authorized MCP service.')
       await markLoaded(match.id)
     }
-    return { instructions, bindings, available, selected, skills: skillLibrary, statuses: initial.statuses, loaded: items,
+    return { lifecycle, instructions, bindings, available, selected, skills: skillLibrary, statuses: initial.statuses, loaded: items,
       turnId: turn.turnId, revalidate, recordLoaded }
   }
 
@@ -355,19 +410,20 @@ export class CapabilityLibrary {
         const planned = request ? await this.plan(tx, request) : undefined
         const visible = new Set(planned?.statuses.filter(status => status.discoverable).map(status => status.id))
         const items = planned ? planned.catalog.filter(item => item.definition.kind !== 'bundle' && visible.has(item.id))
-          : await this.catalog(tx)
+          : (await this.catalog(tx)).map(({ scopeChanges: _changes, ...item }) => item)
         if (summaryOnly) return { items: items.map(({ id, name, revision, definition, approved }) =>
           ({ id, name, revision, kind: definition.kind, approved })) }
         if (!planned) return { items }
         const { context } = planned
         const turn = last && (!context.turnId || context.turnId === last.turnId) && last.environmentId === context.environmentId
+          && (!last.generation || last.generation === context.generation) && (!last.sessionId || last.sessionId === context.sessionId)
           && canonicalJson([last.workspaceIds, last.projectIds]) === canonicalJson([context.workspaceIds, context.projectIds])
           ? last : undefined
         const records = new Map(turn?.items.map(item => [item.id, item]))
         const statuses = planned.statuses.map(status => {
           const recorded = records.get(status.id)
           const { loaded: wouldLoad, reason, demand, ...state } = status
-          if (!turn || !recorded || recorded.version !== authorizationVersion(status)) {
+          if (!turn || !recorded || !status.discoverable || recorded.version !== planned.versions.get(status.id)) {
             return { ...state, wouldLoad, loaded: false, ...(reason ? { reason } : {}), ...(demand ? { demand } : {}) }
           }
           return { ...state, wouldLoad, loaded: recorded.loaded, turnId: turn.turnId,
@@ -393,12 +449,15 @@ export class CapabilityLibrary {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The command ID has different capability input.')
         return prior.result
       }
-      const current = create ? undefined : await tx.get<Capability>('capability-definition', id as string)
+      const stored = create ? undefined : await tx.get<StoredCapability>('capability-definition', id as string)
+      const current: StoredCapability | undefined = stored && { ...stored }
+      if (current) delete current.scopeChanges
       if (!create && !current) throw new CoreError('NOT_FOUND', 'This capability was deleted.')
       if ((current?.revision ?? 0) !== expectedRevision) {
         throw new CoreError('CAPABILITY_REVISION_CONFLICT', 'The capability changed. Reload it before saving.')
       }
       let result: Receipt['result']
+      let change: ScopeChange | undefined
       if (action === 'capability-save') {
         const definition = definitionOf(payload.definition)
         if (definition.kind === 'bundle') {
@@ -433,6 +492,7 @@ export class CapabilityLibrary {
           if (enabled) selected.push(workItemId)
           if (selected.length > bindingLimit) throw new CoreError('CAPABILITY_BUDGET', 'This capability has too many selected work items.')
           result.selectedWorkItemIds = selected
+          change = { revision: result.revision, workItemId }
         } else if (action === 'capability-policy') {
           const policy = policyOf(payload.policy)
           if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to enable the capability policy.')
@@ -448,6 +508,11 @@ export class CapabilityLibrary {
           if (payload.enabled) next.push(policy)
           if (next.length > 32) throw new CoreError('CAPABILITY_BUDGET', 'A capability can have at most 32 policies.')
           result.policies = next
+          // A work-level task policy changes the allow-list for every other work item as well.
+          if (policy.level !== 'work' || policy.mode !== 'task' && !current?.policies?.some(previous =>
+            previous.level === 'work' && previous.targetId === policy.targetId && previous.mode === 'task')) {
+            change = { revision: result.revision, policy }
+          }
         } else {
           const scope = scopeOf(payload.scope)
           if (typeof payload.enabled !== 'boolean') throw new CoreError('INVALID_INPUT', 'Choose whether to bind the capability.')
@@ -458,12 +523,14 @@ export class CapabilityLibrary {
           const key = canonicalJson(scope)
           result.bindings = result.bindings.filter(binding => canonicalJson(binding) !== key)
           if (payload.enabled) result.bindings.push(scope)
+          change = { revision: result.revision, binding: scope }
           if (result.bindings.length > bindingLimit) throw new CoreError('CAPABILITY_BUDGET', 'This capability has too many bindings.')
         }
       }
       if (!('deleted' in result)) {
         if (create) await tx.insert('capability-definition', result.id, result)
-        else await tx.replace('capability-definition', result.id, result)
+        else await tx.replace('capability-definition', result.id, change
+          ? { ...result, scopeChanges: [change, ...(stored?.scopeChanges ?? [])].slice(0, bindingLimit) } : result)
       }
       await tx.insert('capability-command', commandId, { fingerprint, result } satisfies Receipt)
       return result

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { CoreError, Engine, NativeSessions } from '../dist/index.js'
+import { CapabilityLifecycle } from '../dist/capability-lifecycle.js'
 import { skillDiscoveryTools } from '../dist/skill-discovery.js'
 import { SqliteStorage } from '../dist/storage.js'
 
@@ -14,14 +15,43 @@ const body = { instructions: 'Compare the subtotal. See references/check.md.', r
   'references/check.md': 'Compare each line with its signed receipt.', 'scripts/verify.js': 'throw new Error("Never execute this script.")',
 } }
 
-function discover(library, revalidate = async () => {}) {
-  const tools = skillDiscoveryTools({ query: 'Check the invoice.', library, revalidate })
+function discover(library, revalidate = async () => {}, lifecycle) {
+  const tools = skillDiscoveryTools({ query: 'Check the invoice.', library, revalidate, lifecycle })
   return async (name, args = {}, signal = new AbortController().signal) => {
     const tool = tools.find(item => item.name === name)
     assert.ok(tool, `Missing ${name}`)
     return JSON.parse(await tool.execute(args, signal))
   }
 }
+
+test('phase changes and compaction invalidate resource pages, including a read in flight', async () => {
+  const lifecycle = new CapabilityLifecycle({ phase: 'research', budgetTokens: 100 })
+  let interrupt = false
+  const library = { list: async () => [summary], read: async () => {
+    if (interrupt) lifecycle.rebuild()
+    return { ...body, instructions: 'Read the invoices. '.repeat(500) }
+  } }
+  const call = discover(library, async () => {}, lifecycle)
+  const name = summary.name
+  const path = 'references/check.md'
+  await call('list_skills')
+  const page = await call('read_skill', { name })
+  assert.ok(page.truncated)
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 300)
+  assert.equal((await call('read_skill_resource', { name, path })).text, body.resources[path])
+  lifecycle.enterPhase('verification')
+  assert.deepEqual(lifecycle.snapshot().references, [name])
+  await assert.rejects(call('read_skill_resource', { name, path }), { code: 'GRANT_DENIED' })
+  await call('list_skills')
+  await assert.rejects(call('read_skill', { name, offset: String(page.nextOffset) }), { code: 'INVALID_INPUT' })
+  interrupt = true
+  await assert.rejects(call('read_skill', { name }), { code: 'STALE_ASSIGNMENT' })
+  assert.deepEqual(lifecycle.snapshot().active, [])
+  await assert.rejects(call('read_skill_resource', { name, path }), { code: 'GRANT_DENIED' })
+  const tiny = discover(library, async () => {}, new CapabilityLifecycle({ budgetTokens: 1 }))
+  await assert.rejects(tiny('list_skills'), { code: 'CAPABILITY_BUDGET' })
+  await assert.rejects(tiny('read_skill', { name }), { code: 'GRANT_DENIED' })
+})
 
 test('the native Worker sees identical initial requests with one or hundreds of unrelated skills', { timeout: 30_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-skill-window-'))

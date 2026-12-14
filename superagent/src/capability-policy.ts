@@ -1,4 +1,5 @@
 import { estimateContextTokens } from './context-window.js'
+import type { CapabilityLifetime } from './capability-lifecycle.js'
 import { CoreError, identifier } from './model.js'
 import type { WorkerMcpConfig } from './worker-mcp-tool.js'
 
@@ -8,12 +9,11 @@ export interface CapabilityScope {
   environmentId?: string
 }
 
-export interface CapabilityRuntimeScope extends CapabilityScope {
+export interface CapabilityRuntimeScope extends CapabilityScope, CapabilityLifetime {
   workspaceIds?: readonly string[]
   projectIds?: readonly string[]
   environmentKind?: 'local' | 'remote'
   turnId?: string
-  budgetTokens?: number
   /** Supplied only by the Host from an explicit user action. */
   userSelectedIds?: readonly string[]
   requestedIds?: readonly string[]
@@ -87,6 +87,20 @@ function applies(policy: CapabilityPolicy, context: CapabilityContext) {
     case 'role': return policy.targetId === context.role
     case 'work': return policy.targetId === context.workItemId
   }
+}
+
+export type ScopeChange = { revision: number } & ({ binding: CapabilityScope } | { workItemId: string } | { policy: CapabilityPolicy })
+
+/** Walk back only consecutive edits known to affect a different scope. Unknown revisions invalidate the handle. */
+export function authorizationRevision(revision: number, changes: readonly ScopeChange[], context: CapabilityContext) {
+  for (const change of changes) {
+    if (change.revision !== revision) break
+    if ('binding' in change && matches(change.binding, context)) break
+    if ('workItemId' in change && change.workItemId === context.workItemId) break
+    if ('policy' in change && applies(change.policy, context)) break
+    revision--
+  }
+  return revision
 }
 
 function evaluate(item: Capability, context: CapabilityContext) {

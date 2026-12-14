@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { contextOffset, contextPage, contextSummary } from './context-evidence.js'
+import { bindRecall, type RecallScore } from './context-recall.js'
 import type { Assignment, ReadyReport } from './execution.js'
 import type { MainBinding, MainSessionLink } from './main-conversation.js'
 import { CoreError, identifier, type Work } from './model.js'
@@ -24,7 +25,7 @@ export const projectIndexFields = {
 type Endpoint = keyof typeof projectIndexFields
 type MainReader = { role: 'main'; sessionId: string; conversationId?: string; generation?: number | undefined
   workspace?: WorkspaceSnapshot | undefined; messageId?: string | undefined }
-type WorkerReader = { role: 'worker'; ticketId: string; assignmentId: string; sessionId: string }
+type WorkerReader = { role: 'worker'; ticketId: string; assignmentId: string; sessionId: string; generation?: string }
 type RouterReader = { role: 'router'; routerSessionId: string; sessionId: string; generation: number; workBriefId: string }
 export type ProjectReader = MainReader | WorkerReader | RouterReader
 export type ProjectIndexScope = { kind: 'global' } | { kind: 'workspace'; workspaceId: string } | { kind: 'project'; projectId: string }
@@ -87,22 +88,31 @@ export async function memoryWorkIn(tx: AsyncTx, workItemId: string) {
   return { ticketId: link.ticketId, brief }
 }
 
-export async function memoryWorkerIn(tx: AsyncTx, reader: WorkerReader) {
+export async function currentWorkerIn(tx: AsyncTx, reader: Omit<WorkerReader, 'role'>) {
   identifier(reader.ticketId, 'ticketId')
   identifier(reader.assignmentId, 'assignmentId')
   identifier(reader.sessionId, 'sessionId')
   const assignment = await tx.get<Assignment>('assignment', reader.ticketId)
   const ticket = await tx.get<Work['ticket']>('ticket', reader.ticketId)
-  const index = await tx.get<WorkLink>('work-ticket', reader.ticketId)
   if (!assignment || assignment.id !== reader.assignmentId || assignment.sessionId !== reader.sessionId
     || assignment.state !== 'running' || assignment.ticketId !== undefined && assignment.ticketId !== reader.ticketId
+    || reader.generation !== undefined && assignment.generation !== reader.generation
     || !ticket || ticket.instanceId !== tx.instanceId || ticket.id !== reader.ticketId || ticket.state !== 'open'
-    || ticket.constraint || !index?.workItemId || index.ticketId !== undefined && index.ticketId !== reader.ticketId) throw denied()
+    || ticket.constraint) throw denied()
+  return { ticket, assignment }
+}
+
+export async function memoryWorkerIn(tx: AsyncTx, reader: WorkerReader) {
+  const { ticket, assignment } = await currentWorkerIn(tx, reader)
+  const index = await tx.get<WorkLink>('work-ticket', reader.ticketId)
+  if (!index?.workItemId || index.ticketId !== undefined && index.ticketId !== reader.ticketId) throw denied()
   const { ticketId, brief } = await memoryWorkIn(tx, index.workItemId)
   if (ticketId !== reader.ticketId || index.workBriefId !== brief.id) throw denied()
   const access = await tx.get<{ enabled: boolean; revision: number }>('product-memory-access', index.workItemId)
   if (!access?.enabled) throw denied()
-  return { workItemId: index.workItemId, accessRevision: access.revision, brief }
+  return { workItemId: index.workItemId, accessRevision: access.revision, brief,
+    version: digest([reader.ticketId, assignment.id, assignment.sessionId, assignment.generation ?? null,
+      ticket.directionVersion ?? 0, access.revision]) }
 }
 
 async function registered(tx: AsyncTx, kind: 'workspace' | 'project', id: unknown) {
@@ -126,25 +136,29 @@ async function accessIn(tx: AsyncTx, identity: unknown, personal: boolean, works
   return { scopes, owner, version: digest([tx.instanceId, identity, scopes, workspace?.revision ?? null, project?.revision ?? null]) }
 }
 
+export async function memoryMainReaderIn(tx: AsyncTx, reader: MainReader) {
+  identifier(reader.sessionId, 'sessionId')
+  const state = await memoryMainIn(tx, reader.conversationId)
+  if (state.mainSessionId !== reader.sessionId || reader.generation !== undefined && state.generation !== reader.generation) throw denied()
+  if (reader.messageId === undefined) return { state, workspace: reader.workspace }
+  identifier(reader.messageId, 'messageId')
+  const prefix = mainPrefix(reader.conversationId ?? 'main')
+  const link = await tx.get<{ commandKey: string }>('main-message-command', prefix + reader.messageId)
+  if (!link || state.activeCommand !== link.commandKey) throw denied()
+  const command = await tx.get<{ messageId: string; status: string; workspace?: WorkspaceSnapshot }>(
+    'main-command', prefix + link.commandKey)
+  if (!command || command.messageId !== reader.messageId || command.status !== 'running') throw denied()
+  return { state, workspace: command.workspace }
+}
+
 async function roleAccess(tx: AsyncTx, reader: ProjectReader) {
   identifier(reader.sessionId, 'sessionId')
   let workspace: WorkspaceSnapshot | undefined
-  let revision = 0
+  let revision: number | string
   if (reader.role === 'main') {
-    const state = await memoryMainIn(tx, reader.conversationId)
-    if (state.mainSessionId !== reader.sessionId || reader.generation !== undefined && state.generation !== reader.generation) throw denied()
-    workspace = reader.workspace
-    if (reader.messageId !== undefined) {
-      identifier(reader.messageId, 'messageId')
-      const prefix = mainPrefix(reader.conversationId ?? 'main')
-      const link = await tx.get<{ commandKey: string }>('main-message-command', prefix + reader.messageId)
-      if (!link || state.activeCommand !== link.commandKey) throw denied()
-      const command = await tx.get<{ messageId: string; status: string; workspace?: WorkspaceSnapshot }>(
-        'main-command', prefix + link.commandKey)
-      if (!command || command.messageId !== reader.messageId || command.status !== 'running') throw denied()
-      workspace = command.workspace
-    }
-    revision = state.generation ?? 0
+    const access = await memoryMainReaderIn(tx, reader)
+    workspace = access.workspace
+    revision = access.state.generation ?? 0
   } else if (reader.role === 'router') {
     identifier(reader.routerSessionId, 'routerSessionId')
     identifier(reader.workBriefId, 'workBriefId')
@@ -159,7 +173,7 @@ async function roleAccess(tx: AsyncTx, reader: ProjectReader) {
   } else if (reader.role === 'worker') {
     const access = await memoryWorkerIn(tx, reader)
     workspace = access.brief.workspace
-    revision = access.accessRevision
+    revision = access.version
   } else throw denied()
   if (workspace && (workspace.instanceId !== tx.instanceId || !workspace.workspaceId || !workspace.projectId || !workspace.environmentId)) throw denied()
   const identity = [reader.role, reader.sessionId, revision, reader.role === 'worker' ? reader.assignmentId : null,
@@ -321,7 +335,7 @@ function metadata(fact: Fact, access: Access, shared: boolean) {
 }
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase()
-async function queryIn(tx: AsyncTx, access: Access, input: Payload) {
+async function queryIn(tx: AsyncTx, access: Access, input: Payload, recall?: RecallScore) {
   const { after, query = '', limit = 5, workItemId, scope } = input
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20
     || typeof query !== 'string' || Buffer.byteLength(query) > 256
@@ -356,7 +370,8 @@ async function queryIn(tx: AsyncTx, access: Access, input: Payload) {
         const searchable = evidence ? normalize([fact.text, evidence.summary, evidence.evidence,
           ...evidence.artifacts.map(artifact => artifact.path)].join('\n')) : text
         if (!terms.every(term => searchable.includes(term))) continue
-        const score = !phrase ? 0 : text === phrase ? 3 : text.startsWith(phrase) ? 2 : text.includes(phrase) ? 1 : 0
+        const score = recall ? recall(searchable) : !phrase ? 0 : text === phrase ? 3 : text.startsWith(phrase) ? 2 : text.includes(phrase) ? 1 : 0
+        if (recall && !score) continue
         results.push({ ...metadata(fact, access, visible === 'shared'), summary: contextSummary(fact.text), score })
       }
       if (!page.cursor?.startsWith(prefix)) break
@@ -424,9 +439,14 @@ export class ProjectIndex {
         parameters: { query: { type: 'string' }, scope: { type: 'string' }, kind: { type: 'string' },
           workItemId: { type: 'string' }, limit: { type: 'number' }, after: { type: 'string' } },
         execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await this.query(reader, args)) } },
-      { name: 'read_project_index', description: 'Read a published fact and its authorized work evidence. Use the page cursor as after. Work references confer no execution rights.',
+      bindRecall({ name: 'read_project_index', description: 'Read a published fact and its authorized work evidence. Use the page cursor as after. Work references confer no execution rights.',
         parameters: { id: { type: 'string', required: true }, after: { type: 'string' }, maxBytes: { type: 'number' } },
         execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await this.read(reader, args)) } },
+      reader, score => this.storage.transaction(this.instanceId, async tx => {
+        const page = await queryIn(tx, await roleAccess(tx, reader), { limit: 8 }, score)
+        return page.items.map(item => ({ id: item.id, scope: item.scope.kind, revision: item.revision,
+          snippet: item.summary, score: item.score }))
+      })),
     ]
   }
 }

@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
 import { createProductHost, Engine } from '../dist/index.js'
+import { CapabilityLifecycle } from '../dist/capability-lifecycle.js'
 import { workerMcpDiscoveryTools } from '../dist/mcp-discovery.js'
 import { CoreError } from '../dist/model.js'
 import { SqliteStorage } from '../dist/storage.js'
@@ -129,6 +130,44 @@ test('only described tools become active, with a credential-safe paged catalog a
   assert.equal(records.at(-1).output.requestId, call.requestId)
   assert.doesNotMatch(JSON.stringify([call, records]), /order-44|receiptNumber|mock-discovery-credential/u)
   assert.ok(server.authenticated.every(Boolean))
+})
+
+test('a phase boundary keeps a frequently called MCP tool, releases the rest and requires a fresh search', async t => {
+  const { bindings, create, server } = await fixture(t)
+  const lifecycle = new CapabilityLifecycle({ phase: 'research', generation: work.generation, budgetTokens: 1000 })
+  const tools = create(bindings, { lifecycle })
+  const run = (name, args = {}) => tools.find(tool => tool.name === name).execute(args, new AbortController().signal)
+  const search = async () => JSON.parse(await run('mcp_search')).tools
+  const [cold, hot] = await search()
+  for (const { handle } of [cold, hot]) await run('mcp_describe', { handle })
+  for (let n = 0; n < 2; n++) await run('mcp_call', { handle: hot.handle, input })
+  lifecycle.used('run_shell')
+  assert.deepEqual(JSON.parse(await run('mcp_list_active')).tools.map(item => item.handle), [hot.handle])
+  await assert.rejects(run('mcp_call', { handle: cold.handle, input: '{}' }), { code: 'MCP_TOOL_STALE' })
+  assert.notEqual((await search())[0].handle, cold.handle)
+  lifecycle.rebuild()
+  assert.deepEqual(JSON.parse(await run('mcp_list_active')).tools, [])
+  await assert.rejects(run('mcp_call', { handle: hot.handle, input }), { code: 'MCP_TOOL_STALE' })
+  assert.equal(server.calls.length, 2)
+})
+
+test('removing a different work grant leaves the selected MCP tool usable until its own grant changes', async t => {
+  const { tx, resource, runtime, create, server } = await fixture(t)
+  const other = { ...resource.grants[0], id: 'other', scope: { ...resource.grants[0].scope, workItemId: 'other' } }
+  await tx(transaction => transaction.replace('resource-credential', resource.id, { ...resource, revision: 2, grants: [...resource.grants, other] }))
+  const turn = await runtime({ phase: 'research', generation: work.generation })
+  const tools = create(turn.available, { lifecycle: turn.lifecycle, selected: turn.selected })
+  const run = (name, args = {}) => tools.find(tool => tool.name === name).execute(args, new AbortController().signal)
+  const { handle } = JSON.parse(await run('mcp_search', { query: 'payment' })).tools[0]
+  await run('mcp_describe', { handle })
+  await tx(transaction => transaction.replace('resource-credential', resource.id, { ...resource, revision: 3 }))
+  await turn.lifecycle.beforeStep()
+  assert.equal(await run('mcp_call', { handle, input }), 'Receipt verified')
+  await tx(transaction => transaction.replace('resource-credential', resource.id, { ...resource, revision: 4, grants: [] }))
+  await turn.lifecycle.beforeStep()
+  assert.deepEqual(turn.lifecycle.snapshot().active, [])
+  await assert.rejects(run('mcp_call', { handle, input }), { code: 'MCP_TOOL_STALE' })
+  assert.equal(server.calls.length, 1)
 })
 
 test('describe awaits activation of the original library binding and leaves a rejected selection inactive', async t => {
