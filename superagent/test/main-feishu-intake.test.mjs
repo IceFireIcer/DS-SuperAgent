@@ -44,14 +44,17 @@ test('an addressed Feishu request enters Main while discussion and bot messages 
     createTime: '1700000000000', updateTime: '1700000000000', mentionIds: ['bot'], ...overrides })
   const receipt = await source.receive(event('1', 'om_request'))
   assert.equal(receipt.status, 'recorded')
+  assert.deepEqual([receipt.intake.decision, receipt.intake.route, receipt.intake.evidence.addressing], ['explicit', 'main', 'mention'])
   assert.equal((await engine.listTickets()).items.length, 0)
   assert.equal((await engine.getMainSources({ instanceId: 'private' })).items.length, 1)
   assert.equal((await engine.getMainSources({ instanceId: 'private' })).items[0].threadId,
     'feishu:tenant:group:message:om_request')
   assert.equal((await source.receive(event('1', 'om_request'))).reason, 'SOURCE_REPLAY')
-  await source.receive(event('2', 'om_ambient', { mentionIds: [] }))
+  const ambient = await source.receive(event('2', 'om_ambient', { mentionIds: [] }))
+  assert.deepEqual([ambient.intake.decision, ambient.intake.reason, ambient.intake.route], ['background', 'AMBIENT', 'background'])
   await source.receive(event('3', 'om_bot', { senderId: 'bot', senderKind: 'bot' }))
-  await source.receive(event('4', 'om_other', { senderId: 'bob' }))
+  const denied = await source.receive(event('4', 'om_other', { senderId: 'bob' }))
+  assert.deepEqual([denied.intake.decision, denied.intake.reason, denied.intake.route], ['ignore', 'ACTOR_NOT_ALLOWED', 'none'])
   await source.receive(event('5', 'om_unrelated_reply', { rootId: 'om_unrelated_root', mentionIds: [] }))
   assert.equal((await engine.getMainSources({ instanceId: 'private' })).items.length, 1)
   for (let index = 0; index < 8; index++) await engine.effects.drain()
@@ -60,6 +63,7 @@ test('an addressed Feishu request enters Main while discussion and bot messages 
   assert.equal(page.messages.find(message => message.source?.eventId === receipt.eventId)?.source.kind, 'feishu',
     JSON.stringify({ messages: page.messages, sources: page.sources, turns }))
   assert.match(turns[0], /^\[Feishu request\]/u)
+  assert.equal(turns.length, 1)
   assert.equal((await engine.listTickets()).items.length, 0, 'Main text must not create a Router Ticket')
 })
 
@@ -220,6 +224,7 @@ test('an unknown Main reply keeps its UUID after restart and does not resend und
 test('the Feishu runtime polls a native discussion into the same Main and stops cleanly', { timeout: 20000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-main-feishu-runtime-'))
   let storage, native, sessions, runtime, engine, environment
+  let assessments = 0
   t.after(async () => {
     await runtime?.stop()
     await engine?.effects.stop()
@@ -247,28 +252,47 @@ test('the Feishu runtime polls a native discussion into the same Main and stops 
     if (path === '/open-apis/tenant/v2/tenant/query') return json({ tenant: { tenant_key: 'tenant' } })
     if (path === '/open-apis/im/v1/chats/group') return json({ chat_mode: 'group' })
     if (path === '/open-apis/im/v1/chats/group/members') return json({ items: [{ member_id: 'alice', member_id_type: 'open_id' }], has_more: false })
-    if (path === '/open-apis/im/v1/messages') return json({ items: [{ message_id: 'om_request', chat_id: 'group', msg_type: 'text',
+    if (path === '/open-apis/im/v1/messages') {
+      const request = { message_id: 'om_request', chat_id: 'group', msg_type: 'text',
       create_time: '1700000000000', update_time: '1700000000000', sender: { id: 'alice', id_type: 'open_id', sender_type: 'user' },
-      mentions: [{ id: 'ou_bot' }], body: { content: '{"text":"Please investigate this."}' } }], has_more: false })
+        mentions: [{ id: 'ou_bot' }], body: { content: '{"text":"Please investigate this."}' } }
+      return json({ items: [request,
+        { ...request, message_id: 'om_context', mentions: [], body: { content: '{"text":"Discuss this later."}' } },
+        { ...request, message_id: 'om_denied', sender: { ...request.sender, id: 'bob' } },
+        { ...request, message_id: 'om_unknown', update_time: undefined },
+        { ...request, message_id: 'om_echo', sender: { id: 'ou_bot', sender_type: 'app' } },
+      ], has_more: false })
+    }
     throw new Error(`Unexpected Feishu fixture request: ${path}`)
   }
   runtime = new core.FeishuRuntime({ storage, instanceId: 'private', tenantKey: 'tenant', chatIds: ['group'],
     actorId: 'receiver', selfActorIds: ['ou_bot'], allowedActorIds: ['receiver'], mainIntake: true,
-    intake: { mode: 'auto', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 5000,
-      allowedRequesterIds: ['alice'], allowedBotActorIds: [], rules: [] },
+    intake: { mode: 'observe', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 5000,
+      allowedRequesterIds: ['alice'], allowedBotActorIds: [],
+      rules: [{ id: 'group-context', actorKinds: ['human'], addressing: ['ambient'], mode: 'inferred' }],
+      assess: async () => { assessments++; return [] } },
     api: { appId: 'cli_test', appSecret: 'fictional-secret', fetch }, intervalMs: 1000 })
   engine = new core.Engine(storage, 'private', runtime.sourceBinding, {}, sessions, [environment], {}, {}, {}, { channel: runtime.channel })
   runtime.bind(engine)
   await engine.openMain({ instanceId: 'private' })
   engine.effects.start()
   await runtime.start()
-  for (let attempt = 0; attempt < 40 && (await engine.getMainSources({ instanceId: 'private' })).items.length === 0; attempt++) {
+  for (let attempt = 0; attempt < 80 && runtime.health().passes === 0; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   const page = await engine.getMainSources({ instanceId: 'private' })
   assert.equal(page.items.length, 1)
   assert.equal(page.items[0].threadId, 'feishu:tenant:group:message:om_request')
   assert.equal(page.items[0].authorId, 'alice')
+  assert.deepEqual([page.items[0].intake.route, page.items[0].intake.evidence.mode], ['main', 'observe'])
+  const history = async id => (await engine.getSourceHistory({ threadId: `feishu:tenant:group:message:${id}`, objectId: `message:${id}` })).items
+  const candidate = (await history('om_context'))[0].intake
+  assert.deepEqual([candidate.decision, candidate.route, candidate.routeReason], ['candidate', 'background', 'OBSERVE_ONLY'])
+  assert.deepEqual(candidate.evidence.matchedRules, ['group-context'])
+  assert.equal((await history('om_denied'))[0].intake.reason, 'ACTOR_NOT_ALLOWED')
+  assert.equal((await history('om_unknown'))[0].intake.reason, 'SOURCE_VERSION_UNVERIFIED')
+  assert.deepEqual(await history('om_echo'), [])
+  assert.equal(assessments, 0)
   assert.equal((await engine.listTickets()).items.length, 0)
   assert.ok(runtime.health().passes >= 1)
   await runtime.stop()
@@ -352,7 +376,7 @@ test('Main delegates a Feishu discussion and the original thread receives the bo
   assert.equal(ticketless.items.length, 0, JSON.stringify(ticketless.items))
   assert.deepEqual(sources.items[0].deliveries.map(delivery => [delivery.purpose, delivery.state, delivery.destination.eventId]),
     [['result', 'sent', 'message:om_work'], ['acknowledgement', 'sent', 'message:om_work']])
-  await source.receive({ eventId: 'feishu-follow', cursor: '2', tenantKey: 'tenant', chatId: 'group',
+  const follow = await source.receive({ eventId: 'feishu-follow', cursor: '2', tenantKey: 'tenant', chatId: 'group',
     chatType: 'group', rootId: 'om_work', messageId: 'om_follow', senderId: 'alice', senderKind: 'human',
     mentionIds: ['ou_bot'], text: 'Need approval before continuing.', createTime: '1700000001000', updateTime: '1700000001000' })
   assert.equal((await desktop.getMainSources({ instanceId: 'private' })).items.length, 1,
@@ -360,6 +384,7 @@ test('Main delegates a Feishu discussion and the original thread receives the bo
   assert.equal((await desktop.listTickets()).items.length, 1)
   for (let index = 0; index < 8; index++) { await feishu.effects.drain(); await desktop.effects.drain() }
   const ticketId = (await desktop.listTickets()).items[0].ticket.id
+  assert.deepEqual([follow.intake.route, follow.intake.evidence.ticketIds], ['existing-work', [ticketId]])
   const waiting = await desktop.conversation(ticketId)
   assert.equal(waiting.status, 'waiting-human')
   assert.equal(waiting.attention.destination.actorId, 'alice')
@@ -367,9 +392,11 @@ test('Main delegates a Feishu discussion and the original thread receives the bo
     chatType: 'group', rootId: 'om_work', messageId: 'om_other_answer', senderId: 'bob', senderKind: 'human',
     text: 'Yes', createTime: '1700000002000', updateTime: '1700000002000' })
   assert.equal((await desktop.conversation(ticketId)).attention.status, 'waiting')
-  await source.receive({ eventId: 'feishu-unrelated-answer', cursor: '4', tenantKey: 'tenant', chatId: 'group',
+  const unrelated = await source.receive({ eventId: 'feishu-unrelated-answer', cursor: '4', tenantKey: 'tenant', chatId: 'group',
     chatType: 'group', rootId: 'om_work', messageId: 'om_unrelated_answer', senderId: 'alice', senderKind: 'human',
     mentionIds: ['ou_bot'], text: 'This reply is not for the question.', createTime: '1700000003000', updateTime: '1700000003000' })
+  assert.deepEqual([unrelated.intake.decision, unrelated.intake.route, unrelated.intake.routeReason],
+    ['explicit', 'background', 'WAITING_ATTENTION'])
   assert.equal((await desktop.conversation(ticketId)).attention.status, 'waiting',
     'a same-sender group reply cannot answer a question without its exact question code')
   assert.equal((await desktop.getMainSources({ instanceId: 'private' })).items.length, 1,
@@ -381,9 +408,11 @@ test('Main delegates a Feishu discussion and the original thread receives the bo
     chatType: 'group', rootId: 'om_work', messageId: 'om_wrong_code', senderId: 'alice', senderKind: 'human',
     text: 'Q-0000000000000000: Yes', createTime: '1700000004000', updateTime: '1700000004000' })
   assert.equal((await desktop.conversation(ticketId)).attention.status, 'waiting')
-  await source.receive({ eventId: 'feishu-owner-answer', cursor: '6', tenantKey: 'tenant', chatId: 'group',
+  const answer = await source.receive({ eventId: 'feishu-owner-answer', cursor: '6', tenantKey: 'tenant', chatId: 'group',
     chatType: 'group', rootId: 'om_work', messageId: 'om_owner_answer', senderId: 'alice', senderKind: 'human',
     text: `Q-${code}: Yes`, createTime: '1700000005000', updateTime: '1700000005000' })
+  assert.deepEqual([answer.intake.reason, answer.intake.route, answer.intake.evidence.ticketIds],
+    ['ATTENTION_ANSWER', 'existing-work', [ticketId]])
   for (let index = 0; index < 8; index++) { await feishu.effects.drain(); await desktop.effects.drain() }
   const answered = await desktop.conversation(ticketId)
   assert.equal(answered.attention.answeredBy, 'alice')

@@ -15,6 +15,7 @@ import { ProductPresetSettings, PRODUCT_PRESET_CSS } from './product-presets.js'
 import { ProductCredentialSettings, PRODUCT_CREDENTIAL_CSS } from './product-credentials.js'
 import { ChatSecrets, CHAT_SECRET_CSS } from './chat-secrets.js'
 import { ProductMemorySettings, PRODUCT_MEMORY_CSS } from './product-memory.js'
+import { ProductWorkspacesSettings } from './product-workspaces.js'
 import { ProductSupervisionSettings, PRODUCT_SUPERVISION_CSS } from './product-supervision.js'
 import { FolderMenu, FOLDER_CSS } from './folder-menu.js'
 import { MENU_TRIGGER_CSS } from './anchored-menu.js'
@@ -1988,6 +1989,7 @@ export function applyProduct(ctx) {
                 h('time', null, new Date(use.createdAt).toLocaleString()))) : h('p', { className: 'bt-main-status' }, t('No role turn has recorded a configuration version yet.')))) : loadingSettings
     const providers = h(ProviderSettingsPage, {
       instanceId: binding.instanceId,
+      roleRevision: snapshot?.revision,
       call: productCall,
       roles: snapshot ? roleRows.map(([id, label]) => ({ id, label, model: snapshot.roles[id]?.model })) : [],
       onChanged: () => { void load({ preserve: draft !== null }) },
@@ -2004,7 +2006,9 @@ export function applyProduct(ctx) {
               label: t('Instance default directory'), actions: directoryActions(binding),
               run: promise => void Promise.resolve(promise).catch(failure =>
                 view.set(current => ({ ...current, directoryError: failure.message }))),
-              onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy }))) : null),
+              onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy }))) : null,
+        !viewState.connection?.connected && viewState.directoryOptions ? h(ProductWorkspacesSettings, { ...pageProps,
+          directories: viewState.directoryOptions.directories, defaultDirectory: viewState.directoryOptions.default }) : null),
       appearance: h(AppearanceSettings, { ctx }),
       providers,
       'built-in-plugins': h(BuiltinPluginSettings, pageProps),

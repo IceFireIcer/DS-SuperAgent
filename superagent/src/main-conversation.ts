@@ -1,3 +1,4 @@
+import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AdmittedPromptContentPart, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -375,6 +376,15 @@ export class MainConversation {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Main conversation is outside the authorized Instance.')
     }
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The Main conversation is closed.')
+  }
+
+  private mainEvidence(binding: MainBinding) {
+    return new ContextEvidence(this.storage, this.instanceId).bind({ role: 'main', sessionId: binding.mainSessionId,
+      generation: binding.generation }, async tx => {
+      const current = await tx.get<MainState>('main-state', 'main')
+      return current?.mainId === binding.mainId && current.mainSessionId === binding.mainSessionId
+        && current.generation === binding.generation
+    })
   }
 
   private async state(tx: AsyncTx): Promise<MainState> {
@@ -1409,6 +1419,7 @@ export class MainConversation {
               ...(handoff.attachments ? { attachments: handoff.attachments.map(({ id, name, kind }) => ({ id, name, kind })) } : {}),
             })}`
         const result = await this.sessions!.run({ role: 'main', sessionId: prepared.sessionId, messageId: prepared.turnMessageId, signal,
+          ...(!fromIm ? { evidence: this.mainEvidence(binding) } : {}), phase: 'source',
           timeoutMs: 15_000, requireExisting: !fromIm && prepared.sessionGeneration > 0,
           onForkPrepared: prepareFork,
           text: prompt,
@@ -1538,7 +1549,7 @@ export class MainConversation {
       await this.sessions!.pendingTurn?.(current.mainSessionId)
       const prepared = await this.prepare?.(current.mainSessionId)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
-        requireExisting: current.generation > 0,
+        evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: current.generation > 0,
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
         ...(!priorDelivery.found && command.nativeRequestId ? { source: {
           kind: 'user' as const, rpcId: command.nativeRequestId as SessionRequestId,
@@ -1735,6 +1746,7 @@ export class MainConversation {
               workBriefId: notification.update.workBriefId, summary: notification.update.summary }),
           }
           const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: binding.generation > 0,
+            evidence: this.mainEvidence(binding), phase: 'delivery',
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,

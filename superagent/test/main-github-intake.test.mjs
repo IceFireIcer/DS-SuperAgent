@@ -23,6 +23,7 @@ test('a new GitHub request enters Main exclusively and later events stay on the 
   await mkdir(workspace)
   let storage, native, sessions, desktop, github
   const deliveries = []
+  let assessments = 0
   t.after(async () => {
     const disposers = [
       () => desktop?.effects.stop(), () => github?.effects.stop(), () => desktop?.shutdown(), () => github?.shutdown(),
@@ -34,6 +35,7 @@ test('a new GitHub request enters Main exclusively and later events stay on the 
     if (errors.length) throw new AggregateError(errors, 'Main GitHub intake fixture cleanup failed.')
   })
   native = await nativeContext(join(directory, 'sessions'), function* (options) {
+    if (options.tools?.some(tool => tool.name === 'record_batch_assessment')) assessments++
     const text = lastUserText(options)
     const completed = completedToolCount(options)
     if (options.model === 'main') {
@@ -75,9 +77,17 @@ test('a new GitHub request enters Main exclusively and later events stay on the 
   let sources = await desktop.getMainSources({ instanceId: 'private' })
   assert.equal(sources.items.length, 1)
   assert.equal(sources.items[0].state, 'pending')
+  assert.deepEqual([receipt.intake.decision, receipt.intake.reason, receipt.intake.route, receipt.intake.routeReason],
+    ['explicit', 'ADDRESSED_HUMAN', 'main', 'NEW_REQUEST'])
+  assert.equal(receipt.intake.evidence.handoffId, sources.items[0].id)
+  assert.equal(receipt.intake.evidence.mainId, sources.items[0].mainId)
+  assert.deepEqual(sources.items[0].intake, receipt.intake)
 
   const restartedSource = new core.GitHubSource(storage, 'private', github, config)
   assert.equal((await restartedSource.receive(issue)).eventId, receipt.eventId)
+  const redelivery = await restartedSource.receive({ ...issue, deliveryId: 'issue-redelivered' })
+  assert.equal(redelivery.eventId, receipt.eventId)
+  assert.deepEqual([redelivery.intake.decision, redelivery.intake.reason, redelivery.intake.route], ['ignore', 'SOURCE_REPLAY', 'none'])
   sources = await desktop.getMainSources({ instanceId: 'private' })
   assert.equal(sources.items.length, 1, 'replay and restart must not duplicate the Main handoff')
   assert.equal((await desktop.effects.list()).items.filter(effect => effect.payload.type === 'main-source-handoff').length, 1)
@@ -131,6 +141,16 @@ test('a new GitHub request enters Main exclusively and later events stay on the 
     id: 'check-1', authorId: 'github-actions', authorKind: 'ci', body: 'CI passed.', updatedAt: '2026-11-15T00:02:00Z' }])
   await drain()
   const after = await desktop.getTicketDirection(ticket.ticket.id)
+  const followUp = await github.getSourceReceipt('github:comment-1')
+  const ci = await github.getSourceReceipt('github:ci-1')
+  assert.deepEqual([followUp.intake.decision, followUp.intake.route, followUp.intake.routeReason],
+    ['explicit', 'existing-work', 'WORKER_SUBSCRIPTION'])
+  assert.deepEqual(followUp.intake.evidence.ticketIds, [ticket.ticket.id])
+  assert.equal(followUp.eventId, after.inputs[0].sourceEventId)
+  assert.deepEqual([ci.intake.decision, ci.intake.reason, ci.intake.route], ['background', 'NO_MATCHED_RULE', 'background'])
+  assert.equal(ci.intake.evidence.workerSubscription, true)
+  assert.ok([receipt, redelivery, followUp, ci].every(item => item.intake.classificationCalls === 0))
+  assert.equal(assessments, 0, 'Main and Worker turns are independent of batch assessment calls')
   assert.equal((await desktop.listTickets()).items.length, 1)
   assert.equal(after.directionVersion, before.directionVersion + 1)
   assert.equal(after.inputs.length, 1)
@@ -150,9 +170,10 @@ test('a new GitHub request enters Main exclusively and later events stay on the 
 
   await github.addThreadSubscription({ commandId: 'context-only-github', ticketId: ticket.ticket.id,
     threadId: 'github:acme/repo#8', mode: 'context', reason: 'This discussion is background only.' })
-  await source.receive({ deliveryId: 'context-thread-request', cursor: '4', repo: 'acme/repo', kind: 'issue', action: 'created',
+  const separate = await source.receive({ deliveryId: 'context-thread-request', cursor: '4', repo: 'acme/repo', kind: 'issue', action: 'created',
     number: 8, id: 'issue-8', authorId: 'alice', title: 'Separate request', body: 'Handle this as new authorized work.',
     updatedAt: '2026-11-15T00:03:00Z' })
+  assert.deepEqual([separate.intake.route, separate.intake.evidence.workerSubscription], ['main', false])
   assert.equal((await desktop.getMainSources({ instanceId: 'private' })).items.length, 2,
     'a context-only Thread cannot absorb a new human request')
   assert.equal((await desktop.listTickets()).items.length, 1, 'the context-only request remains a Main handoff')
@@ -203,13 +224,18 @@ test('pending Main handoffs recheck native currentness and authorization before 
   const source = new core.GitHubSource(storage, 'private', github, { owner: 'acme', repo: 'repo', mainIntake: true })
   await source.receive({ deliveryId: 'stale-created', cursor: '1', repo: 'acme/repo', kind: 'issue', action: 'created', number: 9,
     id: 'issue-9', authorId: 'alice', title: 'Old request', body: 'Old body.', updatedAt: '2026-11-15T01:00:00Z' })
-  await source.receive({ deliveryId: 'stale-edited', cursor: '2', repo: 'acme/repo', kind: 'issue', action: 'edited', number: 9,
+  const latest = await source.receive({ deliveryId: 'stale-edited', cursor: '2', repo: 'acme/repo', kind: 'issue', action: 'edited', number: 9,
     id: 'issue-9', authorId: 'alice', title: 'Current request', body: 'Current body.', updatedAt: '2026-11-15T01:01:00Z' })
+  const stale = await source.receive({ deliveryId: 'late-edit', cursor: '1', repo: 'acme/repo', kind: 'issue', action: 'edited', number: 9,
+    id: 'issue-9', authorId: 'alice', body: 'Superseded body.', updatedAt: '2026-11-15T01:00:01Z' })
+  assert.deepEqual([stale.intake.decision, stale.intake.reason, stale.intake.evidence.currentEventId],
+    ['ignore', 'SOURCE_NOT_CURRENT', latest.eventId])
   await source.receive({ deliveryId: 'stale-deleted-created', cursor: '3', repo: 'acme/repo', kind: 'issue', action: 'created', number: 10,
     id: 'issue-10', authorId: 'alice', title: 'Deleted request', body: 'Delete before Main.', updatedAt: '2026-11-15T01:02:00Z' })
-  await source.receive({ deliveryId: 'stale-deleted', cursor: '4', repo: 'acme/repo', kind: 'issue', action: 'deleted', number: 10,
+  const removed = await source.receive({ deliveryId: 'stale-deleted', cursor: '4', repo: 'acme/repo', kind: 'issue', action: 'deleted', number: 10,
     id: 'issue-10', authorId: 'alice', updatedAt: '2026-11-15T01:03:00Z',
     deletionEvidence: 'GitHub deleted issue 10.' })
+  assert.deepEqual([removed.intake.reason, removed.intake.route, removed.intake.evidence.projectionState], ['DELETED', 'none', 'deleted'])
   for (let index = 0; index < 14; index++) await desktop.effects.drain()
   const handoffs = (await desktop.getMainSources({ instanceId: 'private' })).items.sort((left, right) => left.createdAt - right.createdAt)
   assert.equal(handoffs.length, 3)

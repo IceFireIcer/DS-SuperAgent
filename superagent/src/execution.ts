@@ -1,3 +1,4 @@
+import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, relative, sep } from 'node:path'
 import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type Work } from './model.js'
@@ -29,7 +30,7 @@ import { assertHostTakeoverSettled, hostTakeoverKey, isHostTakeoverPending, load
   type HostTakeoverTicket } from './host-takeover.js'
 import { assertReferenceShape, type EnvironmentAssetReference } from './environment-assets.js'
 import { normalizePathGrants } from './path-grants.js'
-import { clearRouterHandoffContext, mainResultReply, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
+import { clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
   type WorkRouterHandoff, type WorkRouterSessionState } from './work-delegation.js'
 import { readMainSessionReply } from './main-conversation.js'
 import { resolveProductAttachments } from './product-attachments.js'
@@ -992,6 +993,7 @@ export class Execution {
     let result: Awaited<ReturnType<NativeSessions['run']>>
     try {
       result = await this.sessions.run({ ...request, signal, profile: structuredClone(config.roles.router),
+        ...(request.routerBinding ? { phase: 'dispatch', evidence: routerEvidence(this.storage, this.instanceId, request.routerBinding) } : {}),
         onBeforeModel: async () => {
           if (request.routerBinding) await this.storage.transaction(this.instanceId,
             transaction => this.assertRouterGeneration(transaction, request.routerBinding!))
@@ -1033,6 +1035,7 @@ export class Execution {
           return { type: 'success' as const }
         }
         const result = await this.sessions.run({ ...request.value, signal, profile: structuredClone(config.roles.router),
+        ...(request.value.routerBinding ? { phase: 'dispatch', evidence: routerEvidence(this.storage, this.instanceId, request.value.routerBinding) } : {}),
           onBeforeModel: async () => {
             if (request.value!.routerBinding) await this.storage.transaction(this.instanceId,
               transaction => this.assertRouterGeneration(transaction, request.value!.routerBinding!))
@@ -1951,7 +1954,16 @@ export class Execution {
     }
     let outcome
     try {
-      outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker',
+      const evidence = new ContextEvidence(this.storage, this.instanceId).bind({ role: 'worker', sessionId: assignment.sessionId,
+        ticketId, generation: assignment.generation }, async tx => {
+        const active = await tx.get<Assignment>('assignment', ticketId)
+        if (active?.id !== assignment.id || active.state !== 'running' || active.generation !== assignment.generation
+          || active.sessionId !== assignment.sessionId || controller.signal.aborted) return false
+        await currentGranted(tx)
+        if (trigger.proactive) await this.proactiveGuard?.(tx, ticketId, trigger.proactive.runId)
+        return true
+      })
+      outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause,
         ...(cause === 'launch' ? { onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => currentGranted(tx)) } } : {}),
         ...(turnMessageId === undefined ? {} : { messageId: turnMessageId }),
         ...(input ? { onMessagePersisted: async (seq: number) => {

@@ -10,6 +10,9 @@ import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistence
 import type {} from '@deepseek-ai/dsh-session-title'
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { CoreError, type IntakeAssessment } from './model.js'
+import { estimateContextTokens, prepareNativeContext, type ContextWindowPlan, type ContextWindowPolicy } from './context-window.js'
+import type { BoundContextEvidence } from './context-evidence.js'
+import type { ProductUsageCall } from './product-usage.js'
 import type { RoleModel } from './config.js'
 import type { RoleProfile } from './config.js'
 
@@ -27,9 +30,13 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 type PublishFork = (childId: string, inheritedThroughSeq: number) => Promise<void>
-export interface NativeSessionRequest { sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
-export interface NativeSessionsOptions { main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
-interface NativeSessionResult { sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
+export interface NativeSessionRequest {
+  evidence?: BoundContextEvidence
+  phase?: string
+  injections?: readonly string[]
+  sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
+export interface NativeSessionsOptions { contextWindowPolicy?: ContextWindowPolicy; main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
+interface NativeSessionResult { contextPlan?: ContextWindowPlan; sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
   turnStartSeq?: number; turnEndSeq?: number; stepCount: number }
 export interface SessionTokenUsage {
   calls: number
@@ -51,6 +58,7 @@ export interface SessionUsageSnapshot {
   eventCount: number
   usage: SessionTokenUsage
   ranges: { id: string; usage: SessionTokenUsage }[]
+  calls?: ProductUsageCall[]
   buckets?: { at: number; provider: string; model: string; usage: SessionTokenUsage }[]
 }
 interface RouterTask { request: NativeSessionRequest; resolve: (value: NativeSessionResult) => void; reject: (error: unknown) => void }
@@ -411,6 +419,24 @@ export class NativeSessions {
     }
   }
 
+  private async historyTokens(sessionId: string) {
+    const events = await this.readSessionEvents(sessionId) ?? []
+    let tokens = 0
+    for (const event of events) {
+      if (event.type === 'assistant/message') {
+        const usage = (event.data as { usage?: TokenUsage }).usage
+        if (usage && tokenCount(usage.totalTokens)) {
+          tokens = tokenCount(usage.totalTokens)
+          continue
+        }
+      }
+      if (event.type.endsWith('/message') || event.type === 'tool/result') {
+        tokens += estimateContextTokens(JSON.stringify(event.data) ?? '')
+      }
+    }
+    return tokens
+  }
+
   private async execute(request: NativeSessionRequest) {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The native Session adapter is closed.')
     if (!this.context.get('sessionPersistence')) throw new CoreError('PERSISTENCE_REQUIRED', 'A native Session persistence provider is required before execution.')
@@ -436,8 +462,29 @@ export class NativeSessions {
       throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Restore the current Main Session generation before retrying this turn.')
     }
     const cwd = request.cwd ?? (request.role === 'main' ? persisted?.header.cwd ?? this.options.mainCwd : undefined)
+    const instructions = request.instructions ?? configured.instructions
+    const skills = request.skills ?? configured.skills
+    const renderedInstructions = instructions.replace(/\{\{(goal|constraints|evidence)\}\}/gu, (_match, key: string) =>
+      key === 'goal' ? request.text : key === 'constraints' ? 'current Ticket constraints' : 'the supplied evidence cards')
+    const system = (request.role === 'main'
+      ? 'You are Main, the user-facing collaborator. Answer and clarify in this continuous conversation. Use only the declared product delegation and query tools. Never claim work was delegated or completed without a durable receipt. Unavailable delegation means no work was started. You cannot edit files, run commands, operate browsers, or manage a Bot team.'
+      : request.role === 'router'
+      ? 'You are the Router. Use only the supplied routing and delivery tools. Preserve the original request and require current ready evidence before delivering a result.'
+      : 'You are the Worker. Read the original request. Use report_ready only after completing it and supplying verification evidence. Ordinary text or becoming idle does not complete work.')
+      + (renderedInstructions.trim() ? `\n\nConfigured role instructions:\n${renderedInstructions}` : '')
+      + (skills.length ? `\n\nConfigured skills: ${skills.join(', ')}. Use only tools already authorized for this role.` : '')
+    const windowTokens = await this.resolveContextWindow(route)
+    const prepared = windowTokens ? await prepareNativeContext({ role: request.role, windowTokens,
+      sessionId: request.sessionId, text: request.text, tools: request.tools, system,
+      usedTokens: persisted ? await this.historyTokens(request.sessionId) : 0,
+      ...(request.phase ? { phase: request.phase } : {}),
+      ...(request.evidence ? { evidence: request.evidence } : {}),
+      ...(request.injections ? { injections: request.injections } : {}),
+      ...(this.options.contextWindowPolicy ? { policy: this.options.contextWindowPolicy } : {}),
+    }) : undefined
     const creation = {
-      sessionId: SessionId(request.sessionId), agentOptions: { ...agentOptions, ...modelSelection },
+      sessionId: SessionId(request.sessionId), agentOptions: { ...agentOptions, ...modelSelection,
+        ...(prepared ? { maxTokens: Math.min(agentOptions.maxTokens ?? Infinity, prepared.plan.outputTokens) } : {}) },
       ...(cwd ? { meta: { cwd } } : {}),
       setup: ((scoped, agent) => {
         scoped.on('agent/request', async (_payload, next) => {
@@ -450,22 +497,12 @@ export class NativeSessions {
           return next()
         })
         scoped.tools.restrict({ allow: [] })
-        const instructions = request.instructions ?? configured.instructions
-        const skills = request.skills ?? configured.skills
-        const renderedInstructions = instructions.replace(/\{\{(goal|constraints|evidence)\}\}/gu, (_match, key: string) =>
-          key === 'goal' ? request.text : key === 'constraints' ? 'current Ticket constraints' : 'the supplied evidence cards')
-        scoped.systemPrompt.section({ name: 'superagent-role', order: 0, text: (request.role === 'main'
-          ? 'You are Main, the user-facing collaborator. Answer and clarify in this continuous conversation. Use only the declared product delegation and query tools. Never claim work was delegated or completed without a durable receipt. Unavailable delegation means no work was started. You cannot edit files, run commands, operate browsers, or manage a Bot team.'
-          : request.role === 'router'
-          ? 'You are the Router. Use only the supplied routing and delivery tools. Preserve the original request and require current ready evidence before delivering a result.'
-          : 'You are the Worker. Read the original request. Use report_ready only after completing it and supplying verification evidence. Ordinary text or becoming idle does not complete work.')
-          + (renderedInstructions.trim() ? `\n\nConfigured role instructions:\n${renderedInstructions}` : '')
-          + (skills.length ? `\n\nConfigured skills: ${skills.join(', ')}. Use only tools already authorized for this role.` : '') })
-        for (const tool of request.tools) scoped.tools.register(defineTool({
+        scoped.systemPrompt.section({ name: 'superagent-role', order: 0, text: system })
+        for (const tool of prepared?.tools ?? request.tools) scoped.tools.register(defineTool({
           name: tool.name, description: tool.description, parameters: tool.parameters,
           output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
           execute: (args, execution) => tool.execute(args, execution.signal, agent),
-        }) satisfies ToolDefinition)
+        }) satisfies ToolDefinition, { when: () => prepared?.when(tool) ?? true })
       }) satisfies NonNullable<Parameters<Context['agents']['create']>[0]['setup']>,
     }
     const handle = persisted
@@ -504,7 +541,7 @@ export class NativeSessions {
       await request.onBeforeModel?.()
       if (persisted) handle.agent.model.select(modelSelection)
       await request.onDelivered?.()
-      handle.agent.followup({ id: MessageId(messageId), role: 'user', content: request.content ?? [{ type: 'text', text: request.text }], source: request.source ?? { kind: 'user' } })
+      handle.agent.followup({ id: MessageId(messageId), role: 'user', content: request.content ?? [{ type: 'text', text: prepared?.text ?? request.text }], source: request.source ?? { kind: 'user' } })
       await handle.agent.whenIdle()
       if (timedOut) {
         throw new CoreError('TURN_TIMEOUT', `The ${request.role} turn exceeded its ${timeoutMs} ms budget.`)
@@ -541,6 +578,7 @@ export class NativeSessions {
         }
       }
       return { sessionId: request.sessionId, status: handle.agent.status, events: structuredClone(events),
+        ...(prepared ? { contextPlan: prepared.currentPlan() } : {}),
         ...(forkedSessionId ? { forkedSessionId } : {}),
         ...(turnStartSeq === undefined ? {} : { turnStartSeq }), ...(turnEndSeq === undefined ? {} : { turnEndSeq }), stepCount: steps }
     } catch (error) {
@@ -606,7 +644,7 @@ export class NativeSessions {
     } finally { await handle.close() }
   }
 
-  async readUsageSnapshot(sessionId: string, options: { maxEvents?: number; ranges?: SessionUsageRange[]; hourly?: boolean } = {}): Promise<SessionUsageSnapshot> {
+  async readUsageSnapshot(sessionId: string, options: { maxEvents?: number; ranges?: SessionUsageRange[]; hourly?: boolean; calls?: boolean } = {}): Promise<SessionUsageSnapshot> {
     const persistence = this.context.get('sessionPersistence')
     const ranges = options.ranges ?? []
     const maxEvents = options.maxEvents ?? 20_000
@@ -640,13 +678,19 @@ export class NativeSessions {
       const total = emptySessionUsage()
       const active = new Set<string>()
       const hourly = new Map<string, NonNullable<SessionUsageSnapshot['buckets']>[number]>()
+      const calls: ProductUsageCall[] = []
+      let messageId: string | undefined
       let route = { provider: '', model: '' }
       let start = 0, end = 0
       for (const raw of events) {
         const event = raw as { type?: unknown; seq?: unknown; time?: number; data?: {
-          usage?: TokenUsage; provider?: unknown; model?: unknown; header?: { config?: { provider?: unknown; model?: unknown } }
+          usage?: TokenUsage; id?: unknown; callId?: unknown; provider?: unknown; model?: unknown; header?: { config?: { provider?: unknown; model?: unknown } }
         } }
-        if (options.hourly && (event.type === 'request/header' || event.type === 'request/context')) {
+        if (options.calls && event.type === 'user/message') {
+          messageId = typeof event.data?.id === 'string' ? event.data.id : undefined
+        }
+        if (event.type === 'turn/end') messageId = undefined
+        if ((options.hourly || options.calls) && (event.type === 'request/header' || event.type === 'request/context')) {
           const model = event.type === 'request/header' ? event.data?.header?.config : event.data
           if (typeof model?.provider === 'string' && typeof model.model === 'string') {
             route = { provider: model.provider.slice(0, 120), model: model.model.slice(0, 160) }
@@ -666,10 +710,21 @@ export class NativeSessions {
         const sequence = Number(event.seq)
         while (starts[start] && starts[start]!.startSeq <= sequence) active.add(starts[start++]!.id)
         while (ends[end] && ends[end]!.endSeq < sequence) active.delete(ends[end++]!.id)
-        if (active.size === 1) addSessionUsage(rangeTotals.get(active.values().next().value!)!, event.data?.usage)
+        const rangeId = active.size === 1 ? active.values().next().value : undefined
+        if (rangeId) addSessionUsage(rangeTotals.get(rangeId)!, event.data?.usage)
+        if (options.calls) {
+          const usage = emptySessionUsage()
+          addSessionUsage(usage, event.data?.usage)
+          const at = event.time
+          calls.push({ seq: sequence, ...route, usage,
+            ...(typeof at === 'number' && Number.isFinite(at) && at > 0 && at <= 253402300799999 ? { at } : {}),
+            ...(messageId ? { messageId } : {}), ...(rangeId ? { rangeId } : {}),
+            ...(typeof event.data?.callId === 'string' && event.data.callId ? { callId: event.data.callId } : {}) })
+        }
       }
       return { status: 'available', eventCount: first + events.length, usage: total,
         ranges: Array.from(rangeTotals, ([id, usage]) => ({ id, usage })),
+        ...(options.calls ? { calls } : {}),
         ...(options.hourly ? { buckets: [...hourly.values()] } : {}) }
     } finally { await handle.close() }
   }

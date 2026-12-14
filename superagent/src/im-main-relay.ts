@@ -12,6 +12,11 @@ function digest(parts: string[]) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
+function imMessageIdentity(address: ImAddress) {
+  const threadId = `${threadPrefix}${digest([address.platform, address.accountId, address.pairId, address.conversationId, address.senderId])}`
+  return { threadId, objectId: digest([threadId, address.senderId, address.messageId]) }
+}
+
 export function imMainBinding(actorId: string): DesktopSource {
   return { kind: 'im', sourceInstanceId: imSource, actorId, allowedActorIds: [actorId],
     allowedThreadPrefixes: [threadPrefix], versionOrder: 'opaque',
@@ -26,8 +31,7 @@ export class ImMainRelay {
   async receive(message: ImInbound) {
     const { text, ...address } = message
     if (!this.accounts.isPaired(address)) return
-    const threadId = `${threadPrefix}${digest([address.platform, address.accountId, address.pairId, address.conversationId, address.senderId])}`
-    const objectId = digest([threadId, address.senderId, address.messageId])
+    const { threadId, objectId } = imMessageIdentity(address)
     await this.storage.transaction(this.instanceId, async tx => {
       if (!await tx.get('im-main-address', objectId)) await tx.insert('im-main-address', objectId, { threadId, address })
     })
@@ -36,20 +40,27 @@ export class ImMainRelay {
       version: '1', authorId: this.actorId, authorKind: 'human', addressing: 'direct' })
   }
 
-  async authorizedIn(tx: AsyncTx, threadId: string, objectId: string) {
+  private async pairedAddress(tx: AsyncTx, threadId: string, objectId: string) {
+    if (tx.instanceId !== this.instanceId) return undefined
     const route = await tx.get<{ threadId: string; address: ImAddress }>('im-main-address', objectId)
-    return Boolean(route && route.threadId === threadId && this.accounts.isPaired(route.address))
+    if (!route?.address || route.threadId !== threadId || !this.accounts.isPaired(route.address)) return undefined
+    const expected = imMessageIdentity(route.address)
+    if (expected.threadId === threadId && expected.objectId === objectId) return route.address
+    return undefined
+  }
+
+  async authorizedIn(tx: AsyncTx, threadId: string, objectId: string): Promise<boolean> {
+    return !!await this.pairedAddress(tx, threadId, objectId)
   }
 
   async deliver(destination: DeliveryDestination, text: string, context: { idempotencyKey: string; signal: AbortSignal }): Promise<DeliveryResult> {
     if (destination.sourceInstanceId !== imSource || destination.actorId !== this.actorId || !destination.threadId) {
       return { type: 'permanent', reason: 'IM_AUDIENCE_CHANGED' }
     }
-    const route = await this.storage.transaction(this.instanceId, tx =>
-      tx.get<{ threadId: string; address: ImAddress }>('im-main-address', destination.eventId))
-    if (!route || route.threadId !== destination.threadId) return { type: 'permanent', reason: 'IM_AUDIENCE_CHANGED' }
+    const address = await this.storage.transaction(this.instanceId, tx => this.pairedAddress(tx, destination.threadId!, destination.eventId))
+    if (!address) return { type: 'permanent', reason: 'IM_AUDIENCE_CHANGED' }
     try {
-      await this.accounts.send(route.address, text, context.idempotencyKey, context.signal)
+      await this.accounts.send(address, text, context.idempotencyKey, context.signal)
       return { type: 'success' }
     } catch (error) {
       const code = error instanceof CoreError ? error.code : 'IM_SEND_UNKNOWN'

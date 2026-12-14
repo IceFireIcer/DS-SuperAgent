@@ -27,7 +27,9 @@ test('a paired messaging account delivers an isolated Main turn and replies to t
   const messageText = 'Is the IM connection ready?'
   const reply = 'The paired connection is ready.'
   const observed = []
+  let assessments = 0
   const native = await nativeContext(join(state, 'sessions'), options => {
+    if (options.tools?.some(tool => tool.name === 'record_batch_assessment')) assessments++
     const messages = JSON.stringify(options.messages)
     if (!messages.includes(messageText)) return textResponse('Private Main reply.')
     observed.push(messages.includes(privateText))
@@ -57,9 +59,8 @@ test('a paired messaging account delivers an isolated Main turn and replies to t
   const active = { instanceId: 'personal' }
   const call = (operation, data = {}) => host.dispatch('im-accounts', { ...active, operation, platform: 'telegram', ...data })
   const status = async () => (await host.dispatch('im-accounts', { ...active, operation: 'list' })).accounts.find(item => item.platform === 'telegram')
-  function inbound(sender, text) {
-    const messageId = received.length + 1
-    received.push({ update_id: messageId, message: { message_id: messageId, from: { id: sender, is_bot: false },
+  function inbound(sender, text, messageId = received.length + 1) {
+    received.push({ update_id: received.length + 1, message: { message_id: messageId, from: { id: sender, is_bot: false },
       chat: { id: sender, type: 'private' }, text } })
   }
   await host.dispatch('send', { ...active, commandId: 'private-note', text: privateText })
@@ -82,7 +83,8 @@ test('a paired messaging account delivers an isolated Main turn and replies to t
   })
   await call('pair-approve', { proposalId: candidate.proposalId })
   inbound(77, 'Message from another chat.')
-  inbound(42, messageText)
+  inbound(42, messageText, 301)
+  inbound(42, messageText, 301)
   await waitFor(() => sent.length).catch(async error => {
     const timeline = await host.dispatch('history', active)
     const effects = timeline.sources?.map(source => ({ state: source.state, error: source.lastError,
@@ -93,7 +95,16 @@ test('a paired messaging account delivers an isolated Main turn and replies to t
   assert.equal(sent.length, 1)
   assert.equal(String(sent[0].chat_id), '42')
   assert.equal(sent[0].text, reply)
+  assert.equal(sent[0].reply_parameters.message_id, 301)
   const history = await host.dispatch('history', active)
+  const sources = history.sources.filter(source => source.sourceInstanceId === 'im:paired')
+  assert.equal(sources.length, 1)
+  const [{ intake, id, mainId, threadId, objectId }] = sources
+  assert.deepEqual([intake.decision, intake.reason, intake.route, intake.routeReason], ['explicit', 'ADDRESSED_HUMAN', 'main', 'NEW_REQUEST'])
+  assert.deepEqual([intake.evidence.mainId, intake.evidence.handoffId, intake.evidence.threadId, intake.evidence.objectId],
+    [mainId, id, threadId, objectId])
+  assert.match(threadId, /^im-thread:[a-f0-9]{64}$/u)
+  assert.deepEqual([intake.evidence.mode, intake.evidence.matchedRules, intake.classificationCalls, assessments], ['off', [], 0, 0])
   assert.equal(history.messages.filter(message => message.source?.kind === 'im' && message.text === messageText).length, 1)
   assert.ok(history.messages.some(message => message.text === reply))
   assert.equal(history.messages.some(message => message.text === 'Message from another chat.'), false)

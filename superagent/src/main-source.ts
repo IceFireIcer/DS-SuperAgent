@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { canonicalJson } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
-import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
+import { isCurrentSourceEvent, sourceIntakeForEvent, type SourceEvent } from './source-events.js'
+import type { SourceIntake } from './source-intake.js'
 import { authorizedScheduleEvent } from './product-schedules.js'
 import { sourceAttachmentView, type ProductAttachmentView, type SourceAttachment } from './product-attachments.js'
 
@@ -50,6 +51,7 @@ export interface MainSourceDeliveryView {
 }
 
 export interface MainSourceView extends MainSourceHandoff {
+  intake?: SourceIntake
   workItemIds: string[]
   ticketIds: string[]
   deliveries: MainSourceDeliveryView[]
@@ -86,7 +88,12 @@ export class MainSourceHandoffs {
     }
     const id = mainSourceHandoffID(event.id)
     const prior = await transaction.get<MainSourceHandoff>('main-source-handoff', id)
-    if (prior) return prior
+    if (prior) {
+      if (prior.mainId !== request.mainId || prior.sourceEventId !== event.id) {
+        throw new CoreError('IDENTITY_CONFLICT', 'The source event already belongs to another Main handoff.')
+      }
+      return prior
+    }
     const reference = `superagent://${encodeURIComponent(this.instanceId)}/source-events/${encodeURIComponent(event.id)}`
     const handoff: MainSourceHandoff = { id, version: 1, instanceId: this.instanceId, mainId: request.mainId,
       sourceEventId: event.id, sourceInstanceId: event.source.sourceInstanceId, threadId: event.threadId, objectId: event.objectId,
@@ -136,7 +143,8 @@ export class MainSourceHandoffs {
           const attachmentViews = await Promise.all((attachments ?? []).map(async attachment =>
             sourceAttachmentView(attachment, (await transaction.get<{ state: ProductAttachmentView['state'] }>(
               'product-attachment', `ref:${attachment.id}`))?.state ?? 'revoked')))
-          items.push({ ...visible, ...(attachmentViews.length ? { attachmentViews } : {}) })
+          const intake = await sourceIntakeForEvent(transaction, visible.sourceEventId)
+          items.push({ ...visible, ...(intake ? { intake } : {}), ...(attachmentViews.length ? { attachmentViews } : {}) })
           lastIncluded = entry.id
         }
         scanAfter = page.cursor

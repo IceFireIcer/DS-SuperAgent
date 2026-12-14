@@ -1,28 +1,9 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { Card, Row } from './product-card.js'
 import { DetailList, EmptyState, InlineNotice, StatGrid } from './product-settings-components.js'
-import { t } from './i18n.js'
+import { dateLocale, t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { UsageHeatmap } from './usage-heatmap.js'
-
-function UsageBreakdown({ report }) {
-  const [owner, setOwner] = useState('')
-  const [model, setModel] = useState('')
-  const [kind, setKind] = useState('')
-  const rows = report.hourly ?? []
-  const modelName = row => [row.provider, row.model].filter(Boolean).join('/') || 'Unknown model'
-  const models = [...new Set(rows.map(modelName))].sort()
-  const owners = Object.fromEntries(ROLE_IDS.map(id => [id, roleName(id)]))
-  const kinds = { conversation: 'Conversations', planning: 'Planning usage', execution: 'Work usage' }
-  const selected = rows.filter(row => (!owner || row.owner === owner) && (!model || modelName(row) === model) && (!kind || row.kind === kind))
-  const select = (label, value, onChange, entries, format = t) => h('label', { className: 'bt-set-copy' }, t(label),
-    h('select', { className: 'bt-select', value, onChange: event => onChange(event.target.value) },
-      h('option', { value: '' }, t('Any')), entries.map(([key, text]) => h('option', { value: key, key }, format(text)))))
-  return h('div', { className: 'bt-us bt-product-usage-heatmap' },
-    h('div', { className: 'bt-product-operations-actions', role: 'group', 'aria-label': t('Activity filters') }, select('Role', owner, setOwner, Object.entries(owners), value => value),
-      select('Model', model, setModel, models.map(value => [value, value])), select('Kind', kind, setKind, Object.entries(kinds))),
-    h(UsageHeatmap, { now: report.createdAt, rows: selected }))
-}
 
 const number = value => Number(value ?? 0).toLocaleString()
 const byteCount = value => {
@@ -37,17 +18,149 @@ const updateCopy = phase => ({ checking: 'Checking for updates', current: 'Up to
   failed: 'Update check failed' }[phase] ?? 'Update status unavailable')
 const coverageCopy = status => ({ none: 'No usage yet.', available: 'Included Sessions read',
   partial: 'Partial usage', unavailable: 'Usage unavailable.' }[status] ?? 'Usage unavailable.')
-const usageLine = value => value?.status === 'none' ? t('No model calls.')
-  : value?.status === 'unavailable' ? t('Usage unavailable.')
-    : t('{tokens} tokens · {reported} of {calls} calls reported', {
-      tokens: number(value?.totalTokens), reported: number(value?.reportedCalls), calls: number(value?.calls),
-    })
+const purposes = { conversation: 'Conversations', planning: 'Planning usage', execution: 'Work usage', delegation: 'Subagent',
+  preparation: 'Preparation', supervision: 'Supervision', classification: 'Classification', summary: 'Summary', embedding: 'Embedding', other: 'Other' }
+const lanes = { foreground: 'Foreground', background: 'Background' }
+const ownerName = id => ROLE_IDS.includes(id) ? roleName(id) : t(id === 'subagent' ? 'Subagent' : 'Auxiliary calls')
+const purposeName = id => t(purposes[id] ?? 'Other')
+const modelName = row => [row.provider, row.model].filter(Boolean).join('/') || t('Unknown model')
+const fraction = (included, known) => t('{included} of {known}', { included: number(included), known: number(known) })
 
-function UsageItems({ title, items }) {
+function usageLine(value) {
+  if (!value?.calls) return t(value?.status === 'unavailable' ? 'Usage unavailable.' : 'No model calls.')
+  const tokens = value.reportedCalls || value.estimatedCalls ? number(value.totalTokens) : '—'
+  const line = t('{tokens} tokens · {reported} of {calls} calls reported', {
+    tokens, reported: number(value.reportedCalls), calls: number(value.calls),
+  })
+  return value.estimatedCalls ? `${line} · ${t('Estimated')} ${number(value.estimatedCalls)}` : line
+}
+
+function costLine(cost, showBasis = false) {
+  if (cost?.reason) return t(cost.reason)
+  const parts = (cost?.amounts ?? []).map(({ amount, currency, kind, basis }) => {
+    const value = amount.toLocaleString(dateLocale(), { maximumSignificantDigits: 10 })
+    return `${t(kind === 'actual' ? 'Actual' : 'Estimated')} ${currency} ${value}${showBasis ? ` · ${basis}` : ''}`
+  })
+  if (cost?.unknownCalls) parts.push(t('Unknown cost for {count} calls', { count: number(cost.unknownCalls) }))
+  return parts.join(' · ') || t('Cost unavailable')
+}
+
+function usageDetail(value) {
+  return value?.calls && value.cost ? `${usageLine(value)} · ${costLine(value.cost)}` : usageLine(value)
+}
+
+function UsageRows({ items, label }) {
+  return Object.entries(items ?? {}).map(([key, value]) => h(Row, { key, label: label(key) }, usageDetail(value)))
+}
+
+function workUsage(item) {
+  if (!item.unavailableSessions) return usageDetail(item.total)
+  const usage = item.total.calls ? usageDetail(item.total) : t('Usage unavailable.')
+  return `${usage} · ${t('{count} Session reads unavailable', { count: number(item.unavailableSessions) })}`
+}
+
+function UsageItems({ title, items, workItems = [] }) {
   return h(Card, { title }, items?.length
-    ? h('ul', { className: 'bt-product-operations-list' }, items.map(item => h('li', { key: item.id },
-      h('span', null, item.title), h('strong', null, usageLine(item.total)))))
+    ? items.map(item => h('details', { className: 'bt-usage-work', key: item.id },
+      h('summary', null, h('strong', null, item.title), h('span', { className: 'bt-product-operations-note' }, workUsage(item))),
+      workItems.filter(child => child.workId === item.id).map(child => h(Row, { key: child.id, label: child.title }, workUsage(child))),
+      h(UsageRows, { items: item.roles, label: ownerName }), h(UsageRows, { items: item.purposes, label: purposeName }),
+      item.total.cost ? h(Row, { label: t('Price basis'), stack: true }, costLine(item.total.cost, true)) : null))
     : h(EmptyState, { title: t('No attributed work usage.') }))
+}
+
+function sumUsage(rows) {
+  const cost = { amounts: [], actualCalls: 0, estimatedCalls: 0, unknownCalls: 0, missingUsageCalls: 0, missingPriceCalls: 0 }
+  const total = { calls: 0, reportedCalls: 0, estimatedCalls: 0, totalTokens: 0, cost }
+  for (const { usage } of rows) {
+    for (const key of ['calls', 'reportedCalls', 'estimatedCalls', 'totalTokens']) total[key] += usage[key] ?? 0
+    for (const key of ['actualCalls', 'estimatedCalls', 'unknownCalls', 'missingUsageCalls', 'missingPriceCalls']) cost[key] += usage.cost?.[key] ?? 0
+    for (const amount of usage.cost?.amounts ?? []) {
+      const prior = cost.amounts.find(value => value.basis === amount.basis && value.kind === amount.kind && value.currency === amount.currency)
+      if (prior) prior.amount += amount.amount
+      else cost.amounts.push({ ...amount })
+    }
+  }
+  return total
+}
+
+function groupUsage(rows, key) {
+  const groups = new Map()
+  for (const row of rows) {
+    const id = row[key]
+    if (!id) continue
+    if (!groups.has(id)) groups.set(id, [])
+    groups.get(id).push(row)
+  }
+  return Object.fromEntries([...groups].map(([id, entries]) => [id, sumUsage(entries)]))
+}
+
+function filteredUsage(report, rows) {
+  const total = sumUsage(rows)
+  const itemTotals = groupUsage(rows, 'itemId')
+  const works = (report.works ?? []).filter(item => itemTotals[item.id]).map(item => ({
+    id: item.id, workId: item.workId, title: item.title, total: itemTotals[item.id],
+  }))
+  const byWork = (report.byWork ?? []).flatMap(work => {
+    const entries = rows.filter(row => row.workId === work.id)
+    return entries.length ? [{ id: work.id, title: work.title, total: sumUsage(entries),
+      roles: groupUsage(entries, 'owner'), purposes: groupUsage(entries, 'kind') }] : []
+  })
+  return { total, cost: total.cost, byWork, works, roles: groupUsage(rows, 'owner'), purposes: groupUsage(rows, 'kind'),
+    lanes: groupUsage(rows, 'lane'), unattributed: sumUsage(rows.filter(row => !row.workId)) }
+}
+
+function UsageBreakdown({ report }) {
+  const [filters, setFilters] = useState({})
+  const { owner, model, kind, work, lane, from, to } = filters
+  const rows = report.hourly ?? []
+  const models = [...new Set(rows.map(modelName))].sort()
+  const owners = [...new Set([...ROLE_IDS, ...rows.map(row => row.owner)])]
+  const kinds = [...new Set(rows.map(row => row.kind))]
+  const start = from ? Date.parse(from) : -Infinity
+  const end = to ? Date.parse(to) + 86_400_000 : Infinity
+  const selected = rows.filter(row => row.at >= start && row.at < end && (!owner || row.owner === owner)
+    && (!model || modelName(row) === model) && (!kind || row.kind === kind) && (!lane || row.lane === lane)
+    && (!work || (row.workId ?? 'unattributed') === work))
+  const filtered = Object.values(filters).some(Boolean)
+  const usage = filtered ? filteredUsage(report, selected) : report
+  const { cost, total } = usage
+  const coverage = report.coverage
+  const change = key => event => setFilters({ ...filters, [key]: event.target.value })
+  const select = (label, key, entries) => h('label', { className: 'bt-set-copy' }, t(label),
+    h('select', { className: 'bt-select', 'aria-label': t(label), value: filters[key] ?? '', onChange: change(key) },
+      h('option', { value: '' }, t('Any')), entries.map(([id, text]) => h('option', { value: id, key: id }, text))))
+  const date = (label, key, bounds) => h('label', { className: 'bt-set-copy' }, t(label),
+    h('input', { className: 'bt-select', type: 'date', 'aria-label': t(label), value: filters[key] ?? '', onChange: change(key), ...bounds }))
+  return h(Fragment, null,
+    h('div', { className: 'bt-us bt-product-usage-heatmap' },
+      h('div', { className: 'bt-product-operations-actions', role: 'group', 'aria-label': t('Activity filters') },
+        select('Work', 'work', [...(report.byWork ?? []).map(item => [item.id, item.title]), ['unattributed', t('Unattributed usage')]]),
+        select('Role', 'owner', owners.map(id => [id, ownerName(id)])), select('Purpose', 'kind', kinds.map(id => [id, purposeName(id)])),
+        select('Model', 'model', models.map(value => [value, value])),
+        select('Activity', 'lane', Object.entries(lanes).map(([key, label]) => [key, t(label)])),
+        date('From (UTC)', 'from', { max: to }), date('Through (UTC)', 'to', { min: from }),
+        filtered ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setFilters({}) }, t('Clear filters')) : null),
+      start >= end ? h(InlineNotice, { tone: 'danger' }, t('Choose an end date on or after the start date.')) : null,
+      coverage?.missingTimeCalls ? h('p', { className: 'bt-product-operations-note' },
+        t('{count} calls without timestamps are excluded from filters.', { count: number(coverage.missingTimeCalls) })) : null,
+      coverage?.hourlyTruncated ? h(InlineNotice, { tone: 'neutral' }, t('Some hourly records were outside the read limit.')) : null,
+      h(UsageHeatmap, { now: report.createdAt, rows: selected })),
+    h(Card, { title: t('Cost') }, total?.calls ? h(Fragment, null,
+      h(Row, { label: t('Price basis'), stack: true }, costLine(cost, true)),
+      h(Row, { label: t('Calls with a known price') }, fraction(cost.actualCalls + cost.estimatedCalls, total.calls)),
+      h(Row, { label: t('Calls with reported usage') }, fraction(total.reportedCalls, total.calls)),
+      cost.missingUsageCalls ? h(Row, { label: t('Missing usage') }, number(cost.missingUsageCalls)) : null,
+      cost.missingPriceCalls ? h(Row, { label: t('Missing prices') }, number(cost.missingPriceCalls)) : null,
+      h(UsageRows, { items: usage.lanes, label: key => t(lanes[key]) }))
+      : h(EmptyState, { title: filtered ? t('Nothing in this range.') : costLine(cost) })),
+    h('section', { className: 'bt-set-section bt-ps-section' }, h('h3', null, t('Token usage by role')),
+      h(StatGrid, { columns: 3, items: Object.entries(usage.roles ?? {}).map(([id, value]) => ({ label: ownerName(id),
+        value: value.reportedCalls || value.estimatedCalls ? number(value.totalTokens) : '—', detail: usageDetail(value) })) })),
+    Object.keys(usage.purposes ?? {}).length ? h(Card, { title: t('What for') }, h(UsageRows, { items: usage.purposes, label: purposeName })) : null,
+    h(UsageItems, { title: t('Work usage'), items: usage.byWork ?? usage.works, workItems: usage.byWork ? usage.works : [] }),
+    !usage.byWork ? h(UsageItems, { title: t('Planning usage'), items: usage.planning }) : null,
+    usage.unattributed?.calls ? h(Card, { title: t('Unattributed usage') }, usageDetail(usage.unattributed)) : null)
 }
 
 export function ProductOperationsSettings({ binding, call, onNavigate, section = 'combined', app = globalThis.window?.dsSuperagentApp }) {
@@ -77,7 +190,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
     if (results[0].status === 'fulfilled') setStatus(results[0].value)
     else setError(results[0].reason.message)
     if (results[1].status === 'fulfilled') setUsage(results[1].value)
-    else setError(results[1].reason.message)
+    else { setUsage(null); setError(results[1].reason.message) }
     if (results[2].status === 'fulfilled') setBackups(results[2].value)
     else setError(t('Backups could not be listed.'))
     if (results[3].status === 'fulfilled') setDiagnostics(results[3].value)
@@ -90,6 +203,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
     setError(null)
     setCheckedAt(null)
     setConfirm(null)
+    setUsage(null)
     void refresh()
     return () => { request.current++ }
   }, [binding.instanceId, showStatus, showUsage])
@@ -144,18 +258,10 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
           h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('supervision') }, t('Open supervision')),
           h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('roles') }, t('Open role settings')))) : null,
     showUsage && !usage && !showStatus ? h(InlineNotice, { tone: 'neutral' }, t(error ? 'Usage unavailable.' : 'Loading…')) : null,
-    showUsage && usage ? h(UsageBreakdown, { report: usage }) : null,
-    showUsage && usage ? h('section', { className: 'bt-set-section bt-ps-section' }, h('h3', null, t('Token usage by role')),
-      h('p', { className: 'bt-product-operations-note' }, t('Totals across all included Sessions')),
-      h(StatGrid, { columns: 3, items: ROLE_IDS.map(id => {
-        const total = usage.roles?.[id]
-        return { label: roleName(id), value: total?.totalTokens == null ? '—' : number(total.totalTokens), detail: usageLine(total) }
-      }) })) : null,
-    showUsage && usage ? h(UsageItems, { title: t('Work usage'), items: usage.works }) : null,
-    showUsage && usage ? h(UsageItems, { title: t('Planning usage'), items: usage.planning }) : null,
+    showUsage && usage ? h(UsageBreakdown, { report: usage, key: binding.instanceId }) : null,
     showUsage && coverage ? h(Card, { title: t('Usage coverage') },
       h(Row, { label: t('Coverage') }, t(coverageCopy(coverage.status))),
-      h('p', { className: 'bt-product-operations-note' }, t('Totals cover recent Main, Router and Worker Sessions. Supervisor, subagent and preparation calls outside those Sessions are excluded.')),
+      h('p', { className: 'bt-product-operations-note' }, t('Coverage includes recent Main, Router and Worker Sessions, subagents and recorded auxiliary calls.')),
       h(Row, { label: t('Sessions included') }, t('{included} of {known}', {
         included: number(coverage.includedSessions), known: number(coverage.knownSessions),
       })),
@@ -166,8 +272,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
       coverage.overBudgetSessions ? h(Row, { label: t('Sessions over the read limit') }, number(coverage.overBudgetSessions)) : null,
       coverage.conflictingSessions ? h(Row, { label: t('Sessions with conflicting roles') }, number(coverage.conflictingSessions)) : null,
       coverage.workRecordsTruncated ? h('p', null, t('Some work records were outside the attribution limits.')) : null,
-      h(Row, { label: t('Unattributed usage') }, usageLine(usage.unattributed)),
-      h(Row, { label: t('Cost') }, t(usage.cost.reason)),
+      coverage.duplicateReports ? h(Row, { label: t('Duplicate reports excluded') }, number(coverage.duplicateReports)) : null,
       h('p', { className: 'bt-product-operations-note' }, t('Limits: {roles} role uses · {sessions} Sessions · {events} events per Session', {
         roles: number(coverage.limits.roleUses), sessions: number(coverage.limits.sessions), events: number(coverage.limits.eventsPerSession),
       }))) : null,
@@ -221,6 +326,13 @@ export const PRODUCT_OPERATIONS_CSS = `
 .bt-product-operations-list li span{color:var(--bt-ink-2);font-size:var(--bt-ps-small);overflow-wrap:anywhere}
 .bt-product-operations-list li strong{overflow-wrap:anywhere}
 .bt-product-operations-actions{display:flex;flex-wrap:wrap;gap:8px}
+.bt-product-usage-heatmap .bt-set-copy{display:grid;gap:4px;min-width:0;max-width:100%}
+.bt-product-usage-heatmap .bt-select{min-width:0;max-width:100%}
+.bt-usage-work{min-width:0;overflow-wrap:anywhere}
+.bt-usage-work summary{padding:10px 12px;cursor:pointer}
+.bt-usage-work summary:hover{background:var(--bt-hover)}
+.bt-usage-work summary:focus-visible,.bt-product-usage-heatmap .bt-select:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-usage-work summary .bt-product-operations-note{display:block;margin-top:4px}
 .bt-product-operations-note{margin:0;color:var(--bt-ink-2);font-size:var(--bt-ps-small);line-height:18px;overflow-wrap:anywhere}
 @media(max-width:640px){.bt-product-operations-list li{align-items:flex-start;flex-wrap:wrap}.bt-product-operations-list li>button{margin-left:auto}}
 `

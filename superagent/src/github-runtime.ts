@@ -1,9 +1,11 @@
 import { CoreError, identifier, type DesktopSource, type IntakePolicy } from './model.js'
 import type { Storage } from './storage.js'
 import type { Engine } from './engine.js'
-import { GitHubSource } from './channels.js'
+import { GitHubSource, type GitHubEvent } from './channels.js'
 import { GitHubCliTransport, type GitHubCliTransportOptions } from './github-api.js'
+import { isGitHubDeliveryComment } from './github-delivery.js'
 import { GitHubPoller, type ChannelHealth, type GitHubTransport } from './pollers.js'
+import { recordSourceEcho } from './source-events.js'
 
 export interface GitHubRuntimeOptions {
   storage: Storage
@@ -20,6 +22,42 @@ export interface GitHubRuntimeOptions {
   intervalMs?: number
   maxBackoffMs?: number
   pollTimeoutMs?: number
+}
+
+class GitHubRuntimeSource extends GitHubSource {
+  constructor(private readonly options: GitHubRuntimeOptions, engine: Engine) {
+    const { storage, instanceId, owner, repo, postingActorId, selfActorIds } = options
+    super(storage, instanceId, engine, { owner, repo, mainIntake: true,
+      ...(postingActorId === undefined ? {} : { postingActorId }), ...(selfActorIds ? { selfActorIds } : {}) })
+  }
+
+  override async receive(event: GitHubEvent) {
+    const { storage, instanceId, actorId, owner, repo, selfActorIds, postingActorId } = this.options
+    if (event.repo !== `${owner}/${repo}` || !Number.isSafeInteger(event.number) || event.number < 1) {
+      throw new CoreError('SOURCE_SCOPE_DENIED', 'The GitHub event is outside the configured repository scope.')
+    }
+    const sequence = /^(?:0|[1-9][0-9]{0,39})$/u.test(event.cursor)
+    if (!sequence && !Number.isFinite(Date.parse(event.updatedAt))) {
+      throw new CoreError('INVALID_INPUT', 'A GitHub observation needs a native sequence or update time.')
+    }
+    if (selfActorIds?.includes(event.authorId) || event.kind === 'comment' && event.authorId === postingActorId && isGitHubDeliveryComment(event.body)) {
+      const objectId = event.kind === 'issue' ? `issue:${event.number}` : event.kind === 'pull_request' ? `pr:${event.number}`
+        : `pr:${event.number}:${event.kind}:${event.id}`
+      // The parent receiver advances the cursor when it suppresses an echo. Commit the reason first.
+      await recordSourceEcho(storage, instanceId, `github:${event.deliveryId}`, {
+        source: { kind: 'github', sourceInstanceId: this.sourceInstanceId, actorId }, threadId: `${this.sourceInstanceId}#${event.number}`, objectId,
+        type: event.action === 'deleted' ? 'deleted' : event.action === 'edited' || event.action === 'synchronize' ? 'edited' : 'created',
+        version: { order: sequence ? 'sequence' : 'opaque', value: event.cursor }, authorId: event.authorId,
+        authorKind: event.authorKind ?? (event.authorId.endsWith('[bot]') ? 'bot' : 'human'),
+        addressing: event.kind === 'review' || event.kind === 'comment' ? 'mention' : 'direct',
+      })
+    }
+    if (event.kind === 'ci') return super.receive({ ...event, authorKind: 'ci' })
+    if (event.action === 'closed' || event.action === 'merged' || event.action === 'synchronize') {
+      return super.receive({ ...event, authorKind: 'system' })
+    }
+    return super.receive(event)
+  }
 }
 
 /** One trusted repository receiver; CI and bot observations share its native source identity. */
@@ -51,12 +89,8 @@ export class GitHubRuntime {
 
   bind(engine: Engine) {
     if (this.poller) throw new CoreError('RUNTIME_ACTIVE', 'The GitHub runtime is already bound.')
-    const { storage, instanceId, owner, repo, postingActorId } = this.options
-    const source = new GitHubSource(storage, instanceId, engine, {
-      owner, repo, mainIntake: true,
-      ...(postingActorId === undefined ? {} : { postingActorId }),
-      ...(this.options.selfActorIds ? { selfActorIds: this.options.selfActorIds } : {}),
-    })
+    const { owner, repo } = this.options
+    const source = new GitHubRuntimeSource(this.options, engine)
     this.poller = new GitHubPoller(source, this.options.transport ?? new GitHubCliTransport(this.options.cli), owner, repo, {
       intervalMs: this.options.intervalMs ?? 60_000,
       ...(this.options.maxBackoffMs === undefined ? {} : { maxBackoffMs: this.options.maxBackoffMs }),

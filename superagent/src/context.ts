@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { contextOffset, contextPage, contextPageLimit, contextSummary } from './context-evidence.js'
 import { CoreError, identifier, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { SourceEvent } from './source-events.js'
@@ -37,7 +38,6 @@ export interface ContextCandidate {
   snippet: string
 }
 
-const maxBytesLimit = 16384
 const defaultMaxBytes = 4096
 const reportPrefix = (ticketId: string) => `${JSON.stringify(['report-history', ticketId])}:`
 const subscriptionPrefix = (ticketId: string) => `${JSON.stringify(['ticket-thread-subscription', ticketId])}:`
@@ -45,42 +45,6 @@ const subscriptionPrefix = (ticketId: string) => `${JSON.stringify(['ticket-thre
 function contextVersion(ref: ContextRef, facts: Record<string, unknown>, text: string) {
   return createHash('sha256').update(JSON.stringify([ref.kind, ref.id ?? null, ref.threadId ?? null, ref.objectId ?? null, facts, text]))
     .digest('hex')
-}
-
-function chunkText(text: string, after: string | undefined, maxBytes: number, version: string) {
-  const totalBytes = Buffer.byteLength(text)
-  const [rawOffset, boundVersion, ...extra] = after?.split(':') ?? []
-  if (after !== undefined && (extra.length || !rawOffset || boundVersion !== undefined && boundVersion !== version)) {
-    throw new CoreError('CONTEXT_CURSOR_STALE', 'The evidence changed after this cursor was issued; restart from its first page.')
-  }
-  const offset = rawOffset === undefined ? 0 : Number(rawOffset)
-  if (!Number.isInteger(offset) || offset < 0 || offset > totalBytes) throw new CoreError('INVALID_INPUT', 'Use a byte cursor from this context card.')
-  if (offset === totalBytes) return { text: '', totalBytes, returnedBytes: 0, truncated: false, cursor: undefined }
-  let counted = 0
-  let start = -1
-  let startByte = 0
-  let bytes = 0
-  let end = text.length
-  let index = 0
-  for (const character of text) {
-    const width = Buffer.byteLength(character)
-    if (start < 0 && counted + width > offset) { start = index; startByte = counted }
-    if (start >= 0) {
-      if (bytes + width > maxBytes) { end = index; break }
-      bytes += width
-    }
-    counted += width
-    index += character.length
-  }
-  if (start < 0) return { text: '', totalBytes, returnedBytes: 0, truncated: false, cursor: undefined }
-  const returned = text.slice(start, end)
-  const cursor = startByte + bytes < totalBytes ? `${startByte + bytes}:${version}` : undefined
-  return { text: returned, totalBytes, returnedBytes: Buffer.byteLength(returned), truncated: cursor !== undefined, ...(cursor ? { cursor } : {}) }
-}
-
-function summary(text: string) {
-  const compact = text.replace(/\s+/gu, ' ').trim()
-  return compact.length > 240 ? `${compact.slice(0, 237)}…` : compact
 }
 
 export class ContextReader {
@@ -98,15 +62,16 @@ export class ContextReader {
       throw new CoreError('INVALID_INPUT', 'Unknown context reference.')
     }
     const maxBytes = request.maxBytes ?? defaultMaxBytes
-    if (!Number.isInteger(maxBytes) || maxBytes < 256 || maxBytes > maxBytesLimit) throw new CoreError('INVALID_INPUT', 'Choose a context page between 256 and 16384 bytes.')
+    if (!Number.isInteger(maxBytes) || maxBytes < 256 || maxBytes > contextPageLimit) throw new CoreError('INVALID_INPUT', 'Choose a context page between 256 and 16384 bytes.')
     return this.storage.transaction(this.instanceId, async tx => {
       const work = await this.readWork(tx, request.ticketId)
       if (!work) throw new CoreError('NOT_FOUND', 'The context Ticket does not exist.')
       const card = await this.resolve(tx, work, { ...request.ref, ticketId: request.ticketId })
-      const chunk = chunkText(card.text, request.after, maxBytes, contextVersion(card.ref, card.facts, card.text))
-      return { ticketId: request.ticketId, ref: card.ref, title: card.title, summary: summary(card.text), text: chunk.text,
-        facts: card.facts, pagination: { ...(chunk.cursor ? { cursor: chunk.cursor } : {}), totalBytes: chunk.totalBytes,
-          returnedBytes: chunk.returnedBytes, truncated: chunk.truncated }, next: card.next }
+      const version = contextVersion(card.ref, card.facts, card.text)
+      const bytes = Buffer.from(card.text)
+      const offset = contextOffset(request.after, version, bytes.length, true)
+      return { ...card, ticketId: request.ticketId, summary: contextSummary(card.text),
+        ...contextPage(bytes.subarray(offset), offset, maxBytes, bytes.length, version) }
     })
   }
 

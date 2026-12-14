@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as core from '../dist/index.js'
+import { ContextEvidence } from '../dist/context-evidence.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
@@ -33,8 +34,68 @@ test('context cards paginate by UTF-8 bytes and reconstruct the full original re
   assert.equal(pages.join(''), text)
   const first = await engine.readContext({ ticketId: receipt.ticketId, ref: { kind: 'trigger', ticketId: receipt.ticketId }, maxBytes: 512 })
   assert.equal(first.title, 'Original request')
+  assert.ok(Buffer.byteLength(first.summary) <= 240)
   assert.ok(first.next.some(ref => ref.kind === 'ticket'))
   await assert.rejects(engine.readContext({ ticketId: receipt.ticketId, ref: { kind: 'trigger', ticketId: receipt.ticketId }, after: '999999' }), { code: 'INVALID_INPUT' })
+})
+
+test('context evidence survives a fresh binding, UTF-8 storage boundaries and repeated writes', async t => {
+  const { storage } = await directFixture(t)
+  const scope = { role: 'worker', sessionId: 'worker-1', ticketId: 'work-1', generation: 'active' }
+  const source = 'read_file'
+  const authorize = (tx, owner, tool) => tx.instanceId === 'private' && owner.generation === 'active' && tool === source
+  const bound = new ContextEvidence(storage, 'private').bind(scope, authorize)
+  assert.equal(await bound.hasReferences(), false)
+  const original = '墨'.repeat(80) + 'a'.repeat(49151 - 240) + '🧭' + '\u0000\n结果'.repeat(15000)
+  const [ref, retry] = await Promise.all([bound.store(original, source), bound.store(original, source)])
+  assert.deepEqual(ref, retry)
+  assert.equal(ref.truncated, true)
+  assert.equal(ref.totalBytes, Buffer.byteLength(original))
+  assert.ok(Buffer.byteLength(ref.summary) <= 240)
+  assert.ok(ref.summary.endsWith('…'))
+  const resumed = new ContextEvidence(storage, 'private').bind(scope, authorize)
+  assert.equal(await resumed.hasReferences(), true)
+  let after
+  const pages = []
+  for (let index = 0; index < 20; index++) {
+    const { text, pagination } = await resumed.read({ id: ref.id, after, maxBytes: 16384 })
+    assert.equal(pagination.returnedBytes, Buffer.byteLength(text))
+    assert.ok(pagination.returnedBytes > 0 && pagination.returnedBytes <= 16384)
+    assert.equal(pagination.totalBytes, ref.totalBytes)
+    pages.push(text)
+    if (!pagination.truncated) break
+    assert.ok(pagination.cursor && after !== pagination.cursor)
+    after = pagination.cursor
+  }
+  assert.equal(pages.join(''), original)
+  await assert.rejects(resumed.read({ id: ref.id, after: `1:${ref.id}` }), { code: 'INVALID_INPUT' })
+  await assert.rejects(resumed.read({ id: ref.id, after: '12' }), { code: 'CONTEXT_CURSOR_STALE' })
+  await assert.rejects(resumed.read({ id: ref.id, maxBytes: 16385 }), { code: 'INVALID_INPUT' })
+})
+
+test('a reference or cursor cannot transfer authority or outlive a revoked grant', async t => {
+  const { storage } = await directFixture(t)
+  const evidence = new ContextEvidence(storage, 'private')
+  const scope = { role: 'worker', sessionId: 'worker-1', ticketId: 'ticket-1', generation: 1 }
+  let granted = true
+  const owner = evidence.bind(scope, (_tx, _scope, source) => granted && source === 'read_file')
+  const ref = await owner.store('Before and after read permission changes.', 'read_file')
+  const next = await owner.store('Another independent result.', 'read_file')
+  const signal = new AbortController().signal
+  const first = JSON.parse(await owner.tool.execute({ id: ref.id, after: '', maxBytes: '6' }, signal))
+  assert.equal(first.text, 'Before')
+  const after = first.pagination.cursor
+  assert.ok(after)
+  await assert.rejects(owner.read({ id: next.id, after }), { code: 'CONTEXT_CURSOR_STALE' })
+  for (const change of [{ role: 'router' }, { sessionId: 'other' }, { ticketId: 'ticket-2' }, { generation: 2 }]) {
+    const other = evidence.bind({ ...scope, ...change }, () => true)
+    await assert.rejects(other.read({ id: ref.id, after }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  }
+  const otherInstance = new ContextEvidence(storage, 'other').bind(scope, () => true)
+  await assert.rejects(otherInstance.read({ id: ref.id }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  granted = false
+  await assert.rejects(owner.tool.execute({ id: ref.id, after, maxBytes: '6' }, signal), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(owner.store('Before and after read permission changes.', 'read_file'), { code: 'SOURCE_NOT_AUTHORIZED' })
 })
 
 test('a Worker reads the original request and the public cards expose report, question and delivery evidence', { timeout: 20000 }, async t => {

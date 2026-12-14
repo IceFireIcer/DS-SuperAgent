@@ -1,3 +1,4 @@
+import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type PathGrant, type RecordKind, type Work } from './model.js'
@@ -374,6 +375,14 @@ export interface WorkRouterBinding {
   generation: number
   workBriefId?: string
   handoff?: WorkRouterHandoff
+}
+
+export function routerEvidence(storage: Storage, instanceId: string, binding: WorkRouterBinding) {
+  return new ContextEvidence(storage, instanceId).bind({ role: 'router', sessionId: binding.sessionId,
+    generation: binding.generation }, async tx => {
+    const state = await tx.get<WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+    return state?.sessionId === binding.sessionId && state.generation === binding.generation && !state.pendingHandoffId
+  })
 }
 
 export interface MainAttentionAnswerFact {
@@ -1184,6 +1193,7 @@ export class WorkDelegation {
       try {
         result = await this.options.sessions.run({ sessionId: binding.sessionId, role: 'router', signal,
           stepBudget: routerStepBudget,
+          phase: 'planning', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
@@ -1356,6 +1366,7 @@ export class WorkDelegation {
       try {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
           profile: structuredClone(config.roles.router), stepBudget: 2,
+          phase: 'answer', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
@@ -1601,6 +1612,7 @@ export class WorkDelegation {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
           profile: structuredClone(config.roles.router),
           stepBudget: routerStepBudget,
+          phase: 'delivery', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
             await this.options.recordRouterUse(binding.sessionId, config)

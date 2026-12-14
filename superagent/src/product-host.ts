@@ -10,6 +10,7 @@ import { Engine } from './engine.js'
 import { CoreError, identifier } from './model.js'
 import { createClientGateway, type ClientGatewayOptions } from './client-gateway.js'
 import type { ClientAccess, ClientCapability, ClientIdentity } from './client-access.js'
+import type { ContextWindowPolicy } from './context-window.js'
 import { NativeSessions } from './native-sessions.js'
 import { SqliteStorage } from './storage.js'
 import { PostgresStorage, type PostgresOptions } from './postgres-storage.js'
@@ -49,10 +50,14 @@ import type { LegacyPresetCopy, PresetRole } from './role-presets.js'
 import { productStatusPublisher, productWatchdogProbe } from './product-watchdog.js'
 import { createProductSupervision } from './product-supervision.js'
 import { createProductProviders } from './product-providers.js'
+import { ProductWorkspaces, workspaceFields } from './product-workspaces.js'
+import type { ProductUsagePrice } from './product-usage.js'
 
 export interface ProductHostConfig { databasePath?: string; postgres?: PostgresOptions; stateRoot?: string;
   hostId?: string; leaseMs?: number; workspaceRoot?: string; instanceId?: string; actorId?: string;
   main?: RoleModel; router?: RoleModel; worker?: RoleModel; timeoutMs?: number;
+  usagePrices?: readonly ProductUsagePrice[]
+  contextWindowPolicy?: ContextWindowPolicy
   /** Trusted local Office runtime supplied by the product Host, never a window request. */
   office?: { node: string; cli: string; skillsPath: string };
   /** Trusted process configuration; an external Watchdog reads this atomic status file. */
@@ -168,7 +173,7 @@ const memoryFields: Record<string, string[]> = {
   'memory-proposals': ['instanceId'],
   'memory-decide': ['instanceId', 'commandId', 'proposalId', 'approve'],
 }
-const statusFields: Record<string, string[]> = { 'product-usage': ['instanceId'], 'usage-breakdown': ['instanceId'],
+const statusFields: Record<string, string[]> = { 'product-usage': ['instanceId', 'from', 'to'], 'usage-breakdown': ['instanceId', 'from', 'to'],
   'product-status': ['instanceId'], 'builtin-plugins': ['instanceId'] }
 const workBoardFields: Record<string, string[]> = {
   'work-board': ['instanceId', 'conversationId', 'after', 'limit'],
@@ -241,6 +246,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     return { provider: value.provider, model: value.model }
   }
   const sessions = new NativeSessions(context, { main: route(config.main),
+    ...(config.contextWindowPolicy ? { contextWindowPolicy: config.contextWindowPolicy } : {}),
     ...(config.workspaceRoot === undefined ? {} : { mainCwd: config.workspaceRoot }),
     router: route(config.router), worker: route(config.worker), ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }) })
   const storage = config.postgres
@@ -639,6 +645,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
       } } : {}) }, {}, sessions,
       environments, {}, {}, {}, { channel },
       { initialWorkDirectoryId: initialWorkDirectory?.config.id ?? null,
+        ...(config.usagePrices ? { usagePrices: config.usagePrices } : {}),
         ...(config.hostId === undefined ? {} : { hostId: config.hostId }),
         ...(config.leaseMs === undefined ? {} : { leaseMs: config.leaseMs }) }, proactive, attachments)
     await engine.acquireHost({ initializeMain: true })
@@ -657,8 +664,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
       imAccounts = new ImAccounts({ ...config.im, instanceId, storage: extensionStorage, vault: new ProductCredentialVault(records),
         onMessage: message => imMain!.receive(message) })
       imMain = new ImMainRelay(extensionStorage, instanceId, actorId, event => imEngine!.receiveSourceForMain(event), imAccounts)
-      engine.configureImSourceAuthority((tx, event) => event.source.sourceInstanceId === imSource
-        ? imMain!.authorizedIn(tx, event.threadId, event.objectId) : Promise.resolve(false))
+      for (const receiver of [engine, imEngine]) {
+        receiver.configureImSourceAuthority((tx, event) => event.source.sourceInstanceId === imSource
+          ? imMain!.authorizedIn(tx, event.threadId, event.objectId) : Promise.resolve(false))
+      }
       await imAccounts.restore()
     }
     connectors = new ProductConnectors({ ...config.connectors, instanceId, storage: extensionStorage,
@@ -732,6 +741,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     })
     await engine.schedulePendingMainInputs().catch(() => { /* A failed recovery scan leaves the durable inputs for retry. */ })
     const clients = engine.createClientAccess()
+    const workspaces = new ProductWorkspaces(extensionStorage, instanceId)
     const product: ProductHost = {
       clients,
       async dispatch(endpoint, payload = {}, client, authorizeMainSend) {
@@ -749,11 +759,13 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'main-session-adopt') return engine!.adoptMainSession({ instanceId, sessionId: payload.sessionId as string })
         if (endpoint === 'main-session-read') return engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
+        const workspaceEndpoint = Object.hasOwn(workspaceFields, endpoint) ? endpoint as keyof typeof workspaceFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
         const imEndpoint = endpoint === 'im-accounts'
         const phoneEndpoint = Object.hasOwn(phoneFields, endpoint)
         const computerEndpoint = Object.hasOwn(computerFields, endpoint) ? endpoint as keyof typeof computerFields : undefined
         const fields: readonly string[] | undefined = (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
+          ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
           ?? (connectorEndpoint ? connectorFields[endpoint] : undefined)
           ?? (imEndpoint ? ['instanceId', 'operation', 'platform', 'credentials', 'proposalId', 'code'] : undefined)
           ?? (phoneEndpoint ? phoneFields[endpoint] : undefined)
@@ -831,7 +843,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
                       : endpoint === 'settings-efforts' ? ['instanceId', 'provider', 'model']
                         : endpoint === 'provider-key' ? ['instanceId', 'provider', 'value']
                           : endpoint === 'providers' ? ['instanceId']
-                            : endpoint === 'provider-models' ? ['instanceId', 'provider', 'baseURL', 'api', 'key']
+                            : endpoint === 'provider-check' ? ['instanceId', 'provider', 'model', 'revision']
+                          : endpoint === 'provider-models' ? ['instanceId', 'provider', 'baseURL', 'api', 'key']
                               : endpoint === 'provider-add' ? ['instanceId', 'provider', 'custom', 'name', 'baseURL', 'api', 'key', 'models']
                                 : endpoint === 'provider-models-save' ? ['instanceId', 'provider', 'models', 'revision']
                                   : endpoint === 'provider-remove' ? ['instanceId', 'provider']
@@ -848,7 +861,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint.startsWith('schedule-') || endpoint.startsWith('scheduled-task-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Schedule administration requires the local authorized product settings.')
         }
-        if (client && new Set(['provider-models', 'provider-add', 'provider-models-save', 'provider-remove']).has(endpoint)) {
+        if (client && new Set(['provider-check', 'provider-models', 'provider-add', 'provider-models-save', 'provider-remove']).has(endpoint)) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Provider administration requires the local authorized product settings.')
         }
         if (client && (endpoint === 'execution-policy-save' || endpoint.startsWith('remote-environment-'))) {
@@ -868,6 +881,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Credential and MCP settings require the local authorized product settings.')
+        }
+        if (workspaceEndpoint) {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Workspace management requires the local authorized product window.')
+          await engine!.assertProductAdmission()
+          return workspaces.dispatch(workspaceEndpoint, payload)
         }
         if (capabilityEndpoint) {
           if (client && (client.revokedAt !== undefined || !client.grants.some(grant => grant.instanceId === instanceId && grant.capabilities.includes('read')))) {
@@ -1730,7 +1748,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return { efforts: (info?.reasoning?.efforts ?? []).map(effort => ({ id: effort.id, name: effort.name ?? effort.id,
             ...(effort.description ? { description: effort.description } : {}) })), ...(info?.reasoning?.defaultEffort ? { defaultEffort: info.reasoning.defaultEffort } : {}) }
         }
-        if (endpoint === 'product-usage' || endpoint === 'usage-breakdown') return engine!.getProductUsage({ instanceId }, endpoint === 'usage-breakdown')
+        if (endpoint === 'product-usage' || endpoint === 'usage-breakdown') return engine!.getProductUsage({ instanceId,
+          ...(payload.from !== undefined ? { from: payload.from as number } : {}),
+          ...(payload.to !== undefined ? { to: payload.to as number } : {}),
+        }, endpoint === 'usage-breakdown')
         if (endpoint === 'product-status') {
           const [status, inspection] = await Promise.all([engine!.getProductStatus({ instanceId }), supervision!.state()])
           const latest = inspection.run?.last
@@ -1742,6 +1763,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (endpoint === 'provider-key') return setProviderKey(payload.provider as string, payload.value)
         if (endpoint === 'providers') return productProviders.providersView()
+        if (endpoint === 'provider-check') {
+          await engine!.assertProductAdmission()
+          return productProviders.checkProviderModel(payload)
+        }
         if (endpoint === 'provider-models') return productProviders.discoverModels(payload)
         if (endpoint === 'provider-add') return productProviders.addProvider(payload)
         if (endpoint === 'provider-models-save') return productProviders.saveProviderModels(payload)

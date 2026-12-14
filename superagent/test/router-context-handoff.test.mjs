@@ -66,7 +66,7 @@ test('Router context pressure and output exhaustion change only its physical gen
         if (text.includes('Measured context pressure') && !pressureTriggered && !text.includes('Router context handoff')) {
           pressureTriggered = true
           yield* textResponse('The logical Router is nearing its context limit.', {
-            inputTokens: 90, outputTokens: 5, totalTokens: 95,
+            inputTokens: 90000, outputTokens: 5000, totalTokens: 95000,
           })
           return
         }
@@ -91,7 +91,7 @@ test('Router context pressure and output exhaustion change only its physical gen
     }
   })
   native.llm.resolveModelInfo = async (provider, model) => ({ provider, id: model,
-    context: { contextWindow: 100 }, reasoning: { efforts: [] } })
+    context: { contextWindow: 100000 }, reasoning: { efforts: [] } })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new NativeSessions(native, {
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' },
@@ -234,7 +234,7 @@ test('Router context pressure and output exhaustion change only its physical gen
   const interruptedTurn = { version: 1, id: interruptedTurnId, messageId: interruptedMessageId,
     workBriefId: pressuredBriefId, routerSessionId: address.routerSessionId, sessionId: interruptedState.sessionId,
     generation: interruptedState.generation, phase: 'route', status: 'pending', configurationRevision: recoveryConfig.revision,
-    contextWindowTokens: 100, budget: 8, createdAt: Date.now(), updatedAt: Date.now() }
+    contextWindowTokens: 100000, budget: 8, createdAt: Date.now(), updatedAt: Date.now() }
   await storage.transaction('personal', transaction => transaction.insert('work-router-turn', interruptedTurnId, interruptedTurn))
   await engine.workDelegation.recoverContextHandoffs()
   const recoveredInterruptedState = await storage.transaction('personal', transaction =>
