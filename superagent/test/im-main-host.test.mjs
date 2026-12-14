@@ -5,8 +5,11 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
-import { createProductHost } from '../dist/index.js'
+import { createProductHost, Engine, NativeSessions } from '../dist/index.js'
+import { ImMainRelay, imMainBinding } from '../dist/im-main-relay.js'
+import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
+import { lastUserText } from './input-support.mjs'
 
 async function waitFor(read) {
   const deadline = Date.now() + 15000
@@ -108,4 +111,81 @@ test('a paired messaging account delivers an isolated Main turn and replies to t
   assert.equal(history.messages.filter(message => message.source?.kind === 'im' && message.text === messageText).length, 1)
   assert.ok(history.messages.some(message => message.text === reply))
   assert.equal(history.messages.some(message => message.text === 'Message from another chat.'), false)
+})
+
+test('IM preserves the original Main queue through an unavailable route and drops a revoked pairing', { timeout: 20000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ds-im-queued-'))
+  const turns = []
+  const sent = []
+  const receipts = []
+  const instanceId = 'personal'
+  const actorId = 'owner'
+  const desktop = { sourceInstanceId: 'product-desktop', actorId, allowedActorIds: [actorId] }
+  const roles = { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
+  let native, storage, sessions, offlineSessions, online, offline, receiver
+  t.after(async () => {
+    for (const engine of [receiver, offline, online]) {
+      await engine?.effects.stop()
+      await engine?.shutdown()
+    }
+    await offlineSessions?.close()
+    await sessions?.close()
+    await native?.fiber.dispose()
+    await storage?.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  native = await nativeContext(join(root, 'sessions'), function* (options) {
+    turns.push(lastUserText(options))
+    yield* textResponse(`Reply ${turns.length}`)
+  })
+  storage = await SqliteStorage.open(join(root, 'state.sqlite'))
+  sessions = new NativeSessions(native, { ...roles, main: { provider: 'mock', model: 'main' } })
+  offlineSessions = new NativeSessions(native, roles)
+  const address = { platform: 'telegram', accountId: 'account', conversationId: '42', senderId: '42' }
+  let pairId = 'original'
+  const relay = new ImMainRelay(storage, instanceId, actorId, async input => {
+    receipts.push(await receiver.receiveSourceForMain(input))
+  }, {
+    isPaired: route => route.pairId === pairId && route.accountId === address.accountId && route.conversationId === address.conversationId
+      && route.senderId === address.senderId && route.platform === address.platform,
+    send: async (route, text) => { sent.push({ route, text }); return route.messageId },
+  })
+  const channel = { deliverSourceReply: (reply, context) => relay.deliver(reply.destination, reply.text, context) }
+  online = new Engine(storage, instanceId, desktop, {}, sessions, [], {}, {}, {}, { channel })
+  const binding = await online.openMain({ instanceId })
+  await online.getRoleConfig()
+  offline = new Engine(storage, instanceId, desktop, {}, offlineSessions)
+  receiver = new Engine(storage, instanceId, imMainBinding(actorId),
+    { claimUnowned: false, streamOwners: { notice: 'product-desktop', relay: 'product-desktop' } }, offlineSessions)
+  for (const engine of [online, offline, receiver]) {
+    engine.configureImSourceAuthority((tx, event) => relay.authorizedIn(tx, event.threadId, event.objectId))
+  }
+  const receive = (messageId, text) => relay.receive({ ...address, pairId, messageId, text })
+  await receive('31', 'Previous pairing.')
+  pairId = 'replacement'
+  await receive('31', 'First queued request.')
+  await receive('31', 'First queued request.')
+  await receive('32', 'Second queued request.')
+  assert.notEqual(receipts[0].intake.evidence.threadId, receipts[1].intake.evidence.threadId)
+  assert.equal(receipts[1].eventId, receipts[2].eventId)
+  assert.equal(receipts[1].intake.evidence.threadId, receipts[3].intake.evidence.threadId)
+  for (const receipt of receipts) assert.equal(receipt.intake.evidence.mainId, binding.mainId)
+  for (let pass = 0; pass < 5; pass++) await offline.effects.drain()
+  const queue = (await offline.effects.list()).items.filter(effect => effect.payload.type === 'main-source-handoff')
+  assert.deepEqual(queue.map(effect => effect.payload.handoffId), [receipts[0], receipts[1], receipts[3]].map(item => item.intake.evidence.handoffId))
+  assert.ok(queue.every(effect => effect.scope === `main:${binding.mainId}` && effect.state === 'pending' && effect.attempts === 0))
+  assert.deepEqual(turns, [])
+  assert.deepEqual(sent, [])
+  await offline.effects.stop()
+  for (let pass = 0; pass < 6; pass++) await online.effects.drain()
+  assert.equal(turns.length, 2)
+  assert.match(turns[0], /First queued request/u)
+  assert.match(turns[1], /Second queued request/u)
+  assert.deepEqual(sent, ['31', '32'].map((messageId, index) => ({
+    route: { ...address, pairId, messageId }, text: `Reply ${index + 1}`,
+  })))
+  const sources = (await online.getMainSources({ instanceId })).items
+  assert.equal(sources.length, 3)
+  assert.equal(sources.find(item => item.sourceEventId === receipts[0].eventId).lastError, 'IM_PAIR_REVOKED')
+  assert.equal((await online.openMain({ instanceId })).mainId, binding.mainId)
 })

@@ -6,6 +6,9 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createProductHost } from '../dist/index.js'
+import { ImMainRelay } from '../dist/im-main-relay.js'
+import { ProductWorkspaces } from '../dist/product-workspaces.js'
+import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 
@@ -122,6 +125,128 @@ test('workspace commands accept only local settings and registered links in this
   assert.deepEqual(await call('workspace-list'), { projects: [], workspaces: [] })
 })
 
+test('the Host persists source-only spaces, preserves omitted fields and rejects unregistered sources and defaults', async t => {
+  const { call, restart } = await fixture(t)
+  const manual = { kind: 'knowledge', name: 'Handbook', reference: 'https://docs.example.org/team' }
+  const create = { commandId: 'space', name: 'Reference', expectedRevision: 0, projectIds: [], sources: [manual] }
+  const workspace = await call('workspace-save', create)
+  assert.equal(workspace.sources[0].reference, manual.reference)
+  await restart()
+  assert.deepEqual((await call('workspace-list')).workspaces, [workspace])
+  const renamed = await call('workspace-save', { workspaceId: workspace.id, name: 'Research',
+    commandId: 'rename', expectedRevision: workspace.revision, projectIds: [] })
+  assert.deepEqual(renamed.sources, workspace.sources)
+  const revise = { workspaceId: workspace.id, commandId: 'revise', expectedRevision: renamed.revision,
+    name: renamed.name, projectIds: [] }
+  await assert.rejects(call('workspace-save', { ...revise, defaultProjectId: 'project-foreign' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(call('workspace-save', { ...revise, sources: ['unregistered'] }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  for (const sources of [[manual, manual], [{ ...manual, reference: 'https://docs.example.org/?private=true' }],
+    [{ ...manual, credentialReference: 'untrusted' }], [{ kind: 'github', sourceInstanceId: 'github:other/repo' }]]) {
+    await assert.rejects(call('workspace-save', { ...revise, sources }), { code: 'INVALID_INPUT' })
+  }
+  const changed = await call('workspace-save', { ...revise, sources: [{ ...manual, name: 'Guide' }] })
+  assert.equal(changed.sources[0].id, workspace.sources[0].id)
+  const removed = await call('workspace-save', { ...revise, commandId: 'remove', expectedRevision: changed.revision, sources: [] })
+  assert.deepEqual(removed.sources ?? [], [])
+  assert.deepEqual((await call('directory-options')).directories, [])
+})
+
+test('paired targets and authorized threads keep stable identities across restart, unlinking and revocation', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'workspace-links-'))
+  const database = join(root, 'state.sqlite')
+  let storage = await SqliteStorage.open(database)
+  t.after(async () => {
+    await storage.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const instanceId = 'personal'
+  const transaction = operation => storage.transaction(instanceId, operation)
+  const remote = { kind: 'remote', deviceId: 'device', deviceIncarnation: 'first', online: false,
+    config: { instanceId, id: 'server', root: '/work/release', allowedActorIds: ['alice'], permissions: ['read', 'write'] } }
+  const pairing = { label: 'Build host', pairedAt: 10, state: { ...remote.config, deviceId: remote.deviceId,
+    deviceIncarnation: remote.deviceIncarnation, endpoint: 'private-transport' } }
+  await transaction(tx => tx.insert('product-remote-environment', remote.config.id, pairing))
+  const bindings = [{ kind: 'github', sourceInstanceId: 'github:owner/team' },
+    { kind: 'feishu', sourceInstanceId: 'feishu:tenant:team:app:app', allowedThreadIds: ['feishu:tenant:team'] }]
+  let paired = true
+  const relay = () => new ImMainRelay(storage, instanceId, 'alice', async () => {}, { isPaired: () => paired })
+  const message = { platform: 'slack', accountId: 'account', pairId: 'pair', conversationId: 'discussion',
+    senderId: 'sender', messageId: 'one', text: 'Private message' }
+  const im = relay()
+  await im.receive(message)
+  await im.receive({ ...message, messageId: 'two' })
+  const registry = () => new ProductWorkspaces(storage, instanceId, { environments: [remote], sources: () => bindings, im: relay() })
+  let service = registry()
+  const call = (endpoint, payload = {}) => service.dispatch(endpoint, { instanceId, ...payload })
+  const options = await call('workspace-list')
+  assert.equal(options.targets[0].status, 'offline')
+  assert.deepEqual(options.sourceOptions.map(source => source.kind), ['github', 'feishu', 'im'])
+  assert.doesNotMatch(JSON.stringify(options), /private-transport|senderId|accountId|Private message/u)
+  const [github, feishu, thread] = options.sourceOptions
+  const create = { commandId: 'server', expectedRevision: 0, name: 'Build', environmentIds: [remote.config.id],
+    sources: [thread.id, github.id] }
+  const project = await call('workspace-project-save', create)
+  const workspace = await call('workspace-save', { commandId: 'team', expectedRevision: 0, name: 'Team',
+    projectIds: [project.id], defaultProjectId: project.id, sources: [github.id, feishu.id] })
+  await storage.close()
+  storage = await SqliteStorage.open(database)
+  service = registry()
+  const reopened = await call('workspace-list')
+  assert.deepEqual(reopened.projects, [project])
+  assert.deepEqual(reopened.workspaces, [workspace])
+  assert.deepEqual(reopened.sourceOptions, options.sourceOptions)
+  const selection = { workspaceId: workspace.id, environmentId: remote.config.id }
+  const resolve = (extra = {}) => transaction(tx => service.resolveIn(tx, { ...selection, ...extra }))
+  const snapshot = await resolve()
+  const check = () => transaction(tx => service.assertCurrentIn(tx, snapshot))
+  assert.equal(snapshot.target, 'remote-only')
+  assert.equal(snapshot.directory, remote.config.root)
+  assert.equal(snapshot.environment.deviceIncarnation, 'first')
+  assert.deepEqual(snapshot.sources, [github, feishu, thread])
+  await assert.rejects(resolve({ target: 'local-only' }), { code: 'ENVIRONMENT_DENIED' })
+  await assert.rejects(storage.transaction('other', tx => service.assertCurrentIn(tx, snapshot)), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await check()
+
+  paired = false
+  bindings.pop()
+  const detached = await call('workspace-list')
+  assert.deepEqual(detached.sourceOptions, [github])
+  assert.equal(detached.projects[0].sources[0].unavailable, true)
+  assert.equal(detached.workspaces[0].sources[1].unavailable, true)
+  await assert.rejects(call('workspace-project-save', { ...create, commandId: 'other' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  remote.config.permissions = ['read']
+  assert.equal((await call('workspace-list')).targets[0].status, 'authorization-required')
+  await assert.rejects(resolve(), { code: 'ENVIRONMENT_DENIED' })
+  await assert.rejects(check(), { code: 'ENVIRONMENT_DENIED' })
+  remote.config.permissions = ['read', 'write']
+  await transaction(tx => tx.remove('product-remote-environment', remote.config.id))
+  assert.equal((await call('workspace-list')).targets[0].status, 'unavailable')
+  await assert.rejects(check(), { code: 'ENVIRONMENT_DENIED' })
+  await transaction(tx => tx.insert('product-remote-environment', remote.config.id, { ...pairing, pairedAt: 20 }))
+  const renamed = await call('workspace-project-save', { ...create, projectId: project.id, commandId: 'rename',
+    expectedRevision: project.revision, name: 'Renamed', sources: [] })
+  assert.deepEqual(renamed.remoteLinks, project.remoteLinks)
+  await assert.rejects(resolve(), { code: 'ENVIRONMENT_CHANGED' })
+  await assert.rejects(check(), { code: 'ENVIRONMENT_CHANGED' })
+  const unlinked = await call('workspace-project-save', { projectId: project.id, commandId: 'unlink',
+    expectedRevision: renamed.revision, name: renamed.name, environmentIds: [] })
+  assert.equal(unlinked.remoteLinks, undefined)
+  await assert.rejects(resolve(), { code: 'ENVIRONMENT_DENIED' })
+  await call('workspace-project-save', { ...create, projectId: project.id, commandId: 'relink',
+    expectedRevision: unlinked.revision, sources: [] })
+  const current = await resolve()
+  assert.equal(current.pairedAt, 20)
+  assert.deepEqual(current.sources, [github, { ...feishu, unavailable: true }])
+  await assert.rejects(check(), { code: 'ENVIRONMENT_CHANGED' })
+  const empty = await call('workspace-save', { workspaceId: workspace.id, commandId: 'detach', expectedRevision: workspace.revision,
+    name: 'Research', projectIds: [] })
+  assert.equal(empty.defaultProjectId, undefined)
+  await assert.rejects(resolve({ projectId: project.id }), { code: 'ENVIRONMENT_DENIED' })
+  await transaction(tx => service.assertCurrentIn(tx, current))
+  remote.revoked = true
+  await assert.rejects(transaction(tx => service.assertCurrentIn(tx, current)), { code: 'ENVIRONMENT_DENIED' })
+})
+
 test('reorganizing a nested Git checkout keeps existing work and its Main in the selected directory', { timeout: 30_000 }, async t => {
   function* respond(options) {
     if (options.model === 'router') { yield* routerResponse(options); return }
@@ -140,7 +265,17 @@ test('reorganizing a nested Git checkout keeps existing work and its Main in the
   const directory = await register('nested', src)
   const other = await register('other', plain)
   const binding = await open()
-  await call('send', { commandId: 'check', environmentId: directory.id, text: 'Check the selected folder.' })
+  const registry = await call('workspace-list')
+  const project = registry.projects.find(entry => entry.root === nested)
+  const second = registry.projects.find(entry => entry.root === plain)
+  assert.equal(project.kind, 'repository')
+  const team = await call('workspace-save', { commandId: 'team', name: 'Release', expectedRevision: 0,
+    projectIds: [project.id, second.id], defaultProjectId: project.id,
+    sources: [{ kind: 'knowledge', name: 'Releases', reference: 'release-guide' }] })
+  const input = { commandId: 'check', workspaceId: team.id, environmentId: directory.id,
+    target: 'local-only', text: 'Check the selected folder.' }
+  await assert.rejects(call('send', { ...input, commandId: 'wrong-project', projectId: second.id }), { code: 'ENVIRONMENT_DENIED' })
+  await call('send', input)
   const deadline = Date.now() + 10_000
   let original
   do {
@@ -148,15 +283,21 @@ test('reorganizing a nested Git checkout keeps existing work and its Main in the
     if (!original) await delay(25)
   } while (!original && Date.now() < deadline)
   assert.equal(original?.control.assignment.environment.id, directory.id)
-  const registry = await call('workspace-list')
-  const project = registry.projects.find(entry => entry.root === nested)
-  assert.equal(project.kind, 'repository')
+  assert.equal(original.brief.workspace.projectId, project.id)
+  assert.equal(original.brief.workspace.directory, src)
+  assert.deepEqual(original.brief.workspace.sources, team.sources)
+  const switched = await call('workspace-save', { commandId: 'switch', name: 'Next', expectedRevision: team.revision,
+    workspaceId: team.id, projectIds: [second.id], defaultProjectId: second.id, sources: [] })
+  assert.equal(switched.defaultProjectId, second.id)
+  await assert.rejects(call('send', { ...input, commandId: 'stale-default' }), { code: 'ENVIRONMENT_DENIED' })
+  await assert.rejects(call('send', { ...input, commandId: 'detached', projectId: project.id }), { code: 'ENVIRONMENT_DENIED' })
   await call('workspace-project-save', { commandId: 'adjust', name: 'New grouping', projectId: project.id,
     expectedRevision: project.revision, environmentIds: [other.id] })
   const after = (await call('history')).works.find(work => work.brief.workItemId === original.brief.workItemId)
   assert.equal(after.receipt.ticketId, original.receipt.ticketId)
   assert.equal(after.control.assignment.id, original.control.assignment.id)
   assert.equal(after.control.assignment.environment.id, directory.id)
+  assert.deepEqual(after.brief.workspace, original.brief.workspace)
   assert.equal((await open()).mainSessionId, binding.mainSessionId)
   assert.equal((await native.sessionPersistence.stat(SessionId(binding.mainSessionId))).header.cwd, selected)
 })

@@ -69,7 +69,7 @@ export interface Receipt {
 }
 
 export interface Work {
-  trigger: { id: string; instanceId: string; source: Source; eventId: string; text: string; environmentId?: string; target?: 'local-only' | 'remote-only' | 'auto'; targetSource?: 'default' | 'ticket' | 'explicit'; capabilities?: CapabilityId[]; threadId?: string; nativeVersion?: { order: 'sequence' | 'opaque'; value: string }; nativeImages?: import('@deepseek-ai/dsh-attachment').ImageAttachmentRef[];
+  trigger: { workspace?: import('./product-workspaces.js').WorkspaceSnapshot; id: string; instanceId: string; source: Source; eventId: string; text: string; environmentId?: string; target?: 'local-only' | 'remote-only' | 'auto'; targetSource?: 'default' | 'ticket' | 'explicit'; capabilities?: CapabilityId[]; threadId?: string; nativeVersion?: { order: 'sequence' | 'opaque'; value: string }; nativeImages?: import('@deepseek-ai/dsh-attachment').ImageAttachmentRef[];
     pathGrants?: PathGrant[]; pathGrantVersion?: number;
     proactive?: { runId: string; sourceInstanceId: string; sourceEventId: string; ruleRevision: number; maxArtifactBytes: number };
     deliveryOrigin?: { sourceEventId: string; source: Source; authorId: string; eventId: string; threadId?: string; nativeVersion: { order: 'sequence' | 'opaque'; value: string }; reference: string } }
@@ -99,7 +99,7 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'work-split', 'work-plan-conflict', 'work-plan-conflict-head', 'work-item', 'work-item-ticket', 'work-receipt',
   'work-ticket', 'work-router-binding', 'work-router-turn', 'work-router-state', 'work-router-handoff', 'work-follow-up', 'work-follow-up-command', 'work-update', 'work-update-head',
   'work-attention-answer', 'work-outcome', 'instance-directory', 'instance-directory-command', 'product-directory',
-  'workspace-registry', 'auxiliary-usage', 'context-evidence', 'product-remote-environment', 'product-remote-environment-command',
+  'workspace-registry', 'operation-policy', 'auxiliary-model', 'auxiliary-usage', 'context-evidence', 'product-remote-environment', 'product-remote-environment-command',
   'resource-credential', 'resource-command', 'resource-request', 'resource-vault-intent', 'resource-rotation-intent', 'product-attachment',
     'browser-resource', 'browser-command', 'browser-grant', 'browser-lease', 'browser-operation', 'browser-control',
     'browser-import', 'browser-import-command', 'browser-import-source',
@@ -109,7 +109,7 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'role-preset-import', 'role-preset-review', 'role-preset-source', 'role-preset-application', 'supervisor-run', 'supervisor-cursor-key',
   'product-memory', 'product-memory-command', 'product-memory-access', 'product-memory-proposal',
   'product-memory-import', 'product-memory-import-item', 'product-memory-import-source', 'product-credential-import',
-  'product-credential-import-command', 'main-work-direction', 'capability-definition', 'capability-command',
+  'product-credential-import-command', 'main-work-direction', 'capability-definition', 'capability-command', 'capability-turn',
   'product-im-account', 'im-main-address', 'product-connectors-state', 'product-connectors-command', 'product-mailbox-reply',
   'phone-link-settings', 'browser-plugin-selection', 'computer-policy'] as const
 export type RecordKind = typeof recordKinds[number]

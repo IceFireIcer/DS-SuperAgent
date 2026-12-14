@@ -29,6 +29,8 @@ import { ProactiveWork } from './proactive-work.js'
 import type { ProactiveRule } from './proactive.js'
 import { ProductCredentialVault, type ProductCredentialRecords } from './product-credential-vault.js'
 import { capabilityFields } from './capability-library.js'
+import { OperationPolicy, operationFields } from './operation-policy.js'
+import { AuxiliaryModels, auxiliaryFields } from './auxiliary-models.js'
 import { ProductConnectors, connectorFields, type ProductConnectorOptions } from './product-connectors/index.js'
 import { ImAccounts, type ImTransport } from './im-accounts/index.js'
 import { ImMainRelay, imMainBinding, imSource } from './im-main-relay.js'
@@ -606,7 +608,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
       githubRuntime = new GitHubRuntime({ ...github, transport: trustedTransport ?? githubCli, storage, instanceId })
       if (postingActorId && !trustedTransport) {
         githubDelivery = new GitHubDeliveryChannel(() => new GitHubCliReplyTransport({ ...cli, withCredential: pinGitHubCredential(withCredential) }), {
-          storage, instanceId, sources: [{ sourceInstanceId, host: 'github.com', owner, repo, actorId: postingActorId }],
+          storage, instanceId, operations: () => operations,
+          sources: [{ sourceInstanceId, host: 'github.com', owner, repo, actorId: postingActorId }],
         })
       }
       githubEngine = new Engine(storage, instanceId, githubRuntime.sourceBinding,
@@ -621,7 +624,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
       if (sourceInstanceId === feishuRuntime?.sourceBinding.sourceInstanceId) return feishuRuntime.channel
       if (sourceInstanceId === githubRuntime?.sourceBinding.sourceInstanceId) return githubDelivery
       if (sourceInstanceId === 'product-desktop') return localDeliveryChannel
-      if (sourceInstanceId === imSource && imMain) return { deliver: (delivery, context) => imMain!.deliver(delivery.destination, delivery.text, context) }
+      if (sourceInstanceId === imSource && imMain) return { deliver: (delivery, context) => imMain!.deliver(delivery.destination, delivery.text, context, delivery) }
     }
     const channel: ProductDeliveryChannel = {
       deliver: async (delivery, context) => channelFor(delivery.destination.sourceInstanceId)?.deliver(delivery, context)
@@ -741,7 +744,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
     })
     await engine.schedulePendingMainInputs().catch(() => { /* A failed recovery scan leaves the durable inputs for retry. */ })
     const clients = engine.createClientAccess()
-    const workspaces = new ProductWorkspaces(extensionStorage, instanceId)
+    const workspaces = new ProductWorkspaces(extensionStorage, instanceId, { environments, im: imMain,
+      sources: () => [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding] })
+    const auxiliaryModels = new AuxiliaryModels(extensionStorage, instanceId, context)
+    const operations = new OperationPolicy(extensionStorage, instanceId)
+    engine.configureWorkScopes(workspaces, operations)
     const product: ProductHost = {
       clients,
       async dispatch(endpoint, payload = {}, client, authorizeMainSend) {
@@ -760,12 +767,16 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'main-session-read') return engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
         const workspaceEndpoint = Object.hasOwn(workspaceFields, endpoint) ? endpoint as keyof typeof workspaceFields : undefined
+        const auxiliaryEndpoint = Object.hasOwn(auxiliaryFields, endpoint) ? endpoint as keyof typeof auxiliaryFields : undefined
+        const operationEndpoint = Object.hasOwn(operationFields, endpoint) ? endpoint as keyof typeof operationFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
         const imEndpoint = endpoint === 'im-accounts'
         const phoneEndpoint = Object.hasOwn(phoneFields, endpoint)
         const computerEndpoint = Object.hasOwn(computerFields, endpoint) ? endpoint as keyof typeof computerFields : undefined
         const fields: readonly string[] | undefined = (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
           ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
+          ?? (auxiliaryEndpoint ? auxiliaryFields[auxiliaryEndpoint] : undefined)
+          ?? (operationEndpoint ? operationFields[operationEndpoint] : undefined)
           ?? (connectorEndpoint ? connectorFields[endpoint] : undefined)
           ?? (imEndpoint ? ['instanceId', 'operation', 'platform', 'credentials', 'proposalId', 'code'] : undefined)
           ?? (phoneEndpoint ? phoneFields[endpoint] : undefined)
@@ -788,7 +799,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                 : endpoint === 'main-conversations' || endpoint === 'main-conversation-create' ? ['instanceId']
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-adopt' || endpoint === 'main-session-read' ? ['instanceId', 'sessionId']
-                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments', 'workspaceId', 'projectId']
                   : endpoint === 'session-main-send' ? ['instanceId', 'sessionId', 'commandId', 'text', 'nativeRequestId', 'environmentId', 'attachments', 'mode']
                     : endpoint === 'session-main-stop' ? ['instanceId', 'sessionId']
                   : endpoint === 'execution-options' ? ['instanceId']
@@ -881,6 +892,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Credential and MCP settings require the local authorized product settings.')
+        }
+        if (operationEndpoint || auxiliaryEndpoint) {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'These settings require the local authorized product window.')
+          await engine!.assertProductAdmission()
+          return operationEndpoint ? operations.dispatch(operationEndpoint, payload) : auxiliaryModels.dispatch(endpoint, payload)
         }
         if (workspaceEndpoint) {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Workspace management requires the local authorized product window.')
@@ -1660,6 +1676,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'send') return engine!.sendMainMessage({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), commandId, text: payload.text as string,
           ...(payload.environmentId === undefined ? {} : { environmentId: payload.environmentId as string }),
+          ...(payload.workspaceId === undefined ? {} : { workspaceId: payload.workspaceId as string }),
+          ...(payload.projectId === undefined ? {} : { projectId: payload.projectId as string }),
           ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),
           ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
           ...(client ? { clientId: client.id } : {}) }, authorizeMainSend)

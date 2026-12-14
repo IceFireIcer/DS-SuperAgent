@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { DeliveryDestination, DeliveryResult } from './deliveries.js'
+import type { DeliveryDestination, DeliveryResult, DeliveryView } from './deliveries.js'
+import { feishuQuestionCode } from './feishu-delivery.js'
 import type { ImAccounts, ImAddress, ImInbound } from './im-accounts/index.js'
 import { CoreError, type DesktopSource } from './model.js'
 import type { ReceiveSourceEvent } from './source-events.js'
@@ -53,12 +54,19 @@ export class ImMainRelay {
     return !!await this.pairedAddress(tx, threadId, objectId)
   }
 
-  async deliver(destination: DeliveryDestination, text: string, context: { idempotencyKey: string; signal: AbortSignal }): Promise<DeliveryResult> {
+  async deliver(destination: DeliveryDestination, text: string, context: { idempotencyKey: string; signal: AbortSignal },
+    delivery?: DeliveryView): Promise<DeliveryResult> {
     if (destination.sourceInstanceId !== imSource || destination.actorId !== this.actorId || !destination.threadId) {
       return { type: 'permanent', reason: 'IM_AUDIENCE_CHANGED' }
     }
     const address = await this.storage.transaction(this.instanceId, tx => this.pairedAddress(tx, destination.threadId!, destination.eventId))
     if (!address) return { type: 'permanent', reason: 'IM_AUDIENCE_CHANGED' }
+    // Put control identifiers ahead of text that individual IM transports may truncate.
+    if (delivery?.purpose === 'attention' && delivery.basis.kind === 'waiting-attention') {
+      text = `Reply with Q-${feishuQuestionCode(delivery.basis.attentionId)}: followed by your answer.\n\n${text}`
+    } else if (delivery?.purpose === 'acknowledgement') {
+      text = `To stop this work, send /stop ${delivery.ticketId}\n\n${text}`
+    }
     try {
       await this.accounts.send(address, text, context.idempotencyKey, context.signal)
       return { type: 'success' }

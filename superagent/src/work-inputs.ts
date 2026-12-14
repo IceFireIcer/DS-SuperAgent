@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type DesktopSource, type PathGrant, type Source, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
-import type { SourceEvent, SourceEvents } from './source-events.js'
-import type { EffectRequest } from './effects.js'
+import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './source-events.js'
+import { answerSourceQuestion, humanInputDenial, sourceControl, sourceHumanGrant, ticketReceivesSource,
+  type HumanGrant, type ImSourceAuthority, type SourceAttentions, type SourceControl } from './source-ownership.js'
+import type { Effect, EffectHandler, EffectRequest, EffectResult } from './effects.js'
 import { mergePathGrants } from './path-grants.js'
 
 export interface ThreadSubscription {
@@ -176,6 +178,14 @@ export interface WorkFanout {
   owned: boolean
 }
 
+interface SourceStopCommand {
+  commandId: string
+  ticketId: string
+  expectedTicketVersion: number
+  expectedGeneration?: string
+  reason: string
+}
+
 export interface TicketDirection {
   ticketId: string
   state: Work['ticket']['state']
@@ -238,6 +248,7 @@ export class WorkInputs {
     private readonly sources: SourceEvents,
     private readonly enqueue: (tx: AsyncTx, request: EffectRequest) => Promise<unknown>,
     private readonly now: () => number = Date.now,
+    private readonly authorizeImSource?: ImSourceAuthority,
   ) {
     this.allowedRequesterIds = [...(source.intake?.allowedRequesterIds ?? source.allowedActorIds)]
   }
@@ -265,15 +276,21 @@ export class WorkInputs {
     await this.authorizedTicket(tx, ticketId)
     const id = subscriptionKey(sourceInstanceId, threadId, ticketId)
     const existing = await tx.get<ThreadSubscription>('thread-subscription', id)
-    if (!existing && basis === 'worker') {
+    if (existing?.required) return existing
+    if (basis === 'worker') {
+      if (existing) {
+        if (existing.mode !== mode) throw new CoreError('SUBSCRIPTION_DENIED', 'A Worker cannot change the authority of an existing Thread subscription.')
+        return existing
+      }
       const decisions = await this.scanAll<SubscriptionDecision>(tx, 'subscription-decision', subscriptionDecisionPrefix(ticketId),
         decision => decision.ticketId === ticketId, 'WORK_SUBSCRIPTION_BUDGET')
       if (decisions.some(decision => decision.threadId === threadId && decision.removedBy === addedBy && decision.basis === 'worker')) throw new CoreError('SUBSCRIPTION_CYCLE_LIMIT', 'This Assignment cannot re-add a Thread subscription it already removed.')
     }
-    if (!existing && (await this.subscriptionsForTicket(tx, ticketId)).length >= 1000
-      || !existing && (await this.subscriptionsForThread(tx, threadId)).length >= 1000) throw new CoreError('WORK_OWNERSHIP_BUDGET', 'A Ticket or Thread already has its declared 1000 subscriptions.')
+    if (!existing && ((await this.subscriptionsForTicket(tx, ticketId)).length >= 1000
+      || (await this.subscriptionsForThread(tx, threadId, sourceInstanceId)).length >= 1000)) throw new CoreError('WORK_OWNERSHIP_BUDGET', 'A Ticket or Thread already has its declared 1000 subscriptions.')
     const subscription: ThreadSubscription = { id, instanceId: this.instanceId, ticketId, threadId,
-      sourceInstanceId, required: existing?.required || required, basis: existing?.basis ?? basis, mode: existing?.required ? 'worker' : mode, reason, addedBy }
+      sourceInstanceId, required: existing?.required ?? required, basis: existing?.basis ?? basis,
+      mode: existing?.mode ?? mode, reason, addedBy }
     if (!await tx.replace('thread-subscription', id, subscription)) await tx.insert('thread-subscription', id, subscription)
     const ticketKey = ticketSubscriptionKey(ticketId, id)
     if (!await tx.replace('ticket-thread-subscription', ticketKey, subscription)) await tx.insert('ticket-thread-subscription', ticketKey, subscription)
@@ -285,21 +302,20 @@ export class WorkInputs {
     const key = fanoutKey(event.id)
     const prior = await tx.get<WorkFanout>('work-fanout', key)
     if (prior) return prior
-    const subscriptions = await this.subscriptionsForThread(tx, event.threadId)
-    let targetCount = 0
+    const subscriptions = await this.subscriptionsForThread(tx, event.threadId, event.source.sourceInstanceId)
+    const grant = await sourceHumanGrant(tx, this.source, event.source.sourceInstanceId)
+    const denial = subscriptions.length ? await this.fanoutDenial(tx, event, grant) : undefined
     let owned = false
     for (const subscription of subscriptions) {
       const ticket = await tx.get<Work['ticket']>('ticket', subscription.ticketId)
       if (!ticket) {
         const target = { ticketId: subscription.ticketId, subscriptionId: subscription.id, ownership: 'context' as const, reason: 'TICKET_NOT_FOUND' }
-        targetCount++
         await this.recordTarget(tx, event, target)
         continue
       }
-      const reason = await this.ineligibleReason(tx, event, ticket, subscription)
+      const reason = subscription.mode === 'context' ? 'CONTEXT_ONLY' : denial ?? await this.ineligibleReason(tx, event, ticket)
       if (reason) {
         const target = { ticketId: ticket.id, subscriptionId: subscription.id, ownership: 'context' as const, reason }
-        targetCount++
         await this.recordTarget(tx, event, target)
         continue
       }
@@ -308,14 +324,14 @@ export class WorkInputs {
       if (existing) {
         const ownership = await this.addOwnership(tx, ticket.id, event.id, id, subscription.id, 'fanout')
         const target = { ticketId: ticket.id, subscriptionId: subscription.id, ownership: 'worker' as const, inputId: id, ownershipId: ownership.id }
-        targetCount++
         owned = true
         await this.recordTarget(tx, event, target)
         continue
       }
       const directionVersion = (ticket.directionVersion ?? 1) + 1
       const previousState = ticket.state
-      const recoveryDecisionId = previousState === 'ended' ? await this.recordRecovery(tx, ticket, event.id, id) : undefined
+      const recoveryDecisionId = previousState === 'ended'
+        ? await this.recordRecovery(tx, ticket, event.id, id, 'AUTHORIZED_HUMAN_FOLLOWUP', grant.allowedRequesterIds) : undefined
       const input: WorkInput = { id, instanceId: this.instanceId, ticketId: ticket.id, sourceEventId: event.id, threadId: event.threadId, objectId: event.objectId,
         text: event.text!, authorId: event.authorId, ownership: 'worker', directionVersion, state: 'pending', ...(recoveryDecisionId ? { recoveryDecisionId } : {}), receivedAt: this.now() }
       await this.insertInput(tx, input)
@@ -328,25 +344,106 @@ export class WorkInputs {
       await tx.replace('intent', ticket.id, { ...intent, state: 'pending', reason: 'followup-pending' })
       await this.enqueue(tx, { key: `followup:${id}`, stream: 'relay', scope: ticket.id, payload: { ticketId: ticket.id, inputId: id } })
       const target = { ticketId: ticket.id, subscriptionId: subscription.id, ownership: 'worker' as const, inputId: id, ownershipId: ownership.id }
-      targetCount++
       owned = true
       await this.recordTarget(tx, event, target)
     }
-    const fanout: WorkFanout = { eventId: event.id, targetCount, owned }
+    const fanout: WorkFanout = { eventId: event.id, targetCount: subscriptions.length, owned }
     await tx.insert('work-fanout', key, fanout)
     return fanout
   }
 
   async owns(tx: AsyncTx, event: SourceEvent) {
-    return (await this.ownershipsForEvent(tx, event.id)).some(ownership => ownership.state === 'owned')
+    if (sourceControl(event)) return true
+    const owners = await this.ownershipsForEvent(tx, event.id)
+    if (!owners.length) return false
+    // Handback releases a Worker, but only an explicit requeue releases the event for one new assessment.
+    return owners.some(owner => owner.state !== 'requeued') || !await this.hasPendingRequeue(tx, event.id)
   }
 
-  async threadHasWorkerSubscriptions(tx: AsyncTx, threadId: string) {
-    return (await this.subscriptionsForThread(tx, threadId)).some(subscription => subscription.mode === 'worker')
+  async threadHasWorkerSubscriptions(tx: AsyncTx, threadId: string, sourceInstanceId = this.source.sourceInstanceId) {
+    return (await this.subscriptionsForThread(tx, threadId, sourceInstanceId)).some(subscription => subscription.mode === 'worker')
   }
 
   async ownershipsForEventInTransaction(tx: AsyncTx, eventId: string) {
     return this.ownershipsForEvent(tx, eventId)
+  }
+
+  async controlFromSource(tx: AsyncTx, event: SourceEvent, control: SourceControl, attentions: SourceAttentions) {
+    const subscriptions = await this.subscriptionsForThread(tx, event.threadId, event.source.sourceInstanceId)
+    const workers = subscriptions.filter(subscription => subscription.mode === 'worker')
+    if (control.kind === 'answer') {
+      const ticketId = await answerSourceQuestion(tx, event, control, workers, attentions, this)
+      return { ticketId, reason: ticketId ? 'WAITING_ATTENTION' : 'ATTENTION_NOT_CURRENT' }
+    }
+    const targets = workers.filter(worker => !control.ticketId || worker.ticketId === control.ticketId)
+    if (targets.length !== 1) return { reason: targets.length ? 'STOP_TARGET_AMBIGUOUS' : 'NO_ELIGIBLE_OWNER' }
+    const ticketId = targets[0]!.ticketId
+    const command = await this.sourceStopCommand(tx, event, ticketId)
+    if (!command) return { reason: 'NO_ELIGIBLE_OWNER' }
+    // The executing Engine owns the Worker. A separate notice scope keeps a busy Main out of the stop path.
+    await this.enqueue(tx, { key: command.commandId, stream: 'notice', scope: `source-stop:${ticketId}`,
+      payload: { type: 'source-stop', sourceEventId: event.id, ...command } })
+    return { ticketId, reason: 'STOP_QUEUED' }
+  }
+
+  private async sourceStopCommand(tx: AsyncTx, event: SourceEvent, ticketId: string): Promise<SourceStopCommand | undefined> {
+    const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (!ticket || !trigger || ticket.instanceId !== tx.instanceId || trigger.instanceId !== tx.instanceId
+      || !ticketReceivesSource(trigger, event.source)) return undefined
+    const requester = trigger.deliveryOrigin?.authorId ?? (await tx.get<SourceEvent>('source-event', trigger.id))?.authorId
+    if (requester !== event.authorId) return undefined
+    const assignment = await tx.get<{ generation: string }>('assignment', ticketId)
+    return { commandId: stableKey('source-stop:', [event.id]), ticketId, expectedTicketVersion: ticket.directionVersion ?? 1,
+      ...(assignment ? { expectedGeneration: assignment.generation } : {}), reason: 'Stopped by the original requester in the source discussion.' }
+  }
+
+  private async applySourceStop(effect: Effect, signal: AbortSignal, stopTicket: (command: SourceStopCommand) => Promise<unknown>): Promise<EffectResult> {
+    const { payload } = effect
+    const command = await this.storage.transaction(this.instanceId, async tx => {
+      if (typeof payload.sourceEventId !== 'string' || typeof payload.ticketId !== 'string') return undefined
+      const event = await tx.get<SourceEvent>('source-event', payload.sourceEventId)
+      if (!event || !await isCurrentSourceEvent(tx, event)) return undefined
+      const control = sourceControl(event)
+      if (control?.kind !== 'stop' || control.ticketId && control.ticketId !== payload.ticketId) return undefined
+      const grant = await sourceHumanGrant(tx, this.source, event.source.sourceInstanceId)
+      if (await humanInputDenial(tx, event, grant, this.authorizeImSource)) return undefined
+      const id = subscriptionKey(event.source.sourceInstanceId, event.threadId, payload.ticketId)
+      if ((await tx.get<ThreadSubscription>('thread-subscription', id))?.mode !== 'worker') return undefined
+      return this.sourceStopCommand(tx, event, payload.ticketId)
+    })
+    if (!command || command.commandId !== effect.key || command.expectedGeneration !== payload.expectedGeneration
+      || command.expectedTicketVersion !== payload.expectedTicketVersion) {
+      return { type: 'permanent', reason: 'SOURCE_STOP_STALE' }
+    }
+    signal.throwIfAborted()
+    try {
+      await stopTicket(command)
+      return { type: 'success' }
+    } catch (error) {
+      if (error instanceof CoreError && ['WORK_VERSION_STALE', 'SOURCE_NOT_AUTHORIZED'].includes(error.code)) {
+        return { type: 'permanent', reason: error.code }
+      }
+      throw error
+    }
+  }
+
+  withSourceControls(notice: EffectHandler, stopTicket: (command: SourceStopCommand) => Promise<unknown>, mainAvailable = true): EffectHandler {
+    const wrap = (next: EffectHandler['execute'] | undefined): EffectHandler['execute'] => async (effect, context) => {
+      if (effect.payload.type === 'source-stop') return this.applySourceStop(effect, context.signal, stopTicket)
+      if (!next) return { type: 'unknown', reason: 'No notice reconciliation handler is available.' }
+      if (effect.payload.type !== 'main-source-handoff') return next(effect, context)
+      if (!mainAvailable) return { type: 'defer', reason: 'MAIN_SESSION_UNAVAILABLE' }
+      try {
+        return await next(effect, context)
+      } catch (error) {
+        if (error instanceof CoreError && ['MAIN_SESSION_UNAVAILABLE', 'ROLE_NOT_CONFIGURED', 'MAIN_BUSY'].includes(error.code)) {
+          return { type: 'defer', reason: error.code }
+        }
+        throw error
+      }
+    }
+    return { ...notice, execute: wrap(notice.execute), reconcile: wrap(notice.reconcile) }
   }
 
   async attach(tx: AsyncTx, event: SourceEvent, ticketId: string, reason: string, actorId: string) {
@@ -354,12 +451,14 @@ export class WorkInputs {
     if (!reason.trim() || Buffer.byteLength(reason) > 2048) throw new CoreError('INVALID_INPUT', 'Explicit attach needs a bounded reason.')
     const ticket = await this.authorizedTicket(tx, ticketId)
     if (ticket.constraint) throw new CoreError('TICKET_BLOCKED', 'The Ticket constraint must be resolved before explicit attach.')
-    if (!this.allowedRequesterIds.includes(event.authorId)) throw new CoreError('ACTOR_NOT_ALLOWED', 'The source event author is not currently authorized for work.')
-    const current = await this.sources.candidate(tx, { threadId: event.threadId, objectId: event.objectId })
-    if (current?.id !== event.id) throw new CoreError('SOURCE_NOT_CURRENT', 'Only a current source event can be explicitly attached.')
+    await this.assertHumanSource(tx, event)
     const id = inputKey(ticket.id, event.id)
     const existing = await tx.get<WorkInput>('work-input', id)
-    if (existing) return existing
+    if (existing) {
+      const ownership = await this.inputOwnership(tx, existing)
+      if (ownership?.state !== 'owned') throw new CoreError('OWNERSHIP_INACTIVE', 'A returned Input cannot be reattached to the same Ticket.')
+      return existing
+    }
     const directionVersion = (ticket.directionVersion ?? 1) + 1
     const input: WorkInput = { id, instanceId: this.instanceId, ticketId: ticket.id, sourceEventId: event.id, threadId: event.threadId, objectId: event.objectId,
       text: event.text!, authorId: event.authorId, ownership: 'worker', directionVersion, state: 'pending', receivedAt: this.now() }
@@ -539,33 +638,54 @@ export class WorkInputs {
     if (!input || input.ticketId !== ticketId) throw new CoreError('STALE_INPUT', 'The handed-back Input does not belong to this Ticket.')
     const id = ownershipKey(ticketId, input.sourceEventId)
     const ownership = await tx.get<WorkOwnership>('work-ownership', id)
-    if (!ownership) throw new CoreError('OWNERSHIP_NOT_FOUND', 'The Input has no active ownership record.')
+    if (!ownership || ownership.inputId !== input.id) throw new CoreError('OWNERSHIP_NOT_FOUND', 'The Input has no matching ownership record.')
     if (ownership.state !== 'owned') return ownership
     const ended: WorkOwnership = { ...ownership, state: 'handed-back', reason, endedAt: this.now() }
-    await tx.replace('work-ownership', id, ended)
-    await tx.replace('event-work-ownership', eventOwnershipKey(input.sourceEventId, id), ended)
+    await this.updateOwnership(tx, ended)
     return ended
+  }
+
+  private async assertHumanSource(tx: AsyncTx, event: SourceEvent) {
+    if (!this.sources.belongsToSource(event)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The event belongs to another receiving account.')
+    const current = await this.sources.candidate(tx, event)
+    if (current?.id !== event.id || event.versionVerified === false) throw new CoreError('SOURCE_NOT_CURRENT', 'Only a current verified event can direct work.')
+    const grant = await sourceHumanGrant(tx, this.source, event.source.sourceInstanceId)
+    const denial = await humanInputDenial(tx, event, grant, this.authorizeImSource)
+    if (denial) throw new CoreError(denial, 'The sender can no longer direct work from this source.')
+    if (sourceControl(event)) throw new CoreError('ALREADY_OWNED', 'The source command belongs to the work control handler.')
+  }
+
+  /** An assessment may have waited in the queue while a Worker acquired this event or its sender lost access. */
+  async assertSourceAcceptance(tx: AsyncTx, event: SourceEvent, newDecision: boolean) {
+    const owners = await this.ownershipsForEvent(tx, event.id)
+    if (newDecision) {
+      const claim = await tx.get<RequeueDecision>('work-requeue', requeueKey(event.id))
+      if (!owners.length || owners.some(owner => owner.state !== 'requeued') || claim?.state !== 'claimed'
+        || claim.requesterId !== this.source.actorId) {
+        throw new CoreError('WORK_REQUEUE_REQUIRED', 'A new decision requires the claimed requeue of a fully returned event.')
+      }
+    } else if (owners.length) {
+      throw new CoreError('ALREADY_OWNED', 'This source event was already assigned to existing work.')
+    }
+    if (newDecision || event.authorKind === 'human') await this.assertHumanSource(tx, event)
   }
 
   async prepareRequeue(tx: AsyncTx, event: SourceEvent, commandId: string, commandKey: string, requesterId: string) {
     identifier(commandId, 'commandId')
+    await this.assertHumanSource(tx, event)
     const prior = await tx.get<RequeueDecision>('work-requeue', requeueKey(event.id))
     if (prior) {
       if (prior.commandKey === commandKey) return prior
       if (prior.state !== 'pending') throw new CoreError('WORK_REQUEUE_CONSUMED', 'The event already has a completed manual requeue decision.')
     }
-    const active = (await this.ownershipsForEvent(tx, event.id)).filter(ownership => ownership.state === 'owned')
-    if (active.length) throw new CoreError('OWNERSHIP_ACTIVE', 'Every owner must hand back the event before it can be requeued.')
     const ownerships = await this.ownershipsForEvent(tx, event.id)
     if (!ownerships.length) throw new CoreError('OWNERSHIP_NOT_FOUND', 'The event has no ownership decision to requeue.')
-    const endedAt = this.now()
+    if (ownerships.some(owner => owner.state === 'owned')) throw new CoreError('OWNERSHIP_ACTIVE', 'Every owner must hand back the event before it can be requeued.')
+    const createdAt = this.now()
     for (const ownership of ownerships) {
-      if (ownership.state === 'requeued') continue
-      const requeued: WorkOwnership = { ...ownership, state: 'requeued', requeueCommandId: commandId, endedAt }
-      await tx.replace('work-ownership', ownership.id, requeued)
-      await tx.replace('event-work-ownership', eventOwnershipKey(event.id, ownership.id), requeued)
+      await this.updateOwnership(tx, { ...ownership, state: 'requeued', requeueCommandId: commandId, endedAt: createdAt })
     }
-    const decision: RequeueDecision = { id: requeueKey(event.id), instanceId: this.instanceId, eventId: event.id, commandId, commandKey, requesterId, state: 'pending', createdAt: endedAt }
+    const decision: RequeueDecision = { id: requeueKey(event.id), instanceId: this.instanceId, eventId: event.id, commandId, commandKey, requesterId, state: 'pending', createdAt }
     if (prior) await tx.replace('work-requeue', decision.id, decision)
     else await tx.insert('work-requeue', decision.id, decision)
     return decision
@@ -578,8 +698,15 @@ export class WorkInputs {
   async claimRequeue(tx: AsyncTx, eventId: string, evaluationId: string) {
     const key = requeueKey(eventId)
     const decision = await tx.get<RequeueDecision>('work-requeue', key)
-    if (!decision || decision.state !== 'pending') return
+    const evaluation = await tx.get<{ commandId: string; state: string }>('eval', evaluationId)
+    if (decision?.state !== 'pending' || evaluation?.commandId !== `requeue:${decision.commandKey}`) {
+      throw new CoreError('WORK_REQUEUE_REQUIRED', 'Only the explicit requeue command can claim this event.')
+    }
+    const event = await tx.get<SourceEvent>('source-event', eventId)
+    if (!event) throw new CoreError('SOURCE_NOT_CURRENT', 'The event being requeued is missing.')
+    await this.assertHumanSource(tx, event)
     await tx.replace('work-requeue', key, { ...decision, state: 'claimed', evaluationId, claimedAt: this.now() })
+    if (evaluation.state === 'completed') await this.consumeRequeue(tx, eventId, evaluationId)
   }
 
   async consumeRequeue(tx: AsyncTx, eventId: string, evaluationId: string) {
@@ -751,16 +878,24 @@ export class WorkInputs {
     })
   }
 
-  private async ineligibleReason(tx: AsyncTx, event: SourceEvent, ticket: Work['ticket'], subscription: ThreadSubscription) {
+  private async fanoutDenial(tx: AsyncTx, event: SourceEvent, grant: HumanGrant) {
+    if (!this.sources.belongsToSource(event)) return 'SOURCE_NOT_AUTHORIZED'
     if (event.type === 'deleted') return 'DELETED'
-    if (subscription.mode === 'context') return 'CONTEXT_ONLY'
+    if (!await isCurrentSourceEvent(tx, event)) return 'SOURCE_NOT_CURRENT'
     if (event.authorKind !== 'human') return 'CONTEXT_ONLY'
+    const denial = await humanInputDenial(tx, event, grant, this.authorizeImSource)
+    if (denial) return denial
+    const control = sourceControl(event)
+    if (control) return control.kind === 'answer' ? 'ATTENTION_ANSWER' : 'STOP_REQUEST'
     if (event.addressing === 'ambient') return 'CONTEXT_ONLY'
-    if (!this.allowedRequesterIds.includes(event.authorId)) return 'ACTOR_NOT_ALLOWED'
-    const current = await this.sources.candidate(tx, { threadId: event.threadId, objectId: event.objectId })
-    if (current?.id !== event.id) return 'SOURCE_NOT_CURRENT'
+    return undefined
+  }
+
+  private async ineligibleReason(tx: AsyncTx, event: SourceEvent, ticket: Work['ticket']) {
     if (ticket.constraint) return `BLOCKED_${ticket.constraint.kind.toUpperCase().replace('-', '_')}`
-    if (ticket.state === 'ended' && !await this.revalidateMandate(tx, event, ticket, subscription)) return 'MANDATE_NOT_CURRENT'
+    const trigger = await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (!trigger || trigger.instanceId !== this.instanceId || !ticketReceivesSource(trigger, event.source)) return 'SOURCE_NOT_AUTHORIZED'
+    if (ticket.state === 'ended' && !await this.revalidateMandate(tx, ticket, trigger)) return 'MANDATE_NOT_CURRENT'
     return undefined
   }
 
@@ -783,6 +918,13 @@ export class WorkInputs {
     return ownership
   }
 
+  private async updateOwnership(tx: AsyncTx, ownership: WorkOwnership) {
+    if (!await tx.replace('work-ownership', ownership.id, ownership)
+      || !await tx.replace('event-work-ownership', eventOwnershipKey(ownership.sourceEventId, ownership.id), ownership)) {
+      throw new CoreError('INCOMPLETE_STATE', 'The Ticket and event ownership records must both exist.')
+    }
+  }
+
   private async insertInput(tx: AsyncTx, input: WorkInput) {
     await tx.insert('work-input', input.id, input)
     await tx.insert('pending-input', pendingInputKey(input.ticketId, input.id), { ticketId: input.ticketId, inputId: input.id })
@@ -793,39 +935,31 @@ export class WorkInputs {
   }
 
   private async recordRecovery(tx: AsyncTx, ticket: Work['ticket'], sourceEventId: string, inputId: string,
-    reason: RecoveryDecision['reason'] = 'AUTHORIZED_HUMAN_FOLLOWUP') {
+    reason: RecoveryDecision['reason'] = 'AUTHORIZED_HUMAN_FOLLOWUP', allowedRequesterIds = this.allowedRequesterIds) {
     const mandate = await tx.get<Work['mandate']>('mandate', ticket.mandateId)
     const decision = mandate && await tx.get<Work['decision']>('decision', mandate.decisionId)
     if (!mandate || !decision) throw new CoreError('INCOMPLETE_STATE', 'Recovering a Ticket requires its original Mandate and Decision.')
     const id = recoveryKey(ticket.id, inputId)
     const recovery: RecoveryDecision = { id, instanceId: this.instanceId, ticketId: ticket.id, inputId, sourceEventId,
-      mandateId: mandate.id, mandateDecisionId: decision.id, policyVersion: decision.policyVersion, currentPolicyVersion: this.policyVersion(),
+      mandateId: mandate.id, mandateDecisionId: decision.id, policyVersion: decision.policyVersion,
+      currentPolicyVersion: JSON.stringify(['intake-recovery', this.source.sourceInstanceId, [...allowedRequesterIds].sort()]),
       reason, checkedAt: this.now() }
     if (!await tx.replace('recovery-decision', id, recovery)) await tx.insert('recovery-decision', id, recovery)
     return id
   }
 
-  private policyVersion() {
-    return `${JSON.stringify(['intake-recovery', this.source.sourceInstanceId, [...this.allowedRequesterIds].sort()])}`
-  }
-
-  private async revalidateMandate(tx: AsyncTx, event: SourceEvent, ticket: Work['ticket'], subscription: ThreadSubscription) {
+  private async revalidateMandate(tx: AsyncTx, ticket: Work['ticket'], trigger: Work['trigger']) {
     const mandate = await tx.get<Work['mandate']>('mandate', ticket.mandateId)
     const decision = mandate && await tx.get<Work['decision']>('decision', mandate.decisionId)
-    const trigger = await tx.get<Work['trigger']>('trigger', ticket.triggerId)
-    if (!mandate || !decision || !trigger) throw new CoreError('INCOMPLETE_STATE', 'Recovering a Ticket requires its Mandate, Decision and Trigger.')
+    if (!mandate || !decision) throw new CoreError('INCOMPLETE_STATE', 'Recovering a Ticket requires its Mandate and Decision.')
     let scopeMatchesSource = mandate.scope === trigger.text
     if (!scopeMatchesSource) {
       const link = await tx.get<{ workBriefId: string; workItemId: string }>('work-ticket', ticket.id)
       const item = link ? await tx.get<{ workBriefId: string; goal: string }>('work-item', link.workItemId) : undefined
       scopeMatchesSource = !!link && !!item && item.workBriefId === link.workBriefId && mandate.scope === item.goal
     }
-    if (!scopeMatchesSource || !['local', 'remote', 'auto'].includes(mandate.environment)
-      || subscription.sourceInstanceId !== this.source.sourceInstanceId) return false
-    if (!['explicit', 'inferred'].includes(mandate.strength) || decision.outcome !== 'accept') return false
-    if (event.authorKind !== 'human' || !this.allowedRequesterIds.includes(event.authorId)) return false
-    return this.policyVersion() !== '' && (trigger.source.sourceInstanceId === this.source.sourceInstanceId
-      || trigger.deliveryOrigin?.source.sourceInstanceId === this.source.sourceInstanceId)
+    return scopeMatchesSource && ['local', 'remote', 'auto'].includes(mandate.environment)
+      && ['explicit', 'inferred'].includes(mandate.strength) && decision.outcome === 'accept' && decision.triggerId === trigger.id
   }
 
   private async authorizedTicket(tx: AsyncTx, ticketId: string) {
@@ -839,9 +973,9 @@ export class WorkInputs {
     return ticket
   }
 
-  private async subscriptionsForThread(tx: AsyncTx, threadId: string) {
-    return this.scanAll<ThreadSubscription>(tx, 'thread-subscription', subscriptionPrefix(this.source.sourceInstanceId, threadId),
-      subscription => subscription.threadId === threadId && subscription.sourceInstanceId === this.source.sourceInstanceId, 'WORK_OWNERSHIP_BUDGET')
+  private async subscriptionsForThread(tx: AsyncTx, threadId: string, sourceInstanceId: string) {
+    return this.scanAll<ThreadSubscription>(tx, 'thread-subscription', subscriptionPrefix(sourceInstanceId, threadId),
+      subscription => subscription.threadId === threadId && subscription.sourceInstanceId === sourceInstanceId, 'WORK_OWNERSHIP_BUDGET')
   }
 
   private async subscriptionsForTicket(tx: AsyncTx, ticketId: string) {

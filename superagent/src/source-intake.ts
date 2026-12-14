@@ -2,6 +2,7 @@ import type { MainSourceHandoff } from './main-source.js'
 import type { DesktopSource, IntakePolicy, Source } from './model.js'
 import type { Proactive } from './proactive.js'
 import type { SourceEvent, SourceProjection } from './source-events.js'
+import { sourceControl, type SourceAttentions } from './source-ownership.js'
 import type { AsyncTx } from './storage.js'
 import type { WorkInputs } from './work-inputs.js'
 
@@ -39,9 +40,9 @@ export interface SourceIntakeOptions {
   source: DesktopSource
   policy?: Omit<IntakePolicy, 'assess'> | undefined
   policyRevision?: number | undefined
-  inputs: Pick<WorkInputs, 'recordFanout' | 'threadHasWorkerSubscriptions' | 'ownershipsForEventInTransaction'>
+  inputs: Pick<WorkInputs, 'recordFanout' | 'threadHasWorkerSubscriptions' | 'ownershipsForEventInTransaction' | 'controlFromSource'>
   hasWaitingSourceAttention: (tx: AsyncTx, event: SourceEvent) => Promise<boolean>
-  answerFromSourceEvent: (tx: AsyncTx, event: SourceEvent) => Promise<void>
+  attentions: SourceAttentions
   authorizeImSource?: ((tx: AsyncTx, event: SourceEvent) => Promise<boolean>) | undefined
   proactive?: Pick<Proactive, 'enqueue'> | undefined
   mainId?: string | undefined
@@ -111,15 +112,22 @@ export async function routeSourceIntake(tx: AsyncTx, event: SourceEvent, options
   }
   const intake = { ...classify(event, policy, evidence), classificationCalls: 0 as const, evidence }
   const addressed = intake.decision === 'explicit'
-  const waiting = source.kind === 'feishu' && event.authorKind === 'human' && await options.hasWaitingSourceAttention(tx, event)
-  const subscribed = await inputs.threadHasWorkerSubscriptions(tx, event.threadId)
+  const control = sourceControl(event)
+  const waiting = (source.kind === 'feishu' || source.kind === 'im') && event.authorKind === 'human'
+    && control?.kind !== 'stop' && await options.hasWaitingSourceAttention(tx, event)
+  const subscribed = await inputs.threadHasWorkerSubscriptions(tx, event.threadId, event.source.sourceInstanceId)
   evidence.workerSubscription = subscribed
   evidence.waitingAttention = waiting
-  if (!event.attachments?.length) {
-    await inputs.recordFanout(tx, event)
-    if (waiting) await options.answerFromSourceEvent(tx, event)
+  if (!event.attachments?.length) await inputs.recordFanout(tx, event)
+  if (control) {
+    if (event.attachments?.length) return ignore('ATTACHMENT_SCOPE_AMBIGUOUS')
+    const result = await inputs.controlFromSource(tx, event, control, options.attentions)
+    if (!result.ticketId) return { ...intake, decision: 'background', reason: result.reason, route: 'background', routeReason: result.reason }
+    evidence.ticketIds = [result.ticketId]
+    return { ...intake, decision: 'explicit', reason: control.kind === 'answer' ? 'ATTENTION_ANSWER' : 'STOP_REQUEST',
+      route: 'existing-work', routeReason: result.reason }
   }
-  const owners = (await inputs.ownershipsForEventInTransaction(tx, event.id)).filter(owner => owner.state === 'owned')
+  const owners = (await inputs.ownershipsForEventInTransaction(tx, event.id)).filter(owner => owner.state !== 'requeued')
   if (owners.length) {
     const answer = owners.some(owner => owner.basis === 'attention-answer')
     evidence.ticketIds = owners.map(owner => owner.ticketId)

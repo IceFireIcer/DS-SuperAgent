@@ -1,3 +1,4 @@
+import type { WorkspaceSnapshot } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
@@ -60,6 +61,7 @@ export interface MainWorkBrief {
   requestedItems?: MainWorkIntent[]
   sourceEventId?: string
   evidence: { kind: 'main-message'; id: string }
+  workspace?: WorkspaceSnapshot
   environmentId?: string
   pathGrants?: PathGrant[]
   target: ExecutionTarget
@@ -155,6 +157,7 @@ export interface MainWorkCardBrief extends MainWorkIntent {
   position: number
   mainMessageId: string
   configurationRevision?: number
+  workspace?: WorkspaceSnapshot
   environmentId?: string
   pathGrants?: PathGrant[]
   target: ExecutionTarget
@@ -216,6 +219,7 @@ export interface MainWorkRequest {
   constraints?: string
   acceptanceCriteria?: string
   configurationRevision: number
+  workspace?: WorkspaceSnapshot
   environmentId?: string
   pathGrants?: PathGrant[]
   target?: ExecutionTarget
@@ -473,7 +477,7 @@ export interface WorkDelegationOptions {
   now?: () => number
   createTicket(brief: MainWorkBrief, item: MainWorkItem, binding?: WorkRouterBinding): Promise<{ ticketId: string }>
   readTicket(ticketId: string): Promise<MainWorkTicketSnapshot>
-  routerProfile(): Promise<RoleConfigView>
+  routerProfile(brief?: MainWorkBrief): Promise<RoleConfigView & { revalidate?: () => Promise<void> }>
   recordRouterUse(sessionId: string, config: RoleConfigView): Promise<void>
   notifyMain(notification: MainWorkNotification, signal: AbortSignal, isCurrent: (transaction?: AsyncTx) => Promise<boolean>): Promise<void>
   notifyMainSource(handoff: MainSourceHandoff, signal: AbortSignal): Promise<void>
@@ -910,7 +914,7 @@ export class WorkDelegation {
 
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
-      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'environmentId', 'pathGrants', 'target', 'capabilities',
+      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'pathGrants', 'target', 'capabilities',
       'resources', 'images', 'attachments', 'attachmentClientId'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A Main delegation accepts only its source and independent work items.')
     }
@@ -1038,7 +1042,7 @@ export class WorkDelegation {
         request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, requestedItems,
         environmentId ?? null, target, capabilities, request.configurationRevision, request.sourceHandoffId ?? null, resources ?? [], images ?? [],
         ...(attachments ? [attachments] : []), ...(request.attachmentClientId ? [request.attachmentClientId] : []),
-        ...(pathGrants?.length ? [pathGrants] : [])]
+        ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : [])]
       const fingerprint = createHash('sha256').update(canonicalJson(['main-work-brief-v3', ...briefInput])).digest('hex')
       if (existing) {
         if (existing.fingerprint !== fingerprint) {
@@ -1053,7 +1057,7 @@ export class WorkDelegation {
             request.mainId, request.mainSessionId, request.routerSessionId, request.mainMessageId,
             originalUserText.trim(), formerItems, environmentId, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
-          if (requestedItems.length !== 1 || oldBrief?.attachments
+          if (request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
             throw new CoreError('IDENTITY_CONFLICT', 'This Main delegation identity was already used for different work.')
@@ -1099,6 +1103,7 @@ export class WorkDelegation {
         authorization: { kind: 'authorized-main-actor', sourceInstanceId: this.options.source.sourceInstanceId, actorId: this.options.source.actorId },
         goal, constraints, acceptanceCriteria, requestedItems, sourceEventId: `main-work-source:${id}`,
         evidence: { kind: 'main-message', id: request.mainMessageId }, target, ...(capabilities.length ? { capabilities } : {}),
+        ...(request.workspace ? { workspace: structuredClone(request.workspace) } : {}),
         ...(environmentId ? { environmentId } : {}), ...(pathGrants?.length ? { pathGrants } : {}),
         configurationRevision: request.configurationRevision, ...(sourceHandoff ? { sourceHandoffId: sourceHandoff.id } : {}), createdAt: this.now() }
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, status: 'routing',
@@ -1132,7 +1137,7 @@ export class WorkDelegation {
       return
     }
 
-    const config = await this.options.routerProfile()
+    const config = await this.options.routerProfile(brief)
     const routerBrief = { ...brief,
       ...(brief.attachments?.length ? { attachments: brief.attachments.map(({ id, asset, image }) => ({
         id, name: asset.name, kind: image ? 'image' : 'file',
@@ -1199,6 +1204,7 @@ export class WorkDelegation {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
             await this.options.recordRouterUse(binding.sessionId, config)
           },
+          ...(config.revalidate ? { revalidate: config.revalidate } : {}),
           profile: structuredClone(config.roles.router),
           text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
           tools: [tool] })
@@ -1345,7 +1351,7 @@ export class WorkDelegation {
     const brief = await this.options.storage.transaction(this.options.instanceId,
       tx => tx.get<MainWorkBrief>('work-brief', fact.workBriefId))
     if (!brief || brief.instanceId !== this.options.instanceId) throw new CoreError('NOT_FOUND', 'The Attention answer Router brief is missing.')
-    const config = await this.options.routerProfile()
+    const config = await this.options.routerProfile(brief)
     for (let handoffs = 0; handoffs <= 3; handoffs++) {
       const binding = await this.routerBinding(brief.routerSessionId, brief.id)
       const previousAttempt = await this.latestRouterTurn(brief.id, 'update')
@@ -1365,6 +1371,7 @@ export class WorkDelegation {
       let handoffReason: WorkRouterHandoff['reason'] | undefined
       try {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
+          ...(config.revalidate ? { revalidate: config.revalidate } : {}),
           profile: structuredClone(config.roles.router), stepBudget: 2,
           phase: 'answer', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
@@ -1601,7 +1608,7 @@ export class WorkDelegation {
     if (receipt.status !== 'accepted' || receipt.ticketId !== ticketId) receipt = await this.acceptItem(source.brief, source.item, ticketId)
     const updateId = this.updateId(source.brief.id, source.item.id, receipt, outcome, followUps)
     if (await this.options.storage.transaction(this.options.instanceId, tx => tx.get('work-update', updateId))) return
-    const config = await this.options.routerProfile()
+    const config = await this.options.routerProfile(source.brief)
     let recorded = false
     for (let handoffs = 0; handoffs <= 3 && !recorded; handoffs++) {
       const binding = await this.routerBinding(source.brief.routerSessionId, source.brief.id)
@@ -1610,6 +1617,7 @@ export class WorkDelegation {
       let handoffReason: WorkRouterHandoff['reason'] | undefined
       try {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
+          ...(config.revalidate ? { revalidate: config.revalidate } : {}),
           profile: structuredClone(config.roles.router),
           stepBudget: routerStepBudget,
           phase: 'delivery', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
@@ -2190,7 +2198,8 @@ export class WorkDelegation {
       ...(brief.capabilities ? { capabilities: [...brief.capabilities] } : {}),
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants) } : {}),
       ...(brief.environmentId ? { environmentId: brief.environmentId } : {}),
-      ...(brief.environmentId && this.options.environmentRoot?.(brief.environmentId)
+      ...(brief.workspace ? { workspace: structuredClone(brief.workspace), directory: brief.workspace.directory }
+        : brief.environmentId && this.options.environmentRoot?.(brief.environmentId)
         ? { directory: this.options.environmentRoot(brief.environmentId)! } : {}),
       createdAt: brief.createdAt }
     const projection = await this.options.storage.transaction(this.options.instanceId, async tx => ({

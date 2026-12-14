@@ -12,6 +12,7 @@ import type { NativeSessions } from './native-sessions.js'
 import { environmentLocation, type EnvironmentLocation, type EnvironmentProbe, type ExecutionEnvironment } from './environment.js'
 import { unsupportedAssetCapabilities, assertReferenceShape, attachmentBytes, UnsupportedEnvironmentCombination,
   type EnvironmentAssetCapabilities, type EnvironmentAssetReference } from './environment-assets.js'
+import { feishuQuestionAnswer, humanInputDenial, sourceHumanGrant } from './source-ownership.js'
 import { routeSourceIntake } from './source-intake.js'
 import { SourceEvents, isCurrentSourceEvent, sourceIntakeForEvent, type AcceptSourceRequest, type ReceiveSourceEvent, type SourceEvent, type SourceObjectRef } from './source-events.js'
 import { SourceEvaluations, validateIntakePolicy, type SourceEvaluation } from './source-evaluations.js'
@@ -30,7 +31,9 @@ import { ProductCredentialManager } from './product-credential-manager.js'
 import { ProductCredentialImports, type CredentialImportAdapter } from './product-credential-imports.js'
 import type { WorkerMcpBinding } from './worker-mcp-tool.js'
 import { ProductMcpConfiguration } from './product-mcp-configuration.js'
-import { CapabilityLibrary } from './capability-library.js'
+import type { ProductWorkspaces } from './product-workspaces.js'
+import type { OperationPolicy } from './operation-policy.js'
+import { CapabilityLibrary, withCapabilityInstructions } from './capability-library.js'
 import type { WorkerMcpConfig } from './worker-mcp-tool.js'
 import { BrowserResources, type BrowserAdapter, type BrowserImportPreview } from './browser-resources.js'
 import type { ProductComputer } from './product-computer.js'
@@ -108,6 +111,7 @@ export class Engine {
   private readonly context: ContextReader
   private readonly sessions: NativeSessions | undefined
   private readonly roleConfig: RoleConfigStore
+  private workspaces: ProductWorkspaces | undefined
   private capabilityLibrary: CapabilityLibrary | undefined
   private imSourceAuthority: ((tx: AsyncTx, event: SourceEvent) => Promise<boolean>) | undefined
   private readonly productUsage: ProductUsage
@@ -267,13 +271,16 @@ export class Engine {
     })
     this.memory = new ProductMemory(storage, instanceId)
     this.sessions = sessions
-    this.main = new MainConversation(storage, instanceId, source, sessions, async sessionId => {
+    this.main = new MainConversation(storage, instanceId, source, sessions, async (sessionId, workspace) => {
       const config = await this.getRoleConfig()
       if (!config.roles.main) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own role profile.')
       await storage.transaction(instanceId, tx => this.roleConfig.recordUse(tx, { sessionId, role: 'main', revision: config.revision,
         main: config.roles.main!.model, router: config.roles.router.model, worker: config.roles.worker.model }))
       const profile = structuredClone(config.roles.main)
-      return { profile: await this.capabilityLibrary?.profile(profile, { role: 'main' }) ?? profile, revision: config.revision }
+      const scope = await this.capabilityLibrary?.runtime({ role: 'main', ...(workspace ? {
+        workspaceIds: [workspace.workspaceId], projectIds: [workspace.projectId], environmentId: workspace.environmentId } : {}) })
+      return { profile: scope ? withCapabilityInstructions(profile, scope.instructions) : profile, revision: config.revision,
+        ...(scope?.statuses.length ? { revalidate: async () => { await scope.revalidate(); await scope.recordLoaded() } } : {}) }
     }, () => this.environments.some(candidate => candidate.kind === 'local' && candidate.config.instanceId === instanceId
       && candidate.config.allowedActorIds.includes(source.actorId) && candidate.config.permissions.includes('read')
       && candidate.config.permissions.includes('write')) ? this.workDelegation : undefined,
@@ -281,7 +288,10 @@ export class Engine {
     binding => source.sourceInstanceId === 'product-desktop'
       ? memoryToolsFor(this.memory, { role: 'main', sessionId: binding.mainSessionId }) : [],
     (tx, request) => this.effects.enqueue(tx, request), 'main',
-    () => this.createNativeMainSession())
+    () => this.createNativeMainSession(), (tx, selection) => {
+      if (!this.workspaces) throw new CoreError('UNAVAILABLE', 'Workspace selection is unavailable on this Host.')
+      return this.workspaces.resolveIn(tx, selection)
+    })
     this.mainsByConversation.set('main', this.main)
     this.roleConfig = new RoleConfigStore(storage, instanceId, {
       ...(sessions?.mainRoute ? { main: { name: 'Main', model: sessions.mainRoute, instructions: '', skills: [] } } : {}),
@@ -338,18 +348,22 @@ export class Engine {
       : { ...effectsOptions, owner: effectsOptions.owner ?? source.sourceInstanceId })
     this.configureEffectsGate()
     this.deliveries = new Deliveries(storage, instanceId, this.effects, Date.now)
-    this.inputs = new WorkInputs(storage, instanceId, this.source, this.sourceEvents, (tx, request) => this.effects.enqueue(tx, request), Date.now)
+    this.inputs = new WorkInputs(storage, instanceId, this.source, this.sourceEvents, (tx, request) => this.effects.enqueue(tx, request), Date.now,
+      async (tx, event) => await this.imSourceAuthority?.(tx, event) ?? false)
     this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel)
     this.attentions = new Attentions(storage, instanceId, this.sourceEvents, this.inputs, this.effects, this.deliveries, Date.now)
     this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions, this.attentions) : undefined
     this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries)
     const assessor = intake?.assess ?? (sessions ? ((events: Record<string, unknown>[], signal: AbortSignal, onDelivered: () => Promise<void>) => sessions.assessSourceBatch(events, signal, onDelivered)) : undefined)
     this.evaluations = intake ? new SourceEvaluations(storage, instanceId, intake, this.sourceEvents,
-      (tx, event, strength, commandId, policyVersion, newDecision, capabilities) => this.accept(tx, commandId, {
+      async (tx, event, strength, commandId, policyVersion, newDecision, capabilities) => {
+        await this.inputs.assertSourceAcceptance(tx, event, newDecision)
+        return this.accept(tx, commandId, {
         id: newDecision ? JSON.stringify([event.id, 'manual-requeue', commandId]) : event.id,
         instanceId, source: event.source, eventId: event.objectId, threadId: event.threadId, nativeVersion: event.version, text: event.text!,
         ...(capabilities?.length ? { capabilities } : {}),
-      }, `intake:${strength}:${policyVersion}:${event.id}`, { strength, policyVersion }), Date.now, assessor,
+      }, `intake:${strength}:${policyVersion}:${event.id}`, { strength, policyVersion })
+      }, Date.now, assessor,
       async (tx, event) => await this.inputs.owns(tx, event) || !!(await this.mainSources.has(tx, event.id)),
       (tx, eventId) => this.inputs.hasPendingRequeue(tx, eventId),
       (tx, eventId, evaluationId) => this.inputs.claimRequeue(tx, eventId, evaluationId),
@@ -519,11 +533,14 @@ export class Engine {
               ...(report.view ? { view: structuredClone(report.view) } : {}) } } : {}),
             control }
         },
-        routerProfile: async () => {
+        routerProfile: async brief => {
           const config = await this.roleConfig.currentView()
           if (!this.capabilityLibrary) return config
-          const router = await this.capabilityLibrary.profile(config.roles.router, { role: 'router' })
-          return { ...config, roles: { ...config.roles, router } }
+          const context = await this.capabilityLibrary.runtime({ role: 'router', ...(brief?.workspace ? {
+            workspaceIds: [brief.workspace.workspaceId], projectIds: [brief.workspace.projectId], environmentId: brief.workspace.environmentId } : {}) })
+          const router = withCapabilityInstructions(config.roles.router, context.instructions)
+          return { ...config, roles: { ...config.roles, router },
+            ...(context.statuses.length ? { revalidate: async () => { await context.revalidate(); await context.recordLoaded() } } : {}) }
         },
         recordRouterUse: async (sessionId, config) => {
           await storage.transaction(instanceId, tx => this.roleConfig.recordUse(tx, { sessionId, role: 'router', revision: config.revision,
@@ -542,7 +559,10 @@ export class Engine {
         this.workDelegation!.recordExecutionRouterTurn(workBriefId, binding, messageId, result, config))
     }
     const handlers = this.execution?.handlers()
-    this.effects.configure({ ...(handlers && this.workDelegation ? this.workDelegation.handlers(handlers, proactiveOptions?.route) : handlers), outbox: this.outbox.handler() })
+    const routed = handlers && this.workDelegation ? this.workDelegation.handlers(handlers, proactiveOptions?.route) : handlers
+    this.effects.configure({ ...routed, ...(routed ? {
+      notice: this.inputs.withSourceControls(routed.notice, command => this.stopTicket(command), Boolean(this.workDelegation)),
+    } : {}), outbox: this.outbox.handler() })
   }
 
   private async admitSource(tx: AsyncTx, event: SourceEvent, mainId?: string) {
@@ -551,7 +571,7 @@ export class Engine {
       source: this.source, policy: policy?.configuration, policyRevision: policy?.revision,
       inputs: this.inputs, mainId, authorizeImSource: this.imSourceAuthority,
       hasWaitingSourceAttention: (transaction, input) => this.hasWaitingSourceAttention(transaction, input),
-      answerFromSourceEvent: (transaction, input) => this.answerFromSourceEvent(transaction, input),
+      attentions: this.attentions,
       proactive: this.processingPaused ? undefined : this.proactive,
       ...(mainId ? { handoff: (transaction: AsyncTx, input: SourceEvent) =>
         this.enqueueMainSource(transaction, input, mainId, `main-source:${input.id}`) } : {}),
@@ -595,8 +615,8 @@ export class Engine {
   async receiveSourceForMain(event: ReceiveSourceEvent) {
     await this.ensurePolicy()
     await this.assertHostAdmission()
-    const binding = await this.main.open({ instanceId: this.instanceId })
-    const receipt = await this.sourceEvents.receive(event, (tx, sourceEvent) => this.admitSource(tx, sourceEvent, binding.mainId))
+    const mainId = await this.main.sourceDestination({ instanceId: this.instanceId })
+    const receipt = await this.sourceEvents.receive(event, (tx, sourceEvent) => this.admitSource(tx, sourceEvent, mainId))
     // Legacy receipts predate atomic admission and may have been committed without their handoff.
     if (receipt.status === 'recorded' && !receipt.intake && receipt.eventId && event.type !== 'deleted'
       && (event.authorKind ?? 'human') === 'human' && (event.addressing ?? 'direct') !== 'ambient') {
@@ -614,9 +634,9 @@ export class Engine {
       throw new CoreError('INVALID_INPUT', 'A Main source handoff accepts commandId and eventId only.')
     }
     identifier(command.commandId, 'commandId'); identifier(command.eventId, 'eventId')
-    const binding = await this.main.open({ instanceId: this.instanceId })
+    const mainId = await this.main.sourceDestination({ instanceId: this.instanceId })
     const key = this.commandKey(command.commandId)
-    const fingerprint = createHash('sha256').update(canonicalJson(['main-source-handoff-v1', command.eventId, binding.mainId])).digest('hex')
+    const fingerprint = createHash('sha256').update(canonicalJson(['main-source-handoff-v1', command.eventId, mainId])).digest('hex')
     const result = await commandTransaction(this.storage, this.instanceId, async tx => {
       const prior = await tx.get<{ fingerprint: string; handoffId?: string; kind: 'main-source' | 'existing-work'; eventId: string }>('work-command', key)
       if (prior) {
@@ -645,7 +665,7 @@ export class Engine {
       if (event.authorKind !== 'human' || event.addressing === 'ambient' || !allowed.includes(event.authorId)) {
         throw new CoreError('ACTOR_NOT_ALLOWED', 'Only a currently authorized addressed human request can enter Main.')
       }
-      const handoff = await this.enqueueMainSource(tx, event, binding.mainId, command.commandId)
+      const handoff = await this.enqueueMainSource(tx, event, mainId, command.commandId)
       await tx.insert('work-command', key, { fingerprint, kind: 'main-source', eventId: event.id, handoffId: handoff.id })
       return { kind: 'main-source' as const, handoff }
     })
@@ -673,10 +693,10 @@ export class Engine {
     if (this.source.kind !== 'feishu') return
     // Feishu topic replies can have the discussion root as parent even when the user replied
     // to a question. The delivered question code identifies one current Attention instead.
-    const answer = /^Q-([a-f0-9]{16}):\s*([\s\S]+)$/iu.exec(event.text.trim())
-    if (!answer || !answer[2]?.trim()) return
-    const answerers = this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds
-    if (!answerers.includes(event.authorId)) return
+    const answer = feishuQuestionAnswer(event)
+    if (!answer) return
+    const grant = await sourceHumanGrant(tx, this.source, event.source.sourceInstanceId)
+    if (await humanInputDenial(tx, event, grant)) return
     const currentEvent = await this.sourceEvents.candidate(tx, event)
     if (currentEvent?.id !== event.id) return
     const heads: { attentionId: string }[] = []
@@ -691,8 +711,9 @@ export class Engine {
     for (const head of heads) {
       const attention = await tx.get<Attention>('attention', head.attentionId)
       if (!attention || attention.status !== 'waiting') continue
-      if (attention.destination.threadId !== event.threadId || attention.destination.actorId !== event.authorId
-        || feishuQuestionCode(attention.id) !== answer[1]!.toLowerCase()) continue
+      if (attention.destination.sourceInstanceId !== event.source.sourceInstanceId
+        || attention.destination.threadId !== event.threadId || attention.destination.actorId !== event.authorId
+        || feishuQuestionCode(attention.id) !== answer.code) continue
       if (attention.destination.eventId === event.objectId) continue
       matches.push(attention)
     }
@@ -700,7 +721,7 @@ export class Engine {
     if (matches.length !== 1) return
     const match = matches[0]!
     try {
-      await this.attentions.answer(tx, { ticketId: match.ticketId, attentionId: match.id, text: answer[2]!.trim(),
+      await this.attentions.answer(tx, { ticketId: match.ticketId, attentionId: match.id, text: answer.text,
         commandId: `source-answer:${event.id}`, actorId: event.authorId, sourceEventId: event.id })
     } catch (error) {
       if (!(error instanceof CoreError)) throw error
@@ -757,6 +778,7 @@ export class Engine {
       const event = await this.sourceEvents.candidate(tx, command)
       if (!event || event.id !== command.expectedEventId) throw new CoreError('SOURCE_NOT_CURRENT', 'This source reference is deleted, conflicted, unknown or no longer current; no new work is authorized.')
       if (event.source.actorId !== this.source.actorId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The source event cannot borrow another actor’s explicit authorization.')
+      await this.inputs.assertSourceAcceptance(tx, event, false)
       return this.accept(tx, command.commandId, { id: event.id, instanceId: this.instanceId, source: event.source, eventId: event.objectId,
         threadId: event.threadId, nativeVersion: event.version, text: event.text!,
         ...(command.environmentId ? { environmentId: command.environmentId } : {}), ...(command.target ? { target: command.target } : {}),
@@ -872,7 +894,8 @@ export class Engine {
         ...(event.threadId ? { threadId: event.threadId } : {}), nativeVersion: event.version, reference: handoff.reference }
     }) : undefined
     const trigger: Work['trigger'] = { id: triggerId, instanceId: this.instanceId, source, eventId: brief.sourceEventId,
-      text, ...(brief.environmentId ? { environmentId: brief.environmentId } : {}), target: brief.target ?? 'local-only',
+      text, ...(brief.workspace ? { workspace: brief.workspace } : {}),
+      ...(brief.environmentId ? { environmentId: brief.environmentId } : {}), target: brief.target ?? 'local-only',
       targetSource: brief.environmentId ? 'explicit' : 'ticket',
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants), pathGrantVersion: 1 } : {}),
       ...(brief.capabilities?.length ? { capabilities: [...brief.capabilities] } : {}),
@@ -881,7 +904,7 @@ export class Engine {
     const fingerprint = `sha256:main-work-item-${brief.attachments ? 'v2' : 'v1'}:${createHash('sha256').update(canonicalJson([
       this.instanceId, source, brief.sourceEventId, item.id, item.goal, item.constraints, item.acceptanceCriteria,
       brief.environmentId ?? null, brief.target ?? 'local-only', brief.capabilities ?? [],
-      deliveryOrigin?.sourceEventId ?? null, ...(brief.attachments ? [item.attachmentIds, resources, images] : []),
+      deliveryOrigin?.sourceEventId ?? null, ...(brief.workspace ? [brief.workspace] : []), ...(brief.attachments ? [item.attachmentIds, resources, images] : []),
       ...(brief.pathGrants?.length ? [brief.pathGrants] : []),
     ])).digest('hex')}`
     return commandTransaction(this.storage, this.instanceId, async transaction => {
@@ -2231,6 +2254,11 @@ export class Engine {
     }
     this.assertAuthoringActor()
     return new ProductMcpConfiguration(this.storage, this.instanceId, config, tx => this.assertHostAdmissionIn(tx))
+  }
+
+  configureWorkScopes(workspaces: ProductWorkspaces, operations: OperationPolicy) {
+    this.workspaces = workspaces
+    this.execution?.configureWorkScopes(workspaces, operations)
   }
 
   configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials']) {

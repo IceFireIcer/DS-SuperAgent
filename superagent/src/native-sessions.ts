@@ -34,7 +34,7 @@ export interface NativeSessionRequest {
   evidence?: BoundContextEvidence
   phase?: string
   injections?: readonly string[]
-  sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
+  sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; revalidate?: () => Promise<void>; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
 export interface NativeSessionsOptions { contextWindowPolicy?: ContextWindowPolicy; main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
 interface NativeSessionResult { contextPlan?: ContextWindowPlan; sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
   turnStartSeq?: number; turnEndSeq?: number; stepCount: number }
@@ -400,6 +400,7 @@ export class NativeSessions {
           text: batch.length === 1 ? first.text : `Process these queued Router notifications together. Handle each item using its matching tools.\n${batch.map((task, index) => `Notification ${index + 1}:\n${task.request.text}`).join('\n')}`,
           tools: batch.flatMap((task, index) => task.request.tools.map(tool => ({ ...tool, ...(batch.length === 1 ? {} : { name: (toolNameCounts.get(tool.name) ?? 0) > 1 ? `${tool.name}_${index + 1}` : tool.name, description: `${tool.description} Handle notification ${index + 1} only.` }),
             execute: async (args: Record<string, string>, signal: AbortSignal) => { const result = await tool.execute(args, signal); handled[index] = true; return result } }))),
+          revalidate: async () => { for (const task of batch) await task.request.revalidate?.() },
           onBeforeModel: async () => { for (const task of batch) await task.request.onBeforeModel?.() },
           onDelivered: async () => { for (const task of batch) await task.request.onDelivered?.() },
         }
@@ -488,6 +489,7 @@ export class NativeSessions {
       ...(cwd ? { meta: { cwd } } : {}),
       setup: ((scoped, agent) => {
         scoped.on('agent/request', async (_payload, next) => {
+          await request.revalidate?.()
           steps++
           if (request.stepBudget !== undefined && steps > request.stepBudget) {
             stepBudgetExceeded = true
@@ -501,7 +503,10 @@ export class NativeSessions {
         for (const tool of prepared?.tools ?? request.tools) scoped.tools.register(defineTool({
           name: tool.name, description: tool.description, parameters: tool.parameters,
           output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-          execute: (args, execution) => tool.execute(args, execution.signal, agent),
+          execute: async (args, execution) => {
+            await request.revalidate?.()
+            return tool.execute(args, execution.signal, agent)
+          },
         }) satisfies ToolDefinition, { when: () => prepared?.when(tool) ?? true })
       }) satisfies NonNullable<Parameters<Context['agents']['create']>[0]['setup']>,
     }

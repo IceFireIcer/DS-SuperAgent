@@ -1,3 +1,4 @@
+import type { WorkspaceSnapshot, WorkspaceSelection } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AdmittedPromptContentPart, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -72,6 +73,7 @@ interface MainCommand {
   text?: string
   inputDigest?: string
   environmentId?: string | null
+  workspace?: WorkspaceSnapshot
   target?: ExecutionTarget
   content?: AdmittedPromptContentPart[]
   assets?: EnvironmentAssetReference[]
@@ -145,7 +147,7 @@ export interface MainHealth {
   errorMessage?: string
 }
 export interface MainAddress { instanceId: string; conversationId?: string }
-export interface MainSend extends MainAddress { commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string;
+export interface MainSend extends MainAddress { workspaceId?: string; projectId?: string; commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string;
   attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
@@ -351,14 +353,15 @@ export class MainConversation {
   private allocatedSessionId: string | undefined
   constructor(private readonly baseStorage: Storage, private readonly instanceId: string, private readonly source: DesktopSource,
     private readonly sessions?: NativeSessions,
-    private readonly prepare?: (sessionId: string) => Promise<{ profile: RoleProfile; revision: number }>,
+    private readonly prepare?: (sessionId: string, workspace?: WorkspaceSnapshot) => Promise<{ profile: RoleProfile; revision: number; revalidate?: () => Promise<void> }>,
     private readonly work?: () => WorkDelegation | undefined,
     private readonly defaultEnvironment?: (transaction: AsyncTx) => Promise<string | undefined>,
     private readonly attachments?: ProductAttachments,
     private readonly memoryTools: (binding: MainBinding) => NativeTool[] = () => [],
     private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>,
     private readonly conversationId = 'main',
-    private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>) {
+    private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>,
+    private readonly resolveWorkspace?: (tx: AsyncTx, selection: WorkspaceSelection) => Promise<WorkspaceSnapshot>) {
     this.storage = conversationId === 'main' ? baseStorage : scopedMainStorage(baseStorage, conversationId)
   }
 
@@ -367,7 +370,7 @@ export class MainConversation {
     if (conversationId === this.conversationId) return this
     return new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
       this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId,
-      this.allocateSessionId)
+      this.allocateSessionId, this.resolveWorkspace)
   }
 
   private authorize(request: MainAddress) {
@@ -528,6 +531,11 @@ export class MainConversation {
       if (pageCount === 9) throw new CoreError('MAIN_ROLLOVER_BUDGET', 'Main rollover history exceeds its 1000-record budget.')
     }
     return latest
+  }
+
+  async sourceDestination(request: MainAddress) {
+    this.authorize(request)
+    return commandTransaction(this.storage, this.instanceId, async tx => (await this.state(tx)).mainId)
   }
 
   async open(request: MainAddress): Promise<MainBinding> {
@@ -847,6 +855,13 @@ export class MainConversation {
     if (request.clientId !== undefined) identifier(request.clientId, 'clientId')
     if (request.nativeRequestId !== undefined) identifier(request.nativeRequestId, 'nativeRequestId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
+    if (request.workspaceId !== undefined || request.projectId !== undefined) {
+      identifier(request.workspaceId, 'workspaceId')
+      if (request.projectId !== undefined) identifier(request.projectId, 'projectId')
+      if (request.clientId || !this.resolveWorkspace || !request.environmentId || request.target === 'auto') {
+        throw new CoreError('ENVIRONMENT_DENIED', 'Choose a specific authorized project target in the local product window.')
+      }
+    }
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
@@ -866,6 +881,7 @@ export class MainConversation {
       ...(request.target === undefined ? [] : [request.target]),
       ...(request.clientId === undefined ? [] : [request.clientId]),
       ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
+      ...(request.workspaceId ? [{ workspaceId: request.workspaceId, projectId: request.projectId ?? null }] : []),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
     const accepted = await commandTransaction(this.storage, this.instanceId, async tx => {
       await authorize?.(tx)
@@ -882,7 +898,10 @@ export class MainConversation {
       const state = await this.state(tx)
       const sequence = state.sequence + 1
       const messageId = `main-input-${randomUUID()}`
-      const target = request.target ?? 'local-only'
+      const workspace = request.workspaceId ? await this.resolveWorkspace!(tx, { workspaceId: request.workspaceId,
+        ...(request.projectId ? { projectId: request.projectId } : {}), environmentId: request.environmentId! }) : undefined
+      const target = request.target ?? workspace?.target ?? 'local-only'
+      if (workspace && target !== workspace.target) throw new CoreError('ENVIRONMENT_DENIED', 'The selected project target changed.')
       const environmentId = request.environmentId
         ?? (target === 'local-only' ? await this.defaultEnvironment?.(tx) ?? null : null)
       const references = request.attachments?.length ? await this.attachments?.resolve(tx, { instanceId: this.instanceId,
@@ -896,7 +915,7 @@ export class MainConversation {
         ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } as const } : {}) })
       const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text,
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
-        environmentId, target,
+        environmentId, target, ...(workspace ? { workspace } : {}),
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
@@ -1165,6 +1184,7 @@ export class MainConversation {
             ...(items ? { items } : { goal: args.goal ?? '', constraints: args.constraints ?? '', acceptanceCriteria: args.acceptanceCriteria ?? '' }),
             configurationRevision, target, ...(capabilities?.length ? { capabilities } : {}),
             ...(args.pathGrants === undefined ? {} : { pathGrants: args.pathGrants }),
+            ...(command.workspace ? { workspace: command.workspace } : {}),
             ...(command.environmentId ? { environmentId: command.environmentId } : {}) })
           return JSON.stringify(await work.query(binding.mainId, { workBriefId: brief.id }))
         } },
@@ -1547,7 +1567,7 @@ export class MainConversation {
       // An adopted Session may still be finishing an ordinary DSH turn that began before this
       // conversation became a product Main. Let it settle so two writers never share the Session.
       await this.sessions!.pendingTurn?.(current.mainSessionId)
-      const prepared = await this.prepare?.(current.mainSessionId)
+      const prepared = await this.prepare?.(current.mainSessionId, command.workspace)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
         evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: current.generation > 0,
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
@@ -1559,6 +1579,7 @@ export class MainConversation {
             actorId: this.source.actorId, ...(command.clientId ? { clientId: command.clientId } : {}),
             environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
         } } : {}),
+        ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
         tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
         onForkPrepared: async (childSessionId, throughSeq) => { await this.rollover(key, current, childSessionId, throughSeq) },
         ...(prepared ? { profile: prepared.profile } : {}) })

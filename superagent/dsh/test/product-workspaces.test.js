@@ -106,3 +106,91 @@ test('an unavailable default keeps the Main hint even when a manual project refe
   assert.ok(button('Edit project Notes').closest('.bt-set-row').textContent.includes(notes.root))
   assert.ok(pane.textContent.includes(hint))
 })
+
+const remote = { id: 'server', kind: 'remote', deviceId: 'node', deviceIncarnation: 'first', label: 'Build host',
+  pairedAt: 10, root: '/work/release' }
+
+test('General links a remote by ID, edits source references and clears the default when unlinking its project', async t => {
+  const github = { kind: 'github', name: 'owner/repo', id: 'github-id', sourceInstanceId: 'github:owner/repo' }
+  const thread = { kind: 'im', name: 'slack', threadId: 'im-thread:1234567890', id: 'thread-id', unavailable: true }
+  const project = { id: 'project-web', name: 'Web', revision: 1, environmentIds: [web.id], sources: [thread] }
+  const workspace = { id: 'workspace-team', name: 'Team', revision: 3, projectIds: [project.id] }
+  const { act, button, click, fill, pane, requests, window } = await general(t, { directories: [web] }, {
+    'workspace-list': () => ({ projects: [project], workspaces: [workspace], sourceOptions: [github],
+      targets: [{ ...remote, status: 'offline' }] }),
+    'workspace-project-save': input => ({ ...project, environmentIds: input.environmentIds,
+      revision: 2, remoteLinks: [remote], sources: [github] }),
+    'workspace-save': input => ({ ...workspace, revision: input.expectedRevision + 1, projectIds: input.projectIds,
+      defaultProjectId: input.defaultProjectId, sources: input.sources.map(source => ({ ...source, id: 'guide' })) }),
+  })
+  await click(button('Edit project Web'))
+  const folders = pane.querySelector('[aria-label="Linked folders"]')
+  assert.match(folders.textContent, /Build host.*\/work\/release.*Offline/u)
+  await click(folders.querySelectorAll('input')[1])
+  const sources = pane.querySelector('[aria-label="Linked sources"]')
+  assert.match(sources.textContent, /slack.*Unavailable/u)
+  for (const checkbox of sources.querySelectorAll('input[type="checkbox"]')) await click(checkbox)
+  await click(button('Save changes'))
+  const saved = requests.find(request => request.endpoint === 'workspace-project-save').payload
+  assert.deepEqual(saved.environmentIds, [web.id, remote.id])
+  assert.deepEqual(saved.sources, [github.id])
+  assert.equal(saved.remoteLinks, undefined)
+  await click(button('Edit workspace Team'))
+  const select = pane.querySelector('select[aria-label="Default project"]')
+  await act(async () => {
+    select.value = project.id
+    select.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await click(button('Add knowledge base'))
+  await fill(pane.querySelector('[aria-label="Knowledge base name"]'), 'Runbook')
+  await fill(pane.querySelector('[aria-label="Knowledge base ID or HTTPS link"]'), 'release-guide')
+  await click(button('Save changes'))
+  const saves = () => requests.filter(request => request.endpoint === 'workspace-save').map(request => request.payload)
+  assert.equal(saves()[0].defaultProjectId, project.id)
+  assert.deepEqual(saves()[0].sources, [{ kind: 'knowledge', name: 'Runbook', reference: 'release-guide' }])
+  assert.match(button('Edit workspace Team').closest('.bt-set-row').textContent, /Default project.*Runbook/u)
+  await click(button('Edit workspace Team'))
+  await click(button('Remove knowledge base'))
+  await click(pane.querySelector('[aria-label="Linked projects"] input'))
+  await click(button('Save changes'))
+  assert.equal(saves()[1].defaultProjectId, null)
+  assert.deepEqual(saves()[1].sources, [])
+  assert.deepEqual(saves()[1].projectIds, [])
+})
+
+test('Main sends the chosen workspace target and keeps a replaced device visible until the user clears it', async t => {
+  const local = { ...web, kind: 'local', label: 'web', status: 'available' }
+  const project = { id: 'project-web', name: 'Web', environmentIds: [local.id, remote.id], remoteLinks: [remote] }
+  const workspace = { id: 'workspace-team', name: 'Team', projectIds: [project.id], defaultProjectId: project.id }
+  let pairedAt = remote.pairedAt
+  const { click, document, fill, key, requests } = await mountProduct(t, { responses: {
+    'directory-options': () => ({ default: { root: web.root, environmentId: web.id }, directories: [web] }),
+    'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [{ ...local, eligible: true },
+      { ...remote, id: 'another', eligible: true }, { ...remote, eligible: false }] }),
+    'workspace-list': () => ({ projects: [project], workspaces: [workspace], targets: [local, { ...remote, pairedAt, status: 'offline' }] }),
+    send: () => ({ status: 'completed' }),
+  } })
+  const trigger = () => document.querySelector('.bt-main-composer button[aria-label^="Workspace target:"]')
+  const choice = text => [...document.querySelectorAll('[role="menu"][aria-label="Workspace target"]:not([inert]) [role="menuitemradio"]')]
+    .find(item => item.textContent.includes(text))
+  await key(trigger(), 'ArrowDown')
+  assert.match(choice(web.root).textContent, /Default project/u)
+  assert.match(choice(remote.root).textContent, /Offline/u)
+  await click(choice(remote.root))
+  assert.match(trigger().textContent, /Build host/u)
+  await fill(document.querySelector('.bt-main-composer textarea'), 'Check this target.')
+  await click(document.querySelector('.bt-main-composer button[type="submit"]'))
+  const sent = requests.find(request => request.endpoint === 'send').payload
+  assert.equal(sent.workspaceId, workspace.id)
+  assert.equal(sent.projectId, project.id)
+  assert.equal(sent.environmentId, remote.id)
+  assert.equal(sent.target, 'remote-only')
+  assert.equal(sent.sources, undefined)
+  pairedAt += 1
+  await click(trigger())
+  assert.match(trigger().textContent, /Device changed/u)
+  assert.equal(choice(remote.root).disabled, true)
+  await click(choice('No workspace'))
+  assert.equal(trigger().textContent, 'No workspace')
+  assert.ok(document.querySelector('.bt-main-composer button[aria-label^="Execution target:"]'))
+})

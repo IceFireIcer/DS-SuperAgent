@@ -418,4 +418,94 @@ test('Main delegates a Feishu discussion and the original thread receives the bo
   assert.equal(answered.attention.answeredBy, 'alice')
   assert.equal(answered.attention.answerText, 'Yes')
   assert.equal((await desktop.getMainSources({ instanceId: 'private' })).items.length, 1)
+  const stop = await source.receive({ eventId: 'feishu-stop', cursor: '7', tenantKey: 'tenant', chatId: 'group',
+    chatType: 'group', rootId: 'om_work', messageId: 'om_stop', senderId: 'alice', senderKind: 'human',
+    mentionIds: ['ou_bot'], text: '@_user_1 /stop', createTime: '1700000006000', updateTime: '1700000006000' })
+  assert.deepEqual([stop.intake.reason, stop.intake.route, stop.intake.evidence.ticketIds], ['STOP_REQUEST', 'existing-work', [ticketId]])
+  await desktop.effects.drain()
+  const stopped = await desktop.getTicketDirection(ticketId)
+  assert.equal(stopped.constraint?.kind, 'stopped')
+  assert.equal(stopped.inputs.some(input => input.sourceEventId === stop.eventId), false)
+  assert.equal((await desktop.getMainSources({ instanceId: 'private' })).items.length, 1)
+})
+
+test('Feishu routes a coded answer and an explicit stop only to the named work in a shared chat', { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-feishu-controls-'))
+  const replies = []
+  let storage, native, sessions, engine
+  t.after(async () => {
+    await engine?.effects.stop()
+    await engine?.shutdown()
+    await sessions?.close()
+    await native?.fiber.dispose()
+    await storage?.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  native = await nativeContext(join(directory, 'sessions'), function* (options) {
+    if (options.model === 'router') { yield* routerResponse(options); return }
+    if (options.model === 'worker' && !completedToolCount(options) && lastUserText(options).includes('Ask for a color')) {
+      yield* toolResponse('ask_human', { question: 'Which color?', options: 'Blue\nGreen' })
+    } else yield* textResponse('Recorded.')
+  })
+  storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  sessions = new core.NativeSessions(native, { main: { provider: 'mock', model: 'main' },
+    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  const channel = new core.FeishuDeliveryChannel({ replyMessage: async request => {
+    replies.push(request)
+    return { messageId: `reply-${replies.length}` }
+  } })
+  const threadId = 'feishu:tenant:chat'
+  engine = new core.Engine(storage, 'private', { kind: 'feishu', sourceInstanceId: threadId, actorId: 'bot',
+    allowedActorIds: ['bot'], allowedThreadIds: [threadId], versionOrder: 'sequence',
+    intake: { mode: 'auto', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 5000, allowedRequesterIds: ['alice', 'bob'],
+      allowedBotActorIds: [], rules: [{ id: 'direct', actorKinds: ['human'], addressing: ['direct'], mode: 'explicit' }] } },
+  {}, sessions, [], {}, {}, {}, { channel })
+  const scope = { tenantKey: 'tenant', chatIds: ['chat'] }
+  const source = new core.FeishuSource(storage, 'private', engine, scope)
+  const mainSource = new core.FeishuSource(storage, 'private', engine, { ...scope, mainIntake: true })
+  const event = (number, text, senderId = 'alice') => ({ eventId: `event-${number}`, cursor: String(number),
+    tenantKey: 'tenant', chatId: 'chat', chatType: 'p2p', messageId: `om_${number}`, senderId, senderKind: 'human',
+    text, createTime: String(1700000000000 + number), updateTime: String(1700000000000 + number) })
+  // Both requests arrive before either work item subscribes to the chat.
+  const first = await source.receive(event(1, 'Ask for a color.'))
+  const second = await source.receive(event(2, 'Wait for a separate instruction.'))
+  const batch = await engine.assessSourceBatch({ commandId: 'start-two', threadId, eventIds: [first.eventId, second.eventId] })
+  const [questionTicket, peer] = batch.receipts.map(receipt => receipt.ticketId)
+  for (let index = 0; index < 8; index++) await engine.effects.drain()
+  const code = replies.find(reply => reply.text.includes('Which color?'))?.text.match(/Q-[a-f0-9]{16}/u)?.[0]
+  assert.ok(code)
+  const wrongRecipient = await mainSource.receive(event(3, `${code}: Green`, 'bob'))
+  const wrongCode = await mainSource.receive(event(4, 'Q-0000000000000000: Green'))
+  for (const reply of [wrongRecipient, wrongCode]) assert.equal(reply.intake.routeReason, 'ATTENTION_NOT_CURRENT')
+  assert.equal((await engine.conversation(questionTicket)).attention.status, 'waiting')
+  const answer = await mainSource.receive(event(5, `${code}: Blue`))
+  assert.deepEqual([answer.intake.reason, answer.intake.evidence.ticketIds], ['ATTENTION_ANSWER', [questionTicket]])
+  assert.equal((await mainSource.receive(event(5, `${code}: Blue`))).reason, 'SOURCE_REPLAY')
+  const expired = await mainSource.receive(event(6, `${code}: Green`))
+  assert.equal(expired.intake.routeReason, 'ATTENTION_NOT_CURRENT')
+  const direction = await engine.getTicketDirection(questionTicket)
+  assert.deepEqual(direction.inputs.map(input => [input.sourceEventId, input.text]), [[answer.eventId, 'Blue']])
+  assert.deepEqual(direction.ownerships.map(owner => owner.basis), ['attention-answer'])
+  const ambiguous = await mainSource.receive(event(7, '/stop'))
+  assert.equal(ambiguous.intake.routeReason, 'STOP_TARGET_AMBIGUOUS')
+  const unrelated = await mainSource.receive(event(8, `/stop ${peer}`, 'bob'))
+  assert.equal(unrelated.intake.route, 'background')
+  const withdrawn = await mainSource.receive(event(9, `/stop ${peer}`))
+  await mainSource.receive({ ...event(10, ''), messageId: 'om_9', deleted: true })
+  await engine.effects.drain()
+  const stale = (await engine.effects.list()).items.find(effect => effect.payload.sourceEventId === withdrawn.eventId)
+  assert.deepEqual([stale.state, stale.reason], ['failed', 'SOURCE_STOP_STALE'])
+  assert.equal((await engine.getTicketDirection(peer)).constraint, undefined)
+  const stop = await mainSource.receive(event(11, `/stop ${peer}`))
+  assert.deepEqual([stop.intake.routeReason, stop.intake.evidence.ticketIds], ['STOP_QUEUED', [peer]])
+  assert.equal((await mainSource.receive(event(11, `/stop ${peer}`))).reason, 'SOURCE_REPLAY')
+  await engine.effects.drain()
+  const stopped = await engine.getTicketDirection(peer)
+  assert.equal(stopped.constraint?.kind, 'stopped')
+  assert.deepEqual(stopped.inputs, [])
+  assert.deepEqual(stopped.ownerships, [])
+  assert.equal(stopped.fanouts.find(target => target.eventId === answer.eventId).reason, 'ATTENTION_ANSWER')
+  assert.equal((await engine.getTicketDirection(questionTicket)).constraint, undefined)
+  assert.equal((await engine.listTickets()).items.length, 2)
+  assert.deepEqual((await engine.getMainSources({ instanceId: 'private' })).items, [])
 })

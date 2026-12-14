@@ -1,3 +1,5 @@
+import type { ProductWorkspaces } from './product-workspaces.js'
+import type { OperationPolicy } from './operation-policy.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, relative, sep } from 'node:path'
@@ -193,6 +195,15 @@ export interface SessionRollover {
   createdAt: number
 }
 
+function environmentAction(tool: string, args: Record<string, string>) {
+  if (['run_shell', 'start_shell', 'start_terminal'].includes(tool)) return 'shell'
+  if (tool === 'run_command' || tool === 'start_command') {
+    const name = args.name?.toLowerCase() ?? ''
+    return ['test', 'commit', 'push', 'deploy', 'delete'].includes(name) ? name : 'command'
+  }
+  return ['write_file', 'save_attachment', 'stage_attachment', 'run_office'].includes(tool) ? 'write' : 'read'
+}
+
 export class Execution {
   private readonly runtimeToken = randomUUID()
   private readonly workerControllers = new Map<string, { assignmentId: string; controller: AbortController }>()
@@ -206,6 +217,8 @@ export class Execution {
   private readonly executionPolicy: ExecutionPolicyStore
   private readonly mcpCalls: WorkerMcpCalls
   private workerMcp: WorkerMcpBinding | undefined
+  private workspaces: ProductWorkspaces | undefined
+  private operations: OperationPolicy | undefined
   private capabilities: CapabilityLibrary | undefined
   private browser: BrowserResources | undefined
   private computer: ProductComputer | undefined
@@ -350,6 +363,11 @@ export class Execution {
   configureWorkerComputer(computer: ProductComputer) {
     if (this.computer) throw new CoreError('INVALID_CONFIG', 'The Worker computer bridge is already configured.')
     this.computer = computer
+  }
+
+  configureWorkScopes(workspaces: ProductWorkspaces, operations: OperationPolicy) {
+    this.workspaces = workspaces
+    this.operations = operations
   }
 
   configureCapabilities(library: CapabilityLibrary) {
@@ -1249,12 +1267,19 @@ export class Execution {
     try {
       let profile = configuration.roles.worker
       const bindings = this.workerMcp ? [this.workerMcp] : []
+      const link = this.capabilities || this.operations ? await this.storage.transaction(this.instanceId,
+        tx => tx.get<{ workItemId?: string }>('work-ticket', ticketId)) : undefined
+      let checkCapabilities: (() => Promise<void>) | undefined
       if (this.capabilities) {
-        const link = await this.storage.transaction(this.instanceId, tx => tx.get<{ workItemId?: string }>('work-ticket', ticketId))
-        const context = await this.capabilities.runtime({ role: 'worker',
+        const window = await this.sessions.resolveContextWindow?.(profile.model)
+        const context = await this.capabilities.runtime({ role: 'worker', query: trigger.text,
+          ...(window ? { budgetTokens: Math.floor(window / 10) } : {}),
+          ...(trigger.workspace ? { workspaceIds: [trigger.workspace.workspaceId], projectIds: [trigger.workspace.projectId] } : {}),
+          ...(environment ? { environmentKind: environment.kind } : {}),
           ...(link?.workItemId === undefined ? {} : { workItemId: link.workItemId }),
           ...(assignment.environment === undefined ? {} : { environmentId: assignment.environment.id }),
         })
+        if (context.statuses.length) checkCapabilities = async () => { await context.revalidate(); await context.recordLoaded() }
         profile = withCapabilityInstructions(profile, context.instructions)
         if (environment?.kind === 'local') bindings.push(...context.bindings)
       }
@@ -1262,7 +1287,7 @@ export class Execution {
         throw new CoreError('CAPABILITY_TOOL_CONFLICT', 'More than one bound capability exposes the same MCP tool name.')
       }
       return await this.runTurn({ ticketId, assignment, trigger, environment, input, cause, status, job, subagent, configuration,
-        profile, bindings })
+        profile, bindings, checkCapabilities, workItemId: link?.workItemId })
     } catch (error) {
       this.clearWorkerTurn(assignment)
       await this.releaseSlot(ticketId, assignment.id)
@@ -1306,7 +1331,8 @@ export class Execution {
   }
 
   private async runTurn({ ticketId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
-    profile, bindings }: {
+    profile, bindings, checkCapabilities, workItemId }: {
+    checkCapabilities: (() => Promise<void>) | undefined; workItemId: string | undefined
     ticketId: string; assignment: Assignment; trigger: Work['trigger']; environment: ExecutionEnvironment | undefined; input: WorkInput | undefined
     cause: TurnCause; status: boolean; job: JobRecord | undefined; subagent: SubagentRecord | undefined; configuration: RoleConfigView
     profile: RoleConfigView['roles']['worker']; bindings: WorkerMcpBinding[]
@@ -1320,6 +1346,17 @@ export class Execution {
     const toolFacts: ToolFact[] = []
     const artifacts: Artifact[] = []
     let proactiveWrittenBytes = 0
+    const checkWorkspace = async (tx: AsyncTx) => {
+      if (!trigger.workspace) return
+      if (!this.workspaces || !environment || !sameEnvironment(trigger.workspace.environment, environment)) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original project and device before continuing this work.')
+      }
+      await this.workspaces.assertCurrentIn(tx, trigger.workspace)
+    }
+    const checkScope = async () => {
+      if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
+      await checkCapabilities?.()
+    }
     const checkProactive = async () => {
       if (trigger.proactive) await this.storage.transaction(this.instanceId,
         tx => this.proactiveGuard!(tx, ticketId, trigger.proactive!.runId))
@@ -1330,6 +1367,7 @@ export class Execution {
     let bound: PreparedEnvironment | undefined
     if (environment) {
       try {
+        if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
         if (!sameEnvironment(assignment.environment, environment)) throw new CoreError('ENVIRONMENT_CHANGED', 'The original Assignment device or working directory must be retained for setup retry.')
         if (assignment.environment) await this.verifyEnvironmentLocation(assignment.environment, environment, trigger.source.actorId)
         const pathGrants = await this.currentPathGrants(ticketId, trigger)
@@ -1571,6 +1609,28 @@ export class Execution {
       ...(allowed.has('read') && assets?.skills ? [listSkillsTool] : []),
       ...(commandNames.length ? [commandTool] : []),
     ] : []
+    const authorizedTool = (name: string, execute: NativeTool['execute']): NativeTool['execute'] =>
+      async (args, signal, agent) => {
+        const perform = () => execute(args, signal, agent)
+        if (!this.operations || !environment) return perform()
+        const action = environmentAction(name, args)
+        const location = environmentLocation(environment)
+        const params = { tool: name, args, location }
+        const operationId = createHash('sha256').update(canonicalJson([ticketId, assignment.id, assignment.generation, params])).digest('hex')
+        return this.operations.enforceConfigured({ operationId, capability: 'environment', resource: location.id, action, params,
+          ...(trigger.workspace ? { workspaceId: trigger.workspace.workspaceId, projectId: trigger.workspace.projectId } : {}),
+          ...(workItemId ? { workItemId } : {}), ...(location.deviceId ? { deviceId: location.deviceId } : {}),
+          ticketId, assignmentId: assignment.id, generation: String(assignment.generation),
+          ...(action === 'shell' || action === 'command' ? { risk: 'high' as const } : {}) },
+        perform, async tx => {
+          const current = await tx.get<Assignment>('assignment', ticketId)
+          if (!current || current.id !== assignment.id || current.generation !== assignment.generation
+            || current.state !== 'running' || !sameEnvironment(current.environment, environment) || signal.aborted) {
+            throw new CoreError('STALE_ASSIGNMENT', 'The operation no longer belongs to this active Assignment.')
+          }
+          await checkWorkspace(tx)
+        })
+      }
     const workScope = (bindings.length || this.browser || this.computer) && bound && environment?.kind === 'local' && assignment.environment ? async (): Promise<BrowserWork> => {
       if (reported || askedAttention) throw new CoreError('REPORT_SEALED', 'Tools are sealed after the report or a human question.')
       if (controller.signal.aborted) throw new CoreError('TICKET_BLOCKED', 'The Worker turn was stopped.')
@@ -1627,14 +1687,15 @@ export class Execution {
     const scopedMemoryTools = this.memoryTools(ticketId, assignment)
     const childTools = (): NativeTool[] => bound ? [...environmentTools.map(tool => ({
       name: tool.name, description: tool.description, parameters: tool.parameters,
-      execute: async (args: Record<string, string>, signal: AbortSignal) => {
+      execute: authorizedTool(tool.name, async (args: Record<string, string>, signal: AbortSignal) => {
+        await checkScope()
         await this.assertExternalToolPathCurrent(tool.name, args, ticketId, trigger, bound?.cwd)
         if (tool.name === 'read_asset') await authorizeAssetRead(args)
         const output = await bound!.invoke(tool.name, args, signal)
         if (tool.name === 'read_asset') await authorizeAssetRead(args)
         if (tool.name === 'save_attachment') await recordSavedAsset(output)
         return JSON.stringify(output)
-      },
+      }),
     })), ...buildMcpTools(false), ...childBrowserTools, ...scopedMemoryTools] : []
     // Background work outlives the turn: the tool returns a job identity at once, and the completion event
     // arrives as a later turn on this same Session instead of holding the Router or this step open.
@@ -1801,6 +1862,9 @@ export class Execution {
     let statusFact: string | undefined
     // Delegation hands a child Agent the parent's own already-authorised work tools and bound directory. Router
     // tools, delivery tools, subscription changes and further delegation are never in that list.
+    for (const tool of [...environmentTools, ...jobTools.filter(job => job.name.startsWith('start_'))]) {
+      tool.execute = authorizedTool(tool.name, tool.execute)
+    }
     const subagentTools: NativeTool[] = bound && this.subagents ? (() => {
       // Only the parent's own work tools are inherited. Job tools are Ticket-wide closures: handing them down
       // would let a child see or cancel its parent's jobs, and the reference kills a subagent's jobs with it.
@@ -1964,6 +2028,7 @@ export class Execution {
         return true
       })
       outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause,
+        ...(checkCapabilities || trigger.workspace ? { revalidate: checkScope } : {}),
         ...(cause === 'launch' ? { onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => currentGranted(tx)) } } : {}),
         ...(turnMessageId === undefined ? {} : { messageId: turnMessageId }),
         ...(input ? { onMessagePersisted: async (seq: number) => {

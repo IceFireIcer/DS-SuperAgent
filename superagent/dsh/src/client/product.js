@@ -15,7 +15,7 @@ import { ProductPresetSettings, PRODUCT_PRESET_CSS } from './product-presets.js'
 import { ProductCredentialSettings, PRODUCT_CREDENTIAL_CSS } from './product-credentials.js'
 import { ChatSecrets, CHAT_SECRET_CSS } from './chat-secrets.js'
 import { ProductMemorySettings, PRODUCT_MEMORY_CSS } from './product-memory.js'
-import { ProductWorkspacesSettings } from './product-workspaces.js'
+import { ProductWorkspacesSettings, WorkspaceTargetPicker } from './product-workspaces.js'
 import { ProductSupervisionSettings, PRODUCT_SUPERVISION_CSS } from './product-supervision.js'
 import { FolderMenu, FOLDER_CSS } from './folder-menu.js'
 import { MENU_TRIGGER_CSS } from './anchored-menu.js'
@@ -37,6 +37,8 @@ import { DEEPSEEK_SIGN_IN_SLOT, mainModelSetup, MODEL_ONBOARDING_CSS, Superagent
 import { SHELL_CSS, CONVERSATION_CSS, installCompiledStyles, installStyles } from './styles.js'
 import { ProductMcpSettings } from './product-mcp-settings.js'
 import { CapabilitySettings } from './capability-settings.js'
+import { AuxiliaryModelSettings } from './auxiliary-models.js'
+import { OperationPolicySettings } from './operation-policy.js'
 import { ConnectorSettings } from './connector-settings.js'
 import { ProductImSettings } from './im-settings.js'
 import { ProductPhoneSettings } from './product-phone-settings.js'
@@ -149,6 +151,7 @@ export function applyProduct(ctx) {
     executionTarget: null,
     localEnvironmentOverride: null,
     remoteEnvironmentOverride: null,
+    workspaceTarget: null,
     directoryBusy: false,
     directoryError: null,
   })
@@ -1183,14 +1186,16 @@ export function applyProduct(ctx) {
       restoreScroll.current = null
     }, [state.messages.length])
     const execution = state.directoryOptions?.execution
-    const executionTarget = effectiveTarget(state)
+    const workspaceTarget = state.connection?.connected ? null : state.workspaceTarget
+    const executionTarget = workspaceTarget?.target ?? effectiveTarget(state)
     const localEnvironments = execution?.environments?.filter(environment => environment.kind === 'local') ?? []
     const remoteEnvironments = execution?.environments?.filter(environment => environment.kind === 'remote') ?? []
-    const selectedRemoteEnvironment = remoteEnvironments.find(environment =>
-      environment.id === state.remoteEnvironmentOverride) ?? remoteEnvironments[0]
+    const selectedRemoteEnvironment = state.remoteEnvironmentOverride
+      ? remoteEnvironments.find(environment => environment.id === state.remoteEnvironmentOverride) : remoteEnvironments[0]
     const selectedLocalEnvironmentId = state.directoryOverride?.id ?? state.directoryOptions?.default?.environmentId
       ?? state.localEnvironmentOverride ?? (state.connection?.connected ? localEnvironments[0]?.id : undefined)
-    const selectedEnvironmentId = executionTarget === 'remote-only' ? selectedRemoteEnvironment?.id
+    const selectedEnvironmentId = workspaceTarget ? workspaceTarget.environmentId
+      : executionTarget === 'remote-only' ? selectedRemoteEnvironment?.id
       : executionTarget === 'local-only' ? selectedLocalEnvironmentId : undefined
     const selectedEnvironment = execution?.environments?.find(environment => environment.id === selectedEnvironmentId)
     useEffect(() => {
@@ -1243,7 +1248,8 @@ export function applyProduct(ctx) {
       if (current.directoryBusy || current.mainSending) throw new Error(t('Wait for the current action before sending.'))
       const attachmentIds = attachments.map(attachment => attachment.id)
       const environmentId = attachments[0]?.environmentId ?? selectedEnvironmentId
-      if (executionTarget === 'local-only' && !environmentId || attachmentIds.length && !environmentId) {
+      if (!environmentId && (executionTarget === 'local-only' || attachmentIds.length
+        || executionTarget === 'remote-only' && state.remoteEnvironmentOverride)) {
         throw new Error(t('Choose an authorized Environment for this execution target.'))
       }
       if (executionTarget === 'auto' && attachmentIds.length) {
@@ -1257,10 +1263,13 @@ export function applyProduct(ctx) {
           try { pending.current = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') } catch { /* Draft storage is optional. */ }
         }
         if (!pending.current || pending.current.text !== text
+          || pending.current.workspaceId !== workspaceTarget?.workspaceId
+          || pending.current.projectId !== workspaceTarget?.projectId
           || pending.current.target !== executionTarget
           || pending.current.environmentId !== environmentId
           || JSON.stringify(pending.current.attachments ?? []) !== JSON.stringify(attachmentIds)) {
           pending.current = { commandId: crypto.randomUUID(), text,
+          ...(workspaceTarget ? { workspaceId: workspaceTarget.workspaceId, projectId: workspaceTarget.projectId } : {}),
           ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
           target: executionTarget, ...(environmentId ? { environmentId } : {}) }
         }
@@ -1346,12 +1355,16 @@ export function applyProduct(ctx) {
         ? t('No remote Environment is available. This work will wait for an eligible device.')
         : null
     const targetControl = execution ? h('div', { className: 'bt-main-directory' },
-      h(MenuSelect, { className: 'bt-choice-target', label: t('Execution target'), value: executionTarget,
+      !state.connection?.connected && state.binding ? h(WorkspaceTargetPicker, { api: productCall,
+        instanceId: state.binding.instanceId, value: workspaceTarget, disabled: busy || state.directoryBusy || Boolean(attachments.length),
+        onChange: workspaceTarget => view.set(current => ({ ...current, workspaceTarget, directoryOverride: null })),
+        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }) : null,
+      !workspaceTarget ? h(MenuSelect, { className: 'bt-choice-target', label: t('Execution target'), value: executionTarget,
         options: [{ value: 'local-only', label: t('Local') }, { value: 'remote-only', label: t('Remote only') },
           { value: 'auto', label: t('Auto') }],
         onChange: chooseTarget, disabled: busy || state.directoryBusy,
-        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }),
-      executionTarget === 'remote-only' ? h(MenuSelect, {
+        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }) : null,
+      !workspaceTarget && executionTarget === 'remote-only' ? h(MenuSelect, {
         className: 'bt-choice-environment', label: t('Remote Environment'),
         value: selectedRemoteEnvironment?.id ?? '',
         options: [{ value: '', label: t('Choose an authorized remote Environment') },
@@ -1385,7 +1398,7 @@ export function applyProduct(ctx) {
       onFiles: !state.connection?.connected && executionTarget !== 'auto' && selectedEnvironmentId
         ? files => void uploadFiles(files) : undefined,
       directoryControl: execution ? h('div', { className: 'bt-main-context' },
-        targetControl, h(MainWorkDirectory)) : null })
+        targetControl, !workspaceTarget ? h(MainWorkDirectory) : null) : null })
     const showModelSetup = !question && state.binding && !state.connection?.connected
     let modelChoice
     if (showModelSetup && state.mainModelSetup) {
@@ -2010,9 +2023,10 @@ export function applyProduct(ctx) {
         !viewState.connection?.connected && viewState.directoryOptions ? h(ProductWorkspacesSettings, { ...pageProps,
           directories: viewState.directoryOptions.directories, defaultDirectory: viewState.directoryOptions.default }) : null),
       appearance: h(AppearanceSettings, { ctx }),
-      providers,
+      providers: h(Fragment, null, providers, !viewState.connection?.connected && h(AuxiliaryModelSettings, pageProps)),
       'built-in-plugins': h(BuiltinPluginSettings, pageProps),
-      execution: h(ProductExecutionSettings, { ...pageProps, onChanged: () => { void loadDirectories(binding) } }),
+      execution: h(Fragment, null, h(ProductExecutionSettings, { ...pageProps, onChanged: () => { void loadDirectories(binding) } }),
+        !viewState.connection?.connected && h(OperationPolicySettings, pageProps)),
       calendar: h(ProductScheduleSettings, { ...pageProps, works: viewState.works, onViewWork: viewWork }),
       'scheduled-tasks': h(ProductScheduleSettings, { ...pageProps, onViewWork: viewWork, taskMode: true }),
       preparations: h(ProductProactiveSettings, pageProps),
