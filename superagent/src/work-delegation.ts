@@ -2228,8 +2228,12 @@ export class WorkDelegation {
     latestFollowUp?: MainWorkFollowUpView): MainWorkOutcome | undefined {
     const report = snapshot.report
     const status = this.status(snapshot)
-    if (status === 'success' && latestFollowUp?.status === 'handed-back'
-      && latestFollowUp.directionVersion === snapshot.control?.ticketVersion) return undefined
+    if (latestFollowUp?.status === 'handed-back' && latestFollowUp.directionVersion === snapshot.control?.ticketVersion) {
+      const delivery = latestFollowUp.delivery
+      const idleAfterHandback = status === 'failed' && snapshot.lifecycle === 'open' && snapshot.reason === 'worker-idle'
+        && delivery?.outcome === 'handback' && delivery.assignmentId === snapshot.control.assignment?.id
+      if (status === 'success' || idleAfterHandback) return undefined
+    }
     if (report && status === 'success') return { version: 1, workBriefId, workItemId, ticketId: snapshot.ticketId, status: 'success',
       summary: report.result.slice(0, 2048), evidence: report.evidence.slice(0, 2048),
       artifacts: report.artifacts.slice(0, 10).map(({ path, bytes, sha256, reference }) => ({ path, bytes, sha256, ...(reference === undefined ? {} : { reference }) })),
