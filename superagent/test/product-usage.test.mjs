@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { createProductHost, NativeSessions } from '../dist/index.js'
-import { ProductUsage } from '../dist/product-usage.js'
+import { priceCall, ProductUsage, productUsageRate } from '../dist/product-usage.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 
@@ -119,6 +119,18 @@ function usageFixture() {
 const price = { provider: 'mock', model: 'priced', currency: 'USD', basis: 'Mock rates v1', inputPerMillion: 2, outputPerMillion: 6 }
 const time = Date.UTC(2026, 11, 1)
 const call = (seq, tokens, extra = {}) => ({ seq, at: time + seq, provider: 'mock', model: 'priced', usage: usage(tokens), ...extra })
+
+test('reservation and reporting share the exact route, price interval and cache accounting', () => {
+  const rates = [{ ...price, to: time }, { ...price, from: time, inputPerMillion: 4, cacheReadPerMillion: 1 }]
+  const attempt = call(0, 12, { usage: { ...usage(12), inputTokens: 6, outputTokens: 4, reasoningTokens: 2, cacheReadTokens: 2 } })
+  assert.equal(productUsageRate(attempt, rates), rates[1])
+  assert.equal(productUsageRate({ ...attempt, at: time - 1 }, rates), rates[0])
+  assert.equal(productUsageRate({ ...attempt, provider: 'unconfigured' }, rates), undefined)
+  assert.equal(productUsageRate(attempt, [...rates, price]), undefined)
+  assert.equal(priceCall(attempt, rates).amount, 0.00005)
+  assert.equal(priceCall({ ...attempt, usage: { ...attempt.usage, reportedCalls: 0 }, estimated: true }, rates).amount, 0.00005)
+  assert.equal(priceCall({ ...attempt, usage: { ...attempt.usage, reportedCalls: 0 } }, rates), undefined)
+})
 
 test('work totals combine generations, subagents and auxiliary charges once and keep unpriced calls visible', async () => {
   const { put, use, store } = usageFixture()
@@ -291,6 +303,8 @@ test('the product Host meters a real delegated child once and denies usage outsi
   const read = endpoint => host.dispatch(endpoint, { instanceId })
   const send = () => host.dispatch('send', { instanceId, commandId: 'usage-command', text: 'Delegate one sum for verification.' })
   await host.dispatch('open')
+  await host.dispatch('usage-budget-save', { instanceId, commandId: 'child-budget', expectedRevision: 0,
+    level: 'purpose', targetId: 'delegation', period: 'lifetime', limits: { calls: 1, amount: 100 }, currency: 'USD' })
   await send()
   await send()
   const deadline = Date.now() + 20_000
@@ -316,6 +330,12 @@ test('the product Host meters a real delegated child once and denies usage outsi
   assert.equal(parent.total.totalTokens, Object.values(parent.roles).reduce((sum, value) => sum + value.totalTokens, 0))
   assert.equal(parent.roles.subagent.cost.amounts[0].kind, 'estimated')
   assert.equal(parent.roles.subagent.cost.amounts[0].amount, 0.00007)
+  const [childBudget] = (await read('usage-budget-list')).budgets
+  assert.equal(childBudget.used.calls, 1)
+  assert.equal(childBudget.used.tokens, measured.subagent)
+  assert.equal(childBudget.used.amount, parent.roles.subagent.cost.amounts[0].amount)
+  assert.equal(childBudget.reserved.concurrency, 0)
+  assert.equal(childBudget.remaining.calls, 0)
   assert.equal(report.hourly.filter(row => row.owner === 'subagent').length, 1)
   assert.equal((await read('product-usage')).roles.subagent.totalTokens, 31)
   assert.equal((await read('usage-breakdown')).roles.worker.totalTokens, measured.worker)

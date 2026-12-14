@@ -1,3 +1,5 @@
+import { UsageBudgetSettings } from './usage-budgets.js'
+import { SourceClassificationSettings } from './source-classification.js'
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ProductChatRow } from './product-chat.js'
 import { MainComposer } from './composer.js'
@@ -2026,7 +2028,8 @@ export function applyProduct(ctx) {
       providers: h(Fragment, null, providers, !viewState.connection?.connected && h(AuxiliaryModelSettings, pageProps)),
       'built-in-plugins': h(BuiltinPluginSettings, pageProps),
       execution: h(Fragment, null, h(ProductExecutionSettings, { ...pageProps, onChanged: () => { void loadDirectories(binding) } }),
-        !viewState.connection?.connected && h(OperationPolicySettings, pageProps)),
+        !viewState.connection?.connected && h(OperationPolicySettings, pageProps),
+        !viewState.connection?.connected && h(UsageBudgetSettings, pageProps)),
       calendar: h(ProductScheduleSettings, { ...pageProps, works: viewState.works, onViewWork: viewWork }),
       'scheduled-tasks': h(ProductScheduleSettings, { ...pageProps, onViewWork: viewWork, taskMode: true }),
       preparations: h(ProductProactiveSettings, pageProps),
@@ -2039,7 +2042,8 @@ export function applyProduct(ctx) {
       supervision: h(ProductSupervisionSettings, pageProps),
       'credential-resources': h(ProductCredentialSettings, { ...pageProps, credentialImportBridge: globalThis.dsSuperagentApp?.browser?.credentialImport }),
       'chat-secrets': h(ChatSecrets, { ...pageProps, settings: true }),
-      connectors: h(ConnectorSettings, pageProps),
+      connectors: h(Fragment, null, h(ConnectorSettings, pageProps),
+        !viewState.connection?.connected && h(SourceClassificationSettings, pageProps)),
       im: h(ProductImSettings, pageProps),
       phone: h(ProductPhoneSettings, pageProps),
       computer: h(ProductComputerSettings, pageProps),

@@ -1,3 +1,5 @@
+import { estimateContextTokens } from './context-window.js'
+import type { UsageBudgets } from './usage-budgets.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PreparedLlmCall, TokenUsage } from '@deepseek-ai/dsh-llm'
@@ -110,7 +112,8 @@ function checkSignal(signal: AbortSignal) {
 }
 
 export class AuxiliaryModels {
-  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly context: Context) {}
+  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly context: Context,
+    private readonly budgets?: UsageBudgets) {}
 
   private get llm(): Context['llm'] | undefined { return this.context.get('llm') }
 
@@ -291,6 +294,13 @@ export class AuxiliaryModels {
     checkSignal(signal)
     const callId = randomUUID()
     const at = Date.now()
+    const { provider, model } = prepared.config
+    const reservation = await this.budgets?.reserve({ ...work, requestId: callId, role: 'auxiliary', purpose, provider, model,
+      inputTokens: estimateContextTokens(text), outputTokens: prepared.config.maxTokens ?? 4096, durationMs: 60_000 })
+    if (signal.aborted) {
+      await this.budgets?.cancel(reservation)
+      checkSignal(signal)
+    }
     let output = ''
     let usage = usageOf()
     let complete = false
@@ -306,14 +316,14 @@ export class AuxiliaryModels {
         break
       }
     } catch (error) { failure = error }
-    const { provider, model } = prepared.config
     const receipt: ProductAuxiliaryUsage = { id: callId, callId, instanceId: this.instanceId, purpose, provider, model, at, usage,
-      lane: work.lane, ...(work.workBriefId ? { workBriefId: work.workBriefId } : {}),
+      elapsedMs: Math.max(0, Date.now() - at), lane: work.lane, ...(work.workBriefId ? { workBriefId: work.workBriefId } : {}),
       ...(work.workItemId ? { workItemId: work.workItemId } : {}), ...(work.ticketId ? { ticketId: work.ticketId } : {}) }
     // Retry only the receipt. Even a rejected result or a missing usage frame represents one attempted call.
     await commandTransaction(this.storage, this.instanceId, async tx => {
       if (!await tx.get('auxiliary-usage', callId)) await tx.insert('auxiliary-usage', callId, receipt)
     })
+    await this.budgets?.settle(reservation, usage, Math.max(0, Date.now() - at))
     checkSignal(signal)
     if (failure) throw classifyProviderError(failure)
     if (!complete || !output.trim()) throw incompatible()

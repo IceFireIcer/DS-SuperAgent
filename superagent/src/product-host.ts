@@ -1,3 +1,5 @@
+import { SourceClassificationSettings, sourceClassificationFields } from './source-classification.js'
+import { UsageBudgets, usageBudgetFields } from './usage-budgets.js'
 import { ContextCompaction } from './context-compaction.js'
 import { ProjectIndex, projectIndexFields } from './project-index.js'
 import type { Context } from '@deepseek-ai/cordis'
@@ -170,7 +172,7 @@ const memoryFields: Record<string, string[]> = {
   'memory-import-cancel': ['instanceId', 'commandId', 'batchId'],
   'memory-import-retry': ['instanceId', 'commandId', 'batchId'],
   'memory-save': ['instanceId', 'commandId', 'scope', 'text'],
-  'memory-share': ['instanceId', 'commandId', 'id', 'expectedRevision', 'main', 'workItemIds'],
+  'memory-share': ['instanceId', 'commandId', 'id', 'expectedRevision', 'main', 'workItemIds', 'conversationIds'],
   'memory-forget': ['instanceId', 'commandId', 'id', 'expectedRevision'],
   'memory-access-read': ['instanceId', 'workItemId'],
   'memory-grant': ['instanceId', 'commandId', 'workItemId', 'expectedRevision', 'enabled'],
@@ -664,6 +666,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
     await engine.acquireHost({ initializeMain: true })
     workRouter = new ProactiveWork(storage, instanceId, engine, sessions, actorId)
     const extensionStorage = engine.productExtensionStorage()
+    const usageBudgets = new UsageBudgets(extensionStorage, instanceId, config.usagePrices)
+    await usageBudgets.reconcile(sessions)
+    engine.configureUsageBudgets(usageBudgets)
+    const auxiliaryModels = new AuxiliaryModels(extensionStorage, instanceId, context, usageBudgets)
+    sessions.configureCompaction(new ContextCompaction(extensionStorage, instanceId, auxiliaryModels))
     computer = new ProductComputer({ instanceId, storage: extensionStorage, adapter: computerAdapter })
     if (computerAdapter()) engine.configureWorkerComputer(computer)
     const records = credentialRecords as ProductCredentialRecords | undefined
@@ -713,6 +720,13 @@ export async function createProductHost(context: Context, config: ProductHostCon
         'product-feishu-credential', feishuRuntime!.sourceBinding.sourceInstanceId))
       feishuLegacyConflict = Boolean(selected?.resourceId)
     }
+    const receivers = [
+      ...(githubEngine && githubRuntime ? [{ kind: 'github' as const, engine: githubEngine, sourceInstanceId: githubRuntime.sourceBinding.sourceInstanceId }] : []),
+      ...(feishuEngine && feishuRuntime ? [{ kind: 'feishu' as const, engine: feishuEngine, sourceInstanceId: feishuRuntime.sourceBinding.sourceInstanceId }] : []),
+      ...(imEngine ? [{ kind: 'im' as const, engine: imEngine, sourceInstanceId: imSource }] : []),
+    ]
+    for (const receiver of receivers) await receiver.engine.configureSourceClassification(auxiliaryModels)
+    const classifications = new SourceClassificationSettings(instanceId, receivers)
     await engine.recoverProactiveRuns()
     await workRouter.recover()
     await recoverCredentials()
@@ -758,8 +772,6 @@ export async function createProductHost(context: Context, config: ProductHostCon
     const projectIndex = new ProjectIndex(extensionStorage, instanceId)
     const workspaces = new ProductWorkspaces(extensionStorage, instanceId, { environments, im: imMain,
       sources: () => [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding] })
-    const auxiliaryModels = new AuxiliaryModels(extensionStorage, instanceId, context)
-    sessions.configureCompaction(new ContextCompaction(extensionStorage, instanceId, auxiliaryModels))
     engine.configureWorkScopes(workspaces, operations)
     const product: ProductHost = {
       clients,
@@ -780,6 +792,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
         const indexEndpoint = Object.hasOwn(projectIndexFields, endpoint) ? endpoint as keyof typeof projectIndexFields : undefined
         const workspaceEndpoint = Object.hasOwn(workspaceFields, endpoint) ? endpoint as keyof typeof workspaceFields : undefined
+        const budgetEndpoint = Object.hasOwn(usageBudgetFields, endpoint) ? endpoint as keyof typeof usageBudgetFields : undefined
+        const classificationEndpoint = Object.hasOwn(sourceClassificationFields, endpoint) ? endpoint as keyof typeof sourceClassificationFields : undefined
         const auxiliaryEndpoint = Object.hasOwn(auxiliaryFields, endpoint) ? endpoint as keyof typeof auxiliaryFields : undefined
         const operationEndpoint = Object.hasOwn(operationFields, endpoint) ? endpoint as keyof typeof operationFields : undefined
         const connectorEndpoint = Object.hasOwn(connectorFields, endpoint)
@@ -789,6 +803,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const fields: readonly string[] | undefined = (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
           ?? (indexEndpoint ? projectIndexFields[indexEndpoint] : undefined)
           ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
+          ?? (budgetEndpoint ? usageBudgetFields[budgetEndpoint] : undefined)
+          ?? (classificationEndpoint ? sourceClassificationFields[classificationEndpoint] : undefined)
+          ?? (endpoint === 'work-checkpoints' ? ['instanceId', 'ticketId', 'limit', 'cursor'] : undefined)
           ?? (auxiliaryEndpoint ? auxiliaryFields[auxiliaryEndpoint] : undefined)
           ?? (operationEndpoint ? operationFields[operationEndpoint] : undefined)
           ?? (connectorEndpoint ? connectorFields[endpoint] : undefined)
@@ -908,9 +925,15 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Credential and MCP settings require the local authorized product settings.')
         }
-        if (operationEndpoint || auxiliaryEndpoint) {
+        if (operationEndpoint || auxiliaryEndpoint || classificationEndpoint || budgetEndpoint || endpoint === 'work-checkpoints') {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'These settings require the local authorized product window.')
           await engine!.assertProductAdmission()
+          if (classificationEndpoint) return classifications.dispatch(classificationEndpoint, payload)
+          if (budgetEndpoint) return usageBudgets.dispatch(budgetEndpoint, payload)
+          if (endpoint === 'work-checkpoints') return engine!.getWorkCheckpoints(payload.ticketId as string, {
+            ...(payload.limit !== undefined ? { limit: payload.limit as number } : {}),
+            ...(payload.cursor !== undefined ? { cursor: payload.cursor as string } : {}),
+          })
           return operationEndpoint ? operations.dispatch(operationEndpoint, payload) : auxiliaryModels.dispatch(endpoint, payload)
         }
         if (indexEndpoint) {
@@ -1076,7 +1099,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           scope: payload.scope as import('./product-memory.js').MemoryScope, text: payload.text as string })
         if (endpoint === 'memory-share') return engine!.shareProductMemory({ instanceId, commandId,
           id: payload.id as string, expectedRevision: payload.expectedRevision as number,
-          main: payload.main as boolean, workItemIds: payload.workItemIds as string[] })
+          main: payload.main as boolean, workItemIds: payload.workItemIds as string[],
+          ...(payload.conversationIds !== undefined ? { conversationIds: payload.conversationIds as string[] } : {}) })
         if (endpoint === 'memory-forget') return engine!.forgetProductMemory({ instanceId, commandId,
           id: payload.id as string, expectedRevision: payload.expectedRevision as number })
         if (endpoint === 'memory-access-read') return engine!.getProductWorkMemoryAccess({ instanceId,

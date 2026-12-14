@@ -38,6 +38,8 @@ export interface IntakeRule { id: string; actorKinds: IntakeActorKind[]; address
 export interface IntakeAssessment { eventId: string; outcome: 'accept' | 'reject'; reason: string; evidence?: string; capabilities?: CapabilityId[] }
 export interface IntakePolicy {
   mode?: 'off' | 'observe' | 'auto'
+  classificationPrompt?: string
+  classificationMaxTokens?: number
   maxBatchSize: number
   maxQueuedEvals?: number
   maxAttempts: number
@@ -101,6 +103,7 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'work-attention-answer', 'work-outcome', 'instance-directory', 'instance-directory-command', 'product-directory',
   'project-index',
   'context-checkpoint',
+  'work-checkpoint', 'usage-budget',
   'workspace-registry', 'operation-policy', 'auxiliary-model', 'auxiliary-usage', 'context-evidence', 'product-remote-environment', 'product-remote-environment-command',
   'resource-credential', 'resource-command', 'resource-request', 'resource-vault-intent', 'resource-rotation-intent', 'product-attachment',
     'browser-resource', 'browser-command', 'browser-grant', 'browser-lease', 'browser-operation', 'browser-control',

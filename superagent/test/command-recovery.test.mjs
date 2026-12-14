@@ -3,8 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { recoverWorkCheckpoint } from '../dist/checkpoint-recovery.js'
+import { commandTransaction } from '../dist/commands.js'
 import { CoreError, Engine } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
+import { readWorkCheckpoints, recordWorkCheckpoint } from '../dist/work-checkpoints.js'
 
 const source = { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }
 const request = { commandId: 'original', eventId: 'message', text: 'Preserve this request.' }
@@ -53,6 +56,79 @@ test('rolled-back serialization failures retry the whole transaction with a fini
   }, 'private', source)
   await assert.rejects(engine.submit(request), { code: 'RETRY_EXHAUSTED' })
   assert.equal(attempts, 3)
+})
+
+test('a lost checkpoint commit reconciles once and a late external receipt cannot clear a human stop', async t => {
+  const directory = await mkdtemp(join(tmpdir(), '.dsh-test-checkpoint-commit-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const engine = new Engine(storage, 'private', source)
+  t.after(async () => {
+    await engine.shutdown()
+    await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const { ticketId } = await engine.submit(request)
+  const uncertain = {
+    transaction: async (instanceId, operation) => {
+      await storage.transaction(instanceId, operation)
+      throw new CoreError('COMMIT_UNKNOWN', 'Commit response lost.')
+    },
+    reconnect: () => storage.reconnect(),
+  }
+  const input = { ticketId, eventId: 'comment-sent', stage: 'progress', externalOperationIds: ['comment-1'],
+    decision: 'Wait for the original comment receipt.', evidence: ['dispatch-1'] }
+  const checkpoint = await commandTransaction(uncertain, 'private', tx => recordWorkCheckpoint(tx, input))
+  const restarted = await storage.reconnect()
+  try {
+    const transaction = operation => restarted.transaction('private', operation)
+    const recover = () => transaction(tx => recoverWorkCheckpoint(tx, ticketId, { authorize: () => true }))
+    const history = await transaction(tx => readWorkCheckpoints(tx, ticketId))
+    assert.equal(history.items.filter(item => item.id === checkpoint.id).length, 1)
+    const effects = await transaction(tx => tx.list('effect', 100))
+    assert.equal((await recover()).reason, 'external-unverified')
+    await transaction(async tx => {
+      await tx.insert('operation-policy', 'execution:comment-1', { state: 'unknown' })
+      await recordWorkCheckpoint(tx, { ticketId, stage: 'progress', nextStep: 'Check the receipt.' })
+    })
+    assert.equal((await recover()).reason, 'external-unverified')
+    const stop = { id: 'human-stop', ticketId, instanceId: 'private', state: 'stopped', requestedBy: source.actorId }
+    await transaction(async tx => {
+      await tx.insert('stop-head', JSON.stringify(['stop-head', ticketId]), { stopId: stop.id })
+      await tx.insert('stop-state', stop.id, stop)
+      await tx.replace('operation-policy', 'execution:comment-1', { state: 'succeeded', settledAt: Date.now() })
+    })
+    assert.equal((await recover()).reason, 'stopped')
+    assert.deepEqual(await transaction(tx => tx.get('stop-state', stop.id)), stop)
+    assert.deepEqual(await transaction(tx => tx.list('effect', 100)), effects)
+  } finally { await restarted.close() }
+})
+
+test('restart rechecks current processing and authority before using the same checkpoint', async t => {
+  const directory = await mkdtemp(join(tmpdir(), '.dsh-test-checkpoint-controls-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const engine = new Engine(storage, 'private', source)
+  t.after(async () => {
+    await engine.shutdown()
+    await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const { ticketId } = await engine.submit(request)
+  await storage.transaction('private', tx => recordWorkCheckpoint(tx, { ticketId, stage: 'plan' }))
+  const permitted = new Set(source.allowedActorIds)
+  const authorize = (_tx, id, trigger) => id === ticketId && permitted.has(trigger.source.actorId)
+  const recover = () => storage.transaction('private', tx => recoverWorkCheckpoint(tx, ticketId, { authorize }))
+  await engine.setProcessingPaused({ commandId: 'pause', paused: true })
+  assert.equal((await recover()).reason, 'processing-paused')
+  permitted.clear()
+  await engine.setProcessingPaused({ commandId: 'resume', paused: false })
+  assert.equal((await recover()).reason, 'not-authorized')
+  permitted.add(source.actorId)
+  assert.equal((await recover()).action, 'continue')
+  await storage.transaction('private', async tx => {
+    const ticket = await tx.get('ticket', ticketId)
+    await tx.replace('ticket', ticketId, { ...ticket, constraint: { kind: 'waiting-human' } })
+  })
+  assert.equal((await recover()).reason, 'waiting-human')
 })
 
 test('an expired behavior-instruction lease cannot let the old interpreter overwrite the new result', async context => {

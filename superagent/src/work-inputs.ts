@@ -1,3 +1,4 @@
+import { recordWorkCheckpoint } from './work-checkpoints.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type DesktopSource, type PathGrant, type Source, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -342,6 +343,7 @@ export class WorkInputs {
       const intent = await tx.get<Work['intent']>('intent', ticket.id)
       if (!intent) throw new CoreError('INCOMPLETE_STATE', 'Follow-up ownership is missing the Ticket intent.')
       await tx.replace('intent', ticket.id, { ...intent, state: 'pending', reason: 'followup-pending' })
+      await recordWorkCheckpoint(tx, { ticketId: ticket.id, stage: 'direction', eventId: input.id, plan: input.text })
       await this.enqueue(tx, { key: `followup:${id}`, stream: 'relay', scope: ticket.id, payload: { ticketId: ticket.id, inputId: id } })
       const target = { ticketId: ticket.id, subscriptionId: subscription.id, ownership: 'worker' as const, inputId: id, ownershipId: ownership.id }
       owned = true
@@ -470,6 +472,7 @@ export class WorkInputs {
     const intent = await tx.get<Work['intent']>('intent', ticket.id)
     if (!intent) throw new CoreError('INCOMPLETE_STATE', 'Explicit attach is missing the Ticket intent.')
     await tx.replace('intent', ticket.id, { ...intent, state: 'pending', reason: 'followup-pending' })
+    await recordWorkCheckpoint(tx, { ticketId: ticket.id, stage: 'direction', eventId: input.id, plan: input.text })
     await this.enqueue(tx, { key: `followup:${id}`, stream: 'relay', scope: ticket.id, payload: { ticketId: ticket.id, inputId: id } })
     return input
   }
@@ -490,6 +493,7 @@ export class WorkInputs {
     const intent = await tx.get<Work['intent']>('intent', ticket.id)
     if (!intent) throw new CoreError('INCOMPLETE_STATE', 'Attention answer is missing the Ticket intent.')
     await tx.replace('intent', ticket.id, { ...intent, state: 'pending', reason: 'followup-pending' })
+    await recordWorkCheckpoint(tx, { ticketId: ticket.id, stage: 'direction', eventId: input.id, plan: input.text })
     if (request.dispatch !== false) await this.enqueue(tx, { key: `followup:${id}`, stream: 'relay', scope: ticket.id, payload: { ticketId: ticket.id, inputId: id } })
     return input
   }
@@ -589,6 +593,7 @@ export class WorkInputs {
     const intent = await tx.get<Work['intent']>('intent', ticket.id)
     if (!intent) throw new CoreError('INCOMPLETE_STATE', 'The Main follow-up is missing the Ticket intent.')
     await tx.replace('intent', ticket.id, { ...intent, state: 'pending', reason: 'followup-pending' })
+    await recordWorkCheckpoint(tx, { ticketId: ticket.id, stage: 'direction', eventId: input.id, plan: input.text })
     await this.enqueue(tx, { key: `followup:${id}`, stream: 'relay', scope: ticket.id, payload: { ticketId: ticket.id, inputId: id } })
     return { status: 'attached', directionVersion: nextDirectionVersion, inputId: input.id, ownershipId: ownership.id }
   }
@@ -619,6 +624,7 @@ export class WorkInputs {
     const intent = await tx.get<Work['intent']>('intent', ticket.id)
     if (!intent) throw new CoreError('INCOMPLETE_STATE', 'Associated work is missing its original intent.')
     await tx.replace('intent', ticket.id, { ...intent, state: 'pending', reason: 'followup-pending' })
+    await recordWorkCheckpoint(tx, { ticketId: ticket.id, stage: 'direction', eventId: input.id, plan: input.text })
     await this.enqueue(tx, { key: `followup:${id}`, stream: 'relay', scope: ticket.id, payload: { ticketId: ticket.id, inputId: id } })
     return input
   }
@@ -656,7 +662,7 @@ export class WorkInputs {
   }
 
   /** An assessment may have waited in the queue while a Worker acquired this event or its sender lost access. */
-  async assertSourceAcceptance(tx: AsyncTx, event: SourceEvent, newDecision: boolean) {
+  async assertSourceAcceptance(tx: AsyncTx, event: SourceEvent, newDecision: boolean, strength?: 'explicit' | 'inferred') {
     const owners = await this.ownershipsForEvent(tx, event.id)
     if (newDecision) {
       const claim = await tx.get<RequeueDecision>('work-requeue', requeueKey(event.id))
@@ -666,6 +672,15 @@ export class WorkInputs {
       }
     } else if (owners.length) {
       throw new CoreError('ALREADY_OWNED', 'This source event was already assigned to existing work.')
+    }
+    if (!newDecision && strength === 'inferred' && event.source.kind === 'im' && event.addressing === 'ambient') {
+      const grant = await sourceHumanGrant(tx, this.source, event.source.sourceInstanceId)
+      if (event.authorKind !== 'human' || event.authorId !== event.source.actorId || !grant.allowedRequesterIds.includes(event.authorId)
+        || grant.selfActorIds?.includes(event.authorId) || (await this.sources.candidate(tx, event))?.id !== event.id
+        || event.versionVerified === false || !await this.authorizeImSource?.(tx, event)) {
+        throw new CoreError('IM_AUDIENCE_CHANGED', 'The forwarded message is no longer authorized.')
+      }
+      return
     }
     if (newDecision || event.authorKind === 'human') await this.assertHumanSource(tx, event)
   }

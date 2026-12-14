@@ -1,3 +1,6 @@
+import type { UsageBudgets } from './usage-budgets.js'
+import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
+import type { SourceClassificationOptions } from './source-classification.js'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { CoreError, identifier, triggerDeliveryTarget, type CommandRecord, type DesktopSource, type EventRecord, type IntakePolicy, type Receipt, type RecordKind, type Source, type SubmitRequest, type Work } from './model.js'
 import { capabilityLocations, validateHostCapabilities, validateRequiredCapabilities,
@@ -355,11 +358,12 @@ export class Engine {
     this.outbox = new Outbox(storage, instanceId, this.deliveries, this.sourceEvents, this.deliveryState, this.inputs, deliveryOptions.channel)
     this.attentions = new Attentions(storage, instanceId, this.sourceEvents, this.inputs, this.effects, this.deliveries, Date.now)
     this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions, this.attentions) : undefined
-    this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries)
+    this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries,
+      async (tx, event) => !await humanInputDenial(tx, event, await sourceHumanGrant(tx, this.source, event.source.sourceInstanceId), this.imSourceAuthority))
     const assessor = intake?.assess ?? (sessions ? ((events: Record<string, unknown>[], signal: AbortSignal, onDelivered: () => Promise<void>) => sessions.assessSourceBatch(events, signal, onDelivered)) : undefined)
     this.evaluations = intake ? new SourceEvaluations(storage, instanceId, intake, this.sourceEvents,
       async (tx, event, strength, commandId, policyVersion, newDecision, capabilities) => {
-        await this.inputs.assertSourceAcceptance(tx, event, newDecision)
+        await this.inputs.assertSourceAcceptance(tx, event, newDecision, strength)
         return this.accept(tx, commandId, {
         id: newDecision ? JSON.stringify([event.id, 'manual-requeue', commandId]) : event.id,
         instanceId, source: event.source, eventId: event.objectId, threadId: event.threadId, nativeVersion: event.version, text: event.text!,
@@ -391,7 +395,7 @@ export class Engine {
           }
         },
         (ticketId, assignment) => source.sourceInstanceId === 'product-desktop'
-          ? [...memoryToolsFor(this.memory, { role: 'worker', ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId }),
+          ? [...memoryToolsFor(this.memory, { role: 'worker', ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId, generation: assignment.generation }),
             ...this.secretTools(ticketId, assignment)] : [])
       this.effects.setStartup(async () => {
         try { await this.execution!.reconcileRemoteWork() }
@@ -574,7 +578,7 @@ export class Engine {
     const policy = await tx.get<StoredPolicy>('policy-state', this.policyKey())
     return routeSourceIntake(tx, event, {
       source: this.source, policy: policy?.configuration, policyRevision: policy?.revision,
-      inputs: this.inputs, mainId, authorizeImSource: this.imSourceAuthority,
+      inputs: this.inputs, mainId, authorizeImSource: this.imSourceAuthority, evaluations: this.evaluations,
       hasWaitingSourceAttention: (transaction, input) => this.hasWaitingSourceAttention(transaction, input),
       attentions: this.attentions,
       proactive: this.processingPaused ? undefined : this.proactive,
@@ -606,6 +610,7 @@ export class Engine {
           authorId: sourceEvent.authorId, authorKind: sourceEvent.authorKind, addressing: sourceEvent.addressing })
       }
     })
+    if (receipt.status === 'recorded') this.evaluations?.scheduleClassifications()
     if (this.proactive && receipt.status === 'recorded') void this.reconcileProactiveCandidates().catch(() => {
       // The durable candidate remains queued for Host recovery after a transient failure.
     })
@@ -622,6 +627,7 @@ export class Engine {
     await this.assertHostAdmission()
     const mainId = await this.main.sourceDestination({ instanceId: this.instanceId })
     const receipt = await this.sourceEvents.receive(event, (tx, sourceEvent) => this.admitSource(tx, sourceEvent, mainId))
+    if (receipt.status === 'recorded') this.evaluations?.scheduleClassifications()
     // Legacy receipts predate atomic admission and may have been committed without their handoff.
     if (receipt.status === 'recorded' && !receipt.intake && receipt.eventId && event.type !== 'deleted'
       && (event.authorKind ?? 'human') === 'human' && (event.addressing ?? 'direct') !== 'ambient') {
@@ -977,6 +983,8 @@ export class Engine {
     await tx.insert('event', triggerId, { fingerprint, receipt })
     await tx.insert('command', commandId, { fingerprint, receipt })
     await options.linkTicket?.(tx, receipt)
+    await recordWorkCheckpoint(tx, { ticketId, stage: 'plan', eventId: triggerId,
+      decision: 'Accept the authorized request and plan its execution.', reason: work.decision.policyVersion })
     if (options.proactive) return receipt
     if (!options.linkTicket && this.sessions) {
       await tx.insert('work-router-binding', ticketId, { ticketId, sessionId: this.sessions.routerSessionId })
@@ -1686,6 +1694,21 @@ export class Engine {
     return this.assertHostAdmission()
   }
 
+  async configureSourceClassification(auxiliary: SourceClassificationOptions['auxiliary']) {
+    if (!this.evaluations) return
+    await this.ensurePolicy()
+    this.evaluations.configureClassification({ auxiliary, authorize: async (tx, event) => {
+      await this.assertHostAdmissionIn(tx)
+      return this.sourceEvents.belongsToSource(event) && this.source.allowedActorIds.includes(this.source.actorId)
+        && (this.source.kind !== 'im' || !!await this.imSourceAuthority?.(tx, event))
+    } })
+    this.evaluations.scheduleClassifications()
+  }
+
+  async drainClassifications() {
+    await this.evaluations?.drainClassifications()
+  }
+
   configureImSourceAuthority(authorize: (tx: AsyncTx, event: SourceEvent) => Promise<boolean>) {
     this.imSourceAuthority = authorize
   }
@@ -2164,7 +2187,7 @@ export class Engine {
     this.requireProductMemory(request); await this.assertHostAdmission()
     return this.memory.save(request)
   }
-  async shareProductMemory(request: { instanceId: string; commandId: string; id: string; expectedRevision: number; main: boolean; workItemIds: string[] }) {
+  async shareProductMemory(request: { instanceId: string; commandId: string; id: string; expectedRevision: number; main: boolean; workItemIds: string[]; conversationIds?: string[] }) {
     this.requireProductMemory(request); await this.assertHostAdmission()
     return this.memory.share(request)
   }
@@ -2259,6 +2282,11 @@ export class Engine {
     }
     this.assertAuthoringActor()
     return new ProductMcpConfiguration(this.storage, this.instanceId, config, tx => this.assertHostAdmissionIn(tx))
+  }
+
+  configureUsageBudgets(budgets: UsageBudgets) {
+    this.sessions?.configureBudgets(budgets)
+    this.subagents?.configureBudgets(budgets)
   }
 
   configureWorkScopes(workspaces: ProductWorkspaces, operations: OperationPolicy) {
@@ -3608,6 +3636,15 @@ export class Engine {
       decision: command.decision, ...(command.reason === undefined ? {} : { reason: command.reason }) })
   }
 
+  async getWorkCheckpoints(ticketId: string, options: { limit?: number; cursor?: string } = {}): ReturnType<typeof readWorkCheckpoints> {
+    identifier(ticketId, 'ticketId')
+    await this.assertHostAdmission()
+    return this.storage.transaction(this.instanceId, async tx => {
+      await this.assertTicketReadableIn(tx, ticketId)
+      return readWorkCheckpoints(tx, ticketId, options)
+    })
+  }
+
   async getTicketDirection(ticketId: string): Promise<TicketDirection | undefined> {
     await this.ensurePolicy()
     await this.assertTicketReadable(ticketId)
@@ -3616,6 +3653,7 @@ export class Engine {
 
   /** Stops every managed background process range and releases this Host's lease. */
   async shutdown() {
+    this.evaluations?.stopClassifications()
     try { await this.closeMainConversations(); await this.execution?.shutdown() }
     finally { await this.host.release().catch(() => {}) }
   }

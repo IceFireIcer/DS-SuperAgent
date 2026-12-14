@@ -285,7 +285,13 @@ for (const [phase, code] of [['after-claim', 22], ['after-append', 23], ['after-
     assert.equal(recovered.delivery.sessionId, first.delivery.sessionId)
     assert.equal(recovered.delivery.recoveryAttempts, phase === 'after-claim' ? 0 : 1)
     assert.ok(recovered.delivery.persistedSeq < next.delivery.persistedSeq)
-    const { events } = await engine.getSessionHistory(first.delivery.sessionId)
+    const events = []
+    let cursor
+    do {
+      const page = await engine.getSessionHistory(first.delivery.sessionId, { after: cursor })
+      events.push(...page.events)
+      cursor = page.cursor
+    } while (cursor !== undefined)
     const messages = events.filter(event => event.type === 'user/message')
     assert.equal(messages.filter(event => messageText(event) === first.text).length, 1)
     assert.equal(messages.filter(event => messageText(event) === later.text).length, 1)

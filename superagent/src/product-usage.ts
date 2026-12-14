@@ -17,14 +17,18 @@ const hour = 3_600_000
 
 type Role = RoleConfigUse['role'] | 'subagent' | 'auxiliary'
 type Lane = 'foreground' | 'background'
-type AuxiliaryPurpose = 'preparation' | 'supervision' | 'classification' | 'summary' | 'embedding' | 'other'
-type Purpose = AuxiliaryPurpose | 'conversation' | 'planning' | 'execution' | 'delegation'
+const auxiliaryPurposes = ['preparation', 'supervision', 'classification', 'summary', 'embedding', 'other'] as const
+export const productUsagePurposes = [...auxiliaryPurposes, 'conversation', 'planning', 'execution', 'delegation'] as const
+type AuxiliaryPurpose = typeof auxiliaryPurposes[number]
+type Purpose = typeof productUsagePurposes[number]
+export type { Role as ProductUsageRole, Lane as ProductUsageLane, Purpose as ProductUsagePurpose }
 type Charge = { kind: 'actual' | 'estimated'; currency: string; amount: number; basis: string }
 
 /** One physical assistant response, including responses without provider usage. IDs stay server-side. */
 export interface ProductUsageCall {
   seq: number
   at?: number
+  elapsedMs?: number
   callId?: string
   messageId?: string
   rangeId?: string
@@ -188,9 +192,19 @@ function add(target: UsageTotal, usage: SessionTokenUsage, charge?: Charge, esti
   cost.status = !cost.amounts.length ? 'unavailable' : cost.unknownCalls ? 'partial' : 'available'
 }
 
-function priceCall(call: ProductUsageCall, prices: readonly ProductUsagePrice[]): Charge | undefined {
-  const validSource = (value: { currency: string; basis: string }) => /^[A-Z]{3}$/u.test(value.currency)
-    && typeof value.basis === 'string' && value.basis.trim()
+function validSource(value: { currency: string; basis: string }) {
+  return /^[A-Z]{3}$/u.test(value.currency) && typeof value.basis === 'string' && value.basis.trim()
+}
+
+export function productUsageRate(call: Pick<ProductUsageCall, 'provider' | 'model' | 'at'>, prices: readonly ProductUsagePrice[]) {
+  const matching = prices.filter(rate => rate.provider === call.provider && rate.model === call.model
+    && (rate.from === undefined || call.at !== undefined && call.at >= rate.from)
+    && (rate.to === undefined || call.at !== undefined && call.at < rate.to))
+  const price = matching[0]
+  if (matching.length === 1 && price && validSource(price)) return price
+}
+
+export function priceCall(call: ProductUsageCall, prices: readonly ProductUsagePrice[]): Charge | undefined {
   if (call.cost && validSource(call.cost) && Number.isFinite(call.cost.amount) && call.cost.amount >= 0
     && (call.cost.kind === 'actual' || call.cost.kind === 'estimated')) {
     const { kind, currency, amount, basis } = call.cost
@@ -198,11 +212,8 @@ function priceCall(call: ProductUsageCall, prices: readonly ProductUsagePrice[])
   }
   const usage = call.usage
   if ((!usage.reportedCalls && !call.estimated) || !call.model || !call.provider) return
-  const matching = prices.filter(rate => rate.provider === call.provider && rate.model === call.model
-    && (rate.from === undefined || call.at !== undefined && call.at >= rate.from)
-    && (rate.to === undefined || call.at !== undefined && call.at < rate.to))
-  const price = matching[0]
-  if (matching.length !== 1 || !price || !validSource(price)) return
+  const price = productUsageRate(call, prices)
+  if (!price) return
   // Reasoning tokens are part of output. A total without an input/output split is insufficient for pricing.
   if (!usage.totalTokens || usage.totalTokens !== usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens) return
   let amount = 0
@@ -418,7 +429,7 @@ export class ProductUsage {
     const direct = []
     for (const entry of auxiliary.items) {
       if (entry.instanceId !== this.instanceId || !entry.id || !['foreground', 'background'].includes(entry.lane)
-        || !['preparation', 'supervision', 'classification', 'summary', 'embedding', 'other'].includes(entry.purpose)) continue
+        || !auxiliaryPurposes.includes(entry.purpose)) continue
       const work = entry.workBriefId ? withItem(entry.workBriefId, entry.workItemId) : entry.ticketId ? byTicket.get(entry.ticketId) : undefined
       if (entry.ticketId && entry.workBriefId && byTicket.get(entry.ticketId)?.id !== work?.id
         || entry.workItemId && work?.item?.id !== `item:${entry.workItemId}`) continue

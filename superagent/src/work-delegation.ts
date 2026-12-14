@@ -1202,6 +1202,7 @@ export class WorkDelegation {
           checkpoint: { facts: { originalGoal: brief.goal, constraints: [brief.constraints],
             permissions: [brief.target ?? 'local-only'], acceptanceCriteria: [brief.acceptanceCriteria] } },
           phase: 'planning', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
+          ...(binding.workBriefId ? { usageScope: { workBriefId: binding.workBriefId } } : {}),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
@@ -1377,6 +1378,7 @@ export class WorkDelegation {
           ...(config.revalidate ? { revalidate: config.revalidate } : {}),
           profile: structuredClone(config.roles.router), stepBudget: 2,
           phase: 'answer', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
+          ...(binding.workBriefId ? { usageScope: { workBriefId: binding.workBriefId } } : {}),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
@@ -1624,6 +1626,7 @@ export class WorkDelegation {
           profile: structuredClone(config.roles.router),
           stepBudget: routerStepBudget,
           phase: 'delivery', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
+          ...(binding.workBriefId ? { usageScope: { workBriefId: binding.workBriefId } } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
             await this.options.recordRouterUse(binding.sessionId, config)

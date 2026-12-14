@@ -12,6 +12,7 @@ const productEndpoints = new Set(`
   directory-register directory-default-save execution-options execution-policy-save
   project-index-save project-index-share project-index-forget project-index-query project-index-read
   proactive-approve
+  usage-budget-list usage-budget-save usage-budget-delete source-classification source-classification-save source-classification-history work-checkpoints
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage

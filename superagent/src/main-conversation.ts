@@ -1439,6 +1439,7 @@ export class MainConversation {
               ...(handoff.attachments ? { attachments: handoff.attachments.map(({ id, name, kind }) => ({ id, name, kind })) } : {}),
             })}`
         const result = await this.sessions!.run({ role: 'main', sessionId: prepared.sessionId, messageId: prepared.turnMessageId, signal,
+          usageScope: { lane: 'background' },
           ...(!fromIm ? { evidence: this.mainEvidence(binding) } : {}), phase: 'source',
           timeoutMs: 15_000, requireExisting: !fromIm && prepared.sessionGeneration > 0,
           onForkPrepared: prepareFork,
@@ -1569,6 +1570,7 @@ export class MainConversation {
       await this.sessions!.pendingTurn?.(current.mainSessionId)
       const prepared = await this.prepare?.(current.mainSessionId, command.workspace)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
+        ...(command.workspace ? { usageScope: { workspaceId: command.workspace.workspaceId, projectId: command.workspace.projectId } } : {}),
         evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: current.generation > 0,
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
         ...(!priorDelivery.found && command.nativeRequestId ? { source: {
@@ -1767,6 +1769,7 @@ export class MainConversation {
               workBriefId: notification.update.workBriefId, summary: notification.update.summary }),
           }
           const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: binding.generation > 0,
+            usageScope: { workBriefId: notification.update.workBriefId },
             evidence: this.mainEvidence(binding), phase: 'delivery',
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,

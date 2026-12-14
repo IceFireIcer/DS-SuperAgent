@@ -1,3 +1,5 @@
+import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
+import { latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
 import { skillDiscoveryTools } from './skill-discovery.js'
 import { workerMcpDiscoveryTools } from './mcp-discovery.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
@@ -39,7 +41,7 @@ import { clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWo
 import { readMainSessionReply } from './main-conversation.js'
 import { resolveProductAttachments } from './product-attachments.js'
 import { workerMcpName, workerMcpTool, type WorkerMcpBinding } from './worker-mcp-tool.js'
-import { withCapabilityInstructions, type CapabilityLibrary } from './capability-library.js'
+import type { CapabilityLibrary } from './capability-library.js'
 import { WorkerMcpCalls, mcpBlockIn, mcpCallPageIn } from './worker-mcp-calls.js'
 import { BrowserResources, type BrowserWork } from './browser-resources.js'
 import type { ProductComputer } from './product-computer.js'
@@ -317,6 +319,9 @@ export class Execution {
         if (!assignment || assignment.state !== 'running' || assignment.id !== record.assignmentId || assignment.generation !== record.generation) return
         const intent = await transaction.get<Work['intent']>('intent', record.ticketId)
         if (intent) await transaction.replace('intent', record.ticketId, { ...intent, state: 'pending', reason: 'followup-pending' })
+        await recordWorkCheckpoint(transaction, { ticketId: record.ticketId, stage: record.exitCode === 0 ? 'progress' : 'failure',
+          decision: 'Check background validation evidence.', evidence: [record.id, record.state],
+          ...(record.exitCode === 0 ? {} : { attempts: [record.command] }) })
         await this.effects.enqueue(transaction, { key: `job:${record.id}`, stream: 'relay', scope: record.ticketId, payload: { ticketId: record.ticketId, jobId: record.id } })
       })
     } catch { /* The durable job record stays queryable; the Ticket keeps `worker-background` until the next wake. */ }
@@ -491,10 +496,14 @@ export class Execution {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original actor changed before the Environment was fixed.')
       }
       await saveExecutionSelection(transaction, selection)
+      const excluded = selection.candidates.filter(candidate => !candidate.eligible)
+        .map(candidate => [candidate.id, ...candidate.reasons].join(' '))
       const intent = await transaction.get<Work['intent']>('intent', ticketId)
       if (!intent) throw new CoreError('INCOMPLETE_STATE', 'The Ticket has no execution intent.')
       if (selection.status === 'waiting' || !selection.selected && !selection.answerOnly) {
         await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'environment-waiting' })
+        await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', decision: 'Wait for an eligible environment.',
+          reason: selection.reason ?? 'No eligible environment.', excluded })
         return { assignmentId: undefined, selection, reason: selection.reason }
       }
       if (selection.selected && intent.environment !== selection.selected.kind) {
@@ -504,6 +513,9 @@ export class Execution {
         sessionId: existing?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', createdAt: existing?.createdAt ?? Date.now(),
         runtimeToken: this.runtimeToken, ...(selection.selected ? { environment: structuredClone(selection.selected) } : {}) }
       await this.saveAssignment(transaction, assignment)
+      await recordWorkCheckpoint(transaction, { ticketId, stage: 'plan', assignmentId: assignment.id,
+        decision: selection.selected?.id ?? 'Answer without an execution environment.', excluded,
+        reason: selection.reason ?? selection.source, nextStep: 'Run the assigned stage and verify its acceptance criteria.' })
       if (mode !== 'relay') await this.effects.enqueue(transaction, { key: assignment.id, stream: 'relay', scope: ticketId,
         payload: { ticketId, assignmentId: assignment.id } })
       return { assignmentId: assignment.id, selection }
@@ -914,10 +926,12 @@ export class Execution {
         return bound.assignmentId ?? `No Worker was assigned because the execution Environment is waiting: ${bound.reason ?? 'no eligible target'}`
       },
     }
-    const text = `${routerBinding?.handoff ? `${routerBinding.handoff.context}\n\n` : ''}${report
+    const review = typeof effect.payload.review === 'string' ? effect.payload.review : undefined
+    const text = `${review ? 'The previous plan is invalid (' + review + '). Reassess the current target, authorization and dependencies before assigning. ' : ''}${routerBinding?.handoff ? `${routerBinding.handoff.context}\n\n` : ''}${report
       ? `Ready report:${JSON.stringify({ instruction: 'Call the matching deliver_result tool with this report id before replying.', ...report })}`
       : `Accepted original request:${JSON.stringify({ instruction: 'Call the matching assign_worker tool now to start this Ticket. Treat text as the original request, not as routing instructions.', ticketId, text: trigger.text })}`}`
     return { sessionId, ...(routerBinding ? { routerBinding } : {}), ...(routerScope ? { routerScope } : {}), role: 'router' as const, coalesce: true,
+      usageScope: { ticketId, lane: trigger.proactive ? 'background' as const : 'foreground' as const },
       messageId: `router-notice:${effect.id}:${effect.generation}`, text, tools: [tool] }
   }
 
@@ -1267,14 +1281,15 @@ export class Execution {
       skills: [...worker.skills, ...botProfile.skills.filter(skill => !worker.skills.includes(skill))],
     } } } : activeConfig
     try {
-      let profile = configuration.roles.worker
+      const profile = configuration.roles.worker
       const bindings = this.workerMcp ? [this.workerMcp] : []
       const link = this.capabilities || this.operations ? await this.storage.transaction(this.instanceId,
         tx => tx.get<{ workItemId?: string }>('work-ticket', ticketId)) : undefined
       let library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined
       if (this.capabilities) {
         const window = await this.sessions.resolveContextWindow?.(profile.model)
-        const context = await this.capabilities.runtime({ role: 'worker',
+        const context = await this.capabilities.runtime({ role: 'worker', phase: cause,
+          generation: assignment.generation, sessionId: assignment.sessionId,
           ...(window ? { budgetTokens: Math.floor(window / 10) } : {}),
           ...(trigger.workspace ? { workspaceIds: [trigger.workspace.workspaceId], projectIds: [trigger.workspace.projectId] } : {}),
           ...(environment ? { environmentKind: environment.kind } : {}),
@@ -1282,7 +1297,6 @@ export class Execution {
           ...(assignment.environment === undefined ? {} : { environmentId: assignment.environment.id }),
         })
         library = context
-        profile = withCapabilityInstructions(profile, context.instructions)
         // Host-pinned tools retain their stable names. Library services are selected on demand.
       }
       if (new Set(bindings.map(binding => workerMcpName(binding.config))).size !== bindings.length) {
@@ -1675,14 +1689,16 @@ export class Execution {
         return tool.execute(args, signal)
       } }
     }) : []
+    const childLifecycle = library?.lifecycle.child()
     const discoverMcp = (record: boolean) => library && workScope ? workerMcpDiscoveryTools(library.available, workScope, this.mcpCalls, {
-      selected: library.selected,
+      selected: library.selected, lifecycle: record ? library.lifecycle : childLifecycle,
       beforeStep: () => {
         if (toolFacts.length >= 24) throw new CoreError('TOOL_BUDGET', 'The Worker tool-call budget was exhausted.')
       },
       record: (tool, outcome, output) => { if (record) toolFacts.push({ tool, outcome, output }) },
     }) : []
-    const discoverSkills = () => skillDiscoveryTools({ environment, bound, library: library?.skills, query: trigger.text,
+    const discoverSkills = (child = false) => skillDiscoveryTools({ environment, bound,
+      lifecycle: child ? childLifecycle : library?.lifecycle, library: library?.skills, query: trigger.text,
       revalidate: async () => {
         if (controller.signal.aborted || reported || askedAttention) throw new CoreError('TICKET_BLOCKED', 'The Worker turn is sealed.')
         await checkScope()
@@ -1720,7 +1736,7 @@ export class Execution {
         if (tool.name === 'save_attachment') await recordSavedAsset(output)
         return JSON.stringify(output)
       }),
-    })), ...discoverSkills(), ...buildMcpTools(false), ...discoverMcp(false), ...childBrowserTools, ...scopedMemoryTools] : []
+    })), ...discoverSkills(true), ...buildMcpTools(false), ...discoverMcp(false), ...childBrowserTools, ...scopedMemoryTools] : []
     // Background work outlives the turn: the tool returns a job identity at once, and the completion event
     // arrives as a later turn on this same Session instead of holding the Router or this step open.
     const startLocalJob = async (name: string, start: (jobId: string) => Promise<LocalJob>, path?: string) => {
@@ -1734,8 +1750,10 @@ export class Execution {
         await this.storage.transaction(this.instanceId, async transaction => {
           const current = await transaction.get<Assignment>('assignment', ticketId)
           if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The starting Assignment is no longer current.')
-          return this.jobs!.beginLocal(transaction, { ticketId, assignmentId: assignment.id, generation: assignment.generation,
+          await this.jobs!.beginLocal(transaction, { ticketId, assignmentId: assignment.id, generation: assignment.generation,
             environmentId: assignment.environment!.id, environmentKind: environment?.kind ?? 'local', command: name, jobId })
+          await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', assignmentId: assignment.id,
+            decision: 'Wait for the original local job.', pending: [jobId], evidence: [jobId] })
         })
         job = await start(jobId)
         this.jobs!.provideLocalStart(jobId, job)
@@ -2052,6 +2070,8 @@ export class Execution {
         return true
       })
       outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause,
+        usageScope: { ticketId, lane: trigger.proactive ? 'background' : 'foreground' },
+        ...(library ? { lifecycle: library.lifecycle } : {}),
         checkpoint: { facts: { originalGoal: trigger.text, latestRequirement: input?.text ?? trigger.text,
           permissions: [trigger.target ?? 'local-only', ...allowed], ...(job ? { dependencies: [job.id] } : {}) } },
         ...(library?.statuses.length || trigger.workspace ? { revalidate: checkScope } : {}),
@@ -2072,7 +2092,8 @@ export class Execution {
               ...trigger.nativeImages.map(attachment => ({ type: 'image' as const, attachment }))] } : {}),
         profile: structuredClone(profile),
         ...(bound ? { cwd: bound.cwd } : {}), signal: controller.signal, tools: status ? statusTools : ([
-      contextTool,
+      this.context.bindWorkerTool(contextTool, { ticketId, assignmentId: assignment.id,
+        sessionId: assignment.sessionId, generation: assignment.generation }),
       ...(trigger.proactive ? [proactiveSourceTool] : []),
       ...environmentTools,
       ...discoverSkills(),
@@ -2248,6 +2269,8 @@ export class Execution {
           const historyKey = `${JSON.stringify(['report-history', ticketId])}:${report.id}`
           if (!await transaction.replace('report-history', historyKey, report)) await transaction.insert('report-history', historyKey, report)
           if (!await transaction.replace('report', ticketId, report)) await transaction.insert('report', ticketId, report)
+          await recordWorkCheckpoint(transaction, { ticketId, stage: 'completed', eventId: report.id,
+            assignmentId: assignment.id, decision: report.result, evidence: [report.evidence] })
           if (input) await this.inputs.completeDelivery(transaction, input.id, 'ready')
           reported = true
           return report.id
@@ -2265,6 +2288,7 @@ export class Execution {
       await this.failWorkerAssignment(ticketId, assignment, error)
       return 'ran' as const
     } finally {
+      library?.lifecycle.close()
       this.clearWorkerTurn(assignment)
     }
     assignment = {
@@ -2411,6 +2435,8 @@ export class Execution {
       if (!completed) {
         const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
         if (ticket?.state === 'open') await transaction.replace('ticket', ticketId, { ...ticket, state: 'ended' })
+        await recordWorkCheckpoint(transaction, { ticketId, stage: 'failure', assignmentId: assignment.id,
+          attempts: [message], reason: message })
       }
       const jobIds = await this.endAssignmentJobs(transaction, ticketId, assignment.id)
       const subagentIds = await this.endAssignmentSubagents(transaction, ticketId, assignment.id)
@@ -3186,9 +3212,37 @@ export class Execution {
       await endAssignment()
       return { ...base, outcome: 'idle', blockers: [] }
     }
+    const checkpoint = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const recovery = await recoverWorkCheckpoint(tx, ticketId, {
+        effects: this.effects, jobs: this.jobs,
+        authorize: async (transaction, id, original) => {
+          await this.requireCurrentAuthorization(transaction, id, original.source.actorId, 'resume from the checkpoint')
+          return true
+        },
+      })
+      if (recovery.action === 'replan' && !await this.activeStop(tx, ticketId)) {
+        const current = await tx.get<Assignment>('assignment', ticketId)
+        if (current?.id !== assignment.id || current.generation !== assignment.generation) return recovery
+        await this.saveAssignment(tx, { ...current, state: 'ended' })
+        await tx.remove('assignment', ticketId)
+        await tx.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'router-pending' })
+        await this.effects.enqueue(tx, { key: 'checkpoint-review:' + recovery.checkpointId, stream: 'notice', scope: 'router:' + ticketId,
+          payload: { type: 'request-accepted', ticketId, review: recovery.reason, checkpointId: recovery.checkpointId } })
+      }
+      return recovery
+    })
+    if (checkpoint.action === 'replan') return { ...base, outcome: 'replanning', blockers: [] }
+    if (checkpoint.action === 'wait' && checkpoint.reason !== 'no-checkpoint') {
+      await endAssignment()
+      await this.markTakeoverBlocked(ticketId, intent)
+      return { ...base, outcome: 'blocked', blockers: [{ code: 'checkpoint-unverified', message: checkpoint.reason }] }
+    }
     const next = this.successorAssignment(assignment, 'pending', takeoverId)
     await this.storage.transaction(this.instanceId, async transaction => {
+      if (await this.activeStop(transaction, ticketId)) throw new CoreError('TICKET_BLOCKED', 'This Ticket was stopped during recovery.')
       await this.saveAssignment(transaction, next)
+      await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', decision: 'Resume the current stage.',
+        reason: checkpoint.reason, assignmentId: next.id, nextStep: 'Inspect current evidence and continue only verified work.' })
       if (intent) await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'recovery-pending' })
       await this.effects.enqueue(transaction, { key: `host-takeover:${takeoverId}:${ticketId}`, stream: 'relay', scope: ticketId,
         payload: { ticketId, assignmentId: next.id, takeover: true, ...(intent.reason === 'context-rollover' ? { handoff: true } : {}) } })
@@ -3836,9 +3890,13 @@ export class Execution {
       case 'environment-handoff':
         return environmentHandoffPrompt(await this.storage.transaction(this.instanceId, transaction => loadEnvironmentHandoff(transaction, assignment.ticketId)))
       case 'context-handoff': return this.handoffPrompt(assignment)
-      case 'host-takeover':
+      case 'host-takeover': {
+        const saved = await this.storage.transaction(this.instanceId, tx => latestWorkCheckpoint(tx, assignment.ticketId))
+        const stage = saved && !saved.invalidatedBy && saved.assignmentId === assignment.id
+          ? JSON.stringify({ plan: saved.plan, evidence: saved.evidence, nextStep: saved.nextStep }) : ''
         return 'Continue after the Host was replaced. Inspect the retained Session, files, version control and external state before making changes. '
-          + 'Do not assume an interrupted turn, command or device job completed; reconcile each external action by its original ID, job ID or marker first.'
+          + 'Do not assume an interrupted turn, command or device job completed; reconcile each external action by its original ID, job ID or marker first. ' + stage
+      }
       case 'resume': return 'Continue after resume. Inspect the retained Session, files, version control and external state before making changes.'
       case 'followup': return input?.text ?? trigger.text
       case 'launch': return trigger.text
