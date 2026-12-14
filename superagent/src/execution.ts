@@ -8,7 +8,7 @@ import { LocalSetupError, type LocalJob, type RemoteJobObservation } from './loc
 import { environmentCommandNames, environmentHasCommand, environmentLocation, sameEnvironment,
   type EnvironmentLocation, type ExecutionEnvironment, type PreparedEnvironment } from './environment.js'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { deliveryMessageId, type WorkInput, type WorkInputs, type WorkOwnership } from './work-inputs.js'
+import type { WorkInput, WorkInputs, WorkOwnership } from './work-inputs.js'
 import type { Attention, Attentions } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './source-events.js'
 import type { Slots, SlotActivation } from './slots.js'
@@ -43,6 +43,11 @@ import { sanitizeSecrets } from './sanitize.js'
 
 const maxRecoveryAttempts = 3
 const maxDeliveryAttempts = 5
+
+function inputRecoveryPrompt(input: WorkInput, attempts: number) {
+  return `Recovery attempt ${attempts}: a persisted follow-up was interrupted before it was completed. Do not repeat destructive work. `
+    + `Inspect the Session history, files, version control and external state, then continue and complete this request:\n\n${input.text}`
+}
 
 /**
  * The completed job reaches its own Worker as a fact, with the confirmed exit and the bounded retained
@@ -107,6 +112,7 @@ function resumableIntent(intent: Work['intent']) {
 
 interface WorkerTurnRequest {
   ticketId: string
+  assignmentId?: string
   inputId?: string
   resume?: boolean
   takeover?: boolean
@@ -177,6 +183,8 @@ export interface SessionRollover {
   forked: boolean
   goal: string
   mandateId: string
+  inputId?: string
+  directionVersion?: number
   constraint?: Work['ticket']['constraint']
   pendingInputs: { id: string; text: string; directionVersion: number }[]
   evidence: { triggerId: string; reportId?: string; attentionId?: string }
@@ -353,6 +361,7 @@ export class Execution {
     const relay = async (effect: Effect): Promise<EffectResult> => {
       try {
         const admitted = await this.worker({ ticketId: String(effect.payload.ticketId),
+          ...(typeof effect.payload.assignmentId === 'string' ? { assignmentId: effect.payload.assignmentId } : {}),
           ...(typeof effect.payload.inputId === 'string' ? { inputId: effect.payload.inputId } : {}),
           resume: effect.payload.resume === true, takeover: effect.payload.takeover === true, status: effect.payload.status === true,
           ...(typeof effect.payload.jobId === 'string' ? { jobId: effect.payload.jobId } : {}),
@@ -360,7 +369,7 @@ export class Execution {
           contextHandoff: effect.payload.handoff === true,
           ...(typeof effect.payload.environmentHandoff === 'string' ? { environmentHandoffId: effect.payload.environmentHandoff } : {}) })
         return admitted === 'waiting'
-          ? { type: 'defer', reason: 'The Worker turn is waiting for an execution slot.' }
+          ? { type: 'defer', reason: 'The Worker turn is waiting for admission.' }
           : { type: 'success' }
       } catch (error) {
         // A turn already running on this Ticket is not a failure of the queued wake: keep it due instead of
@@ -1074,8 +1083,14 @@ export class Execution {
       takeoverPending: await isHostTakeoverPending(transaction, this.instanceId, this.hostEpoch?.()),
       record: await loadEnvironmentHandoff(transaction, ticketId),
       assignment: await transaction.get<Assignment>('assignment', ticketId),
+      input: inputId ? await this.inputs.getInput(transaction, inputId) : undefined,
     }))
     if (gate.takeoverPending) return 'waiting' as const
+    if (request.assignmentId && gate.assignment?.id !== request.assignmentId) return 'skipped' as const
+    if (gate.input?.ticketId === ticketId && gate.input.delivery?.completedAt !== undefined) {
+      await this.reconcileInputReceipt(gate.input)
+      return 'skipped' as const
+    }
     if (gate.record && isEnvironmentHandoffActive(gate.record)) return 'waiting' as const
     if (environmentHandoffId && gate.record?.id !== environmentHandoffId) return 'waiting' as const
     if (!environmentHandoffId && isHandoffPromptPending(gate.record, gate.assignment?.id)) return 'waiting' as const
@@ -1094,6 +1109,7 @@ export class Execution {
     const skipped = await this.storage.transaction(this.instanceId, async transaction => {
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
       if (!ticket?.constraint) return false
+      if (ticket.constraint.kind === 'waiting-human' && gate.input?.ticketId === ticketId) return 'waiting' as const
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       if (ticket.constraint.kind === 'stopped') {
         if (assignment && assignment.state !== 'ended') await this.saveAssignment(transaction, { ...assignment, state: 'ended' })
@@ -1113,6 +1129,7 @@ export class Execution {
       }
       return true
     })
+    if (skipped === 'waiting') return 'waiting' as const
     if (skipped) {
       await this.storage.transaction(this.instanceId, transaction => this.slots?.release(transaction, { ticketId }) ?? Promise.resolve(false))
       const stoppedJobs = await this.stopJobs(ticketId, cancelledJobs)
@@ -1126,10 +1143,15 @@ export class Execution {
     }
     const admitted = await this.storage.transaction(this.instanceId, async transaction => {
       let assignment = await transaction.get<Assignment>('assignment', ticketId)
+      if (request.assignmentId && assignment?.id !== request.assignmentId) return { outcome: 'stale' as const }
+      if (!inputId && assignment?.state === 'ended') return { outcome: 'stale' as const }
+      const intent = (await transaction.get<Work['intent']>('intent', ticketId))!
+      if (intent.reason === 'recovery-blocked') return { outcome: 'stale' as const }
       const trigger = await this.trigger(transaction, ticketId)
       if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
       const ticket = (await transaction.get<Work['ticket']>('ticket', ticketId))!
       if (ticket.state !== 'open') throw new CoreError('TICKET_ENDED', 'The Ticket is not open for this Worker turn.')
+      if (ticket.constraint?.kind === 'waiting-human' && inputId) return { outcome: 'waiting' as const }
       if (ticket.constraint) throw new CoreError('TICKET_BLOCKED', 'The Ticket constraint must be resolved before another Worker turn.')
       // An idle Assignment still reads as running, so only a live turn in this process proves a collision.
       if (this.workerControllers.has(ticketId)) throw new CoreError('TURN_ACTIVE', 'This Assignment already has an active Worker turn.')
@@ -1140,6 +1162,16 @@ export class Execution {
       if (subagentId && (!subagent || subagent.assignmentId !== assignment?.id || subagent.generation !== assignment.generation)) return { outcome: 'stale' as const }
       // A completion can be queued just before a handoff; it must not turn the ended Assignment back into a turn.
       if ((jobId || subagentId) && (!assignment || assignment.state !== 'running')) return { outcome: 'stale' as const }
+      const input = inputId ? await this.inputs.getInput(transaction, inputId) : undefined
+      if (inputId && (!input || input.ticketId !== ticketId)) throw new CoreError('STALE_INPUT', 'The follow-up Input does not belong to this Ticket.')
+      if (input?.delivery?.completedAt !== undefined || input?.delivery?.exhaustedAt !== undefined) return { outcome: 'consumed' as const }
+      if (input) {
+        const ownership = await this.inputs.inputOwnership(transaction, input)
+        if (ownership?.state !== 'owned') {
+          await this.settleUnownedInput(transaction, input, ownership?.state)
+          return { outcome: 'consumed' as const }
+        }
+      }
       if (!assignment) {
         if (!inputId) throw new CoreError('NOT_FOUND', 'No active Assignment exists.')
         const environment = this.environments.find(candidate => candidate.config.id === trigger.environmentId)
@@ -1158,17 +1190,9 @@ export class Execution {
           ...(assignment.environment ? { environment: structuredClone(assignment.environment) } : {}) }
         await this.saveAssignment(transaction, assignment)
       }
-      const input = inputId ? await this.inputs.getInput(transaction, inputId) : undefined
-      if (inputId && (!input || input.ticketId !== ticketId)) throw new CoreError('STALE_INPUT', 'The follow-up Input does not belong to this Ticket.')
-      if (input?.delivery?.completedAt || input?.delivery?.exhaustedAt) return { outcome: 'consumed' as const }
       if (input?.delivery) {
         if (input.delivery.attempts >= maxDeliveryAttempts) {
           await this.exhaustInput(transaction, input)
-          return { outcome: 'consumed' as const }
-        }
-        const ownership = await this.inputs.inputOwnership(transaction, input)
-        if (!ownership || ownership.state !== 'owned') {
-          await this.settleUnownedInput(transaction, input, ownership?.state)
           return { outcome: 'consumed' as const }
         }
         if (input.delivery.claimedAt !== undefined && !input.delivery.completedAt && input.delivery.assignmentId === assignment.id) {
@@ -1184,9 +1208,10 @@ export class Execution {
       } else if (isHandoffPromptPending(handoff, assignment.id)) {
         return { outcome: 'waiting' as const }
       }
-      const intent = (await transaction.get<Work['intent']>('intent', ticketId))!
-      const cause: TurnCause = status ? 'status' : jobId || subagentId ? 'background' : input ? 'followup'
-        : environmentHandoffId ? 'environment-handoff' : contextHandoff ? 'context-handoff' : takeover ? 'host-takeover'
+      const continuedInput = input?.delivery && input.delivery.sessionId !== assignment.sessionId
+        && (await this.sessionRollover(transaction, ticketId, assignment.sessionId))?.inputId === input.id
+      const cause: TurnCause = status ? 'status' : jobId || subagentId ? 'background' : contextHandoff || continuedInput ? 'context-handoff'
+        : input ? 'followup' : environmentHandoffId ? 'environment-handoff' : takeover ? 'host-takeover'
           : resume ? 'resume' : 'launch'
       // A job or subagent completion is automatic input like a CI result: it wakes the Worker that started it but
       // never takes the person's extra slot.
@@ -1898,13 +1923,8 @@ export class Execution {
     let turnMessageId: string | undefined
     let turnText: string | undefined
     if (input?.delivery) {
-      const delivery = input.delivery
-      const found = delivery.persistedAt === undefined ? await this.sessions.hasMessage(delivery.sessionId, delivery.messageId) : undefined
-      const persisted = delivery.persistedAt !== undefined || found?.found === true
-      if (found?.found) {
-        await this.storage.transaction(this.instanceId, transaction => this.inputs.recordPersisted(transaction, input.id, delivery.messageId, found.seq!))
-      }
-      if (persisted) {
+      let delivery = input.delivery
+      if (await this.reconcileInputReceipt(input)) {
         if (delivery.recoveryAttempts >= maxRecoveryAttempts) {
           await this.storage.transaction(this.instanceId, transaction => this.exhaustInput(transaction, input))
           this.workerControllers.delete(ticketId)
@@ -1912,15 +1932,11 @@ export class Execution {
           return
         }
         const recovery = await this.storage.transaction(this.instanceId, transaction => this.inputs.beginRecovery(transaction, input.id))
-        turnMessageId = recovery.delivery!.recoveryMessageId
-        await this.storage.transaction(this.instanceId, transaction => this.inputs.recordSent(transaction, input.id))
-        turnText = `Recovery attempt ${recovery.delivery!.recoveryAttempts}: a persisted follow-up was interrupted before it was completed. Do not repeat destructive work. `
-          + `Inspect the Session history, files, version control and external state, then continue and complete this request:\n\n${input.text}`
-      } else {
-        turnMessageId = delivery.messageId
-        await this.storage.transaction(this.instanceId, transaction => this.inputs.recordSent(transaction, input.id))
-        turnText = input.text
+        delivery = recovery.delivery!
       }
+      turnMessageId = delivery.recoveryMessageId ?? delivery.messageId
+      await this.storage.transaction(this.instanceId, transaction => this.inputs.recordSent(transaction, input.id))
+      if (cause !== 'context-handoff') turnText = delivery.recoveryMessageId ? inputRecoveryPrompt(input, delivery.recoveryAttempts) : input.text
     }
     let outcome
     try {
@@ -1928,7 +1944,7 @@ export class Execution {
         ...(cause === 'launch' ? { onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => currentGranted(tx)) } } : {}),
         ...(turnMessageId === undefined ? {} : { messageId: turnMessageId }),
         ...(input ? { onMessagePersisted: async (seq: number) => {
-          await this.storage.transaction(this.instanceId, transaction => this.inputs.recordPersisted(transaction, input.id, turnMessageId!, seq))
+          await this.storage.transaction(this.instanceId, transaction => this.inputs.recordPersisted(transaction, input.id, assignment.id, turnMessageId!, seq))
         } } : {}),
         onBeforeModel: async () => { await this.storage.transaction(this.instanceId, async transaction => {
           if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
@@ -1936,7 +1952,7 @@ export class Execution {
             router: configuration.roles.router.model, worker: configuration.roles.worker.model })
         }) },
         ...(trigger.proactive ? { stepBudget: 8 } : {}),
-        text: turnText ?? await this.turnTextFor(cause, ticketId, trigger, input, job, subagent),
+        text: turnText ?? await this.turnTextFor(cause, assignment, trigger, input, job, subagent),
         ...(cause === 'launch' && trigger.nativeImages?.length
           ? { content: [{ type: 'text' as const, text: turnText ?? trigger.text },
               ...trigger.nativeImages.map(attachment => ({ type: 'image' as const, attachment }))] } : {}),
@@ -2104,7 +2120,7 @@ export class Execution {
         return this.storage.transaction(this.instanceId, async transaction => {
           if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
           const current = await transaction.get<Assignment>('assignment', ticketId)
-          if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The reporting Assignment is no longer current.')
+          if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The reporting Assignment is no longer current.')
           if (await mcpBlockIn(transaction, ticketId)) throw new CoreError('MCP_OUTCOME_UNKNOWN', 'Reconcile the original MCP request before reporting ready.')
           const existing = await transaction.get<ReadyReport>('report', ticketId)
           if (existing?.assignmentId === assignment.id && !input) return existing.id
@@ -2145,7 +2161,7 @@ export class Execution {
       return 'ran' as const
     }
     if (turnEnd?.data?.reason?.kind === 'max-tokens' && !reported && !askedAttention && !handedBack) {
-      const rollover = await this.rolloverSession(ticketId, assignment, trigger, outcome.forkedSessionId)
+      const rollover = await this.rolloverSession(ticketId, assignment, trigger, outcome.forkedSessionId, input)
       if (rollover) {
         await this.releaseSlot(ticketId, assignment.id)
         return
@@ -2156,11 +2172,7 @@ export class Execution {
     let releasedInTransaction = false
     const keepSlot = await this.storage.transaction(this.instanceId, async transaction => {
       const currentAssignment = await transaction.get<Assignment>('assignment', ticketId)
-      if (currentAssignment?.id === assignment.id) await this.saveAssignment(transaction, {
-        ...currentAssignment,
-        ...(assignment.sessionStartSeq === undefined ? {} : { sessionStartSeq: assignment.sessionStartSeq }),
-        ...(assignment.sessionEndSeq === undefined ? {} : { sessionEndSeq: assignment.sessionEndSeq }),
-      })
+      if (currentAssignment?.id !== assignment.id || currentAssignment.generation !== assignment.generation) return false
       if (await this.activeStop(transaction, ticketId)) {
         // Background work is cancelled and confirmed after this transaction; claiming `stopped` here would be a lie.
         if (!await this.stopCleanupPending(transaction, ticketId)) {
@@ -2170,6 +2182,12 @@ export class Execution {
         releasedInTransaction = true
         return false
       }
+      if (currentAssignment.state !== 'running') return false
+      await this.saveAssignment(transaction, {
+        ...currentAssignment,
+        ...(assignment.sessionStartSeq === undefined ? {} : { sessionStartSeq: assignment.sessionStartSeq }),
+        ...(assignment.sessionEndSeq === undefined ? {} : { sessionEndSeq: assignment.sessionEndSeq }),
+      })
       const sessionMetadata = { id: outcome.sessionId, eventCount: outcome.events.length, ticketId, role: 'worker', status: outcome.status,
         ...(trigger.proactive ? { stepCount: outcome.stepCount } : {}) }
       if (!await transaction.replace('session', outcome.sessionId, sessionMetadata)) await transaction.insert('session', outcome.sessionId, sessionMetadata)
@@ -2183,12 +2201,12 @@ export class Execution {
           const candidate = event as { type?: string; data?: { id?: string } }
           return candidate.type === 'user/message' && candidate.data?.id === turnMessageId
         }) as { seq?: number } | undefined
-        if (persisted?.seq !== undefined) await this.inputs.recordPersisted(transaction, input.id, turnMessageId!, Number(persisted.seq))
+        if (persisted?.seq !== undefined) await this.inputs.recordPersisted(transaction, input.id, assignment.id, turnMessageId!, Number(persisted.seq))
         const completed = askedAttention ? 'attention' as const : reported ? 'ready' as const : handedBack ? 'handback' as const : undefined
         if (completed) await this.inputs.completeDelivery(transaction, input.id, completed)
       }
       const report = await transaction.get<ReadyReport>('report', ticketId)
-      const currentReport = report?.assignmentId === assignment.id ? report : undefined
+      const currentReport = report?.assignmentId === assignment.id && (!input || report.inputId === input.id) ? report : undefined
       const intent = (await transaction.get<Work['intent']>('intent', ticketId))!
       if (askedAttention) {
         await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'waiting-human' })
@@ -2206,14 +2224,11 @@ export class Execution {
         await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-background' })
         return true
       }
-      await transaction.replace('intent', ticketId, { ...intent, state: currentReport ? 'ready' : 'running', reason: currentReport ? 'ready-report' : 'worker-idle' })
       if (currentReport) {
-        await this.saveAssignment(transaction, { ...assignment, state: 'ended' })
-        if (!trigger.proactive) await this.effects.enqueue(transaction, { key: currentReport.id, stream: 'notice',
-          scope: `router:${ticketId}`, payload: { type: 'report-ready', ticketId, reportId: currentReport.id } })
-        endedJobs = await this.endAssignmentJobs(transaction, ticketId, assignment.id)
-        endedSubagents = await this.endAssignmentSubagents(transaction, ticketId, assignment.id)
-      }
+        const ended = await this.finishReadyReport(transaction, assignment, trigger, intent, currentReport)
+        endedJobs = ended.jobIds
+        endedSubagents = ended.subagentIds
+      } else await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-idle' })
       await this.slots?.release(transaction, { ticketId, assignmentId: assignment.id })
       releasedInTransaction = true
       return false
@@ -2223,6 +2238,16 @@ export class Execution {
     if (releasedInTransaction) await this.wakeForFreedSlot()
     else if (!keepSlot) await this.releaseSlot(ticketId, assignment.id, true)
     return 'ran' as const
+  }
+
+  private async finishReadyReport(transaction: AsyncTx, assignment: Assignment, trigger: Work['trigger'], intent: Work['intent'], report: ReadyReport) {
+    const { ticketId } = assignment
+    await transaction.replace('intent', ticketId, { ...intent, state: 'ready', reason: 'ready-report' })
+    await this.saveAssignment(transaction, { ...assignment, state: 'ended' })
+    if (!trigger.proactive) await this.effects.enqueue(transaction, { key: report.id, stream: 'notice',
+      scope: `router:${ticketId}`, payload: { type: 'report-ready', ticketId, reportId: report.id } })
+    return { jobIds: await this.endAssignmentJobs(transaction, ticketId, assignment.id),
+      subagentIds: await this.endAssignmentSubagents(transaction, ticketId, assignment.id) }
   }
 
   private async failWorkerAssignment(ticketId: string, assignment: Assignment, error: unknown) {
@@ -2261,12 +2286,21 @@ export class Execution {
   async recoverInputs() {
     await this.recoverRollovers()
     let cursor: string | undefined
+    let previousTicketId: string | undefined
     for (let pageCount = 0; pageCount < 1000; pageCount++) {
-      const page = await this.storage.transaction(this.instanceId, transaction => this.inputs.pendingInputs(transaction, cursor))
+      const page = await this.storage.transaction(this.instanceId, transaction => this.inputs.pendingInputTickets(transaction, cursor))
       cursor = page.cursor
-      for (const input of page.items) {
-        try { await this.recoverInput(input) }
-        catch (error) { this.sessions.context.logger.warn(`superagent: recovery for Input "${input.id}" failed: ${String(error)}`) }
+      for (const ticketId of page.ticketIds) {
+        if (ticketId === previousTicketId) continue
+        previousTicketId = ticketId
+        try {
+          await commandTransaction(this.storage, this.instanceId, async transaction => {
+            const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
+            const intent = await transaction.get<Work['intent']>('intent', ticketId)
+            if (ticket?.state !== 'open' || ticket.constraint || intent?.reason === 'recovery-blocked' || this.workerControllers.has(ticketId)) return
+            await this.queueUnreadInputs(transaction, ticketId)
+          })
+        } catch (error) { this.sessions.context.logger.warn(`superagent: Input recovery for Ticket "${ticketId}" failed: ${String(error)}`) }
       }
       if (cursor === undefined) return
     }
@@ -2294,45 +2328,42 @@ export class Execution {
         const ticket = await transaction.get<Work['ticket']>('ticket', item.ticketId)
         const assignment = await transaction.get<Assignment>('assignment', item.ticketId)
         if (!ticket || ticket.state !== 'open' || ticket.constraint || !assignment || assignment.id !== item.assignmentId) return
-        await this.effects.enqueue(transaction, { key: `rollover-recover:${item.assignmentId}`, stream: 'relay', scope: item.ticketId,
+        if ((await this.sessionRollover(transaction, item.ticketId, item.sessionId))?.inputId) return
+        await this.effects.enqueue(transaction, { key: `rollover:${item.sessionId}`, stream: 'relay', scope: item.ticketId,
           payload: { ticketId: item.ticketId, assignmentId: item.assignmentId, handoff: true } })
       })
     }
   }
 
-  private async recoverInput(input: WorkInput) {
-    if (input.delivery?.completedAt || input.delivery?.exhaustedAt) return
-    if (input.delivery?.attempts !== undefined && input.delivery.attempts >= maxDeliveryAttempts) {
-      await this.storage.transaction(this.instanceId, transaction => this.exhaustInput(transaction, input))
-      return
-    }
-    const state = await this.storage.transaction(this.instanceId, async transaction => {
-      const ticket = await transaction.get<Work['ticket']>('ticket', input.ticketId)
-      if (!ticket || ticket.state !== 'open' || ticket.constraint) return undefined
+  private async reconcileInputReceipt(input: WorkInput) {
+    const { delivery } = input
+    if (!delivery) return false
+    const messageId = delivery.recoveryMessageId ?? delivery.messageId
+    const persisted = delivery.persistedMessageId === messageId && delivery.persistedAt !== undefined
+    const found = await this.sessions.hasMessage(delivery.sessionId, messageId)
+    if (!found.found) return persisted
+    await this.storage.transaction(this.instanceId, transaction =>
+      this.inputs.recordPersisted(transaction, input.id, delivery.assignmentId, messageId, found.seq))
+    return true
+  }
+
+  private async queueUnreadInputs(transaction: AsyncTx, ticketId: string) {
+    const inputs = await this.inputs.pendingInputsForTicket(transaction, ticketId)
+    let queued = 0
+    for (const input of inputs) {
+      const key = `followup:${input.id}`
+      if (inputs.length > 1) await this.effects.cancel(transaction, { key, stream: 'relay', scope: ticketId })
       const ownership = await this.inputs.inputOwnership(transaction, input)
-      if (!ownership || ownership.state !== 'owned') return { unowned: ownership?.state }
-      return { unowned: undefined }
-    })
-    if (!state) return
-    if (state.unowned !== undefined) {
-      await this.storage.transaction(this.instanceId, transaction => this.settleUnownedInput(transaction, input, state.unowned))
-      return
+      if (ownership?.state !== 'owned') {
+        await this.settleUnownedInput(transaction, input, ownership?.state)
+        continue
+      }
+      const recovery = input.delivery?.attempts
+      await this.effects.enqueue(transaction, { key, stream: 'relay', scope: ticketId,
+        payload: { ticketId, inputId: input.id, ...(recovery === undefined ? {} : { recovery }) } })
+      queued++
     }
-    const sessionId = input.delivery?.sessionId
-    const messageId = input.delivery?.messageId ?? deliveryMessageId(input.id)
-    const found = sessionId === undefined ? { found: false as const } : await this.sessions.hasMessage(sessionId, messageId)
-    const persisted = input.delivery?.persistedAt !== undefined || found.found
-    if (found.found && input.delivery?.persistedAt === undefined) {
-      await this.storage.transaction(this.instanceId, transaction => this.inputs.recordPersisted(transaction, input.id, messageId, found.seq!))
-    }
-    if (persisted && (input.delivery?.recoveryAttempts ?? 0) >= maxRecoveryAttempts) {
-      await this.storage.transaction(this.instanceId, transaction => this.exhaustInput(transaction, input))
-      return
-    }
-    await commandTransaction(this.storage, this.instanceId, transaction => this.effects.enqueue(transaction, {
-      key: `followup:${input.id}`, stream: 'relay', scope: input.ticketId,
-      payload: { ticketId: input.ticketId, inputId: input.id, recovery: (input.delivery?.recoveryAttempts ?? 0) + 1 },
-    }))
+    return queued
   }
 
   private async exhaustInput(transaction: AsyncTx, input: WorkInput) {
@@ -2899,6 +2930,8 @@ export class Execution {
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       if (!assignment || assignment.runtimeToken === this.runtimeToken) return undefined
+      const report = await transaction.get<ReadyReport>('report', ticketId)
+      const reportInput = report?.inputId ? await this.inputs.getInput(transaction, report.inputId) : undefined
       const stop = await this.recoverStaleStop(transaction, ticketId, 'HOST_REPLACED')
       const intent = await transaction.get<Work['intent']>('intent', ticketId)
       const attention = await this.attentions.current(transaction, ticketId)
@@ -2914,10 +2947,13 @@ export class Execution {
       let revoked: string | undefined
       try { await this.requireCurrentAuthorization(transaction, ticketId, trigger.source.actorId, 'take over') }
       catch (error) { revoked = error instanceof CoreError ? error.message : 'The original authorization is no longer current.' }
-      return { ticket, assignment, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown, previewPending, handoff, pendingInput, revoked }
+      return { ticket, assignment, report, reportInput, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown, previewPending, handoff, pendingInput, revoked }
     })
     if (!snapshot) return undefined
-    const { ticket, assignment, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown, previewPending, handoff, pendingInput, revoked } = snapshot
+    const { ticket, assignment, report, reportInput, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown, previewPending, handoff, pendingInput, revoked } = snapshot
+    if (report?.assignmentId === assignment.id && report.directionVersion === (ticket?.directionVersion ?? 1) && reportInput) {
+      await this.reconcileInputReceipt(reportInput)
+    }
     const base = { ticketId, previousAssignmentId: assignment.id, previousGeneration: assignment.generation, sessionId: assignment.sessionId }
     const endAssignment = async () => {
       await this.storage.transaction(this.instanceId, transaction => this.saveAssignment(transaction, { ...assignment, state: 'ended' }))
@@ -2988,6 +3024,27 @@ export class Execution {
         transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'followup-pending' }))
       return { ...base, outcome: 'input-pending', blockers: [] }
     }
+    if (assignment.state === 'running' && report?.assignmentId === assignment.id && report.directionVersion === (ticket.directionVersion ?? 1)) {
+      const ended = await this.storage.transaction(this.instanceId, async transaction => {
+        const currentTicket = await transaction.get<Work['ticket']>('ticket', ticketId)
+        const currentAssignment = await transaction.get<Assignment>('assignment', ticketId)
+        const currentIntent = await transaction.get<Work['intent']>('intent', ticketId)
+        const report = await transaction.get<ReadyReport>('report', ticketId)
+        if (currentTicket?.state !== 'open' || currentTicket.constraint || currentAssignment?.id !== assignment.id
+          || currentAssignment.generation !== assignment.generation || currentAssignment.state !== 'running' || !currentIntent
+          || report?.assignmentId !== assignment.id || report.directionVersion !== (currentTicket.directionVersion ?? 1)
+          || await this.inputs.latestPendingInput(transaction, ticketId)
+          || await this.hasBackgroundWork(transaction, ticketId, assignment.id)) return undefined
+        const trigger = await this.trigger(transaction, ticketId)
+        await this.slots?.release(transaction, { ticketId, assignmentId: assignment.id })
+        return this.finishReadyReport(transaction, currentAssignment, trigger, currentIntent, report)
+      })
+      if (ended) {
+        await this.stopJobs(ticketId, ended.jobIds)
+        await this.stopSubagents(ticketId, ended.subagentIds)
+        return { ...base, outcome: 'ended', blockers: [] }
+      }
+    }
     if (this.jobs) {
       const next = this.successorAssignment(assignment, 'running', takeoverId)
       // The durable active index decides whether reassignment is needed; a display
@@ -3011,7 +3068,7 @@ export class Execution {
       await this.saveAssignment(transaction, next)
       if (intent) await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'recovery-pending' })
       await this.effects.enqueue(transaction, { key: `host-takeover:${takeoverId}:${ticketId}`, stream: 'relay', scope: ticketId,
-        payload: { ticketId, assignmentId: next.id, takeover: true } })
+        payload: { ticketId, assignmentId: next.id, takeover: true, ...(intent.reason === 'context-rollover' ? { handoff: true } : {}) } })
     })
     return { ...base, outcome: 'resumed', assignmentId: next.id, blockers: [] }
   }
@@ -3463,9 +3520,10 @@ export class Execution {
       await transaction.replace('stop-state', stop.id, { ...stop, resumedAt: Date.now(), resumeCommandId: command.commandId })
       const resumeKey = `${JSON.stringify(['resume-decision', command.ticketId])}:${commandKey}`
       await transaction.insert('resume-decision', resumeKey, { ticketId: command.ticketId, stopId: stop.id, assignmentId: assignment.id, actorId: command.actorId, resumedAt: Date.now() })
-      const pendingInput = await this.inputs.latestPendingInput(transaction, command.ticketId)
-      await this.effects.enqueue(transaction, { key: `resume:${command.commandId}`, stream: 'relay', scope: command.ticketId,
-        payload: { ticketId: command.ticketId, assignmentId: assignment.id, resume: !pendingInput, ...(pendingInput ? { inputId: pendingInput.id } : {}) } })
+      if (!await this.queueUnreadInputs(transaction, command.ticketId)) {
+        await this.effects.enqueue(transaction, { key: `resume:${command.commandId}`, stream: 'relay', scope: command.ticketId,
+          payload: { ticketId: command.ticketId, assignmentId: assignment.id, resume: true } })
+      }
       await transaction.insert('work-command', commandKey, { assignmentId: assignment.id, fingerprint })
     })
     return this.conversation(command.ticketId)
@@ -3596,18 +3654,16 @@ export class Execution {
   }
 
   /** A context-full turn hands off explicitly; only the new Assignment may continue, and old history stays readable. */
-  private async rolloverSession(ticketId: string, assignment: Assignment, trigger: Work['trigger'], forkedSessionId?: string): Promise<boolean> {
-    const direction = await this.inputs.direction(ticketId)
-    if (!direction) return false
-    const pendingInputs = direction.inputs.filter(input => input.state === 'pending' && !input.delivery?.completedAt)
-      .slice(-10).map(input => ({ id: input.id, text: input.text, directionVersion: input.directionVersion }))
+  private async rolloverSession(ticketId: string, assignment: Assignment, trigger: Work['trigger'], forkedSessionId?: string, input?: WorkInput): Promise<boolean> {
     const newSessionId = forkedSessionId ?? `worker-${randomUUID()}`
     const forked = forkedSessionId !== undefined
     const cancelled = await commandTransaction(this.storage, this.instanceId, async transaction => {
       const current = await transaction.get<Assignment>('assignment', ticketId)
-      if (!current || current.id !== assignment.id || current.state !== 'running') return false
+      if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running') return false
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
-      if (!ticket) return false
+      if (ticket?.state !== 'open' || ticket.constraint) return false
+      const pendingInputs = (await this.inputs.pendingInputsForTicket(transaction, ticketId))
+        .map(item => ({ id: item.id, text: item.text, directionVersion: item.directionVersion }))
       await this.saveAssignment(transaction, { ...assignment, state: 'ended' })
       const jobIds = await this.endAssignmentJobs(transaction, ticketId, assignment.id)
       const subagentIds = await this.endAssignmentSubagents(transaction, ticketId, assignment.id)
@@ -3618,14 +3674,15 @@ export class Execution {
       const attention = await this.attentions.current(transaction, ticketId)
       const rollover: SessionRollover = { id: `${JSON.stringify(['session-rollover', ticketId])}:${newSessionId}`, instanceId: this.instanceId,
         ticketId, previousAssignmentId: assignment.id, previousSessionId: assignment.sessionId, assignmentId: next.id, sessionId: newSessionId,
+        ...(input ? { inputId: input.id } : {}), directionVersion: input?.directionVersion ?? ticket.directionVersion ?? 1,
         forked, goal: trigger.text, mandateId: ticket.mandateId, ...(ticket.constraint ? { constraint: ticket.constraint } : {}), pendingInputs,
         evidence: { triggerId: trigger.id, ...(report ? { reportId: report.id } : {}), ...(attention ? { attentionId: attention.id } : {}) },
         reason: 'CONTEXT_WINDOW', createdAt: Date.now() }
       await transaction.insert('session-rollover', rollover.id, rollover)
       const intent = (await transaction.get<Work['intent']>('intent', ticketId))!
       await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'context-rollover' })
-      await this.effects.enqueue(transaction, { key: `rollover:${newSessionId}`, stream: 'relay', scope: ticketId,
-        payload: { ticketId, assignmentId: next.id, handoff: true } })
+      await this.effects.enqueue(transaction, { key: input ? `followup:${input.id}` : `rollover:${newSessionId}`, stream: 'relay', scope: ticketId,
+        payload: { ticketId, assignmentId: next.id, handoff: true, ...(input ? { inputId: input.id } : {}) } })
       return { jobIds, subagentIds }
     })
     if (!cancelled) return false
@@ -3634,26 +3691,28 @@ export class Execution {
     return true
   }
 
-  private async handoffPrompt(ticketId: string) {
-    const rollover = await this.storage.transaction(this.instanceId, async transaction => {
-      const history = await this.history<SessionRollover>(transaction, 'session-rollover', `${JSON.stringify(['session-rollover', ticketId])}:`)
-      return history.at(-1)
-    })
+  private sessionRollover(transaction: AsyncTx, ticketId: string, sessionId: string) {
+    return transaction.get<SessionRollover>('session-rollover', `${JSON.stringify(['session-rollover', ticketId])}:${sessionId}`)
+  }
+
+  private async handoffPrompt(assignment: Assignment) {
+    const rollover = await this.storage.transaction(this.instanceId, transaction => this.sessionRollover(transaction, assignment.ticketId, assignment.sessionId))
     if (!rollover) return 'Continue in a new Session after a context handoff. Preserve the original goal, Mandate and constraints; do not widen scope.'
-    const pending = rollover.pendingInputs.map(input => `- ${input.text}`).join('\n') || '- none'
+    const pending = rollover.pendingInputs.filter(input => input.id === rollover.inputId).map(input => `- ${input.text}`).join('\n') || '- none'
     return `Continue in a new Session after a context handoff. Previous Session: ${rollover.previousSessionId}. Preserve the original goal and Mandate; do not widen scope. `
+      + `Direction ${rollover.directionVersion ?? 1}. Evidence references: ${JSON.stringify(rollover.evidence)}. Later inputs will be delivered separately. `
       + `Goal:\n${rollover.goal}\n\nConstraints: ${JSON.stringify(rollover.constraint ?? null)}\n\nUnread inputs:\n${pending}\n\n`
       + 'Read the original request and evidence with read_context. Inspect retained files, version control and external state before changing anything.'
   }
 
-  private async turnTextFor(cause: TurnCause, ticketId: string, trigger: Work['trigger'], input: WorkInput | undefined,
+  private async turnTextFor(cause: TurnCause, assignment: Assignment, trigger: Work['trigger'], input: WorkInput | undefined,
     job: JobRecord | undefined, subagent: SubagentRecord | undefined) {
     switch (cause) {
       case 'status': return 'Report the current status of this Ticket in one short turn. Do not continue the work, do not report ready, and do not ask a question unless the current blocker genuinely needs a human.'
       case 'background': return job ? jobEventText(job) : subagentEventText(subagent!)
       case 'environment-handoff':
-        return environmentHandoffPrompt(await this.storage.transaction(this.instanceId, transaction => loadEnvironmentHandoff(transaction, ticketId)))
-      case 'context-handoff': return this.handoffPrompt(ticketId)
+        return environmentHandoffPrompt(await this.storage.transaction(this.instanceId, transaction => loadEnvironmentHandoff(transaction, assignment.ticketId)))
+      case 'context-handoff': return this.handoffPrompt(assignment)
       case 'host-takeover':
         return 'Continue after the Host was replaced. Inspect the retained Session, files, version control and external state before making changes. '
           + 'Do not assume an interrupted turn, command or device job completed; reconcile each external action by its original ID, job ID or marker first.'
