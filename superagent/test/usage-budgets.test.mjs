@@ -116,6 +116,60 @@ test('each metric independently protects foreground headroom and rejects excess 
   }
 })
 
+test('scoped background calls retain their lane across awaits and never borrow another project or purpose', async t => {
+  const { budgets, save, row } = await fixture(t)
+  const task = { id: 'batch-a', stage: 'classification', projectId: 'alpha',
+    evidence: ['Bounded candidate batch'], nextStep: 'Assess the remaining candidates.' }
+  await save({ id: 'classifier', level: 'purpose', targetId: 'classification', limits: { calls: 1 } })
+  await save({ id: 'alpha', level: 'project', targetId: 'alpha', limits: { calls: 2 }, foregroundReserve: { calls: 1 } })
+  await save({ id: 'other', level: 'project', targetId: 'other', limits: { calls: 1 } })
+  const call = request()
+  const [classification, explicit] = await Promise.all([
+    budgets.background.run(task, async () => {
+      await Promise.resolve()
+      return budgets.reserve(call)
+    }),
+    budgets.reserve(request({ projectId: 'alpha' })),
+  ])
+  assert.equal(await budgets.background.run(task, () => budgets.reserve(call)), classification)
+  await assert.rejects(budgets.background.run(task, () => budgets.reserve(request({ projectId: 'other' }))), { code: 'IDENTITY_CONFLICT' })
+  assert.equal((await row('classifier')).backgroundReserved.calls, 1)
+  assert.equal((await row('alpha')).reserved.calls, 2)
+  assert.equal((await row('alpha')).backgroundReserved.calls, 1)
+  await assert.rejects(budgets.background.run({ ...task, id: 'batch-b' }, () => budgets.reserve(request())), exceeded)
+  await budgets.settle(classification, usage(), 100)
+  await budgets.settle(classification, usage(), 100)
+  await budgets.cancel(explicit)
+  assert.equal((await row('classifier')).used.calls, 1)
+  assert.equal((await row('alpha')).used.calls, 1)
+  assert.equal((await row('other')).used.calls, 0)
+  assert.equal((await budgets.list()).background[0].id, 'batch-b')
+  assert.ok(await budgets.reserve(request({ projectId: 'other' })))
+})
+
+test('unknown model prices preserve the blocked route until it has a valid estimate in the budget currency', async t => {
+  const { budgets, storage, now, save } = await fixture(t, [])
+  const task = { id: 'scheduled', stage: 'preparation', evidence: ['Scheduled report'], nextStep: 'Prepare the report.' }
+  await save({ id: 'money', level: 'background', limits: { amount: 0.1 }, currency: 'USD' })
+  await assert.rejects(budgets.background.run(task, () => budgets.reserve(request())), unpriced)
+  const blocked = await budgets.list()
+  assert.equal(blocked.background[0].reason, 'price')
+  assert.equal(blocked.budgets[0].lastPriceFailureAt, now())
+  assert.equal(blocked.pending, 0)
+  const validate = async () => true
+  const enqueue = async (tx, checkpoint) => tx.insert('eval-command', checkpoint.id, checkpoint.estimate)
+  for (const rates of [[], [{ ...price, model: 'another' }], [{ ...price, currency: 'EUR' }], [{ ...price, inputPerMillion: 2000 }]]) {
+    const restored = new UsageBudgets(storage, instanceId, rates, now)
+    assert.equal(await restored.background.resume(validate, enqueue), 0)
+  }
+  const restored = new UsageBudgets(storage, instanceId, [price], now)
+  assert.equal(await restored.background.resume(validate, enqueue), 1)
+  assert.deepEqual(await storage.transaction(instanceId, tx => tx.get('eval-command', task.id)), {
+    ...route, inputTokens: 60, outputTokens: 20, durationMs: 1000,
+  })
+  assert.deepEqual((await restored.list()).background, [])
+})
+
 test('subagents inherit the accepted ticket, work, workspace and project while goals, purposes and lanes stay separate', async t => {
   const { budgets, save, storage, row, rows } = await fixture(t)
   await storage.transaction(instanceId, async tx => {

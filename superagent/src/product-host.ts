@@ -336,6 +336,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
   let statusTimer: ReturnType<typeof setInterval> | undefined
   let supervision: ReturnType<typeof createProductSupervision> | undefined
   let closing: Promise<void> | undefined
+  let backgroundResume: Promise<void> | undefined
   let scheduleTimer: ReturnType<typeof setInterval> | undefined
   let credentialRecovery: Promise<void> | undefined
   const recoverCredentials = () => {
@@ -502,7 +503,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     const failures: unknown[] = []
     for (const close of [() => supervision?.close(), () => statusPublisher?.close(), () => gateway?.close(),
       () => connectors?.close(), () => phone?.close(), () => computer?.close(), () => imAccounts?.close(),
-      () => feishuRuntime?.stop(), () => githubRuntime?.stop(), () => engine?.effects.stop(),
+      () => backgroundResume, () => feishuRuntime?.stop(), () => githubRuntime?.stop(), () => engine?.effects.stop(),
       () => feishuEngine?.effects.stop(), () => githubEngine?.effects.stop(), () => imEngine?.effects.stop(),
       () => engine?.shutdown(), () => feishuEngine?.shutdown(), () => githubEngine?.shutdown(), () => imEngine?.shutdown(),
       () => engine?.closeBrowserResources(), () => workRouter?.close(), () => sessions.close(),
@@ -669,10 +670,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
         ...(config.hostId === undefined ? {} : { hostId: config.hostId }),
         ...(config.leaseMs === undefined ? {} : { leaseMs: config.leaseMs }) }, proactive, attachments)
     await engine.acquireHost({ initializeMain: true })
-    workRouter = new ProactiveWork(storage, instanceId, engine, sessions, actorId)
     const extensionStorage = engine.productExtensionStorage()
     const pauses = new ExecutionPauses(extensionStorage, instanceId)
     const usageBudgets = new UsageBudgets(extensionStorage, instanceId, config.usagePrices)
+    workRouter = new ProactiveWork(storage, instanceId, engine, sessions, actorId, usageBudgets.background)
     await usageBudgets.reconcile(sessions)
     engine.configureUsageBudgets(usageBudgets)
     const auxiliaryModels = new AuxiliaryModels(extensionStorage, instanceId, context, usageBudgets)
@@ -731,9 +732,50 @@ export async function createProductHost(context: Context, config: ProductHostCon
       ...(feishuEngine && feishuRuntime ? [{ kind: 'feishu' as const, engine: feishuEngine, sourceInstanceId: feishuRuntime.sourceBinding.sourceInstanceId }] : []),
       ...(imEngine ? [{ kind: 'im' as const, engine: imEngine, sourceInstanceId: imSource }] : []),
     ]
-    for (const receiver of receivers) await receiver.engine.configureSourceClassification(auxiliaryModels)
+    for (const receiver of receivers) {
+      receiver.engine.configureUsageBudgets(usageBudgets)
+      const available = receiver.kind === 'github' ? () => githubRuntime?.health().state === 'polling'
+        : receiver.kind === 'feishu' ? () => feishuRuntime?.health().state === 'polling' : undefined
+      await receiver.engine.configureSourceClassification(auxiliaryModels, available)
+    }
+    const sourceEngines = [engine, ...receivers.map(receiver => receiver.engine)]
+    const sourceOwner = (sourceInstanceId: string | undefined) => {
+      if (!sourceInstanceId || sourceInstanceId === 'product-desktop' || sourceInstanceId.startsWith('schedule:')) return engine
+      return receivers.find(receiver => receiver.sourceInstanceId === sourceInstanceId)?.engine
+    }
+    let rescanRequested = false
+    const scanBackground = async () => {
+      const resumed = await usageBudgets.background.resume(
+        (tx, checkpoint) => sourceOwner(checkpoint.sourceInstanceId)?.revalidateBudgetIn(tx, checkpoint) ?? Promise.resolve(false),
+        (tx, checkpoint) => sourceOwner(checkpoint.sourceInstanceId)!.resumeBudgetIn(tx, checkpoint),
+      )
+      if (!resumed || closing) return
+      for (const target of sourceEngines) {
+        target.effects.wake()
+        void target.drainClassifications().catch(() => { /* The classification queue is durable. */ })
+        void target.reconcileProactiveCandidates().catch(() => { /* The scheduler also checks retained candidates. */ })
+      }
+    }
+    const resumeBackground = () => {
+      if (closing) return
+      if (backgroundResume) {
+        rescanRequested = true
+        return
+      }
+      rescanRequested = false
+      backgroundResume = scanBackground().catch(() => { /* Retry retained checkpoints on the next pass. */ }).finally(() => {
+        backgroundResume = undefined
+        if (rescanRequested) resumeBackground()
+      })
+    }
+    const sourceStarted = (receiver: Engine | undefined) => {
+      if (closing || !receiver) return
+      resumeBackground()
+      void receiver.drainClassifications().catch(() => { /* The source retains pending evaluations. */ })
+      void receiver.reconcileProactiveCandidates().catch(() => { /* The scheduler retries retained candidates. */ })
+    }
     const abortProactiveSource = async (sourceId: string) => {
-      for (const target of [engine!, ...receivers.map(receiver => receiver.engine)]) await target.abortProactiveSource(sourceId)
+      for (const target of sourceEngines) await target.abortProactiveSource(sourceId)
     }
     const classifications = new SourceClassificationSettings(instanceId, receivers)
     await engine.recoverProactiveRuns()
@@ -756,11 +798,17 @@ export async function createProductHost(context: Context, config: ProductHostCon
       statusTimer = setInterval(() => { void statusPublisher?.publish().catch(() => {}) }, 10_000)
       statusTimer.unref()
     }
+    const projectIndex = new ProjectIndex(extensionStorage, instanceId)
+    const workspaces = new ProductWorkspaces(extensionStorage, instanceId, { environments, im: imMain,
+      sources: () => [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding] })
+    engine.configureWorkScopes(workspaces, operations)
     feishuEngine?.effects.start()
     engine.effects.start()
     supervision.start()
+    void resumeBackground()
     void engine.tickSchedules().catch(() => { /* Rules and failed occurrences remain available for the next check. */ })
     scheduleTimer = setInterval(() => {
+      void resumeBackground()
       void engine?.tickSchedules().catch(() => {})
       void engine?.reconcileProactiveCandidates().catch(() => {})
       void engine?.cleanupProactiveRuns().catch(() => {})
@@ -770,18 +818,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
       void recoverCredentials()
     }, 30_000)
     scheduleTimer.unref()
-    if (feishuRuntime && !feishuLegacyConflict) void feishuRuntime.start().then(() => feishuEngine?.reconcileProactiveCandidates()).catch(() => {
+    if (feishuRuntime && !feishuLegacyConflict) void feishuRuntime.start().then(() => sourceStarted(feishuEngine)).catch(() => {
       /* Health and durable candidates retain a failed source pass for the next attempt. */
     })
-    if (githubRuntime) void githubRuntime.start().catch(() => {
+    if (githubRuntime) void githubRuntime.start().then(() => sourceStarted(githubEngine)).catch(() => {
       /* Source health reports setup failures; the Host and other sources stay available. */
     })
     await engine.schedulePendingMainInputs().catch(() => { /* A failed recovery scan leaves the durable inputs for retry. */ })
     const clients = engine.createClientAccess()
-    const projectIndex = new ProjectIndex(extensionStorage, instanceId)
-    const workspaces = new ProductWorkspaces(extensionStorage, instanceId, { environments, im: imMain,
-      sources: () => [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding] })
-    engine.configureWorkScopes(workspaces, operations)
     const product: ProductHost = {
       clients,
       async dispatch(endpoint, payload = {}, client, authorizeMainSend) {
@@ -942,11 +986,16 @@ export async function createProductHost(context: Context, config: ProductHostCon
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'These settings require the local authorized product window.')
           await engine!.assertProductAdmission()
           if (classificationEndpoint) return classifications.dispatch(classificationEndpoint, payload)
-          if (budgetEndpoint) return usageBudgets.dispatch(budgetEndpoint, payload)
+          if (budgetEndpoint) {
+            const result = await usageBudgets.dispatch(budgetEndpoint, payload)
+            if (budgetEndpoint !== 'usage-budget-list') void resumeBackground()
+            return result
+          }
           if (pauseEndpoint) {
             const result = await pauses.dispatch(pauseEndpoint, payload)
             if (pauseEndpoint === 'execution-pause-set' && payload.paused === false) {
-              for (const target of [engine!, ...receivers.map(receiver => receiver.engine)]) {
+              void resumeBackground()
+              for (const target of sourceEngines) {
                 target.effects.wake()
                 void target.reconcileProactiveCandidates().catch(() => { /* Recovery also scans retained candidates. */ })
                 void target.drainClassifications().catch(() => { /* The queue is durable. */ })
@@ -1316,7 +1365,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
               }
               await feishuRuntime.start().catch(() => { /* Health retains an unavailable or denied grant. */ })
               return { ...selected, sourceInstanceId: feishuRuntime.sourceBinding.sourceInstanceId, ...feishuRuntime.health() }
-            } finally { feishuSelectionActive = false }
+            } finally {
+              feishuSelectionActive = false
+              if (feishuRuntime.health().state === 'polling') sourceStarted(feishuEngine)
+            }
           }
           if (endpoint === 'resource-select-github') {
             if (!githubRuntime || config.github?.transport) throw new CoreError('UNAVAILABLE', 'Managed GitHub credentials are not enabled for this source.')
@@ -1339,7 +1391,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
               }
               await githubRuntime.start().catch(() => {})
               return { ...selected, sourceInstanceId: githubRuntime.sourceBinding.sourceInstanceId, ...githubRuntime.health() }
-            } finally { githubSelectionActive = false }
+            } finally {
+              githubSelectionActive = false
+              if (githubRuntime.health().state === 'polling') sourceStarted(githubEngine)
+            }
           }
         }
         if (endpoint.startsWith('mcp-')) {
@@ -1411,6 +1466,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
             await abortProactiveSource(feishuRuntime.sourceBinding.sourceInstanceId)
             await feishuRuntime.stop()
             await feishuRuntime.start()
+            sourceStarted(feishuEngine)
           }
           if (endpoint === 'feishu-stop') {
             await abortProactiveSource(feishuRuntime.sourceBinding.sourceInstanceId)
@@ -1434,6 +1490,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           if (endpoint === 'github-start' && !['setup', 'polling'].includes(githubRuntime.health().state)) {
             await githubRuntime.stop()
             await githubRuntime.start()
+            sourceStarted(githubEngine)
           }
           if (endpoint === 'github-stop') {
             await abortProactiveSource(githubRuntime.sourceBinding.sourceInstanceId)

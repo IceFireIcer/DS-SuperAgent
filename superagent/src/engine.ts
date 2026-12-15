@@ -1,5 +1,6 @@
+import type { BackgroundCheckpoint } from './background-budget.js'
 import { ContextObservations, type ContextObservationAccess, type ContextObservationRequest, type ContextObservationEvidenceRequest } from './context-observations.js'
-import { decideOperationIn, operationForQuestionIn, readOperationIn, type OperationReceipt } from './operation-receipts.js'
+import { decideOperationIn, operationBlockedIn, operationForQuestionIn, readOperationIn, type OperationReceipt } from './operation-receipts.js'
 import { linkIncidentTicket } from './proactive-incidents.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
 import { isExecutionPaused } from './execution-pauses.js'
@@ -325,7 +326,7 @@ export class Engine {
     this.authoringActorIds = source.authoringActorIds === undefined ? undefined : [...source.authoringActorIds]
     const { intake, hostCapabilities: _hostCapabilities, authoringActorIds: _authoringActorIds, ...serializableSource } = source
     this.avoidPolicyPersistence = typeof storage.transaction !== 'function'
-    this.defaultAssessor = intake?.assess ?? (sessions ? ((events: Record<string, unknown>[], signal: AbortSignal, onDelivered: () => Promise<void>) => sessions.assessSourceBatch(events, signal, onDelivered)) : undefined)
+    this.defaultAssessor = intake?.assess ?? (sessions ? (...args) => sessions.assessSourceBatch(...args) : undefined)
     this.configuredAssessor = this.defaultAssessor
     this.configuredIntake = intake
     if (intake) {
@@ -372,7 +373,6 @@ export class Engine {
     this.workObservations = sessions ? new WorkObservations(storage, instanceId, sessions, this.attentions) : undefined
     this.context = new ContextReader(storage, instanceId, this.sourceEvents, this.attentions, this.deliveries,
       async (tx, event) => !await humanInputDenial(tx, event, await sourceHumanGrant(tx, this.source, event.source.sourceInstanceId), this.imSourceAuthority))
-    const assessor = intake?.assess ?? (sessions ? ((events: Record<string, unknown>[], signal: AbortSignal, onDelivered: () => Promise<void>) => sessions.assessSourceBatch(events, signal, onDelivered)) : undefined)
     this.evaluations = intake ? new SourceEvaluations(storage, instanceId, intake, this.sourceEvents,
       async (tx, event, strength, commandId, policyVersion, newDecision, capabilities) => {
         await this.inputs.assertSourceAcceptance(tx, event, newDecision, strength)
@@ -381,7 +381,7 @@ export class Engine {
         instanceId, source: event.source, eventId: event.objectId, threadId: event.threadId, nativeVersion: event.version, text: event.text!,
         ...(capabilities?.length ? { capabilities } : {}),
       }, `intake:${strength}:${policyVersion}:${event.id}`, { strength, policyVersion })
-      }, Date.now, assessor,
+      }, Date.now, this.defaultAssessor,
       async (tx, event) => await this.inputs.owns(tx, event) || !!(await this.mainSources.has(tx, event.id)),
       (tx, eventId) => this.inputs.hasPendingRequeue(tx, eventId),
       (tx, eventId, evaluationId) => this.inputs.claimRequeue(tx, eventId, evaluationId),
@@ -1706,14 +1706,14 @@ export class Engine {
     return this.assertHostAdmission()
   }
 
-  async configureSourceClassification(auxiliary: SourceClassificationOptions['auxiliary']) {
+  async configureSourceClassification(auxiliary: SourceClassificationOptions['auxiliary'], sourceAvailable?: () => boolean) {
     if (!this.evaluations) return
     await this.ensurePolicy()
     this.evaluations.configureClassification({ auxiliary, authorize: async (tx, event) => {
       await this.assertHostAdmissionIn(tx)
       return this.sourceEvents.belongsToSource(event) && this.source.allowedActorIds.includes(this.source.actorId)
         && (this.source.kind !== 'im' || !!await this.imSourceAuthority?.(tx, event))
-    } })
+    } }, sourceAvailable)
     this.evaluations.scheduleClassifications()
   }
 
@@ -2319,6 +2319,50 @@ export class Engine {
   configureUsageBudgets(budgets: UsageBudgets) {
     this.sessions?.configureBudgets(budgets)
     this.subagents?.configureBudgets(budgets)
+    this.execution?.configureBackground(budgets.background)
+    this.evaluations?.configureBackgroundBudget(budgets.background)
+    this.proactive?.configureBackground(budgets.background)
+  }
+
+  async revalidateBudgetIn(tx: AsyncTx, checkpoint: BackgroundCheckpoint): Promise<boolean> {
+    if (this.processingPaused || checkpoint.instanceId !== this.instanceId) return false
+    await this.assertHostAdmissionIn(tx)
+    if (checkpoint.stage === 'classification') return this.evaluations?.revalidateBudgetIn(tx, checkpoint) ?? false
+    if (!checkpoint.ticketId) return this.proactive?.revalidateBudgetIn(tx, checkpoint) ?? false
+    const ticket = await tx.get<Work['ticket']>('ticket', checkpoint.ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (!ticket || !trigger || !this.canReadTicket(trigger) || await operationBlockedIn(tx, ticket.id)) return false
+    try {
+      if (trigger.workspace) {
+        if (!this.workspaces) return false
+        await this.workspaces.assertCurrentIn(tx, trigger.workspace)
+      }
+      if (trigger.proactive) {
+        if (!this.proactive || trigger.proactive.runId !== checkpoint.runId) return false
+        await this.proactive.assertPreparedIn(tx, trigger.proactive.runId)
+      }
+      if (checkpoint.inputId) {
+        const input = await this.inputs.getInput(tx, checkpoint.inputId)
+        if (!input || input.ticketId !== ticket.id || (await this.inputs.inputOwnership(tx, input))?.state !== 'owned') return false
+        if (input.association?.source.kind === 'schedule') {
+          const event = await tx.get<SourceEvent>('source-event', input.sourceEventId)
+          if (!event || event.source.sourceInstanceId !== input.association.source.sourceInstanceId) return false
+          const rule = await authorizedScheduleEvent(tx, event, this.source.actorId, 'work')
+          if (rule.target.kind !== 'work' || rule.target.ticketId !== ticket.id) return false
+          await this.authorizeScheduledTarget(tx, rule.target)
+        }
+      }
+      return true
+    } catch (error) {
+      if (error instanceof CoreError) return false
+      throw error
+    }
+  }
+
+  async resumeBudgetIn(tx: AsyncTx, checkpoint: BackgroundCheckpoint) {
+    if (checkpoint.stage === 'classification') return this.evaluations!.resumeBudgetIn(tx, checkpoint)
+    // A Worker waiting for capacity still owns its original deferred relay. A second enqueue could replay it.
+    if (!checkpoint.ticketId) await this.proactive!.resumeBudgetIn(tx, checkpoint)
   }
 
   configureWorkScopes(workspaces: ProductWorkspaces, operations: OperationPolicy) {

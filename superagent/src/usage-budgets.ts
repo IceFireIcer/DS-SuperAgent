@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { BackgroundBudget, type BackgroundPressure, type BackgroundTask } from './background-budget.js'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type Work } from './model.js'
 import type { NativeSessions, SessionTokenUsage } from './native-sessions.js'
@@ -18,6 +19,7 @@ const kind = usageBudgetRecordKind
 const levels = ['global', 'workspace', 'project', 'work', 'goal', 'foreground', 'background', 'purpose'] as const
 const periods = ['day', 'month', 'lifetime'] as const
 const metrics = ['amount', 'tokens', 'durationMs', 'calls', 'concurrency'] as const
+const backgroundLowWatermark = 0.2
 type Metric = typeof metrics[number]
 type Counts = Record<Metric, number>
 export type UsageBudgetLimits = Partial<Counts>
@@ -65,6 +67,7 @@ interface Reservation {
   rate?: ProductUsagePrice
   accounts: string[]
   interrupted?: boolean
+  downshift?: { id: string; stage: BackgroundTask['stage']; revision: number }
 }
 
 interface Consumption {
@@ -159,7 +162,7 @@ function validateRequest(request: UsageBudgetRequest) {
 }
 
 // A child may have only its parent ticket. Use the accepted work snapshot, even if the workspace has since changed.
-async function inheritWork(tx: AsyncTx, request: UsageBudgetRequest) {
+async function inheritWork(tx: AsyncTx, request: UsageBudgetScope) {
   const inherit = (key: 'workspaceId' | 'projectId' | 'workBriefId' | 'workItemId', value?: string) => {
     if (!value) return
     if (request[key] && request[key] !== value) throw new CoreError('IDENTITY_CONFLICT', 'The budget scope conflicts with the accepted work.')
@@ -173,7 +176,7 @@ async function inheritWork(tx: AsyncTx, request: UsageBudgetRequest) {
     const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
     inherit('workspaceId', trigger?.workspace?.workspaceId)
     inherit('projectId', trigger?.workspace?.projectId)
-    if (trigger?.proactive) request.lane = 'background'
+    if (trigger?.proactive || trigger?.source?.kind === 'schedule' || trigger?.deliveryOrigin?.source.kind === 'schedule') request.lane = 'background'
   }
   if (request.workItemId) inherit('workBriefId', (await tx.get<MainWorkItem>('work-item', request.workItemId))?.workBriefId)
   if (request.workBriefId) {
@@ -200,6 +203,12 @@ function matches(rule: UsageBudgetRule, scope: UsageBudgetScope) {
 function account(rule: UsageBudgetRule, at: number) {
   const window = rule.period === 'lifetime' ? 'lifetime' : new Date(at).toISOString().slice(0, rule.period === 'day' ? 10 : 7)
   return `balance:${JSON.stringify([rule.level, rule.targetId ?? '', window])}`
+}
+
+function resetAt(rule: UsageBudgetRule, at: number) {
+  const date = new Date(at)
+  if (rule.period === 'day') return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1)
+  if (rule.period === 'month') return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
 }
 
 function add(target: Consumption, source: Consumption) {
@@ -296,6 +305,52 @@ async function view(tx: AsyncTx, rule: UsageBudgetRule, pending: Reservation[], 
     priceUnknown, missingUsageCalls: spent.missingUsageCalls, unreconciledCalls, ...(lastPriceFailureAt === undefined ? {} : { lastPriceFailureAt }) }
 }
 
+function backgroundScope(task: BackgroundTask, request?: UsageBudgetRequest): UsageBudgetScope {
+  const purpose = task.purpose ?? (task.stage === 'execution' ? request?.purpose : undefined) ?? task.stage
+  const scope: UsageBudgetScope = { lane: 'background', purpose }
+  for (const key of ['workspaceId', 'projectId', 'workBriefId', 'workItemId', 'ticketId', 'goalId'] as const) {
+    const value = task[key] ?? request?.[key]
+    if (value === undefined) continue
+    if (request?.[key] && request[key] !== value) throw new CoreError('IDENTITY_CONFLICT', 'The call changed its background scope.')
+    scope[key] = value
+  }
+  return scope
+}
+
+// The advisory check and the final reservation share the same effective balances and price calculation.
+async function pressureIn(tx: AsyncTx, rules: UsageBudgetRule[], scope: UsageBudgetScope, at: number,
+  expected?: Consumption): Promise<BackgroundPressure | undefined> {
+  if (!rules.length) return
+  const pending = await records<Reservation>(tx, 'reservation:')
+  let near: BackgroundPressure | undefined
+  for (const rule of rules) {
+    const current = await view(tx, rule, pending, at)
+    if (rule.limits.amount !== undefined && (current.priceUnknown || expected && unknownPrice(expected, rule.currency))) {
+      return { state: 'waiting', reason: 'price', metric: 'amount', budgetId: rule.id }
+    }
+    const remaining = scope.lane === 'background' ? current.backgroundRemaining : current.remaining
+    const required = expected && counts(expected, rule.currency)
+    for (const metric of metrics) {
+      const available = remaining[metric]
+      if (available === undefined) continue
+      const reset = metric === 'concurrency' ? undefined : resetAt(rule, at)
+      const detail = { metric, budgetId: rule.id, ...(reset !== undefined ? { resetAt: reset } : {}) }
+      if (required ? difference(required[metric], available) > 0 : available === 0) {
+        return { ...detail, state: 'waiting', reason: metric === 'concurrency' ? 'capacity' : 'limit' }
+      }
+      if (scope.lane !== 'background') continue
+      const ceiling = difference(rule.limits[metric]!, rule.foregroundReserve[metric] ?? 0)
+      const threshold = ceiling * backgroundLowWatermark
+      if (!ceiling || difference(available, required?.[metric] ?? 0) > threshold) continue
+      // Save progress before a single large request crosses the threshold. Serialize once the hold is in effect.
+      if (available <= threshold && current.backgroundReserved.concurrency > 0) {
+        near = { state: 'waiting', reason: 'capacity', budgetId: rule.id, metric }
+      } else near ??= { ...detail, state: 'downshift', reason: 'near' }
+    }
+  }
+  return near
+}
+
 async function put<T>(tx: AsyncTx, key: string, value: T) {
   if (!await tx.replace(kind, key, value)) await tx.insert(kind, key, value)
 }
@@ -333,8 +388,25 @@ function sessionReceipt(entry: Reservation, calls: ProductUsageCall[], pending: 
 }
 
 export class UsageBudgets {
+  readonly background: BackgroundBudget
+
   constructor(private readonly storage: Storage, private readonly instanceId: string,
-    private readonly prices: readonly ProductUsagePrice[] = [], private readonly now: () => number = Date.now) {}
+    private readonly prices: readonly ProductUsagePrice[] = [], private readonly now: () => number = Date.now) {
+    this.background = new BackgroundBudget(storage, instanceId, async (tx, task, estimate) => {
+      const scope = backgroundScope(task)
+      await inheritWork(tx, scope)
+      const rules = (await records<UsageBudgetRule>(tx, 'rule:')).filter(rule => matches(rule, scope))
+      const at = this.now()
+      const entry = estimate && this.reservation({ ...scope, ...estimate, requestId: task.id }, rules, at, '')
+      const pressure = await pressureIn(tx, rules, scope, at, entry && hold(entry))
+      return { scope, pressure }
+    }, now)
+  }
+
+  private reservation(request: UsageBudgetRequest, rules: UsageBudgetRule[], at: number, fingerprint: string): Reservation {
+    const rate = productUsageRate({ provider: request.provider, model: request.model, at }, this.prices)
+    return { request, fingerprint, at, accounts: rules.map(rule => account(rule, at)), ...(rate ? { rate } : {}) }
+  }
 
   async dispatch(endpoint: string, payload: Record<string, unknown> = {}) {
     if (payload.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This budget belongs to another Instance.')
@@ -384,14 +456,15 @@ export class UsageBudgets {
       const pending = await records<Reservation>(tx, 'reservation:')
       const budgets = []
       for (const rule of rules) budgets.push(await view(tx, rule, pending, at))
-      return { at, budgets, pending: pending.length }
+      return { at, budgets, pending: pending.length, background: await this.background.listIn(tx) }
     })
   }
 
   async reserve(input: UsageBudgetRequest): Promise<string | undefined> {
-    const original = requestOf(input)
+    const task = this.background.current
+    const original = requestOf(task ? { ...input, ...backgroundScope(task, input) } : input)
     const { requestId } = original
-    const fingerprint = digest(original)
+    const fingerprint = digest(task ? [task.stage, task.id, original] : original)
     const result = await commandTransaction(this.storage, this.instanceId, async tx => {
       const rules = await records<UsageBudgetRule>(tx, 'rule:')
       const key = `reservation:${requestId}`
@@ -401,32 +474,33 @@ export class UsageBudgets {
         if ('state' in previous) throw new CoreError('USAGE_BUDGET_CLOSED', 'This model attempt already ended.')
         return requestId
       }
-      if (!rules.length) return
+      if (!rules.length && !task) return
       const request = { ...original }
       await inheritWork(tx, request)
       const applicable = rules.filter(rule => matches(rule, request))
-      if (!applicable.length) return
+      if (!applicable.length && !task) return
       const at = this.now()
-      const rate = productUsageRate({ provider: request.provider, model: request.model, at }, this.prices)
-      const entry: Reservation = { request, fingerprint, at, accounts: applicable.map(rule => account(rule, at)), ...(rate ? { rate } : {}) }
-      const expected = hold(entry)
-      const pending = await records<Reservation>(tx, 'reservation:')
-      for (const rule of applicable) {
-        const current = await view(tx, rule, pending, at)
-        if (rule.limits.amount !== undefined && (unknownPrice(expected, rule.currency) || current.priceUnknown)) {
-          // Persist the missing-price diagnostic, but never create a reservation for the denied call.
-          await put(tx, `price:${account(rule, at)}`, at)
-          return new CoreError('USAGE_PRICE_UNKNOWN', 'The selected model has no unambiguous price in the budget currency.')
-        }
-        const remaining = request.lane === 'background' ? current.backgroundRemaining : current.remaining
-        const required = counts(expected, rule.currency)
-        for (const metric of metrics) {
-          const available = remaining[metric]
-          if (available !== undefined && difference(required[metric], available) > 0) {
-            throw new CoreError('USAGE_BUDGET_EXCEEDED', `The ${rule.level} ${rule.period} budget has insufficient ${metric} for this request.`)
-          }
+      const entry = this.reservation(request, applicable, at, fingerprint)
+      let condition = await pressureIn(tx, applicable, request, at, hold(entry))
+      if (task) {
+        const { checkpoint } = await this.background.recordIn(tx, task, request, condition)
+        condition = checkpoint
+        if (checkpoint?.state === 'downshift') {
+          entry.downshift = { id: task.id, stage: task.stage, revision: checkpoint.revision }
         }
       }
+      // Return the error after committing diagnostics and progress, without charging a denied attempt.
+      if (condition?.state === 'waiting') {
+        const rule = applicable.find(item => item.id === condition?.budgetId)
+        if (condition.reason === 'price') {
+          if (rule) await put(tx, `price:${account(rule, at)}`, at)
+          return new CoreError('USAGE_PRICE_UNKNOWN', 'The selected model has no unambiguous price in the budget currency.')
+        }
+        return new CoreError('USAGE_BUDGET_EXCEEDED', rule && condition.metric
+          ? `The ${rule.level} ${rule.period} budget has insufficient ${condition.metric} for this request.`
+          : 'This background task is waiting for its checkpoint to be revalidated.')
+      }
+      if (!applicable.length) return
       await tx.insert(kind, key, entry)
       return requestId
     })
@@ -475,6 +549,7 @@ export class UsageBudgets {
         }
       }
       await tx.insert(kind, `receipt:${id}`, receipt)
+      if (entry.downshift) await this.background.completeIn(tx, entry.downshift, id)
       await tx.remove(kind, key)
       return true
     })

@@ -54,6 +54,7 @@ type Attribution = Pick<ProductAuxiliaryUsage, 'lane' | 'workBriefId' | 'workIte
 export interface AuxiliaryRequest extends AuxiliaryAccess, Attribution {
   text: string
   maxTokens: number
+  timeoutMs?: number
   signal?: AbortSignal
   onDelivered?: () => Promise<void>
 }
@@ -205,22 +206,25 @@ export class AuxiliaryModels {
   }
 
   async authorize(access: AuxiliaryAccess): Promise<AuxiliaryTarget> {
+    return this.storage.transaction(this.instanceId, tx => this.authorizeIn(tx, access))
+  }
+
+  async authorizeIn(tx: AsyncTx, access: AuxiliaryAccess): Promise<AuxiliaryTarget> {
+    if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This model belongs to another Instance.')
     const { scope, expectedRevision, canForward } = access
     const purpose = purposeOf(access.purpose)
     if (access.allowForward !== true) throw new CoreError('AUXILIARY_FORWARDING_DENIED', 'This data may not be forwarded to an auxiliary model.')
-    return this.storage.transaction(this.instanceId, async tx => {
-      const config = await this.active(tx, purpose, expectedRevision)
-      if (!config.scopes.includes(scope)) throw new CoreError('AUXILIARY_SCOPE_DENIED', 'This data is outside the allowed model scope.')
-      const { provider, model, revision } = config
-      const target = Object.freeze({ purpose, provider, model, revision, scope })
-      if (typeof canForward !== 'function' || await canForward(tx, target) !== true) {
-        throw new CoreError('AUXILIARY_REVOKED', 'Permission to send this data has expired or been revoked.')
-      }
-      if (config.checkedRoute !== this.route(config)) {
-        throw new CoreError('AUXILIARY_UNCHECKED', 'Check this model with a sample before sending data.')
-      }
-      return target
-    })
+    const config = await this.active(tx, purpose, expectedRevision)
+    if (!config.scopes.includes(scope)) throw new CoreError('AUXILIARY_SCOPE_DENIED', 'This data is outside the allowed model scope.')
+    const { provider, model, revision } = config
+    const target = Object.freeze({ purpose, provider, model, revision, scope })
+    if (typeof canForward !== 'function' || await canForward(tx, target) !== true) {
+      throw new CoreError('AUXILIARY_REVOKED', 'Permission to send this data has expired or been revoked.')
+    }
+    if (config.checkedRoute !== this.route(config)) {
+      throw new CoreError('AUXILIARY_UNCHECKED', 'Check this model with a sample before sending data.')
+    }
+    return target
   }
 
   private async prepare(target: Pick<Configuration, 'provider' | 'model'>, maxTokens: number, signal: AbortSignal) {
@@ -276,30 +280,40 @@ export class AuxiliaryModels {
     for (const field of ['workBriefId', 'workItemId', 'ticketId'] as const) {
       if (input[field] !== undefined) identifier(input[field], field)
     }
-    const signal = AbortSignal.timeout(60_000)
+    const durationMs = input.timeoutMs ?? 60_000
+    if (!Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > 60_000) throw invalid('Provide a bounded model deadline.')
+    const signal = AbortSignal.timeout(durationMs)
     const deadline = input.signal ? AbortSignal.any([input.signal, signal]) : signal
     const target = await this.authorize(input)
     const pinned = { ...input, expectedRevision: target.revision }
     const prepared = await this.prepare(target, input.maxTokens, deadline)
-    checkSignal(deadline)
-    await input.onDelivered?.()
-    // Preparation may suspend while a grant, source version or provider setting changes.
-    await this.authorize(pinned)
-    const result = await this.generate(target.purpose, prepared, input.text, deadline, input)
+    const result = await this.generate(target.purpose, prepared, input.text, deadline, input, durationMs, async () => {
+      // A route change during preparation or reservation must not be recorded as a delivery.
+      await this.authorize(pinned)
+      if (input.onDelivered) {
+        await input.onDelivered()
+        await this.authorize(pinned)
+      }
+    })
     checkSignal(deadline)
     return { ...target, ...result }
   }
 
-  private async generate(purpose: AuxiliaryPurpose, prepared: PreparedLlmCall, text: string, signal: AbortSignal, work: Attribution) {
+  private async generate(purpose: AuxiliaryPurpose, prepared: PreparedLlmCall, text: string, signal: AbortSignal, work: Attribution,
+    durationMs = 60_000, beforeDispatch?: () => Promise<void>) {
     checkSignal(signal)
     const callId = randomUUID()
     const at = Date.now()
     const { provider, model } = prepared.config
     const reservation = await this.budgets?.reserve({ ...work, requestId: callId, role: 'auxiliary', purpose, provider, model,
-      inputTokens: estimateContextTokens(text), outputTokens: prepared.config.maxTokens ?? 4096, durationMs: 60_000 })
-    if (signal.aborted) {
-      await this.budgets?.cancel(reservation)
+      inputTokens: estimateContextTokens(text), outputTokens: prepared.config.maxTokens ?? 4096, durationMs })
+    try {
       checkSignal(signal)
+      await beforeDispatch?.()
+      checkSignal(signal)
+    } catch (error) {
+      await this.budgets?.cancel(reservation)
+      throw error
     }
     let output = ''
     let usage = usageOf()

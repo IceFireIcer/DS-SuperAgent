@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { BackgroundBudget, BackgroundCheckpoint, BackgroundTask } from './background-budget.js'
 import { commandTransaction } from './commands.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { CoreError, identifier, type Work } from './model.js'
 import type { OperationRequest } from './operation-policy.js'
-import { checkProactiveAction, currentProactiveSource, matchesProactiveRule as matches,
+import { checkProactiveAction, currentProactiveSource, matchesProactiveRule as matches, ownedByOtherWork,
   proactiveSourceGrant, type ProactiveApproval, type ProactiveAuthorization } from './proactive-actions.js'
 import { incidentForCandidate, incidentReplyIn, incidentRunView, incidentSources, incidentText,
   proactiveSourceDenied, readIncident, recordIncident, withoutIncidentSource } from './proactive-incidents.js'
@@ -95,14 +96,34 @@ export interface ProactiveRun {
   modelSteps?: number
   artifacts?: ProactiveArtifact[]
   budgetSnapshot?: ProactiveBudgetSnapshot
+  budgetWait?: { revision: number; queued: boolean }
+  budgetRevision?: number
+  writtenBytes?: number
   reason?: string
   createdAt: number
 }
 interface StoredRules { revision: number; rules: ProactiveRule[]; updatedAt: number }
-interface PendingCandidate { id: string; candidate: ProactiveCandidate; ruleRevision: number; controlRevision: number }
+interface PendingCandidate {
+  id: string
+  candidate: ProactiveCandidate & { budgetResume?: { runId: string; revision: number } }
+  ruleRevision: number
+  controlRevision: number
+}
+interface PreparationRequest {
+  runId: string
+  ruleRevision: number
+  rule: ProactiveRule
+  candidate: ProactiveCandidate
+  incidentId?: string
+  isolatedDirectory: string
+  remainingRuns: number
+  resume?: { revision: number; modelSteps: number; writtenBytes: number }
+  saveProgress?: (writtenBytes: number, report?: ProactivePreparation) => Promise<void>
+}
 export interface ProactiveOptions {
   rootDirectory: string
-  prepare?: (request: { runId: string; ruleRevision: number; rule: ProactiveRule; candidate: ProactiveCandidate; incidentId?: string; isolatedDirectory: string; remainingRuns: number }, signal: AbortSignal) => Promise<ProactivePreparation | undefined>
+  background?: BackgroundBudget
+  prepare?: (request: PreparationRequest, signal: AbortSignal) => Promise<ProactivePreparation | undefined>
   prepareTimeoutMs?: number
   now?: () => number
   /** Recheck source ownership and durable controls inside the reservation and settlement transactions. */
@@ -127,6 +148,50 @@ const defaultRetentionMs = 7 * 86_400_000
 const historyKey = (revision: number) => `${JSON.stringify(['proactive-rule-history'])}:${String(revision).padStart(10, '0')}`
 const metric = (value: string) => createHash('sha256').update(value).digest('hex')
 const directoryIdentity = (info: { dev: bigint; ino: bigint; birthtimeNs: bigint }) => `${info.dev}:${info.ino}:${info.birthtimeNs}`
+
+export function proactiveBudgetTask(run: ProactiveRun, stage: 'preparation' | 'execution', routerSteps = 0): BackgroundTask {
+  const preparing = stage === 'preparation'
+  const evidence = [`Rule ${run.ruleId} revision ${run.ruleRevision}.`, `Source event ${metric(run.eventId)}.`]
+  if (run.directoryIdentity) evidence.push(`Isolated preparation saved. ${run.writtenBytes ?? 0} bytes written.`)
+  if (run.summary) evidence.push(`Review submitted with ${run.artifacts?.length ?? 0} verified artifacts.`)
+  if (run.modelSteps) evidence.push(`${run.modelSteps} preparation model calls completed.`)
+  if (routerSteps) evidence.push(`${routerSteps} Router model calls completed.`)
+  return {
+    id: `proactive:${stage}:${metric(run.id)}`, stage, purpose: preparing ? 'preparation' : 'planning',
+    runId: run.id, sourceInstanceId: run.sourceInstanceId, eventIds: [run.eventId], ruleId: run.ruleId,
+    ruleRevision: run.ruleRevision, controlRevision: run.controlRevision ?? 1, evidence,
+    nextStep: preparing ? run.summary ? 'Verify the saved review and its authorization.'
+      : 'Continue the isolated review and submit the remaining evidence.'
+      : 'Check the approved review and decide whether to establish one Ticket.',
+  }
+}
+
+export function proactiveBudgetDenied(error: unknown): error is CoreError & { stepCount?: number } {
+  return error instanceof CoreError && ['USAGE_BUDGET_EXCEEDED', 'USAGE_PRICE_UNKNOWN'].includes(error.code)
+}
+
+function waitForBudget(run: ProactiveRun, checkpoint: BackgroundCheckpoint): ProactiveRun {
+  return { ...run, state: 'budget-exhausted', budgetWait: { revision: checkpoint.revision, queued: false },
+    reason: checkpoint.reason === 'price' ? 'USAGE_PRICE_UNKNOWN' : 'USAGE_BUDGET_EXCEEDED' }
+}
+
+function preparationActive(run: ProactiveRun) {
+  return run.state === 'running' || run.state === 'budget-exhausted' && run.budgetWait?.queued === true
+}
+
+async function recordedCandidate(tx: AsyncTx, run: ProactiveRun): Promise<ProactiveCandidate | undefined> {
+  const event = await tx.get<SourceEvent>('source-event', run.eventId)
+  if (event?.text === undefined || event.id !== run.eventId || event.source.sourceInstanceId !== run.sourceInstanceId) return
+  return { eventId: event.id, sourceInstanceId: event.source.sourceInstanceId, threadId: event.threadId, objectId: event.objectId,
+    text: event.text, authorId: event.authorId, authorKind: event.authorKind, addressing: event.addressing,
+    ...(run.sourceGrant ? { sourceGrant: run.sourceGrant } : {}), ...(run.scheduleActorId ? { scheduleActorId: run.scheduleActorId } : {}) }
+}
+
+function reviewRequired(error: unknown) {
+  return proactiveSourceDenied(error) || error instanceof CoreError && ['PROACTIVE_PAUSED', 'EXECUTION_PAUSED',
+    'ENVIRONMENT_DENIED', 'ARTIFACT_UNVERIFIED', 'ARTIFACT_BUDGET'].includes(error.code)
+    || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '')
+}
 
 function validateRule(rule: ProactiveRule) {
   if (!rule || Object.keys(rule).some(key => !['id', 'name', 'mode', 'match', 'communication', 'budget', 'scope', 'enabled'].includes(key))) {
@@ -174,6 +239,7 @@ function validateRule(rule: ProactiveRule) {
 }
 
 export class Proactive {
+  private background: BackgroundBudget | undefined
   private readonly prepare: ProactiveOptions['prepare']
   private readonly timeoutMs: number
   private readonly now: () => number
@@ -185,6 +251,7 @@ export class Proactive {
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly options: ProactiveOptions) {
     if (!options?.rootDirectory || !isAbsolute(options.rootDirectory)) throw new CoreError('INVALID_CONFIG', 'A proactive root directory must be explicit and absolute.')
     this.rootDirectory = options.rootDirectory
+    this.background = options.background
     this.prepare = options.prepare
     this.guard = options.guard
     this.onPrepared = options.onPrepared
@@ -193,6 +260,8 @@ export class Proactive {
     if (!Number.isInteger(this.timeoutMs) || this.timeoutMs < 100 || this.timeoutMs > 60000) throw new CoreError('INVALID_CONFIG', 'The proactive preparation timeout must be 100–60000 ms.')
     this.now = options.now ?? Date.now
   }
+
+  configureBackground(background: BackgroundBudget) { this.background = background }
 
   async rules(): Promise<{ revision: number; rules: ProactiveRule[] }> {
     const stored = await this.storage.transaction(this.instanceId, tx => tx.get<StoredRules>('proactive-rule', ruleKey))
@@ -252,9 +321,19 @@ export class Proactive {
     return this.storage.transaction(this.instanceId, async tx => {
       let cursor = prefix
       for (;;) {
-        const page = await tx.scan('proactive-candidate', { limit: 100, after: cursor })
+        const page = await tx.scan<PendingCandidate>('proactive-candidate', { limit: 100, after: cursor })
         const items = page.items.filter(item => item.id.startsWith(prefix))
-        for (const item of items) await tx.remove('proactive-candidate', item.id)
+        for (const item of items) {
+          await tx.remove('proactive-candidate', item.id)
+          const { eventId, budgetResume } = item.value.candidate
+          if (!budgetResume) continue
+          const run = await tx.get<ProactiveRun>('proactive-run', budgetResume.runId)
+          if (run?.eventId !== eventId || run.state !== 'budget-exhausted' || !run.budgetWait?.queued
+            || run.budgetWait.revision !== budgetResume.revision) continue
+          const stopped: ProactiveRun = { ...run, state: 'stopped', reason: 'SOURCE_STOPPED' }
+          delete stopped.budgetWait
+          await tx.replace('proactive-run', run.id, stopped)
+        }
         if (!page.cursor || !page.cursor.startsWith(prefix)) return
         cursor = page.cursor
       }
@@ -276,7 +355,9 @@ export class Proactive {
       const next = { paused: command.paused, revision: (current?.revision ?? 1) + 1 }
       if (!await tx.replace('proactive-control', controlKey, next)) await tx.insert('proactive-control', controlKey, next)
       if (command.paused) for (const run of await this.scanRuns(tx, runsPrefix)) {
-        if (run.state === 'running') await tx.replace('proactive-run', run.id, { ...run, state: 'suppressed', reason: 'PROACTIVE_PAUSED' })
+        if (run.state === 'running' || run.state === 'budget-exhausted' && run.budgetWait) {
+          await tx.replace('proactive-run', run.id, { ...run, state: 'suppressed', reason: 'PROACTIVE_PAUSED' })
+        }
       }
       await tx.insert('work-command', key, { fingerprint, control: next })
       return next
@@ -294,7 +375,7 @@ export class Proactive {
     if ((current?.revision ?? 1) !== expectedRevision) throw new CoreError('CONFIG_REVISION_CONFLICT', 'The proactive rules changed after this update was prepared.')
     const next: StoredRules = { revision: (current?.revision ?? 1) + 1, rules: structuredClone(rules), updatedAt: this.now() }
     for (const run of await this.scanRuns(transaction, runsPrefix)) {
-      if (run.state === 'running' || run.state === 'prepared') {
+      if (run.state === 'running' || run.state === 'prepared' || run.state === 'budget-exhausted' && run.budgetWait) {
         await transaction.replace('proactive-run', run.id, { ...run, state: 'suppressed', reason: 'RULE_CHANGED' })
       }
     }
@@ -321,7 +402,19 @@ export class Proactive {
   }
 
   private async preparationBlocked(tx: AsyncTx, run: ProactiveRun, candidate: ProactiveCandidate, rules: StoredRules) {
-    if (!run.incidentId) return this.blockedReason(tx, candidate)
+    if (!run.incidentId) {
+      if (!run.budgetRevision && !run.budgetWait) return this.blockedReason(tx, candidate)
+      try {
+        const event = await currentProactiveSource(tx, run)
+        if (this.options.sourceAvailable && !this.options.sourceAvailable(run.sourceInstanceId, event.source.actorId)) return 'SOURCE_STOPPED'
+        if (await ownedByOtherWork(tx, event.id, run.id)) return 'WORK_ALREADY_OWNED'
+        await this.options.authorizeWork?.(tx, run, event)
+        return await this.guard?.(tx, candidate)
+      } catch (error) {
+        if (proactiveSourceDenied(error)) return error.code
+        throw error
+      }
+    }
     if (run.eventId !== candidate.eventId || run.sourceInstanceId !== candidate.sourceInstanceId) return 'SOURCE_NOT_CURRENT'
     if (await isExecutionPaused(tx, { background: true })) return 'PROCESSING_PAUSED'
     for await (const current of incidentSources(tx, run, rules, this.options)) {
@@ -333,7 +426,95 @@ export class Proactive {
     return 'SOURCE_NOT_AUTHORIZED'
   }
 
-  async evaluate(candidate: ProactiveCandidate, revisionOverride?: number, controlRevision?: number): Promise<ProactiveRun[]> {
+  private async resumeCandidate(tx: AsyncTx, run: ProactiveRun, rules: StoredRules) {
+    const rule = rules.rules.find(item => item.id === run.ruleId)
+    if (!rule?.enabled || rule.mode !== run.mode || rules.revision !== run.ruleRevision || run.mode === 'observe'
+      || run.cleanedAt !== undefined || !run.isolatedDirectory || this.expired(run, this.now())) return
+    const control = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)
+    const processing = this.pauseSourceInstanceId ? await tx.get<{ paused: boolean; revision: number }>('processing-state',
+      JSON.stringify(['processing-state', this.pauseSourceInstanceId])) : undefined
+    if (control?.paused || (control?.revision ?? 1) !== run.controlRevision || processing?.paused
+      || (processing?.revision ?? 0) !== run.processingRevision || await isExecutionPaused(tx, { background: true })) return
+    const candidate = await recordedCandidate(tx, run)
+    if (!candidate || !matches(rule, candidate) || await this.preparationBlocked(tx, run, candidate, rules)) return
+    if (run.directoryIdentity) {
+      const directory = await this.checkedDirectory(run)
+      if (run.artifacts?.length) await this.verifyArtifacts(directory, run.artifacts, rule.budget.maxArtifactBytes ?? 5 * 1024 * 1024)
+    }
+    return candidate
+  }
+
+  async revalidateBudgetIn(tx: AsyncTx, checkpoint: BackgroundCheckpoint): Promise<boolean> {
+    if (!this.background || tx.instanceId !== this.instanceId || checkpoint.instanceId !== this.instanceId || checkpoint.ticketId
+      || checkpoint.state !== 'waiting' || !checkpoint.runId || checkpoint.stage === 'classification') return false
+    const run = await tx.get<ProactiveRun>('proactive-run', checkpoint.runId)
+    if (!run || run.instanceId !== this.instanceId || run.id !== checkpoint.runId || run.id !== runIdFor(run.ruleId, run.eventId)
+      || checkpoint.sourceInstanceId !== run.sourceInstanceId || checkpoint.ruleId !== run.ruleId
+      || checkpoint.ruleRevision !== run.ruleRevision || checkpoint.controlRevision !== run.controlRevision
+      || checkpoint.eventIds?.length !== 1 || checkpoint.eventIds[0] !== run.eventId) return false
+    const task = proactiveBudgetTask(run, checkpoint.stage)
+    if (task.id !== checkpoint.id || task.purpose !== checkpoint.purpose || await isExecutionPaused(tx, { background: true })) return false
+    try {
+      if (checkpoint.stage === 'execution') {
+        const record = await tx.get<ProactiveWorkRecord>('proactive-work', run.id)
+        if (!record || record.runId !== run.id || record.eventId !== run.eventId || record.sourceInstanceId !== run.sourceInstanceId
+          || record.ruleId !== run.ruleId || record.ruleRevision !== run.ruleRevision) return false
+        // The Router may have established the Ticket before the final acknowledgement request was denied.
+        const established = record.status === 'accepted' && record.ticketId
+        if (!established && (!this.onPrepared || record.status !== 'routing' || record.ticketId
+          || record.waitingRevision !== checkpoint.revision)) return false
+        await this.assertPreparedIn(tx, run.id)
+        return true
+      }
+      if (!this.prepare || run.state !== 'budget-exhausted' || run.budgetWait?.revision !== checkpoint.revision
+        || run.budgetWait.queued) return false
+      const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
+      if (!rules || !await this.resumeCandidate(tx, run, rules)) return false
+      const others = (await this.scanRuns(tx, runPrefix(run.ruleId))).filter(item => item.id !== run.id)
+      const active = others.filter(preparationActive)
+      const cooldown = run.budgetSnapshot?.cooldownMs ?? 0
+      return active.length < (run.budgetSnapshot?.maxConcurrent ?? 1)
+        && !others.some(item => item.isolatedDirectory && item.createdAt > this.now() - cooldown)
+    } catch (error) {
+      if (reviewRequired(error)) return false
+      throw error
+    }
+  }
+
+  /** Called after revalidation in the same claim transaction. Only the normal queue consumers may start a model. */
+  async resumeBudgetIn(tx: AsyncTx, checkpoint: BackgroundCheckpoint): Promise<void> {
+    if (!checkpoint.runId || tx.instanceId !== this.instanceId || checkpoint.instanceId !== this.instanceId) {
+      throw new CoreError('IDENTITY_CONFLICT', 'The proactive checkpoint belongs to another run.')
+    }
+    const run = await tx.get<ProactiveRun>('proactive-run', checkpoint.runId)
+    if (!run) throw new CoreError('INCOMPLETE_STATE', 'The proactive checkpoint has no run.')
+    if (checkpoint.stage === 'execution') {
+      const record = await tx.get<ProactiveWorkRecord>('proactive-work', run.id)
+      if (record?.status === 'accepted' && record.ticketId) return
+      if (record?.status !== 'routing' || record.waitingRevision !== checkpoint.revision || !this.onPrepared) {
+        throw new CoreError('PROACTIVE_REVOKED', 'The proactive routing checkpoint changed.')
+      }
+      delete record.waitingRevision
+      delete record.reason
+      record.budgetRevision = checkpoint.revision
+      await tx.replace('proactive-work', run.id, record)
+      await this.onPrepared(tx, run)
+      return
+    }
+    const candidate = await recordedCandidate(tx, run)
+    if (!candidate || checkpoint.stage !== 'preparation' || run.state !== 'budget-exhausted'
+      || run.budgetWait?.revision !== checkpoint.revision || run.budgetWait.queued) {
+      throw new CoreError('PROACTIVE_REVOKED', 'The proactive preparation checkpoint changed.')
+    }
+    const queue = run.scheduleActorId ? this.pauseSourceInstanceId ?? 'product-desktop' : run.sourceInstanceId
+    const id = `${pendingPrefix(queue)}budget:${metric(run.id)}:${checkpoint.revision}`
+    const budgetResume = { runId: run.id, revision: checkpoint.revision }
+    await tx.insert('proactive-candidate', id, { id, candidate: { ...candidate, budgetResume },
+      ruleRevision: run.ruleRevision, controlRevision: run.controlRevision! } satisfies PendingCandidate)
+    await tx.replace('proactive-run', run.id, { ...run, budgetWait: { revision: checkpoint.revision, queued: true } })
+  }
+
+  async evaluate(candidate: PendingCandidate['candidate'], revisionOverride?: number, controlRevision?: number): Promise<ProactiveRun[]> {
     if (typeof candidate.authorId !== 'string' || !candidate.authorId) throw new CoreError('INVALID_INPUT', 'A proactive candidate needs an author ID.')
     const configured = await this.rules()
     if (revisionOverride !== undefined && revisionOverride !== configured.revision) return []
@@ -342,10 +523,35 @@ export class Proactive {
     const runs: ProactiveRun[] = []
     for (const rule of configured.rules) {
       if (!matches(rule, candidate)) continue
+      const resume = candidate.budgetResume
+      const id = runIdFor(rule.id, candidate.eventId)
+      if (resume && resume.runId !== id) continue
       const reserved = await this.storage.transaction(this.instanceId, async tx => {
-        const id = runIdFor(rule.id, candidate.eventId)
         const replay = await tx.get<ProactiveRun>('proactive-run', id)
+        if (resume && this.background && replay?.state === 'budget-exhausted' && replay.budgetWait?.queued
+          && replay.budgetWait.revision === resume.revision) {
+          const check = replay.summary ? undefined : await this.background.checkIn(tx, proactiveBudgetTask(replay, 'preparation'))
+          let run: ProactiveRun = { ...replay, state: 'running', budgetRevision: resume.revision }
+          delete run.budgetWait
+          delete run.reason
+          if (check?.state === 'waiting') run = waitForBudget(run, check.checkpoint!)
+          else {
+            const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
+            const current = rules && await this.resumeCandidate(tx, replay, rules).catch(error => {
+              if (!reviewRequired(error)) throw error
+            })
+            if (!current || current.text !== candidate.text || current.sourceInstanceId !== candidate.sourceInstanceId
+              || current.threadId !== candidate.threadId || current.objectId !== candidate.objectId || current.authorId !== candidate.authorId
+              || current.authorKind !== candidate.authorKind || current.addressing !== candidate.addressing
+              || current.scheduleActorId !== candidate.scheduleActorId || current.sourceGrant !== candidate.sourceGrant) {
+              run = { ...run, state: 'suppressed', reason: 'PROACTIVE_REVOKED' }
+            }
+          }
+          await tx.replace('proactive-run', id, run)
+          return { run, remaining: (run.budgetSnapshot?.remainingRuns ?? 0) + 1 }
+        }
         if (replay) return { replay: await incidentRunView(tx, replay, this.options) }
+        if (resume) throw new CoreError('INCOMPLETE_STATE', 'The proactive resume reservation is missing.')
         const control = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)
         const processing = this.pauseSourceInstanceId ? await tx.get<{ paused: boolean; revision: number }>('processing-state',
           JSON.stringify(['processing-state', this.pauseSourceInstanceId])) : undefined
@@ -395,8 +601,10 @@ export class Proactive {
             budgetSnapshot: { ...rule.budget, usedRuns: used, remainingRuns: 0 },
             reason: `${used}/${rule.budget.maxRuns} runs used in the declared window.` }) }
         }
-        return { run: await this.insert(tx, { ...base, state: 'running', isolatedDirectory: this.isolatedDirectory(rule.id, candidate.eventId),
-          budgetSnapshot: { ...rule.budget, usedRuns: used + 1, remainingRuns: rule.budget.maxRuns - used - 1 } }),
+        const run: ProactiveRun = { ...base, isolatedDirectory: this.isolatedDirectory(rule.id, candidate.eventId),
+          budgetSnapshot: { ...rule.budget, usedRuns: used + 1, remainingRuns: rule.budget.maxRuns - used - 1 } }
+        const check = this.prepare && await this.background?.checkIn(tx, proactiveBudgetTask(run, 'preparation'))
+        return { run: await this.insert(tx, check?.state === 'waiting' ? waitForBudget(run, check.checkpoint!) : run),
           remaining: rule.budget.maxRuns - used }
       })
       if ('replay' in reserved) { runs.push(reserved.replay!); continue }
@@ -409,13 +617,23 @@ export class Proactive {
       else {
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
-          await this.createDirectory(base)
+          if (base.directoryIdentity) await this.checkedDirectory(base)
+          else await this.createDirectory(base)
           await this.assertCurrent(candidate, revision, base.id)
           controller.signal.throwIfAborted()
+          const prepare = this.prepare
+          const operation = () => prepare({ runId: base.id, ruleRevision: revision, rule,
+            candidate: base.incidentId ? { ...candidate, text: base.text } : candidate,
+            ...(base.incidentId ? { incidentId: base.incidentId } : {}), isolatedDirectory: base.isolatedDirectory!,
+            remainingRuns: reserved.remaining!, ...(resume ? { resume: { revision: resume.revision,
+              modelSteps: base.modelSteps ?? 0, writtenBytes: base.writtenBytes ?? 0 } } : {}),
+            ...(this.background ? { saveProgress: (bytes: number, report?: ProactivePreparation) =>
+              this.saveProgress(base, bytes, controller.signal, report) } : {}) }, controller.signal)
+          const background = this.background
+          // A sealed tool receipt is durable even when the model could not afford its final acknowledgement.
+          const saved = base.summary ? { ...base, summary: base.summary } : undefined
           const prepared = await Promise.race([
-            this.prepare({ runId: base.id, ruleRevision: revision, rule, candidate: base.incidentId ? { ...candidate, text: base.text } : candidate,
-              ...(base.incidentId ? { incidentId: base.incidentId } : {}), isolatedDirectory: base.isolatedDirectory!,
-              remainingRuns: reserved.remaining! }, controller.signal),
+            saved ?? (background ? background.run(proactiveBudgetTask(base, 'preparation'), operation) : operation()),
             new Promise<undefined>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(undefined) }, this.timeoutMs) }),
           ])
           if (!prepared?.summary?.trim()) final = { ...base, state: 'silent', reason: controller.signal.aborted ? 'PREPARATION_TIMED_OUT' : 'NO_USEFUL_RESULT' }
@@ -432,13 +650,19 @@ export class Proactive {
               ...(prepared.modelSteps === undefined ? {} : { modelSteps: prepared.modelSteps }), ...(artifacts ? { artifacts } : {}) }
           }
         } catch (error) {
-          final = { ...base, state: 'failed', reason: error instanceof CoreError ? error.code : 'PREPARATION_FAILED' }
+          if (this.background && proactiveBudgetDenied(error)) {
+            // NativeSessions counts the rejected request as a step, although it was never dispatched.
+            const completed = Math.max(0, (error.stepCount ?? 1) - 1)
+            final = { ...base, state: 'budget-exhausted', reason: error.code, modelSteps: (base.modelSteps ?? 0) + completed }
+          } else final = { ...base, state: 'failed', reason: error instanceof CoreError ? error.code : 'PREPARATION_FAILED' }
         } finally { if (timer) clearTimeout(timer) }
       }
-      this.controllers.delete(base.id)
+      if (this.controllers.get(base.id) === controller) this.controllers.delete(base.id)
       const settled = await this.storage.transaction(this.instanceId, async tx => {
         const current = await tx.get<ProactiveRun>('proactive-run', base.id)
-        if (!current || current.state !== 'running') return incidentRunView(tx, current ?? final, this.options)
+        if (!current || current.state !== 'running' || current.budgetRevision !== base.budgetRevision) {
+          return incidentRunView(tx, current ?? final, this.options)
+        }
         const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
         const control = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)
         const processing = this.pauseSourceInstanceId ? await tx.get<{ paused: boolean; revision: number }>('processing-state',
@@ -446,8 +670,13 @@ export class Proactive {
         const blocked = control?.paused || processing?.paused ? 'PROCESSING_PAUSED'
           : (control?.revision ?? 1) !== base.controlRevision || (processing?.revision ?? 0) !== base.processingRevision
             ? 'CONTROL_CHANGED' : rules?.revision !== base.ruleRevision ? 'RULE_CHANGED' : await this.preparationBlocked(tx, base, candidate, rules)
-        const result: ProactiveRun = blocked ? { ...base, state: 'suppressed', reason: blocked } : final
-        result.expiresAt = this.now() + (rule.budget.retentionMs ?? defaultRetentionMs)
+        let result: ProactiveRun = blocked ? { ...base, state: 'suppressed', reason: blocked } : final
+        if (result.state === 'budget-exhausted' && this.background) {
+          const check = await this.background.checkIn(tx, proactiveBudgetTask(result, 'preparation'))
+          result = check.state === 'waiting' ? waitForBudget(result, check.checkpoint!) : { ...result, state: 'failed' }
+        }
+        result.expiresAt = result.budgetWait ? base.expiresAt ?? base.createdAt + (rule.budget.retentionMs ?? defaultRetentionMs)
+          : this.now() + (rule.budget.retentionMs ?? defaultRetentionMs)
         if (result.state === 'prepared' && result.mode === 'execute') {
           try {
             const { fingerprint } = await this.authorizeIn(tx, result, rule, configured)
@@ -472,6 +701,35 @@ export class Proactive {
     return runs
   }
 
+  private async saveProgress(run: ProactiveRun, bytes: number, signal: AbortSignal, report?: ProactivePreparation) {
+    signal.throwIfAborted()
+    const maximum = run.budgetSnapshot?.maxArtifactBytes ?? 5 * 1024 * 1024
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > maximum) throw new CoreError('ARTIFACT_BUDGET', 'Invalid write progress.')
+    if (report && (!report.summary?.trim() || Buffer.byteLength(report.summary) > 4096
+      || report.evidence !== undefined && Buffer.byteLength(report.evidence) > 4096)) {
+      throw new CoreError('INVALID_INPUT', 'The saved preparation requires a bounded summary and evidence.')
+    }
+    const artifacts = report && await this.verifyArtifacts(await this.checkedDirectory(run), report.artifacts ?? [], maximum)
+    const progress = { writtenBytes: bytes, ...(report ? { summary: report.summary } : {}),
+      ...(report?.evidence ? { evidence: report.evidence } : {}), ...(artifacts ? { artifacts } : {}) }
+    await this.storage.transaction(this.instanceId, async tx => {
+      signal.throwIfAborted()
+      const current = await tx.get<ProactiveRun>('proactive-run', run.id)
+      if (current?.state !== 'running' || current.budgetRevision !== run.budgetRevision
+        || current.directoryIdentity !== run.directoryIdentity || current.summary) {
+        throw new CoreError('PREPARATION_STOPPED', 'This preparation is no longer accepting progress.')
+      }
+      await tx.replace('proactive-run', run.id, { ...current, ...progress })
+    })
+    Object.assign(run, progress)
+    const task = this.background?.current
+    if (task?.runId === run.id && task.stage === 'preparation') {
+      const updated = proactiveBudgetTask(run, 'preparation')
+      task.evidence = updated.evidence
+      task.nextStep = updated.nextStep
+    }
+  }
+
   private async reservationUsage(tx: AsyncTx, rule: ProactiveRule, candidate: ProactiveCandidate, now: number, incidentId?: string) {
     if (candidate.addressing === 'ambient') return { used: 0, reason: 'AMBIENT' }
     const { windowMs, cooldownMs = 0, maxConcurrent = 1 } = rule.budget
@@ -484,7 +742,9 @@ export class Proactive {
       !run.incidentId && run.sourceInstanceId === candidate.sourceInstanceId && run.threadId === candidate.threadId && run.text === candidate.text)) {
       return { used, reason: 'REPEATED_ECHO' }
     }
-    if (charged.filter(run => run.state === 'running').length >= maxConcurrent) return { used, reason: 'CONCURRENCY_LIMIT' }
+    if (charged.filter(preparationActive).length >= maxConcurrent) {
+      return { used, reason: 'CONCURRENCY_LIMIT' }
+    }
     if (cooldownMs && charged.some(run => run.createdAt > now - cooldownMs)) return { used, reason: 'COOLDOWN' }
     return { used }
   }
@@ -762,8 +1022,20 @@ export class Proactive {
   async recoverInterrupted(): Promise<number> {
     return this.storage.transaction(this.instanceId, async tx => {
       let recovered = 0
+      const waiting = new Set((await this.background?.listIn(tx) ?? [])
+        .filter(item => item.stage === 'preparation' && item.state === 'waiting').map(item => item.id))
       for (const run of await this.scanRuns(tx, runsPrefix)) {
         if (run.state !== 'running') continue
+        // A denial can commit before the interrupted preparation catches it. Never manufacture a retry for a lost result.
+        const task = proactiveBudgetTask(run, 'preparation')
+        if (this.background && waiting.has(task.id)) {
+          const { checkpoint } = await this.background.checkIn(tx, task)
+          if (checkpoint?.state === 'waiting' && checkpoint.estimate) {
+            await tx.replace('proactive-run', run.id, waitForBudget(run, checkpoint))
+            recovered++
+            continue
+          }
+        }
         await tx.replace('proactive-run', run.id, { ...run, state: 'failed', reason: 'HOST_RESTART' })
         recovered++
       }
@@ -811,7 +1083,9 @@ export class Proactive {
       const current = await tx.get<ProactiveRun>('proactive-run', prior?.runId ?? command.runId)
       if (!current) throw new CoreError('NOT_FOUND', 'The preparation does not exist.')
       if (!prior) await tx.insert('work-command', key, { fingerprint, runId: command.runId })
-      if (current.state !== 'running' && current.state !== 'prepared') return incidentRunView(tx, current, this.options)
+      if (current.state !== 'running' && current.state !== 'prepared' && !(current.state === 'budget-exhausted' && current.budgetWait)) {
+        return incidentRunView(tx, current, this.options)
+      }
       const stopped: ProactiveRun = { ...current, state: 'stopped', reason: command.reason }
       await tx.replace('proactive-run', current.id, stopped)
       return incidentRunView(tx, stopped, this.options)
@@ -820,10 +1094,10 @@ export class Proactive {
     return run
   }
 
-  async assertCurrent(candidate: ProactiveCandidate, ruleRevision: number, runId: string) {
+  async assertCurrent(candidate: PendingCandidate['candidate'], ruleRevision: number, runId: string) {
     const blocked = await this.storage.transaction(this.instanceId, async tx => {
       const run = await tx.get<ProactiveRun>('proactive-run', runId)
-      if (run?.state !== 'running') return 'PREPARATION_STOPPED'
+      if (run?.state !== 'running' || run.budgetRevision !== candidate.budgetResume?.revision) return 'PREPARATION_STOPPED'
       const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
       if (rules?.revision !== ruleRevision || run.ruleRevision !== ruleRevision) return 'RULE_CHANGED'
       const control = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)

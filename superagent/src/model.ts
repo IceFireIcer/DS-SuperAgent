@@ -48,7 +48,8 @@ export interface IntakePolicy {
   allowedBotActorIds: string[]
   selfActorIds?: string[]
   rules: IntakeRule[]
-  assess?: (events: Record<string, unknown>[], signal: AbortSignal, onDelivered: () => Promise<void>) => Promise<IntakeAssessment[]>
+  assess?: (events: Record<string, unknown>[], signal: AbortSignal, onDelivered: () => Promise<void>,
+    revalidate?: () => Promise<void>) => Promise<IntakeAssessment[]>
 }
 
 export interface SubmitRequest {
@@ -106,7 +107,7 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'work-checkpoint', 'usage-budget',
   'execution-pause',
   'proactive-incident', 'proactive-evidence', 'operation-receipt',
-  'context-observation',
+  'background-budget', 'context-observation',
   'workspace-registry', 'operation-policy', 'auxiliary-model', 'auxiliary-usage', 'context-evidence', 'product-remote-environment', 'product-remote-environment-command',
   'resource-credential', 'resource-command', 'resource-request', 'resource-vault-intent', 'resource-rotation-intent', 'product-attachment',
     'browser-resource', 'browser-command', 'browser-grant', 'browser-lease', 'browser-operation', 'browser-control',

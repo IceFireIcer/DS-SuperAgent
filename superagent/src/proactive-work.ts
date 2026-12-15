@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
+import type { BackgroundBudget, BackgroundTask } from './background-budget.js'
 import { LocalEnvironment } from './local-environment.js'
 import { assertReferenceShape } from './environment-assets.js'
 import { CoreError, type Work } from './model.js'
 import type { Engine } from './engine.js'
 import type { NativeSessions, SessionTokenUsage } from './native-sessions.js'
-import type { ProactiveRule, ProactiveRun } from './proactive.js'
+import { proactiveBudgetDenied, proactiveBudgetTask, type ProactiveRule, type ProactiveRun } from './proactive.js'
+import { proactiveSourceDenied } from './proactive-incidents.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { Assignment } from './execution.js'
 
@@ -20,6 +22,8 @@ export interface ProactiveWorkRecord {
   status: 'routing' | 'accepted' | 'declined' | 'suppressed' | 'unknown'
   ticketId?: string
   routerSteps?: number
+  waitingRevision?: number
+  budgetRevision?: number
   reason?: string
   updatedAt: number
 }
@@ -114,20 +118,30 @@ function canStop(run: ProactiveRun, ticket: Work['ticket'] | undefined, recordSt
     && (!ticket || ticket.state === 'open' && ticket.constraint?.kind !== 'stopped')
 }
 
+function routingRevoked(error: unknown): error is CoreError {
+  return error instanceof CoreError && (error.code === 'PROACTIVE_PAUSED'
+    || proactiveSourceDenied(error) && error.code !== 'SOURCE_STOPPED' && error.code !== 'WORK_ALREADY_OWNED')
+}
+
 /** The trusted Host owns routing; a model can only accept or decline the already bounded standing rule. */
 export class ProactiveWork {
   private readonly environments = new Map<string, LocalEnvironment>()
+  private readonly routing = new Map<string, Promise<void>>()
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly engine: Engine,
-    private readonly sessions: NativeSessions, private readonly actorId: string) {}
+    private readonly sessions: NativeSessions, private readonly actorId: string, private readonly background?: BackgroundBudget) {}
 
   async enqueue(tx: AsyncTx, run: ProactiveRun) {
     const existing = await tx.get<ProactiveWorkRecord>('proactive-work', run.id)
-    if (existing) return
-    const record: ProactiveWorkRecord = { runId: run.id, sourceInstanceId: run.sourceInstanceId, eventId: run.eventId,
-      ruleId: run.ruleId, ruleRevision: run.ruleRevision, routerSessionId: `proactive-router-${digest(run.id)}`,
-      status: 'routing', updatedAt: Date.now() }
-    await tx.insert('proactive-work', run.id, record)
-    await this.engine.effects.enqueue(tx, { key: `proactive:${run.id}`, stream: 'notice', scope: 'router',
+    if (existing) {
+      if (existing.status !== 'routing' || !existing.budgetRevision || existing.waitingRevision || existing.ticketId) return
+    } else {
+      const record: ProactiveWorkRecord = { runId: run.id, sourceInstanceId: run.sourceInstanceId, eventId: run.eventId,
+        ruleId: run.ruleId, ruleRevision: run.ruleRevision, routerSessionId: `proactive-router-${digest(run.id)}`,
+        status: 'routing', updatedAt: Date.now() }
+      await tx.insert('proactive-work', run.id, record)
+    }
+    const key = existing ? `proactive:${run.id}:budget:${existing.budgetRevision}` : `proactive:${run.id}`
+    await this.engine.effects.enqueue(tx, { key, stream: 'notice', scope: 'router',
       payload: { type: 'proactive-work', runId: run.id } })
   }
 
@@ -150,12 +164,23 @@ export class ProactiveWork {
   }
 
   async recover() {
+    const waiting = this.background && await this.storage.transaction(this.instanceId, tx => this.background!.listIn(tx))
+    const denied = new Set(waiting?.filter(item => item.stage === 'execution' && item.state === 'waiting').map(item => item.id))
     let after: string | undefined
     for (;;) {
       const batch = await this.storage.transaction(this.instanceId, tx => tx.scan<ProactiveWorkRecord>('proactive-work', {
         limit: 100, ...(after ? { after } : {}),
       }))
-      for (const { value } of batch.items) if (value.ticketId) {
+      for (const { value } of batch.items) {
+        if (!value.ticketId) {
+          if (denied.size && value.status === 'routing' && !value.waitingRevision) {
+            const run = await this.storage.transaction(this.instanceId, tx => tx.get<ProactiveRun>('proactive-run', value.runId))
+            if (!run) continue
+            const task = proactiveBudgetTask(run, 'execution')
+            if (denied.has(task.id)) await this.holdRouting(value, task, true)
+          }
+          continue
+        }
         const ticket = await this.engine.getTicket(value.ticketId)
         if (!ticket || ticket.ticket.state !== 'open' || ticket.ticket.constraint?.kind === 'stopped' || ticket.intent.state === 'ready') continue
         const run = await this.engine.getProactiveRun(value.runId)
@@ -188,15 +213,57 @@ export class ProactiveWork {
       await this.engine.retryExecutionTarget({ commandId: `proactive-bind:${runId}`, ticketId: record.ticketId })
       return
     }
-    if (!record || record.status !== 'routing') return
-    let run: ProactiveRun
-    try { ({ run } = await this.engine.assertProactiveWorkCurrent(runId)) }
+    if (!record || record.status !== 'routing' || record.waitingRevision) return
+    const key = `${runId}:${record.budgetRevision ?? 0}`
+    const active = this.routing.get(key)
+    if (active) return active
+    const routing = this.decide(record, signal).finally(() => this.routing.delete(key))
+    this.routing.set(key, routing)
+    return routing
+  }
+
+  private async holdRouting(record: ProactiveWorkRecord, task: BackgroundTask, orphan: boolean, steps?: number) {
+    const background = this.background
+    if (!background) return false
+    return this.storage.transaction(this.instanceId, async tx => {
+      const current = await tx.get<ProactiveWorkRecord>('proactive-work', record.runId)
+      if (current?.status !== 'routing' || current.budgetRevision !== record.budgetRevision || current.waitingRevision) return true
+      // A persisted turn is retryable only if its reservation actually failed before dispatch.
+      if (orphan && !(await background.listIn(tx)).some(item => item.id === task.id && item.state === 'waiting')) return false
+      const { checkpoint } = await background.checkIn(tx, task)
+      if (checkpoint?.state !== 'waiting' || orphan && !checkpoint.estimate) return false
+      await tx.replace('proactive-work', record.runId, { ...current, updatedAt: Date.now(), waitingRevision: checkpoint.revision,
+        reason: checkpoint.reason === 'price' ? 'USAGE_PRICE_UNKNOWN' : 'USAGE_BUDGET_EXCEEDED',
+        ...(steps === undefined ? {} : { routerSteps: steps }) })
+      return true
+    })
+  }
+
+  private async decide(record: ProactiveWorkRecord, signal: AbortSignal) {
+    const { runId } = record
+    let run: ProactiveRun, reservation: ProactiveRun
+    try { ({ run, reservation } = await this.engine.assertProactiveWorkCurrent(runId)) }
     catch (error) {
-      if (error instanceof CoreError && ['PROACTIVE_REVOKED', 'PROACTIVE_PAUSED', 'SOURCE_NOT_CURRENT', 'SOURCE_NOT_AUTHORIZED'].includes(error.code)) {
+      if (routingRevoked(error)) {
         await this.finish(runId, 'suppressed', error.code)
         return
       }
       throw error
+    }
+    const priorUsage = record.budgetRevision ? await this.sessions.readUsage(record.routerSessionId) : undefined
+    const completed = Math.max(record.routerSteps ?? 0, priorUsage?.calls ?? 0)
+    const task = proactiveBudgetTask(reservation, 'execution', completed)
+    const suffix = record.budgetRevision ? `:budget:${record.budgetRevision}` : ''
+    const messageId = `proactive-decision:${digest(run.id)}${suffix}`
+    const orphan = (await this.sessions.hasMessage(record.routerSessionId, messageId)).found
+    if (await this.holdRouting(record, task, orphan)) return
+    if (orphan) {
+      await this.finish(runId, 'unknown', 'ROUTER_RESULT_UNKNOWN')
+      return
+    }
+    if (completed >= 2) {
+      await this.finish(runId, 'declined', 'STEP_BUDGET', completed)
+      return
     }
     let environment: LocalEnvironment
     try { environment = await this.environment(run) }
@@ -207,17 +274,13 @@ export class ProactiveWork {
       }
       throw error
     }
-    const messageId = `proactive-decision:${digest(run.id)}`
-    // An orphaned persisted Router turn may have called a tool before its receipt was known. Keep it unknown.
-    if ((await this.sessions.hasMessage(record.routerSessionId, messageId)).found) {
-      await this.finish(runId, 'unknown', 'ROUTER_RESULT_UNKNOWN')
-      return
-    }
     const configuration = await this.engine.getRoleConfig()
     let accepted = false
     try {
-      const result = await this.sessions.run({ role: 'router', sessionId: record.routerSessionId, messageId,
-        profile: structuredClone(configuration.roles.router), signal, stepBudget: 2,
+      const decide = () => this.sessions.run({ role: 'router', sessionId: record.routerSessionId, messageId,
+        usageScope: { lane: 'background', purpose: 'planning' },
+        profile: structuredClone(configuration.roles.router), signal, stepBudget: 2 - completed,
+        revalidate: async () => { await this.engine.assertProactiveWorkCurrent(runId) },
         onBeforeModel: async () => {
           await this.engine.assertProactiveWorkCurrent(runId)
           await this.engine.recordProactiveRouterUse(record.routerSessionId, configuration)
@@ -228,22 +291,36 @@ export class ProactiveWork {
             callSignal.throwIfAborted()
             const receipt = await this.engine.admitProactiveWork(runId, environment)
             accepted = true
+            const active = this.background?.current
+            if (active?.runId === runId) {
+              active.evidence = [...active.evidence, 'The Ticket was established and its receipt was saved.']
+              active.nextStep = 'Confirm the existing Ticket receipt without opening another Ticket.'
+            }
             await this.engine.retryExecutionTarget({ commandId: `proactive-bind:${runId}`, ticketId: receipt.ticketId })
             return JSON.stringify({ ticketId: receipt.ticketId, state: 'pending', result: 'Worker must verify its own work.' })
           } }],
       })
-      if (!accepted) await this.finish(runId, 'declined', 'ROUTER_DECLINED', result.stepCount)
-      else await this.recordSteps(runId, result.stepCount)
+      const result = await (this.background ? this.background.run(task, decide) : decide())
+      if (!accepted) await this.finish(runId, 'declined', 'ROUTER_DECLINED', completed + result.stepCount)
+      else await this.recordSteps(runId, completed + result.stepCount)
     } catch (error) {
       const current = await this.storage.transaction(this.instanceId, tx => tx.get<ProactiveWorkRecord>('proactive-work', runId))
+      if (this.background && proactiveBudgetDenied(error)) {
+        const steps = completed + Math.max(0, (error.stepCount ?? 1) - 1)
+        if (current?.status === 'accepted') {
+          await this.recordSteps(runId, steps)
+          return
+        }
+        if (await this.holdRouting(record, task, false, steps)) return
+      }
       if (current?.status === 'accepted') {
-        if (error instanceof CoreError && ['PROACTIVE_REVOKED', 'PROACTIVE_PAUSED', 'SOURCE_NOT_CURRENT', 'SOURCE_NOT_AUTHORIZED'].includes(error.code)) {
+        if (routingRevoked(error)) {
           await this.engine.stopTicket({ commandId: `proactive-route-revoked:${runId}`, ticketId: current.ticketId!, reason: error.code })
           return
         }
         throw error
       }
-      if (error instanceof CoreError && ['PROACTIVE_REVOKED', 'PROACTIVE_PAUSED', 'SOURCE_NOT_CURRENT', 'SOURCE_NOT_AUTHORIZED'].includes(error.code)) {
+      if (routingRevoked(error)) {
         await this.finish(runId, 'suppressed', error.code)
         return
       }

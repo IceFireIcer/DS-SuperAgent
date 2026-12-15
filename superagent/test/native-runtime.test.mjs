@@ -131,6 +131,34 @@ test('an inferred source batch is evaluated by one native DSH Router Session', {
   assert.deepEqual(routerRequests[0].tools.map(tool => tool.name), ['record_batch_assessment'])
 })
 
+for (const code of ['SOURCE_STOPPED', 'EVAL_PAUSED']) {
+  test(`a recorded Router assessment survives ${code} before its follow-up request`, { timeout: 15000 }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), '.dsh-test-review-stop-'))
+    let native, runtime
+    t.after(async () => { await runtime?.close(); await native?.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
+    const decision = { eventId: 'candidate', outcome: 'accept', reason: 'The check needs a fix.' }
+    let requests = 0, deliveries = 0, recorded = false, blocked = false
+    native = await nativeContext(directory, options => {
+      requests++
+      if (completedToolCount(options)) return textResponse('Assessment recorded.')
+      return toolResponse('record_batch_assessment', { results: JSON.stringify([decision]) })
+    })
+    native.on('session/event', (_session, event) => {
+      if (event.type === 'tool/result') recorded = true
+    })
+    runtime = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+    const results = await runtime.assessSourceBatch([{ eventId: decision.eventId, text: 'Review the check.' }],
+      new AbortController().signal, async () => { deliveries++ }, async () => {
+        if (recorded) {
+          blocked = true
+          throw new core.CoreError(code, 'The source is no longer running.')
+        }
+      })
+    assert.equal(blocked, true)
+    assert.deepEqual([requests, deliveries, results], [1, 1, [decision]])
+  })
+}
+
 test('busy Router notifications coalesce into one subsequent Session turn', { timeout: 15000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-burst-'))
   let native, runtime, releaseBlocker, blockerStarted

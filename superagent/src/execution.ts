@@ -1,3 +1,4 @@
+import type { BackgroundBudget, BackgroundTask } from './background-budget.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
 import { operationBlockedIn, readOperationIn, remoteOperationId } from './operation-receipts.js'
 import { isExecutionPaused } from './execution-pauses.js'
@@ -42,6 +43,7 @@ import { normalizePathGrants, assertPathGrantIn, bindPathGrantsIn } from './path
 import { clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
   type WorkRouterHandoff, type WorkRouterSessionState } from './work-delegation.js'
 import { readMainSessionReply } from './main-conversation.js'
+import type { MainSourceHandoff } from './main-source.js'
 import { resolveProductAttachments } from './product-attachments.js'
 import { workerMcpName, workerMcpTool, type WorkerMcpBinding } from './worker-mcp-tool.js'
 import type { CapabilityLibrary } from './capability-library.js'
@@ -225,6 +227,10 @@ export class Execution {
   private readonly mcpCalls: WorkerMcpCalls
   private workerMcp: WorkerMcpBinding | undefined
   private workspaces: ProductWorkspaces | undefined
+  private background: BackgroundBudget | undefined
+
+  configureBackground(background: BackgroundBudget) { this.background = background }
+
   private operations: OperationPolicy | undefined
   private capabilities: CapabilityLibrary | undefined
   private browser: BrowserResources | undefined
@@ -1130,6 +1136,24 @@ export class Execution {
       ...(config.roles.main ? { main: config.roles.main.model } : {}) }))
   }
 
+  private async scheduledWorkerSource(tx: AsyncTx, ticketId: string, input?: WorkInput) {
+    if (input) {
+      if (input.association?.source.kind !== 'schedule') return
+      return { sourceInstanceId: input.association.source.sourceInstanceId, eventIds: [input.sourceEventId] }
+    }
+    // Main owns delivery for scheduled work. Its trigger therefore has no external delivery origin.
+    const link = await tx.get<{ workBriefId: string }>('work-ticket', ticketId)
+    const brief = link && await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
+    if (!brief?.sourceHandoffId) return
+    const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', brief.sourceHandoffId)
+    if (!handoff || handoff.workBriefId !== brief.id || handoff.mainId !== brief.mainId || handoff.state !== 'delegated') {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original Main source handoff is no longer available.')
+    }
+    if (handoff.sourceInstanceId.startsWith('schedule:')) {
+      return { sourceInstanceId: handoff.sourceInstanceId, eventIds: [handoff.sourceEventId] }
+    }
+  }
+
   private async worker(request: WorkerTurnRequest) {
     const { ticketId, inputId, resume = false, takeover = false, status = false, jobId, subagentId, contextHandoff = false, environmentHandoffId } = request
     const activeConfig = await this.roleConfig.currentView()
@@ -1234,6 +1258,8 @@ export class Execution {
           return { outcome: 'consumed' as const }
         }
       }
+      const scheduled = this.background && !trigger.proactive && !status && !takeover && !resume
+        ? await this.scheduledWorkerSource(transaction, ticketId, input) : undefined
       if (!assignment) {
         if (!inputId) throw new CoreError('NOT_FOUND', 'No active Assignment exists.')
         const environment = this.environments.find(candidate => candidate.config.id === trigger.environmentId)
@@ -1252,14 +1278,29 @@ export class Execution {
           ...(assignment.environment ? { environment: structuredClone(assignment.environment) } : {}) }
         await this.saveAssignment(transaction, assignment)
       }
+      const automatic = trigger.proactive || scheduled || trigger.source.kind === 'schedule' || trigger.deliveryOrigin?.source.kind === 'schedule'
+        || jobId || subagentId
+      const backgroundTask = (current: Assignment): BackgroundTask | undefined => automatic && this.background ? {
+        id: 'worker:' + createHash('sha256').update(JSON.stringify([ticketId, current.generation, input?.directionVersion ?? ticket.directionVersion,
+          inputId, jobId, subagentId, environmentHandoffId, Boolean(status), Boolean(resume), Boolean(takeover)])).digest('hex'),
+        stage: 'execution', purpose: 'execution', ticketId, generation: current.generation,
+        ...(scheduled ?? { sourceInstanceId: trigger.source.sourceInstanceId }), ...(inputId ? { inputId } : {}),
+        ...(trigger.proactive ? { runId: trigger.proactive.runId } : {}),
+        evidence: [current.id, ...[inputId, jobId, subagentId].filter((id): id is string => Boolean(id))],
+        nextStep: 'Verify the current assignment and continue from the retained Worker session.',
+      } : undefined
+      let task = backgroundTask(assignment)
+      if (task && (await this.background!.checkIn(transaction, task)).state === 'waiting') return { outcome: 'waiting' as const }
+      const budgetContinuation = task ? await this.background!.wasInterruptedIn(transaction, task) : false
       if (input?.delivery) {
-        if (input.delivery.attempts >= maxDeliveryAttempts) {
+        if (!budgetContinuation && input.delivery.attempts >= maxDeliveryAttempts) {
           await this.exhaustInput(transaction, input)
           return { outcome: 'consumed' as const }
         }
-        if (input.delivery.claimedAt !== undefined && !input.delivery.completedAt && input.delivery.assignmentId === assignment.id) {
+        if (!budgetContinuation && input.delivery.claimedAt !== undefined && !input.delivery.completedAt && input.delivery.assignmentId === assignment.id) {
           assignment = { ...assignment, id: randomUUID(), generation: randomUUID(), state: 'pending', createdAt: Date.now(), runtimeToken: this.runtimeToken }
           await this.saveAssignment(transaction, assignment)
+          task = backgroundTask(assignment)
         }
       }
       const handoff = await loadEnvironmentHandoff(transaction, ticketId)
@@ -1284,10 +1325,13 @@ export class Execution {
       assignment = { ...assignment, state: 'running', configurationRevision: activeConfig.revision }
       await this.saveAssignment(transaction, assignment)
       await transaction.replace('intent', ticketId, { ...intent, state: 'running', reason: 'worker-running' })
-      const claimed = input ? await this.inputs.claimDelivery(transaction, input, { assignmentId: assignment.id, sessionId: assignment.sessionId }) : undefined
+      const retainedClaim = budgetContinuation && input?.delivery?.assignmentId === assignment.id
+        && input.delivery.sessionId === assignment.sessionId
+      const claimed = input && !retainedClaim
+        ? await this.inputs.claimDelivery(transaction, input, { assignmentId: assignment.id, sessionId: assignment.sessionId }) : input
       const environment = assignment.environment ? this.environments.find(candidate => candidate.config.id === assignment.environment!.id) : undefined
       if (assignment.environment && !environment) throw new CoreError('ENVIRONMENT_DENIED', 'The Assignment Environment is no longer configured.')
-      return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, subagent, cause }
+      return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, subagent, cause, task, budgetContinuation }
     })
     if (admitted.outcome === 'stale') return 'skipped' as const
     if (admitted.outcome === 'consumed') return 'skipped' as const
@@ -1323,8 +1367,9 @@ export class Execution {
       if (new Set(bindings.map(binding => workerMcpName(binding.config))).size !== bindings.length) {
         throw new CoreError('CAPABILITY_TOOL_CONFLICT', 'More than one bound capability exposes the same MCP tool name.')
       }
-      return await this.runTurn({ ticketId, assignment, trigger, environment, input, cause, status, job, subagent, configuration,
-        profile, bindings, library, workItemId: link?.workItemId })
+      const run = () => this.runTurn({ ticketId, assignment, trigger, environment, input, cause, status, job, subagent, configuration,
+        profile, bindings, library, workItemId: link?.workItemId, budgetContinuation: admitted.budgetContinuation })
+      return await (admitted.task ? this.background!.run(admitted.task, run) : run())
     } catch (error) {
       this.clearWorkerTurn(assignment)
       await this.releaseSlot(ticketId, assignment.id)
@@ -1339,8 +1384,9 @@ export class Execution {
   }
 
   private async runTurn({ ticketId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
-    profile, bindings, library, workItemId }: {
+    profile, bindings, library, workItemId, budgetContinuation }: {
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
+    budgetContinuation: boolean
     ticketId: string; assignment: Assignment; trigger: Work['trigger']; environment: ExecutionEnvironment | undefined; input: WorkInput | undefined
     cause: TurnCause; status: boolean; job: JobRecord | undefined; subagent: SubagentRecord | undefined; configuration: RoleConfigView
     profile: RoleConfigView['roles']['worker']; bindings: WorkerMcpBinding[]
@@ -2055,7 +2101,8 @@ export class Execution {
     let turnText: string | undefined
     if (input?.delivery) {
       let delivery = input.delivery
-      if (await this.reconcileInputReceipt(input)) {
+      const alreadyPersisted = await this.reconcileInputReceipt(input)
+      if (alreadyPersisted && !budgetContinuation) {
         if (delivery.recoveryAttempts >= maxRecoveryAttempts) {
           await this.storage.transaction(this.instanceId, transaction => this.exhaustInput(transaction, input))
           this.clearWorkerTurn(assignment)
@@ -2065,9 +2112,14 @@ export class Execution {
         const recovery = await this.storage.transaction(this.instanceId, transaction => this.inputs.beginRecovery(transaction, input.id))
         delivery = recovery.delivery!
       }
-      turnMessageId = delivery.recoveryMessageId ?? delivery.messageId
+      if (!alreadyPersisted || !budgetContinuation) turnMessageId = delivery.recoveryMessageId ?? delivery.messageId
       await this.storage.transaction(this.instanceId, transaction => this.inputs.recordSent(transaction, input.id))
       if (cause !== 'context-handoff') turnText = delivery.recoveryMessageId ? inputRecoveryPrompt(input, delivery.recoveryAttempts) : input.text
+    }
+    if (budgetContinuation) {
+      const continuation = 'The background budget is available again. Continue from the previous tool results and retained progress. Do not repeat completed operations.'
+      turnText = input && turnMessageId === undefined ? continuation
+        : `${continuation}\n\n${turnText ?? await this.turnTextFor(cause, assignment, trigger, input, job, subagent)}`
     }
     let outcome
     try {
@@ -2088,7 +2140,7 @@ export class Execution {
         ...(library?.statuses.length || trigger.workspace ? { revalidate: checkScope } : {}),
         ...(cause === 'launch' ? { onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => currentGranted(tx)) } } : {}),
         ...(turnMessageId === undefined ? {} : { messageId: turnMessageId }),
-        ...(input ? { onMessagePersisted: async (seq: number) => {
+        ...(input && turnMessageId !== undefined ? { onMessagePersisted: async (seq: number) => {
           await this.storage.transaction(this.instanceId, transaction => this.inputs.recordPersisted(transaction, input.id, assignment.id, turnMessageId!, seq))
         } } : {}),
         onBeforeModel: async () => { await this.storage.transaction(this.instanceId, async transaction => {
@@ -2297,6 +2349,13 @@ export class Execution {
         await this.releaseSlot(ticketId, assignment.id)
         return
       }
+      if (this.background?.current && error instanceof CoreError
+        && (error.code === 'USAGE_BUDGET_EXCEEDED' || error.code === 'USAGE_PRICE_UNKNOWN')) {
+        // The model can ask for one more step after report_ready already committed the result.
+        if (reported && await this.finishInterruptedReport(assignment, input?.id, this.background.current)) return 'ran' as const
+        await this.releaseSlot(ticketId, assignment.id)
+        return 'waiting' as const
+      }
       await this.failWorkerAssignment(ticketId, assignment, error)
       return 'ran' as const
     } finally {
@@ -2405,9 +2464,9 @@ export class Execution {
       subagentIds: await this.endAssignmentSubagents(transaction, ticketId, assignment.id) }
   }
 
-  private async finishInterruptedReport(assignment: Assignment, inputId?: string) {
+  private async finishInterruptedReport(assignment: Assignment, inputId?: string, committedTask?: BackgroundTask) {
     const { ticketId } = assignment
-    if (assignment.state !== 'running' || assignment.runtimeToken === this.runtimeToken || this.workerControllers.has(ticketId)) return false
+    if (assignment.state !== 'running' || !committedTask && (assignment.runtimeToken === this.runtimeToken || this.workerControllers.has(ticketId))) return false
     const ended = await this.storage.transaction(this.instanceId, async transaction => {
       const current = await transaction.get<Assignment>('assignment', ticketId)
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
@@ -2419,6 +2478,7 @@ export class Execution {
         || await this.inputs.latestPendingInput(transaction, ticketId)) return
       const trigger = await this.trigger(transaction, ticketId)
       await this.requireCurrentAuthorization(transaction, ticketId, trigger.source.actorId, 'recover a report')
+      if (committedTask) await this.background!.finishWorkerIn(transaction, committedTask)
       await this.slots?.release(transaction, { ticketId, assignmentId: current.id })
       return this.finishReadyReport(transaction, current, trigger, intent, report)
     })
