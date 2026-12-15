@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { createElement as h, act } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { DICTIONARY, installLocale } from '../src/client/i18n.js'
 import { installSettingsSections, SETTINGS_CHILDREN, SettingsShell } from '../src/client/settings-shell.js'
@@ -395,7 +397,7 @@ test('the public section slot renders only the authorized read-only view', async
   assert.ok(registered.has('superagent-appearance'))
   const renderSlot = (name, props, { only }) => {
     assert.equal(name, 'settings.section')
-    return h(registered.get(only), props)
+    return h('div', { 'data-slot': name }, h('div', { 'data-slot-item': '' }, h(registered.get(only), props)))
   }
   let edits = 0
   const general = { render: () => { edits++; return h('button', null, 'Edit folder') },
@@ -412,4 +414,34 @@ test('the public section slot renders only the authorized read-only view', async
   assert.equal(edits, 0)
   dispose()
   assert.equal(registered.size, 0)
+}))
+
+test('a directory dialog opened from a settings section owns its keyboard shortcuts', async () => withShell(async ({ document, render, keyDown }) => {
+  let closed = false
+  const picker = createPortal(h('div', { role: 'dialog', 'aria-label': 'Choose a folder', 'aria-modal': true },
+    h('button', null, 'Cancel'), h('button', null, 'Open')), document.body)
+  await render({ initialPage: 'general', onClose: () => { closed = true }, sections: { general: { render: () => picker } } })
+  const [cancel, open] = document.querySelectorAll('[role=dialog][aria-label="Choose a folder"] button')
+  open.focus()
+  await keyDown(open, 'Tab')
+  assert.equal(document.activeElement, cancel)
+  await keyDown(cancel, 'k', { ctrlKey: true })
+  assert.equal(document.querySelector('.bt-set-palette'), null)
+  await keyDown(cancel, 'Escape')
+  assert.equal(closed, false)
+  await keyDown(document.querySelector('.bt-settings-close'), 'Escape')
+  assert.equal(closed, true)
+}))
+
+test('browser primitives register one dynamic module for the root and /client spellings', async () => withShell(({ window }) => {
+  const require = createRequire(import.meta.url)
+  const id = '@deepseek-ai/dsh-client-ui-primitives'
+  const registrations = []
+  window.__ModuleLoader__ = { load: entry => registrations.push(entry) }
+  require(id)
+  const entries = () => registrations.filter(entry => entry.id === id && !entry.chunk)
+  assert.equal(entries().length, 1)
+  assert.equal(typeof entries()[0].factory, 'function')
+  require(`${id}/client`)
+  assert.equal(entries().length, 1)
 }))

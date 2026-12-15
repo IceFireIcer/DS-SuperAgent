@@ -18,6 +18,7 @@ import { SETTINGS_SECTION_SLOT, SettingsGuidance, settingsSectionAvailable, Sett
 
 export { installSettingsSections } from './settings-sections.js'
 
+// The product profile disables ui-settings-general, so this overlay owns the single settings.section declaration.
 export const SETTINGS_CHILDREN = {
   [SETTINGS_SECTION_SLOT]: { kind: 'list', scope: 'root' },
 }
@@ -274,6 +275,10 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
   }
   const onKeyDown = event => {
     if (event.defaultPrevented || leaving || confirmation || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Tab') return keepFocusInDialog(event)
+    // A section can open its own dialog, including through a portal outside the list item.
+    const owner = event.target.closest('[role=alertdialog], [role=dialog]')
+    if (owner && owner !== event.currentTarget && !palette) return
     const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     if (modifier && !event.altKey && !event.shiftKey && String(event.key).toLowerCase() === 'k') {
       event.preventDefault()
@@ -288,7 +293,6 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
       else if (compact && expanded) closeChooser()
       else requestLeave(onClose)
     }
-    if (event.key === 'Tab') keepFocusInDialog(event)
   }
   const renderPart = part => {
     const section = sections[part.id]

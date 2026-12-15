@@ -95,21 +95,6 @@ export interface ProductHost {
 }
 declare module '@deepseek-ai/cordis' { interface Context { superagentProduct: ProductHost } }
 
-interface PublicLlm {
-  listProviders(): Array<{ id: string; name?: string }>
-  listModels(provider: string): Promise<Array<{ id: string; name?: string }>>
-  resolveModelInfo?(provider: string, model: string): Promise<{ reasoning?: { efforts?: Array<{ id: string; name?: string; description?: string }>; defaultEffort?: string } }>
-  listConfigurableProviders?(): Array<{ provider: string; displayName: string; settingsNs: string; settingsPath: string[]; declared?: boolean }>
-}
-interface PublicSettings {
-  describe(options: { redactSecrets: boolean }): Array<{ ns: string; value?: Record<string, unknown>; user?: Record<string, unknown>; base?: Record<string, unknown>; revision?: number }>
-  mutate(ns: string, operations: Array<{ op: 'set'; path: string[]; value: unknown }>, revision?: number): Promise<unknown>
-}
-interface PublicCredentials {
-  describe(reference: string): Promise<{ configured?: boolean; writable?: boolean }>
-  set(reference: string, value: string): Promise<unknown>
-  unset(reference: string): Promise<unknown>
-}
 interface DirectoryPicker {
   kind: 'native' | 'browse'
   pick?(signal: AbortSignal): Promise<string | undefined>
@@ -117,7 +102,6 @@ interface DirectoryPicker {
     path: string; home: string; crumbs: unknown[]; entries: unknown[]; truncated: boolean
   }>
 }
-type SettingsSection = ReturnType<PublicSettings['describe']>[number]
 
 const resourceFields: Record<string, string[]> = {
   'resource-list': ['instanceId', 'after', 'limit'], 'resource-read': ['instanceId', 'resourceId'],
@@ -246,9 +230,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
   const credentialImportAdapter = config.credentialImportAdapter
     ?? (desktopIpc ? new HostCredentialImportAdapter() : undefined)
   if (config.office && (![config.office.node, config.office.cli, config.office.skillsPath].every(isAbsolute)
-    || ![config.office.node, config.office.cli, join(config.office.skillsPath, 'office', 'SKILL.md'),
-      join(config.office.skillsPath, 'office-docx', 'SKILL.md')].every(path => existsSync(path)))) {
-    throw new CoreError('INVALID_CONFIG', 'The trusted Office runtime needs its Node, CLI and Word skill files.')
+    || ![config.office.node, config.office.cli, join(config.office.skillsPath, 'office', 'SKILL.md')].every(path => existsSync(path)))) {
+    throw new CoreError('INVALID_CONFIG', 'The trusted Office runtime needs its Node, CLI and Office skill files.')
   }
   if (config.workerMcpTool) workerMcpName(config.workerMcpTool)
   const route = (configured?: RoleModel): RoleModel => {
@@ -392,39 +375,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
     commands: config.office ? { office: { argv: [config.office.node, config.office.cli], timeoutMs: 10000 } } : {},
     ...(config.office ? { skillsPath: config.office.skillsPath } : {}),
     assetsPath: join(stateRoot, 'assets', directoryId(root)) })
-  const publicLlm = () => context.get('llm') as unknown as PublicLlm
-  const settingsSections = (settings: PublicSettings) => new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
-  const derivedKeyRef = (provider: string) => `${provider.toUpperCase().replace(/[^A-Z0-9]+/gu, '_')}_API_KEY`
-  const keyRefFor = (provider: string, sections: Map<string, SettingsSection>) => {
-    const entry = publicLlm().listConfigurableProviders?.().find(item => item.provider === provider)
-    const section = entry ? sections.get(entry.settingsNs) : undefined
-    if (!entry) return undefined
-    const value = entry.settingsPath.reduce<unknown>((current, key) =>
-      current && typeof current === 'object' ? (current as Record<string, unknown>)[key] : undefined, section?.value)
-    const reference = value && typeof value === 'object' ? (value as Record<string, unknown>).apiKeyEnv : undefined
-    return { reference: typeof reference === 'string' && reference ? reference : derivedKeyRef(provider),
-      explicit: typeof reference === 'string' && reference !== '', ns: entry.settingsNs, path: entry.settingsPath,
-      ...(section?.revision === undefined ? {} : { revision: section.revision }) }
-  }
-  const providerCatalog = async () => {
-    const llm = publicLlm()
-    const settings = context.get('settings') as unknown as PublicSettings | undefined
-    const credentials = context.get('credentials') as unknown as PublicCredentials | undefined
-    const sections = settings ? settingsSections(settings) : new Map<string, SettingsSection>()
-    const providers = []
-    for (const provider of llm.listProviders()) {
-      let models: Array<{ id: string; name?: string }> = []
-      try { models = await llm.listModels(provider.id) }
-      catch { /* A provider that cannot enumerate models now exposes none. */ }
-      const keyRef = keyRefFor(provider.id, sections)
-      const keyInfo = keyRef && credentials ? await credentials.describe(keyRef.reference).catch(() => undefined) : undefined
-      providers.push({ id: provider.id, name: provider.name ?? provider.id,
-        models: models.map(model => ({ provider: provider.id, model: model.id, ref: `${provider.id}/${model.id}`, name: model.name ?? model.id })),
-        ...(keyRef || keyInfo ? { key: { configured: keyInfo?.configured === true, writable: keyInfo?.writable !== false } } : {}) })
-    }
-    return providers
-  }
+  const publicLlm = () => context.get('llm')!
   const productProviders = createProductProviders(context)
+  const { providerCatalog, setProviderKey } = productProviders
   const verifyRoles = async (roles: RoleConfig, signal: AbortSignal) => {
     signal.throwIfAborted()
     const providers = await providerCatalog()
@@ -451,30 +404,6 @@ export async function createProductHost(context: Context, config: ProductHostCon
     ])
     return { ...current, providers, uses,
       history: history.length ? history : [{ revision: current.revision, roles: current.roles, updatedAt: current.updatedAt }] }
-  }
-  const setProviderKey = async (provider: string, value: unknown) => {
-    const settings = context.get('settings') as unknown as PublicSettings | undefined
-    const credentials = context.get('credentials') as unknown as PublicCredentials | undefined
-    if (!settings || !credentials) throw new CoreError('INVALID_CONFIG', 'This DSH cannot store provider credentials.')
-    const keyRef = keyRefFor(provider, settingsSections(settings))
-    if (!keyRef) throw new CoreError('INVALID_CONFIG', `${provider} does not use a writable API key here.`)
-    const info = await credentials.describe(keyRef.reference)
-    if (info.writable === false) throw new CoreError('INVALID_CONFIG', `The API key for ${provider} is set outside this product.`)
-    try {
-      if (value === null) await credentials.unset(keyRef.reference)
-      else {
-        if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > 16384 || /[\r\n]/u.test(value)) {
-          throw new CoreError('INVALID_INPUT', 'Enter one nonempty API key without line breaks.')
-        }
-        if (!keyRef.explicit) await settings.mutate(keyRef.ns,
-          [{ op: 'set', path: [...keyRef.path, 'apiKeyEnv'], value: keyRef.reference }], keyRef.revision)
-        await credentials.set(keyRef.reference, value.trim())
-      }
-    } catch (error) {
-      if (error instanceof CoreError) throw error
-      throw new CoreError('INVALID_CONFIG', 'The provider key could not be changed.')
-    }
-    return { provider, configured: value !== null }
   }
   const executionOptions = async () => {
     const policy = await engine!.getExecutionPolicy()

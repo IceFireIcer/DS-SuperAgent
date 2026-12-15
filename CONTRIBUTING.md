@@ -80,7 +80,7 @@ Keep one pull request to one issue. Split a large change into several pull reque
 
 You need:
 
-- Node.js `24.9` or later within the Node.js 24 series.
+- Node.js `24.22.3` or later within the Node.js 24 series.
 - Git.
 - Optional for testing a DeepSeek Harness source checkout: pnpm `11`.
 
@@ -98,7 +98,7 @@ matching checkout next to `superagent/` (this folder is ignored by Git):
 ```sh
 cd ..
 git clone https://github.com/deepseek-ai/deepseek-harness.git
-git -C deepseek-harness checkout dsh-v0.2.2-rc.1
+git -C deepseek-harness checkout dsh-v0.3.0-rc.1
 (cd deepseek-harness && pnpm install)
 ```
 

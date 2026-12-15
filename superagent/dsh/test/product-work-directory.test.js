@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import { createUpstreamAdapter } from '../src/client/product-api-upstream.js'
+import { installMainCells } from '../src/client/main-cells.js'
 import { mountProduct } from './helpers/mount-product.js'
 
 const first = { id: 'fixture-directory-a', root: '/fixture/directory-a', title: 'directory-a' }
@@ -240,4 +242,54 @@ test('an unconfirmed receipt can be retried with the original command and a fail
   assert.deepEqual(submitted[0], submitted[1])
   assert.equal(draft.value, '')
   assert.match(document.querySelector('.bt-main-composer [role=alert]').textContent, /Your message is saved/u)
+})
+
+test('the folder adapter uses the active Host backend and preserves Host paths on refresh', async () => {
+  const folder = { id: 'drive', root: 'D:\\Work dir\\', title: 'Work dir' }
+  let picker
+  const call = createUpstreamAdapter(async (endpoint, payload) => {
+    if (endpoint === 'open') return { instanceId: 'local', mainId: 'main', mainSessionId: 'main-session' }
+    assert.equal(endpoint, 'directory-options')
+    assert.deepEqual(payload, { instanceId: 'local' })
+    return { picker, directories: [folder], default: { ...first, unavailable: true } }
+  })
+  for (const backend of ['native', 'browse', null, 'unknown']) {
+    picker = backend
+    const options = await call('folders')
+    assert.equal(options.picker, picker === 'unknown' ? null : picker)
+    assert.equal(options.team, undefined)
+    assert.deepEqual(options.folders, [{ path: folder.root, title: folder.title }])
+  }
+})
+
+test('the Main turn tail follows the bound Session through the slot hook', () => {
+  const entries = new Map()
+  const slots = {
+    inject: (_name, install) => install(),
+    register(options, component) {
+      entries.set(options.name, { options, component })
+      return () => entries.delete(options.name)
+    },
+  }
+  const start = { type: 'turn/start', seq: 4, time: 1_800_001 }
+  const eventSource = { getSnapshot: () => ({ entries: [{ event: start }] }), subscribe: () => () => {} }
+  const dispose = installMainCells({ slots, sessions: { binding: id => id === 'main' ? { eventSource } : undefined } })
+  const { options, component } = entries.get('conversation.chat.turnTail')
+  const render = sessionId => {
+    const { hooks } = options.inject(sessionId)
+    return component({ turn: { end: { seq: 3, time: 1 } }, useMainEvents: select => select(hooks.mainEvents.getSnapshot()) })
+  }
+  assert.equal(render('main').props.role, 'separator')
+  assert.equal(render('withdrawn'), null)
+  start.time -= 1
+  assert.equal(render('main'), null)
+  const failureCell = entries.get('conversation.chat.node')
+  assert.equal(failureCell.options.key, 'turn-error')
+  for (const [code, message] of [['CONTENT_REFUSED', 'The model service refused the request'],
+    ['INVALID_TOOL_ARGUMENTS', 'The model supplied invalid tool arguments.']]) {
+    const row = failureCell.component({ node: { data: { code } }, t: key => key })
+    assert.equal(row.props.children[1].props.children, message)
+  }
+  dispose()
+  assert.equal(entries.size, 0)
 })

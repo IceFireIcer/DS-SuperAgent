@@ -21,11 +21,20 @@ test('the real desktop Host publishes a ready URL with the authenticated browser
   const failures = []
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:DSH_|DS_SUPERAGENT_|DEEPSEEK_)/iu.test(key)))
   const child = new host.HostProcess({ entry: join(app, 'src', 'host.mjs'), cwd: work,
-    env: { ...env, DSH_HOME: join(work, 'home') }, onFailure: error => failures.push(error) }, 'win32')
+    env: { ...env, DSH_HOME: join(work, 'home'), DSH_TELEMETRY_DISABLED: '1', DS_SUPERAGENT_APP: '1' }, onFailure: error => failures.push(error) }, 'win32')
   t.after(async () => { await child.stop(); rmSync(work, { recursive: true, force: true }) })
   const ready = await child.start()
-  assert.equal(new URL(ready.url).hostname, '127.0.0.1')
+  const entry = new URL(ready.url)
+  assert.equal(entry.hostname, '127.0.0.1')
+  assert.equal(entry.pathname, '/')
+  assert.ok(entry.searchParams.has('token'))
+  const response = await fetch(entry, { redirect: 'manual', signal: AbortSignal.timeout(5000) })
+  assert.equal(response.status, 303)
+  await response.body?.cancel()
   assert.equal(Array.isArray(ready.injections), true)
+  const checkpoint = await child.stop({ forBackup: true })
+  assert.ok(checkpoint.count >= 0)
+  assert.match(checkpoint.digest, /^[a-f0-9]{64}$/u)
   assert.deepEqual(failures, [])
 })
 
@@ -69,5 +78,6 @@ test('withLogTail redacts launch tokens and skips an empty tail', () => {
   assert.equal(
     host.withLogTail('The DSH Host stopped (exit 1)', 'launch http://127.0.0.1:43117/?token=abc123 other'),
     'The DSH Host stopped (exit 1):\nlaunch http://127.0.0.1:43117/?token=<hidden> other')
+  assert.equal(host.withLogTail('Launch failed at /?token=fixture', ''), 'Launch failed at /?token=<hidden>')
   assert.equal(host.withLogTail('The DSH Host stopped (exit 0)', '   \n'), 'The DSH Host stopped (exit 0)')
 })

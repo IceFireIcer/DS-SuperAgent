@@ -19,10 +19,9 @@ const original = join(project, 'superagent', 'dsh', 'test', 'fixtures', 'office'
 test('an authorized Word upload becomes a checked, downloadable work artifact', { timeout: 30000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'r5-product-word-'))
   const work = join(root, 'work'), core = join(root, 'core'), skillsPath = join(root, 'skills')
-  await Promise.all([mkdir(work), mkdir(core), mkdir(join(skillsPath, 'office'), { recursive: true }),
-    mkdir(join(skillsPath, 'office-docx'), { recursive: true })])
-  for (const name of ['office', 'office-docx']) await writeFile(join(skillsPath, name, 'SKILL.md'),
-    `---\nname: ${name}\ndescription: Word document assistance.\n---\nUse the bound Office tool.`)
+  await Promise.all([mkdir(work), mkdir(core), mkdir(join(skillsPath, 'office'), { recursive: true })])
+  await writeFile(join(skillsPath, 'office', 'SKILL.md'),
+    `---\nname: office\ndescription: Word document assistance.\n---\nUse the bound Office tool.`)
   const source = await readFile(original)
   let uploaded
   const native = await nativeContext(join(root, 'sessions'), function* (options) {
@@ -41,7 +40,7 @@ test('an authorized Word upload becomes a checked, downloadable work artifact', 
     if (count === 0) yield* toolResponse('list_skills', {}, 'word-skills')
     else if (count === 1) {
       assert.ok(matched)
-      assert.match(JSON.stringify(options.messages.filter(message => message.role === 'tool').at(-1)?.content), /office-docx/u)
+      assert.match(JSON.stringify(options.messages.filter(message => message.role === 'tool').at(-1)?.content), /\boffice\b/u)
       const reference = JSON.parse(matched[1])[0]
       yield* toolResponse('stage_attachment', { attachmentId: reference.attachmentId, id: reference.id,
         bytes: String(reference.bytes), sha256: reference.sha256, path: 'input.docx' }, 'stage-word')

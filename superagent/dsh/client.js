@@ -3661,6 +3661,7 @@ var ZH = {
   "The Worker is executing this Ticket.": "Worker 正在执行该 Ticket。",
   "The Ticket is waiting for Worker execution.": "该 Ticket 正在等待 Worker 执行。",
   "Called {tool}.": "调用了 {tool}。",
+  "The model supplied invalid tool arguments.": "模型提供的工具参数无效。",
   "Tool call failed.": "工具调用失败。",
   "Tool call completed.": "工具调用完成。",
   "Turn ended: {reason}.": "回合结束：{reason}。",
@@ -6817,6 +6818,18 @@ function ProductChatRow({ kind, text }) {
   );
 }
 
+// src/client/product-work-directory.js
+function workDirectoryRoot(directory) {
+  return directory?.unavailable ? void 0 : directory?.root;
+}
+function directoryMenuOptions({ default: saved, picker, directories }) {
+  return {
+    team: workDirectoryRoot(saved),
+    picker: picker === "native" || picker === "browse" ? picker : null,
+    folders: directories.map(({ root, title }) => ({ path: root, title }))
+  };
+}
+
 // src/client/icons.js
 var import_react11 = require("react");
 function PlusIcon() {
@@ -7811,9 +7824,8 @@ function useDictation(onText) {
 // src/client/main-cells.js
 var import_react14 = require("react");
 var SEPARATOR_GAP_MS = 30 * 60 * 1e3;
-var noEvents = () => void 0;
-var noSubscription = () => () => {
-};
+var emptyEvents = { getSnapshot: () => void 0, subscribe: () => () => {
+} };
 var hostFailureLabels = /* @__PURE__ */ new Map([
   ["ACCOUNT_SIGNED_OUT", "message.failure.accountSignedOut"],
   ["ACCOUNT_SIGN_IN_REQUIRED", "message.failure.accountSignInRequired"],
@@ -7827,6 +7839,8 @@ var failureLabels = /* @__PURE__ */ new Map([
   ["INVALID_CREDENTIAL", "This API key is not in the right format."],
   ["ACCOUNT_TOKEN_INVALID", "The DeepSeek account sign-in has expired."],
   ["CONTENT_POLICY", "The model service blocked this request with its content filter."],
+  ["CONTENT_REFUSED", "The model service refused the request"],
+  ["INVALID_TOOL_ARGUMENTS", "The model supplied invalid tool arguments."],
   ["TRANSPORT", "Could not reach the model service."],
   ["TIMEOUT", "Could not reach the model service."],
   ["RATE_LIMIT", "Too many requests. Wait a moment, then try again."],
@@ -7879,15 +7893,12 @@ function clockLabel(time) {
   const year = date.getFullYear() === today.getFullYear() ? void 0 : "numeric";
   return `${date.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric", year })} ${stamp}`;
 }
-function MainTurnSeparator({ turn, eventSource }) {
-  const events = (0, import_react14.useSyncExternalStore)(
-    eventSource ? (listener) => eventSource.subscribe(listener) : noSubscription,
-    eventSource ? () => eventSource.getSnapshot() : noEvents,
-    noEvents
-  );
+function MainTurnSeparator({ turn, useMainEvents }) {
   const end = turn.end;
-  if (!Number.isFinite(end?.time)) return null;
-  const nextStart = events?.entries.find(({ event }) => event.type === "turn/start" && event.seq > end.seq)?.event.time;
+  const nextStart = useMainEvents((events) => {
+    if (!Number.isFinite(end?.time)) return void 0;
+    return events?.entries.find(({ event }) => event.type === "turn/start" && event.seq > end.seq)?.event.time;
+  });
   if (!Number.isFinite(nextStart) || nextStart - end.time < SEPARATOR_GAP_MS) return null;
   const label = clockLabel(nextStart);
   return (0, import_react14.createElement)("div", { className: "bt-time-sep", role: "separator", "aria-label": label }, label);
@@ -7901,7 +7912,7 @@ function installMainCells(ctx) {
       name: "conversation.chat.turnTail",
       id: "superagent-turn-separator",
       order: 1e3,
-      inject: (sessionId) => ({ eventSource: ctx.sessions.binding(sessionId)?.eventSource })
+      inject: (sessionId) => ({ hooks: { mainEvents: ctx.sessions.binding(sessionId)?.eventSource ?? emptyEvents } })
     }, MainTurnSeparator)
   ];
   return () => {
@@ -12750,7 +12761,7 @@ function ProductWorkspacesSettings({ binding, call: call2, directories = [], def
   return (0, import_react26.createElement)(
     "div",
     { className: "bt-ps-content" },
-    !defaultDirectory?.root || defaultDirectory.unavailable ? (0, import_react26.createElement)(
+    !workDirectoryRoot(defaultDirectory) ? (0, import_react26.createElement)(
       InlineNotice,
       { tone: "warn" },
       t("Choose an authorized default work folder to start a new conversation.")
@@ -15059,7 +15070,7 @@ var package_default = {
   },
   license: "Apache-2.0",
   engines: {
-    node: ">=24.9.0"
+    node: "^24.22.3 || >=26.13.1"
   },
   exports: {
     ".": {
@@ -15151,7 +15162,8 @@ var package_default = {
   },
   dsh: {
     client: {
-      platform: "web"
+      platform: "web",
+      inject: ["@deepseek-ai/dsh-client-ui-session-status"]
     },
     bundle: {
       patch: "./cordis.patch.yml"
@@ -15169,24 +15181,28 @@ var package_default = {
     "NOTICE"
   ],
   peerDependencies: {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-agent": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-attachment": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-scope": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-session": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-session-persistence": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-web": "0.2.2-rc.1"
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-persistence": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-web": "0.3.0-rc.1"
   },
   dependencies: {
-    "@deepseek-ai/dsh-fs-local": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-skill": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-skill-filesystem": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-subprocess-local": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-typert-registry": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-fs-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-skill-filesystem": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subprocess-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-registry": "0.3.0-rc.1",
     "@modelcontextprotocol/client": "2.2.0",
     "@lukeburns/clatterjs": "1.0.0",
     "@noble/ciphers": "1.3.0",
@@ -15203,27 +15219,32 @@ var package_default = {
     ws: "8.22.0"
   },
   devDependencies: {
-    "@deepseek-ai/dsh-api-session-controller": "0.2.2-rc.1",
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-agent": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-agent-loop": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-attachment": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-attachment-local": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-credentials-local": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-fs": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-fs-local": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-session": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-session-title": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-subprocess-local": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-web": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-agent-loop": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-attachment-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-credentials-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-fs": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-fs-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-data-persisted": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-title": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subprocess": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subprocess-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-web": "0.3.0-rc.1",
     "@types/node": "24.19.2",
     "@types/nodemailer": "8.0.2",
     "@types/pg": "8.23.1",
@@ -15234,12 +15255,12 @@ var package_default = {
     esbuild: "0.28.2",
     jsdom: "29.1.1",
     oxlint: "1.76.0",
-    react: "19.3.0",
-    "react-dom": "19.3.0",
+    react: "19.3.1",
+    "react-dom": "19.3.1",
     typescript: "6.0.3"
   },
   allowScripts: {
-    "@deepseek-ai/dsh-subprocess-local@0.2.2-rc.1": true,
+    "@deepseek-ai/dsh-subprocess-local@0.3.0-rc.1": true,
     "esbuild@0.28.2": true,
     "koffi@3.1.1": true,
     "node-pty@1.2.0-beta.15": true
@@ -15966,6 +15987,9 @@ function SettingsDialog({
   };
   const onKeyDown = (event) => {
     if (event.defaultPrevented || leaving || confirmation || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Tab") return keepFocusInDialog(event);
+    const owner = event.target.closest("[role=alertdialog], [role=dialog]");
+    if (owner && owner !== event.currentTarget && !palette) return;
     const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (modifier && !event.altKey && !event.shiftKey && String(event.key).toLowerCase() === "k") {
       event.preventDefault();
@@ -15980,7 +16004,6 @@ function SettingsDialog({
       else if (compact && expanded) closeChooser();
       else requestLeave(onClose);
     }
-    if (event.key === "Tab") keepFocusInDialog(event);
   };
   const renderPart = (part) => {
     const section = sections[part.id];
@@ -17254,7 +17277,7 @@ var RETURN_CSS = `
 // src/client/product-model-onboarding.js
 var import_react42 = require("react");
 var DEEPSEEK_SIGN_IN_SLOT = "settings.models.sign-in";
-var hasModelCredential = (provider) => provider.id !== "deepseek-official" || provider.key?.configured !== false;
+var hasModelCredential = (provider) => provider.id === "deepseek-account" || provider.key?.configured !== false || (provider.key.optional ?? provider.id !== "deepseek-official");
 function mainModelSetup({ roles: roles2, providers }) {
   const model = roles2.main?.model;
   const selected = providers.find((provider) => provider.id === model?.provider);
@@ -17316,7 +17339,7 @@ function SuperagentModelChoice({ setup: setup2, signIn, saveKey, refreshModels, 
   };
   const submit = async (event) => {
     event.preventDefault();
-    if (pending.current || !key.trim()) return;
+    if (pending.current || !key.trim() || !setup2.keyProvider || setup2.keyProvider !== editedProvider.current) return;
     const form = event.currentTarget;
     pending.current = true;
     keyInput.current?.focus();
@@ -25113,7 +25136,7 @@ var affectedRoles = (provider, draft, roles2) => {
   return roles2.filter((role) => removed.has(roleRef(role)));
 };
 function keyState(key) {
-  if (!key) return null;
+  if (!key || key.optional) return null;
   if (!key.configured) return ["missing", t("Needs an API key")];
   return key.writable ? ["set", t("Key set")] : ["outside", t("Key set outside this product")];
 }
@@ -25158,7 +25181,7 @@ function ProviderSettingsPage({ instanceId, call: call2, roles: roles2 = [], rol
   }, []);
   (0, import_react66.useEffect)(() => {
     if (!view || open !== null) return;
-    const missing = view.providers.find((provider) => provider.key?.writable && provider.key.configured === false);
+    const missing = view.providers.find((provider) => provider.key?.writable && !provider.key.optional && provider.key.configured === false);
     if (missing) setOpen(missing.id);
   }, [view]);
   if (view === null) return error ? (0, import_react66.createElement)(InlineNotice, { tone: "danger" }, error) : (0, import_react66.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Loading settings…"));
@@ -25195,9 +25218,10 @@ function ProviderSettingsPage({ instanceId, call: call2, roles: roles2 = [], rol
   );
 }
 function ModelCheck({ provider, revision, actions: actions2, users }) {
+  const models = provider.checkableModels ?? provider.models;
   const [model, setModel] = (0, import_react66.useState)(() => {
-    const saved = users.find((role) => provider.models.some((candidate) => candidate.id === role.model.model));
-    return saved?.model.model ?? provider.models[0].id;
+    const saved = users.find((role) => models.some((candidate) => candidate.id === role.model.model));
+    return saved?.model.model ?? models[0].id;
   });
   const [checking, setChecking] = (0, import_react66.useState)(false);
   const [result, setResult] = (0, import_react66.useState)(null);
@@ -25231,7 +25255,7 @@ function ModelCheck({ provider, revision, actions: actions2, users }) {
             setResult(null);
           }
         },
-        provider.models.map((option) => (0, import_react66.createElement)("option", { key: option.id, value: option.id }, modelLabel(option)))
+        models.map((option) => (0, import_react66.createElement)("option", { key: option.id, value: option.id }, modelLabel(option)))
       ),
       (0, import_react66.createElement)("button", {
         type: "button",
@@ -25262,7 +25286,8 @@ function ProviderRow({ provider, actions: actions2, roles: roles2, roleRevision,
     setRefreshError("");
     setConfirmAffected(false);
   }, [open]);
-  const state = keyState(provider.key);
+  const key = provider.id === "deepseek-account" ? null : provider.key;
+  const state = keyState(key);
   const shown = provider.models.slice(0, SHOWN_MODELS);
   const hint = provider.error ? hostText(provider.error) : provider.models.length === 0 ? t("No models") : t("{count} models", { count: provider.models.length });
   const canRefresh = provider.refreshable === true;
@@ -25387,14 +25412,14 @@ function ProviderRow({ provider, actions: actions2, roles: roles2, roleRevision,
           t("Configuration versions apply at request boundaries. A turn already running keeps the version it started with.")
         ) : null
       ),
-      provider.key?.writable ? (0, import_react66.createElement)(KeyEditor, { provider, apply: apply2, actions: actions2 }) : null,
-      provider.key && !provider.key.writable ? (0, import_react66.createElement)(
+      key?.writable ? (0, import_react66.createElement)(KeyEditor, { provider, apply: apply2, actions: actions2 }) : null,
+      key && !key.writable ? (0, import_react66.createElement)(
         "div",
         { className: "bt-set-hint" },
         t("This key comes from outside this product, such as an environment variable, and cannot be changed here.")
       ) : null,
       modelsBlock,
-      provider.checkable && provider.models.length > 0 && !draft && provider.key?.configured !== false ? (0, import_react66.createElement)(ModelCheck, { key: revision, provider, revision, actions: actions2, users }) : null,
+      provider.checkable && provider.models.length > 0 && !draft && (key?.optional || key?.configured !== false) ? (0, import_react66.createElement)(ModelCheck, { key: revision, provider, revision, actions: actions2, users }) : null,
       provider.removable ? (0, import_react66.createElement)(
         "div",
         { className: "bt-provider-actions" },
@@ -25528,10 +25553,11 @@ function AddProvider({ view, apply: apply2, actions: actions2, onDone }) {
 function KnownForm({ view, apply: apply2, actions: actions2, onDone }) {
   const [provider, setProvider] = (0, import_react66.useState)("");
   const [key, setKey] = (0, import_react66.useState)("");
+  const acceptsKey = view.addable.find((option) => option.id === provider)?.acceptsKey !== false;
   const options2 = [...view.addable].sort((a, b) => a.name.localeCompare(b.name));
   const add = () => {
     if (!provider) return;
-    void apply2(actions2.addProvider({ provider, key })).then((ok) => {
+    void apply2(actions2.addProvider({ provider, ...acceptsKey ? { key } : {} })).then((ok) => {
       if (ok) onDone(provider);
     });
   };
@@ -25540,16 +25566,19 @@ function KnownForm({ view, apply: apply2, actions: actions2, onDone }) {
     { className: "bt-provider-form" },
     (0, import_react66.createElement)(
       "select",
-      { className: "bt-select", "aria-label": t("Provider"), value: provider, onChange: (event) => setProvider(event.target.value) },
+      { className: "bt-select", "aria-label": t("Provider"), value: provider, onChange: (event) => {
+        setKey("");
+        setProvider(event.target.value);
+      } },
       (0, import_react66.createElement)("option", { value: "", disabled: true }, t("Choose a provider")),
       options2.map((option) => (0, import_react66.createElement)("option", { key: option.id, value: option.id }, option.name))
     ),
-    (0, import_react66.createElement)(
+    acceptsKey ? (0, import_react66.createElement)(
       "label",
       { className: "bt-secret-field" },
       (0, import_react66.createElement)(KeyIcon),
       (0, import_react66.createElement)(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t("API key") })
-    ),
+    ) : null,
     (0, import_react66.createElement)(FormActions, { onCancel: onDone, onAdd: add, ready: provider !== "" })
   );
 }
@@ -25573,9 +25602,11 @@ function CustomForm({ view, apply: apply2, actions: actions2, onDone }) {
   };
   const typed = [...new Set(draft.typed.split(/[\s,]+/u).filter(Boolean))];
   const models = [...(found ?? []).filter((model) => picked.includes(model.id)), ...typed.filter((id) => !picked.includes(id)).map((id) => ({ id }))];
+  const needsKey = draft.api === "google-generative-ai" && !draft.key.trim();
   const missing = [];
   if (!draft.provider.trim()) missing.push(t("Provider ID"));
   if (!draft.baseURL.trim()) missing.push(t("Endpoint"));
+  if (needsKey) missing.push(t("API key"));
   if (models.length === 0) missing.push(t("At least one model"));
   const ready = missing.length === 0;
   const fetchModels = async () => {
@@ -25651,7 +25682,7 @@ function CustomForm({ view, apply: apply2, actions: actions2, onDone }) {
         (0, import_react66.createElement)("span", { className: "bt-secret-edit-label" }, t("Models")),
         (0, import_react66.createElement)(
           "button",
-          { type: "button", className: "bt-soft bt-soft-sm", disabled: asking || !draft.baseURL.trim(), onClick: fetchModels },
+          { type: "button", className: "bt-soft bt-soft-sm", disabled: asking || needsKey || !draft.baseURL.trim(), onClick: fetchModels },
           asking ? t("Asking…") : t("Fetch models")
         )
       ),
@@ -26110,10 +26141,7 @@ function createUpstreamAdapter(productCall2, storage, appearance2) {
       await request("stop-main", { commandId: crypto.randomUUID(), messageId });
       return true;
     },
-    folders: async (input, { request }) => {
-      const { default: directory, picker, directories } = await request("directory-options");
-      return { team: directory?.root, picker, folders: directories.map(({ root, title }) => ({ path: root, title })) };
-    },
+    folders: async (input, { request }) => directoryMenuOptions(await request("directory-options")),
     "folder-pick": (input, { request }) => request("directory-pick"),
     "folder-list": (input, { request }) => {
       if (input.path != null && typeof input.path !== "string") fail3("bot/invalid", "Choose a directory path.");
@@ -26656,14 +26684,7 @@ function applyProduct(ctx) {
     }
   };
   const directoryActions = (binding) => ({
-    folders: async () => {
-      const options2 = await loadDirectories(binding);
-      return {
-        team: options2.default?.root ?? null,
-        picker: options2.picker,
-        folders: options2.directories.map((directory) => ({ path: directory.root, title: directory.title }))
-      };
-    },
+    folders: async () => directoryMenuOptions(await loadDirectories(binding)),
     folderPick: () => productCall("directory-pick", { instanceId: binding.instanceId }),
     folderList: (path) => productCall("directory-list", { instanceId: binding.instanceId, ...path ? { path } : {} })
   });
@@ -26726,7 +26747,7 @@ function applyProduct(ctx) {
     const state = useView();
     if (!state.binding || !state.directoryOptions || state.workspaceTarget || state.connection?.connected || effectiveTarget(state) !== "local-only") return null;
     const actions2 = directoryActions(state.binding);
-    const fallback = state.directoryOptions.default?.root;
+    const fallback = workDirectoryRoot(state.directoryOptions.default);
     return (0, import_react67.createElement)(
       "div",
       { className: sidebar ? "bt-sidebar-directory" : "bt-main-directory" },
@@ -29248,7 +29269,7 @@ function applyProduct(ctx) {
           Row,
           { label: t("Default work folder"), hint: t("Choose a folder for new work. You can override it for one request.") },
           (0, import_react67.createElement)(FolderMenu, {
-            value: viewState.directoryOptions.default?.root,
+            value: workDirectoryRoot(viewState.directoryOptions.default),
             team: true,
             label: t("Default work folder"),
             actions: directoryActions(binding),
@@ -29496,7 +29517,7 @@ function applyProduct(ctx) {
     const source = sessionId && ctx.sessions.binding(sessionId)?.eventSource;
     return (0, import_react67.useSyncExternalStore)(
       source ? (listener) => source.subscribe(listener) : noopSubscribe,
-      source ? () => source.getSnapshot() : noEvents2
+      source ? () => source.getSnapshot() : noEvents
     );
   }
   const mainInputStatus = (status) => ({
@@ -29533,7 +29554,7 @@ function applyProduct(ctx) {
       }))
     );
   }
-  function NativeActivity({ openView }) {
+  function NativeActivity() {
     const state = useView();
     const instanceId = state.binding?.instanceId;
     (0, import_react67.useEffect)(() => {
@@ -29546,11 +29567,11 @@ function applyProduct(ctx) {
       };
     }, [instanceId]);
     if (!instanceId) return null;
-    return state.roleTarget ? (0, import_react67.createElement)(RoleConversationView) : (0, import_react67.createElement)(ObservationConversation, { onBack: () => openView("chat", "") });
+    return state.roleTarget ? (0, import_react67.createElement)(RoleConversationView) : (0, import_react67.createElement)(ObservationConversation, { onBack: shellActions.openMain });
   }
   function NativeMainActions() {
     const state = useView();
-    const sessionState = (0, import_react67.useSyncExternalStore)(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents2);
+    const sessionState = (0, import_react67.useSyncExternalStore)(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents);
     const failure = state.health?.state === "degraded" ? healthFailureDetail(state.health) : "";
     return (0, import_react67.createElement)(
       "div",
@@ -30067,7 +30088,7 @@ function applyProduct(ctx) {
 }
 var noopSubscribe = () => () => {
 };
-var noEvents2 = () => void 0;
+var noEvents = () => void 0;
 function redactObservationText(value) {
   return String(value).replace(/\b(Bearer\s+)[A-Za-z0-9._~+\x2f-]+=*/giu, "$1[redacted]").replace(/\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s,;]+/giu, "$1$2[redacted]");
 }
@@ -30249,7 +30270,7 @@ var PRODUCT_CSS = `
 `;
 
 // src/client/index.js
-var inject = ["sessions", "workspaces", "uiWorkspace", "uiConversation", "uiSession", "slots", "theme", "layout"];
+var inject = ["sessions", "workspaces", "uiWorkspace", "uiConversation", "uiSession", "uiSession.sessionStatus", "slots", "theme", "layout"];
 function apply(ctx) {
   return applyProduct(ctx);
 }

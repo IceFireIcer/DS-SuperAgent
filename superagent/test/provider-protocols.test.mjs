@@ -141,6 +141,8 @@ function assertWire(call, route) {
 test('the product checks each saved manual model through its own DSH protocol and gateway path', { timeout: 30_000 }, async t => {
   const { host, gateway, revision } = await fixture(t)
   const view = await host.dispatch('providers', { instanceId })
+  assert.deepEqual(view.protocols, PiAi.supportedProtocols())
+  assert.ok(view.protocols.includes('google-generative-ai'))
   assert.equal(gateway.calls.length, 0)
   for (const route of routes) {
     const provider = view.providers.find(entry => entry.id === route.provider)
@@ -163,6 +165,7 @@ test('a rejected model check never sends the sample to a different route or retu
   await assert.rejects(host.dispatch('provider-check', { ...payload, text: 'unexpected' }), { code: 'INVALID_INPUT' })
   assert.equal(gateway.calls.length, 0)
   for (const [status, code, message, expected] of [
+    [401, 'invalid_api_key', 'Unauthorized', 'PROVIDER_AUTH_FAILED'],
     [400, 'unsupported_protocol', 'Protocol mismatch', 'PROVIDER_PROTOCOL_MISMATCH'],
     [404, 'model_not_found', 'Model not found', 'MODEL_NOT_FOUND'],
     [503, 'service_unavailable', 'Service unavailable', 'PROVIDER_UNAVAILABLE'],

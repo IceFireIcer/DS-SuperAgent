@@ -6,7 +6,9 @@ import { SPRING_POP } from './motion.js'
 
 export const DEEPSEEK_SIGN_IN_SLOT = 'settings.models.sign-in'
 
-const hasModelCredential = provider => provider.id !== 'deepseek-official' || provider.key?.configured !== false
+// DSH publishes only eligible account models. An account sign-in never needs an API-key reference.
+const hasModelCredential = provider => provider.id === 'deepseek-account' || provider.key?.configured !== false
+  || (provider.key.optional ?? provider.id !== 'deepseek-official')
 
 export function mainModelSetup({ roles, providers }) {
   const model = roles.main?.model
@@ -67,7 +69,7 @@ export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, f
   }
   const submit = async event => {
     event.preventDefault()
-    if (pending.current || !key.trim()) return
+    if (pending.current || !key.trim() || !setup.keyProvider || setup.keyProvider !== editedProvider.current) return
     const form = event.currentTarget
     pending.current = true
     keyInput.current?.focus()

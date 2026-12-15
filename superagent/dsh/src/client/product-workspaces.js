@@ -2,6 +2,7 @@ import { createElement as h, Fragment, useEffect, useRef, useState } from 'react
 import { t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
 import { FieldRow, InlineNotice, SectionCard } from './product-settings-components.js'
+import { workDirectoryRoot } from './product-work-directory.js'
 
 const workspaceChanged = 'bt-workspace-changed'
 
@@ -287,7 +288,7 @@ function WorkspaceRegistry({ instanceId, call, directories }) {
 
 export function ProductWorkspacesSettings({ binding, call, directories = [], defaultDirectory }) {
   return h('div', { className: 'bt-ps-content' },
-    !defaultDirectory?.root || defaultDirectory.unavailable ? h(InlineNotice, { tone: 'warn' },
+    !workDirectoryRoot(defaultDirectory) ? h(InlineNotice, { tone: 'warn' },
       t('Choose an authorized default work folder to start a new conversation.')) : null,
     h(WorkspaceRegistry, { key: binding.instanceId, instanceId: binding.instanceId, call, directories }))
 }

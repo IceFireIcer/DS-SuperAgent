@@ -62,6 +62,7 @@ test('product Host authorizes preset commands and persists reviewed choices and 
       main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' },
       worker: { provider: 'mock', model: 'worker' } })
     native.provide('connection', { fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } })
+    native.provide('connection.authentication', {})
     native.provide('superagentProduct', host)
     await native.plugin(productHttpPlugin)
     opened.push({ host, native })

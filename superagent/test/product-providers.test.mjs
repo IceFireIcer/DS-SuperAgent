@@ -72,6 +72,7 @@ test('custom providers are added, discovered, saved and removed through the DSH 
     models: [{ id: 'relay-large', name: 'Relay Large' }, { id: 'relay-small', name: 'Relay Small' }] })
   assert.deepEqual(user.providers['my-gateway'].models.map(model => model.id), ['relay-large', 'relay-small'])
   assert.equal(saved.providers.find(entry => entry.id === 'my-gateway').models.length, 2)
+  assert.deepEqual(saved.providers.find(entry => entry.id === 'my-gateway').models.map(model => model.id), ['relay-large', 'relay-small'])
 
   const removed = await product.removeProvider('my-gateway')
   assert.equal(removed.providers.some(entry => entry.id === 'my-gateway'), false)
@@ -133,6 +134,8 @@ test('provider views show the saved protocol and model mapping while keeping con
   llm.listModels = async () => { throw new Error('private-diagnostic') }
   const repaired = await product.providersView()
   assert.deepEqual(repaired.providers[0].models, provider.models)
+  assert.equal(repaired.providers[0].checkable, false)
+  assert.deepEqual(repaired.providers[0].declaredModels, provider.models)
   assert.doesNotMatch(JSON.stringify(repaired), /private-|fixture-only/u)
   assert.ok(repaired.providers[0].error)
 })
@@ -185,6 +188,11 @@ test('model discovery and DSH stream failures return actionable, bounded diagnos
     [{ message: 'The model `fixture` does not exist' }, 'MODEL_NOT_FOUND', /model ID/u],
     [{ status: 503 }, 'PROVIDER_UNAVAILABLE', /try again/u],
     [{ code: 'NETWORK_ERROR' }, 'PROVIDER_UNAVAILABLE', /try again/u],
+    [{ code: 'AUTH' }, 'PROVIDER_AUTH_FAILED', /API key/u],
+    [{ code: 'ACCOUNT_SIGN_IN_REQUIRED' }, 'PROVIDER_AUTH_FAILED', /Sign in/u],
+    [{ code: 'HTTP_401' }, 'PROVIDER_AUTH_FAILED', /API key/u],
+    [{ code: 'MODEL_UNSUPPORTED' }, 'MODEL_NOT_FOUND', /model ID/u],
+    [{ code: 'RATE_LIMIT' }, 'PROVIDER_UNAVAILABLE', /try again/u],
     [{ code: 'INVALID_CREDENTIAL' }, 'PROVIDER_AUTH_FAILED', /API key/u],
     [{ code: 'UNKNOWN' }, 'PROVIDER_REQUEST_FAILED', /provider settings/u],
   ]) {
@@ -202,4 +210,61 @@ test('model discovery and DSH stream failures return actionable, bounded diagnos
   }
   llm.stream = async function* () { yield { type: 'finish', reason: { kind: 'stop' } } }
   await assert.rejects(product.checkProviderModel(selected), { code: 'PROVIDER_PROTOCOL_MISMATCH' })
+})
+
+test('DeepSeek account models follow the live catalog and only the official API route takes a key', async () => {
+  const official = 'deepseek-official'
+  const account = 'deepseek-account'
+  const live = [{ id: official, name: 'API' }, { id: account, name: 'Account' }]
+  const directory = [{ provider: official, settingsNs: 'llm-deepseek', settingsPath: [], displayName: 'API' }]
+  const section = { ns: 'llm-deepseek', value: { models: [{ id: 'unlisted' }] } }
+  const keys = new Set()
+  let signedIn = false
+  const services = {
+    credentials: {
+      describe: async ref => {
+        assert.equal(ref, 'DEEPSEEK_API_KEY')
+        return { configured: keys.has(ref), writable: true, preview: 'hidden-preview' }
+      },
+      set: async ref => keys.add(ref), unset: async ref => keys.delete(ref),
+    },
+    settings: { describe: () => [section], mutate: () => assert.fail('The default key needs no configuration edit') },
+    llm: {
+      listProviders: () => live, listConfigurableProviders: () => directory,
+      listModels: async id => (id === account ? signedIn : keys.size > 0) ? [{ id: 'deepseek-flash', name: 'Flash' }] : [],
+    },
+  }
+  const product = createProductProviders({ get: name => services[name] })
+  const before = await product.providersView()
+  assert.deepEqual(before.providers.map(provider => provider.id), [official])
+  assert.deepEqual(before.providers[0].models, [])
+  assert.deepEqual(before.providers[0].key, { configured: false, writable: true })
+  signedIn = true
+  const signedInView = await product.providersView()
+  assert.equal(signedInView.providers.find(row => row.id === account).key, null)
+  directory.push({ provider: account, settingsNs: 'llm-deepseek-account', settingsPath: [], displayName: 'Account' })
+  await assert.rejects(product.setProviderKey(account, 'fixture-only'), { code: 'INVALID_INPUT' })
+  await product.setProviderKey(official, 'fixture-only')
+  assert.deepEqual([...keys], ['DEEPSEEK_API_KEY'])
+  const catalog = await product.providerCatalog()
+  assert.equal(catalog.find(row => row.id === account).key, undefined)
+  assert.equal(catalog.find(row => row.id === official).models[0].model, 'deepseek-flash')
+  assert.doesNotMatch(JSON.stringify(catalog), /fixture-only|hidden-preview|API_KEY|unlisted/u)
+  signedIn = false
+  await product.setProviderKey(official, null)
+  assert.deepEqual((await product.providerCatalog()).map(row => row.id), [official])
+})
+
+test('native authentication stays reference-free until a key is explicitly bound', async () => {
+  const { product, entry, section, profile } = configuredProvider()
+  entry.declared = false
+  entry.nativeAuth = { env: ['RELAY_ENDPOINT'], oauth: true }
+  entry.baseURLEnv = ['RELAY_ENDPOINT']
+  delete profile.apiKeyEnv
+  assert.equal((await product.providersView()).providers[0].key, null)
+  await assert.rejects(product.setProviderKey('relay', 'fixture-only'), { code: 'INVALID_INPUT' })
+  entry.nativeAuth.env.push('RELAY_API_KEY')
+  assert.equal((await product.providersView()).providers[0].key.optional, true)
+  section.value = { providers: {} }
+  assert.equal((await product.providersView()).addable[0].acceptsKey, true)
 })

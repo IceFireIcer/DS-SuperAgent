@@ -48,6 +48,7 @@ test('the product HTTP boundary chats with Main and refuses cross-scope and unav
   })
   const browserPeer = {}
   native.provide('connection', { browserPeer, fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } })
+  native.provide('connection.authentication', {})
   native.provide('typertGateway', { async invoke(request) {
     assert.deepEqual(request, { namespace: 'pluginInventory', method: 'list', args: {}, peer: browserPeer })
     return { entries: [{ entryId: 'test-inventory', moduleName: '@deepseek-ai/test-plugin', enabled: true, fiberPhase: 'active', diagnostic: 'private diagnostic' },

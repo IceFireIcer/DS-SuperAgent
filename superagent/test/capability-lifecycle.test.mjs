@@ -3,10 +3,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { CapabilityLifecycle, isCapabilityResult } from '../dist/capability-lifecycle.js'
 import { planContextWindow } from '../dist/context-window.js'
 import { NativeSessions } from '../dist/index.js'
+import { installAgentTools } from '../dist/native-tool-registry.js'
 import { skillDiscoveryTools } from '../dist/skill-discovery.js'
 
 test('the same Worker request sequence retires readers at verification and reopens them on demand', { timeout: 30_000 }, async t => {
@@ -45,6 +48,48 @@ test('the same Worker request sequence retires readers at verification and reope
   assert.equal(requests[5].tools.includes('read_skill_resource'), false)
   assert.ok(requests[6].tools.includes('read_skill_resource'))
   assert.match(JSON.stringify(requests[6].result), /Read the tax table/u)
+})
+
+test('Worker tool refresh isolates inherited names and preserves captured steps', async t => {
+  const native = await nativeContext(undefined, () => textResponse('Unused.'), { persistence: false })
+  t.after(() => native.fiber.dispose())
+  const lifecycle = new CapabilityLifecycle({ phase: 'verification' })
+  const reader = description => defineTool({
+    name: 'read_skill', description, parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async () => description,
+  })
+  const inherited = reader('Global reader')
+  const local = reader('Worker reader')
+  native.tools.register(inherited)
+  const agentOptions = { provider: 'mock', model: 'worker' }
+  let refresh
+  const worker = await native.agents.create({ sessionId: 'worker-tools', agentOptions, setup(scoped, agent) {
+    refresh = installAgentTools(scoped, agent, [{ definition: local, when: () => {
+      lifecycle.assertCurrent()
+      return lifecycle.when(local.name)
+    } }])
+  } })
+  const other = await native.agents.create({ sessionId: 'other-worker', agentOptions, setup(scoped, agent) {
+    installAgentTools(scoped, agent, [])
+  } })
+  const before = ToolStep.capture(native.tools, worker.agent)
+  assert.deepEqual(before.declarations, [])
+  lifecycle.used('list_skills')
+  refresh()
+  const after = ToolStep.capture(native.tools, worker.agent)
+  assert.equal(before.declares(local), false)
+  assert.equal(after.declares(local), true)
+  assert.deepEqual(native.tools.getAll(other.agent), [])
+  assert.equal(native.tools.get(local.name), inherited)
+
+  lifecycle.close()
+  assert.throws(refresh, { code: 'STALE_ASSIGNMENT' })
+  assert.equal(native.tools.get(local.name, worker.agent), undefined)
+  assert.equal(after.declares(local), true)
+  await worker.dispose()
+  assert.doesNotThrow(refresh)
+  await other.dispose()
 })
 
 test('a smaller tool budget retains frequent choices and compaction invalidates all handles and child selections', async () => {

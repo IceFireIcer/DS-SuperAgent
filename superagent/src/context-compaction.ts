@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { aborted } from 'node:util'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { MessageId } from '@deepseek-ai/dsh-llm'
-import { foldSurface, type SessionEvent, type SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import type { Attention } from './attention.js'
 import type { AuxiliaryAccess, AuxiliaryModels } from './auxiliary-models.js'
 import { canonicalJson, commandTransaction } from './commands.js'
@@ -190,9 +191,10 @@ function render(record: ContextCheckpoint, summary?: string[]) {
 function settledRange(events: readonly SessionEvent[], nodes: readonly SessionSeq[]) {
   const lastBoundary = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end')
   if (lastBoundary?.type !== 'turn/end') return
+  // DSH preserves the initial system message. Resumed turns can append later system messages inside a settled range.
   const start = nodes[0] !== undefined && events[nodes[0]]?.type === 'system/message' ? 1 : 0
   const range = nodes.slice(start)
-  if (!range.length || range.some(seq => seq > lastBoundary.seq || events[seq]?.type === 'system/message')) return
+  if (!range.length || range.some(seq => seq > lastBoundary.seq)) return
   return range
 }
 

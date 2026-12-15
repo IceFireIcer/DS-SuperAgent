@@ -108,6 +108,36 @@ test('an unavailable default keeps the conversation hint even when a manual proj
   assert.ok(pane.textContent.includes(hint))
 })
 
+test('General follows the Host picker on each open and keeps the saved folder after cancellation', async t => {
+  const options = { default: { root: web.root, environmentId: web.id }, directories: [web], picker: 'native' }
+  const { click, document, findButton, key, pane, requests } = await general(t, options, {
+    'workspace-list': () => ({ projects: [], workspaces: [] }),
+    'directory-pick': () => null,
+    'directory-list': ({ path }) => ({ path, entries: [], crumbs: [] }),
+  })
+  const trigger = pane.querySelector('button[aria-label^="Default work folder:"]')
+  const menu = () => document.getElementById(trigger.getAttribute('aria-controls'))
+  await click(trigger)
+  assert.equal(findButton('Browse folders…', menu()), undefined)
+  await click(findButton('Choose a folder…', menu()))
+  assert.equal(trigger.title, web.root)
+
+  options.picker = 'browse'
+  await click(trigger)
+  assert.equal(findButton('Choose a folder…', menu()), undefined)
+  await click(findButton('Browse folders…', menu()))
+  assert.equal(requests.find(request => request.endpoint === 'directory-list').payload.path, web.root)
+  await key(document.activeElement, 'Escape')
+
+  options.picker = null
+  await click(trigger)
+  assert.equal(findButton('Browse folders…', menu()), undefined)
+  assert.equal(findButton('Choose a folder…', menu()), undefined)
+  assert.ok(findButton('Enter a path…', menu()))
+  assert.equal(requests.filter(request => request.endpoint === 'directory-pick').length, 1)
+  assert.equal(requests.some(request => ['directory-register', 'directory-default-save'].includes(request.endpoint)), false)
+})
+
 test('Workspaces lets a user choose the missing default folder before starting a conversation', async t => {
   let folder = null
   const { click, document, findButton, key, requests } = await mountProduct(t, { responses: {

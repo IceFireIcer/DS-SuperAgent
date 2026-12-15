@@ -4,6 +4,7 @@ import { ExecutionPauseSettings } from './execution-pauses.js'
 import { SourceClassificationSettings } from './source-classification.js'
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ProductChatRow } from './product-chat.js'
+import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
 import { MainComposer } from './composer.js'
 import { installMainCells } from './main-cells.js'
 import { MainQuestion } from './main-question.js'
@@ -358,11 +359,7 @@ export function applyProduct(ctx) {
   }
 
   const directoryActions = binding => ({
-    folders: async () => {
-      const options = await loadDirectories(binding)
-      return { team: options.default?.root ?? null, picker: options.picker,
-        folders: options.directories.map(directory => ({ path: directory.root, title: directory.title })) }
-    },
+    folders: async () => directoryMenuOptions(await loadDirectories(binding)),
     folderPick: () => productCall('directory-pick', { instanceId: binding.instanceId }),
     folderList: path => productCall('directory-list', { instanceId: binding.instanceId, ...(path ? { path } : {}) }),
   })
@@ -423,7 +420,7 @@ export function applyProduct(ctx) {
     const state = useView()
     if (!state.binding || !state.directoryOptions || state.workspaceTarget || state.connection?.connected || effectiveTarget(state) !== 'local-only') return null
     const actions = directoryActions(state.binding)
-    const fallback = state.directoryOptions.default?.root
+    const fallback = workDirectoryRoot(state.directoryOptions.default)
     return h('div', { className: sidebar ? 'bt-sidebar-directory' : 'bt-main-directory' },
       sidebar ? null : h('span', { className: 'bt-main-label' }, t('Work directory')),
       h(FolderMenu, { oneTime: true, value: state.directoryOverride?.root, defaultPath: fallback,
@@ -2071,7 +2068,7 @@ export function applyProduct(ctx) {
         viewState.directoryOptions.default?.unavailable ? h('p', { role: 'alert', className: 'bt-main-error' },
           t('The saved work directory is unavailable. Choose another directory.')) : null,
         h(Row, { label: t('Default work folder'), hint: t('Choose a folder for new work. You can override it for one request.') },
-          h(FolderMenu, { value: viewState.directoryOptions.default?.root, team: true,
+          h(FolderMenu, { value: workDirectoryRoot(viewState.directoryOptions.default), team: true,
             label: t('Default work folder'), actions: directoryActions(binding),
             run: promise => void Promise.resolve(promise).catch(directoryError),
             onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy })))
@@ -2249,7 +2246,7 @@ export function applyProduct(ctx) {
         onEvidence: selected => void loadMainEvidence(state.binding, selected) })))
   }
 
-  function NativeActivity({ openView }) {
+  function NativeActivity() {
     const state = useView()
     const instanceId = state.binding?.instanceId
     useEffect(() => {
@@ -2264,7 +2261,7 @@ export function applyProduct(ctx) {
     if (!instanceId) return null
     return state.roleTarget
       ? h(RoleConversationView)
-      : h(ObservationConversation, { onBack: () => openView('chat', '') })
+      : h(ObservationConversation, { onBack: shellActions.openMain })
   }
 
   function NativeMainActions() {

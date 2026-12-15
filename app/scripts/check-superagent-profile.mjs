@@ -7,8 +7,7 @@ import { join } from 'node:path'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { createProductHost } from 'ds-superagent'
-import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, assertLocalBackupProfile, loadAppProfile } from '../src/profile.mjs'
-import { reconcileSuperagentProfile } from '../src/superagent-patch.mjs'
+import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfilePatches, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from '../src/profile.mjs'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, realpath, rmdir } from 'node:fs/promises'
@@ -27,8 +26,9 @@ const sandbox = mkdtempSync(join(tmpdir(), 'ds-superagent-profile-check-'))
 const home = join(sandbox, 'profile-home')
 const checkClassic = process.argv.includes('--check-classic')
 // The smoke always supplies its own profile and routes.
-for (const name of Object.keys(process.env)) if (name.startsWith('DS_SUPERAGENT_') || name.startsWith('DSH_')) delete process.env[name]
+for (const name of Object.keys(process.env)) if (/^(?:DS_SUPERAGENT_|DSH_|DEEPSEEK_)/iu.test(name)) delete process.env[name]
 process.env.DSH_HOME = home
+process.env.DSH_TELEMETRY_DISABLED = '1'
 if (checkClassic) process.env.DS_SUPERAGENT_APP = '1'
 const workspacePath = join(home, 'workspace')
 mkdirSync(workspacePath, { recursive: true })
@@ -48,22 +48,24 @@ writeFileSync(routePatch, [
 let application
 async function boot() {
   const profile = loadAppProfile()
-  const patchFiles = [reconcileSuperagentProfile(profile, true, { desktop: checkClassic })[0], routePatch]
+  const patchFiles = [...appProfilePatches(profile, { desktop: checkClassic }), routePatch]
   return runProfile({
-    environment: loadLayeredEnv('dsh'),
+    environment: loadLayeredEnv('dsh', workspace),
     profile: SUPERAGENT_PROFILE,
     resolvedProfile: { profile, installAnchor: INSTALL_ANCHOR },
     patchFiles,
-    args: ['--no-open', ...(checkClassic ? ['--host', '127.0.0.1'] : []), '--port', '0'],
+    args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
   })
 }
 
 try {
   application = await boot()
   const { ctx } = application
-  const services = ['superagentProduct', 'webServer', 'connection', 'sessionPersistence']
+  const services = ['superagentProduct', 'webServer', 'connection', 'workspaceRegistry', 'sessions', 'sessionData',
+    'sessionPersistence', 'sessionController', 'superagentSessionReader', 'typertGateway', 'officeKit']
   const missing = services.filter(name => ctx.get(name) === undefined)
   if (missing.length) throw new Error(`The ds-superagent profile did not start: ${missing.join(', ')}`)
+  const launchUrl = desktopEntryUrl(ctx)
   const modelCalls = []
   const existingMainText = 'Continue the original Main from Classic.'
   const createdMainText = 'Create and use a Main from Classic.'
@@ -76,6 +78,10 @@ try {
     }
 
     async *stream(request) {
+      if (request.purpose) {
+        yield* textResponse('Profile fixture')
+        return
+      }
       modelCalls.push({ model: request.model,
         text: request.messages.filter(message => message.role === 'user').at(-1)?.content?.filter(block => block.type === 'text').map(block => block.text).join(''),
         tools: request.tools?.map(tool => tool.name) })
@@ -173,7 +179,7 @@ try {
   }
   ctx.llm.registerAdapter(['mock'], new MockRoleAdapter())
   const binding = await ctx.superagentProduct.dispatch('open')
-  assert.ok(ctx.get('sessionController'), 'the product Gateway exposes a Main Session reader')
+  assert.ok(ctx.get('sessionController') !== ctx.get('superagentSessionReader'), 'the native controller stays isolated')
   assert.equal(ctx.get('sessionReferenceResolver'), undefined, 'native Session discovery is unavailable')
   const nativeCreated = await ctx.typertGateway.invoke({ namespace: 'session', method: 'create', args: {
     request: { cwd: workspace },
@@ -211,12 +217,25 @@ try {
   await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'cancel', args: {
     request: { sessionId: binding.mainSessionId },
   }, peer: ctx.connection.browserPeer }))
-  await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'events', args: {
-    request: { address: { kind: 'session', sessionId: binding.routerSessionId } },
+  for (const method of ['events', 'page']) {
+    await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method, args: {
+      request: { address: { kind: 'session', sessionId: binding.routerSessionId } },
+    }, peer: ctx.connection.browserPeer }))
+  }
+  await assert.rejects(ctx.typertGateway.invoke({ namespace: 'session', method: 'fork', args: {
+    request: { sessionId: binding.routerSessionId, origin: 'side' },
   }, peer: ctx.connection.browserPeer }))
-  const exportDenied = await ctx.connection.createSharedFetchHandler('/api').fetch(new Request(
-    `http://localhost/api/session.export?sessionId=${binding.mainSessionId}`, { method: 'GET' }), ctx.connection.browserPeer)
-  assert.equal(exportDenied.status, 404)
+  const shared = ctx.connection.createSharedFetchHandler('/api')
+  for (const path of ['session.export', 'session.markdown']) {
+    const response = await shared.fetch(new Request('http://localhost/api/' + path + '?sessionId=' + binding.mainSessionId),
+      ctx.connection.browserPeer)
+    assert.equal(response.status, 404, path)
+  }
+  for (const path of ['archive', 'account']) {
+    const response = await shared.fetch(new Request('http://localhost/api/deepseek-chat-import/' + path, { method: 'POST' }),
+      ctx.connection.browserPeer)
+    assert.equal(response.status, 404, path)
+  }
   const firstReply = await ctx.typertGateway.invoke({ namespace: 'session', method: 'prompt', args: {
     request: { requestId: 'profile-smoke', sessionId: binding.mainSessionId, mode: 'queue', content: [{ type: 'text', text: 'Hello Main.' }] },
   }, peer: ctx.connection.browserPeer })
@@ -298,20 +317,20 @@ try {
     const { instanceId, mainSessionId, routerSessionId } = binding
     const origin = `http://127.0.0.1:${ctx.webServer.port}`
     const connect = async () => {
-      const url = new URL(ctx.connection.authenticatedUrl(origin))
+      const url = new URL(launchUrl)
       url.pathname = '/connect'
       url.searchParams.set('interactions', 'answer')
       const response = await fetch(url, { redirect: 'manual' })
       assert.equal(response.status, 302)
       const cookie = response.headers.get('set-cookie')?.split(';', 1)[0]
       const admission = ctx.connection.admit({ headers: { host: new URL(origin).host, cookie } })
-      assert.ok(admission.peer)
-      assert.notEqual(admission.peer, ctx.connection.browserPeer)
+      assert.ok('peer' in admission)
+      assert.ok(admission.peer !== ctx.connection.browserPeer, 'the desktop connection has its own Peer')
       return { peer: admission.peer, cookie }
     }
     const desktop = await connect()
-    const otherOwner = await connect()
-    const browserLogin = await fetch(ctx.connection.authenticatedUrl(origin), { redirect: 'manual' })
+    let otherOwner = await connect()
+    const browserLogin = await fetch(launchUrl, { redirect: 'manual' })
     assert.equal(browserLogin.status, 303)
     const browserCookie = browserLogin.headers.get('set-cookie')?.split(';', 1)[0]
     const desktopGate = ctx.get('superagentDesktopSessionGate')
@@ -327,6 +346,7 @@ try {
       assert.equal(response.statusCode, 403)
       response.resume()
     }
+    otherOwner = await connect()
     const desktopMux = openMux(desktop.cookie)
     const notifications = []
     const workspaceFrames = []
@@ -611,6 +631,8 @@ try {
     ['profile-adopt-unknown', {}],
     ['profile-adopt-child', { cwd: workspace, parentSession: binding.mainSessionId }],
     ['profile-adopt-origin', { cwd: workspace, origin: 'subagent' }],
+    ['profile-adopt-side', { cwd: workspace, origin: 'side', parentSession: binding.mainSessionId }],
+    ['profile-adopt-rewind', { cwd: workspace, origin: 'rewind', parentSession: binding.mainSessionId }],
     ['profile-adopt-depth', { cwd: workspace, delegationDepth: 1 }],
     [adoptionOwner.binding.routerSessionId, { cwd: workspace }],
   ]
@@ -668,10 +690,11 @@ try {
   }
   for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(application.ctx, id), snapshot)
   log('Verified in-place ordinary Session adoption, internal and ambiguous Session exclusion, unchanged DSH events and stable identities after profile restart.')
-  console.log(JSON.stringify({ profile: SUPERAGENT_PROFILE, home, services, messages: history.messages.filter(message => !message.id.startsWith('reply:main-update:')).length,
+  console.log(JSON.stringify({ profile: SUPERAGENT_PROFILE, services, messages: history.messages.filter(message => !message.id.startsWith('reply:main-update:')).length,
     localWorkStatus: history.works.every(work => work.status === 'success') ? 'success' : 'failed', localWorkItems: history.works.length,
     observationItems: observations.items.length, observationHistoryEvents: observationHistory.events.length, observationWriteRejected: true,
     nativeSessionAccessDenied: true, nativeSessionExportDenied: true, nativeSessionReferenceDenied: true,
+    nativeSessionImportDenied: true, nativeSessionMarkdownDenied: true,
     adoptedExistingSessions: adoptedBindings.size, sessionAdoptionRestartVerified: true,
     ...(checkClassic ? { classicMainConverged: true } : {}) }))
 } finally {

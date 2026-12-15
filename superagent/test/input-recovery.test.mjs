@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -64,8 +64,13 @@ async function crashAndReopen(t, phase, code, options) {
     assert.equal(error.code, expected, `${stage}: ${error.stderr ?? ''}`)
     return true
   })
-  await crash(phase, code)
-  if (options?.retry) await crash(...options.retry)
+  if (options?.upgradeFixture) {
+    await copyFile(join(options.upgradeFixture, 'state.sqlite'), databasePath)
+    await copyFile(join(options.upgradeFixture, 'sessions.sqlite'), sessionDatabasePath)
+  } else {
+    await crash(phase, code)
+    if (options?.retry) await crash(...options.retry)
+  }
   const storage = await SqliteStorage.open(databasePath)
   const before = await storage.transaction('private', async transaction => {
     const inputs = (await transaction.scan('work-input', { limit: 10 })).items.map(item => item.value)
@@ -131,7 +136,13 @@ test('restart without takeover finishes a committed follow-up report without rep
 })
 
 test('a replacement Host finishes a committed report without starting another Worker turn', { timeout: 40000 }, async t => {
-  const { engine } = await crashAndReopen(t, 'after-report', 26, { takeover: true })
+  // An after-report snapshot from the previous DSH release exercises the same recovery path on upgrade.
+  const workerTurns = []
+  const { engine } = await crashAndReopen(t, 'after-report', 26, { takeover: true,
+    upgradeFixture: process.env.DS_SUPERAGENT_UPGRADE_FIXTURE, responder: options => {
+      if (options.model === 'worker') workerTurns.push(lastUserText(options))
+      return respond(options)
+    } })
   const takeover = await engine.getHostTakeover()
   const [{ ticketId, outcome }] = takeover.tickets
   assert.equal(outcome, 'ended')
@@ -139,8 +150,12 @@ test('a replacement Host finishes a committed report without starting another Wo
   const oldInputEffect = effects.find(effect => typeof effect.payload.inputId === 'string')
   assert.ok(oldInputEffect)
   const reportId = (await engine.conversation(ticketId)).reports[0].id
-  assert.equal(effects.filter(effect => effect.payload.type === 'report-ready' && effect.payload.reportId === reportId).length, 1)
+  const deliveries = effects.filter(effect => effect.payload.type === 'report-ready' && effect.payload.reportId === reportId)
+  assert.equal(deliveries.length, 1)
   await engine.effects.resume()
+  await engine.effects.drain()
+  assert.deepEqual(workerTurns, [])
+  assert.equal((await engine.effects.receipt(deliveries[0].id, deliveries[0].generation)).state, 'done')
   assert.equal((await engine.effects.receipt(oldInputEffect.id, oldInputEffect.generation)).state, 'done')
   const [input] = (await engine.getTicketDirection(ticketId)).inputs
   assert.equal(input.delivery.outcome, 'ready')

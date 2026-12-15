@@ -347,3 +347,13 @@ test('a paired viewer keeps Connect to Host controls without access to local set
   assert.match(document.querySelector('[role=dialog]').textContent, /Read-only/u)
   assert.ok(!requests.some(({ endpoint }) => endpoint === 'settings' || endpoint === 'provider-key'))
 })
+
+test('Main follows the signed-in account catalog independently of the official API key route', () => {
+  const account = { id: 'deepseek-account', models: [{ model: 'deepseek-flash' }] }
+  const roles = { main: { model: { provider: account.id, model: 'deepseek-flash' } } }
+  assert.equal(mainModelSetup({ roles, providers: [official, account] }), null)
+  assert.deepEqual(mainModelSetup({ roles, providers: [official, { ...account, models: [] }] }),
+    { keyProvider: official.id, canChooseModel: false })
+  assert.deepEqual(mainModelSetup({ roles, providers: [{ ...account, models: [{ model: 'deepseek-v4-pro' }] }] }),
+    { keyProvider: null, canChooseModel: true })
+})

@@ -1106,6 +1106,7 @@ const ZH = {
   'The Worker is executing this Ticket.': 'Worker 正在执行该 Ticket。',
   'The Ticket is waiting for Worker execution.': '该 Ticket 正在等待 Worker 执行。',
   'Called {tool}.': '调用了 {tool}。',
+  'The model supplied invalid tool arguments.': '模型提供的工具参数无效。',
   'Tool call failed.': '工具调用失败。',
   'Tool call completed.': '工具调用完成。',
   'Turn ended: {reason}.': '回合结束：{reason}。',

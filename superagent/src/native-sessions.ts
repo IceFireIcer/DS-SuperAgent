@@ -1,4 +1,5 @@
 import type { ContextObservations } from './context-observations.js'
+import { installAgentTools } from './native-tool-registry.js'
 import { renderRoleInstructions } from './instruction-history.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
@@ -203,7 +204,7 @@ export class NativeSessions {
       worker: { instructions: worker.instructions, skills: [...worker.skills] } }
   }
 
-  /** The live Agent for one Session id, for DSH's `parentAgent` ownership seam. */
+  /** The live Worker for a child Session’s initiator scope. */
   agentOf(sessionId: string) { return this.agents.get(sessionId) }
 
   async initializeMainSession(sessionId: string) {
@@ -334,7 +335,10 @@ export class NativeSessions {
     const persistence = this.context.sessionPersistence
     const existing = await persistence.stat(header.id)
     const child = existing ? await persistence.open(header.id, 'write')
-      : await persistence.create(header, { inheritedEventCount })
+      : await persistence.create(header, { inheritedEventCount,
+        ...(header.parentSession && seed.length ? { parentSource: {
+          sessionId: header.parentSession, endSeq: inheritedEventCount, events: seed,
+        } } : {}) })
     try {
       const { events: saved } = await child.read(0, seed.length + 1)
       const actual = { ...child.header, delegationDepth: child.header.delegationDepth ?? 0 }
@@ -542,10 +546,26 @@ export class NativeSessions {
       sessionId: SessionId(request.sessionId), agentOptions: { ...agentOptions, ...modelSelection,
         ...(prepared ? { maxTokens: Math.min(agentOptions.maxTokens ?? Infinity, prepared.plan.outputTokens) } : {}) },
       ...(cwd ? { meta: { cwd } } : {}),
-      setup: ((scoped, agent) => {
-        scoped.on('system-prompt/assemble', async (assembly, _context, next) => {
+      setup: (async (scoped, agent) => {
+        await request.lifecycle?.beforeStep(prepared?.currentPlan())
+        const entries = (prepared?.tools ?? request.tools).map(tool => ({
+          definition: defineTool({
+            name: tool.name, description: tool.description, parameters: tool.parameters,
+            output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+            execute: async (args, execution) => {
+              await request.revalidate?.()
+              const value = await tool.execute(args, execution.signal, agent)
+              request.lifecycle?.used(tool.name)
+              return value
+            },
+          }) satisfies ToolDefinition,
+          when: () => (prepared?.when(tool) ?? true) && (request.lifecycle?.when(tool.name) ?? true),
+        }))
+        const refreshTools = installAgentTools(scoped, agent, entries)
+        scoped.on('system-prompt/assemble', async (assembly, context, next) => {
           const plan = prepared?.currentPlan()
           await request.lifecycle?.beforeStep(plan)
+          refreshTools()
           const recall = await prepareContextRecall({ role: request.role, sessionId: request.sessionId,
             tools: prepared?.tools ?? request.tools, text: request.checkpoint?.facts?.originalGoal ?? request.text,
             direction: request.checkpoint?.facts?.latestRequirement, plan, signal: request.signal })
@@ -554,12 +574,10 @@ export class NativeSessions {
           if (this.observations && evidence) {
             recallTokens = recall ? estimateContextTokens(recall) : 0
             if (recall && recalls.size < 32) recalls.add(recall)
-            for (const tool of prepared?.tools ?? request.tools) {
-              if ((prepared?.when(tool) ?? true) && (request.lifecycle?.when(tool.name) ?? true)) exposed.add(tool.name)
-            }
+            for (const tool of context.toolStep?.declarations ?? []) exposed.add(tool.name)
             for (const item of request.lifecycle?.snapshot().active ?? []) loaded.set(item.kind + ':' + item.name, item)
           }
-          if (extra) assembly.sections.push({ name: 'superagent-evidence', text: extra })
+          if (extra) assembly.sections.push({ name: 'superagent-evidence', order: 1, text: extra })
           return next()
         })
         scoped.on('agent/request', async (_payload, next) => {
@@ -596,18 +614,7 @@ export class NativeSessions {
           }
           return next()
         })
-        scoped.tools.restrict({ allow: [] })
         scoped.systemPrompt.section({ name: 'superagent-role', order: 0, text: system })
-        for (const tool of prepared?.tools ?? request.tools) scoped.tools.register(defineTool({
-          name: tool.name, description: tool.description, parameters: tool.parameters,
-          output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-          execute: async (args, execution) => {
-            await request.revalidate?.()
-            const value = await tool.execute(args, execution.signal, agent)
-            request.lifecycle?.used(tool.name)
-            return value
-          },
-        }) satisfies ToolDefinition, { when: () => (prepared?.when(tool) ?? true) && (request.lifecycle?.when(tool.name) ?? true) })
       }) satisfies NonNullable<Parameters<Context['agents']['create']>[0]['setup']>,
     }
     const handle = persisted
@@ -678,8 +685,10 @@ export class NativeSessions {
         const childSessionId = request.role === 'main' ? `main-session-${randomUUID()}` : `worker-${randomUUID()}`
         const last = events.at(-1)
         if (last) {
+          const inheritedEventCount = SessionLogOffset(Number(last.seq) + 1)
           const child = await this.context.agents.create({ sessionId: SessionId(childSessionId), agentOptions: creation.agentOptions,
-            seed: buildForkSeed(events, last.seq), inheritedEventCount: SessionLogOffset(Number(last.seq) + 1),
+            seed: buildForkSeed(events, last.seq), inheritedEventCount,
+            parentSource: { sessionId: creation.sessionId, endSeq: inheritedEventCount },
             meta: { ...(cwd ? { cwd } : {}), parentSession: SessionId(request.sessionId), isSeeded: true },
             setup: creation.setup })
           try {

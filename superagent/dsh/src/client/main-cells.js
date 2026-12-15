@@ -1,10 +1,9 @@
 // Adapted from DS Bot v0.3.8 (Apache-2.0), ds-bot/src/client/{cells,text,turn-error}.js.
-import { createElement as h, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { createElement as h, useLayoutEffect, useRef } from 'react'
 import { dateLocale, t } from './i18n.js'
 
 const SEPARATOR_GAP_MS = 30 * 60 * 1000
-const noEvents = () => undefined
-const noSubscription = () => () => {}
+const emptyEvents = { getSnapshot: () => undefined, subscribe: () => () => {} }
 
 const hostFailureLabels = new Map([
   ['ACCOUNT_SIGNED_OUT', 'message.failure.accountSignedOut'],
@@ -19,6 +18,8 @@ const failureLabels = new Map([
   ['INVALID_CREDENTIAL', 'This API key is not in the right format.'],
   ['ACCOUNT_TOKEN_INVALID', 'The DeepSeek account sign-in has expired.'],
   ['CONTENT_POLICY', 'The model service blocked this request with its content filter.'],
+  ['CONTENT_REFUSED', 'The model service refused the request'],
+  ['INVALID_TOOL_ARGUMENTS', 'The model supplied invalid tool arguments.'],
   ['TRANSPORT', 'Could not reach the model service.'],
   ['TIMEOUT', 'Could not reach the model service.'],
   ['RATE_LIMIT', 'Too many requests. Wait a moment, then try again.'],
@@ -73,12 +74,12 @@ function clockLabel(time) {
   return `${date.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric', year })} ${stamp}`
 }
 
-function MainTurnSeparator({ turn, eventSource }) {
-  const events = useSyncExternalStore(eventSource ? listener => eventSource.subscribe(listener) : noSubscription,
-    eventSource ? () => eventSource.getSnapshot() : noEvents, noEvents)
+function MainTurnSeparator({ turn, useMainEvents }) {
   const end = turn.end
-  if (!Number.isFinite(end?.time)) return null
-  const nextStart = events?.entries.find(({ event }) => event.type === 'turn/start' && event.seq > end.seq)?.event.time
+  const nextStart = useMainEvents(events => {
+    if (!Number.isFinite(end?.time)) return undefined
+    return events?.entries.find(({ event }) => event.type === 'turn/start' && event.seq > end.seq)?.event.time
+  })
   if (!Number.isFinite(nextStart) || nextStart - end.time < SEPARATOR_GAP_MS) return null
   const label = clockLabel(nextStart)
   return h('div', { className: 'bt-time-sep', role: 'separator', 'aria-label': label }, label)
@@ -90,7 +91,7 @@ export function installMainCells(ctx) {
     register({ name: 'conversation.chat.reasoning.body', priority: -100 }, MainReasoningBody),
     register({ name: 'conversation.chat.node', key: 'turn-error', locale: 'chat', priority: -100 }, MainFailureCell),
     register({ name: 'conversation.chat.turnTail', id: 'superagent-turn-separator', order: 1000,
-      inject: sessionId => ({ eventSource: ctx.sessions.binding(sessionId)?.eventSource }) }, MainTurnSeparator),
+      inject: sessionId => ({ hooks: { mainEvents: ctx.sessions.binding(sessionId)?.eventSource ?? emptyEvents } }) }, MainTurnSeparator),
   ]
   return () => { for (const dispose of disposers) dispose() }
 }

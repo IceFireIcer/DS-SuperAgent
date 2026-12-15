@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { after, test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { buildForkSeed, buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import {
   SessionAlreadyExistsError,
   SessionAlreadyOwnedError,
@@ -27,7 +27,7 @@ const postgres = await startPostgres('ds-superagent-session-postgres-')
 after(async () => { await postgres.close() })
 
 function header(id, overrides = {}) {
-  return { version: 4, id: SessionId(id), createdAt: Date.now(), isSeeded: false, ...overrides }
+  return buildSessionHeader(SessionId(id), overrides)
 }
 
 function event(seq, data = {}) {
@@ -112,6 +112,7 @@ function startChildSession(t, scriptPath, config) {
 
 const childScript = `
 import { createInterface } from 'node:readline'
+import { buildSessionHeader } from ${JSON.stringify(import.meta.resolve('@deepseek-ai/dsh-session'))}
 import { Context } from ${JSON.stringify(import.meta.resolve('@deepseek-ai/cordis'))}
 import { PostgresStorage } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist', 'postgres-storage.js')).href)}
 import { StorageSessionPersistence } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist', 'session-persistence.js')).href)}
@@ -123,7 +124,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const [command, id, seq] = line.trim().split(/\\s+/u)
   try {
     if (command === 'create') {
-      handle = await provider.create({ version: 4, id, createdAt: Date.now(), isSeeded: false })
+      handle = await provider.create(buildSessionHeader(id))
       if (seq !== undefined) await handle.append([{ type: 'session/end-seed', seq: Number(seq), time: Date.now(), data: { fromChild: true } }])
       reply({ ok: true, count: seq === undefined ? 0 : 1 })
     } else if (command === 'open') {
@@ -189,17 +190,29 @@ test('a seeded fork stores its parent lineage and inherited cut on PostgreSQL', 
   const { persistence } = await directProvider(t, database)
   const parent = SessionId('postgres-parent')
   const child = SessionId('postgres-child')
-  const handle = await persistence.create(header(child, { isSeeded: true, parentSession: parent }), { inheritedEventCount: 1 })
-  await handle.append([event(0, { inherited: true })])
+  const writer = await persistence.create(header(parent))
+  const first = event(0)
+  await writer.append([first])
+  const events = buildForkSeed([first], first.seq)
+  const handle = await persistence.create(header(child, { isSeeded: true, parentSession: parent }), {
+    inheritedEventCount: 1, parentSource: { sessionId: parent, endSeq: 1, events },
+  })
+  assert.deepEqual(await readEvents(persistence, child), events)
+  await handle.close()
+  await writer.append([event(1)])
+  await writer.close()
   const read = await persistence.open(child, 'read')
   const stored = await read.read()
   assert.equal(read.header.isSeeded, true)
   assert.equal(read.header.parentSession, parent)
   assert.equal(read.inheritedEventCount, 1)
-  assert.equal(stored.events[0].data.inherited, true)
-  assert.equal((await persistence.stat(child)).eventCount, 1)
+  assert.deepEqual(stored.events, events)
+  assert.equal((await persistence.stat(child)).eventCount, events.length)
   await read.close()
-  await handle.close()
+  const resumed = await persistence.open(child, 'write')
+  await resumed.append([event(events.length)])
+  await resumed.close()
+  assert.equal((await persistence.stat(child)).eventCount, events.length + 1)
 })
 
 test('two operating-system processes contend for one writer and recover an abandoned Session', { timeout: 120000 }, async t => {
@@ -426,36 +439,29 @@ test('the public DSH loop stores construction records before session/created ove
     persistenceConfig: { ...postgres.configuration, database },
   })
 
-  const forkContext = new Context()
-  await forkContext.plugin(SessionStore)
-  const liveParent = forkContext.sessions.create('postgres-announce-parent', { cwd: directory })
-  liveParent.append('session/end-seed', {})
-  const child = forkContext.sessions.fork(liveParent, undefined, 'postgres-announced-session')
+  const parentId = SessionId('postgres-announce-parent')
+  const childId = SessionId('postgres-announced-session')
+  const parent = await native.sessionData.create(parentId, { cwd: directory }, { seed: [event(0)] })
+  try { await parent.flush() } finally { await parent.close() }
+  const source = await native.sessionData.open(parentId, { mode: 'read' })
+  const child = await source.fork(childId, { at: 0, meta: { parentSession: parentId } })
   const seed = child.snapshotEvents()
-  const childHeader = child.header
-  const inheritedEventCount = child.inheritedEventCount
-  await forkContext.fiber.dispose()
-
   const persistence = native.get('sessionPersistence')
+  let announced
   let observed
   native.on('session/created', session => {
-    if (session.id !== childHeader.id) return
-    observed = persistence.open(session.id, 'read').then(async handle => {
-      const result = await handle.read()
-      await handle.close()
-      return result.events
-    })
+    if (session.id !== childId) return
+    announced = session.snapshotEvents()
+    observed = readEvents(persistence, childId)
   })
-  const handle = await native.agents.create({
-    sessionId: childHeader.id, seed, inheritedEventCount,
-    meta: { cwd: directory, parentSession: childHeader.parentSession, isSeeded: true },
-    agentOptions: { provider: 'mock', model: 'worker' },
+  const handle = await native.agents.createFromData(child, {
+    mode: 'create', agentOptions: { provider: 'mock', model: 'worker' },
   })
-  const announced = await observed
-  await handle.dispose()
-  assert.equal(announced.length, seed.length)
-  assert.equal(announced.at(-1)?.type, 'session/end-seed')
-  assert.deepEqual(announced.map(item => item.seq), seed.map(item => item.seq))
+  try {
+    assert.equal(announced[1].data.inherited, true)
+    assert.deepEqual(announced.slice(0, seed.length), seed)
+    assert.deepEqual(await observed, announced)
+  } finally { await handle.dispose() }
 })
 
 test('a durability failure while storing the pre-publication suffix prevents session/created over PostgreSQL', { timeout: 90000 }, async t => {
@@ -481,7 +487,7 @@ test('a durability failure while storing the pre-publication suffix prevents ses
   native.on('session/created', () => { announced++ })
   await assert.rejects(native.agents.create({
     sessionId: 'unannounced-postgres-session',
-    seed: [],
+    seed: [event(0)],
     agentOptions: { provider: 'mock', model: 'worker' },
   }), /injected pre-publication durability failure/u)
   assert.equal(announced, 0)

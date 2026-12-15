@@ -13,6 +13,10 @@ export async function checkAdoptedTurns(ctx, sandbox, restartProfile) {
   class Adapter extends LlmAdapter {
     async listModels() { return ['previous', 'main'].map(id => ({ id, name: id, provider })) }
     async *stream(request) {
+      if (request.purpose) {
+        yield* textResponse('Adoption fixture')
+        return
+      }
       if (request.model === 'previous') {
         gate.entered.resolve()
         await gate.release.promise
@@ -81,6 +85,7 @@ export async function checkAdoptedTurns(ctx, sandbox, restartProfile) {
         if (scenario === 'interrupted' || scenario === 'profile-restart') old.agent.cancel({ kind: 'hook', reason: 'Fixture interruption.' })
         gate.release.resolve()
         await old.agent.whenIdle()
+        assert.equal(await ctx.sessions.flush(old.agent.session), true, 'the ordinary Session reached its persistence provider')
         const originalEvents = old.agent.session.snapshotEvents()
         const originalReplyRecorded = originalEvents.some(event => event.type === 'assistant/message'
           && event.data.message?.content?.some(block => block.type === 'text' && block.text === 'Original reply.'))
@@ -121,6 +126,7 @@ export async function checkAdoptedTurns(ctx, sandbox, restartProfile) {
           if (scenario === 'profile-restart') assert.equal(page.mainSessionId, sessionId)
           else {
             assert.equal(handle.header.parentSession, sessionId)
+            assert.equal(handle.header.isSeeded, true)
             // DSH may append a title after the model turn reaches idle.
             const cut = handle.inheritedEventCount
             assert.ok(cut >= old.agent.session.snapshotEvents().findLast(event => event.type === 'turn/end').seq + 1)

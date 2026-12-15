@@ -1,5 +1,5 @@
 // Prepare the app's Office payload: a pinned, relocatable CPython with the document
-// libraries, a standalone Node for the LibreOffice Kit CLI, and the Office skill
+// libraries, a standalone Node for the product Office CLI, and the Office skill
 // assets, all downloaded against the lock in primary-runtime.lock.json without
 // installing into the build host. electron-builder's beforePack calls it for the
 // platform being packed; `npm run runtime` builds the same tree for development.
@@ -10,9 +10,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { cp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { Context } from '@deepseek-ai/cordis'
+import SkillRegistry from '@deepseek-ai/dsh-skill'
+import * as OfficeSkill from '@deepseek-ai/dsh-skill-office'
 import { copyPrimaryRuntime, parsePrimaryRuntime, workspaceDependencyPaths } from '@deepseek-ai/dsh-tool-workspace-dependencies'
 import extractZip from 'extract-zip'
 import Papa from 'papaparse'
@@ -201,14 +204,25 @@ export function prunePrimaryRuntimePythonTests(sitePackages) {
   }
 }
 
-/**
- * Copy the skill package's complete asset tree to ordinary filesystem resources.
- * @param {string} source - The package's assets directory.
- * @param {string} destination - External Office skill resource directory.
- */
+// Register only the official provider so workspace skills cannot replace the packaged asset.
+async function officeSkillFile() {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(SkillRegistry)
+    await ctx.plugin(OfficeSkill, { pythonEnvironment: 'user' })
+    const skill = await ctx.skills.get('office')
+    const base = skill?.resourceBase
+    if (skill?.path && isAbsolute(skill.path)) return skill.path
+    if (base?.kind === 'directory' && base.host === undefined && isAbsolute(base.path)) return join(base.path, 'SKILL.md')
+    throw new Error('primary runtime: the bundled Office skill has no local instruction file')
+  } finally { await ctx.fiber.dispose() }
+}
+
 async function prepareOfficeSkillAssets(source, destination) {
+  const file = source === undefined ? await officeSkillFile() : join(source, 'office', 'SKILL.md')
+  if (!existsSync(file)) throw new Error('primary runtime: missing Office skill')
   rmSync(destination, { recursive: true, force: true })
-  await cp(source, destination, { recursive: true, dereference: true })
+  await cp(file, join(destination, 'office', 'SKILL.md'), { dereference: true })
 }
 
 /**
@@ -251,8 +265,7 @@ export async function preparePrimaryRuntime(options) {
       rmSync(staging, { recursive: true, force: true })
     }
   }
-  const assets = options.skillSource ?? join(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-skill-office/package.json'))), 'assets')
-  await prepareOfficeSkillAssets(assets, join(paths.runtime, 'office-skills'))
+  await prepareOfficeSkillAssets(options.skillSource, join(paths.runtime, 'office-skills'))
 }
 
 /**
@@ -264,7 +277,7 @@ function smokePrimaryRuntime(root) {
   const manifest = parsePrimaryRuntime(JSON.parse(readFileSync(join(root, 'runtime.json'), 'utf8')))
   if (manifest.platform !== process.platform || manifest.arch !== process.arch) return
   const entries = workspaceDependencyPaths(root, manifest)
-  execFileSync(entries.python, ['-I', '-B', '-c', 'import docx, pptx, openpyxl, pandas, lxml, PIL'], { stdio: 'inherit', timeout: 120_000 })
+  execFileSync(entries.python, ['-I', '-B', '-c', 'import docx, pptx, openpyxl, pandas, lxml, PIL, pypdf'], { stdio: 'inherit', timeout: 120_000 })
   execFileSync(entries.node, ['--version'], { stdio: 'inherit', timeout: 30_000 })
 }
 

@@ -34,16 +34,27 @@ const findHarness = () => {
 const harness = findHarness()
 // Tests that load other harness packages (jsdom) read the same checkout.
 process.env.DSH_HARNESS = harness
-// A checkout links the packages into its base bundle; an npm install has them at its root.
-const base = resolve(harness, 'packages/bundle/base/package.json')
-const anchor = pathToFileURL(existsSync(base) ? base : resolve(harness, 'package.json')).href
+// Source checkouts link Host and Web packages from different bundles. Published installs resolve both at the root.
+const packageAnchor = bundle => {
+  const manifest = resolve(harness, 'packages/bundle', bundle, 'package.json')
+  return pathToFileURL(existsSync(manifest) ? manifest : resolve(harness, 'package.json')).href
+}
+const hostAnchor = packageAnchor('base')
+const webAnchor = packageAnchor('web-app')
 const pluginUrl = `${pathToFileURL(plugin).href}/`
+const dynamicClients = new Set([
+  '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-dockkit',
+])
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith('@deepseek-ai/') && context.parentURL?.startsWith(pluginUrl)) {
-      return nextResolve(specifier, { ...context, parentURL: anchor })
+    if (!specifier.startsWith('@deepseek-ai/') || !context.parentURL?.startsWith(pluginUrl)) {
+      return nextResolve(specifier, context)
     }
-    return nextResolve(specifier, context)
+    // The browser loader accepts both spellings. Node's bare package is the empty Host plugin.
+    const id = dynamicClients.has(specifier) ? `${specifier}/client` : specifier
+    return nextResolve(id, { ...context, parentURL: id.endsWith('/client') ? webAnchor : hostAnchor })
   },
 })

@@ -83,7 +83,7 @@ const affectedRoles = (provider, draft, roles) => {
 }
 
 function keyState(key) {
-  if (!key) return null
+  if (!key || key.optional) return null
   if (!key.configured) return ['missing', t('Needs an API key')]
   return key.writable ? ['set', t('Key set')] : ['outside', t('Key set outside this product')]
 }
@@ -125,7 +125,7 @@ export function ProviderSettingsPage({ instanceId, call, roles = [], roleRevisio
   useEffect(() => { void apply(actions.providers()) }, [])
   useEffect(() => {
     if (!view || open !== null) return
-    const missing = view.providers.find(provider => provider.key?.writable && provider.key.configured === false)
+    const missing = view.providers.find(provider => provider.key?.writable && !provider.key.optional && provider.key.configured === false)
     if (missing) setOpen(missing.id)
   }, [view])
   if (view === null) return error ? h(InlineNotice, { tone: 'danger' }, error)
@@ -150,9 +150,10 @@ export function ProviderSettingsPage({ instanceId, call, roles = [], roleRevisio
 }
 
 function ModelCheck({ provider, revision, actions, users }) {
+  const models = provider.checkableModels ?? provider.models
   const [model, setModel] = useState(() => {
-    const saved = users.find(role => provider.models.some(candidate => candidate.id === role.model.model))
-    return saved?.model.model ?? provider.models[0].id
+    const saved = users.find(role => models.some(candidate => candidate.id === role.model.model))
+    return saved?.model.model ?? models[0].id
   })
   const [checking, setChecking] = useState(false)
   const [result, setResult] = useState(null)
@@ -170,7 +171,7 @@ function ModelCheck({ provider, revision, actions, users }) {
     h('div', { className: 'bt-provider-check' },
       h('select', { className: 'bt-select', 'aria-label': t('Model ID'), value: model, disabled: checking,
         onChange: event => { setModel(event.target.value); setResult(null) } },
-      provider.models.map(option => h('option', { key: option.id, value: option.id }, modelLabel(option)))),
+      models.map(option => h('option', { key: option.id, value: option.id }, modelLabel(option)))),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: checking, 'aria-busy': checking,
         onClick: check }, checking ? t('Checking…') : t('Check connection'))),
     h('div', { className: 'bt-set-hint' }, t('The check sends a short sample to this model and may incur a charge.')),
@@ -191,7 +192,8 @@ function ProviderRow({ provider, actions, roles, roleRevision, apply, revision, 
     setRefreshError('')
     setConfirmAffected(false)
   }, [open])
-  const state = keyState(provider.key)
+  const key = provider.id === 'deepseek-account' ? null : provider.key
+  const state = keyState(key)
   const shown = provider.models.slice(0, SHOWN_MODELS)
   const hint = provider.error ? hostText(provider.error) : (provider.models.length === 0 ? t('No models') : t('{count} models', { count: provider.models.length }))
   const canRefresh = provider.refreshable === true
@@ -268,11 +270,11 @@ function ProviderRow({ provider, actions, roles, roleRevision, apply, revision, 
         users.length ? h('div', { className: 'bt-set-hint' },
           roleRevision !== undefined ? `${t('Configuration')} v${roleRevision} · ` : null,
           t('Configuration versions apply at request boundaries. A turn already running keeps the version it started with.')) : null),
-      provider.key?.writable ? h(KeyEditor, { provider, apply, actions }) : null,
-      provider.key && !provider.key.writable ? h('div', { className: 'bt-set-hint' },
+      key?.writable ? h(KeyEditor, { provider, apply, actions }) : null,
+      key && !key.writable ? h('div', { className: 'bt-set-hint' },
         t('This key comes from outside this product, such as an environment variable, and cannot be changed here.')) : null,
       modelsBlock,
-      provider.checkable && provider.models.length > 0 && !draft && provider.key?.configured !== false
+      provider.checkable && provider.models.length > 0 && !draft && (key?.optional || key?.configured !== false)
         ? h(ModelCheck, { key: revision, provider, revision, actions, users }) : null,
       provider.removable ? h('div', { className: 'bt-provider-actions' },
         confirm
@@ -348,17 +350,18 @@ function AddProvider({ view, apply, actions, onDone }) {
 function KnownForm({ view, apply, actions, onDone }) {
   const [provider, setProvider] = useState('')
   const [key, setKey] = useState('')
+  const acceptsKey = view.addable.find(option => option.id === provider)?.acceptsKey !== false
   const options = [...view.addable].sort((a, b) => a.name.localeCompare(b.name))
   const add = () => {
     if (!provider) return
-    void apply(actions.addProvider({ provider, key })).then(ok => { if (ok) onDone(provider) })
+    void apply(actions.addProvider({ provider, ...(acceptsKey ? { key } : {}) })).then(ok => { if (ok) onDone(provider) })
   }
   return h('div', { className: 'bt-provider-form' },
-    h('select', { className: 'bt-select', 'aria-label': t('Provider'), value: provider, onChange: event => setProvider(event.target.value) },
+    h('select', { className: 'bt-select', 'aria-label': t('Provider'), value: provider, onChange: event => { setKey(''); setProvider(event.target.value) } },
       h('option', { value: '', disabled: true }, t('Choose a provider')),
       options.map(option => h('option', { key: option.id, value: option.id }, option.name))),
-    h('label', { className: 'bt-secret-field' }, h(KeyIcon),
-      h(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t('API key') })),
+    acceptsKey ? h('label', { className: 'bt-secret-field' }, h(KeyIcon),
+      h(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t('API key') })) : null,
     h(FormActions, { onCancel: onDone, onAdd: add, ready: provider !== '' }))
 }
 
@@ -382,9 +385,11 @@ export function CustomForm({ view, apply, actions, onDone }) {
   }
   const typed = [...new Set(draft.typed.split(/[\s,]+/u).filter(Boolean))]
   const models = [...(found ?? []).filter(model => picked.includes(model.id)), ...typed.filter(id => !picked.includes(id)).map(id => ({ id }))]
+  const needsKey = draft.api === 'google-generative-ai' && !draft.key.trim()
   const missing = []
   if (!draft.provider.trim()) missing.push(t('Provider ID'))
   if (!draft.baseURL.trim()) missing.push(t('Endpoint'))
+  if (needsKey) missing.push(t('API key'))
   if (models.length === 0) missing.push(t('At least one model'))
   const ready = missing.length === 0
   const fetchModels = async () => {
@@ -423,7 +428,7 @@ export function CustomForm({ view, apply, actions, onDone }) {
     h('div', { className: 'bt-secret-edit-block' },
       h('div', { className: 'bt-provider-models-head' },
         h('span', { className: 'bt-secret-edit-label' }, t('Models')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: asking || !draft.baseURL.trim(), onClick: fetchModels },
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: asking || needsKey || !draft.baseURL.trim(), onClick: fetchModels },
           asking ? t('Asking…') : t('Fetch models'))),
       discoveryError ? h('div', { role: 'alert', className: 'bt-set-hint bt-provider-missing' }, discoveryError) : null,
       found !== null && found.length === 0 ? h('div', { className: 'bt-set-hint' }, t('The endpoint lists no models. Enter their ids below.')) : null,

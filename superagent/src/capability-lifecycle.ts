@@ -215,7 +215,7 @@ export class CapabilityLifecycle {
     this.trim()
   }
 
-  /** Tool conditions for the next step are resolved before DSH fires agent/pre-step. */
+  /** Record tool use before step/end so the next ToolStep sees it before prompt assembly. */
   used(name: string) {
     if (this.closed) return
     this.step++

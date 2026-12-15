@@ -170,7 +170,7 @@ docker compose up -d
 
 A rebuild changes the image and the DSH it contains. An existing persisted
 profile is reused, and the entrypoint does not manage plugin upgrades. The
-image defaults to DSH `0.2.2-rc.1` to match the SuperAgent package. If you set
+image defaults to DSH `0.3.0-rc.1` to match the SuperAgent package. If you set
 the `DSH_VERSION` build argument, keep it aligned with that package's DSH peers.
 
 ## Prebuilt image

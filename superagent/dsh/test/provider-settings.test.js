@@ -103,3 +103,35 @@ test('changing a custom endpoint or protocol discards old discovery results and 
   assert.deepEqual(added.models, [{ id: 'family/reply', name: 'Reply' }, { id: 'family/chat' }])
   assert.match(page.querySelector('.bt-provider-route').textContent, /OpenAI Responses/u)
 })
+
+test('a saved model stays visible while connection checks select only the currently advertised models', async context => {
+  const { page, click, requests, findButton } = await openProviders(context, {
+    providers: () => ({ ...view, providers: [{ ...relay, checkableModels: [models[0]],
+      key: { optional: true, configured: false, writable: true } }] }),
+    'provider-check': payload => payload,
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  assert.match(page.textContent, /Reply · family\/reply/u)
+  assert.doesNotMatch(page.textContent, /Needs an API key/u)
+  const choices = page.querySelector('select[aria-label="Model ID"]')
+  assert.deepEqual([...choices.options].map(option => option.value), ['family/chat'])
+  await click(findButton('Check connection', page))
+  assert.equal(requests.find(item => item.endpoint === 'provider-check').payload.model, 'family/chat')
+})
+
+test('the Gemini protocol requires a key before discovery or creation', async context => {
+  const { page, click, fill, findButton, select } = await openProviders(context, {
+    providers: () => ({ ...view, providers: [], protocols: [...protocols, 'google-generative-ai'] }),
+  })
+  await click(findButton('Add a provider', page))
+  const form = page.querySelector('.bt-provider-add > div:not([hidden]) .bt-provider-form')
+  await select('Protocol', 'google-generative-ai')
+  await fill(form.querySelector('input[aria-label="Provider ID"]'), 'relay')
+  await fill(form.querySelector('input[aria-label="Endpoint"]'), 'https://relay.example/v1beta')
+  await fill(form.querySelector('input[aria-label="Model ids"]'), 'fixture')
+  assert.equal(findButton('Fetch models', form).disabled, true)
+  assert.equal(findButton('Add', form).disabled, true)
+  await fill(form.querySelector('input[aria-label="API key"]'), 'fixture-only')
+  assert.equal(findButton('Fetch models', form).disabled, false)
+  assert.equal(findButton('Add', form).disabled, false)
+})

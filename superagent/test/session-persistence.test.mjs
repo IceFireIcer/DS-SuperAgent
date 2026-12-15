@@ -6,7 +6,9 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { buildForkSeed, buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SqliteStorage } from '../dist/storage.js'
 import {
   SessionAlreadyExistsError,
@@ -25,7 +27,7 @@ async function runtime(t) {
   await context.plugin(SqliteSessionPersistence, { databasePath: join(directory, 'sessions.sqlite') })
   const persistence = context.get('sessionPersistence')
   t.after(async () => { await context.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
-  return { persistence, directory }
+  return { context, persistence, directory }
 }
 
 async function runtimeWithFailureInjection(t, prefix) {
@@ -46,7 +48,7 @@ async function runtimeWithFailureInjection(t, prefix) {
 }
 
 function header(id, overrides = {}) {
-  return { version: 4, id: SessionId(id), createdAt: Date.now(), isSeeded: false, ...overrides }
+  return buildSessionHeader(SessionId(id), overrides)
 }
 
 test('the SQLite Session provider stores one contiguous durable writer log and exposes it through the public handle contract', async t => {
@@ -117,21 +119,90 @@ test('a replacement backend honors the durable writer epoch and cannot silently 
   await replacement.close()
 })
 
-test('a seeded fork keeps its parent lineage, inherited cut and sealed child record', async t => {
+test('direct seeded replay can still supply its history after create', async t => {
   const { persistence } = await runtime(t)
   const parent = SessionId('parent-session')
   const child = SessionId('child-session')
   const handle = await persistence.create(header(child, { isSeeded: true, parentSession: parent }), { inheritedEventCount: 1 })
-  await handle.append([{ type: 'session/end-seed', seq: 0, time: Date.now(), data: { inherited: true } }])
+  const seed = buildForkSeed([{ type: 'session/end-seed', seq: 0, time: Date.now(), data: {} }], 0)
+  await handle.append(seed)
   const read = await persistence.open(child, 'read')
   const stored = await read.read()
   assert.equal(read.header.isSeeded, true)
   assert.equal(read.header.parentSession, parent)
   assert.equal(read.inheritedEventCount, 1)
-  assert.equal(stored.events[0].data.inherited, true)
-  assert.equal((await persistence.stat(child)).eventCount, 1)
+  assert.deepEqual(stored.events, seed)
+  assert.equal((await persistence.stat(child)).eventCount, seed.length)
   await read.close()
   await handle.close()
+})
+
+test('persisted Session data stores a fork before publication and routes live appends once', async t => {
+  const { context, persistence } = await runtime(t)
+  await context.plugin(SessionStore)
+  await context.plugin(PersistedSessionDataService)
+  const parentId = SessionId('parent-data')
+  const childId = SessionId('child-data')
+  const first = { type: 'session/end-seed', seq: 0, time: Date.now(), data: {} }
+  const parent = await context.sessionData.create(header(parentId), { seed: [first] })
+  try { await parent.flush() } finally { await parent.close() }
+  const source = await context.sessionData.open(parentId, { mode: 'read' })
+  const child = await source.fork(childId, { at: first.seq, meta: { parentSession: parentId } })
+  let published
+  try {
+    const fork = child.snapshotEvents()
+    assert.equal(child.inheritedEventCount, 1)
+    assert.deepEqual(fork[0], first)
+    assert.equal(fork[1].data.inherited, true)
+    assert.equal((await persistence.stat(childId)).eventCount, fork.length)
+    const session = context.sessions.prepare(child, { mode: 'create' })
+    await child.flush()
+    const detach = context.sessions.enter(session)
+    try {
+      context.sessions.announce(session)
+      session.append('session/end-seed', {})
+      assert.equal(await context.sessions.flush(session), true)
+      published = session.snapshotEvents()
+    } finally { detach() }
+  } finally { await child.close() }
+  const reopened = await context.sessionData.open(childId, { mode: 'read' })
+  assert.equal(reopened.header.parentSession, parentId)
+  assert.equal(reopened.persistedEventCount, published.length)
+  assert.deepEqual(reopened.snapshotEvents(), published)
+})
+
+test('a copying fork retains the complete child log across close even when the stored parent prefix is shorter', async t => {
+  const { persistence } = await runtime(t)
+  const parent = SessionId('cold-parent')
+  const child = header('cold-child', { isSeeded: true })
+  const events = buildForkSeed([0, 1].map(seq => ({ type: 'session/end-seed', seq, time: Date.now(), data: {} })), 1)
+  const source = { sessionId: parent, endSeq: 1, events: structuredClone(events) }
+  const pending = persistence.create(child, { inheritedEventCount: 2, parentSource: source })
+  source.events[0].time++
+  const writer = await pending
+  assert.deepEqual((await writer.read()).events, events)
+  await writer.close()
+  const reopened = await persistence.open(child.id, 'write')
+  assert.equal(reopened.inheritedEventCount, 2)
+  assert.deepEqual((await reopened.read()).events, events)
+  await reopened.append([{ type: 'session/end-seed', seq: events.length, time: Date.now(), data: {} }])
+  await reopened.close()
+  assert.equal((await persistence.stat(child.id)).eventCount, events.length + 1)
+})
+
+test('invalid parent sources leave no writer claim or partial child', async t => {
+  const { persistence } = await runtime(t)
+  const child = header('invalid-fork', { isSeeded: true })
+  const first = { type: 'session/end-seed', seq: 0, time: Date.now(), data: {} }
+  const seed = buildForkSeed([first], 0)
+  const create = (endSeq, events) => persistence.create(child, { inheritedEventCount: 1,
+    parentSource: { sessionId: SessionId('parent'), endSeq, events } })
+  await assert.rejects(create(2, seed), TypeError)
+  await assert.rejects(create(1, [first]), TypeError)
+  await assert.rejects(create(1, [{ ...first, seq: 1 }, seed[1]]), /seq mismatch/u)
+  assert.equal(await persistence.stat(child.id), undefined)
+  const writer = await create(1, seed)
+  await writer.close()
 })
 
 test('interleaved writers on different Sessions keep their own contiguous sequence', async t => {
@@ -288,7 +359,7 @@ test('an append that fails midway leaves no partial events and can be retried as
         replace: transaction.replace.bind(transaction),
         scan: transaction.scan.bind(transaction),
         insert: async (kind, key, value) => {
-          if (++inserts === failInsertAt) throw new Error('injected mid-batch failure')
+          if (kind === 'session-event' && ++inserts === failInsertAt) throw new Error('injected mid-batch failure')
           return transaction.insert(kind, key, value)
         },
       }
@@ -312,6 +383,16 @@ test('an append that fails midway leaves no partial events and can be retried as
   await handle.append(batch)
   assert.deepEqual((await handle.read()).events.map(event => event.seq), [0, 1])
   await handle.close()
+
+  const child = header('atomic-child', { isSeeded: true })
+  const parentSource = { sessionId: handle.id, endSeq: 2, events: buildForkSeed(batch, 1) }
+  failInsertAt = 2
+  await assert.rejects(persistence.create(child, { inheritedEventCount: 2, parentSource }), /injected mid-batch failure/u)
+  assert.equal(await persistence.stat(child.id), undefined)
+  failInsertAt = 0
+  const retry = await persistence.create(child, { inheritedEventCount: 2, parentSource })
+  assert.deepEqual((await retry.read()).events, parentSource.events)
+  await retry.close()
 })
 
 test('concurrent close calls settle once without a second ownership failure', async t => {
@@ -335,7 +416,7 @@ import { SqliteStorage } from ${JSON.stringify(storageModule)}
 import { SqliteSessionPersistence } from ${JSON.stringify(persistenceModule)}
 const storage = await SqliteStorage.open(${JSON.stringify(databasePath)})
 const provider = new SqliteSessionPersistence(new Context(), storage)
-const handle = await provider.create({ version: 4, id: 'crashed-session', createdAt: Date.now(), isSeeded: false })
+const handle = await provider.create(${JSON.stringify(header('crashed-session'))})
 await handle.append([{ type: 'session/end-seed', seq: 0, time: Date.now(), data: { beforeCrash: true } }])
 process.exit(0)
 `)

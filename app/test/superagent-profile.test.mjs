@@ -70,7 +70,8 @@ function assertProfileReport(report) {
   assert.equal(report.localWorkStatus, 'success')
   assert.equal(report.localWorkItems, 2)
   assert.equal(report.nativeSessionAccessDenied, true)
-  for (const service of ['superagentProduct', 'webServer', 'connection', 'sessionPersistence']) {
+  for (const service of ['superagentProduct', 'webServer', 'connection', 'workspaceRegistry', 'sessions', 'sessionData',
+    'sessionPersistence', 'sessionController', 'superagentSessionReader', 'typertGateway', 'officeKit']) {
     assert.ok(report.services.includes(service), `${service} is mounted`)
   }
   assert.equal(report.observationItems, 3)
@@ -78,6 +79,8 @@ function assertProfileReport(report) {
   assert.equal(report.observationWriteRejected, true)
   assert.equal(report.nativeSessionExportDenied, true)
   assert.equal(report.nativeSessionReferenceDenied, true)
+  assert.equal(report.nativeSessionMarkdownDenied, true)
+  assert.equal(report.nativeSessionImportDenied, true)
   assert.equal(report.adoptedExistingSessions, 2)
   assert.equal(report.sessionAdoptionRestartVerified, true)
 }

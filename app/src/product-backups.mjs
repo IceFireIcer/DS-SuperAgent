@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { DatabaseSync, backup } from 'node:sqlite'
 import { Context } from '@deepseek-ai/cordis'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlSessions from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { parseSessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
 import { real, within } from './copy-tree.mjs'
@@ -127,12 +128,15 @@ async function copyBusiness(source, destination) {
 
 // Treat the configured Session directory as opaque data. Verify that a fresh
 // instance of the public persistence plugin can enumerate and read the copy.
-export async function sessionInventory(persistence) {
+export async function sessionInventory(persistence, root) {
   const items = [...await persistence.list()].sort((left, right) => String(left.header.id).localeCompare(String(right.header.id), 'en'))
   let events = 0
   const hash = createHash('sha256')
   for (const item of items) {
-    if (item.formatStatus === 'migration-required') throw fault('UNSUPPORTED_SESSION_FORMAT', 'A Session needs a supported DSH format before backup or recovery.')
+    if (root && (item.location?.kind !== 'jsonl' || !isAbsolute(item.location.path) || !within(item.location.path, root))) {
+      throw fault('BACKUP_SESSION_STORE_MISMATCH', 'A Session is outside the local JSONL store.')
+    }
+    // A read handle translates supported historical generations without publishing a successor.
     const handle = await persistence.open(item.header.id, 'read')
     try {
       const stored = (await handle.read()).events
@@ -146,16 +150,26 @@ export async function sessionInventory(persistence) {
 async function verifySessions(root, tree) {
   const ctx = new Context()
   try {
+    await ctx.plugin(SessionStore)
     await ctx.plugin(JsonlSessions, { root, compression: tree.compression })
-    const inventory = await sessionInventory(ctx.get('sessionPersistence'))
+    const inventory = await sessionInventory(ctx.get('sessionPersistence'), root)
     if (inventory.count !== tree.logDirectories) throw invalid()
     return inventory
   } catch (error) {
-    if (error.code === 'UNSUPPORTED_SESSION_FORMAT' || error.name === 'SessionFormatUnsupportedError') {
+    if (error.code === 'BACKUP_SESSION_STORE_MISMATCH') throw error
+    if (error.name === 'SessionFormatUnsupportedError') {
       throw fault('UNSUPPORTED_SESSION_FORMAT', 'A Session format is unsupported by this DSH build.')
     }
     throw fault('BACKUP_SESSIONS_UNREADABLE', 'The public DSH provider could not read the Session snapshot.')
   } finally { await ctx.fiber.dispose() }
+}
+
+// SQLite imports can leave the old JSONL tree in place alongside the active database.
+async function assertJsonlDirectory(root) {
+  const segments = join(root, '.segments')
+  if ((await inspectPath(segments))?.isDirectory() && await inspectPath(join(segments, 'sessions.sqlite'))) {
+    throw fault('BACKUP_SESSION_STORE_MISMATCH', 'The Session store uses SQLite.')
+  }
 }
 
 async function sessionTree(source, destination) {
@@ -185,8 +199,10 @@ async function sessionTree(source, destination) {
       }
     }
   }
-  if (await inspectPath(source)) await walk(source, '', destination)
-  else if (destination) await mkdir(destination, { mode: 0o700 })
+  if (await inspectPath(source)) {
+    await assertJsonlDirectory(source)
+    await walk(source, '', destination)
+  } else if (destination) await mkdir(destination, { mode: 0o700 })
   const digest = createHash('sha256').update(JSON.stringify(files)).digest('hex')
   if (encodings.size > 1) throw invalid()
   return { fileCount: files.length, bytes, digest, logDirectories: directories.size, compression: [...encodings][0] ?? 'zstd' }
@@ -323,6 +339,7 @@ export async function restoreProductBackup(options) {
   }
   const sessions = await inspectPath(paths.sessions)
   if (sessions && !sessions.isDirectory()) throw invalid()
+  if (sessions && !options.expectedSessions) await assertJsonlDirectory(paths.sessions)
   journal.hadSessions = Boolean(sessions)
   let published = false
   try {
