@@ -15,7 +15,7 @@ const mutation = ['instanceId', 'commandId', 'id', 'expectedRevision']
 const address = ['instanceId', 'conversationId', 'workspaceId', 'projectId', 'after']
 const filters = ['scope', 'kind', 'workItemId', 'query', 'limit']
 export const projectIndexFields = {
-  'project-index-save': [...mutation, 'conversationId', 'scope', 'kind', 'text', 'workItemId'],
+  'project-index-save': [...mutation, 'conversationId', 'scope', 'kind', 'text', 'workItemId', 'expiresAt'],
   'project-index-share': [...mutation, 'projectIds'],
   'project-index-forget': [...mutation],
   'project-index-query': [...address, ...filters],
@@ -41,6 +41,7 @@ interface Fact {
   id: string
   revision: number
   updatedAt: number
+  expiresAt?: number
   scope: ProjectIndexScope
   kind: FactKind
   source: { kind: 'main'; conversationId: string } | WorkSource
@@ -111,8 +112,17 @@ export async function memoryWorkerIn(tx: AsyncTx, reader: WorkerReader) {
   const access = await tx.get<{ enabled: boolean; revision: number }>('product-memory-access', index.workItemId)
   if (!access?.enabled) throw denied()
   return { workItemId: index.workItemId, accessRevision: access.revision, brief,
+    workVersion: digest([ticketId, brief.id, ticket.directionVersion ?? 0, access.revision]),
     version: digest([reader.ticketId, assignment.id, assignment.sessionId, assignment.generation ?? null,
       ticket.directionVersion ?? 0, access.revision]) }
+}
+
+export async function memoryWorkCurrentIn(tx: AsyncTx, workItemId: string, version: string) {
+  const { ticketId, brief } = await memoryWorkIn(tx, workItemId)
+  const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+  const access = await tx.get<{ enabled: boolean; revision: number }>('product-memory-access', workItemId)
+  return !!access?.enabled && ticket?.instanceId === tx.instanceId && ticket.id === ticketId
+    && digest([ticketId, brief.id, ticket.directionVersion ?? 0, access.revision]) === version
 }
 
 async function registered(tx: AsyncTx, kind: 'workspace' | 'project', id: unknown) {
@@ -145,10 +155,24 @@ export async function memoryMainReaderIn(tx: AsyncTx, reader: MainReader) {
   const prefix = mainPrefix(reader.conversationId ?? 'main')
   const link = await tx.get<{ commandKey: string }>('main-message-command', prefix + reader.messageId)
   if (!link || state.activeCommand !== link.commandKey) throw denied()
-  const command = await tx.get<{ messageId: string; status: string; workspace?: WorkspaceSnapshot }>(
+  const command = await tx.get<{ messageId: string; status: string; workspace?: WorkspaceSnapshot; text?: string; clientId?: string }>(
     'main-command', prefix + link.commandKey)
   if (!command || command.messageId !== reader.messageId || command.status !== 'running') throw denied()
-  return { state, workspace: command.workspace }
+  return { state, workspace: command.workspace, userText: command.clientId ? undefined : command.text }
+}
+
+export async function memoryRouterIn(tx: AsyncTx, reader: RouterReader) {
+  identifier(reader.sessionId, 'sessionId')
+  identifier(reader.routerSessionId, 'routerSessionId')
+  identifier(reader.workBriefId, 'workBriefId')
+  const state = await tx.get<WorkRouterSessionState>('work-router-state', reader.routerSessionId)
+  const brief = await tx.get<MainWorkBrief>('work-brief', reader.workBriefId)
+  if (!state || state.pendingHandoffId || state.routerSessionId !== reader.routerSessionId
+    || state.sessionId !== reader.sessionId || state.generation !== reader.generation
+    || !brief || brief.id !== reader.workBriefId || brief.routerSessionId !== reader.routerSessionId || brief.instanceId !== tx.instanceId) throw denied()
+  const owner = await briefOwner(tx, brief)
+  if (owner.routerSessionId !== reader.routerSessionId) throw denied()
+  return { brief, owner }
 }
 
 async function roleAccess(tx: AsyncTx, reader: ProjectReader) {
@@ -160,16 +184,9 @@ async function roleAccess(tx: AsyncTx, reader: ProjectReader) {
     workspace = access.workspace
     revision = access.state.generation ?? 0
   } else if (reader.role === 'router') {
-    identifier(reader.routerSessionId, 'routerSessionId')
-    identifier(reader.workBriefId, 'workBriefId')
-    const state = await tx.get<WorkRouterSessionState>('work-router-state', reader.routerSessionId)
-    const brief = await tx.get<MainWorkBrief>('work-brief', reader.workBriefId)
-    if (!state || state.pendingHandoffId || state.routerSessionId !== reader.routerSessionId
-      || state.sessionId !== reader.sessionId || state.generation !== reader.generation
-      || !brief || brief.id !== reader.workBriefId || brief.routerSessionId !== reader.routerSessionId || brief.instanceId !== tx.instanceId) throw denied()
-    if ((await briefOwner(tx, brief)).routerSessionId !== reader.routerSessionId) throw denied()
+    const { brief } = await memoryRouterIn(tx, reader)
     workspace = brief.workspace
-    revision = state.generation
+    revision = reader.generation
   } else if (reader.role === 'worker') {
     const access = await memoryWorkerIn(tx, reader)
     workspace = access.brief.workspace
@@ -243,7 +260,7 @@ function audiences(fact: Fact): ProjectIndexScope[] {
   return [fact.scope, ...fact.projectIds.map(projectId => ({ kind: 'project' as const, projectId }))]
 }
 
-async function saveFact(tx: AsyncTx, input: Payload, id: string, revision: number): Promise<Fact> {
+async function saveFact(tx: AsyncTx, input: Payload, id: string, revision: number, now: number): Promise<Fact> {
   if (input.conversationId !== undefined) identifier(input.conversationId, 'conversationId')
   const main = await memoryMainIn(tx, input.conversationId)
   const scope = await scopeOf(tx, input.scope)
@@ -252,29 +269,35 @@ async function saveFact(tx: AsyncTx, input: Payload, id: string, revision: numbe
     throw new CoreError('INVALID_INPUT', 'Publish up to 4096 bytes of fact text.')
   }
   if (credentialLike(input.text)) throw new CoreError('MEMORY_SENSITIVE', 'Keep credentials in the protected credential store.')
+  const { expiresAt } = input
+  if (expiresAt !== undefined && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > 8.64e15)) {
+    throw new CoreError('INVALID_INPUT', 'Choose a future expiration date.')
+  }
   let source: Fact['source'] = { kind: 'main', conversationId: main.conversationId ?? 'main' }
   if (input.workItemId !== undefined || kind === 'outcome' || kind === 'occupancy') {
     identifier(input.workItemId, 'workItemId')
     source = (await workEvidence(tx, scope, kind, input.workItemId, main.mainId)).source
   }
   // A grant covers the reviewed content only. Publishing a revision requires a new sharing decision.
-  return { id, scope, kind, text: input.text.trim(), source, revision, updatedAt: Date.now(), projectIds: [] }
+  return { id, scope, kind, text: input.text.trim(), source, revision, updatedAt: now, projectIds: [],
+    ...(expiresAt !== undefined ? { expiresAt } : {}) }
 }
 
-async function shareFact(tx: AsyncTx, fact: Fact, value: unknown): Promise<Fact> {
+async function shareFact(tx: AsyncTx, fact: Fact, value: unknown, now: number): Promise<Fact> {
   if (fact.scope.kind !== 'project' || !Array.isArray(value) || value.length > 20 || new Set(value).size !== value.length) {
     throw new CoreError('INVALID_INPUT', 'Choose up to 20 distinct projects for this fact.')
   }
   const projectIds: string[] = []
+  if (value.some(id => !fact.projectIds.includes(id)) && !await currentWork(tx, fact, now)) throw unavailable()
   for (const id of value) {
     const project = await registered(tx, 'project', id)
     if (project.id === fact.scope.projectId) throw new CoreError('INVALID_INPUT', 'Choose a different project for sharing.')
     projectIds.push(project.id)
   }
-  return { ...fact, projectIds: projectIds.sort(), revision: fact.revision + 1, updatedAt: Date.now() }
+  return { ...fact, projectIds: projectIds.sort(), revision: fact.revision + 1, updatedAt: now }
 }
 
-async function mutate(tx: AsyncTx, endpoint: Endpoint, input: Payload): Promise<MutationResult> {
+async function mutate(tx: AsyncTx, endpoint: Endpoint, input: Payload, now: number): Promise<MutationResult> {
   identifier(input.commandId, 'commandId')
   const key = `command:${digest(input.commandId)}`
   const fingerprint = digest([endpoint, input])
@@ -293,8 +316,8 @@ async function mutate(tx: AsyncTx, endpoint: Endpoint, input: Payload): Promise<
     throw new CoreError('MEMORY_STALE', 'This fact changed. Reload it before editing.')
   }
   const revision = (prior?.revision ?? 0) + 1
-  const next = endpoint === 'project-index-save' ? await saveFact(tx, input, id, revision)
-    : endpoint === 'project-index-share' ? await shareFact(tx, prior!, input.projectIds) : undefined
+  const next = endpoint === 'project-index-save' ? await saveFact(tx, input, id, revision, now)
+    : endpoint === 'project-index-share' ? await shareFact(tx, prior!, input.projectIds, now) : undefined
   // Scope postings contain references only. Replace postings, content and retry receipt in one transaction.
   if (prior) {
     for (const scope of audiences(prior)) await tx.remove('project-index', prefixOf(scope) + id)
@@ -315,7 +338,8 @@ function visibility(fact: Fact, access: Access) {
   if (fact.scope.kind === 'project' && fact.projectIds.some(projectId => scopes.has(prefixOf({ kind: 'project', projectId })))) return 'shared'
 }
 
-async function currentWork(tx: AsyncTx, fact: Fact): Promise<WorkDetails | undefined> {
+async function currentWork(tx: AsyncTx, fact: Fact, now: number): Promise<WorkDetails | undefined> {
+  if (fact.expiresAt !== undefined && fact.expiresAt <= now) return undefined
   if (fact.source.kind === 'main') return {}
   try {
     const { source, ...details } = await workEvidence(tx, fact.scope, fact.kind, fact.source.workItemId)
@@ -328,14 +352,14 @@ async function currentWork(tx: AsyncTx, fact: Fact): Promise<WorkDetails | undef
 
 function metadata(fact: Fact, access: Access, shared: boolean) {
   const { id, kind, scope, revision, updatedAt, source } = fact
-  return { id, kind, scope, revision, updatedAt,
+  return { id, kind, scope, revision, updatedAt, ...(fact.expiresAt !== undefined ? { expiresAt: fact.expiresAt } : {}),
     source: source.kind === 'work' ? { kind: source.kind, workItemId: source.workItemId, directionVersion: source.directionVersion,
       ...(!shared && source.reportId ? { reportId: source.reportId } : {}) } : source,
     ...(shared ? { shared: true } : access.owner ? { projectIds: fact.projectIds } : {}) }
 }
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase()
-async function queryIn(tx: AsyncTx, access: Access, input: Payload, recall?: RecallScore) {
+async function queryIn(tx: AsyncTx, access: Access, input: Payload, now: number, recall?: RecallScore) {
   const { after, query = '', limit = 5, workItemId, scope } = input
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20
     || typeof query !== 'string' || Buffer.byteLength(query) > 256
@@ -363,7 +387,7 @@ async function queryIn(tx: AsyncTx, access: Access, input: Payload, recall?: Rec
           || workItemId && (fact.source.kind !== 'work' || fact.source.workItemId !== workItemId)) continue
         const visible = visibility(fact, access)
         if (!visible) continue
-        const work = await currentWork(tx, fact)
+        const work = await currentWork(tx, fact, now)
         if (!work) continue
         const evidence = visible === 'origin' && work.evidence
         const text = normalize(fact.text)
@@ -386,7 +410,7 @@ async function queryIn(tx: AsyncTx, access: Access, input: Payload, recall?: Rec
   return { items: results.slice(offset, end), ...(end < results.length ? { cursor: `${end}:${version}` } : {}) }
 }
 
-async function readIn(tx: AsyncTx, access: Access, input: Payload) {
+async function readIn(tx: AsyncTx, access: Access, input: Payload, now: number) {
   const { id, after, maxBytes = 2048 } = input
   identifier(id, 'id')
   if (after !== undefined) identifier(after, 'after')
@@ -396,13 +420,55 @@ async function readIn(tx: AsyncTx, access: Access, input: Payload) {
   const fact = id.startsWith('fact-') ? await tx.get<Fact>('project-index', id) : undefined
   const visible = fact && visibility(fact, access)
   if (!fact || !visible || fact.id !== id) throw unavailable()
-  const work = await currentWork(tx, fact)
+  const work = await currentWork(tx, fact, now)
   if (!work) throw unavailable()
   const bytes = Buffer.from(fact.text)
   const version = digest([access.version, id, fact.revision, fact.source])
   const offset = contextOffset(after, version, bytes.length)
   return { ...metadata(fact, access, visible === 'shared'), ...contextPage(bytes.subarray(offset), offset, maxBytes, bytes.length, version),
     ...(visible === 'origin' && offset === 0 ? work : {}) }
+}
+
+export interface MemoryFactReference {
+  id: string
+  revision: number
+  scope: ProjectIndexScope
+  workspaceId?: string
+  expiresAt?: number
+}
+
+/** A shared preview cannot be republished as a new source of authority. */
+export async function memoryFactIn(tx: AsyncTx, reader: ProjectReader, id: string, now: number) {
+  const access = await roleAccess(tx, reader)
+  const item = await readIn(tx, access, { id, maxBytes: 4096 }, now)
+  if ('shared' in item && item.shared) throw denied()
+  const workspace = access.scopes.find(scope => scope.kind === 'workspace')
+  const ref: MemoryFactReference = { id: item.id, revision: item.revision, scope: item.scope,
+    ...(item.scope.kind === 'project' && workspace ? { workspaceId: workspace.workspaceId } : {}),
+    ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}) }
+  return { ref, kind: item.kind, text: item.text, evidence: item.evidence?.evidence }
+}
+
+export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, reader?: ProjectReader) {
+  try {
+    await scopeOf(tx, ref.scope)
+    if (ref.scope.kind === 'project' && ref.workspaceId) {
+      const workspace = await registered(tx, 'workspace', ref.workspaceId)
+      if (!workspace.projectIds?.includes(ref.scope.projectId)) return false
+    }
+    if (!reader) return true
+    const access = await roleAccess(tx, reader)
+    return access.scopes.some(scope => prefixOf(scope) === prefixOf(ref.scope))
+  } catch (error) {
+    if (error instanceof CoreError && ['MEMORY_DENIED', 'NOT_FOUND'].includes(error.code)) return false
+    throw error
+  }
+}
+
+export async function memoryFactCurrentIn(tx: AsyncTx, ref: MemoryFactReference, now: number, reader?: ProjectReader) {
+  const fact = await tx.get<Fact>('project-index', ref.id)
+  if (!fact || fact.id !== ref.id || fact.revision !== ref.revision || digest(fact.scope) !== digest(ref.scope)) return false
+  return await memoryFactScopeIn(tx, ref, reader) && !!await currentWork(tx, fact, now)
 }
 
 function checkFields(input: Payload, fields: readonly string[]) {
@@ -412,25 +478,25 @@ function checkFields(input: Payload, fields: readonly string[]) {
 }
 
 export class ProjectIndex {
-  constructor(private readonly storage: Storage, private readonly instanceId: string) {}
+  constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly now = Date.now) {}
 
   async dispatch(endpoint: keyof typeof projectIndexFields, input: Payload) {
     if (!Object.hasOwn(projectIndexFields, endpoint)) throw new CoreError('INVALID_INPUT', 'Unknown project index operation.')
     checkFields(input, projectIndexFields[endpoint])
     if (input.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This index belongs to another Instance.')
-    if (endpoint === 'project-index-query') return this.storage.transaction(this.instanceId, async tx => queryIn(tx, await ownerAccess(tx, input), input))
-    if (endpoint === 'project-index-read') return this.storage.transaction(this.instanceId, async tx => readIn(tx, await ownerAccess(tx, input), input))
-    return commandTransaction(this.storage, this.instanceId, tx => mutate(tx, endpoint, input))
+    if (endpoint === 'project-index-query') return this.storage.transaction(this.instanceId, async tx => queryIn(tx, await ownerAccess(tx, input), input, this.now()))
+    if (endpoint === 'project-index-read') return this.storage.transaction(this.instanceId, async tx => readIn(tx, await ownerAccess(tx, input), input, this.now()))
+    return commandTransaction(this.storage, this.instanceId, tx => mutate(tx, endpoint, input, this.now()))
   }
 
   async query(reader: ProjectReader, input: Payload = {}) {
     checkFields(input, [...filters, 'after'])
-    return this.storage.transaction(this.instanceId, async tx => queryIn(tx, await roleAccess(tx, reader), input))
+    return this.storage.transaction(this.instanceId, async tx => queryIn(tx, await roleAccess(tx, reader), input, this.now()))
   }
 
   async read(reader: ProjectReader, input: Payload) {
     checkFields(input, ['id', 'after', 'maxBytes'])
-    return this.storage.transaction(this.instanceId, async tx => readIn(tx, await roleAccess(tx, reader), input))
+    return this.storage.transaction(this.instanceId, async tx => readIn(tx, await roleAccess(tx, reader), input, this.now()))
   }
 
   tools(reader: ProjectReader): NativeTool[] {
@@ -443,7 +509,7 @@ export class ProjectIndex {
         parameters: { id: { type: 'string', required: true }, after: { type: 'string' }, maxBytes: { type: 'number' } },
         execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await this.read(reader, args)) } },
       reader, score => this.storage.transaction(this.instanceId, async tx => {
-        const page = await queryIn(tx, await roleAccess(tx, reader), { limit: 8 }, score)
+        const page = await queryIn(tx, await roleAccess(tx, reader), { limit: 8 }, this.now(), score)
         return page.items.map(item => ({ id: item.id, scope: item.scope.kind, revision: item.revision,
           snippet: item.summary, score: item.score }))
       })),
