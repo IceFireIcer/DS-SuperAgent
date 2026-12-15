@@ -307,13 +307,13 @@ export class Execution {
   }
 
   private async wakeForJob(record: JobRecord) {
-    // An accepted preview is deliberately not execution input; its exit is a queryable fact only.
-    if (await this.storage.transaction(this.instanceId, transaction => this.previews?.isPreview(transaction, record.ticketId, record.id) ?? Promise.resolve(false))) return
     // A cancellation the person or the Worker itself decided is not new information; it must not start an
     // unasked turn. A stop is already guarded by the Ticket constraint below.
     if (record.state === 'cancelled' && (record.cancelReason === 'human' || record.cancelReason === 'worker')) return
     try {
       await commandTransaction(this.storage, this.instanceId, async transaction => {
+        // Check preview ownership in the same transaction as the wake, including late exits during shutdown.
+        if (await this.previews?.isPreview(transaction, record.ticketId, record.id)) return
         const ticket = await transaction.get<Work['ticket']>('ticket', record.ticketId)
         const assignment = await transaction.get<Assignment>('assignment', record.ticketId)
         // A stop, a waiting question, a ready handoff or a newer Assignment generation means the completion
