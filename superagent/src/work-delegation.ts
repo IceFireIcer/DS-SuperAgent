@@ -1665,8 +1665,8 @@ export class WorkDelegation {
     followUps: MainWorkFollowUpView[] = []) {
     const { updatedAt: _time, ...facts } = outcome ?? {}
     const followUpFacts = followUps.map(followUp => ({ id: followUp.id, status: followUp.status,
-      persisted: followUp.persisted, adopted: followUp.adopted, delivery: followUp.delivery?.outcome,
-      ownership: followUp.ownership?.state, reason: followUp.ownership?.reason ?? followUp.blockedReason }))
+      persisted: followUp.persisted, adopted: followUp.adopted, delivery: followUp.delivery?.outcome ?? null,
+      ownership: followUp.ownership?.state ?? null, reason: followUp.ownership?.reason ?? followUp.blockedReason ?? null }))
     return createHash('sha256').update(canonicalJson([workBriefId, workItemId, receipt, facts, followUpFacts])).digest('hex')
   }
 

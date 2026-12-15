@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { join, resolve, sep } from 'node:path'
 import { test } from 'node:test'
 import { assertPathGrantIn, bindPathGrantsIn, mergePathGrants, normalizePathGrants, retainedPathGrants } from '../dist/path-grants.js'
+import { WorkInputs } from '../dist/work-inputs.js'
 
 const grant = (path, operations = ['read']) => ({ path, operations })
 
@@ -18,8 +19,10 @@ test('path grants normalize paths and reject duplicate, protected or malformed r
   assert.throws(() => normalizePathGrants([grant(path, ['read', 'read'])]), { code: 'INVALID_INPUT' })
   assert.throws(() => normalizePathGrants([grant(`${path}${sep}..${sep}other`)]), { code: 'INVALID_INPUT' })
   assert.throws(() => normalizePathGrants([grant(`${path}\nwrite: other`)]), { code: 'INVALID_INPUT' })
-  assert.throws(() => normalizePathGrants(new Array(1)), { code: 'INVALID_INPUT' })
-  assert.throws(() => normalizePathGrants([grant(path, new Array(1))]), { code: 'INVALID_INPUT' })
+  const sparse = []
+  sparse.length = 1
+  assert.throws(() => normalizePathGrants(sparse), { code: 'INVALID_INPUT' })
+  assert.throws(() => normalizePathGrants([grant(path, sparse)]), { code: 'INVALID_INPUT' })
 })
 
 test('path-grant merges validate inputs, union operations and enforce the grant limit', () => {
@@ -43,17 +46,22 @@ function fixture() {
   const trigger = { id: 'trigger-a', instanceId: 'personal', environmentId: environment.id, pathGrantVersion: 1,
     pathGrants: [grant(outside, ['read', 'write', 'search', 'command'])] }
   const records = { ticket: { id: assignment.ticketId, instanceId: trigger.instanceId, state: 'open', triggerId: trigger.id },
-    assignment: structuredClone(assignment), trigger: structuredClone(trigger) }
+    assignment: structuredClone(assignment), trigger: structuredClone(trigger),
+    'work-ticket': { workBriefId: 'brief-a' }, 'work-brief': { pathGrants: structuredClone(trigger.pathGrants) } }
+  const recordId = kind => {
+    if (kind === 'work-brief') return records['work-ticket'].workBriefId
+    return kind === 'trigger' ? trigger.id : assignment.ticketId
+  }
   const tx = {
     instanceId: trigger.instanceId,
     async get(kind, id) {
-      assert.equal(id, kind === 'trigger' ? trigger.id : assignment.ticketId)
+      assert.equal(id, recordId(kind))
       return structuredClone(records[kind])
     },
     async replace(kind, id, record) {
-      assert.equal(kind, 'trigger')
-      assert.equal(id, trigger.id)
-      records.trigger = structuredClone(record)
+      assert.ok(kind === 'trigger' || kind === 'work-brief')
+      assert.equal(id, recordId(kind))
+      records[kind] = structuredClone(record)
       return true
     },
   }
@@ -144,7 +152,64 @@ test('an attention answer can retain only its own assignment and direction, then
   records.ticket.directionVersion = 2
   records.trigger.pathGrantVersion = 2
   records.trigger.pathGrants = [grant(outside, ['search'])]
-  assert.deepEqual(await bindPathGrantsIn(tx, assignment, records.trigger), [grant(outside, ['search'])])
-  await assertPathGrantIn(tx, assignment, records.trigger, 'search', outside)
+  assert.deepEqual(await bindPathGrantsIn(tx, assignment, records.trigger, 2), [grant(outside, ['search'])])
+  await assertPathGrantIn(tx, assignment, records.trigger, 'search', outside, 2)
   await assert.rejects(assertPathGrantIn(tx, assignment, trigger, 'search', outside), { code: 'PATH_DENIED' })
+})
+
+test('a queued input cannot claim or use a later direction even after that direction has bound', async () => {
+  const { assignment, records, tx, outside, root } = fixture()
+  records.ticket.directionVersion = 3
+  records.trigger.pathGrantVersion = 3
+  const latest = structuredClone(records.trigger)
+  assert.deepEqual(await bindPathGrantsIn(tx, assignment, latest, 2), [])
+  assert.deepEqual(await bindPathGrantsIn(tx, assignment, latest), [])
+  assert.equal(records.trigger.pathGrantBinding, undefined)
+  assert.deepEqual(await bindPathGrantsIn(tx, assignment, latest, 3), latest.pathGrants)
+  for (const operation of latest.pathGrants[0].operations) {
+    await assert.rejects(assertPathGrantIn(tx, assignment, latest, operation, outside, 2), { code: 'PATH_DENIED' })
+    await assertPathGrantIn(tx, assignment, latest, operation, outside, 3)
+  }
+  assert.deepEqual(await bindPathGrantsIn(tx, assignment, latest, 2), [])
+  await assertPathGrantIn(tx, assignment, latest, 'write', join(root, 'local.txt'), 2)
+  await assertPathGrantIn(tx, assignment, latest, 'read', outside)
+})
+
+test('only the exact new approval can move once when the answering assignment changes before delivery', async () => {
+  for (const change of ['same', 'assignment', 'generation', 'declined', 'revoked']) {
+    const { assignment, records, tx, outside } = fixture()
+    const original = [grant(outside, ['read', 'write'])]
+    records.trigger.pathGrants = original
+    await bindPathGrantsIn(tx, assignment, records.trigger, 1)
+    records.assignment.state = 'ended'
+    records.ticket.directionVersion = 2
+    const inputs = new WorkInputs(undefined, tx.instanceId, { allowedActorIds: ['alice'] })
+    const approved = [grant(outside, ['read', 'search'])]
+    await inputs.applyAttentionPathGrants(tx, { ticketId: assignment.ticketId, previousDirectionVersion: 1,
+      directionVersion: 2, ...(change === 'declined' ? {} : { grants: approved }) })
+    const snapshot = structuredClone(records.trigger)
+    if (change === 'generation') records.assignment.generation = 'generation-b'
+    else if (change !== 'same') records.assignment.id = 'assignment-b'
+    records.assignment.state = 'running'
+    if (change === 'revoked') records.trigger.pathGrants = original
+    const current = records.assignment
+    assert.deepEqual(await bindPathGrantsIn(tx, current, snapshot, 1), [])
+    await assert.rejects(assertPathGrantIn(tx, current, snapshot, 'read', outside, 2), { code: 'PATH_DENIED' })
+    let expected = approved
+    if (change === 'same') expected = [grant(outside, ['read', 'write', 'search'])]
+    if (change === 'declined') expected = []
+    if (change === 'revoked') expected = [grant(outside)]
+    assert.deepEqual(await bindPathGrantsIn(tx, current, snapshot, 2), expected, change)
+    assert.deepEqual(records.trigger.pathGrants ?? [], expected, change)
+    assert.deepEqual(records['work-brief'].pathGrants ?? [], expected, change)
+    assert.equal(records.trigger.pathGrantBinding.pendingApproval, undefined)
+    assert.deepEqual(await bindPathGrantsIn(tx, current, snapshot, 2), expected)
+    if (change !== 'same') {
+      await assert.rejects(assertPathGrantIn(tx, current, snapshot, 'write', outside, 2),
+        { code: expected.length ? 'PERMISSION_DENIED' : 'PATH_DENIED' })
+    }
+    for (const operation of expected[0]?.operations ?? []) await assertPathGrantIn(tx, current, snapshot, operation, outside, 2)
+    records.assignment = { ...current, generation: 'generation-c' }
+    assert.deepEqual(await bindPathGrantsIn(tx, records.assignment, records.trigger, 2), [])
+  }
 })

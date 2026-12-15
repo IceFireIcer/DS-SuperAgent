@@ -15,9 +15,11 @@ export interface PathGrantBinding {
   assignmentId: string
   generation: string
   environment: EnvironmentLocation
+  // An empty list means the answer approved nothing. The first matching turn consumes this field.
+  pendingApproval?: PathGrant[]
 }
 
-type GrantTrigger = Work['trigger'] & { pathGrantBinding?: PathGrantBinding }
+export type GrantTrigger = Work['trigger'] & { pathGrantBinding?: PathGrantBinding }
 
 function sameLocation(left: EnvironmentLocation | undefined, right: EnvironmentLocation) {
   return left?.kind === 'local' && right?.kind === 'local' && left.id === right.id && left.root === right.root
@@ -35,13 +37,32 @@ export function retainedPathGrants(trigger: GrantTrigger, previousDirectionVersi
     || trigger.pathGrantVersion !== previousDirectionVersion || trigger.target === 'remote-only'
     || trigger.environmentId && trigger.environmentId !== assignment.environment.id) return
   const binding = trigger.pathGrantBinding
-  if (binding && (binding.directionVersion !== previousDirectionVersion || !matchesAssignment(binding, assignment))) return
+  if (!binding || binding.pendingApproval !== undefined || binding.directionVersion !== previousDirectionVersion
+    || !matchesAssignment(binding, assignment)) return
   return normalizePathGrants(trigger.pathGrants)
 }
 
-async function liveGrantTrigger(tx: AsyncTx, assignment: Assignment, original: Work['trigger']) {
+export async function saveTaskPathGrantsIn(tx: AsyncTx, ticketId: string, trigger: GrantTrigger, grants: PathGrant[],
+  directionVersion: number, binding?: PathGrantBinding) {
+  const next: GrantTrigger = { ...trigger, pathGrantVersion: directionVersion }
+  if (grants.length) next.pathGrants = structuredClone(grants)
+  else delete next.pathGrants
+  if (binding) next.pathGrantBinding = binding
+  else delete next.pathGrantBinding
+  if (!await tx.replace('trigger', trigger.id, next)) throw new CoreError('INCOMPLETE_STATE', 'The Ticket path grant trigger is missing.')
+  const link = await tx.get<{ workBriefId: string }>('work-ticket', ticketId)
+  if (!link) return
+  const brief = await tx.get<{ pathGrants?: PathGrant[] }>('work-brief', link.workBriefId)
+  if (!brief) return
+  if (grants.length) brief.pathGrants = structuredClone(grants)
+  else delete brief.pathGrants
+  await tx.replace('work-brief', link.workBriefId, brief)
+}
+
+async function liveGrantTrigger(tx: AsyncTx, assignment: Assignment, original: Work['trigger'], directionVersion?: number) {
   const version = original.pathGrantVersion
   if (!original.pathGrants?.length || version === undefined || !Number.isSafeInteger(version) || version < 1
+    || directionVersion !== undefined && directionVersion !== version
     || original.instanceId !== tx.instanceId || assignment.environment?.kind !== 'local') return
   const ticket = await tx.get<Work['ticket']>('ticket', assignment.ticketId)
   if (ticket?.state !== 'open' || ticket.constraint || ticket.id !== assignment.ticketId || ticket.instanceId !== tx.instanceId
@@ -53,29 +74,47 @@ async function liveGrantTrigger(tx: AsyncTx, assignment: Assignment, original: W
   if (!trigger?.pathGrants?.length || trigger.id !== ticket.triggerId || trigger.instanceId !== tx.instanceId
     || trigger.pathGrantVersion !== version || trigger.environmentId && trigger.environmentId !== assignment.environment.id
     || trigger.environmentId !== original.environmentId || trigger.target === 'remote-only') return
+  // A background wake can reuse a bound direction, but cannot claim a queued follow-up's first turn.
+  const binding = trigger.pathGrantBinding
+  if (directionVersion === undefined && version > 1
+    && (!binding || binding.directionVersion !== version || binding.pendingApproval !== undefined)) return
   return trigger
 }
 
+function intersectPathGrants(grants: readonly PathGrant[], allowed: readonly PathGrant[]) {
+  const result: PathGrant[] = []
+  for (const grant of grants) {
+    const match = allowed.find(entry => pathKey(entry.path) === pathKey(grant.path))
+    const operations = grant.operations.filter(operation => match?.operations.includes(operation))
+    if (operations.length) result.push({ path: grant.path, operations })
+  }
+  return result
+}
+
 /** Pin the first local execution of a grant direction, including grants saved before bindings existed. */
-export async function bindPathGrantsIn(tx: AsyncTx, assignment: Assignment, original: Work['trigger']): Promise<PathGrant[]> {
-  const trigger = await liveGrantTrigger(tx, assignment, original)
+export async function bindPathGrantsIn(tx: AsyncTx, assignment: Assignment, original: Work['trigger'],
+  directionVersion?: number): Promise<PathGrant[]> {
+  const trigger = await liveGrantTrigger(tx, assignment, original, directionVersion)
   if (!trigger || !assignment.environment || !trigger.pathGrantVersion) return []
   const saved = trigger.pathGrantBinding
-  if (saved && (saved.directionVersion > trigger.pathGrantVersion
-    || saved.directionVersion === trigger.pathGrantVersion && !matchesAssignment(saved, assignment))) return []
-  // Never prepare an operation added after this turn's trigger was loaded.
-  const grants: PathGrant[] = []
-  for (const grant of normalizePathGrants(trigger.pathGrants) ?? []) {
-    const initial = original.pathGrants?.find(entry => pathKey(entry.path) === pathKey(grant.path))
-    const operations = grant.operations.filter(operation => initial?.operations.includes(operation))
-    if (operations.length) grants.push({ path: grant.path, operations })
+  if (saved && (saved.directionVersion > trigger.pathGrantVersion || saved.ticketId !== assignment.ticketId
+    || !sameLocation(assignment.environment, saved.environment))) return []
+  let current = normalizePathGrants(trigger.pathGrants) ?? []
+  const previous = saved && !matchesAssignment(saved, assignment) ? saved : undefined
+  if (previous) {
+    if (previous.directionVersion !== trigger.pathGrantVersion || previous.pendingApproval === undefined) return []
+    current = intersectPathGrants(current, previous.pendingApproval)
   }
-  if (!grants.length || saved?.directionVersion === trigger.pathGrantVersion) return grants
+  // Never prepare an operation added after this turn's trigger was loaded.
+  const grants = intersectPathGrants(current, original.pathGrants ?? [])
+  if (saved?.pendingApproval === undefined && (!grants.length || saved?.directionVersion === trigger.pathGrantVersion)) return grants
   identifier(assignment.id, 'assignmentId')
   identifier(assignment.generation, 'generation')
   const pathGrantBinding: PathGrantBinding = { ticketId: assignment.ticketId, directionVersion: trigger.pathGrantVersion,
     assignmentId: assignment.id, generation: assignment.generation, environment: structuredClone(assignment.environment) }
-  if (!await tx.replace('trigger', trigger.id, { ...trigger, pathGrantBinding })) return []
+  if (previous) {
+    await saveTaskPathGrantsIn(tx, assignment.ticketId, trigger, current, trigger.pathGrantVersion, pathGrantBinding)
+  } else if (!await tx.replace('trigger', trigger.id, { ...trigger, pathGrantBinding })) return []
   return grants
 }
 
@@ -86,11 +125,12 @@ function containsPath(root: string, path: string) {
 
 /** Recheck the exact operation. LocalEnvironment still resolves the file type, links and protected roots. */
 export async function assertPathGrantIn(tx: AsyncTx, assignment: Assignment, original: Work['trigger'],
-  operation: PathGrantOperation, path: string) {
+  operation: PathGrantOperation, path: string, directionVersion?: number) {
   if (!isAbsolute(path) || assignment.environment && containsPath(assignment.environment.root, path)) return
-  const trigger = await liveGrantTrigger(tx, assignment, original)
+  const trigger = await liveGrantTrigger(tx, assignment, original, directionVersion)
   const binding = trigger?.pathGrantBinding
-  if (trigger && binding && binding.directionVersion === trigger.pathGrantVersion && matchesAssignment(binding, assignment)) {
+  if (trigger && binding && binding.pendingApproval === undefined
+    && binding.directionVersion === trigger.pathGrantVersion && matchesAssignment(binding, assignment)) {
     const covering = trigger.pathGrants?.filter(entry => containsPath(entry.path, path)) ?? []
     // A parent and a nested grant can authorize different operations. Match the same grant in both snapshots.
     if (covering.some(grant => grant.operations.includes(operation) && original.pathGrants?.some(entry =>

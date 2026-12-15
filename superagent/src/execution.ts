@@ -1394,7 +1394,7 @@ export class Execution {
     let assignment = initialAssignment
     const checkPath = async (operation: PathGrantOperation, path?: string) => {
       if (assignment.environment?.kind === 'local' && path && isAbsolute(path)) {
-        await this.storage.transaction(this.instanceId, tx => assertPathGrantIn(tx, assignment, trigger, operation, path))
+        await this.storage.transaction(this.instanceId, tx => assertPathGrantIn(tx, assignment, trigger, operation, path, input?.directionVersion))
       }
     }
     const checkToolPaths = async (name: string, args: Record<string, string>) => {
@@ -1447,7 +1447,7 @@ export class Execution {
         if (!sameEnvironment(assignment.environment, environment)) throw new CoreError('ENVIRONMENT_CHANGED', 'The original Assignment device or working directory must be retained for setup retry.')
         if (assignment.environment) await this.verifyEnvironmentLocation(assignment.environment, environment, trigger.source.actorId)
         const pathGrants = trigger.pathGrants?.length
-          ? await this.storage.transaction(this.instanceId, tx => bindPathGrantsIn(tx, assignment, trigger)) : []
+          ? await this.storage.transaction(this.instanceId, tx => bindPathGrantsIn(tx, assignment, trigger, input?.directionVersion)) : []
         bound = await environment.prepare({ instanceId: this.instanceId, actorId: trigger.source.actorId }, controller.signal,
           environment.kind === 'local' && pathGrants.length ? { pathGrants } : undefined)
         await this.storage.transaction(this.instanceId, async transaction => {

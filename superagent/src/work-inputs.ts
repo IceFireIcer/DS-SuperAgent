@@ -7,7 +7,7 @@ import { answerSourceQuestion, humanInputDenial, sourceControl, sourceHumanGrant
   type HumanGrant, type ImSourceAuthority, type SourceAttentions, type SourceControl } from './source-ownership.js'
 import type { Effect, EffectHandler, EffectRequest, EffectResult } from './effects.js'
 import type { Assignment } from './execution.js'
-import { mergePathGrants, retainedPathGrants } from './path-grants.js'
+import { mergePathGrants, retainedPathGrants, saveTaskPathGrantsIn, type GrantTrigger } from './path-grants.js'
 
 export interface ThreadSubscription {
   id: string
@@ -503,28 +503,25 @@ export class WorkInputs {
     previousDirectionVersion: number; grants?: PathGrant[] }) {
     identifier(request.ticketId, 'ticketId')
     if (!Number.isSafeInteger(request.directionVersion) || request.directionVersion < 1
-      || !Number.isSafeInteger(request.previousDirectionVersion) || request.previousDirectionVersion < 1) {
+      || !Number.isSafeInteger(request.previousDirectionVersion) || request.previousDirectionVersion < 1
+      || request.directionVersion !== request.previousDirectionVersion + 1) {
       throw new CoreError('INVALID_INPUT', 'An Attention path grant needs valid Ticket direction versions.')
     }
     const ticket = await tx.get<Work['ticket']>('ticket', request.ticketId)
-    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    const trigger = ticket && await tx.get<GrantTrigger>('trigger', ticket.triggerId)
     if (!ticket || !trigger) throw new CoreError('NOT_FOUND', 'The Attention Ticket trigger is missing.')
+    if (!trigger.pathGrants?.length && !request.grants?.length) return []
+    if (ticket.directionVersion !== request.directionVersion) throw new CoreError('STALE_INPUT', 'The answer no longer matches the Ticket direction.')
     const assignment = await tx.get<Assignment>('assignment', request.ticketId)
     const current = retainedPathGrants(trigger, request.previousDirectionVersion, assignment)
-    const grants = mergePathGrants(current, request.grants ?? [])
+    const approved = request.grants ?? []
+    const grants = mergePathGrants(current, approved)
     if (!grants.length) return []
-    await this.saveTaskPathGrants(tx, ticket, trigger, grants, request.directionVersion)
+    // The relay may replace the waiting Assignment after this transaction has committed.
+    const binding = current && trigger.pathGrantBinding ? { ...trigger.pathGrantBinding,
+      directionVersion: request.directionVersion, pendingApproval: structuredClone(approved) } : undefined
+    await saveTaskPathGrantsIn(tx, ticket.id, trigger, grants, request.directionVersion, binding)
     return grants
-  }
-
-  private async saveTaskPathGrants(tx: AsyncTx, ticket: Work['ticket'], trigger: Work['trigger'], grants: PathGrant[],
-    directionVersion: number) {
-    trigger.pathGrants = structuredClone(grants)
-    trigger.pathGrantVersion = directionVersion
-    await tx.replace('trigger', ticket.triggerId, trigger)
-    const link = await tx.get<{ workBriefId: string }>('work-ticket', ticket.id)
-    const brief = link ? await tx.get<{ pathGrants?: PathGrant[] }>('work-brief', link.workBriefId) : undefined
-    if (brief) await tx.replace('work-brief', link!.workBriefId, { ...brief, pathGrants: structuredClone(grants) })
   }
 
   /**
@@ -566,8 +563,7 @@ export class WorkInputs {
     if (!trigger) throw new CoreError('INCOMPLETE_STATE', 'The Main follow-up Ticket trigger is missing.')
     const nextDirectionVersion = directionVersion + 1
     if (request.pathGrants?.length) {
-      await this.saveTaskPathGrants(tx, ticket, trigger, mergePathGrants(undefined, request.pathGrants),
-        nextDirectionVersion)
+      await saveTaskPathGrantsIn(tx, ticket.id, trigger, mergePathGrants(undefined, request.pathGrants), nextDirectionVersion)
     }
     const recoveryDecisionId = previousState === 'ended'
       ? await this.recordRecovery(tx, ticket, sourceEventId, id)
