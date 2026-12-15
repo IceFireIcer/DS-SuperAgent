@@ -64,6 +64,17 @@ export function planFullShards(files) {
   return shards.map((shard, index) => ({ ...shard, index: index + 1, count: shards.length }))
 }
 
+export function requireServerReceipts(plan, completed) {
+  if (!Array.isArray(plan) || !plan.length || new Set(plan.map(shard => shard.id)).size !== plan.length) {
+    throw new Error('Server validation requires a nonempty plan with unique shard IDs.')
+  }
+  for (const { id } of plan) {
+    if (!/^(?:win[1-6]|pty)$/u.test(id) || completed?.[id] !== 'passed') {
+      throw new Error(`Missing successful receipt for Server shard ${id}.`)
+    }
+  }
+}
+
 export function selectDailyShard(shard, tests, platform) {
   const files = shard?.files
   if (!Array.isArray(files) || !files.length || new Set(files).size !== files.length || files.some(file => !tests.has(file))) {
@@ -176,9 +187,11 @@ function main() {
     const tests = new Map(files.map(file => [file, readFileSync(join(directory, file), 'utf8')]))
     const base = process.env.CI_TEST_BASE
     const paths = !base || /^0+$/u.test(base) ? [] : execFileSync('git', [
-      'diff', '--name-only', '-z', base, 'HEAD', '--', 'superagent/',
+      'diff', '--no-renames', '--name-only', '-z', base, 'HEAD', '--', 'superagent/',
     ], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
-    selected = selectSuperagentTests(paths, tests)
+    selected = process.env.CI_TEST_FULL === 'true' || !base || /^0+$/u.test(base)
+      ? [...tests.keys()].sort()
+      : selectSuperagentTests(paths, tests)
     if (mode === '--plan-daily') return publishDailyPlan(selected)
   } else {
     throw new Error(`Unknown Server test selection mode ${mode}.`)

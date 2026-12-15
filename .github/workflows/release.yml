@@ -1,459 +1,75 @@
 name: Release promotion
 
-# A release promotes the exact commit validated by a dev -> main pull request. The pull-request
-# run keeps the tested Windows, macOS, Linux and npm packages as artifacts. This workflow downloads
-# that matrix, records the release version, attaches the packages to a draft release, publishes npm,
-# and only then makes the GitHub release public.
-#
-# npm Trusted Publishing: npm trusts this workflow through GitHub's OIDC token, so the repository
-# keeps no npm token and every version gets a provenance statement. Configure it once on npmjs.com:
-# package ds-superagent -> Settings -> Trusted Publisher -> GitHub Actions, user IceFireIcer,
-# repository DS-SuperAgent, workflow release.yml, no environment.
-
 on:
   workflow_dispatch:
     inputs:
-      pr:
-        description: 已合并的 dev -> main 发版 PR 编号
-        type: number
-        required: false
+      pr_number:
+        description: 已合并的正式候选 PR 编号
+        type: string
+        required: true
   schedule:
-    # 12:00 China Standard Time (UTC+08:00).
     - cron: '0 4 * * *'
 
 permissions:
-  actions: read
-  contents: write
-  id-token: write
-  pull-requests: read
+  contents: read
 
 concurrency:
-  group: release
+  group: release-promotion
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    name: Resolve the validated release candidate
+  publish:
+    name: Publish the verified candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+      statuses: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     outputs:
-      version: ${{ steps.release.outputs.version }}
-      tag: ${{ steps.release.outputs.tag }}
-      commit: ${{ steps.candidate.outputs.commit }}
-      target_commit: ${{ steps.candidate.outputs.target_commit }}
-      pr_number: ${{ steps.candidate.outputs.pr_number }}
-      run_id: ${{ steps.validation.outputs.run-id }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      target_commit: ${{ steps.public.outputs.target_commit }}
+      release_id: ${{ steps.public.outputs.release_id }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-          fetch-tags: true
-          token: ${{ github.token }}
-
-      - name: Resolve the merged pull request
-        id: candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          latest_release="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
-
-          if [ "$EVENT_NAME" = schedule ]; then
-            if [ -n "$latest_release" ] && git diff --quiet "$latest_release" origin/main -- superagent app mobile docker scripts; then
-              echo "No product-code changes have landed on main since $latest_release; skipping today's release."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base main --limit 100 \
-              --json number,headRefName,headRefOid,mergedAt)"
-            for number in $(printf '%s' "$prs" | jq -r 'sort_by(.mergedAt) | reverse | .[].number'); do
-              candidate="$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" \
-                --json baseRefName,headRefName,headRefOid,state,mergedAt,mergeCommit)"
-              head_ref="$(printf '%s' "$candidate" | jq -r .headRefName)"
-              case "$head_ref" in
-                dev|release/v*|fix/hot-*) ;;
-                *) continue ;;
-              esac
-              commit="$(printf '%s' "$candidate" | jq -r .headRefOid)"
-              target_commit="$(printf '%s' "$candidate" | jq -r '.mergeCommit.oid // .headRefOid')"
-              if ! git merge-base --is-ancestor "$target_commit" origin/main; then
-                continue
-              fi
-              if [ -n "$latest_release" ] && ! git merge-base --is-ancestor "$latest_release" "$target_commit"; then
-                continue
-              fi
-              version="$(gh api "repos/$GITHUB_REPOSITORY/contents/app/package.json?ref=$commit" \
-                --jq .content | base64 --decode | jq -r .version)"
-              if [ -n "$latest_release" ]; then
-                latest_version="${latest_release#v}"
-                highest_version="$(printf '%s\n' "$latest_version" "$version" | sort -V | tail -n 1)"
-                if [ "$highest_version" != "$version" ] || [ "$version" = "$latest_version" ]; then
-                  continue
-                fi
-              fi
-              existing_release="$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" \
-                --json isDraft 2>/dev/null || true)"
-              if [ -n "$existing_release" ] && [ "$(printf '%s' "$existing_release" | jq -r .isDraft)" != true ]; then
-                continue
-              fi
-              PR_NUMBER="$number"
-              break
-            done
-            if [ -z "$PR_NUMBER" ]; then
-              echo "::error::Main has new product-code changes, but no merged release candidate with a new version was found. Run Prepare release PR, validate it, and merge it to main."
-              exit 1
-            fi
-          fi
-
-          if [ -z "$PR_NUMBER" ]; then
-            echo "::error::Enter the merged release pull-request number, or use the scheduled run."
-            exit 1
-          fi
-          pr="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --json baseRefName,headRefName,headRefOid,state,mergedAt,mergeCommit)"
-          test "$(printf '%s' "$pr" | jq -r .baseRefName)" = main
-          head_ref="$(printf '%s' "$pr" | jq -r .headRefName)"
-          case "$head_ref" in
-            dev|release/v*|fix/hot-*) ;;
-            *)
-              echo "::error::Release promotion expects a dev or release/v* pull request, not $head_ref."
-              exit 1
-              ;;
-          esac
-          test "$(printf '%s' "$pr" | jq -r .state)" = MERGED
-          commit="$(printf '%s' "$pr" | jq -r .headRefOid)"
-          target_commit="$(printf '%s' "$pr" | jq -r '.mergeCommit.oid // .headRefOid')"
-          test -n "$(printf '%s' "$pr" | jq -r .mergedAt)"
-          if ! git merge-base --is-ancestor "$target_commit" origin/main; then
-            echo "::error::The pull-request merge commit $target_commit is not in origin/main."
-            exit 1
-          fi
-          version="$(gh api "repos/$GITHUB_REPOSITORY/contents/app/package.json?ref=$commit" \
-            --jq .content | base64 --decode | jq -r .version)"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "target_commit=$target_commit" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
-
-      - name: Find the successful validation run and its artifacts
-        id: validation
-        if: steps.candidate.outputs.commit != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ steps.candidate.outputs.commit }}
-        run: |
-          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-validation.yml --commit "$COMMIT" \
-            --limit 20 --json databaseId,conclusion,event,headBranch \
-            | jq -r '[.[] | select(.conclusion == "success" and (.event == "pull_request" or (.event == "workflow_dispatch" and (.headBranch | startswith("release/v")))))] | sort_by(.databaseId) | last | .databaseId // empty')"
-          if [ -z "$run_id" ]; then
-            echo "::error::No successful DS-SuperAgent release validation run exists for $COMMIT."
-            exit 1
-          fi
-          artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100")"
-          for name in \
-            "DS-SuperAgent-win-x64-$COMMIT" \
-            "DS-SuperAgent-mac-arm64-$COMMIT" \
-            "DS-SuperAgent-mac-x64-$COMMIT" \
-            "DS-SuperAgent-linux-x64-$COMMIT" \
-            "DS-SuperAgent-npm-package-$COMMIT" \
-            "DS-SuperAgent-web-assets-$COMMIT" \
-            "DS-SuperAgent-test-evidence-$COMMIT"; do
-            printf '%s' "$artifacts" | jq -e --arg name "$name" \
-              '[.artifacts[] | select(.name == $name and .expired == false)] | length == 1' >/dev/null
-          done
-          echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "https://github.com/$GITHUB_REPOSITORY/actions/runs/$run_id"
-
-      - name: Download the validation record
-        if: steps.candidate.outputs.commit != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-SuperAgent-test-evidence-${{ steps.candidate.outputs.commit }}
-          path: validation-evidence
-          run-id: ${{ steps.validation.outputs.run-id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify the validation record
-        if: steps.candidate.outputs.commit != ''
-        env:
-          COMMIT: ${{ steps.candidate.outputs.commit }}
-          RUN_ID: ${{ steps.validation.outputs.run-id }}
-        run: |
-          jq -e --arg commit "$COMMIT" --argjson runId "$RUN_ID" \
-            '.validated == true and .commitSha == $commit and .runId == $runId and all(.jobs[]; .conclusion == "success") and (.artifacts.sha256 | length > 0)' \
-            validation-evidence/validation.json >/dev/null
-
-      - name: Create the draft release and select the release version
-        id: release
-        if: steps.candidate.outputs.commit != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ steps.candidate.outputs.commit }}
-          TARGET_COMMIT: ${{ steps.candidate.outputs.target_commit }}
-          VERSION: ${{ steps.candidate.outputs.version }}
-        run: |
-          version="$VERSION"
-          superagent_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/superagent/package.json?ref=$COMMIT" \
-            --jq .content | base64 --decode | jq -r .version)"
-          test "$superagent_version" = "$version"
-          tag="v$version"
-          last_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
-          {
-            echo "## DS SuperAgent $tag"
-            echo
-            if [ -n "$last_tag" ]; then
-              git log --format='- %s (%h)' "$last_tag..$TARGET_COMMIT"
-            else
-              git log --format='- %s (%h)' --max-count=50 "$TARGET_COMMIT"
-            fi
-          } > release-notes.md
-          if existing_release="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
-            --json isDraft 2>/dev/null)"; then
-            is_draft="$(printf '%s' "$existing_release" | jq -r .isDraft)"
-            if [ "$is_draft" != true ]; then
-              echo "::error::Release $tag is already published."
-              exit 1
-            fi
-            git fetch --force origin "+refs/tags/$tag:refs/tags/$tag"
-            existing_target="$(git rev-parse "$tag^{commit}")"
-            if [ "$existing_target" != "$TARGET_COMMIT" ]; then
-              echo "::error::Draft release $tag points to $existing_target, not the validated merge commit $TARGET_COMMIT."
-              exit 1
-            fi
-            gh release edit "$tag" --title "$tag" --notes-file release-notes.md
-          else
-            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-              echo "::error::Tag $tag exists without a matching draft release."
-              exit 1
-            fi
-            gh release create "$tag" --draft --title "$tag" --notes-file release-notes.md --target "$TARGET_COMMIT"
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-  app-windows:
-    name: Promote the tested Windows installer
-    needs: prepare
-    if: needs.prepare.outputs.version != ''
-    runs-on: windows-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/pull/${{ needs.prepare.outputs.pr_number }}/head
-      - name: Download the tested Windows installer
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-SuperAgent-win-x64-${{ needs.prepare.outputs.commit }}
-          path: release-artifacts
-          run-id: ${{ needs.prepare.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Attach the tested installer
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          version="$(node -p "require('./app/package.json').version")"
-          gh release upload "$TAG" \
-            "release-artifacts/DS-SuperAgent-$version-win-x64.exe" \
-            "release-artifacts/DS-SuperAgent-$version-win-x64.exe.blockmap" \
-            release-artifacts/latest.yml --clobber
-
-  app-macos:
-    name: Promote the tested macOS zip (${{ matrix.arch }})
-    needs: prepare
-    if: needs.prepare.outputs.version != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-          - arch: x64
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/pull/${{ needs.prepare.outputs.pr_number }}/head
-      - name: Download the tested macOS zip
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-SuperAgent-mac-${{ matrix.arch }}-${{ needs.prepare.outputs.commit }}
-          path: release-artifacts
-          run-id: ${{ needs.prepare.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Attach the tested zip
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          version="$(node -p "require('./app/package.json').version")"
-          gh release upload "$TAG" "release-artifacts/DS-SuperAgent-$version-mac-${{ matrix.arch }}.zip" --clobber
-
-  app-linux:
-    name: Promote the tested Linux packages
-    needs: prepare
-    if: needs.prepare.outputs.version != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/pull/${{ needs.prepare.outputs.pr_number }}/head
-      - name: Download the tested Linux packages
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-SuperAgent-linux-x64-${{ needs.prepare.outputs.commit }}
-          path: release-artifacts
-          run-id: ${{ needs.prepare.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Attach the tested packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          version="$(node -p "require('./app/package.json').version")"
-          gh release upload "$TAG" \
-            "release-artifacts/DS-SuperAgent-$version-linux-x86_64.AppImage" \
-            "release-artifacts/DS-SuperAgent-$version-linux-amd64.deb" \
-            release-artifacts/latest-linux.yml --clobber
-
-  app-build-record:
-    name: Desktop release build record
-    needs: [prepare, app-windows, app-macos, app-linux]
-    if: needs.prepare.outputs.version != '' && needs.app-windows.result == 'success' && needs.app-macos.result == 'success' && needs.app-linux.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/pull/${{ needs.prepare.outputs.pr_number }}/head
-      - name: Download the validation record
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-SuperAgent-test-evidence-${{ needs.prepare.outputs.commit }}
-          path: validation-evidence
-          run-id: ${{ needs.prepare.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Collect the tested platform packages
-        uses: actions/download-artifact@v4
-        with:
-          pattern: DS-SuperAgent-*
-          path: release-bundle
-          merge-multiple: true
-          run-id: ${{ needs.prepare.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Verify and hash the package matrix
-        env:
-          COMMIT_SHA: ${{ needs.prepare.outputs.commit }}
-        run: |
-          head_sha="$(git rev-parse HEAD)"
-          test "$head_sha" = "$COMMIT_SHA"
-          version="$(node -p "require('./app/package.json').version")"
-          mkdir -p release-artifacts
-          cp "release-bundle/DS-SuperAgent-$version-win-x64.exe" release-artifacts/
-          cp "release-bundle/DS-SuperAgent-$version-mac-arm64.zip" release-artifacts/
-          cp "release-bundle/DS-SuperAgent-$version-mac-x64.zip" release-artifacts/
-          cp "release-bundle/DS-SuperAgent-$version-linux-amd64.deb" release-artifacts/
-          cp "release-bundle/DS-SuperAgent-$version-linux-x86_64.AppImage" release-artifacts/
-          for file in release-artifacts/*; do
-            hash="$(sha256sum "$file" | cut -d' ' -f1)"
-            grep -q "$hash" validation-evidence/SHA256SUMS
-          done
-          node scripts/desktop-build-record.mjs \
-            --artifacts release-artifacts \
-            --commit-sha "$COMMIT_SHA" \
-            --version "$version" \
-            --output "release-build-record/DS-SuperAgent-$version-$COMMIT_SHA-build-record.json"
-      - name: Keep the build record
-        uses: actions/upload-artifact@v4
-        with:
-          name: DS-SuperAgent-build-record-${{ needs.prepare.outputs.commit }}
-          path: release-build-record/*.json
-          retention-days: 30
-          if-no-files-found: error
-      - name: Attach the build record to the draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "$TAG" release-build-record/*.json --clobber
-
-  publish:
-    name: Publish npm and finalize the release
-    needs: [prepare, app-windows, app-macos, app-linux, app-build-record]
-    if: needs.prepare.outputs.version != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/pull/${{ needs.prepare.outputs.pr_number }}/head
-      - name: Download the validation record
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-SuperAgent-test-evidence-${{ needs.prepare.outputs.commit }}
-          path: validation-evidence
-          run-id: ${{ needs.prepare.outputs.run_id }}
-          github-token: ${{ github.token }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Download the tested npm package
-        uses: actions/download-artifact@v4
-        with:
-          name: DS-SuperAgent-npm-package-${{ needs.prepare.outputs.commit }}
-          path: npm-artifacts
-          run-id: ${{ needs.prepare.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Verify the npm package matches the release
-        run: |
-          version="$(node -p "require('./superagent/package.json').version")"
-          package_file="npm-artifacts/ds-superagent-$version.tgz"
-          test -f "$package_file"
-          test "$(tar -xOf "$package_file" package/package.json | jq -r .name)" = ds-superagent
-          test "$(tar -xOf "$package_file" package/package.json | jq -r .version)" = "$version"
-          hash="$(sha256sum "$package_file" | cut -d' ' -f1)"
-          grep -q "$hash" validation-evidence/SHA256SUMS
-      - name: Record the npm artifact checksum
-        run: |
-          mkdir -p release-checksums
-          sha256sum npm-artifacts/ds-superagent-*.tgz > release-checksums/npm-SHA256SUMS
-      - name: Trusted Publishing needs npm 11.5.1 or later
-        run: npm install -g npm@11.6.2 --no-fund --no-audit
-      - name: Publish the tested npm package
-        run: |
-          version="$(node -p "require('./superagent/package.json').version")"
-          package_file="npm-artifacts/ds-superagent-$version.tgz"
-          if npm view "ds-superagent@$version" version >/dev/null 2>&1; then
-            echo "ds-superagent@$version is already published; skipping npm publish."
-          else
-            npm publish "./$package_file" --provenance --access public --tag latest
-          fi
-      - name: Wait for the npm package to become available
-        run: |
-          version="$(node -p "require('./superagent/package.json').version")"
-          for attempt in $(seq 1 60); do
-            if npm view "ds-superagent@$version" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
-              echo "ds-superagent@$version is available from npm."
-              exit 0
-            fi
-            echo "Waiting for npm to expose ds-superagent@$version (attempt $attempt/60)."
-            sleep 10
-          done
-          echo "::error::npm accepted the package, but ds-superagent@$version did not become visible within 10 minutes."
-          exit 1
-      - name: Attach the npm package and publish the GitHub release
+      - name: Resolve the merged candidate and validation record
+        id: resolve
+        timeout-minutes: 5
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          version="$(node -p "require('./superagent/package.json').version")"
-          gh release upload "$TAG" "npm-artifacts/ds-superagent-$version.tgz" release-checksums/npm-SHA256SUMS --clobber
-          gh release edit "$TAG" --draft=false --latest
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: node scripts/ci-promotion.mjs resolve
+      - name: Download and verify each tested release artifact once
+        if: steps.resolve.outputs.release == 'true'
+        run: node scripts/ci-promotion.mjs stage
+      - name: Prepare the draft and verify every uploaded asset
+        if: steps.resolve.outputs.release == 'true'
+        run: node scripts/ci-promotion.mjs draft
+      - name: Set up npm Trusted Publishing
+        if: steps.resolve.outputs.release == 'true'
+        run: npm install -g npm@11.6.2 --no-fund --no-audit
+      - name: Publish or verify the identical npm package
+        if: steps.resolve.outputs.release == 'true'
+        run: node scripts/ci-promotion.mjs publish-npm
+      - name: Publish the verified release and write its handoff
+        id: public
+        if: steps.resolve.outputs.release == 'true'
+        run: node scripts/ci-promotion.mjs publish-release
+      - name: Keep the public release handoff
+        if: steps.resolve.outputs.release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-release-handoff-attempt-${{ github.run_attempt }}
+          path: public-release-handoff.json
+          retention-days: 30
+          if-no-files-found: error

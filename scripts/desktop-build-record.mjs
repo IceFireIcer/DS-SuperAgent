@@ -106,25 +106,35 @@ export async function createBuildRecord({ artifactDirectory, commitSha, version 
   checkCommitSha(commitSha)
   checkVersion(version)
   const filenames = await checkArtifactDirectory(artifactDirectory, version)
-  const artifacts = []
-  for (const spec of ARTIFACT_SPECS) {
-    const filename = spec.filename(version)
+  const files = []
+  for (const filename of filenames) {
     const file = join(artifactDirectory, filename)
     const info = await stat(file)
-    artifacts.push({
+    files.push({ filename, sha256: await hashFile(file), sizeBytes: info.size })
+  }
+  return buildRecordFromFiles({ commitSha, version, files })
+}
+
+export function buildRecordFromFiles({ commitSha, version, files }) {
+  checkCommitSha(commitSha)
+  checkVersion(version)
+  const artifacts = ARTIFACT_SPECS.map(spec => {
+    const filename = spec.filename(version)
+    const file = files.find(item => item.filename === filename)
+    if (!file) throw new Error(`Missing desktop package ${filename}`)
+    return {
       commitSha,
       version,
       platform: spec.platform,
       architecture: spec.architecture,
       distributionForm: spec.distributionForm,
       filename,
-      sha256: await hashFile(file),
-      sizeBytes: info.size,
+      sha256: file.sha256,
+      sizeBytes: file.sizeBytes,
       supportStatus: SUPPORT_STATUS,
       artifactAcceptance: ARTIFACT_ACCEPTANCE,
-    })
-  }
-  if (artifacts.length !== filenames.length) throw new Error('the build record did not include every required artifact')
+    }
+  })
   return {
     schemaVersion: 1,
     recordType: RECORD_TYPE,

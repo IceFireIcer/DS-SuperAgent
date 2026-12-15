@@ -123,7 +123,7 @@ test('the daily CLI passes only assigned files and publishes a receipt only on s
     assert.equal(result.status, exit, result.stdout + result.stderr)
     return readFileSync(output, 'utf8').trim()
   }
-  assert.equal(run(['--plan-daily']), `shards=${JSON.stringify(planDailyShards(smokeTests))}`)
+  assert.equal(run(['--plan-daily']), `shards=${JSON.stringify(planDailyShards([...smokeTests, terminal]))}`)
   const shards = planDailyShards([...smokeTests, terminal])
   const shard = process.platform === 'win32' ? shards[0] : shards.at(-1)
   assert.equal(run(['--daily'], shard), `${shard.id}=passed`)

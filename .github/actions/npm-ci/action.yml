@@ -14,15 +14,6 @@ runs:
     - shell: bash
       env:
         NPM_CI_DIRECTORY: ${{ inputs.directory }}
-        ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ inputs.skip-electron }}
+        NPM_CI_SKIP_ELECTRON: ${{ inputs.skip-electron }}
       run: |
-        cd "${GITHUB_WORKSPACE:-.}/$NPM_CI_DIRECTORY"
-        for attempt in 1 2 3; do
-          if npm ci --no-fund --no-audit; then
-            exit 0
-          fi
-          echo "npm ci attempt $attempt failed; retrying after a short delay."
-          sleep 20
-        done
-        echo "npm ci failed after 3 attempts." >&2
-        exit 1
+        node "$GITHUB_WORKSPACE/scripts/npm-ci.mjs"

@@ -3,45 +3,71 @@ name: DS-SuperAgent release validation
 on:
   pull_request:
     branches: [main]
+  workflow_run:
+    workflows: [Prepare release PR, Sync dev to main]
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      prepare_run_id:
+        description: 准备工作流的 run ID
+        type: string
+        required: true
 
 permissions:
-  actions: read
   contents: read
 
 concurrency:
-  group: release-validation-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-validation-${{ github.event.workflow_run.id || inputs.prepare_run_id || format('pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: false
 
 jobs:
   changes:
     name: Release validation scope
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
     outputs:
-      superagent: 'true'
-      app: 'true'
-      mobile: 'true'
-      app_package: 'true'
-      docker: 'true'
-      shards: ${{ steps.shards.outputs.shards }}
+      run: ${{ steps.candidate.outputs.run }}
+      commit: ${{ steps.candidate.outputs.commit }}
+      candidate: ${{ steps.candidate.outputs.candidate }}
+      shards: ${{ steps.shards.outputs.shards || '[]' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Resolve the immutable candidate handoff
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
+        run: node scripts/ci-validation.mjs resolve
+      - uses: actions/checkout@v4
+        if: steps.candidate.outputs.run == 'true'
+        with:
+          ref: ${{ steps.candidate.outputs.commit }}
       - name: Plan full Server test shards
         id: shards
+        if: steps.candidate.outputs.run == 'true'
         run: node scripts/superagent-ci-tests.mjs --plan-full
 
   scan:
     name: Leak scan
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -51,9 +77,15 @@ jobs:
 
   superagent-check:
     name: Super-agent checks · Node 24
+    timeout-minutes: 30
     needs: changes
-    if: needs.changes.outputs.superagent == 'true'
+    if: needs.changes.outputs.run == 'true'
     runs-on: windows-latest
+    env:
+      PACKAGE_GROUP: npm-package
+      PACKAGE_FILES: superagent/ds-superagent-*.tgz
+    outputs:
+      npm-package: ${{ steps.manifest.outputs.npm-package }}
     defaults:
       run:
         shell: bash
@@ -61,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -76,25 +108,33 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - name: Save the tested npm package
-        if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
         run: npm pack
-      - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
-        with:
-          name: DS-SuperAgent-npm-package-${{ github.event.pull_request.head.sha || github.sha }}
-          path: superagent/ds-superagent-*.tgz
-          retention-days: 14
-          if-no-files-found: error
-          compression-level: 0
-      - name: Keep the compiled web assets
+      # Hash on the producer so the final job only needs small job outputs, including for older candidates.
+      - &manifest
+        name: Hash the tested files
+        id: manifest
+        working-directory: .
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, createReadStream, globSync, statSync } from 'node:fs'
+          import { createHash } from 'node:crypto'
+          import { basename } from 'node:path'
+          const group = process.env.PACKAGE_GROUP
+          const files = []
+          for (const path of globSync(process.env.PACKAGE_FILES.trim().split(/\r?\n/u))) {
+            const hash = createHash('sha256')
+            for await (const chunk of createReadStream(path)) hash.update(chunk)
+            files.push({ group, filename: basename(path), sha256: hash.digest('hex'), sizeBytes: statSync(path).size })
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `${group}=${JSON.stringify(files)}\n`)
+          JS
+      - &upload-package
+        name: Keep the tested package
         uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
         with:
-          name: DS-SuperAgent-web-assets-${{ github.event.pull_request.head.sha || github.sha }}
-          path: |
-            superagent/dsh/client.js
-            superagent/dsh/office.js
-            superagent/dist
+          name: DS-SuperAgent-${{ env.PACKAGE_GROUP }}-${{ needs.changes.outputs.commit }}-attempt-${{ github.run_attempt }}
+          path: ${{ env.PACKAGE_FILES }}
           retention-days: 14
           if-no-files-found: error
           compression-level: 0
@@ -102,7 +142,7 @@ jobs:
   superagent-tests:
     name: Super-agent full · ${{ matrix.label }}
     needs: changes
-    if: needs.changes.outputs.superagent == 'true'
+    if: needs.changes.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
@@ -123,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -144,7 +184,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: superagent-tests-${{ matrix.id }}-${{ github.sha }}
+          name: superagent-tests-${{ matrix.id }}-${{ needs.changes.outputs.commit }}-attempt-${{ github.run_attempt }}
           path: superagent/test-results
           retention-days: 14
           if-no-files-found: ignore
@@ -152,6 +192,7 @@ jobs:
   superagent-pty:
     name: Super-agent Server PTY lifecycle · Ubuntu
     needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -160,7 +201,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -175,35 +216,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: superagent-pty-${{ github.sha }}
+          name: superagent-pty-${{ needs.changes.outputs.commit }}-attempt-${{ github.run_attempt }}
           path: superagent/test-results
           retention-days: 14
           if-no-files-found: ignore
 
-  superagent:
-    name: Super-agent CI
-    needs: [changes, superagent-check, superagent-tests, superagent-pty]
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.superagent == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require checks and every test shard
-        env:
-          CHECK_RESULT: ${{ needs.superagent-check.result }}
-          TEST_RESULT: ${{ needs.superagent-tests.result }}
-          PTY_RESULT: ${{ needs.superagent-pty.result }}
-          PLAN: ${{ needs.changes.outputs.shards }}
-          COMPLETED: ${{ toJSON(needs.superagent-tests.outputs) }}
-        run: |
-          test "$CHECK_RESULT" = success
-          test "$TEST_RESULT" = success
-          test "$PTY_RESULT" = success
-          jq -en --argjson plan "$PLAN" --argjson completed "$COMPLETED" \
-            '($plan | length > 0) and all($plan[]; .id as $id | $completed[$id] == "passed")'
-
   app:
     name: Desktop app profile
+    timeout-minutes: 30
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -212,7 +234,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -234,8 +256,9 @@ jobs:
 
   mobile:
     name: Mobile app typecheck
+    timeout-minutes: 15
     needs: changes
-    if: needs.changes.outputs.mobile == 'true'
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -244,7 +267,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -264,11 +287,18 @@ jobs:
   app-package:
     name: Desktop app package (Windows)
     needs: changes
-    if: needs.changes.outputs.app_package == 'true'
+    if: needs.changes.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 75
+    outputs:
+      win-x64: ${{ steps.manifest.outputs.win-x64 }}
     env:
-      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RELEASE_CANDIDATE_SHA: ${{ needs.changes.outputs.commit }}
+      PACKAGE_GROUP: win-x64
+      PACKAGE_FILES: |
+        app/dist-pack/DS-SuperAgent-*-win-x64.exe
+        app/dist-pack/DS-SuperAgent-*-win-x64.exe.blockmap
+        app/dist-pack/latest.yml
     defaults:
       run:
         shell: bash
@@ -276,7 +306,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -297,7 +327,7 @@ jobs:
       - name: Record the Windows x64 preview candidate
         shell: pwsh
         env:
-          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CANDIDATE_SHA: ${{ needs.changes.outputs.commit }}
         run: |
           $ErrorActionPreference = 'Stop'
           $installer = Get-ChildItem -LiteralPath dist-pack -Filter 'DS-SuperAgent-*-win-x64.exe' |
@@ -332,19 +362,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-visuals-windows-x64-${{ github.sha }}
+          name: desktop-visuals-windows-x64-${{ needs.changes.outputs.commit }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/desktop-visuals
           if-no-files-found: ignore
-      - name: Keep the Windows x64 preview candidate and evidence
+      - name: Keep the Windows x64 preview evidence
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: DS-SuperAgent-win-x64-preview-${{ github.sha }}
-          path: |
-            app/dist-pack/DS-SuperAgent-*-win-x64.exe
-            app/dist-pack/DS-SuperAgent-*-win-x64.exe.blockmap
-            app/dist-pack/latest.yml
-            ${{ runner.temp }}/desktop-preview
+          name: desktop-preview-windows-x64-${{ needs.changes.outputs.commit }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-preview
           if-no-files-found: warn
           compression-level: 0
       # The runner is a fresh machine, so the installer may run here. It must install for the
@@ -431,27 +457,22 @@ jobs:
           foreach ($file in ($env:KEPT_FILES -split '\|')) {
             if ((Get-Content -LiteralPath $file -Raw).Trim() -ne 'kept') { throw "Uninstall changed $file" }
           }
-      - name: Keep the tested Windows installer
-        if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: DS-SuperAgent-win-x64-${{ github.event.pull_request.head.sha || github.sha }}
-          path: |
-            app/dist-pack/DS-SuperAgent-*-win-x64.exe
-            app/dist-pack/DS-SuperAgent-*-win-x64.exe.blockmap
-            app/dist-pack/latest.yml
-          retention-days: 14
-          if-no-files-found: error
-          compression-level: 0
+      - *manifest
+      - *upload-package
 
   app-package-macos:
     name: Desktop app package (macOS ${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.app_package == 'true'
+    if: needs.changes.outputs.run == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    outputs:
+      mac-arm64: ${{ steps.manifest.outputs.mac-arm64 }}
+      mac-x64: ${{ steps.manifest.outputs.mac-x64 }}
     env:
-      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RELEASE_CANDIDATE_SHA: ${{ needs.changes.outputs.commit }}
+      PACKAGE_GROUP: mac-${{ matrix.arch }}
+      PACKAGE_FILES: app/dist-pack/DS-SuperAgent-*-mac-${{ matrix.arch }}.zip
     strategy:
       fail-fast: false
       matrix:
@@ -465,7 +486,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -506,24 +527,28 @@ jobs:
           file -b "$exe" | grep -F "$expected"
           node scripts/check-packed.mjs "$exe"
           node scripts/check-update.mjs "$exe" 99.0.0
-      - name: Keep the tested macOS zip
-        if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: DS-SuperAgent-mac-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
-          path: app/dist-pack/DS-SuperAgent-*-mac-${{ matrix.arch }}.zip
-          retention-days: 14
-          if-no-files-found: error
-          compression-level: 0
+      - name: Uninstall the archived app
+        run: |
+          mv '/Applications/DS SuperAgent.app' "$RUNNER_TEMP/removed-DS-SuperAgent.app"
+          test ! -e '/Applications/DS SuperAgent.app'
+      - *manifest
+      - *upload-package
 
   app-package-linux:
     name: Desktop app package (Linux x64)
     needs: changes
-    if: needs.changes.outputs.app_package == 'true'
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      linux-x64: ${{ steps.manifest.outputs.linux-x64 }}
     env:
-      RELEASE_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RELEASE_CANDIDATE_SHA: ${{ needs.changes.outputs.commit }}
+      PACKAGE_GROUP: linux-x64
+      PACKAGE_FILES: |
+        app/dist-pack/DS-SuperAgent-*-linux-x86_64.AppImage
+        app/dist-pack/DS-SuperAgent-*-linux-amd64.deb
+        app/dist-pack/latest-linux.yml
     defaults:
       run:
         shell: bash
@@ -531,7 +556,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.changes.outputs.commit }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -595,88 +620,40 @@ jobs:
         run: |
           sudo apt-get remove -y ds-superagent
           test ! -e "/opt/DS SuperAgent/ds-superagent"
-      - name: Keep the tested Linux packages
-        if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: DS-SuperAgent-linux-x64-${{ github.event.pull_request.head.sha || github.sha }}
-          path: |
-            app/dist-pack/DS-SuperAgent-*-linux-x86_64.AppImage
-            app/dist-pack/DS-SuperAgent-*-linux-amd64.deb
-            app/dist-pack/latest-linux.yml
-          retention-days: 14
-          if-no-files-found: error
-          compression-level: 0
+      - *manifest
+      - *upload-package
 
-  docker:
-    name: Docker startup and data migration
+  validation:
+    name: Assemble candidate evidence
+    needs: [changes, scan, superagent-check, superagent-tests, superagent-pty, app, mobile, app-package, app-package-macos, app-package-linux]
+    if: always() && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: [changes, scan]
-    if: >-
-      always() &&
-      needs.changes.result == 'success' &&
-      needs.scan.result == 'success' &&
-      needs.changes.outputs.docker == 'true'
+    timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
+      statuses: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: docker compose -f docker-compose.yml config --quiet
-      - run: docker compose -f docker/compose.yml config --quiet
-      - run: docker build -f docker/Dockerfile -t ds-superagent:test .
-      - run: node docker/test.mjs ds-superagent:test
-
-  validation:
-    name: Release validation record
-    needs: [changes, scan, superagent, app, mobile, app-package, app-package-macos, app-package-linux, docker]
-    if: success()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Collect the release artifacts for hashing
-        if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
-        uses: actions/download-artifact@v4
-        with:
-          pattern: DS-SuperAgent-*
-          path: validation-artifacts
-          merge-multiple: true
-          run-id: ${{ github.run_id }}
-          github-token: ${{ github.token }}
-      - name: Hash the release artifacts
-        if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
-        run: |
-          mkdir -p test-evidence
-          (cd validation-artifacts && find . -type f -print0 | sort -z | xargs -0 sha256sum) > test-evidence/SHA256SUMS
-      - name: Write the validation record
-        if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
+      - name: Check required results and write the validation record
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          mkdir -p test-evidence
-          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '[.jobs[] | select(.name != "Release validation record") | {name: .name, conclusion: .conclusion}]')"
-          jq -n \
-            --arg commitSha "$CANDIDATE_SHA" \
-            --argjson runId "$GITHUB_RUN_ID" \
-            --arg runUrl "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --argjson jobs "$jobs" \
-            --rawfile artifactSha256 test-evidence/SHA256SUMS \
-            '{validated: true, commitSha: $commitSha, runId: $runId, runUrl: $runUrl, jobs: $jobs, artifacts: {sha256: $artifactSha256}}' \
-            > test-evidence/validation.json
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-validation.mjs finalize
       - name: Keep the validation record
-        if: (github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main') && success()
         uses: actions/upload-artifact@v4
         with:
-          name: DS-SuperAgent-test-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          name: DS-SuperAgent-test-evidence-${{ needs.changes.outputs.commit }}-attempt-${{ github.run_attempt }}
           path: test-evidence
           retention-days: 14
           if-no-files-found: error
+      - name: Associate the result with the candidate commit
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ needs.changes.outputs.commit }}
+          VALIDATION_RESULT: ${{ job.status }}
+        run: node scripts/ci-validation.mjs status
