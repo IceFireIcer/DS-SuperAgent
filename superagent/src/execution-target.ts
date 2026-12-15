@@ -2,7 +2,7 @@ import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { EnvironmentLocation, EnvironmentProbe, ExecutionEnvironment } from './environment.js'
 import type { LocalPermission } from './local-environment.js'
-import { capabilityLocations, type CapabilityId, type CapabilityResolutionView, type HostCapabilities } from './capability-locations.js'
+import { capabilityLocations, validateRequiredCapabilities, type CapabilityId, type CapabilityResolutionView, type HostCapabilities } from './capability-locations.js'
 
 export type ExecutionTarget = 'local-only' | 'remote-only' | 'auto'
 export type ExecutionDefaultTarget = 'local' | 'remote-only' | 'auto'
@@ -155,8 +155,9 @@ export async function selectExecutionTarget(options: {
       : options.policy.defaultTarget === 'local' ? 'local-only' : options.policy.defaultTarget)
   const source = options.source ?? (options.explicitEnvironmentId ? 'explicit' : options.ticketTarget ? 'ticket' : 'default')
   const candidates: ExecutionCandidateView[] = []
-  const required = options.requiredCapabilities ?? []
+  const required = validateRequiredCapabilities(options.requiredCapabilities)
   const catalog = capabilityLocations(options.hostCapabilities ?? {})
+  const identity = { instanceId: options.instanceId, actorId: options.actorId }
 
   for (const environment of options.environments) {
     if (environment.config.instanceId !== options.instanceId) continue
@@ -174,9 +175,9 @@ export async function selectExecutionTarget(options: {
         capabilities: [], capacity: 'unknown', reason: 'Environment has no probe contract' }
     } else {
       try {
+        environment.authorize(identity)
         const timeout = AbortSignal.timeout(5000)
-        probe = await environment.probe({ instanceId: options.instanceId, actorId: options.actorId },
-          options.signal ? AbortSignal.any([options.signal, timeout]) : timeout)
+        probe = await environment.probe(identity, options.signal ? AbortSignal.any([options.signal, timeout]) : timeout)
       } catch (error) {
         probe = { online: false, root: environment.config.root, version: 'unknown', fingerprint: 'unknown',
           capabilities: [], capacity: 'unknown', reason: bounded(error instanceof CoreError ? error.message : 'Environment inspection failed.') }
@@ -186,8 +187,10 @@ export async function selectExecutionTarget(options: {
     if (probe.root !== environment.config.root) reasons.push('probe directory does not match the configured Environment root')
     if (!probe.version || probe.version === 'unknown' || probe.version === 'not-probed') reasons.push('Environment version is unverified')
     if (!probe.fingerprint || probe.fingerprint === 'unknown' || probe.fingerprint === 'not-probed') reasons.push('Environment fingerprint is unverified')
+    // A probe can narrow the configured permissions, never expand them.
+    const permitted = probe.capabilities.filter(permission => environment.config.permissions.includes(permission))
     for (const permission of options.policy.requiredPermissions) {
-      if (!probe.capabilities.includes(permission)) reasons.push(`missing capability: ${permission}`)
+      if (!permitted.includes(permission)) reasons.push(`missing capability: ${permission}`)
     }
     for (const id of required) {
       const location = catalog.find(candidate => candidate.id === id)!
@@ -201,7 +204,7 @@ export async function selectExecutionTarget(options: {
           reasons.push(`missing capability: ${location.label} (${location.local.requirements.join(', ')})`)
         }
         for (const permission of location.local.permissions) {
-          if (!probe.capabilities.includes(permission)) reasons.push(`missing capability: ${location.label} permission ${permission}`)
+          if (!permitted.includes(permission)) reasons.push(`missing capability: ${location.label} permission ${permission}`)
         }
       }
     }
@@ -210,7 +213,7 @@ export async function selectExecutionTarget(options: {
     if (typeof capacity === 'object' && capacity.active >= capacity.max) reasons.push(`capacity is full (${capacity.active}/${capacity.max})`)
     const boundedReasons = reasons.slice(0, 8).map(bounded)
     candidates.push({ id: environment.config.id, kind: environment.kind, eligible: boundedReasons.length === 0, reasons: boundedReasons,
-      online: probe.online, root: probe.root, permissions: [...probe.capabilities], version: probe.version,
+      online: probe.online, root: probe.root, permissions: permitted, version: probe.version,
       fingerprint: probe.fingerprint, capacity,
       ...(probe.productCapabilities ? { productCapabilities: { ...probe.productCapabilities } } : {}),
       ...(environment.deviceId ? { deviceId: environment.deviceId } : {}),
@@ -222,6 +225,23 @@ export async function selectExecutionTarget(options: {
     return { version: 1, ticketId: options.ticketId, source, target, policyRevision: options.policy.revision,
       status: 'selected', answerOnly: true, hostId: options.hostId, reason: 'No Environment is configured; this is an answer-only Ticket.',
       candidates, decidedAt: (options.now ?? Date.now)() }
+  }
+  // Other probes may have been slow enough for the earlier device's grant to be withdrawn.
+  for (const candidate of candidates) {
+    if (!candidate.eligible) continue
+    const environment = options.environments.find(item => item.config.id === candidate.id && item.config.instanceId === options.instanceId)
+    try {
+      if (!environment || environment.kind !== candidate.kind || environment.config.root !== candidate.root
+        || environment.deviceId !== candidate.deviceId || environment.deviceIncarnation !== candidate.deviceIncarnation
+        || !environment.config.allowedActorIds.includes(options.actorId)
+        || candidate.permissions.some(permission => !environment.config.permissions.includes(permission))) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'Environment authorization or location changed during selection.')
+      }
+      environment.authorize(identity)
+    } catch (error) {
+      candidate.eligible = false
+      candidate.reasons.push(bounded(error instanceof CoreError ? error.message : 'Environment authorization failed.'))
+    }
   }
   const eligible = candidates.filter(candidate => candidate.eligible).sort((left, right) => {
     if (options.explicitEnvironmentId) {
@@ -242,7 +262,7 @@ export async function selectExecutionTarget(options: {
     return { version: 1, ticketId: options.ticketId, source, target, policyRevision: options.policy.revision,
       status: 'waiting', hostId: options.hostId, requiredCapabilities: required,
       capabilities: resolveCapabilities(required, catalog, undefined, candidates, target),
-      reason: `No eligible Environment matches ${target}${failures ? `: ${failures}` : ''}.`,
+      reason: `No eligible Environment matches ${target}${required.length ? ` with ${required.join(', ')}` : ''}${failures ? `: ${failures}` : ''}.`,
       candidates, decidedAt: (options.now ?? Date.now)() }
   }
   return { version: 1, ticketId: options.ticketId, source, target, policyRevision: options.policy.revision,

@@ -9,12 +9,14 @@ import type { RoleProfile } from './config.js'
 import { CoreError, identifier } from './model.js'
 import type { CredentialResourceView, CredentialUse } from './resource-credentials.js'
 import type { AsyncTx, Storage } from './storage.js'
+import type { WorkRouterSessionState } from './work-delegation.js'
 import { validateMcpCapability, type WorkerMcpBinding, type WorkerMcpConfig } from './worker-mcp-tool.js'
 
 export type { CapabilityRuntimeScope, CapabilityStatus } from './capability-policy.js'
 export type CapabilityRuntime = Awaited<ReturnType<CapabilityLibrary['runtime']>>
 
 interface TurnRecord extends CapabilityScope {
+  routerSessionId?: string
   generation?: string
   sessionId?: string
   phase?: string
@@ -81,11 +83,11 @@ function identifiers(value: unknown, label: string) {
 
 function runtimeScopeOf(value: unknown, trusted = false): CapabilityRuntimeScope {
   const fields = ['role', 'workItemId', 'environmentId', 'environmentKind', 'turnId', 'budgetTokens', 'requestedIds', 'query', 'workspaceIds', 'projectIds']
-  if (trusted) fields.push('userSelectedIds', 'phase', 'generation', 'sessionId')
+  if (trusted) fields.push('userSelectedIds', 'phase', 'generation', 'sessionId', 'routerSessionId')
   const input = checkedObject(value, fields, 'capability runtime scope')
   const { role, workItemId, environmentId, environmentKind, turnId, budgetTokens, query } = input
   const scope: CapabilityRuntimeScope = scopeOf({ role, workItemId, environmentId }, false)
-  for (const key of ['phase', 'generation', 'sessionId'] as const) {
+  for (const key of ['phase', 'generation', 'sessionId', 'routerSessionId'] as const) {
     const field = input[key]
     if (field !== undefined) {
       identifier(field, key)
@@ -177,9 +179,11 @@ async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
   const item = await tx.get<{ workBriefId: string }>('work-item', scope.workItemId)
   if (!item) return scope
   const brief = await tx.get<{ environmentId?: string; workspace?: { workspaceId: string; projectId: string } }>('work-brief', item.workBriefId)
-  const link = await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
+  // assign_worker creates a new Worker binding during the Router's dispatch turn.
+  const link = scope.role === 'router' && scope.phase === 'dispatch' ? undefined
+    : await tx.get<{ ticketId: string }>('work-item-ticket', scope.workItemId)
   const assignment = link && await tx.get<{ generation: string; sessionId: string; environment?: { id: string; kind: 'local' | 'remote' } }>('assignment', link.ticketId)
-  if (link && (scope.generation && scope.generation !== assignment?.generation || scope.sessionId && scope.sessionId !== assignment?.sessionId)) {
+  if (scope.role === 'worker' && link && (scope.generation && scope.generation !== assignment?.generation || scope.sessionId && scope.sessionId !== assignment?.sessionId)) {
     throw new CoreError('STALE_ASSIGNMENT', 'The capability belongs to an earlier Worker generation.')
   }
   const environmentId = assignment?.environment?.id ?? brief?.environmentId
@@ -192,6 +196,14 @@ async function workScope(tx: AsyncTx, scope: CapabilityRuntimeScope) {
     ...(scope.role === 'worker' && assignment?.generation ? { generation: assignment.generation } : {}),
     ...(scope.role === 'worker' && assignment?.sessionId ? { sessionId: assignment.sessionId } : {}),
     ...(brief?.workspace ? { workspaceIds: [brief.workspace.workspaceId], projectIds: [brief.workspace.projectId] } : {}) }
+}
+
+async function currentSession(tx: AsyncTx, turn: TurnRecord, context: CapabilityRuntimeScope) {
+  if (turn.role === 'router' && turn.routerSessionId) {
+    const state = await tx.get<WorkRouterSessionState>('work-router-state', turn.routerSessionId)
+    return !!state && !state.pendingHandoffId && state.sessionId === turn.sessionId && String(state.generation) === turn.generation
+  }
+  return (!turn.generation || turn.generation === context.generation) && (!turn.sessionId || turn.sessionId === context.sessionId)
 }
 
 async function memberships(tx: AsyncTx, scope: CapabilityRuntimeScope) {
@@ -279,6 +291,7 @@ export class CapabilityLibrary {
     const initial = await this.storage.transaction(this.instanceId, tx => this.plan(tx, scope))
     const { role, workItemId, environmentId, workspaceIds, projectIds, generation, sessionId } = initial.context
     const turn: TurnRecord = { role, workspaceIds, projectIds, turnId: scope.turnId ?? randomUUID(), recordedAt: Date.now(),
+      ...(scope.routerSessionId ? { routerSessionId: scope.routerSessionId } : {}),
       ...(workItemId ? { workItemId } : {}), ...(environmentId ? { environmentId } : {}),
       ...(generation ? { generation } : {}), ...(sessionId ? { sessionId } : {}),
       ...(scope.phase ? { phase: scope.phase } : {}),
@@ -313,7 +326,8 @@ export class CapabilityLibrary {
         throw new CoreError('GRANT_DENIED', 'The capability or its authorization changed before the next call.')
       }
     }
-    const revalidate = (): Promise<void> => this.storage.transaction(this.instanceId, tx => check(tx))
+    const revalidateIn = (tx: AsyncTx) => check(tx)
+    const revalidate = (): Promise<void> => this.storage.transaction(this.instanceId, revalidateIn)
     let recorded = false
     const recordLoaded = async () => {
       if (recorded || !turn.items.length) return
@@ -384,8 +398,9 @@ export class CapabilityLibrary {
       if (!match) throw new CoreError('GRANT_DENIED', 'Choose a currently authorized MCP service.')
       await markLoaded(match.id)
     }
+    const loadedVersion = createHash('sha256').update(canonicalJson(expected.map(id => [id, initial.versions.get(id)]))).digest('hex')
     return { lifecycle, instructions, bindings, available, selected, skills: skillLibrary, statuses: initial.statuses, loaded: items,
-      turnId: turn.turnId, revalidate, recordLoaded }
+      turnId: turn.turnId, loadedVersion, revalidate, revalidateIn, recordLoaded }
   }
 
   async profile(profile: RoleProfile, scope: CapabilityRuntimeScope) {
@@ -416,7 +431,7 @@ export class CapabilityLibrary {
         if (!planned) return { items }
         const { context } = planned
         const turn = last && (!context.turnId || context.turnId === last.turnId) && last.environmentId === context.environmentId
-          && (!last.generation || last.generation === context.generation) && (!last.sessionId || last.sessionId === context.sessionId)
+          && await currentSession(tx, last, context)
           && canonicalJson([last.workspaceIds, last.projectIds]) === canonicalJson([context.workspaceIds, context.projectIds])
           ? last : undefined
         const records = new Map(turn?.items.map(item => [item.id, item]))

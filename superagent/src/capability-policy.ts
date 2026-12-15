@@ -10,6 +10,7 @@ export interface CapabilityScope {
 }
 
 export interface CapabilityRuntimeScope extends CapabilityScope, CapabilityLifetime {
+  routerSessionId?: string
   workspaceIds?: readonly string[]
   projectIds?: readonly string[]
   environmentKind?: 'local' | 'remote'
@@ -125,7 +126,7 @@ function evaluate(item: Capability, context: CapabilityContext) {
   return { policies: active, enabled: !disabled && !wrongWork, reason, demand } as const
 }
 
-type Blocker = 'disabled' | 'different-work' | 'manual' | 'approval' | 'binding' | 'environment' | 'credential'
+type Blocker = 'disabled' | 'different-work' | 'manual' | 'approval' | 'binding' | 'environment' | 'credential' | 'phase'
   | 'budget' | 'tool-limit' | 'members' | 'partial' | 'on-demand'
 
 export interface CapabilityStatus {
@@ -145,6 +146,10 @@ export interface CapabilityStatus {
   reason?: Blocker
 }
 
+export function restrictedCapabilityPhase(phase?: string) {
+  return phase === 'status' || phase === 'assessment' || phase === 'classification' || phase === 'preparation'
+}
+
 function initialStatus(item: Capability, context: CapabilityContext, grants: ReadonlyMap<string, CapabilityGrant>): CapabilityStatus {
   const { policies, enabled, demand, reason } = evaluate(item, context)
   const binding = item.bindings.find(candidate => matches(candidate, context))
@@ -153,7 +158,7 @@ function initialStatus(item: Capability, context: CapabilityContext, grants: Rea
   const localWorker = context.role === 'worker' && context.environmentKind === 'local' && context.environmentId && context.workItemId
   const denied = !item.approved ? 'approval' : tool && !localWorker ? 'environment' : tool && !credential ? 'credential'
     : !binding ? 'binding' : undefined
-  const blocker = reason ?? denied
+  const blocker = reason ?? (restrictedCapabilityPhase(context.phase) ? 'phase' : denied)
   return { id: item.id, revision: item.revision, policies, installed: true, enabled, authorized: !denied,
     discoverable: !blocker, loaded: false, ...(blocker ? { reason: blocker } : {}), ...(demand ? { demand } : {}),
     ...(binding ? { binding } : {}), ...(credential ? { credential } : {}) }

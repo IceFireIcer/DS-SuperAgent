@@ -32,6 +32,13 @@ test('work-scoped revocation retires only that work and a reconstructed runtime 
   })
   const first = await library.runtime({ ...scope, workItemId: 'a' })
   const second = await library.runtime({ ...scope, workItemId: 'b', sessionId: 'session-b' })
+  for (const phase of ['status', 'preparation']) {
+    const restricted = await library.runtime({ ...scope, workItemId: 'a', phase, userSelectedIds: ['guide'] })
+    assert.deepEqual(restricted.instructions, [])
+    assert.deepEqual(restricted.lifecycle.instructions(), [])
+    assert.equal(restricted.skills, undefined)
+    assert.ok(restricted.statuses.every(status => status.reason === 'phase' && !status.discoverable))
+  }
   const [guide] = await first.skills.list()
   assert.equal(guide.name, 'guide')
   const edit = (enabled, expectedRevision) => library.dispatch('capability-policy', { instanceId, id: 'guide',
@@ -215,6 +222,12 @@ test('stored bindings survive migration and revoked bundle and credential versio
   const original = await library.runtime(request)
   assert.deepEqual(original.instructions, ['Original instructions.'])
   assert.equal(original.bindings.length, 1)
+  for (const phase of ['status', 'assessment', 'preparation']) {
+    const constrained = await library.runtime({ ...request, phase, requestedIds: ['pack', 'member'] })
+    assert.deepEqual(constrained.available, [])
+    assert.deepEqual(constrained.bindings, [])
+    assert.deepEqual(constrained.loaded, [])
+  }
   await original.recordLoaded()
   const authorize = (expectedRevision, approved) => library.dispatch('capability-approve', {
     instanceId, id: 'pack', expectedRevision, commandId: `approve-${expectedRevision}`, approved })
