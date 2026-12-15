@@ -94,12 +94,6 @@ async function recordedFixture(t) {
   return { ...setup, calls }
 }
 
-function currentSystem(system) {
-  const marker = 'The following replaces the earlier instructions from superagent-evidence.\n'
-  const offset = system.lastIndexOf(marker)
-  return offset < 0 ? system : system.slice(offset + marker.length)
-}
-
 test('Main receives the best eight local memory and index references in one normal request', { timeout: 20000 }, async t => {
   const { engine, memory, calls } = await recordedFixture(t)
   await engine.openMain(home)
@@ -159,9 +153,8 @@ test('Router recalls only current project grants in its normal requests, includi
     assert.doesNotMatch(call.input, /private layout|personal preference/u)
     assert.ok(!call.input.includes(hidden.id) && !call.input.includes(personal.id))
   }
-  const current = currentSystem(calls[1].system)
-  assert.doesNotMatch(current, /shared layout/u)
-  assert.ok(!current.includes(shared.id))
+  assert.doesNotMatch(calls[1].input, /shared layout/u)
+  assert.ok(!calls[1].input.includes(shared.id))
 })
 
 test('native requests see only the current Main memories and shared facts, with fresh lookup after forgetting', { timeout: 20000 }, async t => {
@@ -191,14 +184,14 @@ test('native requests see only the current Main memories and shared facts, with 
   await memory.share({ commandId: 'narrow', id: named.id, expectedRevision: 1, main: false, workItemIds: [] })
   await assert.rejects(memory.sideRead({ kind: 'main', conversationId }, named.id), { code: 'NOT_FOUND' })
   await engine.sendMainMessage({ instanceId, conversationId, commandId: 'ask-narrowed', text: 'Check the blue widget again.' })
-  const narrowed = currentSystem(calls.at(-1).system)
+  const narrowed = calls.at(-1).system
   assert.match(narrowed, /private beta/u)
   assert.doesNotMatch(narrowed, /named recipients|private alpha/u)
   assert.ok(!narrowed.includes(named.id))
   await memory.projectIndex.dispatch('project-index-forget', { instanceId, commandId: 'withdraw', id: shared.id, expectedRevision: 1 })
   await engine.sendMainMessage({ instanceId, commandId: 'ask-again', text: 'Check the blue widget again.' })
   assert.deepEqual(calls.map(call => call.model), ['main', 'main', 'main', 'main'])
-  const forgotten = currentSystem(calls.at(-1).system)
+  const forgotten = calls.at(-1).system
   assert.ok(!forgotten.includes(shared.id))
   assert.match(forgotten, /private alpha/u)
   assert.doesNotMatch(forgotten, /global preference|private beta|named recipients/u)

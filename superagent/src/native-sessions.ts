@@ -89,6 +89,34 @@ function tokenCount(value: unknown) {
   return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : 0
 }
 
+// DSH appends prompt updates. Withdraw superseded product text from the model's
+// surface while retaining the original events and other plugins' sections.
+function withdrawStaleSections(session: Agent['session'], turn: number, step: number, role: string, evidence: string) {
+  const current = new Map([['superagent-role', role.trim()], ['superagent-evidence', evidence.trim()]])
+  for (const { seq, isEmpty } of session.surface.systemNodes) {
+    if (isEmpty) continue
+    const event = session.eventAt(seq)
+    if (event?.type !== 'system/message') continue
+    const { message } = event.data
+    const content = [...message.content]
+    let changed = false
+    for (const section of message.source.sections ?? []) {
+      const expected = current.get(section.name)
+      if (expected === undefined || section.state !== 'active') continue
+      const block = content[section.contentIndex]
+      if (block?.type !== 'text' || !block.text || block.text === expected) continue
+      content[section.contentIndex] = { type: 'text', text: '' }
+      for (const index of section.noticeIndex ?? []) content[index] = { type: 'text', text: '' }
+      changed = true
+    }
+    if (!changed) continue
+    const empty = content.every(block => block.type === 'text' && !block.text)
+    session.append('system/message', { turn, step, message: { ...message, id: MessageId(randomUUID()),
+      content: empty ? [] : content, source: empty ? { kind: 'system-prompt', sections: [] } : message.source } },
+    { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+  }
+}
+
 export function sessionUsage(events: readonly unknown[]): SessionTokenUsage {
   const total = emptySessionUsage()
   for (const event of events) {
@@ -562,6 +590,7 @@ export class NativeSessions {
           when: () => (prepared?.when(tool) ?? true) && (request.lifecycle?.when(tool.name) ?? true),
         }))
         const refreshTools = installAgentTools(scoped, agent, entries)
+        let extra = ''
         scoped.on('system-prompt/assemble', async (assembly, context, next) => {
           const plan = prepared?.currentPlan()
           await request.lifecycle?.beforeStep(plan)
@@ -569,7 +598,7 @@ export class NativeSessions {
           const recall = await prepareContextRecall({ role: request.role, sessionId: request.sessionId,
             tools: prepared?.tools ?? request.tools, text: request.checkpoint?.facts?.originalGoal ?? request.text,
             direction: request.checkpoint?.facts?.latestRequirement, plan, signal: request.signal })
-          const extra = [...(request.lifecycle?.instructions() ?? []), recall].filter(Boolean).join('\n\n')
+          extra = [...(request.lifecycle?.instructions() ?? []), recall].filter(Boolean).join('\n\n')
           transientTokens = estimateContextTokens(extra)
           if (this.observations && evidence) {
             recallTokens = recall ? estimateContextTokens(recall) : 0
@@ -577,10 +606,10 @@ export class NativeSessions {
             for (const tool of context.toolStep?.declarations ?? []) exposed.add(tool.name)
             for (const item of request.lifecycle?.snapshot().active ?? []) loaded.set(item.kind + ':' + item.name, item)
           }
-          if (extra) assembly.sections.push({ name: 'superagent-evidence', order: 1, text: extra })
+          if (extra) assembly.sections.push({ name: 'superagent-evidence', order: 1, text: extra, interpolate: false })
           return next()
         })
-        scoped.on('agent/request', async (_payload, next) => {
+        scoped.on('agent/request', async ({ turn, step }, next) => {
           try { await request.revalidate?.() }
           catch (error) {
             admissionError = error
@@ -593,6 +622,7 @@ export class NativeSessions {
             agent.cancel({ kind: 'hook', reason: 'Super-agent step budget exhausted.' })
             throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
           }
+          withdrawStaleSections(agent.session, turn, step, system, extra)
           if (budgets) {
             const events = agent.session.snapshotEvents()
             await settle(events)
@@ -614,7 +644,7 @@ export class NativeSessions {
           }
           return next()
         })
-        scoped.systemPrompt.section({ name: 'superagent-role', order: 0, text: system })
+        scoped.systemPrompt.section({ name: 'superagent-role', order: 0, text: system, interpolate: false })
       }) satisfies NonNullable<Parameters<Context['agents']['create']>[0]['setup']>,
     }
     const handle = persisted
