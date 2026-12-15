@@ -40,6 +40,14 @@ function matchesOrigin(origin: NonNullable<Work['trigger']['deliveryOrigin']>, r
     && origin.nativeVersion.order === version.order && origin.nativeVersion.value === version.value
 }
 
+async function reconciliationBlock(tx: AsyncTx, sourceInstanceId: string, requesterId: string) {
+  const policy = await tx.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
+    JSON.stringify(['policy-state', sourceInstanceId]))
+  if (!policy?.configuration.allowedRequesterIds.includes(requesterId)) {
+    return 'SOURCE_POLICY_REVOKED: the original requester is no longer authorized for reconciliation.'
+  }
+}
+
 export class Outbox {
   private readonly channel: SourceReplyChannel
   constructor(
@@ -79,13 +87,17 @@ export class Outbox {
       const mismatch = await this.validateImmutableDelivery(transaction, delivery, effect)
       if (mismatch) return { invalid: mismatch }
       if (reconciling) {
+        const github = delivery.destination.sourceInstanceId.startsWith('github:')
         // Other channels can implement reconciliation by sending again with the same UUID.
-        if (context.inspectOnly && !delivery.destination.sourceInstanceId.startsWith('github:')) {
+        if (context.inspectOnly && !github) {
           return { blocked: 'READ_ONLY_INSPECTION_UNAVAILABLE' }
         }
-        // GitHub reconciliation is a read of the original marker, even after the live report or question has changed.
-        if (!delivery.destination.sourceInstanceId.startsWith('github:') && delivery.purpose === 'result'
-          && (trigger.deliveryOrigin || trigger.source.sourceInstanceId === 'product-desktop'
+        // GitHub can read the original marker after a direction change, while the requester remains authorized.
+        const origin = trigger.deliveryOrigin
+        if (github && delivery.purpose === 'result' && origin) {
+          const blocked = await reconciliationBlock(transaction, origin.source.sourceInstanceId, origin.authorId)
+          if (blocked) return { blocked }
+        } else if (!github && delivery.purpose === 'result' && (origin || trigger.source.sourceInstanceId === 'product-desktop'
           || await transaction.get('work-ticket', ticketId))) {
           const blocked = await this.validateDelivery(transaction, delivery, trigger, effect)
           if (blocked) return { blocked }
@@ -172,11 +184,8 @@ export class Outbox {
         // An unknown external outcome keeps the original reply identity. A later edit,
         // recall or handoff transition must not turn an already accepted send into a
         // permanent failure; the Feishu channel owns the stable UUID reconciliation.
-        const policy = await tx.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
-          JSON.stringify(['policy-state', reply.destination.sourceInstanceId]))
-        if (!policy?.configuration.allowedRequesterIds.includes(reply.destination.actorId)) {
-          return { blocked: 'SOURCE_POLICY_REVOKED: the original requester is no longer authorized for reconciliation.' }
-        }
+        const blocked = await reconciliationBlock(tx, reply.destination.sourceInstanceId, reply.destination.actorId)
+        if (blocked) return { blocked }
         return { reply: { ...reply, attempts: receipt?.attempts ?? effect.attempts } }
       }
       const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', reply.handoffId)
