@@ -228,6 +228,9 @@ test('local Host settings decide a blocked adapter request by ID across connecti
     const client = { id: 'remote', grants: [{ instanceId, capabilities: ['read', 'command'] }] }
     await assert.rejects(call('operation-approval-list', {}, client), { code: 'SOURCE_NOT_AUTHORIZED' })
     await assert.rejects(call('operation-approval-decide', decision, client), { code: 'SOURCE_NOT_AUTHORIZED' })
+    await assert.rejects(call('operation-receipt-list', {}, client), { code: 'SOURCE_NOT_AUTHORIZED' })
+    await assert.rejects(call('operation-receipt-decide', { commandId: 'remote-decision', operationId: 'comment-1',
+      decision: 'stop', expectedRevision: 1 }, client), { code: 'SOURCE_NOT_AUTHORIZED' })
     assert.equal(calls, 0)
     await call('operation-approval-decide', decision)
     assert.equal(await policy.enforceConfigured(request(), perform), 1)
@@ -236,4 +239,114 @@ test('local Host settings decide a blocked adapter request by ID across connecti
     await host.close()
     await native.fiber.dispose()
   }
+})
+
+test('a lost adapter receipt is verified by its original identity across restart with one dispatch and one approval', async t => {
+  const { policy, save, call, approvals, decide, databasePath } = await fixture(t)
+  await save({ id: 'deployment-rule', action: 'deploy' })
+  const input = request({ operationId: 'deploy-42', action: 'deploy', params: { body: 'private-deployment-input' } })
+  const sent = []
+  const send = async checked => {
+    sent.push(checked.operationId)
+    throw new Error('The platform accepted the operation but the response was lost.')
+  }
+  await assert.rejects(policy.execute(input, send), required)
+  const [approval] = await approvals()
+  await decide(approval.id, true)
+  await assert.rejects(policy.execute(input, send), /response was lost/u)
+  const [uncertain] = (await call('operation-receipt-list', { ticketId: input.ticketId })).receipts
+  assert.equal(uncertain.state, 'unknown')
+  assert.equal(uncertain.approvalId, approval.id)
+  assert.deepEqual(uncertain.ruleIds, ['deployment-rule'])
+  assert.equal(uncertain.attempts, 1)
+  assert.equal(uncertain.fingerprint, operationFingerprint(input))
+  assert.deepEqual((await call('operation-receipt-list', { ticketId: 'other' })).receipts, [])
+  const hold = { commandId: 'hold-42', operationId: input.operationId, expectedRevision: uncertain.revision, decision: 'hold' }
+  const held = await call('operation-receipt-decide', hold)
+  assert.deepEqual(await call('operation-receipt-decide', hold), held)
+  await assert.rejects(call('operation-receipt-decide', { ...hold, decision: 'stop' }), { code: 'IDENTITY_CONFLICT' })
+  await assert.rejects(call('operation-receipt-decide', { ...hold, commandId: 'stale-42', decision: 'recheck' }),
+    { code: 'CONFIG_REVISION_CONFLICT' })
+  await assert.rejects(call('operation-receipt-decide', { ...hold, commandId: 'invent-proof', expectedRevision: held.revision,
+    decision: 'applied' }), { code: 'INVALID_INPUT' })
+  const reopened = await SqliteStorage.open(databasePath)
+  try {
+    const recovered = new OperationPolicy(reopened, instanceId)
+    let queries = 0
+    const inspect = checked => {
+      queries++
+      assert.equal(checked.operationId, input.operationId)
+      return { type: 'success', receipt: { id: 'remote-42', response: 'private-receipt-text' } }
+    }
+    await assert.rejects(recovered.reconcile(input, inspect), { code: 'OPERATION_BLOCKED' })
+    await assert.rejects(recovered.reconcile({ ...input, deviceId: 'other' }, inspect), { code: 'IDENTITY_CONFLICT' })
+    await assert.rejects(recovered.execute(input, send), { code: 'OPERATION_OUTCOME_UNKNOWN' })
+    assert.equal(queries, 0)
+    await call('operation-receipt-decide', { ...hold, commandId: 'check-42', expectedRevision: held.revision, decision: 'recheck' })
+    const unavailable = await recovered.reconcile(input, () => { throw new Error('private-provider-error') })
+    assert.equal(unavailable.state, 'unknown')
+    const completed = await recovered.reconcile(input, inspect)
+    assert.equal(completed.state, 'applied')
+    assert.equal(completed.externalReceipt.kind, 'adapter')
+    assert.match(completed.externalReceipt.digest, /^[a-f0-9]{64}$/u)
+    assert.deepEqual(await recovered.reconcile(input, inspect), completed)
+    await assert.rejects(recovered.execute(input, send), { code: 'OPERATION_ALREADY_EXECUTED' })
+    assert.equal(queries, 1)
+    assert.deepEqual(sent, [input.operationId])
+    const settings = await call('operation-policy-list')
+    assert.deepEqual(settings.receipts, [completed])
+    assert.doesNotMatch(JSON.stringify(settings), /private-deployment-input|private-provider-error|private-receipt-text/u)
+  } finally { await reopened.close() }
+})
+
+test('only verified non-execution releases a retry and every attempt rechecks the current authorization', async t => {
+  const { policy, save, call } = await fixture(t)
+  const input = request({ ...environment, operationId: 'verify-build', action: 'test' })
+  const rule = { id: 'test-rule', ...environment, action: 'test' }
+  await save(rule)
+  const calls = []
+  const perform = checked => {
+    calls.push(checked.operationId)
+    return { type: 'transient' }
+  }
+  await policy.execute(input, perform)
+  await assert.rejects(policy.execute(input, perform), { code: 'OPERATION_OUTCOME_UNKNOWN' })
+  const unknown = await policy.reconcile(input, () => ({ type: 'unknown' }))
+  assert.equal(unknown.state, 'unknown')
+  const verified = await policy.reconcile(input, () => ({ type: 'not-applied' }))
+  assert.equal(verified.lastVerifiedAttempt, 1)
+  await save({ ...rule, expectedRevision: 1, decision: 'deny' })
+  await assert.rejects(policy.execute(input, perform), denied)
+  await save({ ...rule, expectedRevision: 2 })
+  for (const attempt of [2, 3]) {
+    await policy.execute(input, perform)
+    const checked = await policy.reconcile(input, () => ({ type: 'not-applied' }))
+    assert.equal(checked.lastVerifiedAttempt, attempt)
+  }
+  await assert.rejects(policy.execute(input, perform), { code: 'OPERATION_RETRY_EXHAUSTED' })
+  const [final] = (await call('operation-receipt-list')).receipts
+  assert.equal(final.attempts, 3)
+  assert.deepEqual(calls, [input.operationId, input.operationId, input.operationId])
+})
+
+test('a verified high-risk retry requires a fresh single-use decision and a revoked policy prevents further queries', async t => {
+  const { policy, save, approvals, decide } = await fixture(t)
+  const rule = { id: 'publish', action: 'publish-pr' }
+  const input = request({ action: 'publish-pr' })
+  await save(rule)
+  let attempts = 0
+  const perform = () => { attempts++; return { type: 'unknown' } }
+  for (const attempt of [1, 2]) {
+    await assert.rejects(policy.execute(input, perform), required)
+    const pending = (await approvals()).find(item => item.status === 'pending')
+    await decide(pending.id, true)
+    await policy.execute(input, perform)
+    assert.equal(attempts, attempt)
+    if (attempt === 1) await policy.reconcile(input, () => ({ type: 'not-applied' }))
+  }
+  await save({ ...rule, expectedRevision: 1, decision: 'deny' })
+  let queries = 0
+  await assert.rejects(policy.reconcile(input, () => { queries++; return { type: 'not-applied' } }), denied)
+  assert.equal(queries, 0)
+  assert.equal((await approvals()).filter(item => item.status === 'used').length, 2)
 })

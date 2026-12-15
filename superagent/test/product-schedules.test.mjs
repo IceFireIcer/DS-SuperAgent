@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Engine, NativeSessions } from '../dist/index.js'
-import { ProductSchedules } from '../dist/product-schedules.js'
+import { ExecutionPauses } from '../dist/execution-pauses.js'
+import { authorizedScheduleEvent, ProductSchedules } from '../dist/product-schedules.js'
+import { SourceEvents } from '../dist/source-events.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
 
@@ -48,8 +50,29 @@ async function fixture(t) {
       match: { sourceInstanceIds: [`schedule:${schedule.ruleId}`], actorKinds: ['system'], addressing: ['direct'] },
       budget: { maxRuns: 5, windowMs: 3600000 }, communication: 'silent', scope: 'Review in isolation.' }] })
   const view = () => engine.getSchedule({ ...instance, ruleId: schedule.ruleId })
-  return { instance, engine, schedule, view, save, prepared, routed }
+  return { instance, engine, schedule, view, save, prepared, routed, storage }
 }
+
+test('background and all pauses preserve the original due time until both are lifted', async t => {
+  const { instance, engine, schedule, view, save, prepared, storage } = await fixture(t)
+  await save('prepare', 1)
+  const pauses = new ExecutionPauses(storage, instance.instanceId)
+  const change = (scope, paused) => pauses.dispatch('execution-pause-set', { ...instance, commandId: `${scope}-${paused}`,
+    scope, paused, expectedRevision: paused ? 0 : 1 })
+  await change('background', true)
+  await change('all', true)
+  await engine.tickSchedules(schedule.nextAt)
+  await change('all', false)
+  await engine.tickSchedules(schedule.nextAt)
+  assert.equal((await view()).nextAt, schedule.nextAt)
+  assert.deepEqual((await view()).occurrences, [])
+  assert.deepEqual(prepared, [])
+  await change('background', false)
+  await engine.tickSchedules(schedule.nextAt)
+  await engine.tickSchedules(schedule.nextAt)
+  assert.equal(prepared.length, 1)
+  assert.deepEqual((await view()).occurrences.map(row => [row.dueAt, row.attempts]), [[schedule.nextAt, 1]])
+})
 
 test('scheduled proactive rules use one occurrence and never fall back to Main', async t => {
   const { engine, schedule, view, save, prepared, routed } = await fixture(t)
@@ -128,4 +151,87 @@ test('overlapping schedule pollers claim a due occurrence once while the first c
   } finally { release.resolve(); await active }
   await open().tick()
   assert.equal(calls, 1)
+})
+
+async function clock(t, deliver) {
+  const directory = await mkdtemp(join(tmpdir(), 'wo13-clock-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  t.after(async () => { await storage.close(); await rm(directory, { recursive: true, force: true }) })
+  const instanceId = 'local'
+  const pauses = new ExecutionPauses(storage, instanceId)
+  const change = (scope, paused, targetId) => pauses.dispatch('execution-pause-set', { instanceId,
+    scope, paused, commandId: `${scope}-${paused}`, expectedRevision: paused ? 0 : 1, ...(targetId ? { targetId } : {}) })
+  const open = () => new ProductSchedules(storage, instanceId, 'owner', async () => {}, deliver, () => 10_000)
+  const create = (commandId, target, family) => open().create({ instanceId, commandId, title: commandId, text: 'Check.',
+    timezone: 'UTC', when: { kind: 'at', at: 20_000 }, target }, family)
+  const tick = () => open().tick(20_000)
+  const read = (rule, family) => open().get({ instanceId, ruleId: rule.ruleId }, family)
+  return { storage, instanceId, change, create, tick, read }
+}
+
+test('a project pause holds a work schedule, and a work pause holds retries after a scheduler restart', async t => {
+  const sent = []
+  const { storage, instanceId, change, create, tick, read } = await clock(t, async rule => {
+    sent.push(rule.title)
+    if (rule.title === 'work' && sent.length === 2) throw new Error('Temporary failure')
+    return { status: 'accepted' }
+  })
+  await storage.transaction(instanceId, async tx => {
+    await tx.insert('workspace-registry', 'project-a', { id: 'project-a', name: 'Project A', environmentIds: [] })
+    await tx.insert('ticket', 'ticket', { id: 'ticket', state: 'open', triggerId: 'trigger' })
+    await tx.insert('trigger', 'trigger', { workspace: { projectId: 'project-a' }, source: { kind: 'desktop' } })
+    await tx.insert('work-item', 'item', { id: 'item', workBriefId: 'brief', goal: 'Check.' })
+    await tx.insert('work-ticket', 'ticket', { ticketId: 'ticket', workBriefId: 'brief', workItemId: 'item' })
+  })
+  const rule = await create('work', { kind: 'work', ticketId: 'ticket', workItemId: 'item' })
+  await create('unrelated', { kind: 'main' })
+  await change('project', true, 'project-a')
+  await tick()
+  assert.deepEqual(sent, ['unrelated'])
+  assert.equal((await read(rule)).nextAt, 20_000)
+  await change('project', false, 'project-a')
+  await tick()
+  await change('work', true, 'item')
+  await tick()
+  assert.deepEqual(sent, ['unrelated', 'work'])
+  assert.equal((await read(rule)).occurrences[0].attempts, 1)
+  await change('work', false, 'item')
+  await tick()
+  assert.deepEqual(sent, ['unrelated', 'work', 'work'])
+  assert.equal((await read(rule)).occurrences[0].status, 'accepted')
+})
+
+test('a pause between task claim and source admission rolls back the event, preserving the attempt budget', async t => {
+  let deliveries = 0
+  const { storage, instanceId, change, create, tick, read } = await clock(t, async (rule, occurrence) => {
+    deliveries++
+    if (deliveries === 1) await change('background', true)
+    const threadId = `schedule:${rule.ruleId}`
+    const source = new SourceEvents(storage, instanceId, { kind: 'schedule', sourceInstanceId: threadId,
+      actorId: 'schedule', allowedActorIds: ['schedule'], allowedThreadIds: [threadId], versionOrder: 'sequence' })
+    const result = await source.receive({ commandId: `source-${occurrence.dueAt}`, threadId, objectId: `occurrence:${occurrence.dueAt}`,
+      version: String(occurrence.dueAt), type: 'created', authorId: 'schedule', authorKind: 'system', addressing: 'direct', text: rule.text },
+    async (tx, event) => { await authorizedScheduleEvent(tx, event, 'owner', 'main') })
+    return { status: 'accepted', eventId: result.eventId }
+  })
+  const task = await create('task', { kind: 'main' }, 'task')
+  await tick()
+  await tick()
+  const pending = (await read(task, 'task')).occurrences[0]
+  assert.equal(deliveries, 1)
+  assert.equal(pending.status, 'pending')
+  assert.equal(pending.reason, 'EXECUTION_PAUSED')
+  assert.equal(pending.leaseUntil, undefined)
+  assert.equal(pending.attempts, 0)
+  assert.deepEqual(await storage.transaction(instanceId, tx => tx.list('source-event', 10)), [])
+  await change('background', false)
+  await tick()
+  await tick()
+  const [accepted] = (await read(task, 'task')).occurrences
+  assert.equal(deliveries, 2)
+  assert.equal(accepted.attempts, 1)
+  assert.equal(accepted.status, 'accepted')
+  assert.equal(accepted.reason, undefined)
+  assert.ok(accepted.eventId)
+  assert.equal((await storage.transaction(instanceId, tx => tx.list('source-event', 10))).length, 1)
 })

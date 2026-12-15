@@ -1,3 +1,4 @@
+import { isExecutionPaused } from './execution-pauses.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { isCurrentSourceEvent, sourceIntakeForEvent, type SourceEvents, type SourceEvent, type SourceReceipt } from './source-events.js'
@@ -208,6 +209,7 @@ export class SourceEvaluations {
     const prefix = `${this.classificationKey}queue:`
     for (let pass = 0; pass < 32 && !this.paused && this.classification; pass++) {
       const next = await this.storage.transaction(this.instanceId, async tx => {
+        if (await isExecutionPaused(tx, { background: true })) return
         const page = await tx.scan<ClassificationQueueEntry>('eval-command', { after: prefix, limit: 100 })
         for (const entry of page.items) {
           if (!entry.id.startsWith(prefix)) break
@@ -540,7 +542,7 @@ export class SourceEvaluations {
     const head = await tx.get<EvalHead>('eval', `head:${this.threadKey(evaluation.threadId)}`)
     if (head?.evaluationId !== evaluation.id) throw new CoreError('STALE_EVAL', 'The classification is no longer current.')
     const processing = await tx.get<{ paused: boolean }>('processing-state', JSON.stringify(['processing-state', sourceId]))
-    if (this.paused || processing?.paused) throw new CoreError('EVAL_PAUSED', 'Source processing is paused.')
+    if (this.paused || processing?.paused || await isExecutionPaused(tx, { background: true })) throw new CoreError('EVAL_PAUSED', 'Source processing is paused.')
     const current = await tx.get<{ revision: number; configuration: IntakePolicy }>('policy-state', JSON.stringify(['policy-state', sourceId]))
     if (current?.revision !== batch.policyRevision || current.configuration.mode !== 'auto' || batch.policyRevision !== this.policyRevision) {
       throw new CoreError('POLICY_CHANGED', 'The intake policy changed during classification.')

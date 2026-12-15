@@ -15,7 +15,7 @@ import type { FeishuSourceReply } from './feishu-delivery.js'
 import type { DeliveryResult, DeliveryView } from './deliveries.js'
 import { FeishuMemberSync } from './feishu-sync.js'
 import type { MembershipSnapshot } from './membership.js'
-import { recordSourceEcho, type SourceReceipt } from './source-events.js'
+import { recordSourceEcho, type ProactiveIncident, type SourceReceipt } from './source-events.js'
 
 export interface FeishuRuntimeOptions {
   storage: Storage
@@ -30,6 +30,10 @@ export interface FeishuRuntimeOptions {
   api: FeishuApiOptions
   /** Supplied by the trusted product Host; never selected by a native message or model. */
   attachmentIntake?: { upload: ProductAttachments['upload']; environmentId: () => Promise<string> }
+  /** The Host must verify the exact bot message revision and its audience against independent check evidence. */
+  resolveIncident?: (origin: Readonly<{ sourceInstanceId: string; tenantKey: string; chatId: string; threadId: string;
+    senderId: string; messageId: string; updateTime: string }>, signal: AbortSignal) =>
+    ProactiveIncident | undefined | Promise<ProactiveIncident | undefined>
   intervalMs?: number
   pollTimeoutMs?: number
   maxBackoffMs?: number
@@ -67,9 +71,10 @@ export class FeishuRuntime {
     if (!Array.isArray(options.allowedActorIds) || !options.allowedActorIds.includes(options.actorId)
       || !Array.isArray(options.selfActorIds) || !options.selfActorIds.length) throw new CoreError('INVALID_CONFIG', 'Configure the Feishu receiving actor and native bot identities explicitly.')
     for (const id of [...options.allowedActorIds, ...options.selfActorIds]) identifier(id, 'nativeActorId')
-    const { api, intake, storage, attachmentIntake, ...configuration } = options
+    const { api, intake, storage, attachmentIntake, resolveIncident, ...configuration } = options
+    if (resolveIncident !== undefined && typeof resolveIncident !== 'function') throw new CoreError('INVALID_CONFIG', 'Use a trusted Feishu incident resolver.')
     this.options = { ...structuredClone(configuration), storage, api: { ...api }, ...(intake ? { intake: { ...intake } } : {}),
-      ...(attachmentIntake ? { attachmentIntake } : {}) }
+      ...(attachmentIntake ? { attachmentIntake } : {}), ...(resolveIncident ? { resolveIncident } : {}) }
     this.setupTimeoutMs = options.setupTimeoutMs ?? 60000
     if (!Number.isInteger(this.setupTimeoutMs) || this.setupTimeoutMs < 1000 || this.setupTimeoutMs > 300000) throw new CoreError('INVALID_CONFIG', 'Feishu setup is bounded at 1–300 seconds.')
     this.config = { tenantKey: options.tenantKey, chatIds: [...options.chatIds], selfActorIds: [...new Set([...options.selfActorIds, api.appId])],
@@ -108,7 +113,7 @@ export class FeishuRuntime {
     this.engine = engine
     const source = new FeishuRuntimeSource(this.options.storage, this.options.instanceId, engine, this.config,
       this.binding.sourceInstanceId, this.binding.actorId, !!this.binding.intake,
-      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake)
+      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake, this.options.resolveIncident)
     this.members = new FeishuMemberSync(this.api, engine, this.config.chatIds)
     this.poller = new FeishuPoller(source, {
       setup: async () => {},
@@ -256,7 +261,8 @@ class FeishuRuntimeSource extends FeishuSource {
   constructor(private readonly runtimeStorage: Storage, private readonly runtimeInstanceId: string, private readonly runtimeEngine: Engine,
     private readonly scope: FeishuSourceConfig, sourceInstanceId: string, private readonly receiverActorId: string,
     private readonly intakeConfigured: boolean, private readonly api: FeishuOpenApi,
-    private readonly runtimeSignal: () => AbortSignal, private readonly attachmentIntake?: FeishuRuntimeOptions['attachmentIntake']) {
+    private readonly runtimeSignal: () => AbortSignal, private readonly attachmentIntake?: FeishuRuntimeOptions['attachmentIntake'],
+    private readonly resolveIncident?: FeishuRuntimeOptions['resolveIncident']) {
     super(runtimeStorage, runtimeInstanceId, runtimeEngine, scope)
     this.sourceInstanceId = sourceInstanceId
   }
@@ -292,7 +298,7 @@ class FeishuRuntimeSource extends FeishuSource {
       }
       const key = JSON.stringify(['feishu-unverified-version', this.sourceInstanceId, event.chatId, event.messageId])
       await this.runtimeStorage.transaction(this.runtimeInstanceId, async tx => {
-        const { resource: _resource, resourceMissing: _missing, ...boundedEvent } = event
+        const { resource: _resource, resourceMissing: _missing, incident: _incident, ...boundedEvent } = event
         const record = { state: 'unknown', event: boundedEvent, sourceReceipt: recorded, cursor: event.cursor, updatedAt: Date.now() }
         if (!await tx.replace('channel-cursor', key, record)) await tx.insert('channel-cursor', key, record)
       })
@@ -328,7 +334,16 @@ class FeishuRuntimeSource extends FeishuSource {
           signal.throwIfAborted()
           attachmentIds = [uploaded.id]
         }
+        let incident: ProactiveIncident | undefined
+        if (this.resolveIncident && event.senderKind === 'bot' && !event.deleted && event.updateTime) {
+          const signal = AbortSignal.any([this.runtimeSignal(), AbortSignal.timeout(30_000)])
+          signal.throwIfAborted()
+          incident = await this.resolveIncident({ sourceInstanceId: this.sourceInstanceId, tenantKey: event.tenantKey,
+            chatId: event.chatId, threadId, senderId: event.senderId, messageId: event.messageId, updateTime: event.updateTime }, signal)
+          signal.throwIfAborted()
+        }
         const input = { commandId, threadId, objectId, type, version: event.updateTime ?? '0',
+          ...(incident ? { incident } : {}),
           ...(event.deleted ? { deletionEvidence: event.deletionEvidence ?? `Feishu recalled message ${event.messageId}.` } : { text: event.text ?? '' }),
           ...(attachmentIds && environmentId ? { attachmentIds, environmentId } : {}),
           authorId: event.senderId, authorKind: event.senderKind ?? 'human',

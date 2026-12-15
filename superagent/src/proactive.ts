@@ -2,9 +2,13 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { commandTransaction } from './commands.js'
+import { isExecutionPaused } from './execution-pauses.js'
 import { CoreError, identifier, type Work } from './model.js'
 import type { OperationRequest } from './operation-policy.js'
-import { checkProactiveAction, currentProactiveSource, proactiveSourceGrant, type ProactiveApproval, type ProactiveAuthorization } from './proactive-actions.js'
+import { checkProactiveAction, currentProactiveSource, matchesProactiveRule as matches,
+  proactiveSourceGrant, type ProactiveApproval, type ProactiveAuthorization } from './proactive-actions.js'
+import { incidentForCandidate, incidentReplyIn, incidentRunView, incidentSources, incidentText,
+  proactiveSourceDenied, readIncident, recordIncident, withoutIncidentSource } from './proactive-incidents.js'
 import type { ProactiveWorkRecord } from './proactive-work.js'
 import { authorizedScheduleEvent, type ScheduledOccurrence } from './product-schedules.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -62,6 +66,8 @@ export interface ProactiveBudgetSnapshot extends ProactiveBudget {
 export interface ProactiveRun {
   id: string
   instanceId: string
+  incidentId?: string
+  linkedRunId?: string
   ruleId: string
   ruleRevision: number
   controlRevision?: number
@@ -96,7 +102,7 @@ interface StoredRules { revision: number; rules: ProactiveRule[]; updatedAt: num
 interface PendingCandidate { id: string; candidate: ProactiveCandidate; ruleRevision: number; controlRevision: number }
 export interface ProactiveOptions {
   rootDirectory: string
-  prepare?: (request: { runId: string; ruleRevision: number; rule: ProactiveRule; candidate: ProactiveCandidate; isolatedDirectory: string; remainingRuns: number }, signal: AbortSignal) => Promise<ProactivePreparation | undefined>
+  prepare?: (request: { runId: string; ruleRevision: number; rule: ProactiveRule; candidate: ProactiveCandidate; incidentId?: string; isolatedDirectory: string; remainingRuns: number }, signal: AbortSignal) => Promise<ProactivePreparation | undefined>
   prepareTimeoutMs?: number
   now?: () => number
   /** Recheck source ownership and durable controls inside the reservation and settlement transactions. */
@@ -165,14 +171,6 @@ function validateRule(rule: ProactiveRule) {
     throw new CoreError('INVALID_CONFIG', 'Choose 1–100 concurrent runs and bounded cooldown and retention periods of up to 30 days.')
   }
   if (typeof rule.enabled !== 'boolean') throw new CoreError('INVALID_CONFIG', 'A proactive rule enabled flag must be boolean.')
-}
-
-function matches(rule: ProactiveRule, candidate: ProactiveCandidate) {
-  const { match } = rule
-  return rule.enabled && (!match.sourceInstanceIds || match.sourceInstanceIds.includes(candidate.sourceInstanceId))
-    && (!candidate.scheduleActorId || match.sourceInstanceIds?.length === 1)
-    && match.actorKinds.includes(candidate.authorKind) && match.addressing.includes(candidate.addressing)
-    && (!match.textPattern || new RegExp(match.textPattern, 'iu').test(candidate.text))
 }
 
 export class Proactive {
@@ -322,6 +320,19 @@ export class Proactive {
     return this.guard?.(tx, candidate)
   }
 
+  private async preparationBlocked(tx: AsyncTx, run: ProactiveRun, candidate: ProactiveCandidate, rules: StoredRules) {
+    if (!run.incidentId) return this.blockedReason(tx, candidate)
+    if (run.eventId !== candidate.eventId || run.sourceInstanceId !== candidate.sourceInstanceId) return 'SOURCE_NOT_CURRENT'
+    if (await isExecutionPaused(tx, { background: true })) return 'PROCESSING_PAUSED'
+    for await (const current of incidentSources(tx, run, rules, this.options)) {
+      // The receiving Engine's guard is bound to its own source. Other adapters have their own live grants.
+      if (current.event.id !== run.eventId) return
+      const reason = await this.guard?.(tx, { ...candidate, text: current.event.text! })
+      if (!reason || !['SOURCE_STOPPED', 'SOURCE_NOT_CURRENT', 'SOURCE_NOT_AUTHORIZED', 'WORK_ALREADY_OWNED'].includes(reason)) return reason
+    }
+    return 'SOURCE_NOT_AUTHORIZED'
+  }
+
   async evaluate(candidate: ProactiveCandidate, revisionOverride?: number, controlRevision?: number): Promise<ProactiveRun[]> {
     if (typeof candidate.authorId !== 'string' || !candidate.authorId) throw new CoreError('INVALID_INPUT', 'A proactive candidate needs an author ID.')
     const configured = await this.rules()
@@ -334,24 +345,50 @@ export class Proactive {
       const reserved = await this.storage.transaction(this.instanceId, async tx => {
         const id = runIdFor(rule.id, candidate.eventId)
         const replay = await tx.get<ProactiveRun>('proactive-run', id)
-        if (replay) return { replay }
+        if (replay) return { replay: await incidentRunView(tx, replay, this.options) }
         const control = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)
         const processing = this.pauseSourceInstanceId ? await tx.get<{ paused: boolean; revision: number }>('processing-state',
           JSON.stringify(['processing-state', this.pauseSourceInstanceId])) : undefined
-        const base = { id, instanceId: this.instanceId, ruleId: rule.id, ruleRevision: revision, eventId: candidate.eventId,
+        const base: ProactiveRun = { id, instanceId: this.instanceId, ruleId: rule.id, ruleRevision: revision, eventId: candidate.eventId,
           sourceInstanceId: candidate.sourceInstanceId, threadId: candidate.threadId, objectId: candidate.objectId,
           ...(candidate.sourceGrant ? { sourceGrant: candidate.sourceGrant } : {}),
           ...(candidate.scheduleActorId ? { scheduleActorId: candidate.scheduleActorId } : {}),
-          mode: rule.mode, text: candidate.text.slice(0, 4096), authorId: candidate.authorId,
+          mode: rule.mode, state: 'running', text: candidate.text.slice(0, 4096), authorId: candidate.authorId,
           authorKind: candidate.authorKind, addressing: candidate.addressing, communication: rule.communication,
           controlRevision: control?.revision ?? 1, processingRevision: processing?.revision ?? 0, createdAt: this.now() }
         const blocked = control?.paused || processing?.paused ? 'PROCESSING_PAUSED'
           : controlRevision !== undefined && controlRevision !== base.controlRevision ? 'PROACTIVE_PAUSED'
           : (await tx.get<StoredRules>('proactive-rule', ruleKey))?.revision !== configured.revision
           ? 'RULE_CHANGED' : await this.blockedReason(tx, candidate)
-        if (blocked) return { run: await this.insert(tx, { ...base, state: 'suppressed', reason: blocked }) }
-        if (rule.mode === 'observe') return { run: await this.insert(tx, { ...base, state: 'observed' }) }
-        const { reason, used } = await this.reservationUsage(tx, rule, candidate, base.createdAt)
+        if (blocked) {
+          const event = await tx.get<SourceEvent>('source-event', candidate.eventId)
+          const visible = event?.incident ? withoutIncidentSource(base) : base
+          return { run: await this.insert(tx, { ...visible, state: 'suppressed', reason: blocked }) }
+        }
+        let observation: Awaited<ReturnType<typeof incidentForCandidate>>
+        try {
+          observation = await incidentForCandidate(tx, candidate, rule)
+          if (observation) {
+            base.incidentId = observation.id
+            base.text = incidentText(observation.facts)
+            if (this.options.sourceAvailable && !this.options.sourceAvailable(base.sourceInstanceId, observation.event.source.actorId)) {
+              throw new CoreError('SOURCE_STOPPED', 'The source adapter is unavailable.')
+            }
+            await this.options.authorizeWork?.(tx, base, observation.event)
+          }
+        } catch (error) {
+          if (!proactiveSourceDenied(error)) throw error
+          return { run: await this.insert(tx, { ...withoutIncidentSource(base), state: 'suppressed', reason: error.code }) }
+        }
+        if (rule.mode === 'observe' || observation?.record?.runId) {
+          if (observation) {
+            const link = await recordIncident(tx, observation, base, false)
+            if (link.runId) base.linkedRunId = link.runId
+          }
+          return { run: await this.insert(tx, { ...base, state: 'observed', ...(base.linkedRunId ? { reason: 'INCIDENT_LINKED' } : {}) }) }
+        }
+        const { reason, used } = await this.reservationUsage(tx, rule, candidate, base.createdAt, base.incidentId)
+        if (observation) await recordIncident(tx, observation, base, !reason && used < rule.budget.maxRuns)
         if (reason) return { run: await this.insert(tx, { ...base, state: 'suppressed', reason }) }
         if (used >= rule.budget.maxRuns) {
           return { run: await this.insert(tx, { ...base, state: 'budget-exhausted',
@@ -376,7 +413,9 @@ export class Proactive {
           await this.assertCurrent(candidate, revision, base.id)
           controller.signal.throwIfAborted()
           const prepared = await Promise.race([
-            this.prepare({ runId: base.id, ruleRevision: revision, rule, candidate, isolatedDirectory: base.isolatedDirectory!, remainingRuns: reserved.remaining! }, controller.signal),
+            this.prepare({ runId: base.id, ruleRevision: revision, rule, candidate: base.incidentId ? { ...candidate, text: base.text } : candidate,
+              ...(base.incidentId ? { incidentId: base.incidentId } : {}), isolatedDirectory: base.isolatedDirectory!,
+              remainingRuns: reserved.remaining! }, controller.signal),
             new Promise<undefined>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(undefined) }, this.timeoutMs) }),
           ])
           if (!prepared?.summary?.trim()) final = { ...base, state: 'silent', reason: controller.signal.aborted ? 'PREPARATION_TIMED_OUT' : 'NO_USEFUL_RESULT' }
@@ -399,25 +438,23 @@ export class Proactive {
       this.controllers.delete(base.id)
       const settled = await this.storage.transaction(this.instanceId, async tx => {
         const current = await tx.get<ProactiveRun>('proactive-run', base.id)
-        if (!current || current.state !== 'running') return current ?? final
-        const changed = (await tx.get<StoredRules>('proactive-rule', ruleKey))?.revision !== base.ruleRevision
+        if (!current || current.state !== 'running') return incidentRunView(tx, current ?? final, this.options)
+        const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
         const control = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)
         const processing = this.pauseSourceInstanceId ? await tx.get<{ paused: boolean; revision: number }>('processing-state',
           JSON.stringify(['processing-state', this.pauseSourceInstanceId])) : undefined
         const blocked = control?.paused || processing?.paused ? 'PROCESSING_PAUSED'
           : (control?.revision ?? 1) !== base.controlRevision || (processing?.revision ?? 0) !== base.processingRevision
-            ? 'CONTROL_CHANGED' : changed ? 'RULE_CHANGED' : await this.blockedReason(tx, candidate)
+            ? 'CONTROL_CHANGED' : rules?.revision !== base.ruleRevision ? 'RULE_CHANGED' : await this.preparationBlocked(tx, base, candidate, rules)
         const result: ProactiveRun = blocked ? { ...base, state: 'suppressed', reason: blocked } : final
         result.expiresAt = this.now() + (rule.budget.retentionMs ?? defaultRetentionMs)
         if (result.state === 'prepared' && result.mode === 'execute') {
           try {
-            const event = await currentProactiveSource(tx, result)
-            const fingerprint = await checkProactiveAction(tx, result, rule, event, this.options)
+            const { fingerprint } = await this.authorizeIn(tx, result, rule, configured)
             if (!this.onPrepared) throw new CoreError('PROACTIVE_REVOKED', 'The work router is unavailable.')
             result.authorization = { kind: 'rule', action: 'establish-ticket', fingerprint, authorizedAt: this.now() }
           } catch (error) {
-            if (!(error instanceof CoreError) || !['PROACTIVE_REVOKED', 'OPERATION_APPROVAL_REQUIRED', 'OPERATION_NOT_AUTHORIZED',
-              'SOURCE_NOT_AUTHORIZED', 'SOURCE_NOT_CURRENT', 'SOURCE_STOPPED', 'WORK_ALREADY_OWNED', 'GRANT_DENIED'].includes(error.code)) throw error
+            if (!proactiveSourceDenied(error)) throw error
             result.reason = error.code
           }
         }
@@ -428,14 +465,14 @@ export class Proactive {
           const ids = [result.id, ...previous.filter(id => id !== result.id)].slice(0, 10)
           if (!await tx.replace('proactive-notice', noticeKey, ids)) await tx.insert('proactive-notice', noticeKey, ids)
         }
-        return result
+        return incidentRunView(tx, result, this.options)
       })
       runs.push(settled)
     }
     return runs
   }
 
-  private async reservationUsage(tx: AsyncTx, rule: ProactiveRule, candidate: ProactiveCandidate, now: number) {
+  private async reservationUsage(tx: AsyncTx, rule: ProactiveRule, candidate: ProactiveCandidate, now: number, incidentId?: string) {
     if (candidate.addressing === 'ambient') return { used: 0, reason: 'AMBIENT' }
     const { windowMs, cooldownMs = 0, maxConcurrent = 1 } = rule.budget
     const history = await this.scanRuns(tx, runPrefix(rule.id))
@@ -443,8 +480,8 @@ export class Proactive {
       || ['running', 'prepared', 'silent', 'failed'].includes(run.state))
     const recent = charged.filter(run => run.createdAt > now - windowMs)
     const used = recent.length
-    if ((candidate.authorKind === 'bot' || candidate.authorKind === 'ci') && recent.some(run =>
-      run.sourceInstanceId === candidate.sourceInstanceId && run.threadId === candidate.threadId && run.text === candidate.text)) {
+    if (!incidentId && (candidate.authorKind === 'bot' || candidate.authorKind === 'ci') && recent.some(run =>
+      !run.incidentId && run.sourceInstanceId === candidate.sourceInstanceId && run.threadId === candidate.threadId && run.text === candidate.text)) {
       return { used, reason: 'REPEATED_ECHO' }
     }
     if (charged.filter(run => run.state === 'running').length >= maxConcurrent) return { used, reason: 'CONCURRENCY_LIMIT' }
@@ -499,7 +536,8 @@ export class Proactive {
 
   async cleanupExpired(): Promise<number> {
     const now = this.now()
-    const expired = (await this.listRuns()).filter(run => run.directoryIdentity && run.isolatedDirectory
+    const runs = await this.storage.transaction(this.instanceId, tx => this.scanRuns(tx, runsPrefix))
+    const expired = runs.filter(run => run.directoryIdentity && run.isolatedDirectory
       && run.state !== 'running' && this.expired(run, now))
     let cleaned = 0
     for (const item of expired) {
@@ -545,13 +583,60 @@ export class Proactive {
 
   async listRuns(ruleId?: string): Promise<ProactiveRun[]> {
     const prefix = ruleId ? runPrefix(ruleId) : runsPrefix
-    return this.storage.transaction(this.instanceId, async tx =>
-      (await this.scanRuns(tx, prefix)).sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id)))
+    return this.storage.transaction(this.instanceId, async tx => {
+      const runs = await this.scanRuns(tx, prefix)
+      const visible = []
+      for (const run of runs) visible.push(run.incidentId ? await incidentRunView(tx, run, this.options) : run)
+      return visible.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))
+    })
   }
 
   async getRun(id: string): Promise<ProactiveRun | undefined> {
     identifier(id, 'proactive run ID')
-    return this.storage.transaction(this.instanceId, tx => tx.get<ProactiveRun>('proactive-run', id))
+    return this.storage.transaction(this.instanceId, async tx => {
+      const run = await tx.get<ProactiveRun>('proactive-run', id)
+      return run && incidentRunView(tx, run, this.options)
+    })
+  }
+
+  async readIncident(runId: string) {
+    identifier(runId, 'proactive run ID')
+    return this.storage.transaction(this.instanceId, async tx => {
+      const run = await tx.get<ProactiveRun>('proactive-run', runId)
+      if (run?.incidentId) return readIncident(tx, run, this.options)
+    })
+  }
+
+  async incidentReplyIn(tx: AsyncTx, runId: string, eventId: string) {
+    identifier(runId, 'proactive run ID')
+    if (tx.instanceId !== this.instanceId || typeof eventId !== 'string' || !eventId || Buffer.byteLength(eventId) > 8192) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Select an original observation from this Instance.')
+    }
+    const { reservation } = await this.assertPreparedIn(tx, runId)
+    return incidentReplyIn(tx, reservation, eventId, this.options)
+  }
+
+  async incidentReply(runId: string, eventId: string) {
+    return this.storage.transaction(this.instanceId, tx => this.incidentReplyIn(tx, runId, eventId))
+  }
+
+  private async authorizeIn(tx: AsyncTx, run: ProactiveRun, rule: ProactiveRule,
+    rules: { revision: number; rules: ProactiveRule[] }, approvingActor?: string) {
+    if (run.incidentId) {
+      const actor = run.authorization?.kind === 'approval' ? run.authorization.actorId : approvingActor
+      for await (const current of incidentSources(tx, run, rules, this.options)) {
+        if (current.run.scheduleActorId && actor && actor !== current.run.scheduleActorId) continue
+        const fingerprint = await checkProactiveAction(tx, current.run, current.rule, current.event, this.options, run)
+        return { ...current, fingerprint }
+      }
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'No current source authorizes this incident.')
+    }
+    const event = await currentProactiveSource(tx, run)
+    if (!matches(rule, { ...event, eventId: event.id, sourceInstanceId: event.source.sourceInstanceId, text: event.text! })) {
+      throw new CoreError('PROACTIVE_REVOKED', 'This source event is outside the current rule.')
+    }
+    const fingerprint = await checkProactiveAction(tx, run, rule, event, this.options)
+    return { run, rule, event, fingerprint }
   }
 
   private async reviewIn(tx: AsyncTx, runId: string) {
@@ -575,15 +660,11 @@ export class Proactive {
       || (processing?.revision ?? 0) !== run.processingRevision) {
       throw new CoreError('PROACTIVE_PAUSED', 'The preparation control changed or processing is paused.')
     }
-    const event = await currentProactiveSource(tx, run)
-    if (!matches(rule, { ...event, eventId: event.id, sourceInstanceId: event.source.sourceInstanceId, text: event.text! })) {
-      throw new CoreError('PROACTIVE_REVOKED', 'This source event is outside the current rule.')
-    }
     if (work?.status !== 'accepted') {
       const directory = await this.checkedDirectory(run)
       if (run.artifacts?.length) await this.verifyArtifacts(directory, run.artifacts, rule.budget.maxArtifactBytes ?? 5 * 1024 * 1024)
     }
-    return { run, rule, event }
+    return { run, rule, rules }
   }
 
   async approve(command: ProactiveApproval, actorId: string): Promise<ProactiveRun> {
@@ -603,15 +684,15 @@ export class Proactive {
         if (prior.identity !== identity) throw new CoreError('IDENTITY_CONFLICT', 'The approval changed its actor, result or rule revision.')
         const run = await tx.get<ProactiveRun>('proactive-run', runId)
         if (!run) throw new CoreError('INCOMPLETE_STATE', 'The approved preparation is missing.')
-        return run
+        return incidentRunView(tx, run, this.options)
       }
-      const { run, rule, event } = await this.reviewIn(tx, runId)
+      const { run, rule, rules } = await this.reviewIn(tx, runId)
       if (run.ruleRevision !== expectedRevision) throw new CoreError('CONFIG_REVISION_CONFLICT', 'Review the current rule before approving this preparation.')
       if (run.scheduleActorId !== undefined && actorId !== run.scheduleActorId) {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the schedule owner can approve this preparation.')
       }
       if (!this.onPrepared) throw new CoreError('PROACTIVE_REVOKED', 'The work router is unavailable.')
-      const fingerprint = await checkProactiveAction(tx, run, rule, event, this.options)
+      const { fingerprint } = await this.authorizeIn(tx, run, rule, rules, actorId)
       if (!run.authorization) {
         run.authorization = { kind: 'approval', action: 'establish-ticket', actorId, commandId, fingerprint, authorizedAt: this.now() }
         delete run.reason
@@ -619,27 +700,40 @@ export class Proactive {
         await this.onPrepared(tx, run)
       }
       await tx.insert('work-command', key, { identity, runId })
-      return run
+      return incidentRunView(tx, run, this.options)
     })
   }
 
-  async assertPreparedIn(tx: AsyncTx, runId: string): Promise<{ run: ProactiveRun; rule: ProactiveRule; event: SourceEvent }> {
-    const { run, rule, event } = await this.reviewIn(tx, runId)
-    if (!run.authorization) throw new CoreError('PROACTIVE_REVOKED', 'Approve the prepared result before establishing work.')
-    await checkProactiveAction(tx, run, rule, event, this.options)
-    return { run, rule, event }
+  async assertPreparedIn(tx: AsyncTx, runId: string) {
+    const { run: reservation, rule: originalRule, rules } = await this.reviewIn(tx, runId)
+    if (!reservation.authorization) throw new CoreError('PROACTIVE_REVOKED', 'Approve the prepared result before establishing work.')
+    const { run, rule, event } = await this.authorizeIn(tx, reservation, originalRule, rules)
+    return { run, rule, event, reservation }
   }
 
   async recentNotices(): Promise<ProactiveRun[]> {
     return this.storage.transaction(this.instanceId, async tx => {
       const ids = await tx.get<string[]>('proactive-notice', noticeKey) ?? []
       const runs = await Promise.all(ids.map(id => tx.get<ProactiveRun>('proactive-run', id)))
-      return runs.filter((run): run is ProactiveRun => run?.state === 'prepared' && run.communication === 'notify')
+      const visible = []
+      for (const run of runs) {
+        if (run?.state !== 'prepared' || run.communication !== 'notify') continue
+        const current = await incidentRunView(tx, run, this.options)
+        if (current.sourceInstanceId && current.communication === 'notify') visible.push(current)
+      }
+      return visible
     })
   }
 
   async readArtifact(runId: string, path: string, offset = 0, maxBytes = 8192) {
-    const run = await this.getRun(runId)
+    identifier(runId, 'proactive run ID')
+    const run = await this.storage.transaction(this.instanceId, async tx => {
+      const stored = await tx.get<ProactiveRun>('proactive-run', runId)
+      if (stored?.incidentId && !(await incidentRunView(tx, stored, this.options)).sourceInstanceId) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This preparation has no current source.')
+      }
+      return stored
+    })
     const artifact = run?.artifacts?.find(item => item.path === path)
     if (!artifact || !run?.isolatedDirectory || !['prepared', 'suppressed', 'stopped'].includes(run.state)) {
       throw new CoreError('NOT_FOUND', 'This preparation has no verified artifact at that path.')
@@ -679,6 +773,31 @@ export class Proactive {
 
   abortActive() { for (const controller of this.controllers.values()) controller.abort() }
 
+  /** A source can stop before its runtime health changes. Exclude it while checking the other observations. */
+  async abortSource(sourceInstanceId: string) {
+    if (!this.controllers.size) return
+    const active = [...this.controllers]
+    const grants = { ...this.options, sourceAvailable: (id: string, actor: string) =>
+      id !== sourceInstanceId && (this.options.sourceAvailable?.(id, actor) ?? true) }
+    const abort = await this.storage.transaction(this.instanceId, async tx => {
+      const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
+      const revoked: AbortController[] = []
+      for (const [id, controller] of active) {
+        const run = await tx.get<ProactiveRun>('proactive-run', id)
+        if (!run || run.state !== 'running') continue
+        if (run.incidentId && rules) {
+          const live = await incidentSources(tx, run, rules, grants).next()
+          if (!live.done) continue
+        } else if (run.sourceInstanceId !== sourceInstanceId) continue
+        // A late preparation can ignore cancellation or finish while the runtime is still reporting healthy.
+        await tx.replace('proactive-run', id, { ...run, state: 'suppressed', reason: 'SOURCE_STOPPED' })
+        revoked.push(controller)
+      }
+      return revoked
+    })
+    for (const controller of abort) controller.abort()
+  }
+
   async stop(command: { commandId: string; runId: string; reason: string }): Promise<ProactiveRun> {
     identifier(command?.commandId, 'commandId'); identifier(command?.runId, 'proactive run ID')
     if (typeof command.reason !== 'string' || !command.reason.trim() || Buffer.byteLength(command.reason) > 2048) {
@@ -692,10 +811,10 @@ export class Proactive {
       const current = await tx.get<ProactiveRun>('proactive-run', prior?.runId ?? command.runId)
       if (!current) throw new CoreError('NOT_FOUND', 'The preparation does not exist.')
       if (!prior) await tx.insert('work-command', key, { fingerprint, runId: command.runId })
-      if (current.state !== 'running' && current.state !== 'prepared') return current
+      if (current.state !== 'running' && current.state !== 'prepared') return incidentRunView(tx, current, this.options)
       const stopped: ProactiveRun = { ...current, state: 'stopped', reason: command.reason }
       await tx.replace('proactive-run', current.id, stopped)
-      return stopped
+      return incidentRunView(tx, stopped, this.options)
     })
     this.controllers.get(run.id)?.abort()
     return run
@@ -705,7 +824,8 @@ export class Proactive {
     const blocked = await this.storage.transaction(this.instanceId, async tx => {
       const run = await tx.get<ProactiveRun>('proactive-run', runId)
       if (run?.state !== 'running') return 'PREPARATION_STOPPED'
-      if ((await tx.get<StoredRules>('proactive-rule', ruleKey))?.revision !== ruleRevision) return 'RULE_CHANGED'
+      const rules = await tx.get<StoredRules>('proactive-rule', ruleKey)
+      if (rules?.revision !== ruleRevision || run.ruleRevision !== ruleRevision) return 'RULE_CHANGED'
       const control = await tx.get<{ paused: boolean; revision: number }>('proactive-control', controlKey)
       if (control?.paused || (control?.revision ?? 1) !== run.controlRevision) return 'PROACTIVE_PAUSED'
       if (this.pauseSourceInstanceId) {
@@ -713,7 +833,7 @@ export class Proactive {
           JSON.stringify(['processing-state', this.pauseSourceInstanceId]))
         if (processing?.paused || (processing?.revision ?? 0) !== run.processingRevision) return 'PROCESSING_PAUSED'
       }
-      return this.blockedReason(tx, candidate)
+      return this.preparationBlocked(tx, run, candidate, rules)
     })
     if (blocked) throw new CoreError(blocked, 'This preparation no longer has a current authorization.')
   }

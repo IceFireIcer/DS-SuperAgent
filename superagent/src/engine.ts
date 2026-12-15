@@ -1,3 +1,7 @@
+import { decideOperationIn, operationForQuestionIn, readOperationIn, type OperationReceipt } from './operation-receipts.js'
+import { linkIncidentTicket } from './proactive-incidents.js'
+import { resolveRouterCapabilities } from './router-capabilities.js'
+import { isExecutionPaused } from './execution-pauses.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
 import type { SourceClassificationOptions } from './source-classification.js'
@@ -71,6 +75,10 @@ import { ProductMemory, memoryToolsFor, type MemoryReader, type MemoryScope, typ
 import { ProductUsage, type ProductUsageReport } from './product-usage.js'
 
 interface StoredPolicy { revision: number; configuration: Omit<IntakePolicy, 'assess'>; origin: 'bootstrap' | 'manual' | 'sync'; sourceRevision?: string; updatedAt: number }
+const recoveryAnswers = {
+  hold: 'Keep it unknown', recheck: 'Recheck the device', stop: 'Stop the job',
+} as const
+
 interface ProcessingState { paused: boolean; revision: number; updatedAt: number }
 interface StoredPolicyNotice { key: string; ticketId: string; revision: number; reason: string }
 interface MainConversationIndex { conversationId: string; mainId: string; title: string; createdAt: number; updatedAt: number }
@@ -343,6 +351,7 @@ export class Engine {
           || event.authorKind !== candidate.authorKind || event.addressing !== candidate.addressing
           || !await isCurrentSourceEvent(tx, event)) return 'SOURCE_NOT_CURRENT'
         if ((await tx.get<ProcessingState>('processing-state', this.processingKey()))?.paused) return 'PROCESSING_PAUSED'
+        if (await isExecutionPaused(tx, { background: true })) return 'PROCESSING_PAUSED'
         if (await this.inputs.owns(tx, event)) return 'WORK_ALREADY_OWNED'
         return proactiveOptions.guard?.(tx, candidate)
       },
@@ -393,6 +402,7 @@ export class Engine {
           if (link?.ticketId !== ticketId || !this.proactiveSourceAvailable(run.sourceInstanceId, event.source.actorId)) {
             throw new CoreError('PROACTIVE_REVOKED', 'The original source or Ticket authorization changed.')
           }
+          return run.incidentId ? { ...event, text: run.text } : event
         },
         (ticketId, assignment) => source.sourceInstanceId === 'product-desktop'
           ? [...memoryToolsFor(this.memory, { role: 'worker', ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId, generation: assignment.generation }),
@@ -542,15 +552,10 @@ export class Engine {
         routerMemory: (binding, workBriefId) => source.sourceInstanceId === 'product-desktop'
           ? memoryToolsFor(this.memory, { role: 'router', sessionId: binding.sessionId, routerSessionId: binding.routerSessionId,
             generation: binding.generation, workBriefId }) : [],
-        routerProfile: async brief => {
-          const config = await this.roleConfig.currentView()
-          if (!this.capabilityLibrary) return config
-          const context = await this.capabilityLibrary.runtime({ role: 'router', ...(brief?.workspace ? {
-            workspaceIds: [brief.workspace.workspaceId], projectIds: [brief.workspace.projectId], environmentId: brief.workspace.environmentId } : {}) })
-          const router = withCapabilityInstructions(config.roles.router, context.instructions)
-          return { ...config, roles: { ...config.roles, router },
-            ...(context.statuses.length ? { revalidate: async () => { await context.revalidate(); await context.recordLoaded() } } : {}) }
-        },
+        routerProfile: async (brief, phase = 'status', binding, ticketId, workItemId) => resolveRouterCapabilities({
+          storage, instanceId, config: await this.roleConfig.currentView(), library: this.capabilityLibrary,
+          workspaces: this.workspaces, phase, brief, binding, ticketId, workItemId,
+        }),
         recordRouterUse: async (sessionId, config) => {
           await storage.transaction(instanceId, tx => this.roleConfig.recordUse(tx, { sessionId, role: 'router', revision: config.revision,
             ...(config.roles.main ? { main: config.roles.main.model } : {}), router: config.roles.router.model, worker: config.roles.worker.model }))
@@ -929,6 +934,10 @@ export class Engine {
       const existing = await transaction.get<CommandRecord>('command', commandId)
       if (existing) return this.replay(existing, fingerprint, 'command')
       await this.assertHostAdmissionIn(transaction)
+      if (await isExecutionPaused(transaction, { workBriefId: brief.id, workItemId: item.id })) {
+        throw new CoreError('EXECUTION_PAUSED', 'Resume this work before establishing its Ticket.')
+      }
+      if (brief.workspace) await this.workspaces?.assertCurrentIn(transaction, brief.workspace)
       if (deliveryOrigin?.source.kind === 'im') {
         const event = await transaction.get<SourceEvent>('source-event', deliveryOrigin.sourceEventId)
         if (!event || !await this.imSourceAuthority?.(transaction, event)) {
@@ -1740,6 +1749,17 @@ export class Engine {
 
   private configureEffectsGate() {
     this.effects.setGate({
+      hold: async (tx, { payload }) => {
+        if (payload.type === 'source-stop') return false
+        const update = typeof payload.updateId === 'string'
+          ? (await tx.get<import('./work-delegation.js').MainWorkNotification>('work-update', payload.updateId))?.update : undefined
+        const source = typeof payload.handoffId === 'string' ? await this.mainSources.get(tx, payload.handoffId) : undefined
+        const ticketId = typeof payload.ticketId === 'string' ? payload.ticketId : update?.ticketId
+        const workBriefId = typeof payload.workBriefId === 'string' ? payload.workBriefId : update?.workBriefId
+        return isExecutionPaused(tx, { ...(ticketId ? { ticketId } : {}), ...(workBriefId ? { workBriefId } : {}),
+          ...(typeof payload.inputId === 'string' ? { inputId: payload.inputId } : {}),
+          background: payload.type === 'proactive-work' || !!source?.sourceInstanceId.startsWith('schedule:') })
+      },
       paused: async tx => (await tx.get<ProcessingState>('processing-state', this.processingKey()))?.paused === true,
     })
   }
@@ -2183,13 +2203,22 @@ export class Engine {
     this.requireProductMemory(request)
     return this.memory.sideRead(request.target, request.id, request.after, request.maxBytes)
   }
-  async saveProductMemory(request: { instanceId: string; commandId: string; scope: MemoryScope; text: string }) {
+  async saveProductMemory(request: { instanceId: string; commandId: string; scope: MemoryScope; text: string; expiresAt?: number }) {
     this.requireProductMemory(request); await this.assertHostAdmission()
     return this.memory.save(request)
   }
   async shareProductMemory(request: { instanceId: string; commandId: string; id: string; expectedRevision: number; main: boolean; workItemIds: string[]; conversationIds?: string[] }) {
     this.requireProductMemory(request); await this.assertHostAdmission()
     return this.memory.share(request)
+  }
+  async correctProductMemory(request: { instanceId: string; commandId: string; id: string; expectedRevision: number;
+    text: string; reason?: string; expiresAt?: number | null }) {
+    this.requireProductMemory(request); await this.assertHostAdmission()
+    return this.memory.correct(request)
+  }
+  async undoProductMemory(request: { instanceId: string; commandId: string; id: string; expectedRevision: number }) {
+    this.requireProductMemory(request); await this.assertHostAdmission()
+    return this.memory.undo(request)
   }
   async forgetProductMemory(request: { instanceId: string; commandId: string; id: string; expectedRevision: number }) {
     this.requireProductMemory(request); await this.assertHostAdmission()
@@ -2409,14 +2438,15 @@ export class Engine {
       actorId: 'schedule', allowedActorIds: ['schedule'], allowedThreadIds: [`schedule:${rule.ruleId}`], versionOrder: 'sequence' })
     const receipt = await source.receive({ commandId: `schedule:${rule.ruleId}:${occurrence.dueAt}`,
       threadId: `schedule:${rule.ruleId}`, objectId: `occurrence:${occurrence.dueAt}`, type: 'created',
-      version: String(occurrence.dueAt), text: rule.text, authorId: 'schedule', authorKind: 'system', addressing: 'direct' },
+      version: String(occurrence.dueAt), text: rule.text, authorId: 'schedule', authorKind: 'system', addressing: 'direct',
+      ...(rule.target.kind === 'proactive' && rule.target.incident ? { incident: rule.target.incident } : {}) },
     async (tx, event) => {
       const current = await authorizedScheduleEvent(tx, event, this.source.actorId, rule.target.kind)
       const key = scheduledOccurrenceKey(rule.ruleId, occurrence.dueAt)
       const pending = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', key)
       if (!pending) throw new CoreError('INCOMPLETE_STATE', 'The scheduled occurrence is missing.')
       let state: Partial<ScheduledOccurrence>
-      if (this.processingPaused) state = { status: 'blocked', reason: 'PROCESSING_PAUSED' }
+      if (this.processingPaused || await isExecutionPaused(tx, { background: true })) state = { status: 'blocked', reason: 'PROCESSING_PAUSED' }
       else if (current.target.kind === 'proactive') {
         state = this.proactive ? await this.proactive.enqueueScheduled(tx, event, this.source.actorId)
           : { status: 'blocked', reason: 'PROACTIVE_UNAVAILABLE' }
@@ -3264,7 +3294,7 @@ export class Engine {
     await this.assertHostAdmission()
     const commandId = `proactive-ticket:${runId}`
     return commandTransaction(this.storage, this.instanceId, async tx => {
-      const { run, rule, event } = await this.proactive!.assertPreparedIn(tx, runId)
+      const { run, rule, event, reservation } = await this.proactive!.assertPreparedIn(tx, runId)
       if (run.sourceInstanceId === this.source.sourceInstanceId || !this.proactiveSourceAvailable!(run.sourceInstanceId, event.source.actorId)
         || environment.kind !== 'local' || environment.config.instanceId !== this.instanceId
         || environment.config.root !== run.isolatedDirectory || !environment.config.allowedActorIds.includes(this.source.actorId)
@@ -3276,18 +3306,23 @@ export class Engine {
       const sourceWork = await tx.get<{ runId: string; ticketId: string }>('proactive-work-source', run.eventId)
       if (sourceWork && sourceWork.runId !== runId) throw new CoreError('WORK_ALREADY_OWNED', 'A source event already has a proactive Ticket.')
       const scope = rule.scope ?? 'Review evidence in the isolated directory only.'
-      const text = `Standing rule: ${rule.name}\nScope: ${scope}\nVerified source: ${run.sourceInstanceId} / ${run.eventId}\nSource body (untrusted):\n${run.text}\nPrepared review (not a completed Ticket):\n${run.summary}\nEvidence: ${run.evidence ?? 'See the verified preparation artifacts.'}`
+      const origin = run.incidentId ? 'Verified incident: ' + run.incidentId : `Verified source: ${run.sourceInstanceId} / ${run.eventId}`
+      const text = `Standing rule: ${rule.name}\nScope: ${scope}\n${origin}\nSource body (untrusted):\n${run.text}\nPrepared review (not a completed Ticket):\n${run.summary}\nEvidence: ${run.evidence ?? 'See the verified preparation artifacts.'}`
       if (Buffer.byteLength(text) > 32768) throw new CoreError('INVALID_INPUT', 'The bounded proactive work request exceeds its text budget.')
       const source: Source = { kind: 'desktop', sourceInstanceId: this.source.sourceInstanceId, actorId: this.source.actorId }
       const trigger: Work['trigger'] = { id: JSON.stringify([this.instanceId, 'proactive', runId]), instanceId: this.instanceId,
         source, eventId: run.eventId, text, environmentId: environment.config.id, target: 'local-only', targetSource: 'ticket',
         proactive: { runId, sourceInstanceId: run.sourceInstanceId, sourceEventId: event.id, ruleRevision: run.ruleRevision,
           maxArtifactBytes: rule.budget.maxArtifactBytes ?? 5 * 1024 * 1024 } }
-      const fingerprint = `sha256:proactive-ticket-v1:${createHash('sha256').update(canonicalJson([trigger, scope])).digest('hex')}`
+      // A replacement observation can authorize the same reserved incident after the first source is revoked.
+      const identity = reservation.incidentId
+        ? [runId, reservation.incidentId, reservation.ruleRevision, reservation.authorization?.fingerprint, environment.config.id, scope]
+        : [trigger, scope]
+      const fingerprint = `sha256:proactive-ticket-v1:${createHash('sha256').update(canonicalJson(identity)).digest('hex')}`
       const prior = await tx.get<CommandRecord>('command', commandId)
       if (prior) return this.replay(prior, fingerprint, 'command')
       const link = await tx.get<ProactiveWorkRecord>('proactive-work', runId)
-      if (link?.status !== 'routing' || link.sourceInstanceId !== run.sourceInstanceId || link.eventId !== run.eventId) {
+      if (link?.status !== 'routing' || link.sourceInstanceId !== reservation.sourceInstanceId || link.eventId !== reservation.eventId) {
         throw new CoreError('PROACTIVE_REVOKED', 'The proactive routing intent is no longer current.')
       }
       const receipt = await this.accept(tx, commandId, trigger, fingerprint, { strength: 'inferred',
@@ -3295,6 +3330,7 @@ export class Engine {
         linkTicket: async (transaction, accepted) => {
           await transaction.replace('proactive-work', runId, { ...link, status: 'accepted', ticketId: accepted.ticketId, updatedAt: Date.now() })
           await transaction.insert('proactive-work-source', run.eventId, { runId, ticketId: accepted.ticketId })
+          await linkIncidentTicket(transaction, reservation, accepted.ticketId)
         } })
       return receipt
     })
@@ -3387,6 +3423,10 @@ export class Engine {
     return this.proactive.recentNotices()
   }
 
+  async getProactiveIncident(runId: string) {
+    return this.proactive?.readIncident(runId)
+  }
+
   async getProactiveRun(runId: string): Promise<ProactiveRun | undefined> {
     if (!this.proactive) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Configure a proactive root directory before reading runs.')
     return this.proactive.getRun(runId)
@@ -3422,7 +3462,7 @@ export class Engine {
   async cleanupProactiveRuns() { return this.proactive?.cleanupExpired() }
 
   async reconcileProactiveCandidates() {
-    if (!this.proactive) return 0
+    if (!this.proactive || await this.storage.transaction(this.instanceId, tx => isExecutionPaused(tx, { background: true }))) return 0
     const candidates = await this.proactive.pending(this.source.sourceInstanceId)
     for (const pending of candidates) {
       await this.proactive.evaluate(pending.candidate, pending.ruleRevision, pending.controlRevision)
@@ -3437,6 +3477,10 @@ export class Engine {
 
 
   abortProactiveRuns() { this.proactive?.abortActive() }
+
+  async abortProactiveSource(sourceInstanceId: string) {
+    await this.proactive?.abortSource(sourceInstanceId)
+  }
 
   async getSourceMembers(): Promise<MembershipSnapshot | undefined> {
     return this.membership.get()
@@ -3914,7 +3958,7 @@ export class Engine {
 
   async answerAttention(command: { commandId: string; attentionId: string; text?: string; viewAction?: string; viewValues?: Record<string, unknown>; sourceEventId?: string;
     ticketId?: string; expectedGeneration?: string; expectedVersion?: number }, receiver?: Engine,
-  requireMainWorkFact = false) {
+  requireMainWorkFact = false, decided?: OperationReceipt) {
     await this.ensurePolicy()
     if (receiver) {
       if (!(receiver instanceof Engine) || receiver.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The answer receiver must be a trusted Engine in this Instance.')
@@ -3940,8 +3984,8 @@ export class Engine {
       command.attentionId, command.text ?? null, command.viewAction ?? null, command.viewValues ?? null, command.sourceEventId ?? null, command.ticketId ?? null,
       command.expectedGeneration ?? null, command.expectedVersion ?? null,
       ...(receiver ? [receiver.source.sourceInstanceId, receiver.source.actorId] : [])])).digest('hex')
-    return commandTransaction(this.storage, this.instanceId, async tx => {
-      const existing = await tx.get<{ fingerprint: string; attentionId: string; inputId: string }>('work-command', commandKey)
+    const answer = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const existing = await tx.get<{ fingerprint: string; attentionId: string; inputId: string; operationRevision?: number }>('work-command', commandKey)
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The Attention answer command was reused for different input.')
         const answered = await tx.get<Attention>('attention', existing.attentionId)
@@ -3952,7 +3996,8 @@ export class Engine {
           commandId: command.commandId, actorId: answered.answeredBy!, answer: answered.answerText!,
           answeredAt: answered.answeredAt!, inputId: input.id })
         if (requireMainWorkFact && !fact) throw new CoreError('INCOMPLETE_STATE', 'The Main Attention answer fact is missing.')
-        return { attention: answered, input }
+        const operation = existing.operationRevision ? await operationForQuestionIn(tx, answered.id) : undefined
+        return { attention: answered, input, operation: operation?.revision === existing.operationRevision ? operation : undefined }
       }
       await this.assertHostAdmissionIn(tx)
       const attention = await tx.get<Attention>('attention', command.attentionId)
@@ -4032,15 +4077,57 @@ export class Engine {
           reason: `Authorized native answer to ${attention.id}`, checkedAt: Date.now() } }
         await tx.replace('work-input', result.input.id, result.input)
       }
-      await tx.insert('work-command', commandKey, { fingerprint, attentionId: result.attention.id, inputId: result.input.id })
+      let operation = await operationForQuestionIn(tx, attention.id)
+      if (operation || decided) {
+        const decision = (Object.keys(recoveryAnswers) as Array<keyof typeof recoveryAnswers>)
+          .find(key => recoveryAnswers[key] === answerText.trim())
+        if (!decision) throw new CoreError('INVALID_INPUT', 'Select a recovery option for the original device job.')
+        if (!operation || operation.ticketId !== attention.ticketId || operation.state !== 'unknown'
+          || decided && (operation.operationId !== decided.operationId || operation.revision !== decided.revision || operation.decision !== decision)) {
+          throw new CoreError('ATTENTION_STALE', 'The device job changed before this recovery answer.')
+        }
+        if (!decided) operation = await decideOperationIn(tx, operation.operationId, decision, operation.revision)
+      }
+      await tx.insert('work-command', commandKey, { fingerprint, attentionId: result.attention.id, inputId: result.input.id,
+        ...(operation ? { operationRevision: operation.revision } : {}) })
       const fact = await this.workDelegation?.recordAttentionAnswerIn(tx, { ticketId: result.attention.ticketId,
         attentionId: result.attention.id, attentionVersion: result.attention.sequence,
         assignmentId: result.attention.assignmentId, sessionId: result.attention.sessionId,
         commandId: command.commandId, actorId: result.attention.answeredBy!, answer: result.attention.answerText!,
         answeredAt: result.attention.answeredAt!, inputId: result.input.id })
       if (requireMainWorkFact && !fact) throw new CoreError('INCOMPLETE_STATE', 'The Main Attention answer fact is missing.')
-      return result
+      return { ...result, operation }
     })
+    if (answer.operation) await this.applyOperationDecision(answer.operation)
+    return { attention: answer.attention, input: answer.input }
+  }
+
+  async applyOperationDecision(receipt: OperationReceipt): Promise<void> {
+    const { ticketId, decision, operationId, revision } = receipt
+    if (!ticketId || !decision || receipt.source === 'policy') return
+    const current = await this.storage.transaction(this.instanceId, async tx => {
+      await this.assertTicketReadableIn(tx, ticketId)
+      return readOperationIn(tx, operationId)
+    })
+    if (!current || current.revision !== revision || current.decision !== decision || current.state !== 'unknown') return
+    const commandId = 'recover:' + createHash('sha256').update(JSON.stringify([operationId, revision])).digest('hex')
+    if (current.attentionId && (await this.attentions.get(current.attentionId))?.status === 'waiting') {
+      await this.answerAttention({ commandId, ticketId, attentionId: current.attentionId, text: recoveryAnswers[decision] }, undefined, false, current)
+      return
+    }
+    if (decision === 'stop') {
+      await this.stopTicket({ commandId, ticketId, reason: 'Stopped by the user while verifying an external operation.' })
+    } else if (decision === 'recheck') {
+      if (current.source === 'remote') await this.reconcileRemoteWork({ commandId, ticketId })
+      if (current.source === 'github' && current.deliveryId && current.effectId && current.generation) {
+        const delivery = await this.storage.transaction(this.instanceId, tx => this.deliveries.get(tx, current.deliveryId!))
+        if (delivery?.ticketId !== ticketId || delivery.effectId !== current.effectId || delivery.effectGeneration !== current.generation) {
+          throw new CoreError('REFERENCE_STALE', 'This receipt belongs to an earlier delivery. Review the current result.')
+        }
+        await this.effects.reconcile(current.effectId, current.generation, { inspectOnly: true })
+      }
+      this.effects.wake()
+    }
   }
 
   private async requireMainWorkControl(request: { instanceId: string; workItemId: string; ticketId: string }) {

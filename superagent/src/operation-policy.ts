@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
+import { claimOperationIn, decideOperationIn, listOperationsIn, observeOperationIn, prepareOperationIn, readOperationIn,
+  restoreDispatchIn, type OperationReceipt, type OperationRecoveryDecision } from './operation-receipts.js'
 import { digest, highRiskActions, needsFirstConfirmation, operationFingerprint, operationIdentity, operationRequestOf,
   projectApprovalKey, type NormalizedOperationRequest, type OperationApproval, type OperationContext, type OperationDecision,
   type OperationIdentity, type OperationPolicyLevel, type OperationRequest, type OperationRisk } from './operation-approval.js'
@@ -17,6 +19,8 @@ export const operationFields = {
   'operation-approval-list': ['instanceId'],
   'operation-approval-decide': ['instanceId', 'commandId', 'approvalId', 'request', 'approved', 'decision', 'reusable', 'policyRevision', 'fingerprint'],
   'operation-approval-revoke': ['instanceId', 'commandId', 'approvalId'],
+  'operation-receipt-list': ['instanceId', 'ticketId'],
+  'operation-receipt-decide': ['instanceId', 'commandId', 'operationId', 'expectedRevision', 'decision'],
 } as const
 
 export const operationRecordKind = 'operation-policy'
@@ -58,7 +62,7 @@ export interface OperationAuthorization extends OperationIdentity {
 type Perform<Result> = (request: NormalizedOperationRequest) => Promise<Result> | Result
 type Revalidate = (tx: AsyncTx, request: NormalizedOperationRequest, authorization: OperationAuthorization) => Promise<void> | void
 interface CommandReceipt { fingerprint: string; result: unknown }
-interface OperationExecution {
+interface LegacyExecution {
   fingerprint: string
   parameterDigest: string
   policyRevision: string
@@ -230,9 +234,39 @@ export class OperationPolicy {
 
   request(input: OperationRequest) { return this.authorize(input) }
 
+  async requestIn(tx: AsyncTx, input: OperationRequest) {
+    const auth = await this.authorizeIn(tx, input)
+    if (auth.configured && auth.decision !== 'allow') await this.recordBlockedIn(tx, auth)
+    return auth
+  }
+
+  private async recordBlockedIn(tx: AsyncTx, auth: OperationAuthorization) {
+    if (!auth.configured || auth.approval) return
+    const old = await currentApproval(tx, `exact:${auth.request.operationId}`)
+    if (old?.status === 'blocked' && old.fingerprint === auth.fingerprint && old.policyRevision === auth.policyRevision) return
+    const record = newApproval(auth, this.now())
+    if (auth.decision === 'deny') record.status = 'blocked'
+    await storeApproval(tx, record)
+  }
+
+  async canInspectIn(tx: AsyncTx, record: OperationReceipt, auth: OperationAuthorization) {
+    if (tx.instanceId !== this.instanceId || record.fingerprint !== auth.fingerprint) return false
+    if (!auth.configured) return record.source === 'github' && !record.policyRevision
+    if (auth.decision === 'deny' || record.policyRevision && auth.policyRevision !== record.policyRevision) return false
+    if (auth.decision === 'allow') return true
+    // A one-time approval has been consumed by the original dispatch. It can still identify a read-only lookup.
+    if (!record.approvalId) return false
+    const approval = await tx.get<OperationApproval>(kind, `approval:${record.approvalId}`)
+    return approval?.status === 'used' && approval.fingerprint === record.fingerprint && approval.policyRevision === record.policyRevision
+  }
+
   async dispatch(endpoint: string, payload: Record<string, unknown> = {}) {
     if (payload.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This operation policy belongs to another Instance.')
     if (endpoint === 'operation-authorization') return this.authorize(payload.request as OperationRequest)
+    if (endpoint === 'operation-receipt-list') {
+      const ticketId = payload.ticketId === undefined ? undefined : text(payload.ticketId, 'ticketId')
+      return this.storage.transaction(this.instanceId, async tx => ({ receipts: await listOperationsIn(tx, ticketId) }))
+    }
     if (endpoint === 'operation-policy-list' || endpoint === 'operation-approval-list') {
       return this.storage.transaction(this.instanceId, async tx => {
         const policies = await records<OperationPolicyRule>(tx, 'policy:')
@@ -248,7 +282,8 @@ export class OperationPolicy {
           const stale = approval.policyRevision !== auth.policyRevision || await tx.get<string>(kind, `exact:${approval.operationId}`) !== approval.id
           items.push({ ...approval, stale, rules: auth.rules, decision: auth.decision, reason: auth.reason, canReuse: auth.canReuse })
         }
-        return endpoint === 'operation-policy-list' ? { policies, approvals: items, layers, highRiskActions } : { approvals: items }
+        return endpoint === 'operation-policy-list'
+          ? { policies, approvals: items, layers, highRiskActions, receipts: await listOperationsIn(tx) } : { approvals: items }
       })
     }
     const commandId = text(payload.commandId, 'commandId')
@@ -272,6 +307,13 @@ export class OperationPolicy {
           break
         case 'operation-approval-revoke':
           result = await this.revoke(tx, command)
+          break
+        case 'operation-receipt-decide':
+          if (typeof command.expectedRevision !== 'number' || !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 1) {
+            throw new CoreError('INVALID_INPUT', 'Review the current operation revision before making a decision.')
+          }
+          result = await decideOperationIn(tx, text(command.operationId, 'operationId'),
+            command.decision as OperationRecoveryDecision, command.expectedRevision)
           break
         default: throw new CoreError('INVALID_INPUT', 'Unknown operation policy endpoint.')
       }
@@ -340,6 +382,50 @@ export class OperationPolicy {
     return this.run(input, perform, revalidate, false)
   }
 
+  async reconcile(input: OperationRequest, inspect: Perform<{ type: 'success'; receipt: unknown } | { type: 'unknown' | 'not-applied' }>,
+    revalidate?: Revalidate) {
+    const request = operationRequestOf(input)
+    const fingerprint = operationFingerprint(request)
+    const original = await commandTransaction(this.storage, this.instanceId, async tx => {
+      let record = await readOperationIn(tx, request.operationId)
+      if (!record) {
+        const legacy = await tx.get<LegacyExecution>(kind, `execution:${request.operationId}`)
+        if (legacy?.fingerprint === fingerprint && (legacy.state === 'unknown' || legacy.state === 'running')) {
+          record = await restoreDispatchIn(tx, await prepareOperationIn(tx, request, { source: 'policy' }), legacy)
+        }
+      }
+      if (!record || record.source !== 'policy' || record.fingerprint !== fingerprint) {
+        throw new CoreError('IDENTITY_CONFLICT', 'Check the original operation with the same parameters and target.')
+      }
+      if (record.state === 'running' || record.state === 'not-applied' && record.attempts && record.lastVerifiedAttempt !== record.attempts) {
+        return observeOperationIn(tx, record, { state: 'unknown' })
+      }
+      return record
+    })
+    if (original.state !== 'unknown') return original
+    await this.storage.transaction(this.instanceId, async tx => {
+      const current = await readOperationIn(tx, request.operationId)
+      if (current?.revision !== original.revision || current.decision === 'stop' || current.decision === 'hold') {
+        throw new CoreError('OPERATION_BLOCKED', 'The operation changed, is on hold or was stopped.')
+      }
+      const auth = await this.authorizeIn(tx, request)
+      if (!await this.canInspectIn(tx, current, auth)) {
+        throw new CoreError('OPERATION_NOT_AUTHORIZED', 'The original policy no longer covers this operation.')
+      }
+      if (revalidate) await revalidate(tx, request, auth)
+    })
+    let observation: Parameters<typeof observeOperationIn>[2] = { state: 'unknown' }
+    try {
+      const result = await inspect(request)
+      if (result?.type === 'success' && result.receipt != null) {
+        observation = { state: 'applied', externalReceipt: { kind: 'adapter', digest: digest(result.receipt) } }
+      } else if (result?.type === 'not-applied') observation = { state: 'not-applied' }
+    } catch {
+      // A failed inspection is inconclusive. The provider's error may include private response data.
+    }
+    return commandTransaction(this.storage, this.instanceId, tx => observeOperationIn(tx, original, observation))
+  }
+
   enforceConfigured<Result>(input: OperationRequest, perform: Perform<Result>, revalidate?: Revalidate) {
     return this.run(input, perform, revalidate, true)
   }
@@ -356,23 +442,16 @@ export class OperationPolicy {
         return { state: 'native' } as const
       }
       // Native tools own their execution history. The same read or test can legitimately run again.
-      const current = nativeFallback ? undefined : await tx.get<OperationExecution>(kind, key)
+      const current = nativeFallback ? undefined : await readOperationIn(tx, request.operationId) ?? await tx.get<LegacyExecution>(kind, key)
       if (current) {
         if (current.fingerprint !== identity.fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This operation ID was reused with different parameters.')
-        if (current.state === 'succeeded') throw new CoreError('OPERATION_ALREADY_EXECUTED', 'This operation already has a recorded success.')
+        if (current.state === 'succeeded' || current.state === 'applied') throw new CoreError('OPERATION_ALREADY_EXECUTED', 'This operation already has a recorded success.')
         if (current.state === 'running') throw new CoreError('OPERATION_IN_PROGRESS', 'This operation is already running.')
-        throw new CoreError('OPERATION_OUTCOME_UNKNOWN', 'Inspect the external operation before retrying.')
+        if (current.state !== 'not-applied') throw new CoreError('OPERATION_OUTCOME_UNKNOWN', 'Inspect the external operation before retrying.')
       }
       if (auth.decision !== 'allow') {
         // Commit the request before reporting the block to the caller. Throwing inside the transaction would lose it.
-        if (auth.configured && !auth.approval) {
-          const old = await currentApproval(tx, `exact:${request.operationId}`)
-          if (old?.status !== 'blocked' || old.fingerprint !== auth.fingerprint || old.policyRevision !== auth.policyRevision) {
-            const record = newApproval(auth, this.now())
-            if (auth.decision === 'deny') record.status = 'blocked'
-            await storeApproval(tx, record)
-          }
-        }
+        await this.recordBlockedIn(tx, auth)
         return { state: 'blocked', auth } as const
       }
       if (revalidate) await revalidate(tx, request, auth)
@@ -380,9 +459,8 @@ export class OperationPolicy {
         await tx.replace(kind, `approval:${auth.approval.id}`, { ...auth.approval, status: 'used', usedAt: this.now() })
       }
       if (nativeFallback) return { state: 'native' } as const
-      const execution: OperationExecution = { fingerprint: identity.fingerprint, parameterDigest: identity.parameterDigest,
-        policyRevision: auth.policyRevision, ...(auth.approval ? { approvalId: auth.approval.id } : {}), state: 'running', startedAt: this.now() }
-      await tx.insert(kind, key, execution)
+      const prepared = await prepareOperationIn(tx, request, { source: 'policy' })
+      const execution = await claimOperationIn(tx, prepared, auth)
       return { state: 'reserved', execution } as const
     })
     if (reservation.state === 'blocked') {
@@ -390,15 +468,23 @@ export class OperationPolicy {
       throw new CoreError('OPERATION_APPROVAL_REQUIRED', 'Review this request in Operation policies, then retry the same operation.')
     }
     if (reservation.state === 'native') return perform(request)
-    const settle = (state: 'succeeded' | 'unknown') => commandTransaction(this.storage, this.instanceId,
-      tx => tx.replace(kind, key, { ...reservation.execution, state, settledAt: this.now() }))
+    const settle = (outcome: Parameters<typeof observeOperationIn>[2]) => commandTransaction(this.storage, this.instanceId,
+      tx => observeOperationIn(tx, reservation.execution, outcome))
     let result: Result
     try { result = await perform(request) }
     catch (error) {
-      await settle('unknown').catch(() => {})
+      await settle({ state: 'unknown' }).catch(() => {})
       throw error
     }
-    if (!await settle('succeeded').catch(() => false)) throw new CoreError('OPERATION_OUTCOME_UNKNOWN', 'The external result could not be recorded.')
+    const type = result && typeof result === 'object' && 'type' in result ? result.type : undefined
+    try {
+      if (type === 'not-applied') await settle({ state: 'not-applied' })
+      else if (type === 'unknown' || type === 'transient' || type === 'permanent') await settle({ state: 'unknown' })
+      else await settle({ state: 'applied', externalReceipt: { kind: 'adapter', digest: digest(result ?? null) } })
+    } catch {
+      await settle({ state: 'unknown' }).catch(() => {})
+      throw new CoreError('OPERATION_OUTCOME_UNKNOWN', 'The external result could not be recorded.')
+    }
     return result
   }
 }

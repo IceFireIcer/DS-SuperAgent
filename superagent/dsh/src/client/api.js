@@ -13,6 +13,8 @@ const productEndpoints = new Set(`
   project-index-save project-index-share project-index-forget project-index-query project-index-read
   proactive-approve
   usage-budget-list usage-budget-save usage-budget-delete source-classification source-classification-save source-classification-history work-checkpoints
+  execution-pause-list execution-pause-set
+  operation-receipt-list operation-receipt-decide
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage
@@ -28,7 +30,7 @@ const productEndpoints = new Set(`
   resource-request resource-request-read resource-request-list resource-rotation-read resource-grant resource-revoke
   resource-cancel resource-select-feishu resource-select-github
   memory-list memory-read memory-side-query memory-side-read memory-import-list memory-import-preview memory-import-read
-  memory-import-commit memory-import-cancel memory-import-retry memory-save memory-share memory-forget
+  memory-import-commit memory-import-cancel memory-import-retry memory-save memory-share memory-forget memory-correct memory-undo
   memory-access-read memory-grant memory-proposals memory-decide
   preset-list preset-create preset-preview preset-select preset-apply preset-application-read preset-applications
   preset-preview-read preset-imports preset-import-read

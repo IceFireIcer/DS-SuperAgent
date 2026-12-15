@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import * as core from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
+import { ExecutionPauses } from '../dist/execution-pauses.js'
+import { OperationPolicy } from '../dist/operation-policy.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function disposeAll(disposers, message) {
@@ -51,6 +53,204 @@ async function runtimeFixture(t, source, versioned = false, deliveryOptions = {}
   const drain = async (count = 8) => { for (let index = 0; index < count; index++) await engine.effects.drain() }
   return { engine, storage, drain, versioned }
 }
+
+async function githubOutbox(t, beforeDispatch, effectsOptions = {}) {
+  const directory = await mkdtemp(join(tmpdir(), '.dsh-test-outbox-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const instanceId = 'private'
+  const sourceInstanceId = 'github:acme/repo'
+  const posts = []
+  const transport = {
+    getActor: async () => 'maintainer',
+    getTarget: async ({ objectId }) => {
+      const number = Number(objectId.split(':')[1])
+      return { number, url: `https://github.com/acme/repo/issues/${number}` }
+    },
+    listComments: async ({ number }) => {
+      await beforeDispatch(number, storage)
+      return { items: [], hasMore: false }
+    },
+    createComment: async ({ number, body }) => {
+      posts.push(number)
+      const id = String(posts.length)
+      return { id, body, authorId: 'maintainer', url: `https://github.com/acme/repo/issues/${number}#issuecomment-${id}` }
+    },
+  }
+  const channel = new core.GitHubDeliveryChannel(transport, { storage, instanceId,
+    sources: [{ sourceInstanceId, host: 'github.com', owner: 'acme', repo: 'repo', actorId: 'maintainer' }] })
+  const engine = new core.Engine(storage, instanceId, { kind: 'github', sourceInstanceId, actorId: 'alice', allowedActorIds: ['alice'],
+    allowedThreadPrefixes: [`${sourceInstanceId}#`], versionOrder: 'sequence' }, effectsOptions, undefined, [], {}, {}, {}, { channel })
+  t.after(() => disposeAll([() => engine.effects.stop(), () => engine.shutdown(), () => storage.close(),
+    () => rm(directory, { recursive: true, force: true })], 'Outbox fixture cleanup failed.'))
+  const accept = async number => {
+    const threadId = `${sourceInstanceId}#${number}`
+    const objectId = `issue:${number}`
+    const event = await engine.receiveSource({ commandId: `receive-${number}`, threadId, objectId, type: 'created',
+      version: '1', text: 'Verify this report.', authorId: 'alice', authorKind: 'human', addressing: 'direct' })
+    const accepted = await engine.acceptSource({ commandId: `accept-${number}`, objectId, threadId, expectedEventId: event.eventId })
+    return accepted.ticketId
+  }
+  const policy = new OperationPolicy(storage, instanceId)
+  const receipts = async ticketId => (await policy.dispatch('operation-receipt-list', { instanceId, ticketId })).receipts
+  return { engine, accept, posts, receipts, storage, transport }
+}
+
+test('manual GitHub inspection can recover a lost receipt after automatic checks run out without another POST', async t => {
+  let now = 100
+  let scans = 0
+  const { engine, accept, posts, receipts, transport } = await githubOutbox(t, () => { scans++ },
+    { now: () => now, maxAttempts: 1, retryDelayMs: 1 })
+  const create = transport.createComment
+  let posted
+  transport.createComment = async request => {
+    posted = await create(request)
+    throw new Error('Lost the response after GitHub accepted the comment.')
+  }
+  const ticketId = await accept(47)
+  const { effects } = engine
+  await effects.drain()
+  now += 10
+  await effects.drain()
+  now += 10
+  await effects.drain()
+  const [delivery] = await engine.getTicketDeliveries(ticketId)
+  const { effectId, effectGeneration } = delivery
+  const queued = async () => (await effects.listByScope(ticketId)).find(effect => effect.id === effectId)
+  const exhausted = await queued()
+  assert.deepEqual([delivery.state, exhausted.attempts, exhausted.reconcileAttempts, scans], ['unknown', 2, 1, 2])
+  assert.equal(await effects.reconcile(effectId, effectGeneration), false)
+  assert.equal(await effects.reconcile(effectId, 'stale', { inspectOnly: true }), false)
+  assert.equal(scans, 2)
+  const inspect = () => effects.reconcile(effectId, effectGeneration, { inspectOnly: true })
+  assert.equal(await inspect(), false)
+  assert.equal(scans, 3)
+  const unresolved = await queued()
+  assert.deepEqual([unresolved.state, unresolved.attempts, unresolved.reconcileAttempts, unresolved.availableAt],
+    ['unknown', 2, 1, exhausted.availableAt])
+  assert.equal((await receipts(ticketId))[0].state, 'unknown')
+  let concurrent
+  transport.listComments = async () => {
+    if (++scans === 4) concurrent = await inspect()
+    return { items: [posted], hasMore: false }
+  }
+  assert.equal(await inspect(), true)
+  assert.equal(concurrent, false)
+  assert.equal(await inspect(), false)
+  assert.equal(scans, 4)
+  const [sent] = await engine.getTicketDeliveries(ticketId)
+  assert.deepEqual([sent.state, sent.attempts, sent.platformReceipt], ['sent', 2, { messageId: posted.id, url: posted.url }])
+  const [record] = await receipts(ticketId)
+  assert.deepEqual([record.state, record.attempts, record.externalReceipt.messageId], ['applied', 1, posted.id])
+  assert.deepEqual(posts, [47])
+})
+
+test('inspection cannot run a pending send or schedule one from a negative lookup', async t => {
+  const { engine, accept } = await githubOutbox(t, () => {}, { now: () => 100 })
+  const { effects } = engine
+  let sends = 0
+  const lookups = []
+  effects.configure({ outbox: {
+    execute: async () => ++sends === 1 ? { type: 'transient', reason: 'Preflight failed.' } : { type: 'unknown', reason: 'Response lost.' },
+    reconcile: async (_effect, context) => {
+      lookups.push([context.inspectOnly, context.idempotencyKey])
+      return { type: 'not-applied', reason: 'Not found.' }
+    },
+  } })
+  const ticketId = await accept(48)
+  await effects.drain()
+  const [{ effectId, effectGeneration }] = await engine.getTicketDeliveries(ticketId)
+  const check = options => effects.reconcile(effectId, effectGeneration, options)
+  assert.equal(await check({ inspectOnly: true, allowPending: true }), false)
+  assert.equal(sends, 1)
+  assert.equal(await check({ allowPending: true }), false)
+  assert.equal(sends, 2)
+  assert.equal(await check({ inspectOnly: true }), false)
+  assert.deepEqual(lookups, [[true, JSON.stringify([effectId, effectGeneration])]])
+  const [delivery] = await engine.getTicketDeliveries(ticketId)
+  assert.deepEqual([delivery.state, delivery.attempts, sends], ['unknown', 2, 2])
+})
+
+test('outbox revalidates the immutable delivery after GitHub preflight and lets an independent Ticket send', async t => {
+  let original
+  const { engine, accept, posts, receipts } = await githubOutbox(t, async (number, storage) => {
+    if (number !== 42) return
+    await storage.transaction('private', async tx => {
+      const current = await tx.get('delivery', original.id)
+      await tx.replace('delivery', original.id, { ...current, text: 'Replaced after validation.' })
+    })
+  })
+  const changed = await accept(42)
+  original = (await engine.getTicketDeliveries(changed))[0]
+  const independent = await accept(43)
+  await engine.effects.drain()
+  const [stale] = await engine.getTicketDeliveries(changed)
+  assert.deepEqual([stale.state, stale.reason], ['dropped', 'DELIVERY_STALE'])
+  assert.equal((await receipts(changed))[0].attempts, 0)
+  assert.equal((await engine.getTicketDeliveries(independent))[0].state, 'sent')
+  assert.deepEqual(posts, [43])
+})
+
+test('a work pause during GitHub preflight defers the send without consuming a dispatch attempt', async t => {
+  let ticketId
+  let paused = false
+  const pause = (storage, value, revision) => new ExecutionPauses(storage, 'private').dispatch('execution-pause-set', {
+    instanceId: 'private', commandId: `pause-${revision}`, scope: 'work', targetId: ticketId, expectedRevision: revision, paused: value,
+  })
+  const { engine, accept, posts, storage, receipts } = await githubOutbox(t, async (_number, database) => {
+    if (!paused) {
+      await pause(database, true, 0)
+      paused = true
+    }
+  })
+  ticketId = await accept(44)
+  await engine.effects.drain()
+  const [held] = await engine.getTicketDeliveries(ticketId)
+  assert.deepEqual([held.state, held.attempts], ['pending', 0])
+  assert.equal((await receipts(ticketId))[0].attempts, 0)
+  assert.deepEqual(posts, [])
+  await pause(storage, false, 1)
+  await engine.effects.drain()
+  assert.deepEqual(posts, [44])
+  assert.equal((await receipts(ticketId))[0].attempts, 1)
+  assert.equal((await engine.getTicketDeliveries(ticketId))[0].state, 'sent')
+})
+
+test('a persisted stop during GitHub preflight prevents dispatch and survives later outbox drains', async t => {
+  let ticketId
+  const constraint = { kind: 'stopped', stopId: 'stop-before-post', reason: 'Stop this work.' }
+  const { engine, accept, posts, storage, receipts } = await githubOutbox(t, async (_number, database) => {
+    await database.transaction('private', async tx => {
+      const ticket = await tx.get('ticket', ticketId)
+      await tx.replace('ticket', ticketId, { ...ticket, constraint })
+    })
+  })
+  ticketId = await accept(45)
+  await engine.effects.drain()
+  await engine.effects.drain()
+  const [delivery] = await engine.getTicketDeliveries(ticketId)
+  assert.deepEqual([delivery.state, delivery.reason], ['dropped', 'TICKET_STOPPED'])
+  const [receipt] = await receipts(ticketId)
+  assert.deepEqual([receipt.state, receipt.attempts], ['not-applied', 0])
+  assert.deepEqual(posts, [])
+  const stopped = await storage.transaction('private', tx => tx.get('ticket', ticketId))
+  assert.deepEqual(stopped.constraint, constraint)
+})
+
+test('a second answer cannot reuse a sent GitHub receipt for different content', async t => {
+  const { engine, accept, posts } = await githubOutbox(t, async () => {})
+  const ticketId = await accept(46)
+  const question = await engine.receiveSource({ commandId: 'follow-up', threadId: 'github:acme/repo#46',
+    objectId: 'issue:46:comment:47', type: 'created', version: '1', text: 'What changed?',
+    authorId: 'alice', authorKind: 'human', addressing: 'direct' })
+  const answer = { ticketId, questionEventId: question.eventId, text: 'The report is ready.', fact: 'Verified the report.' }
+  await engine.queueAnswer({ ...answer, commandId: 'original-answer' })
+  await engine.effects.drain()
+  await assert.rejects(engine.queueAnswer({ ...answer, commandId: 'changed-answer', text: 'A different answer.' }),
+    { code: 'IDENTITY_CONFLICT' })
+  const answers = (await engine.getTicketDeliveries(ticketId)).filter(item => item.purpose === 'answer')
+  assert.deepEqual(answers.map(item => [item.state, item.text, item.platformReceipt?.messageId]), [['sent', answer.text, '2']])
+  assert.deepEqual(posts, [46, 46])
+})
 
 test('an outstanding P/R condition keeps an unowned ready Ticket open without sending Worker text', { timeout: 20000 }, async t => {
   const { engine, drain } = await runtimeFixture(t, { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] })

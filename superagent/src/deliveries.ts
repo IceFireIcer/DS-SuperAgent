@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
+import { canonicalJson } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
-import type { Effect, Effects } from './effects.js'
+import type { Effect, EffectContext, Effects } from './effects.js'
 import { readGitHubDeliveryReceipt } from './github-delivery.js'
 
 export type DeliveryPurpose = 'acknowledgement' | 'answer' | 'result' | 'attention' | 'policy'
@@ -48,11 +49,11 @@ export interface DeliveryView extends Delivery {
   platformReceipt?: { messageId: string; url: string }
 }
 
-export type DeliveryResult = { type: 'success' } | { type: 'transient' | 'permanent' | 'unknown' | 'not-applied'; reason: string }
+export type DeliveryResult = { type: 'success' } | { type: 'transient' | 'permanent' | 'unknown' | 'defer' | 'not-applied'; reason: string }
 
-export interface DeliveryContext {
-  idempotencyKey: string
-  signal: AbortSignal
+export interface DeliveryContext extends EffectContext {
+  /** Run in the same transaction as the adapter's durable dispatch intent. */
+  revalidate?: (tx: AsyncTx) => Promise<void>
 }
 
 export interface DeliveryChannel {
@@ -88,8 +89,19 @@ export class Deliveries {
     }
     const existing = await transaction.get<Delivery>('delivery', delivery.id)
     if (existing) {
-      if (existing.effectId === delivery.effectId && existing.effectGeneration === delivery.effectGeneration
-        && existing.text === delivery.text && JSON.stringify(existing.destination) === JSON.stringify(delivery.destination)) return existing
+      if (existing.ticketId !== delivery.ticketId || existing.purpose !== delivery.purpose) {
+        throw new CoreError('IDENTITY_CONFLICT', 'The delivery ID is already bound to a different Ticket or purpose.')
+      }
+      if (existing.effectId === delivery.effectId && existing.effectGeneration === delivery.effectGeneration) {
+        if (existing.text !== delivery.text || canonicalJson(existing.basis) !== canonicalJson(delivery.basis)) {
+          throw new CoreError('IDENTITY_CONFLICT', 'The delivery content changed under the same Effect generation.')
+        }
+        if (canonicalJson(existing.destination) === canonicalJson(delivery.destination)) return existing
+        // Only the outbox can apply a newly authorized result destination before dispatch.
+        if (delivery.purpose !== 'result' || effect.state !== 'running' || !effect.token) {
+          throw new CoreError('IDENTITY_CONFLICT', 'The original delivery destination changed.')
+        }
+      }
     }
     const key = sequenceKey(delivery.ticketId)
     const sequence = (await transaction.get<number>('delivery-meta', key) ?? 0) + 1
@@ -133,7 +145,7 @@ export class Deliveries {
     const receipt = await this.effects.receiptInTransaction(transaction, delivery.effectId, delivery.effectGeneration)
     const state: DeliveryState = receipt?.delivery ?? 'pending'
     const platform = state === 'sent' && delivery.destination.sourceInstanceId.startsWith('github:')
-      ? await readGitHubDeliveryReceipt(transaction, JSON.stringify([delivery.effectId, delivery.effectGeneration])) : undefined
+      ? await readGitHubDeliveryReceipt(transaction, JSON.stringify([delivery.effectId, delivery.effectGeneration]), delivery) : undefined
     const receiptMatches = platform?.sourceInstanceId === delivery.destination.sourceInstanceId && platform.threadId === delivery.destination.threadId
     return { ...delivery, state, reconcileRequired: state === 'unknown',
       ...(receiptMatches ? { platformReceipt: { messageId: platform.messageId, url: platform.url } } : {}),

@@ -7,6 +7,8 @@ const names = {
   global: 'Global', workspace: 'Workspace', project: 'Project', work: 'Work', operation: 'Operation',
   allow: 'Allow', confirm: 'Confirm', deny: 'Deny', low: 'Low risk', medium: 'Medium risk', high: 'High risk',
   pending: 'Awaiting approval', approved: 'Approved', denied: 'Declined', revoked: 'Revoked', used: 'Used', blocked: 'Blocked',
+  'not-applied': 'Not executed', running: 'Running', unknown: 'Needs verification', applied: 'Executed',
+  hold: 'On hold', recheck: 'Recheck requested', stop: 'Stop requested',
 }
 const name = key => t(names[key] ?? key)
 const summary = item => `${item.capability} / ${item.resource} / ${item.action}`
@@ -100,6 +102,34 @@ function ApprovalRow({ approval, busy, save }) {
       submit: () => save('operation-approval-revoke', { approvalId: approval.id }) }) : null)
 }
 
+function ReceiptRow({ receipt, busy, save }) {
+  const { operationId, request, revision, state, decision, externalReceipt } = receipt
+  const unresolved = state === 'unknown'
+  const decide = value => save('operation-receipt-decide', { operationId, expectedRevision: revision, decision: value })
+  const items = [
+    { label: t('Operation'), value: operationId }, { label: t('Ticket'), value: receipt.ticketId },
+    { label: t('Project'), value: request.projectId }, { label: t('Work'), value: request.workItemId },
+    { label: t('Generation'), value: receipt.generation }, { label: t('Attempts'), value: String(receipt.attempts) },
+    { label: t('Approval'), value: receipt.approvalId }, { label: t('Operation policies'), value: receipt.ruleIds?.join(', ') },
+    { label: t('Parameter digest'), value: receipt.parameterDigest, mono: true },
+    { label: t('Comment ID'), value: externalReceipt?.messageId }, { label: t('Job ID'), value: receipt.jobId },
+    { label: t('Receipt digest'), value: externalReceipt?.digest, mono: true },
+  ].filter(item => item.value)
+  return h('div', null,
+    h('details', { open: unresolved },
+      h('summary', null, h('strong', null, summary(request)), receipt.targetId ? ` · ${receipt.targetId} ` : ' ',
+        h(StatusChip, { tone: unresolved ? 'warn' : state === 'applied' ? 'success' : 'neutral' },
+          externalReceipt?.outcome === 'cancelled' ? t('Cancelled') : name(state)),
+        decision && (unresolved || decision === 'stop') ? h(StatusChip, { tone: decision === 'stop' ? 'danger' : 'neutral' }, name(decision)) : null),
+      h(DetailList, { items })),
+    unresolved && decision !== 'stop' ? h('div', { className: 'bt-ps-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => decide('recheck') }, t('Check again')),
+      decision !== 'hold' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+        onClick: () => decide('hold') }, t('Keep paused')) : null,
+      h(Confirmation, { label: receipt.ticketId ? t('Stop work') : t('Stop'), confirm: t('Confirm stop'), busy,
+        submit: () => decide('stop') })) : null)
+}
+
 function PolicySettings({ instanceId, call }) {
   const [data, setData] = useState(null)
   const [editor, setEditor] = useState(null)
@@ -134,7 +164,10 @@ function PolicySettings({ instanceId, call }) {
   const notice = error ? h(InlineNotice, { tone: 'danger', action: retry }, hostText(error.message ?? String(error))) : null
   if (!data) return notice ?? h(InlineNotice, { tone: 'neutral' }, t('Loading…'))
   const approvals = data.approvals ?? []
+  const receipts = data.receipts ?? []
   return h('div', { className: 'bt-ps-content bt-operation-policy' }, notice,
+    receipts.length ? h(SectionCard, { title: t('Operation receipts') },
+      receipts.map(receipt => h(ReceiptRow, { key: receipt.operationId, receipt, busy: busy || !!editor, save }))) : null,
     h(SectionCard, { title: t('Operation requests'), description: t('Review the operation and its rules. After approval, retry the same operation to apply the decision.') },
       approvals.length ? approvals.map(approval => h(ApprovalRow, { key: approval.id, approval, busy: busy || !!editor, save }))
         : h(EmptyState, { title: t('No operation requests.') }),

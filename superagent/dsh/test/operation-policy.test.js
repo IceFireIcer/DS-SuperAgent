@@ -132,3 +132,56 @@ test('pending operations are decided and revoked by exact ID, with policy denial
   assert.match(document.querySelector('[role=alert]').textContent, /Access denied/u)
   assert.doesNotMatch(document.body.textContent, /project-a|owner\/repo|digest-1/u)
 })
+
+test('receipt decisions carry the displayed revision, retry the same command and require confirmation to stop', async t => {
+  const mutations = []
+  let receipt = { operationId: 'comment-42', ticketId: 'ticket-a', request: { ...request, params: { body: 'Private draft' } },
+    revision: 3, attempts: 1, state: 'unknown', targetId: 'owner/repo#42', ruleIds: ['outbound-rule'], approvalId: 'approval-a',
+    parameterDigest: 'digest-a', generation: 'generation-a' }
+  const { document, button, click } = await mount(t, async (endpoint, payload) => {
+    if (endpoint === 'operation-policy-list') return { policies: [], approvals: [], receipts: [receipt] }
+    mutations.push({ endpoint, payload })
+    if (mutations.length === 1) throw new Error('Response unavailable.')
+    receipt = { ...receipt, revision: receipt.revision + 1, decision: payload.decision }
+  })
+  assert.match(document.body.textContent, /Operation receipts.*owner\/repo#42.*Needs verification/u)
+  assert.match(document.body.textContent, /approval-a.*outbound-rule.*digest-a/u)
+  assert.doesNotMatch(document.body.textContent, /Private draft/u)
+  await click('Keep paused')
+  assert.match(document.querySelector('[role=alert]').textContent, /Response unavailable/u)
+  await click('Keep paused')
+  assert.deepEqual(mutations[0], mutations[1])
+  assert.ok(mutations[0].payload.commandId)
+  assert.deepEqual(mutations[0], { endpoint: 'operation-receipt-decide', payload: { instanceId: 'local',
+    commandId: mutations[0].payload.commandId, operationId: 'comment-42', expectedRevision: 3, decision: 'hold' } })
+  assert.match(document.body.textContent, /On hold/u)
+  assert.equal(button('Keep paused'), undefined)
+  await click('Check again')
+  assert.equal(mutations[2].payload.decision, 'recheck')
+  assert.equal(mutations[2].payload.expectedRevision, 4)
+  assert.notEqual(mutations[2].payload.commandId, mutations[1].payload.commandId)
+  assert.match(document.body.textContent, /Recheck requested/u)
+  await click('Stop work')
+  assert.equal(mutations.length, 3)
+  await click('Confirm stop')
+  assert.equal(mutations[3].payload.decision, 'stop')
+  assert.equal(mutations[3].payload.expectedRevision, 5)
+  assert.match(document.body.textContent, /Needs verification.*Stop requested/u)
+  assert.equal(button('Check again'), undefined)
+  assert.equal(button('Stop work'), undefined)
+  receipt = { ...receipt, state: 'applied', externalReceipt: { kind: 'github', messageId: '9721', body: 'Private reply' } }
+  await click('Reload')
+  assert.match(document.body.textContent, /Executed.*Stop requested.*Comment ID9721/u)
+  assert.doesNotMatch(document.body.textContent, /Private reply|Private draft/u)
+  assert.equal(button('Check again'), undefined)
+})
+
+test('known operation states and remote receipts have no recovery actions', async t => {
+  const receipts = ['not-applied', 'running', 'applied'].map((state, index) => ({
+    state, request, operationId: `operation-${index}`, revision: 2, attempts: index ? 1 : 0,
+    ...(state === 'applied' ? { jobId: 'range-a', externalReceipt: { kind: 'remote', outcome: 'exited', jobId: 'range-a' } } : {}),
+  }))
+  const { document, button } = await mount(t, async () => ({ policies: [], approvals: [], receipts }))
+  assert.match(document.body.textContent, /Not executed.*Attempts0.*Running.*Executed.*range-a/u)
+  for (const label of ['Check again', 'Keep paused', 'Stop work']) assert.equal(button(label), undefined)
+})

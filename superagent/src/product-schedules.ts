@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { localToInstant, zoneOffsetMs } from './channels.js'
+import { isExecutionPaused } from './execution-pauses.js'
 import { CoreError, identifier } from './model.js'
-import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
+import { isCurrentSourceEvent, normalizeProactiveIncident, type ProactiveIncident, type SourceEvent } from './source-events.js'
 import type { AsyncTx, Storage } from './storage.js'
 
 export type ScheduleWhen = { kind: 'at'; at: number } | { kind: 'every'; minutes: number }
   | { kind: 'daily'; time: string } | { kind: 'weekly'; time: string; weekdays: number[] }
-export type ScheduleTarget = { kind: 'main' } | { kind: 'proactive' } | { kind: 'work'; workItemId: string; ticketId: string }
+export type ScheduleTarget = { kind: 'main' } | { kind: 'proactive'; incident?: ProactiveIncident } | { kind: 'work'; workItemId: string; ticketId: string }
 export type ScheduleFamily = 'calendar' | 'task'
 export interface ProductSchedule {
   ruleId: string
@@ -63,6 +64,12 @@ interface ScheduleSourceState { enabled: boolean; revision?: number }
 
 function sourceStateIn(tx: AsyncTx, family: ScheduleFamily) {
   return tx.get<ScheduleSourceState>('product-schedule-source', sourceKey(family))
+}
+
+function schedulePaused(tx: AsyncTx, target: ScheduleTarget) {
+  return isExecutionPaused(tx, target.kind === 'work'
+    ? { background: true, workItemId: target.workItemId, ticketId: target.ticketId }
+    : { background: true })
 }
 
 function timeMinutes(time: string): number {
@@ -144,7 +151,9 @@ export async function authorizedScheduleEvent(tx: AsyncTx, event: SourceEvent, a
     || rule.status === 'cancelled' || event.source.kind !== 'schedule' || event.source.actorId !== 'schedule'
     || event.authorKind !== 'system' || event.authorId !== 'schedule' || event.addressing !== 'direct'
     || event.threadId !== `schedule:${ruleId}` || event.objectId !== `occurrence:${event.version.value}`
-    || event.type !== 'created' || event.version.order !== 'sequence' || event.text !== rule.text || !await isCurrentSourceEvent(tx, event)) {
+    || event.type !== 'created' || event.version.order !== 'sequence' || event.text !== rule.text
+    || canonicalJson(event.incident ?? null) !== canonicalJson(rule.target.kind === 'proactive' ? rule.target.incident ?? null : null)
+    || !await isCurrentSourceEvent(tx, event)) {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The scheduled occurrence is no longer authorized for this target.')
   }
   const occurrence = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', occurrenceKey(ruleId, Number(event.version.value)))
@@ -152,6 +161,10 @@ export async function authorizedScheduleEvent(tx: AsyncTx, event: SourceEvent, a
     || occurrence.status === 'cancelled' || occurrence.status === 'missed' || occurrence.eventId && occurrence.eventId !== event.id
     || target === 'proactive' && (occurrence.status === 'blocked' || occurrence.sourceRevision !== (source?.revision ?? 0))) {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The scheduled occurrence is no longer current.')
+  }
+  // A pause can land after claim. Roll back fresh intake, but keep committed source receipts valid.
+  if (!occurrence.eventId && await schedulePaused(tx, rule.target)) {
+    throw new CoreError('EXECUTION_PAUSED', 'This scheduled occurrence is paused.')
   }
   return rule
 }
@@ -206,9 +219,11 @@ export class ProductSchedules {
     try { new Intl.DateTimeFormat('en-US', { timeZone: command.timezone }) }
     catch { throw new CoreError('INVALID_INPUT', 'The schedule timezone is not recognized.') }
     const when = validWhen(command.when)
-    const target = command.target
+    const target = command.target?.kind === 'proactive' && command.target.incident !== undefined
+      ? { ...command.target, incident: normalizeProactiveIncident(command.target.incident) } : command.target
     if (!target || target.kind !== 'main' && target.kind !== 'work' && target.kind !== 'proactive'
-      || target.kind !== 'work' && Object.keys(target).length !== 1
+      || target.kind === 'main' && Object.keys(target).length !== 1
+      || target.kind === 'proactive' && Object.keys(target).some(field => field !== 'kind' && field !== 'incident')
       || target.kind === 'work' && (Object.keys(target).length !== 3 || typeof target.workItemId !== 'string' || typeof target.ticketId !== 'string')) {
       throw new CoreError('INVALID_INPUT', 'Choose Main, proactive rules or one authorized work item.')
     }
@@ -287,11 +302,12 @@ export class ProductSchedules {
         for (const entry of batch.items) {
           if (!entry.id.startsWith(`${occurrencePrefix(rule.ruleId)}:`)) return { ...rule, occurrences }
           let occurrence = entry.value
-          if (occurrence.proactiveRunIds?.length) {
-            const ticketIds: string[] = []
-            for (const runId of occurrence.proactiveRunIds) {
+          if (occurrence.proactiveRunIds?.length || occurrence.eventId && rule.target.kind === 'proactive') {
+            const link = occurrence.eventId && await tx.get<{ ticketId: string }>('proactive-work-source', occurrence.eventId)
+            const ticketIds: string[] = link ? [link.ticketId] : []
+            for (const runId of occurrence.proactiveRunIds ?? []) {
               const work = await tx.get<{ ticketId?: string; eventId: string }>('proactive-work', runId)
-              if (work?.ticketId && work.eventId === occurrence.eventId) ticketIds.push(work.ticketId)
+              if (work?.ticketId && work.eventId === occurrence.eventId && !ticketIds.includes(work.ticketId)) ticketIds.push(work.ticketId)
             }
             if (ticketIds.length) occurrence = { ...occurrence, status: 'delegated', ticketIds }
           }
@@ -335,7 +351,7 @@ export class ProductSchedules {
         const rule = await tx.get<ProductSchedule>('product-schedule', key(item.ruleId))
         if (!rule || rule.status !== 'active' || rule.nextAt === undefined || rule.nextAt > now) return undefined
         const source = await sourceStateIn(tx, familyOf(rule.ruleId))
-        if (source?.enabled === false) return undefined
+        if (source?.enabled === false || await schedulePaused(tx, rule.target)) return undefined
         const latest = latestDue(rule, now)
         if (latest > rule.nextAt) {
           const missed: ScheduledOccurrence = { ruleId: rule.ruleId, dueAt: rule.nextAt, throughAt: latest,
@@ -390,10 +406,12 @@ export class ProductSchedules {
             rule: await tx.get<ProductSchedule>('product-schedule', key(rule.ruleId)),
             source: await tx.get<{ enabled: boolean }>('product-schedule-source', sourceKey(familyOf(rule.ruleId))),
           }))
-          const patch: Partial<ScheduledOccurrence> = latest.rule?.status === 'cancelled'
-            ? { status: 'cancelled', reason: 'SCHEDULE_CANCELLED' }
-            : latest.source?.enabled === false ? { status: 'pending', reason: 'SCHEDULE_SOURCE_CLOSED' }
-              : { status: 'failed', reason: error instanceof CoreError ? error.code : 'DELIVERY_FAILED' }
+          let patch: Partial<ScheduledOccurrence>
+          if (latest.rule?.status === 'cancelled') patch = { status: 'cancelled', reason: 'SCHEDULE_CANCELLED' }
+          else if (error instanceof CoreError && error.code === 'EXECUTION_PAUSED') {
+            patch = { status: 'pending', attempts: occurrence.attempts - 1, reason: error.code }
+          } else if (latest.source?.enabled === false) patch = { status: 'pending', reason: 'SCHEDULE_SOURCE_CLOSED' }
+          else patch = { status: 'failed', reason: error instanceof CoreError ? error.code : 'DELIVERY_FAILED' }
           await this.updateOccurrence(occurrence, patch)
         }
       }
@@ -419,8 +437,10 @@ export class ProductSchedules {
         await tx.replace('product-schedule-occurrence', id, { ...due, status: 'blocked', reason: 'SCHEDULE_SOURCE_CHANGED', updatedAt: now })
         return
       }
+      if (await schedulePaused(tx, current.target)) return
       // A lost Host can retry the same source command after the lease expires.
       const occurrence = { ...due, attempts: due.attempts + 1, leaseUntil: now + 60_000, updatedAt: now }
+      if (occurrence.reason === 'EXECUTION_PAUSED') delete occurrence.reason
       await tx.replace('product-schedule-occurrence', id, occurrence)
       return { current, occurrence }
     })

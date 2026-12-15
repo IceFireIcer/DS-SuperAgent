@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import * as core from '../dist/index.js'
+import { operationForQuestionIn } from '../dist/operation-receipts.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
@@ -370,6 +371,19 @@ test('an unobservable recovered job blocks its Ticket with one evidence question
   conversation = await engine.conversation(receipt.ticketId)
   assert.equal(conversation.attention.id, attentionId)
   assert.equal(conversation.attentionHistory.length, 1)
+  const operation = () => storage.transaction('private', tx => operationForQuestionIn(tx, attentionId))
+  const original = await operation()
+  assert.equal(original.jobId, jobId)
+  await assert.rejects(engine.answerAttention({ commandId: 'invalid-choice', attentionId, text: 'Run it again' }), { code: 'INVALID_INPUT' })
+  const answer = { commandId: 'check-device', attentionId, text: 'Recheck the device' }
+  await engine.answerAttention(answer)
+  const checked = await operation()
+  assert.equal(checked.decision, 'recheck')
+  assert.equal(checked.operationId, original.operationId)
+  assert.equal(checked.state, 'unknown')
+  await engine.answerAttention(answer)
+  assert.equal((await operation()).attempts, 1)
+  assert.equal((await engine.conversation(receipt.ticketId)).jobs.length, 1)
 })
 
 test('a new Host adopts a running device job by its stable identity and can still cancel the original range', { timeout: 90000 }, async context => {

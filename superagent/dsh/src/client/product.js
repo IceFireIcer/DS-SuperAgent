@@ -1,4 +1,5 @@
 import { UsageBudgetSettings } from './usage-budgets.js'
+import { ExecutionPauseSettings } from './execution-pauses.js'
 import { SourceClassificationSettings } from './source-classification.js'
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ProductChatRow } from './product-chat.js'
@@ -2029,13 +2030,15 @@ export function applyProduct(ctx) {
       'built-in-plugins': h(BuiltinPluginSettings, pageProps),
       execution: h(Fragment, null, h(ProductExecutionSettings, { ...pageProps, onChanged: () => { void loadDirectories(binding) } }),
         !viewState.connection?.connected && h(OperationPolicySettings, pageProps),
-        !viewState.connection?.connected && h(UsageBudgetSettings, pageProps)),
+        !viewState.connection?.connected && h(UsageBudgetSettings, pageProps),
+        !viewState.connection?.connected && h(ExecutionPauseSettings, pageProps)),
       calendar: h(ProductScheduleSettings, { ...pageProps, works: viewState.works, onViewWork: viewWork }),
       'scheduled-tasks': h(ProductScheduleSettings, { ...pageProps, onViewWork: viewWork, taskMode: true }),
       preparations: h(ProductProactiveSettings, pageProps),
       presets: snapshot ? h(ProductPresetSettings, { ...pageProps,
         settingsRevision: snapshot.revision, roleSettings: snapshot, onApplied: refreshAfterPreset, onReload: refreshAfterPreset }) : loadingSettings,
-      memory: h(ProductMemorySettings, { ...pageProps, key: binding.instanceId, works: viewState.works }),
+      memory: h(ProductMemorySettings, { ...pageProps, key: binding.instanceId, works: viewState.works,
+        conversations: viewState.conversations, readOnly: Boolean(viewState.connection?.connected) }),
       'browser-resources': h(ProductBrowserSettings, { ...pageProps, works: viewState.works,
         directoryOptions: viewState.directoryOptions, browserBridge: globalThis.dsSuperagentApp?.browser }),
       'browser-plugin': h(ProductBrowserPluginSettings, pageProps),

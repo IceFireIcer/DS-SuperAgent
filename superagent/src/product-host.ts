@@ -1,3 +1,4 @@
+import { ExecutionPauses, executionPauseFields } from './execution-pauses.js'
 import { SourceClassificationSettings, sourceClassificationFields } from './source-classification.js'
 import { UsageBudgets, usageBudgetFields } from './usage-budgets.js'
 import { ContextCompaction } from './context-compaction.js'
@@ -11,7 +12,8 @@ import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { Engine } from './engine.js'
-import { CoreError, identifier } from './model.js'
+import { CoreError, identifier, type Work } from './model.js'
+import type { OperationReceipt } from './operation-receipts.js'
 import { createClientGateway, type ClientGatewayOptions } from './client-gateway.js'
 import type { ClientAccess, ClientCapability, ClientIdentity } from './client-access.js'
 import type { ContextWindowPolicy } from './context-window.js'
@@ -171,7 +173,9 @@ const memoryFields: Record<string, string[]> = {
   'memory-import-commit': ['instanceId', 'commandId', 'batchId', 'selections'],
   'memory-import-cancel': ['instanceId', 'commandId', 'batchId'],
   'memory-import-retry': ['instanceId', 'commandId', 'batchId'],
-  'memory-save': ['instanceId', 'commandId', 'scope', 'text'],
+  'memory-save': ['instanceId', 'commandId', 'scope', 'text', 'expiresAt'],
+  'memory-correct': ['instanceId', 'commandId', 'id', 'expectedRevision', 'text', 'reason', 'expiresAt'],
+  'memory-undo': ['instanceId', 'commandId', 'id', 'expectedRevision'],
   'memory-share': ['instanceId', 'commandId', 'id', 'expectedRevision', 'main', 'workItemIds', 'conversationIds'],
   'memory-forget': ['instanceId', 'commandId', 'id', 'expectedRevision'],
   'memory-access-read': ['instanceId', 'workItemId'],
@@ -666,6 +670,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     await engine.acquireHost({ initializeMain: true })
     workRouter = new ProactiveWork(storage, instanceId, engine, sessions, actorId)
     const extensionStorage = engine.productExtensionStorage()
+    const pauses = new ExecutionPauses(extensionStorage, instanceId)
     const usageBudgets = new UsageBudgets(extensionStorage, instanceId, config.usagePrices)
     await usageBudgets.reconcile(sessions)
     engine.configureUsageBudgets(usageBudgets)
@@ -726,6 +731,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
       ...(imEngine ? [{ kind: 'im' as const, engine: imEngine, sourceInstanceId: imSource }] : []),
     ]
     for (const receiver of receivers) await receiver.engine.configureSourceClassification(auxiliaryModels)
+    const abortProactiveSource = async (sourceId: string) => {
+      for (const target of [engine!, ...receivers.map(receiver => receiver.engine)]) await target.abortProactiveSource(sourceId)
+    }
     const classifications = new SourceClassificationSettings(instanceId, receivers)
     await engine.recoverProactiveRuns()
     await workRouter.recover()
@@ -792,6 +800,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
         const indexEndpoint = Object.hasOwn(projectIndexFields, endpoint) ? endpoint as keyof typeof projectIndexFields : undefined
         const workspaceEndpoint = Object.hasOwn(workspaceFields, endpoint) ? endpoint as keyof typeof workspaceFields : undefined
+        const pauseEndpoint = Object.hasOwn(executionPauseFields, endpoint) ? endpoint as keyof typeof executionPauseFields : undefined
         const budgetEndpoint = Object.hasOwn(usageBudgetFields, endpoint) ? endpoint as keyof typeof usageBudgetFields : undefined
         const classificationEndpoint = Object.hasOwn(sourceClassificationFields, endpoint) ? endpoint as keyof typeof sourceClassificationFields : undefined
         const auxiliaryEndpoint = Object.hasOwn(auxiliaryFields, endpoint) ? endpoint as keyof typeof auxiliaryFields : undefined
@@ -803,6 +812,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const fields: readonly string[] | undefined = (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
           ?? (indexEndpoint ? projectIndexFields[indexEndpoint] : undefined)
           ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
+          ?? (pauseEndpoint ? executionPauseFields[pauseEndpoint] : undefined)
           ?? (budgetEndpoint ? usageBudgetFields[budgetEndpoint] : undefined)
           ?? (classificationEndpoint ? sourceClassificationFields[classificationEndpoint] : undefined)
           ?? (endpoint === 'work-checkpoints' ? ['instanceId', 'ticketId', 'limit', 'cursor'] : undefined)
@@ -925,16 +935,42 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Credential and MCP settings require the local authorized product settings.')
         }
-        if (operationEndpoint || auxiliaryEndpoint || classificationEndpoint || budgetEndpoint || endpoint === 'work-checkpoints') {
+        if (operationEndpoint || auxiliaryEndpoint || classificationEndpoint || budgetEndpoint || pauseEndpoint || endpoint === 'work-checkpoints') {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'These settings require the local authorized product window.')
           await engine!.assertProductAdmission()
           if (classificationEndpoint) return classifications.dispatch(classificationEndpoint, payload)
           if (budgetEndpoint) return usageBudgets.dispatch(budgetEndpoint, payload)
+          if (pauseEndpoint) {
+            const result = await pauses.dispatch(pauseEndpoint, payload)
+            if (pauseEndpoint === 'execution-pause-set' && payload.paused === false) {
+              for (const target of [engine!, ...receivers.map(receiver => receiver.engine)]) {
+                target.effects.wake()
+                void target.reconcileProactiveCandidates().catch(() => { /* Recovery also scans retained candidates. */ })
+                void target.drainClassifications().catch(() => { /* The queue is durable. */ })
+              }
+              void engine!.tickSchedules().catch(() => { /* The scheduler retries due occurrences. */ })
+            }
+            return result
+          }
           if (endpoint === 'work-checkpoints') return engine!.getWorkCheckpoints(payload.ticketId as string, {
             ...(payload.limit !== undefined ? { limit: payload.limit as number } : {}),
             ...(payload.cursor !== undefined ? { cursor: payload.cursor as string } : {}),
           })
-          return operationEndpoint ? operations.dispatch(operationEndpoint, payload) : auxiliaryModels.dispatch(endpoint, payload)
+          if (!operationEndpoint) return auxiliaryModels.dispatch(endpoint, payload)
+          const result = await operations.dispatch(operationEndpoint, payload)
+          if (operationEndpoint === 'operation-receipt-decide') {
+            const receipt = result as OperationReceipt
+            if (receipt.ticketId) {
+              const sourceId = await storage.transaction(instanceId, async tx => {
+                const ticket = await tx.get<Work['ticket']>('ticket', receipt.ticketId!)
+                const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+                return trigger?.source.sourceInstanceId
+              })
+              const owner = receivers.find(receiver => receiver.sourceInstanceId === sourceId)?.engine ?? engine!
+              await owner.applyOperationDecision(receipt)
+            }
+          }
+          return result
         }
         if (indexEndpoint) {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Project index management requires the local authorized product window.')
@@ -1096,7 +1132,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'memory-import-retry') return engine!.retryProductMemoryImport({ instanceId,
           commandId, batchId: payload.batchId as string })
         if (endpoint === 'memory-save') return engine!.saveProductMemory({ instanceId, commandId,
-          scope: payload.scope as import('./product-memory.js').MemoryScope, text: payload.text as string })
+          scope: payload.scope as import('./product-memory.js').MemoryScope, text: payload.text as string,
+          ...(payload.expiresAt === undefined ? {} : { expiresAt: payload.expiresAt as number }) })
+        if (endpoint === 'memory-correct') return engine!.correctProductMemory({ instanceId, commandId,
+          id: payload.id as string, expectedRevision: payload.expectedRevision as number, text: payload.text as string,
+          ...(payload.reason === undefined ? {} : { reason: payload.reason as string }),
+          ...(payload.expiresAt === undefined ? {} : { expiresAt: payload.expiresAt as number | null }) })
+        if (endpoint === 'memory-undo') return engine!.undoProductMemory({ instanceId, commandId,
+          id: payload.id as string, expectedRevision: payload.expectedRevision as number })
         if (endpoint === 'memory-share') return engine!.shareProductMemory({ instanceId, commandId,
           id: payload.id as string, expectedRevision: payload.expectedRevision as number,
           main: payload.main as boolean, workItemIds: payload.workItemIds as string[],
@@ -1139,7 +1182,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           const run = await engine!.getProactiveRun(payload.runId as string)
           if (!run) return null
           const work = await workRouter!.view(run, { detail: true })
-          return { ...run, ...(work ? { work } : {}) }
+          const incident = !client && run.incidentId && run.sourceInstanceId ? await engine!.getProactiveIncident(run.id) : undefined
+          return { ...run, ...(work ? { work } : {}), ...(incident ? { incident } : {}) }
         }
         if (endpoint === 'proactive-artifact') return engine!.readProactiveArtifact(payload.runId as string,
           payload.path as string, payload.offset as number | undefined, payload.maxBytes as number | undefined)
@@ -1361,12 +1405,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
             throw new CoreError('UNAVAILABLE', 'No Feishu source is configured for this product Host.')
           }
           if (endpoint === 'feishu-start' && !['setup', 'polling'].includes(feishuRuntime.health().state)) {
-            feishuEngine?.abortProactiveRuns()
+            await abortProactiveSource(feishuRuntime.sourceBinding.sourceInstanceId)
             await feishuRuntime.stop()
             await feishuRuntime.start()
           }
           if (endpoint === 'feishu-stop') {
-            feishuEngine?.abortProactiveRuns(); await feishuEngine?.discardProactiveCandidates(); await feishuRuntime.stop()
+            await abortProactiveSource(feishuRuntime.sourceBinding.sourceInstanceId)
+            await feishuEngine?.discardProactiveCandidates()
+            await feishuRuntime.stop()
             await workRouter!.stopInvalid('The Feishu source was stopped.', feishuRuntime.sourceBinding.sourceInstanceId)
           }
           return { configured: true, sourceInstanceId: feishuRuntime.sourceBinding.sourceInstanceId,
@@ -1387,9 +1433,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
             await githubRuntime.start()
           }
           if (endpoint === 'github-stop') {
-            githubEngine?.abortProactiveRuns()
+            await abortProactiveSource(githubRuntime.sourceBinding.sourceInstanceId)
             await githubRuntime.stop()
-            githubEngine?.abortProactiveRuns()
+            await abortProactiveSource(githubRuntime.sourceBinding.sourceInstanceId)
             await githubEngine?.discardProactiveCandidates()
             await workRouter!.stopInvalid('The GitHub source was stopped.', githubRuntime.sourceBinding.sourceInstanceId)
           }

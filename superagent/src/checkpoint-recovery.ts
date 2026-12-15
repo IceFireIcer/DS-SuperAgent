@@ -1,3 +1,4 @@
+import { operationBlockedIn } from './operation-receipts.js'
 import { createHash } from 'node:crypto'
 import type { Attention } from './attention.js'
 import type { BrowserOperation } from './browser-resources.js'
@@ -116,7 +117,7 @@ async function unknownEffect(tx: AsyncTx, ticketId: string, options: CheckpointR
 
 async function unconfirmedOperation(tx: AsyncTx, ticketId: string, checkpoint: WorkCheckpoint | undefined, options: CheckpointRecoveryOptions) {
   if (await unknownEffect(tx, ticketId, options)) return true
-  if (await mcpBlockIn(tx, ticketId)) return true
+  if (await mcpBlockIn(tx, ticketId) || await operationBlockedIn(tx, ticketId)) return true
   for (const operationId of checkpoint?.externalOperationIds ?? []) {
     const receipt = await tx.get<{ state: string }>('operation-policy', `execution:${operationId}`)
     if (receipt?.state !== 'succeeded') return true

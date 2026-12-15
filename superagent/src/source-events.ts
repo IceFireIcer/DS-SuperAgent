@@ -6,6 +6,38 @@ import { ignoredSourceIntake, type IntakeFact, type SourceIntake } from './sourc
 import type { AsyncTx, Storage } from './storage.js'
 
 export interface SourceObjectRef { threadId: string; objectId: string }
+/** The adapter supplies a stable failure signature and the exact audience allowed to share it. */
+export interface ProactiveIncident {
+  repository: string
+  commit: string
+  check: string
+  failure: string
+  visibility: string
+  target?: string
+  authority?: string
+  executionScope?: string
+}
+
+export function normalizeProactiveIncident(value: unknown): ProactiveIncident {
+  const fields = ['repository', 'commit', 'check', 'failure', 'visibility', 'target', 'authority', 'executionScope']
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !fields.includes(key))) {
+    throw new CoreError('INVALID_INPUT', 'Provide a bounded, structured check failure.')
+  }
+  const input = value as ProactiveIncident
+  for (const field of ['repository', 'commit', 'check', 'failure', 'visibility'] as const) identifier(input[field], field)
+  for (const field of ['target', 'authority', 'executionScope'] as const) {
+    if (input[field] !== undefined) identifier(input[field], field)
+  }
+  if (!/^[a-z0-9-]{1,100}\/[a-z0-9_.-]{1,100}$/iu.test(input.repository) || /\/\.{1,2}$/u.test(input.repository)
+    || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(input.commit)) {
+    throw new CoreError('INVALID_INPUT', 'A check failure needs an owner/repository and a full commit hash.')
+  }
+  return { repository: input.repository.toLowerCase(), commit: input.commit.toLowerCase(), check: input.check.trim(),
+    failure: input.failure.trim(), visibility: input.visibility,
+    ...(input.target ? { target: input.target } : {}), ...(input.authority ? { authority: input.authority } : {}),
+    ...(input.executionScope ? { executionScope: input.executionScope } : {}) }
+}
+
 export interface AcceptSourceRequest extends SourceObjectRef {
   commandId: string
   expectedEventId: string
@@ -24,6 +56,7 @@ export interface ReceiveSourceEvent extends SourceObjectRef {
   authorId?: string
   authorKind?: IntakeActorKind
   addressing?: IntakeAddressing
+  incident?: ProactiveIncident
 }
 export interface SourceEvent extends SourceObjectRef {
   id: string
@@ -39,6 +72,7 @@ export interface SourceEvent extends SourceObjectRef {
   authorKind: IntakeActorKind
   addressing: IntakeAddressing
   versionVerified?: false
+  incident?: ProactiveIncident
 }
 export interface SourceProjection extends SourceObjectRef {
   id: string
@@ -180,14 +214,26 @@ export class SourceEvents {
       }
       let reason: string | undefined
       let attachments: SourceAttachment[] | undefined
+      let incident: ProactiveIncident | undefined
       try {
-        if (Object.keys(input).some(key => !['commandId', 'threadId', 'objectId', 'type', 'version', 'text', 'attachmentIds', 'environmentId', 'deletionEvidence', 'authorId', 'authorKind', 'addressing'].includes(key))) throw new CoreError('INVALID_INPUT', 'Source identity comes from the receiving adapter.')
+        if (Object.keys(input).some(key => !['commandId', 'threadId', 'objectId', 'type', 'version', 'text', 'attachmentIds', 'environmentId', 'deletionEvidence', 'authorId', 'authorKind', 'addressing', 'incident'].includes(key))) throw new CoreError('INVALID_INPUT', 'Source identity comes from the receiving adapter.')
         this.key(input)
         this.authorize(input)
         identifier(input.version, 'nativeVersion')
         identifier(authorId, 'authorId')
         if (!['human', 'bot', 'ci', 'system'].includes(authorKind) || !['direct', 'mention', 'ambient'].includes(addressing)) throw new CoreError('INVALID_INPUT', 'Unsupported source actor or addressing kind.')
         if (!['created', 'edited', 'deleted'].includes(input.type)) throw new CoreError('INVALID_INPUT', 'Unsupported native event type.')
+        if (input.incident !== undefined) {
+          incident = normalizeProactiveIncident(input.incident)
+          const trusted = this.kind === 'github' && (authorKind === 'ci' || authorKind === 'bot')
+              && this.sourceInstanceId.toLowerCase() === `github:${incident.repository}`
+            || this.kind === 'feishu' && authorKind === 'bot' && this.sourceInstanceId.startsWith('feishu:')
+            || this.kind === 'schedule' && this.sourceInstanceId.startsWith('schedule:') && this.actorId === 'schedule'
+              && authorKind === 'system' && authorId === 'schedule' && input.type === 'created' && addressing === 'direct'
+          if (!trusted || unverified || input.type === 'deleted' || input.attachmentIds !== undefined) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only a verified source adapter can identify a check failure.')
+          }
+        }
         if (!unverified && this.binding.versionOrder === 'sequence' && !/^(?:0|[1-9][0-9]{0,39})$/u.test(input.version)) throw new CoreError('INVALID_INPUT', 'A native sequence must be a canonical unsigned integer of at most 40 digits.')
         if (input.type === 'deleted') {
           if (input.text !== undefined || input.attachmentIds !== undefined || input.environmentId !== undefined
@@ -228,6 +274,7 @@ export class SourceEvents {
         const fact = { instanceId: this.instanceId, source: this.source(), threadId: input.threadId, objectId: input.objectId, type: input.type, authorId, authorKind, addressing,
           version: { order: unverified ? 'opaque' : this.binding.versionOrder ?? 'opaque', value: input.version },
           ...(unverified ? { versionVerified: false as const } : {}),
+          ...(incident ? { incident } : {}),
           ...(input.text !== undefined ? { text: input.text } : {}), ...(attachments ? { attachments, environmentId: input.environmentId } : {}),
           ...(input.deletionEvidence !== undefined ? { deletionEvidence: input.deletionEvidence } : {}) }
         const eventId = `${objectKey}:${createHash('sha256').update(canonicalJson(fact)).digest('hex')}`
@@ -280,6 +327,7 @@ export class SourceEvents {
         const original = await tx.get<SourceEvent>('source-event', current.eventId)
         if (!original) throw new CoreError('INCOMPLETE_STATE', 'The current projection is missing its immutable event.')
         if (current.state === 'conflict' || original.text !== event.text || original.type !== event.type
+          || canonicalJson(original.incident ?? null) !== canonicalJson(event.incident ?? null)
           || canonicalJson(original.attachments ?? []) !== canonicalJson(event.attachments ?? [])
           || original.source.actorId !== event.source.actorId || original.authorId !== event.authorId
           || original.authorKind !== event.authorKind || original.addressing !== event.addressing) {

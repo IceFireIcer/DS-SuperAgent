@@ -41,12 +41,12 @@ export function ProactiveReview({ runId, instanceId, call, remote = false, canSt
     let live = true
     setRun(null); setArtifact(null)
     const refresh = () => call('proactive-read', { instanceId, runId }).then(value => { if (live) setRun(value) })
-      .catch(failure => { if (live) setError(failure.message) })
+      .catch(failure => { if (live) { setRun(null); setArtifact(null); setWorkArtifact(null); setError(failure.message) } })
     void refresh()
     const timer = setInterval(() => { void refresh() }, 15_000)
     return () => { live = false; clearInterval(timer) }
   }, [runId, instanceId, call])
-  useEffect(() => { setWorkArtifact(null) }, [run?.work?.report?.id])
+  useEffect(() => { setWorkArtifact(null); setArtifact(null) }, [run?.work?.report?.id, run?.sourceInstanceId])
   const readArtifact = async path => {
     setBusy(true); setError('')
     try {
@@ -88,6 +88,14 @@ export function ProactiveReview({ runId, instanceId, call, remote = false, canSt
     h('p', null, `${t(stateText[run.state] ?? run.state)} · ${run.ruleId}`),
     h('p', null, `${t('Source Instance ID')}: ${run.sourceInstanceId} · ${t('Event')}: ${run.eventId}`),
     h('p', null, `${t('Rule version')}: ${run.ruleRevision} · ${t('Model steps')}: ${run.modelSteps ?? t('Unavailable')}`),
+    !remote && run.incident ? h('details', null,
+      h('summary', null, t('Incident evidence'), ' · ', run.incident.evidence.length),
+      h('p', null, run.incident.repository, ' · ', run.incident.commit, ' · ', run.incident.check),
+      h('ul', null, run.incident.evidence.map(item => h('li', { key: item.eventId },
+        h('strong', null, item.sourceInstanceId), ' · ', item.threadId, ' · ', item.objectId,
+        h('p', null, item.text)))),
+      run.incident.related.length ? h('p', null, t('Related checks'), ' · ',
+        run.incident.related.map(item => item.check + ' / ' + item.commit).join(', ')) : null) : null,
     run.summary ? h('p', null, run.summary) : null,
     h(ProactiveApproval, { run, instanceId, call, remote, busy, onApproved: approved => setRun(current => ({ ...current, ...approved })) }),
     run.evidence ? h('p', null, `${t('Evidence')}: ${run.evidence}`) : null,

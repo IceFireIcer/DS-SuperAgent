@@ -42,6 +42,43 @@ test('GitHub source reception advances a durable cursor and keeps repositories i
   assert.throws(() => otherEngine.getSourceObject({ threadId: 'github:acme/repo#1', objectId: 'issue:1' }), { code: 'SOURCE_SCOPE_DENIED' })
 })
 
+test('channels admit structured failure evidence only with explicit native bot identity and a verified revision', async t => {
+  const { engine, storage, source } = await githubFixture(t)
+  const incident = { repository: 'acme/repo', commit: 'a'.repeat(40), check: 'Build',
+    failure: 'failure:check-run:91', visibility: 'github:repo:30:private' }
+  const body = JSON.stringify({ incident })
+  const github = { repo: 'acme/repo', kind: 'ci', action: 'completed', number: 3, authorId: 'checks[bot]',
+    authorKind: 'ci', body, updatedAt: '2026-01-01T00:00:00Z', incident }
+  for (const [index, change] of [{}, { incident: undefined }, { authorKind: undefined }, { authorKind: 'human' },
+    { action: 'created' }].entries()) {
+    const receipt = await source.receive({ ...github, id: String(index + 1), deliveryId: `check-${index}`, cursor: String(index), ...change })
+    assert.equal(receipt.status, 'recorded')
+    const event = await engine.getSourceCandidate({ threadId: 'github:acme/repo#3', objectId: `pr:3:ci:${index + 1}` })
+    assert.deepEqual(event.incident, index === 0 ? incident : undefined)
+  }
+  const wrong = await source.receive({ ...github, deliveryId: 'other', cursor: '6', id: '6',
+    incident: { ...incident, repository: 'other/repo' } })
+  assert.equal(wrong.reason, 'SOURCE_NOT_AUTHORIZED')
+
+  const feishu = new core.Engine(storage, 'private', { kind: 'feishu', sourceInstanceId: 'feishu:tenant:room', actorId: 'agent',
+    allowedActorIds: ['agent'], allowedThreadIds: ['feishu:tenant:room'], versionOrder: 'opaque' })
+  const room = new core.FeishuSource(storage, 'private', feishu, { tenantKey: 'tenant', chatIds: ['room'] })
+  const message = { tenantKey: 'tenant', chatId: 'room', senderId: 'app', senderKind: 'bot', createTime: '100', updateTime: '101',
+    text: body, incident }
+  for (const [index, change] of [{}, { incident: undefined }, { senderKind: 'human' }, { updateTime: undefined },
+    { updateTime: 'unverified' }].entries()) {
+    const receipt = await room.receive({ ...message, messageId: `m${index}`, eventId: `event${index}`, cursor: String(index), ...change })
+    assert.equal(receipt.status, 'recorded')
+    const event = await feishu.getSourceCandidate({ threadId: 'feishu:tenant:room', objectId: `message:m${index}` })
+    assert.deepEqual(event.incident, index === 0 ? incident : undefined)
+  }
+  const recall = await room.receive({ ...message, messageId: 'm0', eventId: 'recall', cursor: '5', deleted: true })
+  assert.equal(recall.status, 'recorded')
+  const deleted = await storage.transaction('private', tx => tx.get('source-event', recall.eventId))
+  assert.equal(deleted.type, 'deleted')
+  assert.equal(deleted.incident, undefined)
+})
+
 test('GitHub source derives a canonical sequence from composite API cursors and keeps the latest edit', async t => {
   const { engine, source } = await githubFixture(t)
   const event = (deliveryId, cursor, overrides = {}) => ({ deliveryId, cursor, repo: 'acme/repo', kind: 'issue', action: 'created', number: 1,
