@@ -15066,7 +15066,7 @@ function AppearanceSettings({ ctx }) {
 // ../package.json
 var package_default = {
   name: "ds-superagent",
-  version: "1.3.6",
+  version: "1.4.0",
   type: "module",
   main: "./dist/index.js",
   description: "DS SuperAgent (ds-superagent): production engine, DSH host and product client",
@@ -15184,7 +15184,9 @@ var package_default = {
   dsh: {
     client: {
       platform: "web",
-      inject: ["@deepseek-ai/dsh-client-ui-session-status"]
+      inject: [
+        "@deepseek-ai/dsh-client-ui-session-status"
+      ]
     },
     bundle: {
       patch: "./cordis.patch.yml"
