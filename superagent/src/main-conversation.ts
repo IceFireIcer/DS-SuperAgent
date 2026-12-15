@@ -1559,6 +1559,8 @@ export class MainConversation {
           ...(command.clientId ? { clientId: command.clientId } : {}),
           environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
       }
+      // Once the turn is visible as running, a settings save must apply only to later turns.
+      const prepared = await this.prepare?.(current.mainSessionId, command.workspace)
       await this.updateCommand(key, 'running', undefined, { attempts, run: { attempts, messageId, sessionId: current.mainSessionId,
         generation: state.generation, startedAt: Date.now() } })
       this.turnControllers.set(key, controller)
@@ -1568,7 +1570,6 @@ export class MainConversation {
       // An adopted Session may still be finishing an ordinary DSH turn that began before this
       // conversation became a product Main. Let it settle so two writers never share the Session.
       await this.sessions!.pendingTurn?.(current.mainSessionId)
-      const prepared = await this.prepare?.(current.mainSessionId, command.workspace)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
         ...(command.workspace ? { usageScope: { workspaceId: command.workspace.workspaceId, projectId: command.workspace.projectId } } : {}),
         evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: current.generation > 0,

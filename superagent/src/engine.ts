@@ -3360,8 +3360,8 @@ export class Engine {
     if (!existing) this.environments.push(environment)
   }
 
-  async recordProactiveRouterUse(sessionId: string) {
-    const config = await this.roleConfig.currentView()
+  async recordProactiveRouterUse(sessionId: string, snapshot?: RoleConfigView) {
+    const config = snapshot ?? await this.roleConfig.currentView()
     await this.storage.transaction(this.instanceId, tx => this.roleConfig.recordUse(tx, { sessionId, role: 'router', revision: config.revision,
       ...(config.roles.main ? { main: config.roles.main.model } : {}), router: config.roles.router.model, worker: config.roles.worker.model }))
     return config

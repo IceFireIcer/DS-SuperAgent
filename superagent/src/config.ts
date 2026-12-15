@@ -1,3 +1,4 @@
+import { instructionProblem } from './instruction-history.js'
 import { randomUUID } from 'node:crypto'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -33,7 +34,6 @@ const recentUsePrefix = JSON.stringify(['role-config-use-recent'])
 const recentUseMetaKey = JSON.stringify(['role-config-use-meta'])
 const recentUseKey = (sequence: number) => `${recentUsePrefix}:${String(sequence).padStart(16, '0')}`
 const recentUseLimit = 100
-const allowedPlaceholders = new Set(['goal', 'constraints', 'evidence'])
 const reservedSkills = new Set(['superagent-role', 'superagent-skills'])
 
 function validImage(value: unknown): value is string {
@@ -85,17 +85,8 @@ function validateProfile(profile: RoleProfile, label: string) {
   }
   if (typeof profile.name !== 'string' || !profile.name.trim() || Buffer.byteLength(profile.name) > 128) throw new CoreError('INVALID_CONFIG', `${label} needs a bounded nonempty name.`)
   validateModel(profile.model, label)
-  if (typeof profile.instructions !== 'string' || Buffer.byteLength(profile.instructions) > 16384) throw new CoreError('INVALID_CONFIG', `${label} instructions exceed the 16384-byte budget.`)
-  for (const match of profile.instructions.matchAll(/\{\{([^}]+)\}\}/gu)) {
-    if (!allowedPlaceholders.has(match[1]!)) throw new CoreError('INVALID_CONFIG', `${label} instructions use an unknown placeholder.`)
-  }
-  if (label === 'Router' && profile.instructions.trim() && !profile.instructions.includes('{{goal}}')) {
-    throw new CoreError('INVALID_CONFIG', 'The Router prompt must keep the {{goal}} placeholder.')
-  }
-  if (label === 'Worker' && profile.instructions.trim()
-    && (!profile.instructions.includes('{{goal}}') || !profile.instructions.includes('{{constraints}}'))) {
-    throw new CoreError('INVALID_CONFIG', 'The Worker prompt must keep the {{goal}} and {{constraints}} placeholders.')
-  }
+  const problem = instructionProblem(label, profile.instructions)
+  if (problem) throw new CoreError('INVALID_CONFIG', problem)
   if (!Array.isArray(profile.skills) || profile.skills.length > 20 || new Set(profile.skills).size !== profile.skills.length) {
     throw new CoreError('INVALID_CONFIG', `${label} needs at most 20 distinct skills.`)
   }

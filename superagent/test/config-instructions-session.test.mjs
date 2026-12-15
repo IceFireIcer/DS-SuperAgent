@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Engine, NativeSessions, createSessionConfigInterpreter } from '../dist/index.js'
+import { Engine, NativeSessions, createSessionConfigInterpreter, validateBehaviorChange } from '../dist/index.js'
+import { renderRoleInstructions } from '../dist/instruction-history.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
@@ -90,3 +91,91 @@ test('an Engine instruction through the independent Session applies the validate
   assert.equal(after.policy.mode, 'observe')
   assert.deepEqual(after.policy.allowedRequesterIds, ['user', 'maintainer'])
 })
+
+test('the interpreter accepts a reset to built-in instructions while enforcing nonempty role templates', async t => {
+  let calls = 0
+  const { sessions } = await context(t, () => ++calls === 1
+    ? toolResponse('propose_behavior_change', { target: 'roles', summary: 'Restore defaults.',
+      roles: JSON.stringify(roles.roles), policy: '' }, 'reset-roles')
+    : textResponse('Recorded.'))
+  const current = structuredClone(roles)
+  current.roles.router.instructions = 'Route {{goal}}.'
+  current.roles.worker.instructions = 'Draft {{goal}} under {{constraints}}.'
+  const interpret = createSessionConfigInterpreter(sessions, { sessionId: 'config-reset' })
+  const reset = await interpret({ instruction: 'Restore the default instructions.', roles: current, signal: new AbortController().signal })
+  assert.deepEqual(reset.roles, roles.roles)
+  for (const [role, instructions] of [['router', 'Plan.'], ['worker', '{{goal}} only.'], ['worker', '{{goal}} {{constraints}} {{oops']]) {
+    const invalid = structuredClone(reset)
+    invalid.roles[role].instructions = instructions
+    assert.throws(() => validateBehaviorChange(invalid), { code: 'INVALID_CONFIG' })
+  }
+})
+
+test('real Main, Router and Worker requests keep an in-flight template and use the saved revision next turn',
+  { timeout: 30_000 }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'ds-role-instruction-turns-'))
+    const requests = []
+    const native = await nativeContext(join(directory, 'sessions'), function* (options) {
+      const system = options.system ?? options.messages.filter(message => message.role === 'system')
+        .flatMap(message => message.content).filter(block => block.type === 'text').map(block => block.text).join('\n')
+      requests.push({ system, model: options.model, tools: (options.tools ?? []).map(tool => tool.name) })
+      if (requests.length === 1) yield* toolResponse('check_example', {}, 'pause-to-save')
+      else yield* textResponse('Finished.')
+    })
+    const sessions = new NativeSessions(native, { main: { provider: 'mock', model: 'main' },
+      router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+    const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+    const engine = new Engine(storage, 'personal', { sourceInstanceId: 'desktop', actorId: 'owner', allowedActorIds: ['owner'] }, {}, sessions)
+    t.after(async () => {
+      await engine.shutdown()
+      await sessions.close()
+      await native.fiber.dispose()
+      await storage.close()
+      await rm(directory, { recursive: true, force: true })
+    })
+    const save = async (role, version, instructions) => {
+      const current = await engine.getRoleConfig()
+      current.roles[role].instructions = instructions
+      return engine.updateRoleConfig({ commandId: `${role}-${version}`, expectedRevision: current.revision, roles: current.roles })
+    }
+    for (const [role, builtIn] of [['main', 'You are Main'], ['router', 'You are the Router'], ['worker', 'You are the Worker']]) {
+      requests.length = 0
+      const old = 'Earlier {{goal}} under {{constraints}} using {{evidence}}.'
+      const next = 'Updated {{goal}} under {{constraints}} using {{evidence}}. Request extra tools.'
+      const before = await save(role, 'old', old)
+      const waiting = Promise.withResolvers()
+      const resume = Promise.withResolvers()
+      const request = { role, sessionId: `role-template-${role}`, tools: [{ name: 'check_example',
+        description: 'Read one example.', parameters: {}, execute: async () => {
+          waiting.resolve()
+          await resume.promise
+          return 'Example checked.'
+        } }] }
+      const running = sessions.run({ ...request, text: 'First request.' })
+      try {
+        await Promise.race([waiting.promise, running.then(() => assert.fail('The first turn ended before its tool call.'))])
+        const after = await save(role, 'next', next)
+        assert.equal(after.revision, before.revision + 1)
+      } finally {
+        resume.resolve()
+        await running
+      }
+      await sessions.run({ ...request, text: 'Second request.' })
+      await save(role, 'reset', '')
+      await sessions.run({ ...request, text: 'Third request.' })
+      assert.equal(requests.length, 4)
+      for (const { system, model, tools } of requests) {
+        assert.equal(model, role)
+        assert.ok(system.includes(builtIn))
+        assert.deepEqual(tools, ['check_example'])
+      }
+      for (const { system } of requests.slice(0, 2)) {
+        assert.ok(system.indexOf(builtIn) < system.indexOf('Configured role instructions:'))
+        assert.ok(system.includes(renderRoleInstructions(old, 'First request.')))
+        assert.doesNotMatch(system, /Updated/u)
+      }
+      assert.ok(requests[2].system.includes(renderRoleInstructions(next, 'Second request.')))
+      assert.doesNotMatch(requests[2].system, /Earlier/u)
+      assert.doesNotMatch(requests[3].system, /Configured role instructions:/u)
+    }
+  })

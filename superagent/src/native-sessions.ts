@@ -1,3 +1,4 @@
+import { renderRoleInstructions } from './instruction-history.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
 import type { UsageBudgets, UsageBudgetScope } from './usage-budgets.js'
@@ -480,8 +481,7 @@ export class NativeSessions {
     const cwd = request.cwd ?? (request.role === 'main' ? persisted?.header.cwd ?? this.options.mainCwd : undefined)
     const instructions = request.instructions ?? configured.instructions
     const skills = request.skills ?? configured.skills
-    const renderedInstructions = instructions.replace(/\{\{(goal|constraints|evidence)\}\}/gu, (_match, key: string) =>
-      key === 'goal' ? request.text : key === 'constraints' ? 'current Ticket constraints' : 'the supplied evidence cards')
+    const renderedInstructions = renderRoleInstructions(instructions, request.text)
     const system = (request.role === 'main'
       ? 'You are Main, the user-facing collaborator. Answer and clarify in this continuous conversation. Use only the declared product delegation and query tools. Never claim work was delegated or completed without a durable receipt. Unavailable delegation means no work was started. You cannot edit files, run commands, operate browsers, or manage a Bot team.'
       : request.role === 'router'

@@ -250,6 +250,71 @@ test('Main executes the immutable role revision recorded before a concurrent con
   assert.deepEqual((await engine.getRoleConfigUses(binding.mainSessionId)).sort((left, right) => left.revision - right.revision).map(use => [use.revision, use.main.model]), [[1, 'main'], [2, 'main-next']])
 })
 
+test('Main freezes its instructions before publishing the running turn', { timeout: 20_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), '.dsh-test-main-running-config-'))
+  const prompts = []
+  const native = await nativeContext(join(directory, 'sessions'), function* (request) {
+    prompts.push(request.system ?? request.messages.filter(message => message.role === 'system')
+      .flatMap(message => message.content).filter(block => block.type === 'text').map(block => block.text).join('\n'))
+    yield* textResponse('Done.')
+  })
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const running = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const observed = {
+    transaction: async (id, operation) => {
+      let runningId
+      const result = await storage.transaction(id, tx => operation({ ...tx, replace: async (kind, key, value) => {
+        const replaced = await tx.replace(kind, key, value)
+        if (replaced && kind === 'main-command' && value.status === 'running') runningId = value.messageId
+        return replaced
+      } }))
+      // Pause after commit so the running turn is visible and the settings write can acquire SQLite.
+      if (runningId) {
+        running.resolve(runningId)
+        await resume.promise
+      }
+      return result
+    },
+    reconnect: () => storage.reconnect(), close: () => storage.close(),
+  }
+  const sessions = new NativeSessions(native, structuredClone(routes))
+  const engine = new Engine(observed, 'personal', source, {}, sessions)
+  t.after(async () => {
+    resume.resolve()
+    await engine.shutdown(); await sessions.close(); await native.fiber.dispose(); await storage.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const address = { instanceId: 'personal' }
+  const binding = await engine.openMain(address)
+  const save = (base, commandId, instructions) => engine.updateRoleConfig({ commandId, expectedRevision: base.revision,
+    roles: { ...base.roles, main: { ...base.roles.main, instructions } } })
+  const before = await save(await engine.getRoleConfig(), 'first-template', 'Earlier Main instruction for {{goal}}')
+  const first = engine.sendMainMessage({ ...address, commandId: 'first-input', text: 'First request.' })
+  let after
+  try {
+    const messageId = await Promise.race([running.promise, first.then(() => assert.fail('Main ended before running.'))])
+    const page = await engine.getMainConversation(address)
+    assert.deepEqual(page.activeTurn, { messageId, status: 'running' })
+    assert.equal(prompts.length, 0)
+    after = await save(before, 'second-template', 'Updated Main instruction for {{goal}}')
+    assert.equal(after.revision, before.revision + 1)
+  } finally {
+    resume.resolve()
+    await first
+  }
+  await engine.sendMainMessage({ ...address, commandId: 'second-input', text: 'Second request.' })
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[0], /You are Main[\s\S]*Configured role instructions:\nEarlier Main instruction for First request\./u)
+  assert.doesNotMatch(prompts[0], /Updated Main instruction/u)
+  assert.match(prompts[1], /You are Main[\s\S]*Configured role instructions:\nUpdated Main instruction for Second request\./u)
+  assert.doesNotMatch(prompts[1], /Earlier Main instruction/u)
+  const uses = await engine.getRecentRoleConfigUses()
+  assert.deepEqual(uses.map(use => [use.sessionId, use.role, use.revision]), [
+    [binding.mainSessionId, 'main', after.revision], [binding.mainSessionId, 'main', before.revision],
+  ])
+})
+
 test('Main rejects cross-Instance access and conflicting identities, and unavailable delegation starts no work', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-main-scope-'))
   const native = await nativeContext(join(directory, 'sessions'), function* (request) {
