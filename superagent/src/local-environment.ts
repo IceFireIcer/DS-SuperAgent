@@ -6,7 +6,7 @@ import { FileSystemSkillProvider } from '@deepseek-ai/dsh-skill-filesystem'
 import type { FsTarget } from '@deepseek-ai/dsh-fs'
 import type { SubprocessHandle, SubprocessTerminalHandle } from '@deepseek-ai/dsh-subprocess'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, relative, resolve, matchesGlob, sep, parse } from 'node:path'
 import { CoreError, identifier, type PathGrant, type PathGrantOperation } from './model.js'
@@ -152,6 +152,20 @@ interface BoundPathGrant {
   operations: readonly PathGrantOperation[]
   target: FsTarget
   kind: 'file' | 'directory'
+  identity: string
+}
+
+async function grantIdentity(path: string, kind?: BoundPathGrant['kind']) {
+  const info = await lstat(path, { bigint: true }).catch(error => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+    throw error
+  })
+  if (!info) return
+  if ((!info.isFile() && !info.isDirectory()) || info.ino === 0n
+    || kind === 'file' && !info.isFile() || kind === 'directory' && !info.isDirectory()) {
+    throw new CoreError('PATH_DENIED', 'A path grant needs an identifiable file or directory.')
+  }
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`
 }
 
 async function assertNoSymbolicLinks(fs: Context['fs'], path: string, signal?: AbortSignal) {
@@ -311,16 +325,21 @@ export class LocalEnvironment implements ExecutionEnvironment {
       signal?.throwIfAborted()
       const path = resolve(grant.path)
       await assertNoSymbolicLinks(fs, path, signal)
+      // Losing one optional target must not prevent work in the original directory.
+      const identity = await grantIdentity(path)
+      if (!identity) continue
       const target = await fs.resolve(path, signal ? { signal } : {})
       const actual = fs.processPath(target)
-      if (protectedRoots.some(root => overlaps(actual, root))) {
+      if (protectedRoots.some(root => overlaps(actual, root) || overlaps(root, actual))) {
         throw new CoreError('PATH_DENIED', 'A task path grant cannot include protected personal or product data.')
       }
       const observed = await fs.stat(target, signal)
-      if (observed?.type !== 'file' && observed?.type !== 'directory') {
+      if (!observed) continue
+      if (observed.type !== 'file' && observed.type !== 'directory') {
         throw new CoreError('PATH_DENIED', 'A task path grant must name an existing file or directory.')
       }
-      bound.push({ path: actual, operations: [...grant.operations], target, kind: observed.type })
+      if (await grantIdentity(actual, observed.type) !== identity) continue
+      bound.push({ path: actual, operations: [...grant.operations], target, kind: observed.type, identity })
     }
     return bound
   }
@@ -523,15 +542,17 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
       return target
     }
     if (!absolute) throw new CoreError('PATH_DENIED', 'The path resolves outside the authorized working directory and task path grants.')
-    const grant = this.pathGrantRoots.find(candidate => candidate.kind === 'file'
+    const covering = this.pathGrantRoots.filter(candidate => candidate.kind === 'file'
       ? samePath(candidate.path, actual) : fs.contains(candidate.target, target))
-    if (!grant) throw new CoreError('PATH_DENIED', 'The absolute path is outside the task path grants for this Ticket.')
-    if (!grant.operations.includes(operation)) {
-      throw new CoreError('PERMISSION_DENIED', `The task path grant does not include ${operation} access.`)
-    }
+    if (!covering.length) throw new CoreError('PATH_DENIED', 'The absolute path is outside the task path grants for this Ticket.')
     await assertNoSymbolicLinks(fs, actual, signal)
-    if (protectedPath(relative(grant.path, actual))) throw new CoreError('PATH_DENIED', 'The path resolves to protected granted-directory data.')
-    return target
+    const permitted = covering.filter(grant => grant.operations.includes(operation))
+    if (!permitted.length) throw new CoreError('PERMISSION_DENIED', `The task path grant does not include ${operation} access.`)
+    for (const grant of permitted) {
+      if (protectedPath(relative(grant.path, actual))) throw new CoreError('PATH_DENIED', 'The path resolves to protected granted-directory data.')
+      if (await grantIdentity(grant.path, grant.kind) === grant.identity) return target
+    }
+    throw new CoreError('PATH_DENIED', 'The granted file or directory changed.')
   }
 
   private permission(name: LocalPermission) {
@@ -773,8 +794,19 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
       this.permission('write')
       if (typeof args.text !== 'string' || Buffer.byteLength(args.text) > 65536) throw new CoreError('INVALID_INPUT', 'File writes are limited to 65536 UTF-8 bytes.')
       const target = await this.target(args.path!, signal, 'write')
-      const observed = await this.context.fs.stat(target, signal)
-      await this.context.fs.writeText(target, args.text, observed ? { kind: 'replaceIfVersion', version: observed.version } : { kind: 'createIfAbsent' }, signal)
+      const fs = this.context.fs
+      const observed = await fs.stat(target, signal)
+      const file = !fs.contains(this.root, target) && this.pathGrantRoots.find(grant =>
+        grant.kind === 'file' && samePath(grant.path, fs.processPath(target)))
+      if (file && (!observed || await grantIdentity(file.path, 'file') !== file.identity)) {
+        throw new CoreError('PATH_DENIED', 'The granted file changed before writing.')
+      }
+      await fs.writeText(target, args.text, observed ? { kind: 'replaceIfVersion', version: observed.version } : { kind: 'createIfAbsent' }, signal)
+      // A successful versioned write can atomically replace the file. Only refresh an existing, verified binding.
+      if (file) {
+        const identity = await grantIdentity(file.path, 'file')
+        if (identity) file.identity = identity
+      }
       return { path: args.path!, bytes: Buffer.byteLength(args.text) }
     }
     if (name !== 'glob' && name !== 'grep') throw new CoreError('UNSUPPORTED_CAPABILITY', 'This local tool combination is not enabled.')

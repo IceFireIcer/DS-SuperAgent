@@ -6,7 +6,8 @@ import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './sou
 import { answerSourceQuestion, humanInputDenial, sourceControl, sourceHumanGrant, ticketReceivesSource,
   type HumanGrant, type ImSourceAuthority, type SourceAttentions, type SourceControl } from './source-ownership.js'
 import type { Effect, EffectHandler, EffectRequest, EffectResult } from './effects.js'
-import { mergePathGrants } from './path-grants.js'
+import type { Assignment } from './execution.js'
+import { mergePathGrants, retainedPathGrants } from './path-grants.js'
 
 export interface ThreadSubscription {
   id: string
@@ -508,7 +509,8 @@ export class WorkInputs {
     const ticket = await tx.get<Work['ticket']>('ticket', request.ticketId)
     const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
     if (!ticket || !trigger) throw new CoreError('NOT_FOUND', 'The Attention Ticket trigger is missing.')
-    const current = trigger.pathGrantVersion === request.previousDirectionVersion ? trigger.pathGrants : undefined
+    const assignment = await tx.get<Assignment>('assignment', request.ticketId)
+    const current = retainedPathGrants(trigger, request.previousDirectionVersion, assignment)
     const grants = mergePathGrants(current, request.grants ?? [])
     if (!grants.length) return []
     await this.saveTaskPathGrants(tx, ticket, trigger, grants, request.directionVersion)
@@ -564,7 +566,7 @@ export class WorkInputs {
     if (!trigger) throw new CoreError('INCOMPLETE_STATE', 'The Main follow-up Ticket trigger is missing.')
     const nextDirectionVersion = directionVersion + 1
     if (request.pathGrants?.length) {
-      await this.saveTaskPathGrants(tx, ticket, trigger, mergePathGrants(trigger.pathGrants, request.pathGrants),
+      await this.saveTaskPathGrants(tx, ticket, trigger, mergePathGrants(undefined, request.pathGrants),
         nextDirectionVersion)
     }
     const recoveryDecisionId = previousState === 'ended'

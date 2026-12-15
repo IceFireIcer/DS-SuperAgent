@@ -9,8 +9,8 @@ import type { ProductWorkspaces } from './product-workspaces.js'
 import type { OperationPolicy } from './operation-policy.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { isAbsolute, relative, sep } from 'node:path'
-import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type Work } from './model.js'
+import { isAbsolute } from 'node:path'
+import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type PathGrantOperation, type Work } from './model.js'
 import type { Storage, AsyncTx } from './storage.js'
 import type { Effects, Effect, EffectHandler, EffectResult } from './effects.js'
 import type { NativeSessions, NativeTool } from './native-sessions.js'
@@ -38,7 +38,7 @@ import { environmentHandoffPrompt, handoffCopyBlockers, isEnvironmentHandoffActi
 import { assertHostTakeoverSettled, hostTakeoverKey, isHostTakeoverPending, loadHostTakeover, type HostTakeoverBlocker, type HostTakeoverRecord,
   type HostTakeoverTicket } from './host-takeover.js'
 import { assertReferenceShape, type EnvironmentAssetReference } from './environment-assets.js'
-import { normalizePathGrants } from './path-grants.js'
+import { normalizePathGrants, assertPathGrantIn, bindPathGrantsIn } from './path-grants.js'
 import { clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
   type WorkRouterHandoff, type WorkRouterSessionState } from './work-delegation.js'
 import { readMainSessionReply } from './main-conversation.js'
@@ -1337,35 +1337,6 @@ export class Execution {
     this.computer?.endTurn({ assignmentId: assignment.id, generation: assignment.generation })
   }
 
-  private async currentPathGrants(ticketId: string, trigger: Work['trigger']): Promise<PathGrant[]> {
-    if (!trigger.pathGrants?.length || trigger.pathGrantVersion === undefined) return []
-    const ticket = await this.storage.transaction(this.instanceId, transaction => transaction.get<Work['ticket']>('ticket', ticketId))
-    if (!ticket || ticket.state !== 'open' || (ticket.directionVersion ?? 1) !== trigger.pathGrantVersion) return []
-    return structuredClone(trigger.pathGrants)
-  }
-
-  private async assertTaskPathGrantsCurrent(ticketId: string, trigger: Work['trigger']) {
-    if (!trigger.pathGrants?.length || trigger.pathGrantVersion === undefined) return
-    const ticket = await this.storage.transaction(this.instanceId, transaction => transaction.get<Work['ticket']>('ticket', ticketId))
-    if (!ticket || ticket.state !== 'open' || (ticket.directionVersion ?? 1) !== trigger.pathGrantVersion) {
-      throw new CoreError('PATH_DENIED', 'This task path grant expired when the Ticket direction changed.')
-    }
-  }
-
-  private isExternalPath(path: string | undefined, cwd: string | undefined) {
-    if (!path || !cwd || !isAbsolute(path)) return false
-    const relativePath = relative(cwd, path)
-    return relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)
-  }
-
-  private async assertExternalToolPathCurrent(name: string, args: Record<string, string>,
-    ticketId: string, trigger: Work['trigger'], cwd: string | undefined) {
-    const paths = name === 'run_office' ? [args.input, args.output]
-      : ['read_file', 'write_file', 'glob', 'grep', 'run_command', 'run_shell', 'stage_attachment'].includes(name)
-        ? [args.path] : []
-    if (paths.some(path => this.isExternalPath(path, cwd))) await this.assertTaskPathGrantsCurrent(ticketId, trigger)
-  }
-
   private async runTurn({ ticketId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
     profile, bindings, library, workItemId }: {
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
@@ -1374,6 +1345,25 @@ export class Execution {
     profile: RoleConfigView['roles']['worker']; bindings: WorkerMcpBinding[]
   }) {
     let assignment = initialAssignment
+    const checkPath = async (operation: PathGrantOperation, path?: string) => {
+      if (assignment.environment?.kind === 'local' && path && isAbsolute(path)) {
+        await this.storage.transaction(this.instanceId, tx => assertPathGrantIn(tx, assignment, trigger, operation, path))
+      }
+    }
+    const checkToolPaths = async (name: string, args: Record<string, string>) => {
+      switch (name) {
+        case 'run_office':
+          await checkPath('read', args.input)
+          return checkPath('write', args.output)
+        case 'read_file': return checkPath('read', args.path)
+        case 'write_file':
+        case 'stage_attachment': return checkPath('write', args.path)
+        case 'glob':
+        case 'grep': return checkPath('search', args.path)
+        case 'run_command':
+        case 'run_shell': return checkPath('command', args.path)
+      }
+    }
     const controller = new AbortController()
     const environmentHandoff = cause === 'environment-handoff'
     this.workerControllers.set(ticketId, { assignmentId: assignment.id, controller })
@@ -1409,7 +1399,8 @@ export class Execution {
         if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
         if (!sameEnvironment(assignment.environment, environment)) throw new CoreError('ENVIRONMENT_CHANGED', 'The original Assignment device or working directory must be retained for setup retry.')
         if (assignment.environment) await this.verifyEnvironmentLocation(assignment.environment, environment, trigger.source.actorId)
-        const pathGrants = await this.currentPathGrants(ticketId, trigger)
+        const pathGrants = trigger.pathGrants?.length
+          ? await this.storage.transaction(this.instanceId, tx => bindPathGrantsIn(tx, assignment, trigger)) : []
         bound = await environment.prepare({ instanceId: this.instanceId, actorId: trigger.source.actorId }, controller.signal,
           environment.kind === 'local' && pathGrants.length ? { pathGrants } : undefined)
         await this.storage.transaction(this.instanceId, async transaction => {
@@ -1497,7 +1488,7 @@ export class Execution {
     const environmentTool = async (name: string, args: Record<string, string>, signal: AbortSignal) => {
       await checkProactive()
       try {
-        await this.assertExternalToolPathCurrent(name, args, ticketId, trigger, bound?.cwd)
+        await checkToolPaths(name, args)
       } catch (error) {
         const code = error instanceof CoreError ? error.code : 'ENVIRONMENT_TOOL_FAILED'
         toolFacts.push({ tool: name, outcome: 'failed', output: { code } })
@@ -1749,7 +1740,7 @@ export class Execution {
       name: tool.name, description: tool.description, parameters: tool.parameters,
       execute: authorizedTool(tool.name, async (args: Record<string, string>, signal: AbortSignal) => {
         await checkScope()
-        await this.assertExternalToolPathCurrent(tool.name, args, ticketId, trigger, bound?.cwd)
+        await checkToolPaths(tool.name, args)
         if (tool.name === 'read_asset') await authorizeAssetRead(args)
         const output = await bound!.invoke(tool.name, args, signal)
         if (tool.name === 'read_asset') await authorizeAssetRead(args)
@@ -1762,7 +1753,7 @@ export class Execution {
     const startLocalJob = async (name: string, start: (jobId: string) => Promise<LocalJob>, path?: string) => {
       if (reported) throw new CoreError('REPORT_SEALED', 'Background work is sealed after the ready report.')
       if (askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'Background work is sealed after asking a human question.')
-      if (path && isAbsolute(path) && trigger.pathGrants?.length) await this.assertTaskPathGrantsCurrent(ticketId, trigger)
+      await checkPath('command', path)
       const jobId = randomUUID()
       this.jobs!.reserveLocalStart(jobId)
       let job: LocalJob | undefined
@@ -1883,7 +1874,7 @@ export class Execution {
           if (!purpose || Buffer.byteLength(purpose) > 2048) throw new CoreError('INVALID_INPUT', 'A preview needs a bounded nonempty purpose.')
           const path = args.artifact?.trim() ?? ''
           if (!path) throw new CoreError('INVALID_INPUT', 'A preview needs one bounded artifact path.')
-          if (isAbsolute(path)) await this.assertTaskPathGrantsCurrent(ticketId, trigger)
+          await checkPath('read', path)
           const artifact = await bound!.artifact(path, signal)
           const preview = await this.storage.transaction(this.instanceId, async transaction => {
             const current = await transaction.get<Assignment>('assignment', ticketId)
@@ -2253,7 +2244,7 @@ export class Execution {
             ? 'A ready report needs a successful configured verification command after the last file write.'
             : 'This Environment has no command capability; read or search the written file successfully before the ready report.')
           if ((!readsOnly && !paths.length) || paths.length > 10) throw new CoreError('INVALID_REPORT', 'Provide one to ten newline-separated artifact paths for a file deliverable.')
-          if (paths.some(isAbsolute)) await this.assertTaskPathGrantsCurrent(ticketId, trigger)
+          for (const path of paths) await checkPath('read', path)
           for (const path of paths.filter(path => path.toLowerCase().endsWith('.docx'))) {
             if (!toolFacts.some((fact, index) => index > lastWrite && fact.tool === 'run_office'
               && fact.outcome === 'success' && fact.output.operation === 'check' && fact.output.input === path)) {
