@@ -23,10 +23,17 @@ jobs:
       mobile: 'true'
       app_package: 'true'
       docker: 'true'
-      shards: '[1,2,3,4]'
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
-      - name: Release validation always covers the full matrix
-        run: echo "Release validation runs every scope for a main candidate."
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Plan full Server test shards
+        id: shards
+        run: node scripts/superagent-ci-tests.mjs --plan-full
 
   scan:
     name: Leak scan
@@ -93,15 +100,22 @@ jobs:
           compression-level: 0
 
   superagent-tests:
-    name: Super-agent full · shard ${{ matrix.shard }}
+    name: Super-agent full · ${{ matrix.label }}
     needs: changes
     if: needs.changes.outputs.superagent == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      win1: ${{ steps.server.outputs.win1 }}
+      win2: ${{ steps.server.outputs.win2 }}
+      win3: ${{ steps.server.outputs.win3 }}
+      win4: ${{ steps.server.outputs.win4 }}
+      win5: ${{ steps.server.outputs.win5 }}
+      win6: ${{ steps.server.outputs.win6 }}
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+        include: ${{ fromJSON(needs.changes.outputs.shards) }}
     defaults:
       run:
         shell: bash
@@ -119,15 +133,18 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: superagent
-      - name: Run the Windows Server shard for release validation
-        run: node ../scripts/superagent-ci-tests.mjs --full --test-shard=${{ matrix.shard }}/4
+      - name: Run the assigned Windows Server shard for release validation
+        id: server
+        env:
+          CI_TEST_SHARD: ${{ toJSON(matrix) }}
+        run: node ../scripts/superagent-ci-tests.mjs --full-shard
       - name: Run the product-client shard for release validation
-        run: node --import ./dsh/test/harness-resolve.mjs --test --test-shard=${{ matrix.shard }}/4 "dsh/test/*.test.js"
+        run: node --import ./dsh/test/harness-resolve.mjs --test --test-shard=${{ matrix.index }}/${{ matrix.count }} "dsh/test/*.test.js"
       - name: Save the Super-agent test evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: superagent-tests-${{ matrix.shard }}-${{ github.sha }}
+          name: superagent-tests-${{ matrix.id }}-${{ github.sha }}
           path: superagent/test-results
           retention-days: 14
           if-no-files-found: ignore
@@ -174,10 +191,14 @@ jobs:
           CHECK_RESULT: ${{ needs.superagent-check.result }}
           TEST_RESULT: ${{ needs.superagent-tests.result }}
           PTY_RESULT: ${{ needs.superagent-pty.result }}
+          PLAN: ${{ needs.changes.outputs.shards }}
+          COMPLETED: ${{ toJSON(needs.superagent-tests.outputs) }}
         run: |
           test "$CHECK_RESULT" = success
           test "$TEST_RESULT" = success
           test "$PTY_RESULT" = success
+          jq -en --argjson plan "$PLAN" --argjson completed "$COMPLETED" \
+            '($plan | length > 0) and all($plan[]; .id as $id | $completed[$id] == "passed")'
 
   app:
     name: Desktop app profile
