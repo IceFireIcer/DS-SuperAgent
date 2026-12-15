@@ -308,7 +308,7 @@ test('Main freezes its instructions before publishing the running turn', { timeo
   assert.match(prompts[0], /You are Main[\s\S]*Configured role instructions:\nEarlier Main instruction for First request\./u)
   assert.doesNotMatch(prompts[0], /Updated Main instruction/u)
   assert.match(prompts[1], /You are Main[\s\S]*Configured role instructions:\nUpdated Main instruction for Second request\./u)
-  assert.doesNotMatch(prompts[1], /Earlier Main instruction/u)
+  assert.match(prompts[1], /The following replaces the earlier instructions from superagent-role\.[\s\S]*Configured role instructions:\nUpdated Main instruction for Second request\./u)
   const uses = await engine.getRecentRoleConfigUses()
   assert.deepEqual(uses.map(use => [use.sessionId, use.role, use.revision]), [
     [binding.mainSessionId, 'main', after.revision], [binding.mainSessionId, 'main', before.revision],

@@ -26,6 +26,7 @@
     "test": "node --test --test-concurrency=2 \"test/*.test.mjs\""
   },
   "dependencies": {
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.1",
     "@deepseek-ai/cordis": "4.2.0",
     "@deepseek-ai/cordis-plugin-group": "1.2.0",
     "@deepseek-ai/dsh": "0.3.0-rc.1",
@@ -72,6 +73,7 @@
     "ds-superagent": "file:../superagent",
     "electron-updater": "6.8.10",
     "pnpm": "11.7.0",
+    "zod": "4.6.6",
     "ws": "8.18.3",
     "yaml": "2.9.1"
   },
