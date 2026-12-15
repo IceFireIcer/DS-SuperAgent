@@ -79,7 +79,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
-    "electron": "44.12.2",
+    "electron": "44.11.5",
     "electron-builder": "26.17.0",
     "extract-zip": "2.0.1",
     "papaparse": "5.5.3",
