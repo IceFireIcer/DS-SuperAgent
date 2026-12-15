@@ -607,6 +607,9 @@ export class Engine {
     await this.assertHostAdmission()
     if (this.processingPaused) this.evaluations?.setPaused(true)
     const receipt = await this.sourceEvents.receive(event, async (tx, sourceEvent) => {
+      if (sourceEvent.attachments?.length) {
+        throw new CoreError('ATTACHMENT_SCOPE_AMBIGUOUS', 'Attached source work must enter Main for explicit per-item authorization.')
+      }
       if (this.source.kind === 'github' || this.source.kind === 'feishu' || this.source.kind === 'im') {
         return this.admitSource(tx, sourceEvent)
       }
