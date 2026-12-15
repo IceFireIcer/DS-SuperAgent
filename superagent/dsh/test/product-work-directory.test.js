@@ -39,12 +39,15 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   const draft = document.querySelector('textarea')
   const send = () => document.querySelector('.bt-main-composer button[type="submit"]')
   const shows = root => {
-    assert.equal(sidebar().getAttribute('aria-label'), `Work directory: ${root}`)
-    assert.equal(composer().getAttribute('aria-label'), `Work directory: ${root}`)
+    for (const trigger of [sidebar(), composer()]) {
+      assert.equal(trigger.getAttribute('aria-label'), `Work directory: ${root}`)
+      assert.equal(trigger.getAttribute('aria-description'), root === second.root ? 'Next message only' : null)
+    }
   }
 
   shows(first.root)
   await click(sidebar())
+  assert.equal(menu().querySelector('.bt-model-group').textContent, 'Next message only')
   assert.equal(document.activeElement.getAttribute('aria-checked'), 'true')
   await key(document.activeElement, 'ArrowDown')
   assert.equal(document.activeElement.title, second.root)
@@ -77,6 +80,14 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   await click(sidebar())
   await click(findButton('Choose a folder…', menu()))
   assert.match(nav.querySelector('[role="alert"]').textContent, /not authorized/u)
+  shows(second.root)
+  pickerResult = first.root
+  await click(sidebar())
+  await click(findButton('Choose a folder…', menu()))
+  shows(first.root)
+  assert.deepEqual(directoryRequests, [second.root, '/fixture/denied'])
+  await click(composer())
+  await click(menu().querySelector(`button[title="${second.root}"]`))
   shows(second.root)
 
   const filePicker = document.querySelector('.bt-main-composer input[type="file"]')
@@ -114,6 +125,50 @@ test('Main and both sidebar widths share the directory for the next accepted inp
     { environmentId: second.id, target: 'local-only' }, { environmentId: second.id, target: 'local-only' },
   ])
   assert.equal(sendRequests[0].commandId, sendRequests[1].commandId)
+})
+
+test('the next-message folder can be reset by typing the default even after a late browse response', async context => {
+  const listing = Promise.withResolvers()
+  const { act, click, document, fill, findButton, key, requests } = await mountProduct(context, { responses: {
+    'directory-options': () => ({ default: { environmentId: first.id, root: first.root }, directories: [first, second], picker: 'browse' }),
+    'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [first, second]
+      .map(entry => ({ ...entry, kind: 'local', eligible: true })) }),
+    'directory-list': () => listing.promise,
+    'directory-register': input => input.path === second.root ? second : failure('Unexpected folder registration.'),
+    send: input => ({ messageId: input.commandId, status: 'completed' }),
+  } })
+  const trigger = () => document.querySelector('.bt-main-composer .bt-folder-trigger')
+  const menu = () => document.querySelector('[role="menu"][aria-label="Work directory"]:not([inert])')
+  const send = async text => {
+    await fill(document.querySelector('#main-message'), text)
+    await click(document.querySelector('.bt-main-composer button[type="submit"]'))
+  }
+  const chooseSecond = async () => {
+    await click(trigger())
+    await click(menu().querySelector(`button[title="${second.root}"]`))
+    assert.match(trigger().textContent, /Next message only/u)
+  }
+
+  await send('Work in the default folder.')
+  await chooseSecond()
+  await send('Use the second folder once.')
+  assert.equal(trigger().title, first.root)
+  await chooseSecond()
+  await click(trigger())
+  await click(findButton('Browse folders…', menu()))
+  await click(findButton('Enter a path…', menu()))
+  const field = menu().querySelector('input')
+  await fill(field, first.root)
+  await act(async () => listing.resolve({ path: second.root, entries: [], crumbs: [] }))
+  assert.equal(menu().querySelector('input'), field)
+  await key(field, 'Enter')
+  assert.equal(trigger().title, first.root)
+  await send('Continue in the default folder.')
+  assert.deepEqual(requests.filter(item => item.endpoint === 'send').map(item => item.payload.environmentId),
+    [first.id, second.id, first.id])
+  assert.deepEqual(requests.filter(item => item.endpoint === 'directory-register').map(item => item.payload.path),
+    [second.root, second.root])
+  assert.equal(requests.some(item => item.endpoint === 'directory-default-save'), false)
 })
 
 test('Main can send its first input before an instance default exists', async context => {

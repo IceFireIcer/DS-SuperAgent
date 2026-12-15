@@ -6,27 +6,38 @@ import { mountProduct } from './helpers/mount-product.js'
 const theme = { preference: 'system', fontSizes: { text: 14 } }
 const remotes = { theme: { getTheme: () => theme, overrideTokens: () => () => {} } }
 
+function assertFocused(document, expected) {
+  const active = document.activeElement
+  assert.ok(active === expected,
+    `Expected ${expected?.tagName} ${expected?.className}, got ${active?.tagName} ${active?.className}`)
+}
+
 test('settings shortcuts select their destination and return focus to their launcher', async context => {
   const { act, click, document, findButton, key } = await mountProduct(context, { remotes })
-  const openAndClose = async (open, launcher, group, part) => {
+  const openAndClose = async (open, launcher, group, id) => {
     await click(open)
     const dialog = document.querySelector('[role=dialog]')
     const selected = dialog.querySelector('[aria-current=page]')
     assert.equal(selected.querySelector('.bt-settings-label').textContent, group)
     if (group === 'Models') assert.ok(dialog.querySelector('.bt-provider-settings'), 'Models renders provider settings')
-    assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]')?.textContent ?? part, part)
+    if (id) {
+      const pane = dialog.querySelector(`[data-part="${id}"]`)
+      assert.ok(pane, id)
+      const anchor = dialog.querySelector('.bt-anchor[aria-current=location]')
+      if (anchor) assert.ok(pane.contains(document.getElementById(anchor.getAttribute('aria-controls'))))
+    }
     assert.ok(document.activeElement === selected, 'the selected destination receives focus')
     await key(selected, 'Escape')
     await act(async () => delay(5))
-    assert.equal(document.querySelector('[role=dialog]'), null)
+    assert.ok(document.querySelector('[role=dialog]') === null)
     assert.ok(document.activeElement === launcher, 'focus returns to the launcher')
   }
   const settings = findButton('Settings')
   await openAndClose(settings, settings, 'Overview')
   const account = findButton('Account')
   for (const [label, group, part] of [
-    ['Automation tasks', 'Work', 'Scheduled tasks'], ['Usage', 'Usage', 'Usage'],
-    ['Models and API keys', 'Models', 'Providers'], ['Connectors', 'Connect', 'Connectors'],
+    ['Automation tasks', 'Automation', 'scheduled-tasks'], ['Usage', 'Usage and budgets', 'usage-overview'],
+    ['Models and API keys', 'Models', 'providers'], ['Connectors', 'Connect', 'connectors'],
   ]) {
     await click(account)
     const menu = document.querySelector('[role=menu]')
@@ -34,7 +45,190 @@ test('settings shortcuts select their destination and return focus to their laun
   }
   await click(findButton('Set up a model'))
   const guide = findButton('Open Models settings')
-  await openAndClose(guide, guide, 'Models', 'Providers')
+  await openAndClose(guide, guide, 'Models', 'providers')
+})
+
+test('settings search reaches the saved folder, role model and tool approval in the product', async context => {
+  const folders = [{ id: 'one', root: '/fixture/one', title: 'One' }, { id: 'two', root: '/fixture/two', title: 'Two' }]
+  const alternateModel = 'deepseek-official/alternate'
+  let folder = { environmentId: folders[0].id, root: folders[0].root, revision: 4 }
+  let saved
+  const { act, click, document, fill, findButton, key, requests, window } = await mountProduct(context, { remotes,
+    settings(initial) {
+      if (saved) return saved
+      const provider = initial.providers[0]
+      const extra = { name: 'Alternate', model: 'alternate', ref: alternateModel }
+      saved = { ...initial, providers: [{ ...provider, models: [...provider.models, extra] }] }
+      return saved
+    },
+    responses: {
+      'directory-options': () => ({ default: folder, directories: folders }),
+      'directory-register': ({ path }) => folders.find(entry => entry.root === path),
+      'directory-default-save': ({ environmentId }) => {
+        folder = { environmentId, root: folders.find(entry => entry.id === environmentId).root, revision: folder.revision + 1 }
+        return folder
+      },
+      'workspace-list': () => ({ workspaces: [], projects: [] }),
+      'settings-save': ({ roles }) => {
+        saved = { ...saved, roles, revision: saved.revision + 1 }
+        return saved
+      },
+      'capability-list': () => ({ items: [{ id: 'notes', name: 'Notes', revision: 1, approved: false,
+        definition: { kind: 'skill', instructions: 'Summarize a note.' }, bindings: [] }] }),
+      'capability-resolve': () => ({ statuses: [{ id: 'notes', installed: true, authorized: false, policies: [] }] }),
+      'resource-list': () => ({ items: [] }),
+      'mcp-status': () => ({ configured: false }),
+    },
+  })
+  const launcher = findButton('Settings')
+  await click(launcher)
+  const dialog = document.querySelector('.bt-superagent-settings')
+  const openResult = async (query, section) => {
+    await click(findButton('Search', dialog.querySelector('.bt-settings-rail')))
+    const input = dialog.querySelector('[role=combobox]')
+    await fill(input, query)
+    await key(input, 'Enter')
+    const pane = dialog.querySelector(`[data-part="${section}"]`)
+    assert.ok(pane, query)
+    assertFocused(document, pane)
+    return pane
+  }
+  const select = (field, value) => act(async () => {
+    field.value = value
+    field.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  const general = await openResult('默认工作文件夹', 'general')
+  const picker = general.querySelector('.bt-folder-trigger')
+  assert.equal(picker.getAttribute('aria-label'), `Default work folder: ${folders[0].root}`)
+  assert.equal(picker.title, folders[0].root)
+  await click(picker)
+  await click(document.getElementById(picker.getAttribute('aria-controls')).querySelector('[title="/fixture/two"]'))
+  assert.equal(picker.title, folders[1].root)
+  const change = requests.find(request => request.endpoint === 'directory-default-save').payload
+  assert.equal(change.environmentId, folders[1].id)
+  assert.equal(change.expectedRevision, 4)
+  const workspaces = await openResult('工作空间', 'workspaces')
+  assert.equal(workspaces.querySelector('.bt-folder-trigger').title, folders[1].root)
+  assert.ok(findButton('New workspace', workspaces))
+
+  const roles = await openResult('role model', 'roles')
+  const model = roles.querySelector('select[aria-label="Main model"]')
+  await select(model, alternateModel)
+  assert.equal(roles.querySelector('.bt-set-effective dd').textContent, 'deepseek-official/chat')
+  await click(findButton('Save configuration', roles))
+  assert.equal(roles.querySelector('.bt-set-effective dd').textContent, alternateModel)
+  assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
+
+  const tools = await openResult('工具授权', 'capabilities')
+  await select(tools.querySelector('select[aria-label="Capability"]'), 'notes')
+  assert.ok(findButton('Approve', tools))
+  assert.match(tools.textContent, /Needs approval/u)
+  assert.equal(requests.some(request => request.endpoint === 'capability-approve'), false)
+  await click(dialog.querySelector('[data-group=overview]'))
+  assert.equal(dialog.querySelector('.bt-ov-tile .bt-ov-value').textContent, folders[1].root)
+  assert.equal(dialog.querySelector('.bt-ov-bot-model').textContent, alternateModel)
+  await key(document.activeElement, 'Escape')
+  await act(async () => delay(5))
+  assertFocused(document, launcher)
+})
+
+test('Tab and Shift+Tab move through the default folder path controls and return to the picker at each edge', async context => {
+  const { act, click, document, fill, findButton, window } = await mountProduct(context, { responses: {
+    'workspace-list': () => ({ projects: [], workspaces: [] }),
+  } })
+  const pressTab = async (expected, shiftKey = false) => {
+    const event = new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+    await act(async () => { document.activeElement.dispatchEvent(event) })
+    assertFocused(document, expected)
+    assert.equal(event.defaultPrevented, true, 'the browser must not move focus a second time')
+  }
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group="general"]'))
+  const picker = document.querySelector('[data-part="general"] .bt-folder-trigger')
+  const openPathMenu = async () => {
+    await click(picker)
+    const menu = document.getElementById(picker.getAttribute('aria-controls'))
+    await click(findButton('Enter a path…', menu))
+    const input = menu.querySelector('input')
+    assertFocused(document, input)
+    return { input, back: findButton('Back', menu), useFolder: findButton('Use this folder', menu) }
+  }
+
+  for (const shiftKey of [false, true]) {
+    const { input, back, useFolder } = await openPathMenu()
+    await fill(input, '/fixture/typed')
+    assert.equal(useFolder.disabled, false)
+    const edge = shiftKey ? back : useFolder
+    await pressTab(edge, shiftKey)
+    await pressTab(input, !shiftKey)
+    await pressTab(edge, shiftKey)
+    assert.equal(picker.getAttribute('aria-expanded'), 'true')
+    await pressTab(picker, shiftKey)
+    assert.equal(picker.getAttribute('aria-expanded'), 'false')
+  }
+
+  const { useFolder } = await openPathMenu()
+  assert.equal(useFolder.disabled, true)
+  await pressTab(picker)
+  assert.equal(picker.getAttribute('aria-expanded'), 'false')
+})
+
+test('retrying Workspaces reloads directories and execution options after a directory error', async context => {
+  let available = false
+  const { click, document, findButton, requests } = await mountProduct(context, { responses: {
+    'directory-options': () => {
+      if (!available) throw new Error('Folders are unavailable.')
+      return { default: null, directories: [] }
+    },
+    'workspace-list': () => ({ projects: [], workspaces: [] }),
+  } })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group="workspaces"]'))
+  const pane = document.querySelector('[data-part="workspaces"]')
+  assert.equal(pane.querySelector('[role="alert"]').textContent, 'Folders are unavailable.')
+  assert.ok(pane.querySelector('.bt-folder-trigger') === null)
+  const before = requests.length
+  available = true
+  await click(findButton('Retry', pane))
+  const retried = requests.slice(before).map(request => request.endpoint)
+  assert.ok(retried.includes('directory-options'))
+  assert.ok(retried.includes('execution-options'))
+  assert.equal(retried.includes('settings'), false)
+  assert.ok(pane.querySelector('[role="alert"]') === null)
+  assert.ok(pane.querySelector('button[aria-label^="Default work folder:"]'))
+  assert.ok(findButton('New workspace', pane))
+})
+
+test('credential settings offer manual entry when the desktop file picker is unavailable', async context => {
+  const { click, document, findButton, requests } = await mountProduct(context, { responses: {
+    'operation-policy-list': () => ({ policies: [] }),
+    'resource-list': () => ({ items: [] }),
+    'resource-request-list': () => ({ items: [] }),
+    'credential-import-list': () => ({ items: [] }),
+    'github-status': () => ({ state: 'unavailable' }),
+  } })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group="privacy"]'))
+  await click(findButton('Credential resources', document.querySelector('.bt-settings-anchors')))
+  const pane = document.querySelector('[data-part="credential-resources"]')
+  assert.match(pane.textContent, /Add credentials manually here or import a file in the desktop app\./u)
+  assert.ok(findButton('Choose credential export', pane) === undefined)
+  assert.ok(findButton('Save resource', pane).disabled)
+  assert.equal(requests.some(({ endpoint }) => ['credential-import-preview', 'credential-import-commit', 'resource-grant'].includes(endpoint)), false)
+})
+
+test('a read-only paired client cannot open local workspace or import settings', async context => {
+  const connection = { connected: true, address: 'https://fixture.invalid', instanceId: 'fixture',
+    client: { id: 'viewer', label: 'Viewer' }, capabilities: ['read'] }
+  const { click, document, findButton, requests } = await mountProduct(context, { connection })
+  assert.ok(findButton('Settings') === undefined)
+  assert.ok(findButton('Account') === undefined)
+  assert.ok(document.querySelector('[aria-label^="Workspace target:"]') === null)
+  await click(findButton('Connection'))
+  assert.match(document.querySelector('[role="dialog"]').textContent, /Read-only/u)
+  assert.ok(document.querySelector('.bt-superagent-settings') === null)
+  const localSettings = ['settings', 'directory-options', 'workspace-list', 'browser-import-list', 'credential-import-list']
+  assert.equal(requests.some(({ endpoint }) => localSettings.includes(endpoint)), false)
 })
 
 test('closing settings returns to the Main composer when the initiating control becomes disabled', async context => {
@@ -85,6 +279,6 @@ test('reopening settings during its exit starts a new visit and restores the new
   assert.ok(document.activeElement === selected)
   await key(selected, 'Escape')
   await act(async () => delay(175))
-  assert.equal(dialog(), null)
+  assert.ok(dialog() === null)
   assert.ok(document.activeElement === account)
 })

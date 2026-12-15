@@ -87,15 +87,41 @@ function BudgetEditor({ rule, busy, save, cancel }) {
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancel }, t('Cancel'))))
 }
 
+function budgetTitle(rule) {
+  const target = rule.level === 'purpose' ? t(purposes[rule.targetId]) : rule.targetId
+  return [t(levels[rule.level]), target, t(periods[rule.period])].filter(Boolean).join(' · ')
+}
+
+function BackgroundCheckpoints({ data }) {
+  if (!data.background?.length) return null
+  const budgets = new Map(data.budgets.map(rule => [rule.id, budgetTitle(rule)]))
+  const stages = { classification: t('Classification'), preparation: t('Preparation'), execution: t('Execution') }
+  const reasons = { near: t('Near the limit · one call at a time'), limit: t('Budget exhausted'),
+    capacity: t('Waiting for capacity'), price: t('Waiting for a valid price'), paused: t('Paused'),
+    stopped: t('Manual stop'), review: t('Waiting for revalidation') }
+  return h(SectionCard, { title: t('Background checkpoints'),
+    description: t('Resume requires available budget, current rules, source access and permission. Manual stops require a separate resume.') },
+  data.background.map(item => {
+    const label = [stages[item.stage], item.projectId, item.ticketId ?? item.id].filter(Boolean).join(' · ')
+    const details = [budgets.get(item.budgetId), item.metric && t(metrics[item.metric])]
+    if (item.resetAt !== undefined) {
+      const time = new Date(item.resetAt).toLocaleString(dateLocale())
+      details.push(item.reason === 'cooldown' ? t('Cooldown until {time}', { time }) : t('Budget resets {time}', { time }))
+    }
+    if (item.evidence.length) details.push(t('Evidence'), ...item.evidence)
+    details.push(t('Next step'), item.nextStep)
+    return h(FieldRow, { key: JSON.stringify([item.stage, item.id]), label, hint: details.filter(Boolean).join(' · '),
+      control: h(StatusChip, { tone: 'warn' }, reasons[item.reason] ?? t('Waiting for revalidation')) })
+  }))
+}
+
 function BudgetRow({ rule, busy, edit, save }) {
   const [confirm, setConfirm] = useState(false)
-  const target = rule.level === 'purpose' ? t(purposes[rule.targetId]) : rule.targetId
-  const title = [t(levels[rule.level]), target, t(periods[rule.period])].filter(Boolean).join(' · ')
   const remove = () => {
     if (!confirm) { setConfirm(true); return }
     save('usage-budget-delete', { id: rule.id, expectedRevision: rule.revision })
   }
-  return h(SectionCard, { title },
+  return h(SectionCard, { title: budgetTitle(rule) },
     rule.priceUnknown ? h(InlineNotice, { tone: 'warn' }, t('Unknown cost. Some calls lack a price in the selected currency.')) : null,
     rule.lastPriceFailureAt !== undefined ? h(InlineNotice, { tone: 'warn' }, t('Call blocked by unknown price · {time}', {
       time: new Date(rule.lastPriceFailureAt).toLocaleString(dateLocale()),
@@ -163,6 +189,7 @@ function Budgets({ instanceId, call }) {
           h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', onClick: () => setEditor(blank), disabled: busy }, t('Add budget')),
           error ? null : refresh),
       !editor && !data.budgets.length ? h(EmptyState, { title: t('No usage budgets configured.') }) : null),
+    h(BackgroundCheckpoints, { data }),
     data.budgets.map(rule => h(BudgetRow, { key: rule.id, rule, busy: busy || !!editor, save, edit: () => setEditor(rule) })))
 }
 

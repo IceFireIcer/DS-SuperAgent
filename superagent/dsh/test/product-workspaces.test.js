@@ -4,7 +4,7 @@ import { mountProduct } from './helpers/mount-product.js'
 
 const web = { id: 'web', root: '/fixture/repo/web', title: 'web' }
 const notes = { id: 'notes', root: '/fixture/notes', title: 'notes' }
-const hint = 'Choose an authorized default work directory above to start a new Main conversation.'
+const hint = 'Choose an authorized default work folder to start a new conversation.'
 
 async function general(t, options, responses) {
   const product = await mountProduct(t, { responses: { 'directory-options': () => options, ...responses } })
@@ -14,7 +14,8 @@ async function general(t, options, responses) {
   await click([...dialog.querySelectorAll('.bt-settings-item')]
     .find(button => button.querySelector('.bt-settings-label')?.textContent === 'General'))
   const pane = dialog.querySelector('[data-part="general"]')
-  assert.ok(pane.textContent.includes('Instance default directory'))
+  assert.ok(pane.textContent.includes('Default work folder'))
+  assert.ok(pane.querySelector('button[aria-label^="Default work folder:"]'))
   return { ...product, pane, button: name => findButton(name, pane) }
 }
 
@@ -92,7 +93,7 @@ test('General shows the repository and saves project and workspace links using I
   assert.equal(requests.some(request => ['directory-register', 'directory-default-save'].includes(request.endpoint)), false)
 })
 
-test('an unavailable default keeps the Main hint even when a manual project references a registered folder', async t => {
+test('an unavailable default keeps the conversation hint even when a manual project references a registered folder', async t => {
   const { button, click, fill, pane } = await general(t, { directories: [notes],
     default: { environmentId: 'missing', root: null, unavailable: true } }, {
     'workspace-list': () => ({ projects: [], workspaces: [] }),
@@ -105,6 +106,40 @@ test('an unavailable default keeps the Main hint even when a manual project refe
   await click(button('Create project'))
   assert.ok(button('Edit project Notes').closest('.bt-set-row').textContent.includes(notes.root))
   assert.ok(pane.textContent.includes(hint))
+})
+
+test('Workspaces lets a user choose the missing default folder before starting a conversation', async t => {
+  let folder = null
+  const { click, document, findButton, key, requests } = await mountProduct(t, { responses: {
+    'directory-options': () => ({ default: folder, directories: [notes] }),
+    'directory-register': ({ path }) => {
+      assert.equal(path, notes.root)
+      return notes
+    },
+    'directory-default-save': ({ environmentId, expectedRevision }) => {
+      assert.equal(environmentId, notes.id)
+      assert.equal(expectedRevision, 0)
+      folder = { environmentId, root: notes.root, revision: 1 }
+      return folder
+    },
+    'workspace-list': () => ({ projects: [], workspaces: [] }),
+  } })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group="workspaces"]'))
+  const pane = document.querySelector('[data-part="workspaces"]')
+  const picker = pane.querySelector('button[aria-label^="Default work folder:"]')
+  const notice = pane.querySelector('.bt-ps-notice[data-tone="warn"]')
+  assert.equal(notice.textContent, hint)
+  assert.ok(picker.compareDocumentPosition(notice) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING)
+  await key(picker, 'ArrowDown')
+  const menu = document.getElementById(picker.getAttribute('aria-controls'))
+  await click(menu.querySelector(`[title="${notes.root}"]`))
+  assert.equal(picker.title, notes.root)
+  assert.equal(pane.textContent.includes(hint), false)
+  assert.equal(requests.filter(({ endpoint }) => endpoint === 'directory-default-save').length, 1)
+  assert.equal(requests.some(({ endpoint }) => endpoint === 'main-conversation-create'), false)
+  await click(document.querySelector('[data-group="general"]'))
+  assert.equal(document.querySelector('[data-part="general"] .bt-folder-trigger').title, notes.root)
 })
 
 const remote = { id: 'server', kind: 'remote', deviceId: 'node', deviceIncarnation: 'first', label: 'Build host',
@@ -171,13 +206,19 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
     send: () => ({ status: 'completed' }),
   } })
   const trigger = () => document.querySelector('.bt-main-composer button[aria-label^="Workspace target:"]')
+  const sidebarDirectory = () => document.querySelector('nav[aria-label="Work navigation"] button[aria-label^="Work directory:"]')
   const choice = text => [...document.querySelectorAll('[role="menu"][aria-label="Workspace target"]:not([inert]) [role="menuitemradio"]')]
     .find(item => item.textContent.includes(text))
+  assert.equal(sidebarDirectory().title, web.root)
   await key(trigger(), 'ArrowDown')
   assert.match(choice(web.root).textContent, /Default project/u)
   assert.match(choice(remote.root).textContent, /Offline/u)
+  await click(choice(web.root))
+  assert.equal(sidebarDirectory(), null)
+  await click(trigger())
   await click(choice(remote.root))
   assert.match(trigger().textContent, /Build host/u)
+  assert.equal(sidebarDirectory(), null)
   await fill(document.querySelector('.bt-main-composer textarea'), 'Check this target.')
   await click(document.querySelector('.bt-main-composer button[type="submit"]'))
   const sent = requests.find(request => request.endpoint === 'send').payload
@@ -189,8 +230,10 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
   pairedAt += 1
   await click(trigger())
   assert.match(trigger().textContent, /Device changed/u)
+  assert.equal(sidebarDirectory(), null)
   assert.equal(choice(remote.root).disabled, true)
   await click(choice('No workspace'))
   assert.equal(trigger().textContent, 'No workspace')
+  assert.equal(sidebarDirectory().title, web.root)
   assert.ok(document.querySelector('.bt-main-composer button[aria-label^="Execution target:"]'))
 })

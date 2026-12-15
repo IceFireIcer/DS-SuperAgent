@@ -1,5 +1,5 @@
 // Adapted from DS Bot v0.3.8 (Apache-2.0), ds-bot/src/client/{folder-menu,model-menu}.js.
-import { createElement as h, Fragment, useId, useLayoutEffect, useState } from 'react'
+import { createElement as h, Fragment, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, FolderIcon, PencilIcon } from './icons.js'
@@ -10,12 +10,9 @@ export const folderName = path => String(path).replace(/[\\/]+$/, '').split(/[\\
 
 const Tick = ({ on }) => h('span', { className: 'bt-model-tick', 'aria-hidden': true }, on ? h(CheckIcon) : null)
 
-// Where a SuperAgent role, or every member of a group, works. `value` is the saved folder;
-// without one a role works in the SuperAgent workspace and a group member in its own folder. `onPick`
-// gets the chosen path, or '' for that default. `team` is the menu for the team workspace
-// itself, which has no default.
+// A one-time choice belongs to the next accepted message. An empty pick restores the saved default.
 export function FolderMenu({ value, defaultPath, group = false, team = false, actions, run, onPick, onNativePick,
-  wide = false, compact = false, disabled = false, dismiss = false, fallbackLabel, label }) {
+  oneTime = false, wide = false, compact = false, disabled = false, dismiss = false, fallbackLabel, label }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu({ compact, dismiss: dismiss || disabled })
   const id = useId()
   const [info, setInfo] = useState(null)
@@ -24,22 +21,30 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
   const [listing, setListing] = useState(null)
   const [problem, setProblem] = useState('')
   const [loading, setLoading] = useState(false)
+  const browseRequest = useRef(0)
   const currentPath = value ?? defaultPath
+  const scope = oneTime && value ? t('Next message only') : undefined
   const fallback = fallbackLabel ?? (group ? t("Each Worker's own folder") : t('SuperAgent workspace'))
   const menuLabel = label ?? (team ? t('SuperAgent workspace') : t('Working folder'))
   const menuItems = () => [...(menu.current?.querySelectorAll('button[role^="menuitem"]:not(:disabled)') ?? [])]
   const showProblem = reason => setProblem(reason?.message ?? String(reason))
   useLayoutEffect(() => {
     if (!isOpen || !shownPlace || menu.current?.contains(document.activeElement)) return
-    const selected = menu.current?.querySelector('[aria-checked=true]') ?? menuItems()[0]
+    const selected = menu.current?.querySelector('input, [aria-checked=true]') ?? menuItems()[0]
     ;(selected ?? menu.current)?.focus()
   }, [isOpen, Boolean(shownPlace), view, listing, info])
   const onKeyDown = event => {
     if (event.defaultPrevented) return
     if (event.key === 'Tab' && isOpen) {
       if (view === 'type' && menu.current?.contains(event.target)) {
-        const stops = [...menu.current.querySelectorAll('button:not(:disabled), input')]
-        if (event.target !== (event.shiftKey ? stops[0] : stops.at(-1))) return
+        // The parent dialog's focus trap sees this portal as outside its DOM tree.
+        event.preventDefault()
+        event.stopPropagation()
+        const next = event.shiftKey ? event.target.previousElementSibling : event.target.nextElementSibling
+        if (next && !next.disabled) {
+          next.focus()
+          return
+        }
       }
       close()
       return
@@ -55,6 +60,7 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
   const toggle = () => {
     if (disabled || dismiss) return
     if (isOpen) { close(); return }
+    browseRequest.current++
     setView('list')
     setProblem('')
     setLoading(true)
@@ -63,12 +69,20 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
   }
   const choose = (path) => {
     close()
-    if (path !== (value ?? '')) void onPick(path)
+    const selection = oneTime && path === defaultPath ? '' : path
+    if (selection !== (value ?? '')) void onPick(selection)
   }
-  const browse = (path) => {
+  const browse = async path => {
+    const request = ++browseRequest.current
     setProblem('')
-    void Promise.resolve(actions.folderList(path)).then((next) => { setListing(next); setView('browse') })
-      .catch(failure => setProblem(failure?.message ?? String(failure)))
+    try {
+      const next = await actions.folderList(path)
+      if (request !== browseRequest.current) return
+      setListing(next)
+      setView('browse')
+    } catch (error) {
+      if (request === browseRequest.current) showProblem(error)
+    }
   }
   const pickNative = () => {
     close()
@@ -86,7 +100,8 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
       title: group ? undefined : defaultPath ?? info?.team ?? undefined, onClick: () => choose('') },
       h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, fallback),
         defaultPath ? h('span', { className: 'bt-folder-path' }, defaultPath) : null), h(Tick, { on: !value })),
-    folders.length > 0 ? h('div', { className: 'bt-model-group', role: 'presentation' }, t('Folders')) : null,
+    oneTime || folders.length > 0 ? h('div', { className: 'bt-model-group', role: 'presentation' },
+      oneTime ? t('Next message only') : t('Folders')) : null,
     folders.map(folder => h('button', { key: folder.path, type: 'button', role: 'menuitemradio', tabIndex: -1, 'aria-checked': folder.path === value, title: folder.path, onClick: () => choose(folder.path) },
       h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, folder.title), h('span', { className: 'bt-folder-path' }, folder.path)),
       h(Tick, { on: folder.path === value }))),
@@ -94,11 +109,11 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
     loading ? h('div', { className: 'bt-model-none', role: 'status' }, t('Loading…')) : null,
     info?.picker === 'native' ? h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: pickNative }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Choose a folder…'))) : null,
     info?.picker === 'browse' ? h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => browse(currentPath) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Browse folders…'))) : null,
-    h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => { setDraft(currentPath ?? ''); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, t('Enter a path…'))))
+    h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => { browseRequest.current++; setDraft(currentPath ?? ''); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, t('Enter a path…'))))
   const typeView = h('div', { key: 'type', className: 'bt-folder-view' },
     h('button', { type: 'button', role: 'menuitem', className: 'bt-folder-back', onClick: () => setView('list') }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
     h('input', {
-      className: 'bt-folder-input', autoFocus: true, value: draft, spellCheck: false, 'aria-label': t('Folder path'), placeholder: t('Full path of a folder'),
+      className: 'bt-folder-input', value: draft, spellCheck: false, 'aria-label': t('Folder path'), placeholder: t('Full path of a folder'),
       onChange: event => setDraft(event.target.value),
       onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) typed() },
     }),
@@ -106,7 +121,7 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
   const parent = listing?.crumbs?.length > 1 ? listing.crumbs.at(-2) : undefined
   const inside = listing?.entries?.filter(entry => !entry.hidden) ?? []
   const browseView = listing ? h('div', { key: `browse:${listing.path}`, className: 'bt-folder-view' },
-    h('button', { type: 'button', role: 'menuitem', className: 'bt-folder-back', onClick: () => setView('list') }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
+    h('button', { type: 'button', role: 'menuitem', className: 'bt-folder-back', onClick: () => { browseRequest.current++; setView('list') } }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
     h('div', { className: 'bt-folder-path bt-folder-here' }, listing.path),
     parent ? h('button', { type: 'button', role: 'menuitem', title: parent.path, onClick: () => browse(parent.path) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Up one level'))) : null,
     inside.map(entry => h('button', { key: entry.path, type: 'button', role: 'menuitem', onClick: () => browse(entry.path) },
@@ -121,7 +136,7 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
       ref: button, type: 'button', className: compact ? 'bt-round bt-folder-trigger' : 'bt-model-trigger bt-folder-trigger', 'data-wide': wide || undefined,
       'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-controls': isOpen ? id : undefined,
       'aria-label': `${menuLabel}: ${currentPath ?? fallback}`, 'aria-disabled': disabled || undefined,
-      title: currentPath ?? menuLabel, onClick: toggle,
+      'aria-description': scope, title: scope ? `${currentPath} · ${scope}` : currentPath ?? menuLabel, onClick: toggle,
       onKeyDown: event => {
         if (!isOpen && !disabled && !dismiss && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
           event.preventDefault(); toggle()
@@ -129,7 +144,7 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
       },
     },
     compact ? h(FolderIcon) : h(Fragment, null, h('span', { className: 'bt-model-copy' },
-      h('span', { className: 'bt-model-name' }, currentPath ? folderName(currentPath) : fallback),
+      h('span', { className: 'bt-model-name' }, currentPath ? folderName(currentPath) : fallback, scope ? ` · ${scope}` : null),
       currentPath ? h('span', { className: 'bt-model-provider' }, currentPath) : null), h(ChevronDownIcon, { className: 'bt-model-caret' }))),
     shownPlace ? createPortal(h('div', { ref: menu, id, className: `bt-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`,
       role: 'menu', tabIndex: -1, 'aria-label': menuLabel, style: shownPlace, 'data-leaving': leaving || undefined,

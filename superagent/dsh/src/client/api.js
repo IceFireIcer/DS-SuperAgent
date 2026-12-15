@@ -15,6 +15,7 @@ const productEndpoints = new Set(`
   usage-budget-list usage-budget-save usage-budget-delete source-classification source-classification-save source-classification-history work-checkpoints
   execution-pause-list execution-pause-set
   operation-receipt-list operation-receipt-decide
+  observe-context observe-context-evidence
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage

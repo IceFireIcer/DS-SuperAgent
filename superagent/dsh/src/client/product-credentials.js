@@ -41,6 +41,7 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
   const pendingCredentialPreview = useRef(null)
   const pendingDecisions = useRef(new Map())
   const instanceId = binding.instanceId
+  const canPickExport = typeof credentialImportBridge?.pick === 'function'
 
   const rememberRotation = attempt => {
     pendingRotation.current = attempt
@@ -135,14 +136,14 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
       setResources(items); setRequests(requestResult.items); setRequestCursor(requestResult.cursor)
       setRequestError(requestResult.error ?? null); setFeishu(status); setGithub(githubStatus)
       if (importResult) { setCredentialImports(importResult.items); setCredentialImportError(null) }
-      else setCredentialImportError(t('Credential export import is available only in the desktop app.'))
+      else setCredentialImportError(canPickExport ? t('Could not load past credential imports.') : null)
       if (status?.credentialMode === 'managed' || githubStatus?.credentialMode === 'managed') {
         setSourceInstanceId(current => current || status?.sourceInstanceId || githubStatus?.sourceInstanceId)
       }
     },
       failure => { if (live) setError(failure.message) })
     return () => { live = false }
-  }, [call, instanceId])
+  }, [call, instanceId, canPickExport])
 
   useEffect(() => () => {
     const pendingId = pendingCredentialPreview.current
@@ -309,7 +310,7 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
       'GitHub credential selection saved.')
   }
   const pickCredentialExport = async () => {
-    if (credentialImportBusy || !credentialImportBridge) return
+    if (credentialImportBusy || !canPickExport) return
     setCredentialImportBusy(true); setCredentialImportError(null)
     let picked
     try {
@@ -387,11 +388,14 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
   }
 
   return h(Card, { title: t('Credential resources') },
-    h('p', { className: 'bt-product-resource-note' }, t('Managed Feishu and GitHub source credentials use separate grants. Feishu delivery and Worker MCP tools need their own grants.')),
+    h('p', { className: 'bt-product-resource-note' },
+      t('Authorize Feishu and GitHub sources separately. Feishu delivery and MCP tools used by {role} each need their own approval.', { role: roleName('worker') })),
     h('section', { className: 'bt-product-credential-import', 'aria-label': t('Import credential resources') },
       h('h3', null, t('Import credential resources')),
-      h('p', { className: 'bt-product-resource-note' }, t('Import accepts a controlled ds-superagent-credential-export version 1 JSON file. DSH does not provide a safe way to browse old vault records; if you do not have an export, create a new resource manually. Old grants are never copied.')),
-      credentialImportBridge ? h('button', { className: 'bt-soft', type: 'button', disabled: credentialImportBusy,
+      h('p', { className: 'bt-product-resource-note' }, canPickExport
+        ? t('Choose a version 1 JSON credential export or add a credential manually. Each imported credential needs a new authorization.')
+        : t('Add credentials manually here or import a file in the desktop app.')),
+      canPickExport ? h('button', { className: 'bt-soft', type: 'button', disabled: credentialImportBusy,
         onClick: () => void pickCredentialExport() }, credentialImportBusy ? t('Reading export…') : t('Choose credential export')) : null,
       credentialImportError ? h('p', { className: 'bt-main-error', role: 'alert' }, credentialImportError) : null,
       credentialImportBatch ? h('div', { className: 'bt-product-credential-import-preview' },
@@ -437,7 +441,7 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
                 disabled: credentialImportBusy, onChange: event => updateCredentialImportTarget(entry.sourceRef, { environmentId: event.target.value }) })),
               h('label', null, t('Target source Instance ID'), h('input', { value: target.sourceInstanceId ?? '', maxLength: 512,
                 disabled: credentialImportBusy, onChange: event => updateCredentialImportTarget(entry.sourceRef, { sourceInstanceId: event.target.value }) })),
-              h('span', { className: 'bt-product-resource-note' }, `${t('New authorization')}: ${[target.role ? roleName(target.role) : '', target.purpose,
+              h('span', { className: 'bt-product-resource-note' }, `${t('New authorization')}: ${[target.role ? roleName(target.role) : '', target.purpose && t(target.purpose),
                 target.workItemId, target.environmentId, target.sourceInstanceId].filter(Boolean).join(' · ') || t('Not selected')}`),
               h('button', { className: 'bt-soft', type: 'button', disabled: credentialImportBusy,
                 onClick: () => void commitCredentialImport(entry) }, t(status.status === 'unknown' ? 'Retry import' : 'Create resource and grant')),
@@ -452,7 +456,8 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
           onClick: () => void cancelCredentialImport(item) }, t('Retry cleanup')) : null))) : null),
     feishu?.credentialMode === 'managed' ? h('div', { className: 'bt-product-resource-selected' },
       h('p', { className: 'bt-product-resource-note' }, `${t('Feishu source Instance')}: ${feishu.sourceInstanceId}`),
-      h('p', { className: 'bt-product-resource-note' }, t('Grant Main/source and Router/outbound for this exact source Instance, then reconnect.')),
+      h('p', { className: 'bt-product-resource-note' }, t('For this Feishu source, allow {reader} to read messages and {sender} to send them. Then reconnect.',
+        { reader: roleName('main'), sender: roleName('router') })),
       h('p', { role: 'status' }, `${t('Selected Feishu resource')}: ${feishu.resourceId
         ? resources?.find(item => item.id === feishu.resourceId)?.label ?? t('Unavailable resource')
         : t('No Feishu resource selected')} · ${feishu.state}${feishu.lastError ? ` · ${feishu.lastError}` : ''}`),
@@ -462,7 +467,7 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
         feishu.lastError ? ` · ${feishu.lastError}` : '') : null,
     github?.credentialMode === 'managed' ? h('div', { className: 'bt-product-resource-selected' },
       h('p', { className: 'bt-product-resource-note' }, `${t('GitHub source Instance')}: ${github.sourceInstanceId}`),
-      h('p', { className: 'bt-product-resource-note' }, t('Grant Main/source for this exact GitHub source Instance, then reconnect.')),
+      h('p', { className: 'bt-product-resource-note' }, t('Allow {reader} to read events from this GitHub source, then reconnect.', { reader: roleName('main') })),
       h('p', { role: 'status' }, `${t('Selected GitHub resource')}: ${github.resourceId
         ? resources?.find(item => item.id === github.resourceId)?.label ?? t('Unavailable resource')
         : t('No GitHub resource selected')} · ${github.state}${github.lastError ? ` · ${github.lastError}` : ''}`),
@@ -516,9 +521,9 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
         busy === 'rotate' ? t('Saving…') : t(rotationAttempt ? 'Retry rotation' : 'Rotate credential'))),
       h('form', { className: 'bt-product-resource-grant', onSubmit: grant },
         h('label', null, t('Role'), h('select', { value: role, disabled: Boolean(busy), onChange: event => setRole(event.target.value) },
-          ['main', 'router', 'worker'].map(item => h('option', { key: item, value: item }, item)))),
+          ROLE_IDS.map(item => h('option', { key: item, value: item }, roleName(item))))),
         h('label', null, t('Purpose'), h('select', { value: purpose, disabled: Boolean(busy), onChange: event => setPurpose(event.target.value) },
-          ['tool', 'source', 'outbound'].map(item => h('option', { key: item, value: item }, item)))),
+          ['tool', 'source', 'outbound'].map(item => h('option', { key: item, value: item }, t(item))))),
         h('label', null, t('Work item ID'), h('input', { value: workItemId, disabled: Boolean(busy), onChange: event => setWorkItemId(event.target.value) })),
         h('label', null, t('Environment ID'), h('input', { value: environmentId, disabled: Boolean(busy), onChange: event => setEnvironmentId(event.target.value) })),
         h('label', null, t('Source Instance ID'), h('input', { value: sourceInstanceId, disabled: Boolean(busy),
@@ -531,7 +536,7 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
       requests.filter(request => request.resourceId === selected.id).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
         .map(request => h('div', { className: 'bt-product-resource-row', key: request.id },
           h('span', null, `${t(request.status === 'pending' ? 'Pending authorization request'
-            : request.status === 'cancelled' ? 'Cancelled authorization request' : 'Granted authorization request')} · ${roleName(request.scope.role)} · ${request.purpose}`,
+            : request.status === 'cancelled' ? 'Cancelled authorization request' : 'Granted authorization request')} · ${roleName(request.scope.role)} · ${t(request.purpose)}`,
             request.scope.workItemId ? ` · ${t('Work item ID')}: ${request.scope.workItemId}` : '',
             request.scope.environmentId ? ` · ${t('Environment ID')}: ${request.scope.environmentId}` : '',
             request.scope.sourceInstanceId ? ` · ${t('Source Instance ID')}: ${request.scope.sourceInstanceId}` : ''),
@@ -546,7 +551,7 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
       requestCursor ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy) || Boolean(requestError),
         onClick: () => { void loadMoreRequests() } }, t('Load more requests')) : null,
       selected.grants.map(grant => h('div', { className: 'bt-product-resource-row', key: grant.id },
-        h('span', null, [roleName(grant.scope.role), grant.purposes.join(', '),
+        h('span', null, [roleName(grant.scope.role), grant.purposes.map(purpose => t(purpose)).join(', '),
           grant.scope.workItemId ? `${t('Work item ID')}: ${grant.scope.workItemId}` : null,
           grant.scope.environmentId ? `${t('Environment ID')}: ${grant.scope.environmentId}` : null,
           grant.scope.sourceInstanceId ? `${t('Source Instance ID')}: ${grant.scope.sourceInstanceId}` : null]

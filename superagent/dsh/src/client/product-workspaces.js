@@ -288,6 +288,6 @@ function WorkspaceRegistry({ instanceId, call, directories }) {
 export function ProductWorkspacesSettings({ binding, call, directories = [], defaultDirectory }) {
   return h('div', { className: 'bt-ps-content' },
     !defaultDirectory?.root || defaultDirectory.unavailable ? h(InlineNotice, { tone: 'warn' },
-      t('Choose an authorized default work directory above to start a new Main conversation.')) : null,
+      t('Choose an authorized default work folder to start a new conversation.')) : null,
     h(WorkspaceRegistry, { key: binding.instanceId, instanceId: binding.instanceId, call, directories }))
 }

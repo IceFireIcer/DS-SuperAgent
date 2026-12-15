@@ -140,3 +140,38 @@ test('unknown prices, missing reports and interrupted calls are visible only in 
   assert.doesNotMatch(document.body.textContent, /repo-a|Unknown cost|USD/u)
   assert.equal(document.querySelector('form'), null)
 })
+
+test('background checkpoints show the limiting budget, progress and recovery conditions until reloaded', async t => {
+  const entry = { id: 'batch', stage: 'classification', budgetId: rule.id, metric: 'tokens',
+    state: 'waiting', reason: 'limit', resetAt: 1_800_000_000_000, evidence: ['Three candidates remain.'],
+    nextStep: 'Review the remaining candidates.' }
+  const background = [entry,
+    { ...entry, id: 'near', state: 'downshift', reason: 'near' },
+    { ...entry, id: 'prepare', stage: 'preparation', reason: 'cooldown' },
+    { ...entry, id: 'work', stage: 'execution', ticketId: 'ticket-a', reason: 'stopped', resetAt: undefined },
+    { ...entry, id: 'review', reason: 'review', resetAt: undefined },
+    { ...entry, id: 'price', reason: 'price', resetAt: undefined },
+    { ...entry, id: 'slot', reason: 'capacity', resetAt: undefined }]
+  const { document, click } = await mount(t, async endpoint => {
+    assert.equal(endpoint, 'usage-budget-list')
+    return { budgets: [rule], background: [...background] }
+  })
+  const text = document.body.textContent
+  assert.match(text, /Background checkpoints/u)
+  assert.match(text, /Manual stops require a separate resume/u)
+  assert.match(text, /Classification · batch/u)
+  assert.match(text, /Project · repo-a · Monthly · Tokens · Budget resets/u)
+  assert.match(text, /Evidence · Three candidates remain. · Next step · Review the remaining candidates./u)
+  assert.match(text, /Budget exhausted/u)
+  assert.match(text, /Near the limit · one call at a time/u)
+  assert.match(text, /Preparation · prepare/u)
+  assert.match(text, /Cooldown until/u)
+  assert.match(text, /Execution · ticket-a/u)
+  for (const label of ['Manual stop', 'Waiting for revalidation', 'Waiting for a valid price', 'Waiting for capacity']) {
+    assert.ok(text.includes(label))
+  }
+  background.length = 0
+  await click('Reload')
+  assert.doesNotMatch(document.body.textContent, /Background checkpoints|Three candidates remain|ticket-a/u)
+  assert.match(document.body.textContent, /Project · repo-a · Monthly/u)
+})
