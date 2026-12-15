@@ -1,4 +1,4 @@
-const READS = new Set(['open', 'history', 'observe-list', 'observe-read', 'observe-detail', 'evidence', 'source-deliveries',
+const READS = new Set(['open', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
   'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members',
   'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
 const COMMANDS = new Set(['send', 'stop-main', 'work-stop', 'work-reconcile-stop',

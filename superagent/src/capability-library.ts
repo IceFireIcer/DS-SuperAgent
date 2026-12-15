@@ -286,6 +286,13 @@ export class CapabilityLibrary {
     return { catalog, context, versions, snapshots, ...plan }
   }
 
+  async availableIn(tx: AsyncTx, request: CapabilityRuntimeScope) {
+    const { catalog, statuses } = await this.plan(tx, request)
+    const available = new Set(statuses.filter(status => status.discoverable).map(status => status.id))
+    return catalog.flatMap(({ id, definition, name }) => definition.kind !== 'bundle' && available.has(id)
+      ? [{ kind: definition.kind, name }] : [])
+  }
+
   async runtime(request: CapabilityRuntimeScope) {
     const scope = runtimeScopeOf(request, true)
     const initial = await this.storage.transaction(this.instanceId, tx => this.plan(tx, scope))
@@ -343,6 +350,7 @@ export class CapabilityLibrary {
     }
     const items = initial.loaded
     const instructions = items.flatMap(item => item.definition.kind === 'skill' ? [item.definition.instructions] : [])
+    const injectedSkills = injected.map(item => item.name)
     const markLoaded = async (id: string, version?: string) => {
       const item = turn.items.find(entry => entry.id === id)
       if (!item || !visible.has(id) || version !== undefined && item.version !== version) throw new CoreError('GRANT_DENIED', 'This capability is unavailable.')
@@ -399,7 +407,7 @@ export class CapabilityLibrary {
       await markLoaded(match.id)
     }
     const loadedVersion = createHash('sha256').update(canonicalJson(expected.map(id => [id, initial.versions.get(id)]))).digest('hex')
-    return { lifecycle, instructions, bindings, available, selected, skills: skillLibrary, statuses: initial.statuses, loaded: items,
+    return { lifecycle, instructions, injectedSkills, bindings, available, selected, skills: skillLibrary, statuses: initial.statuses, loaded: items,
       turnId: turn.turnId, loadedVersion, revalidate, revalidateIn, recordLoaded }
   }
 

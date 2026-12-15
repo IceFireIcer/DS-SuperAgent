@@ -23,7 +23,7 @@ const commandRoutes = new Map<string, (engine: Engine, body: Record<string, unkn
   ['retry', (engine, body) => engine.retryTicket(body as never)],
   ['status', (engine, body) => engine.requestStatus(body as never)],
 ])
-const productReads = new Set(['open', 'history', 'observe-list', 'observe-read', 'observe-detail', 'evidence', 'source-deliveries',
+const productReads = new Set(['open', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
   'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members',
   'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
 const productCommands = new Set(['send', 'stop-main', 'work-stop', 'work-reconcile-stop',
@@ -103,7 +103,10 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
       if (options.product) {
         if (request.method === 'GET' && route === 'product/snapshot') {
           const client = await authorize(request, 'read')
-          response.end(JSON.stringify(await productSnapshot(client)))
+          const snapshot = await productSnapshot(client)
+          // Pairing can be revoked while the Host or the event journal is being read.
+          await authorize(request, 'read')
+          response.end(JSON.stringify(snapshot))
           return
         }
         if (request.method === 'GET' && route === 'product/events') {
@@ -113,6 +116,7 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
             snapshot.observations as Parameters<ClientAccess['recordProductSnapshot']>[1])
           const page = await access.readProductEvents(url.searchParams.get('after') ?? undefined,
             url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : maxEvents)
+          await authorize(request, 'read')
           response.end(JSON.stringify(page))
           return
         }
@@ -126,6 +130,8 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
           if (capability === 'command') {
             try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
+          } else if (endpoint.startsWith('observe-')) {
+            await authorize(request, 'read')
           }
           response.end(JSON.stringify(result))
           return

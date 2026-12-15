@@ -1,3 +1,4 @@
+import { ContextObservations, type ContextObservationAccess, type ContextObservationRequest, type ContextObservationEvidenceRequest } from './context-observations.js'
 import { decideOperationIn, operationForQuestionIn, readOperationIn, type OperationReceipt } from './operation-receipts.js'
 import { linkIncidentTicket } from './proactive-incidents.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
@@ -16,7 +17,7 @@ import { Execution, type Assignment } from './execution.js'
 import { visibleEnvironmentHandoff, withHandoffOwners } from './environment-handoff.js'
 import type { EnvironmentHandoffRevalidation, EnvironmentHandoffView, HandoffBlocker } from './environment-handoff.js'
 import type { NativeSessions } from './native-sessions.js'
-import { environmentLocation, type EnvironmentLocation, type EnvironmentProbe, type ExecutionEnvironment } from './environment.js'
+import { environmentLocation, sameEnvironment, type EnvironmentLocation, type EnvironmentProbe, type ExecutionEnvironment } from './environment.js'
 import { unsupportedAssetCapabilities, assertReferenceShape, attachmentBytes, UnsupportedEnvironmentCombination,
   type EnvironmentAssetCapabilities, type EnvironmentAssetReference } from './environment-assets.js'
 import { feishuQuestionAnswer, humanInputDenial, sourceHumanGrant } from './source-ownership.js'
@@ -282,6 +283,7 @@ export class Engine {
     })
     this.memory = new ProductMemory(storage, instanceId)
     this.sessions = sessions
+    sessions?.configureObservations?.(new ContextObservations(storage, instanceId))
     this.main = new MainConversation(storage, instanceId, source, sessions, async (sessionId, workspace) => {
       const config = await this.getRoleConfig()
       if (!config.roles.main) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own role profile.')
@@ -291,7 +293,8 @@ export class Engine {
       const scope = await this.capabilityLibrary?.runtime({ role: 'main', ...(workspace ? {
         workspaceIds: [workspace.workspaceId], projectIds: [workspace.projectId], environmentId: workspace.environmentId } : {}) })
       return { profile: scope ? withCapabilityInstructions(profile, scope.instructions) : profile, revision: config.revision,
-        ...(scope?.statuses.length ? { revalidate: async () => { await scope.revalidate(); await scope.recordLoaded() } } : {}) }
+        ...(scope?.statuses.length ? { injectedSkills: scope.injectedSkills,
+          revalidate: async () => { await scope.revalidate(); await scope.recordLoaded() } } : {}) }
     }, () => this.environments.some(candidate => candidate.kind === 'local' && candidate.config.instanceId === instanceId
       && candidate.config.allowedActorIds.includes(source.actorId) && candidate.config.permissions.includes('read')
       && candidate.config.permissions.includes('write')) ? this.workDelegation : undefined,
@@ -2888,6 +2891,69 @@ export class Engine {
       ...(request.after === undefined ? {} : { after: request.after }),
       ...(request.maxBytes === undefined ? {} : { maxBytes: request.maxBytes }),
     })
+  }
+
+  private async observationAccess(request: ContextObservationRequest, remote: boolean): Promise<ContextObservationAccess> {
+    if (!this.workObservations || request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This context is outside the authorized Main Instance.')
+    }
+    if (remote) return { remote: true, readOnly: true }
+    const currentCapabilities = await this.storage.transaction(this.instanceId, async tx => {
+      const target = await this.workObservations!.contextTarget(tx, request)
+      const { workspace, workItemId } = target
+      if (workspace) {
+        if (!this.workspaces) return []
+        try { await this.workspaces.assertCurrentIn(tx, workspace) } catch { return [] }
+      }
+      // The library resolves a work item's live Assignment, which can differ from the selected generation.
+      const environmentId = target.environmentId ?? workspace?.environmentId
+      if (workspace && workspace.environmentId !== environmentId) return []
+      const environment = environmentId && this.environments.find(item => item.config.id === environmentId)
+      if (environmentId && (!environment || !environment.config.allowedActorIds.includes(this.source.actorId))) return []
+      try {
+        return await this.capabilityLibrary?.availableIn(tx, { role: target.role, ...(workItemId ? { workItemId } : {}),
+          ...(workspace ? { workspaceIds: [workspace.workspaceId], projectIds: [workspace.projectId] } : {}),
+          ...(environment ? { environmentId: environment.config.id, environmentKind: environment.kind } : {}) })
+      } catch (error) {
+        if (error instanceof CoreError && error.code === 'ENVIRONMENT_DENIED') return []
+        throw error
+      }
+    })
+    return { ...(currentCapabilities ? { currentCapabilities } : {}), authorizeEvidence: async (tx, scope, tool) => {
+      const target = await this.workObservations!.contextTarget(tx, request)
+      if (target.role !== scope.role || target.ticketId !== scope.ticketId || !target.ranges.some(range =>
+        range.sessionId === scope.sessionId && (scope.generation === undefined || range.generation === scope.generation))) return false
+      if (/source|attachment|asset|browser|computer|remote|shell|command|terminal/iu.test(tool)) return false
+      if (target.workBriefId) {
+        const brief = await tx.get<MainWorkBrief>('work-brief', target.workBriefId)
+        if (!brief || brief.sourceHandoffId) return false
+        if (brief.workspace) {
+          if (!this.workspaces) return false
+          try { await this.workspaces.assertCurrentIn(tx, brief.workspace) } catch { return false }
+        }
+      }
+      if (!scope.ticketId) return true
+      const ticket = await tx.get<Work['ticket']>('ticket', scope.ticketId)
+      const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+      if (!trigger || !this.canReadTicket(trigger) || ticket?.constraint?.kind === 'stopped' || trigger.proactive
+        || trigger.deliveryOrigin || trigger.pathGrants?.length) return false
+      const { assignment } = target
+      if (!assignment?.environment || assignment.ticketId !== scope.ticketId || assignment.generation !== scope.generation
+        || assignment.sessionId !== scope.sessionId) return false
+      const environment = this.environments.find(item => item.config.id === assignment.environment?.id)
+      return !!environment && environment.kind === 'local' && sameEnvironment(assignment.environment, environment)
+        && environment.config.allowedActorIds.includes(this.source.actorId) && environment.config.permissions.includes('read')
+    } }
+  }
+
+  async observeContext(request: ContextObservationRequest, remote = false) {
+    const access = await this.observationAccess(request, remote)
+    return this.workObservations!.context(request, access)
+  }
+
+  async observeContextEvidence(request: ContextObservationEvidenceRequest, remote = false) {
+    const access = await this.observationAccess(request, remote)
+    return this.workObservations!.contextEvidence(request, access)
   }
 
   async getWorkObservations(request: MainAddress & { limit?: number; after?: string; query?: string }) {

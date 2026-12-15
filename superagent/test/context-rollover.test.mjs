@@ -186,7 +186,7 @@ test('a context rollover cancels the previous generation background work', { tim
   await writeFile(join(root, 'existing.txt'), 'verified\n')
   let native, storage, sessions, engine, environment
   t.after(async () => {
-    await engine?.effects.stop(); await sessions?.close(); await native?.fiber.dispose(); await storage?.close(); await environment?.close()
+    await engine?.effects.stop(); await engine?.shutdown(); await sessions?.close(); await native?.fiber.dispose(); await environment?.close(); await storage?.close()
     await rm(directory, { recursive: true, force: true })
   })
   native = await nativeContext(join(directory, 'sessions'), async function* (options) {
@@ -220,7 +220,7 @@ test('a context rollover cancels the previous generation background work', { tim
     permissions: ['read', 'write', 'search', 'command'],
     commands: {
       build: { argv: [process.execPath, '-e', 'setInterval(() => {}, 1000)'], timeoutMs: 5000, backgroundTimeoutMs: 120000 },
-      verify: { argv: [process.execPath, '-e', 'if (require("node:fs").readFileSync("existing.txt", "utf8") !== "verified\n") process.exit(1)'], timeoutMs: 5000 },
+      verify: { argv: [process.execPath, '-e', 'if (require("node:fs").readFileSync("existing.txt", "utf8") !== "verified\\n") process.exit(1)'], timeoutMs: 5000 },
     } })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = configureWindows(native, storage)

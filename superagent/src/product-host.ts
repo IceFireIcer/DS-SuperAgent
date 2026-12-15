@@ -1,3 +1,4 @@
+import { contextObservationFields, type ContextObservationRequest, type ContextObservationEvidenceRequest } from './context-observations.js'
 import { ExecutionPauses, executionPauseFields } from './execution-pauses.js'
 import { SourceClassificationSettings, sourceClassificationFields } from './source-classification.js'
 import { UsageBudgets, usageBudgetFields } from './usage-budgets.js'
@@ -809,7 +810,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const imEndpoint = endpoint === 'im-accounts'
         const phoneEndpoint = Object.hasOwn(phoneFields, endpoint)
         const computerEndpoint = Object.hasOwn(computerFields, endpoint) ? endpoint as keyof typeof computerFields : undefined
-        const fields: readonly string[] | undefined = (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
+        const fields: readonly string[] | undefined = (Object.hasOwn(contextObservationFields, endpoint)
+          ? contextObservationFields[endpoint as keyof typeof contextObservationFields] : undefined)
+          ?? (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
           ?? (indexEndpoint ? projectIndexFields[indexEndpoint] : undefined)
           ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
           ?? (pauseEndpoint ? executionPauseFields[pauseEndpoint] : undefined)
@@ -1898,6 +1901,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'source-deliveries') return engine!.getMainSourceDeliveries({ instanceId,
           sourceId: payload.sourceId as string, ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+        if (endpoint === 'observe-context') return engine!.observeContext(payload as unknown as ContextObservationRequest, Boolean(client))
+        if (endpoint === 'observe-context-evidence') return engine!.observeContextEvidence(payload as unknown as ContextObservationEvidenceRequest, Boolean(client))
         if (endpoint === 'observe-list') return engine!.getWorkObservations({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           ...(payload.after === undefined ? {} : { after: payload.after as string }),

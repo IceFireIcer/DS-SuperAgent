@@ -140,11 +140,19 @@ test('Router context pressure and output exhaustion change only its physical gen
   const physicalRouterIds = [...new Set(routerSessionIds)]
   assert.equal(physicalRouterIds.length, 4, JSON.stringify({ physicalRouterIds, handoffDispatches }))
   assert.equal(address.routerSessionId, physicalRouterIds[0], 'the Main retains the logical Router identity')
+  let logicalHistory
   await until(async () => {
-    const history = await engine.getSessionHistory(address.routerSessionId, { limit: 100 })
-    return physicalRouterIds.every(sessionId => history.events.some(event => event.physicalSessionId === sessionId))
+    logicalHistory = await engine.getSessionHistory(address.routerSessionId, { limit: 100 })
+    let cursor = logicalHistory.cursor
+    while (cursor !== undefined) {
+      const page = await engine.getSessionHistory(address.routerSessionId, { limit: 100, after: cursor })
+      assert.equal(page.sessionId, address.routerSessionId)
+      assert.ok(page.cursor === undefined || page.cursor > cursor)
+      logicalHistory.events.push(...page.events)
+      cursor = page.cursor
+    }
+    return physicalRouterIds.every(sessionId => logicalHistory.events.some(event => event.physicalSessionId === sessionId))
   }, 'all physical generations in the logical history')
-  const logicalHistory = await engine.getSessionHistory(address.routerSessionId, { limit: 100 })
   assert.equal(logicalHistory.sessionId, address.routerSessionId)
   const observedPhysicalIds = [...new Set(logicalHistory.events.map(event => event.physicalSessionId))].sort()
   assert.deepEqual(observedPhysicalIds, [...physicalRouterIds].sort())
@@ -197,7 +205,10 @@ test('Router context pressure and output exhaustion change only its physical gen
   await until(async () => handoffDispatches >= 3, 'dispatches through the recovered generation')
   await until(async () => {
     const history = await engine.getSessionHistory(recoveredSessionId, { limit: 100 }).catch(() => undefined)
-    return history?.events.some(event => JSON.stringify(event).includes(recoveryCheckpoint)) ?? false
+    if (!history?.events.some(event => JSON.stringify(event).includes(recoveryCheckpoint))) return false
+    // The Session flush precedes the transaction acknowledging the handoff.
+    const state = await storage.transaction('personal', tx => tx.get('work-router-state', address.routerSessionId))
+    return state.sessionId === recoveredSessionId && state.handoffContextId === undefined
   }, 'the successor consuming the recovered checkpoint')
   const recoveredRouter = await storage.transaction('personal', transaction =>
     transaction.get('work-router-state', address.routerSessionId))

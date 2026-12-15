@@ -479,7 +479,9 @@ export interface WorkDelegationOptions {
   readTicket(ticketId: string): Promise<MainWorkTicketSnapshot>
   routerMemory?(binding: WorkRouterBinding, workBriefId: string): NativeTool[]
   routerProfile(brief?: MainWorkBrief, phase?: import('./router-capabilities.js').RouterCapabilityPhase,
-    binding?: WorkRouterBinding, ticketId?: string, workItemId?: string): Promise<RoleConfigView & { revalidate?: () => Promise<void>; revalidateIn?: (tx: AsyncTx) => Promise<void> }>
+    binding?: WorkRouterBinding, ticketId?: string, workItemId?: string): Promise<RoleConfigView & {
+      injectedSkills?: readonly string[]; revalidate?: () => Promise<void>; revalidateIn?: (tx: AsyncTx) => Promise<void>
+    }>
   recordRouterUse(sessionId: string, config: RoleConfigView): Promise<void>
   notifyMain(notification: MainWorkNotification, signal: AbortSignal, isCurrent: (transaction?: AsyncTx) => Promise<boolean>): Promise<void>
   notifyMainSource(handoff: MainSourceHandoff, signal: AbortSignal): Promise<void>
@@ -1213,6 +1215,7 @@ export class WorkDelegation {
             await this.options.recordRouterUse(binding.sessionId, config)
           },
           ...(config.revalidate ? { revalidate: config.revalidate } : {}),
+          ...(config.injectedSkills ? { injectedSkills: config.injectedSkills } : {}),
           profile: structuredClone(config.roles.router),
           text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
           tools: [tool, ...this.options.routerMemory?.(binding, brief.id) ?? []] })
@@ -1380,6 +1383,7 @@ export class WorkDelegation {
       try {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
           ...(config.revalidate ? { revalidate: config.revalidate } : {}),
+          ...(config.injectedSkills ? { injectedSkills: config.injectedSkills } : {}),
           profile: structuredClone(config.roles.router), stepBudget: 2,
           phase: 'answer', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
           ...(binding.workBriefId ? { usageScope: { workBriefId: binding.workBriefId } } : {}),
@@ -1629,6 +1633,7 @@ export class WorkDelegation {
       try {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
           ...(config.revalidate ? { revalidate: config.revalidate } : {}),
+          ...(config.injectedSkills ? { injectedSkills: config.injectedSkills } : {}),
           profile: structuredClone(config.roles.router),
           stepBudget: routerStepBudget,
           phase: 'delivery', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),

@@ -29,6 +29,7 @@ export interface RouterCapabilityRequest {
 
 export interface RouterCapabilities extends RoleConfigView {
   routerScope?: string
+  injectedSkills?: readonly string[]
   revalidate(): Promise<void>
   revalidateIn(tx: AsyncTx): Promise<void>
 }
@@ -161,5 +162,6 @@ export async function resolveRouterCapabilities(options: RouterCapabilityRequest
     : withCapabilityInstructions(config.roles.router, [`Router scope ${JSON.stringify(details)}`, ...context?.instructions ?? []])
   const batch = routerScope && !restricted ? createHash('sha256').update(canonicalJson([routerScope, config.revision,
     router.model, router.instructions, router.skills, binding?.routerSessionId ?? null])).digest('hex') : undefined
-  return { ...config, roles: { ...config.roles, router }, ...(batch ? { routerScope: batch } : {}), revalidate, revalidateIn }
+  return { ...config, roles: { ...config.roles, router }, ...(batch ? { routerScope: batch } : {}),
+    ...(context ? { injectedSkills: context.injectedSkills } : {}), revalidate, revalidateIn }
 }

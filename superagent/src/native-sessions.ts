@@ -1,3 +1,4 @@
+import type { ContextObservations } from './context-observations.js'
 import { renderRoleInstructions } from './instruction-history.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
@@ -37,6 +38,7 @@ declare module '@deepseek-ai/dsh-llm' {
 type PublishFork = (childId: string, inheritedThroughSeq: number) => Promise<void>
 export interface NativeSessionRequest {
   usageScope?: Partial<UsageBudgetScope>
+  injectedSkills?: readonly string[]
   lifecycle?: CapabilityLifecycle
   checkpoint?: ContextCheckpointInput
   evidence?: BoundContextEvidence
@@ -428,6 +430,10 @@ export class NativeSessions {
     }
   }
 
+  private observations: ContextObservations | undefined
+
+  configureObservations(observations: ContextObservations) { this.observations = observations }
+
   private budgets: UsageBudgets | undefined
 
   configureBudgets(budgets: UsageBudgets) { this.budgets = budgets }
@@ -513,6 +519,10 @@ export class NativeSessions {
     let pending: { id: string; started: number; offset: number } | undefined
     let admissionError: unknown
     let transientTokens = 0
+    let recallTokens = 0
+    const recalls = new Set<string>()
+    const exposed = new Set<string>()
+    const loaded = new Map<string, ReturnType<CapabilityLifecycle['snapshot']>['active'][number]>()
     const settle = async (events: readonly unknown[]) => {
       if (!pending) return
       const { id, started, offset } = pending
@@ -533,6 +543,14 @@ export class NativeSessions {
             direction: request.checkpoint?.facts?.latestRequirement, plan, signal: request.signal })
           const extra = [...(request.lifecycle?.instructions() ?? []), recall].filter(Boolean).join('\n\n')
           transientTokens = estimateContextTokens(extra)
+          if (this.observations && evidence) {
+            recallTokens = recall ? estimateContextTokens(recall) : 0
+            if (recall && recalls.size < 32) recalls.add(recall)
+            for (const tool of prepared?.tools ?? request.tools) {
+              if ((prepared?.when(tool) ?? true) && (request.lifecycle?.when(tool.name) ?? true)) exposed.add(tool.name)
+            }
+            for (const item of request.lifecycle?.snapshot().active ?? []) loaded.set(item.kind + ':' + item.name, item)
+          }
           if (extra) assembly.sections.push({ name: 'superagent-evidence', text: extra })
           return next()
         })
@@ -654,6 +672,22 @@ export class NativeSessions {
           forkedSessionId = childSessionId
           await request.onForkPrepared?.(childSessionId, Number(last.seq))
         }
+      }
+      if (this.observations && evidence && turnStartSeq !== undefined && turnEndSeq !== undefined) {
+        const estimates = prepared?.estimates()
+        if (estimates) {
+          estimates.memory += recallTokens
+          estimates.system += Math.max(0, transientTokens - recallTokens)
+        }
+        // Record a projection after persistence. A failed diagnostic write must never replay the completed turn.
+        await this.observations.record({ scope: evidence.scope, startSeq: turnStartSeq, endSeq: turnEndSeq,
+          events: turnEvents, provider: route.provider, model: route.model, phase: request.phase,
+          workBriefId: request.usageScope?.workBriefId, plan: prepared?.currentPlan(), estimates,
+          recall: [...recalls], tools: [...exposed], active: [
+            ...(request.injectedSkills ?? []).map(name => ({ kind: 'skill' as const, name })), ...loaded.values(),
+          ], evidence: prepared?.spills,
+          checkpointId: prepared?.checkpoint?.id, compacted: Boolean(prepared?.applyCompaction), forkedSessionId,
+        }).catch(() => { /* An unavailable observation is visible as a gap in turn history. */ })
       }
       return { sessionId: request.sessionId, status: handle.agent.status, events: structuredClone(events),
         ...(prepared ? { contextPlan: prepared.currentPlan() } : {}),

@@ -265,6 +265,7 @@ export async function prepareNativeContext(options: NativeContextInput) {
   requireSpace(plan, undefined, prepared?.checkpoint.id)
   let occupied = plan.inputTokens - nextToolTokens
   let resultBytes = 0
+  const spills: { id: string; source: string; totalBytes: number }[] = []
   let latest = plan
   let externalize = forecast.externalize
   const phase = !options.phase || options.phase === 'initial' ? 'followup' : options.phase
@@ -298,6 +299,7 @@ export async function prepareNativeContext(options: NativeContextInput) {
     const inline = resultBytes + Buffer.byteLength(value) <= resultLimit(next, policy)
     if (!evidence || isRecallTool(tool.name) || isCapabilityResult(tool.name) || (!next.exhausted && inline)) return account(value)
     const ref = await evidence.store(value, tool.name)
+    if (spills.length < 64) spills.push({ id: ref.id, source: tool.name, totalBytes: ref.totalBytes })
     const charge = readerActive ? 0 : readerCost
     readerActive = true
     return account(JSON.stringify(ref), charge, ref)
@@ -322,6 +324,9 @@ export async function prepareNativeContext(options: NativeContextInput) {
     if (tool.name === evidence?.tool.name) return readerActive
     return !externalize || !lowFrequencyTool(tool, policy)
   }
-  return { text, tools, when, plan, forecast, currentPlan: () => latest,
+  return { text, tools, when, plan, forecast, spills, currentPlan: () => latest,
+    estimates: () => ({ system: estimateContextTokens(options.system ?? ''), task: estimateContextTokens(options.text),
+      history: prepared?.applyCompaction ? prepared.historyTokens : options.usedTokens ?? 0,
+      memory, results: Math.ceil(resultBytes / 3), tools: toolTokens(tools.filter(when)), output: latest.outputTokens }),
     get checkpoint() { return saved }, applyCompaction: prepared?.applyCompaction }
 }

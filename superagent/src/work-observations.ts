@@ -3,10 +3,15 @@ import { CoreError, identifier, type Work } from './model.js'
 import type { NativeSessions } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { Assignment } from './execution.js'
+import { ContextObservations, protectedObservationTool, redactObservationText as redact,
+  type ContextObservationAccess, type ContextObservationEvidencePage, type ContextObservationEvidenceRequest,
+  type ContextObservationRange, type ContextObservationRequest, type ContextObservationTarget, type ContextTurnPage } from './context-observations.js'
+import type { MainBinding, MainMessage, MainSessionLink, MainSessionRollover } from './main-conversation.js'
+import { memoryMainIn } from './project-index.js'
 import { loadExecutionSelection } from './execution-target.js'
 import type { Attentions } from './attention.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkOutcome, MainWorkPlanConflict, MainWorkReceipt,
-  MainWorkUpdate } from './work-delegation.js'
+  MainWorkUpdate, WorkRouterSessionState } from './work-delegation.js'
 import { mcpBlockIn, mcpCallPageIn, mcpDenialPageIn, type WorkerMcpCall, type WorkerMcpDenial } from './worker-mcp-calls.js'
 
 type ObservationRole = 'router' | 'worker'
@@ -15,10 +20,89 @@ interface WorkSplit {
   itemIds: string[]
 }
 
+interface SourceRollover {
+  instanceId: string
+  mainId: string
+  sessionId: string
+  sessionGeneration: number
+  previousSessionId: string
+  previousGeneration: number
+}
+
+interface MainScopeCommand {
+  messageId: string
+  userSequence: number
+  status: MainMessage['status']
+  workspace?: MainWorkBrief['workspace']
+  environmentId?: string | null
+}
+
+const mainPrefix = (conversationId: string) => conversationId === 'main' ? '' : `main-conversation:${conversationId}:`
+const historyBudget = () => new CoreError('WORK_OBSERVATION_BUDGET', 'Main Session history exceeds its scan budget.')
+
+async function mainHistoryRows<T>(tx: AsyncTx, kind: 'main-source-rollover' | 'main-session-link') {
+  const rows: { id: string; value: T }[] = []
+  let after: string | undefined
+  for (let pageIndex = 0; pageIndex < 10; pageIndex++) {
+    const page = await tx.scan<T>(kind, { limit: 100, ...(after ? { after } : {}) })
+    rows.push(...page.items)
+    if (!page.cursor) return rows
+    after = page.cursor
+  }
+  throw historyBudget()
+}
+
+async function mainScopeCommand(tx: AsyncTx, prefix: string, state: { activeCommand?: string; sequence?: number }) {
+  if (state.activeCommand) {
+    const active = await tx.get<MainScopeCommand>('main-command', prefix + state.activeCommand)
+    if (active?.status === 'running' || active?.status === 'stopping') return active
+  }
+  // Replies, handoffs and queued messages do not change the last user-selected scope.
+  const key = (sequence: number) => prefix + String(sequence).padStart(16, '0')
+  let last = state.sequence ?? 0
+  for (let pageIndex = 0; last > 0 && pageIndex < 10; pageIndex++) {
+    const limit = Math.min(100, last)
+    const page = await tx.scan<MainMessage>('main-message', { after: key(last - limit), limit })
+    const message = page.items.findLast(({ id, value }) => id === key(value.sequence) && value.sequence <= last
+      && value.role === 'user' && value.status !== 'queued')?.value
+    if (message) {
+      const link = await tx.get<{ commandKey: string }>('main-message-command', prefix + message.id)
+      if (!link) return
+      const command = await tx.get<MainScopeCommand>('main-command', prefix + link.commandKey)
+      if (command?.messageId === message.id && command.userSequence === message.sequence) return command
+      return
+    }
+    last -= limit
+  }
+}
+
+function capabilityScope(owner: Pick<MainScopeCommand, 'workspace' | 'environmentId'>, head?: Assignment) {
+  const environmentId = head?.environment?.id ?? owner.workspace?.environmentId ?? owner.environmentId
+  return { ...(owner.workspace ? { workspace: owner.workspace } : {}), ...(environmentId ? { environmentId } : {}) }
+}
+
+async function routerScope(tx: AsyncTx, brief: MainWorkBrief) {
+  const split = await tx.get<WorkSplit>('work-split', brief.id)
+  const itemId = split?.itemIds.length === 1 ? split.itemIds[0] : undefined
+  if (!itemId) return capabilityScope(brief)
+  const item = await tx.get<MainWorkItem>('work-item', itemId)
+  if (!item || item.id !== itemId || item.workBriefId !== brief.id) return capabilityScope(brief)
+  const link = await tx.get<{ ticketId: string; workBriefId?: string; workItemId?: string }>('work-item-ticket', itemId)
+  if (link && (link.workBriefId && link.workBriefId !== brief.id || link.workItemId && link.workItemId !== itemId)) {
+    return capabilityScope(brief)
+  }
+  const head = link && await tx.get<Assignment>('assignment', link.ticketId)
+  if (head && head.ticketId !== link?.ticketId) return capabilityScope(brief)
+  return { ...capabilityScope(brief, head), workItemId: item.id }
+}
+
 interface WorkRouterTurn {
   id: string
   workBriefId: string
   sessionId: string
+  generation?: number
+  routerSessionId?: string
+  handoffReason?: 'CONTEXT_WINDOW' | 'MAX_TOKENS'
   phase: 'route' | 'update'
   status: 'pending' | 'completed' | 'failed'
   configurationRevision?: number
@@ -190,12 +274,6 @@ function summary(value: string, maximum = 512) {
   return value.length <= maximum ? value : `${value.slice(0, maximum - 1)}…`
 }
 
-function redact(value: string) {
-  return value
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+\x2f-]+=*/giu, '$1[redacted]')
-    .replace(/\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s,;]+/giu, '$1$2[redacted]')
-}
-
 function comparison(left: Pick<WorkObservationItem, 'createdAt' | 'id'>, right: Pick<WorkObservationItem, 'createdAt' | 'id'>) {
   return right.createdAt - left.createdAt || right.id.localeCompare(left.id)
 }
@@ -204,7 +282,9 @@ function decodeObservationId(value: unknown): ObservationAddress {
   if (typeof value !== 'string' || value.length < 8 || value.length > 2048) throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
   try {
     const decoded = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as Partial<ObservationAddress>
-    if (decoded.version !== 1 || decoded.role !== 'router' && decoded.role !== 'worker'
+    if (Object.keys(decoded).some(key => !['version', 'role', 'workBriefId', 'workItemId', 'ticketId'].includes(key))
+      || decoded.version !== 1 || decoded.role !== 'router' && decoded.role !== 'worker'
+      || decoded.role === 'router' && (decoded.workItemId !== undefined || decoded.ticketId !== undefined)
       || typeof decoded.workBriefId !== 'string' || !decoded.workBriefId
       || decoded.workItemId !== undefined && (typeof decoded.workItemId !== 'string' || !decoded.workItemId)
       || decoded.ticketId !== undefined && (typeof decoded.ticketId !== 'string' || !decoded.ticketId)) {
@@ -257,11 +337,35 @@ function decodeDetailId(value: unknown): WorkObservationDetailLocator {
 }
 
 function detailFact(label: string, value: string, locator: WorkObservationDetailLocator, maximum = 512): WorkObservationFact {
+  value = redact(value)
   const bytes = Buffer.byteLength(value)
   return { label, value: summary(value, maximum), ...(bytes > maximum ? { detailId: encodeDetailId(locator), detailBytes: bytes } : {}) }
 }
 
-function projectEvent(raw: unknown, sessionId: string): WorkObservationEvent | undefined {
+// Tool results can appear on another page than their call. Resolve the name from the original Session before projecting either page.
+function protectedResults(history: readonly unknown[]) {
+  const names = new Map<string, string>()
+  const hidden = new Set<number>()
+  for (const raw of history) {
+    const { type, data, seq } = raw as { type?: string; seq?: number; data?: { name?: string; id?: string; toolCallId?: string;
+      callId?: string; message?: { name?: string; toolCallId?: string; content?: { type: string; name?: string; id?: string }[] } } }
+    if (!data) continue
+    if (type === 'assistant/message' && Array.isArray(data.message?.content)) {
+      for (const block of data.message.content) {
+        if (block.type === 'tool-call' && block.name && block.id) names.set(block.id, block.name)
+      }
+    }
+    const id = data.message?.toolCallId ?? data.toolCallId ?? data.id ?? data.callId
+    if (type === 'tool/call' && data.name && id) names.set(id, data.name)
+    if (type === 'tool/result' && seq !== undefined) {
+      const name = (id && names.get(id)) || data.name || data.message?.name
+      if (!name || protectedObservationTool(name) || messageText(data.message?.content).includes('read_context_evidence')) hidden.add(Number(seq))
+    }
+  }
+  return hidden
+}
+
+function projectEvent(raw: unknown, sessionId: string, hidden: Set<number>): WorkObservationEvent | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const event = raw as { seq?: unknown; time?: unknown; type?: unknown; data?: Record<string, unknown> }
   const seq = Number(event.seq)
@@ -284,18 +388,20 @@ function projectEvent(raw: unknown, sessionId: string): WorkObservationEvent | u
         ? { thinkingDetailId: encodeDetailId({ version: 1, kind: 'event', sessionId, seq }), thinkingBytes } : {}) } : {}) }
   }
   if (event.type === 'tool/call') {
-    const tool = typeof event.data?.name === 'string' ? event.data.name.slice(0, 256) : 'tool'
+    const tool = typeof event.data?.name === 'string' ? redact(event.data.name).slice(0, 256) : 'tool'
     let argumentKeys: string[] = []
     try {
       const parsed = typeof event.data?.arguments === 'string' ? JSON.parse(event.data.arguments) : event.data?.arguments
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) argumentKeys = Object.keys(parsed).sort().slice(0, 32)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !protectedObservationTool(tool)) {
+        argumentKeys = Object.keys(parsed).filter(key => /^[a-z][a-z0-9_]{0,63}$/iu.test(key)).sort().slice(0, 32)
+      }
     } catch { /* Invalid arguments are still only a tool-call fact. */ }
     return { ...common, kind: 'tool-call', tool, ...(argumentKeys.length ? { argumentKeys } : {}),
       text: `Called ${tool}.` }
   }
   if (event.type === 'tool/result') {
     const message = event.data?.message as { isError?: unknown; content?: unknown } | undefined
-    const output = redact(messageText(message?.content)).trim()
+    const output = hidden.has(seq) ? '' : redact(messageText(message?.content)).trim()
     const detailId = Buffer.byteLength(output) > 1024 ? encodeDetailId({ version: 1, kind: 'event', sessionId, seq }) : undefined
     return { ...common, kind: 'tool-result', isError: message?.isError === true,
       text: message?.isError === true ? 'Tool call failed.' : 'Tool call completed.',
@@ -360,8 +466,135 @@ function observationNextStep(status: string) {
 
 /** A read-only projection over durable Main work and its public native Session logs. */
 export class WorkObservations {
+  private readonly contexts: ContextObservations
+
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly sessions: NativeSessions,
-    private readonly attentions: Attentions) {}
+    private readonly attentions: Attentions) {
+    this.contexts = new ContextObservations(storage, instanceId)
+  }
+
+  context(request: ContextObservationRequest, access: ContextObservationAccess = { readOnly: true }): Promise<ContextTurnPage> {
+    return this.contexts.page(request, access, tx => this.contextTarget(tx, request))
+  }
+
+  contextEvidence(request: ContextObservationEvidenceRequest,
+    access: ContextObservationAccess = { readOnly: true }): Promise<ContextObservationEvidencePage> {
+    return this.contexts.evidence(request, access, tx => this.contextTarget(tx, request))
+  }
+
+  private async mainRanges(tx: AsyncTx, binding: MainBinding, conversationId: string, generation?: string) {
+    let currentGeneration = binding.generation ?? 0
+    const selected = generation === undefined ? undefined : Number(generation)
+    if (generation !== undefined && (!/^(0|[1-9]\d*)$/u.test(generation) || Number(generation) > currentGeneration)) {
+      throw new CoreError('NOT_FOUND', 'The selected Main generation is unavailable.')
+    }
+    const current = await tx.get<MainSessionLink>('main-session-link', binding.mainSessionId)
+    const owned = (link: MainSessionLink, id: string) => link.sessionId === id && link.mainId === binding.mainId
+      && link.conversationId === conversationId
+    if (current && !owned(current, binding.mainSessionId)) throw new CoreError('NOT_FOUND', 'The selected Main Session is unavailable.')
+    const ranges: ContextObservationRange[] = [{ sessionId: binding.mainSessionId, generation: currentGeneration, current: true }]
+    const seen = new Set([binding.mainSessionId])
+    const prefix = mainPrefix(conversationId)
+    let sources: SourceRollover[] | undefined
+    let legacy: MainSessionLink[] | undefined
+    while (currentGeneration > (selected ?? 0)) {
+      if (seen.size >= 1000) throw historyBudget()
+      const successor = ranges.at(-1)!.sessionId
+      const id = `main-session-rollover:${successor}`
+      const transition = await tx.get<MainSessionRollover>('main-session-rollover', prefix + id)
+      let previousGeneration = currentGeneration - 1
+      let previousSessionId: string | undefined
+      if (transition) {
+        if (transition.id !== id || transition.mainId !== binding.mainId || transition.sessionId !== successor
+          || transition.generation !== currentGeneration) break
+        previousSessionId = transition.previousSessionId
+      } else {
+        // Source recoveries are keyed by handoff, not by the successor Session alone.
+        if (!sources) {
+          const rows = await mainHistoryRows<SourceRollover>(tx, 'main-source-rollover')
+          sources = rows.map(entry => entry.value).filter(row => row.instanceId === tx.instanceId && row.mainId === binding.mainId)
+        }
+        const source = sources.find(row => row.sessionId === successor)
+        if (source) {
+          if (source.sessionGeneration !== currentGeneration || !Number.isSafeInteger(source.previousGeneration)
+            || source.previousGeneration < 0 || source.previousGeneration >= currentGeneration) break
+          previousGeneration = source.previousGeneration
+          previousSessionId = source.previousSessionId
+        } else {
+          // A legacy link-only history needs a complete, unambiguous order to assign generations.
+          if (!legacy) {
+            const rows = await mainHistoryRows<MainSessionLink>(tx, 'main-session-link')
+            legacy = rows.filter(({ id, value }) => owned(value, id) && !seen.has(id))
+              .map(entry => entry.value).sort((a, b) => a.createdAt - b.createdAt)
+            if (legacy.length !== currentGeneration || legacy.some((link, index, links) => link.createdAt === links[index - 1]?.createdAt)) break
+          }
+          previousSessionId = legacy[previousGeneration]?.sessionId
+        }
+      }
+      if (!previousSessionId || seen.has(previousSessionId)) break
+      const link = await tx.get<MainSessionLink>('main-session-link', previousSessionId)
+      if (!link || !owned(link, previousSessionId)) break
+      seen.add(previousSessionId)
+      ranges.push({ sessionId: previousSessionId, generation: previousGeneration, current: false, successor,
+        nextGeneration: String(currentGeneration), ...(link.readableThroughSeq === undefined ? {} : { endSeq: link.readableThroughSeq }) })
+      currentGeneration = previousGeneration
+    }
+    if (selected === undefined) return ranges
+    if (currentGeneration !== selected) throw new CoreError('NOT_FOUND', 'The selected Main generation is unavailable.')
+    return ranges.slice(-1)
+  }
+
+  async contextTarget(tx: AsyncTx, request: ContextObservationRequest): Promise<ContextObservationTarget> {
+    const conversationId = request.conversationId ?? 'main'
+    const binding = await memoryMainIn(tx, conversationId)
+    const { mainId } = binding
+    if (request.observationId === undefined) {
+      const command = await mainScopeCommand(tx, mainPrefix(conversationId), binding)
+      return { role: 'main', mainId, ranges: await this.mainRanges(tx, binding, conversationId, request.generation),
+        ...(command ? capabilityScope(command) : {}),
+        reader: { role: 'main', conversationId, sessionId: binding.mainSessionId, generation: binding.generation } }
+    }
+    const address = decodeObservationId(request.observationId)
+    const brief = await this.briefIn(tx, mainId, address)
+    if (address.role === 'router') {
+      if (binding.routerSessionId !== brief.routerSessionId) throw new CoreError('NOT_FOUND', 'The selected Router is unavailable.')
+      const state = await tx.get<WorkRouterSessionState>('work-router-state', brief.routerSessionId)
+      const { turns } = await this.routerRanges(tx, brief)
+      const ranges: ContextObservationRange[] = []
+      for (const turn of turns.reverse()) {
+        if (turn.startSeq === undefined || turn.endSeq === undefined || turn.status === 'pending'
+          || request.generation !== undefined && String(turn.generation) !== request.generation) continue
+        const current = state ? state.sessionId === turn.sessionId && state.generation === turn.generation
+          : turn.sessionId === brief.routerSessionId
+        ranges.push({ sessionId: turn.sessionId, current, startSeq: turn.startSeq, endSeq: turn.endSeq,
+          ...(turn.generation === undefined ? {} : { generation: turn.generation }),
+          ...(turn.handoffReason ? { handoff: { reason: turn.handoffReason,
+            ...(turn.generation === undefined || current ? {} : { generation: String(turn.generation + 1) }) } } : {}) })
+      }
+      if (request.generation !== undefined && !ranges.length) throw new CoreError('NOT_FOUND', 'The selected Router generation is unavailable.')
+      return { role: 'router', mainId, workBriefId: brief.id, ranges, ...await routerScope(tx, brief),
+        ...(state ? { reader: { role: 'router', routerSessionId: brief.routerSessionId, workBriefId: brief.id,
+          sessionId: state.sessionId, generation: state.generation } } : {}) }
+    }
+    const { ticketId, item } = await this.workerIn(tx, address, brief)
+    const assignments = await this.assignments(tx, ticketId)
+    const head = await tx.get<Assignment>('assignment', ticketId)
+    const generation = request.generation ?? head?.generation ?? assignments.at(-1)?.generation
+    const index = assignments.findIndex(item => item.generation === generation)
+    const selected = assignments[index]
+    if (!selected) throw new CoreError('NOT_FOUND', 'The requested work observation generation is unavailable.')
+    const next = assignments[index + 1]
+    const current = head?.id === selected.id && head.generation === selected.generation
+    const endSeq = selected.sessionEndSeq ?? (next?.sessionId === selected.sessionId && next.sessionStartSeq !== undefined
+      ? next.sessionStartSeq - 1 : undefined)
+    return { role: 'worker', mainId, ticketId, workBriefId: brief.id, workItemId: item.id, assignment: selected,
+      ...capabilityScope(brief, head),
+      ranges: [{ sessionId: selected.sessionId, generation: selected.generation, current,
+        ...(selected.sessionStartSeq === undefined ? {} : { startSeq: selected.sessionStartSeq }),
+        ...(endSeq === undefined ? {} : { endSeq }), ...(next ? { successor: next.sessionId, nextGeneration: next.generation } : {}) }],
+      ...(current ? { reader: { role: 'worker', ticketId, assignmentId: selected.id, sessionId: selected.sessionId,
+        generation: selected.generation } } : {}) }
+  }
 
   async list(mainId: string, options: { limit?: number; after?: string; query?: string } = {}): Promise<WorkObservationPage> {
     identifier(mainId, 'mainId')
@@ -371,7 +604,8 @@ export class WorkObservations {
     const fingerprint = createHash('sha256').update(JSON.stringify(['work-observation-list-v1', this.instanceId, mainId, query])).digest('hex')
     const cursor = decodeCursor(options.after)
     if (cursor && cursor.fingerprint !== fingerprint) throw new CoreError('INVALID_INPUT', 'The work activity cursor belongs to another search.')
-    const items = await this.storage.transaction(this.instanceId, transaction => this.listIn(transaction, mainId))
+    const items = (await this.storage.transaction(this.instanceId, transaction => this.listIn(transaction, mainId)))
+      .map(item => ({ ...item, title: redact(item.title), summary: redact(item.summary), nextStep: redact(item.nextStep) }))
     const matching = items.filter(item => !query || [
       item.role, item.title, item.status, item.summary, item.nextStep, item.ticketId ?? '',
       item.workBriefId, item.workItemId ?? '', item.generation ?? '',
@@ -396,7 +630,9 @@ export class WorkObservations {
       transaction => this.readFacts(transaction, mainId, address, request.generation))
     const { ranges, sessionExpectedToExist, ...facts } = resolved
     const history = await this.readSession(facts.sessionId, ranges, sessionExpectedToExist, after, limit)
-    return { id: observationId(address), ...facts, historyStatus: history.historyStatus, events: history.events,
+    return { id: observationId(address), ...facts, title: redact(facts.title), summary: redact(facts.summary), nextStep: redact(facts.nextStep),
+      facts: facts.facts.map(fact => ({ ...fact, value: redact(fact.value), label: redact(fact.label) })),
+      historyStatus: history.historyStatus, events: history.events,
       ...(history.next === undefined ? {} : { next: history.next }), hasMore: history.hasMore }
   }
 
@@ -421,8 +657,8 @@ export class WorkObservations {
       }
       let raw: unknown
       try {
-        const page = await this.sessions.readSession(locator.sessionId, { limit: 2, after: locator.seq - 1 })
-        raw = page.events.find(event => Number((event as { seq?: unknown }).seq) === locator.seq)
+        const events = await this.sessions.readSessionEvents(locator.sessionId, locator.seq)
+        if (events && !protectedResults(events).has(locator.seq)) raw = events.find(event => Number(event.seq) === locator.seq)
       } catch (error) {
         if (error instanceof CoreError && error.code === 'NOT_FOUND') {
           throw new CoreError('NOT_FOUND', 'The requested Session detail is missing.')
@@ -440,7 +676,8 @@ export class WorkObservations {
       } else text = ''
       if (!text) throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
     } else {
-      if (address.role !== 'worker' || resolved.role !== 'worker' || locator.ticketId !== resolved.ticketId) {
+      if (address.role !== 'worker' || resolved.role !== 'worker' || locator.ticketId !== resolved.ticketId
+        || !resolved.generations.some(item => item.generation === resolved.generation && item.assignmentId === locator.assignmentId)) {
         throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
       }
       const report = (await this.storage.transaction(this.instanceId,
@@ -455,8 +692,8 @@ export class WorkObservations {
         text = redact(report.evidence)
       } else {
         const toolFact = locator.index === undefined ? undefined : report.toolFacts[locator.index]
-        if (!toolFact) throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
-        label = `Tool fact: ${toolFact.tool}`
+        if (!toolFact || protectedObservationTool(toolFact.tool)) throw new CoreError('NOT_FOUND', 'The requested work detail is unavailable.')
+        label = `Tool fact: ${redact(toolFact.tool)}`
         text = redact(JSON.stringify({ outcome: toolFact.outcome, output: toolFact.output }, null, 2))
       }
     }
@@ -470,7 +707,7 @@ export class WorkObservations {
     let after: string | undefined
     for (let pageCount = 0; pageCount < 10; pageCount++) {
       const page = await transaction.scan<MainWorkBrief>('work-brief', { limit: 100, ...(after === undefined ? {} : { after }) })
-      briefs.push(...page.items.map(item => item.value).filter(brief => brief.mainId === mainId))
+      briefs.push(...page.items.map(item => item.value).filter(brief => brief.mainId === mainId && brief.instanceId === this.instanceId))
       if (!page.cursor) break
       after = page.cursor
       if (pageCount === 9) throw new CoreError('WORK_OBSERVATION_BUDGET', 'The work activity index exceeds its 1000-brief budget.')
@@ -502,13 +739,14 @@ export class WorkObservations {
         const itemReceipt = await transaction.get<MainWorkReceipt>('work-receipt', item.id)
         const index = await transaction.get<{ ticketId: string }>('work-item-ticket', item.id)
         const ticketId = itemReceipt?.ticketId ?? index?.ticketId
-        if (itemReceipt?.status !== 'accepted' || !ticketId || !await transaction.get<Work['ticket']>('ticket', ticketId)) continue
+        if (item.workBriefId !== brief.id || itemReceipt?.status !== 'accepted' || !ticketId || index && index.ticketId !== ticketId) continue
+        const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
+        if (!ticket || ticket.instanceId !== this.instanceId || ticket.id !== ticketId) continue
         const assignments = await this.assignments(transaction, ticketId)
         const currentAssignment = await transaction.get<Assignment>('assignment', ticketId)
         const generation = currentAssignment?.generation ?? assignments.at(-1)?.generation
         const sessionId = currentAssignment?.sessionId ?? assignments.at(-1)?.sessionId
         if (!generation || !sessionId) continue
-        const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
         const intent = await transaction.get<Work['intent']>('intent', ticketId)
         const update = await transaction.get<MainWorkUpdate>('work-update-head', item.id)
         const outcome = await transaction.get<MainWorkOutcome>('work-outcome', item.id)
@@ -540,11 +778,34 @@ export class WorkObservations {
     return items
   }
 
-  private async readFacts(transaction: AsyncTx, mainId: string, address: ObservationAddress, requestedGeneration?: string) {
+  private async briefIn(transaction: AsyncTx, mainId: string, address: ObservationAddress) {
     const brief = await transaction.get<MainWorkBrief>('work-brief', address.workBriefId)
-    if (!brief || brief.instanceId !== this.instanceId || brief.mainId !== mainId) {
+    if (!brief || brief.id !== address.workBriefId || brief.instanceId !== this.instanceId || brief.mainId !== mainId) {
       throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
     }
+    return brief
+  }
+
+  private async workerIn(transaction: AsyncTx, address: ObservationAddress, brief: MainWorkBrief) {
+    if (!address.workItemId || !address.ticketId) throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
+    const item = await transaction.get<MainWorkItem>('work-item', address.workItemId)
+    const receipt = await transaction.get<MainWorkReceipt>('work-receipt', address.workItemId)
+    const index = await transaction.get<{ ticketId: string; workBriefId?: string }>('work-item-ticket', address.workItemId)
+    const ticketId = receipt?.ticketId ?? index?.ticketId
+    if (!item || item.id !== address.workItemId || item.workBriefId !== brief.id || receipt?.status !== 'accepted'
+      || ticketId !== address.ticketId || index && index.ticketId !== ticketId || index?.workBriefId && index.workBriefId !== brief.id) {
+      throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
+    }
+    const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
+    const trigger = ticket ? await transaction.get<Work['trigger']>('trigger', ticket.triggerId) : undefined
+    if (!ticket || !trigger || ticket.instanceId !== this.instanceId || ticket.id !== ticketId) {
+      throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
+    }
+    return { ticket, ticketId, item }
+  }
+
+  private async readFacts(transaction: AsyncTx, mainId: string, address: ObservationAddress, requestedGeneration?: string) {
+    const brief = await this.briefIn(transaction, mainId, address)
     if (address.role === 'router') {
       if (address.workItemId !== undefined || address.ticketId !== undefined) throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
       const split = await transaction.get<WorkSplit>('work-split', brief.id)
@@ -604,17 +865,7 @@ export class WorkObservations {
         sessionExpectedToExist: turns.some(turn => turn.status !== 'pending' || turn.startSeq !== undefined || turn.endSeq !== undefined),
       }
     }
-    if (!address.workItemId || !address.ticketId) throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
-    const item = await transaction.get<MainWorkItem>('work-item', address.workItemId)
-    const receipt = await transaction.get<MainWorkReceipt>('work-receipt', address.workItemId)
-    const index = await transaction.get<{ ticketId: string }>('work-item-ticket', address.workItemId)
-    const ticketId = receipt?.ticketId ?? index?.ticketId
-    if (!item || item.workBriefId !== brief.id || receipt?.status !== 'accepted' || ticketId !== address.ticketId) {
-      throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
-    }
-    const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
-    const trigger = ticket ? await transaction.get<Work['trigger']>('trigger', ticket.triggerId) : undefined
-    if (!ticket || !trigger) throw new CoreError('NOT_FOUND', 'The requested work observation is unavailable.')
+    const { ticket, ticketId, item } = await this.workerIn(transaction, address, brief)
     const selection = await loadExecutionSelection(transaction, ticketId)
     const assignments = await this.assignments(transaction, ticketId)
     const currentAssignment = await transaction.get<Assignment>('assignment', ticketId)
@@ -634,7 +885,7 @@ export class WorkObservations {
     const mcpDenials = await this.mcpDenials(transaction, ticketId, selected.id)
     const ticketQuestions = await this.attentions.history(transaction, ticketId)
     const questions = ticketQuestions.filter(question => question.assignmentId === selected.id)
-    const attention = ticketQuestions.at(-1)
+    const attention = questions.at(-1)
     const stopHead = await transaction.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticketId]))
     const stop = stopHead ? await transaction.get<{ state?: string; reason?: string; pendingDeviceConfirmation?: boolean;
       cancellationConfirmedAt?: number }>('stop-state', stopHead.stopId) : undefined
@@ -653,10 +904,11 @@ export class WorkObservations {
       if (question.answerText) messages.push(roleMessage(`answer:${question.id}`, 'main', 'worker', question.answerText, question.answeredAt ?? question.createdAt))
     }
     for (const ready of assignmentReports) messages.push(roleMessage(ready.id, 'worker', 'router', ready.result, ready.createdAt))
+    const endSeq = selected.sessionEndSeq ?? (nextGeneration?.sessionId === selected.sessionId && nextGeneration.sessionStartSeq !== undefined
+      ? nextGeneration.sessionStartSeq - 1 : undefined)
     const range: WorkObservationRange = {
       ...(selected.sessionStartSeq === undefined ? {} : { startSeq: selected.sessionStartSeq }),
-      ...((selected.sessionEndSeq ?? (nextGeneration?.sessionStartSeq === undefined ? undefined : nextGeneration.sessionStartSeq - 1)) === undefined ? {}
-        : { endSeq: selected.sessionEndSeq ?? nextGeneration!.sessionStartSeq! - 1 }),
+      ...(endSeq === undefined ? {} : { endSeq }),
       startTime: selected.createdAt,
       ...(nextGeneration ? { endTime: nextGeneration.createdAt } : {}),
     }
@@ -738,7 +990,7 @@ export class WorkObservations {
           { label: 'Artifacts', value: summary(report.artifacts.map(artifact =>
             `${artifact.path} (${artifact.bytes} bytes, sha256:${artifact.sha256.slice(0, 16)}…)`).join('\n'), 2048) },
           ...report.toolFacts.map((toolFact, index) => detailFact(`Tool fact ${index + 1}: ${toolFact.tool}`,
-            redact(JSON.stringify({ outcome: toolFact.outcome, output: toolFact.output }, null, 2)),
+            protectedObservationTool(toolFact.tool) ? toolFact.outcome : JSON.stringify({ outcome: toolFact.outcome, output: toolFact.output }, null, 2),
             { version: 1, kind: 'report', ticketId, reportId: report.id, assignmentId: selected.id, source: 'tool', index })),
         ] : []),
       ],
@@ -757,7 +1009,9 @@ export class WorkObservations {
       const page = await transaction.scan<WorkRouterTurn>('work-router-turn', { limit: 100, after })
       for (const entry of page.items) {
         if (!entry.id.startsWith(prefix)) break
-        turns.push(entry.value)
+        if (entry.value.workBriefId === brief.id && (!entry.value.routerSessionId || entry.value.routerSessionId === brief.routerSessionId)) {
+          turns.push(entry.value)
+        }
       }
       if (!page.cursor || !page.cursor.startsWith(prefix)) break
       after = page.cursor
@@ -847,7 +1101,7 @@ export class WorkObservations {
       const page = await transaction.scan<Assignment>('assignment-history', { limit: 100, after })
       for (const entry of page.items) {
         if (!entry.id.startsWith(prefix)) break
-        records.set(entry.value.id, entry.value)
+        if (entry.value.ticketId === ticketId) records.set(entry.value.id, entry.value)
       }
       if (!page.cursor || !page.cursor.startsWith(prefix)) break
       after = page.cursor
@@ -872,6 +1126,7 @@ export class WorkObservations {
       for (const [owner, ownerRanges] of grouped) {
         const history = await this.sessions.readSessionEvents(owner)
         if (!history) { missing = true; continue }
+        const hidden = protectedResults(history)
         for (const rawEvent of history) {
           const raw = rawEvent as unknown as { seq?: unknown; time?: unknown }
           const seq = Number(raw.seq)
@@ -880,7 +1135,7 @@ export class WorkObservations {
             ? (candidate.startSeq === undefined || seq >= candidate.startSeq) && (candidate.endSeq === undefined || seq <= candidate.endSeq)
             : Number.isFinite(time) && time >= candidate.startTime && (candidate.endTime === undefined || time < candidate.endTime))
           if (!range) continue
-          const event = projectEvent(rawEvent, owner)
+          const event = projectEvent(rawEvent, owner, hidden)
           if (event) orderedEvents.push({ order: range.startTime, seq, event })
         }
       }
@@ -895,38 +1150,29 @@ export class WorkObservations {
     const events: WorkObservationEvent[] = []
     const orderedRanges = ranges.sort((left, right) => left.startTime - right.startTime || (left.startSeq ?? Infinity) - (right.startSeq ?? Infinity))
     const firstStart = orderedRanges.find(range => range.startSeq !== undefined)?.startSeq
-    let rawAfter = after ?? (firstStart === undefined || firstStart === 0 ? undefined : firstStart - 1)
+    const rawAfter = after ?? (firstStart === undefined || firstStart === 0 ? undefined : firstStart - 1)
     let next = after
-    try {
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
-        const page = await this.sessions.readSession(sessionId, { limit: 100, ...(rawAfter === undefined ? {} : { after: rawAfter }) })
-        for (let index = 0; index < page.events.length; index++) {
-          const raw = page.events[index] as { seq?: unknown; time?: unknown }
-          const seq = Number(raw.seq)
-          if (Number.isSafeInteger(seq) && seq >= 0) next = seq
-          const time = Number(raw.time)
-          const inRange = orderedRanges.some(range => range.startSeq !== undefined || range.endSeq !== undefined
-            ? (range.startSeq === undefined || seq >= range.startSeq) && (range.endSeq === undefined || seq <= range.endSeq)
-            : Number.isFinite(time) && time >= range.startTime && (range.endTime === undefined || time < range.endTime))
-          if (!inRange) continue
-          const event = projectEvent(raw, sessionId)
-          if (event) events.push(event)
-          if (events.length === limit) {
-            return { historyStatus: 'available' as const, events, next, hasMore: index < page.events.length - 1 || page.cursor !== undefined }
-          }
-        }
-        if (!page.cursor) return { historyStatus: 'available' as const, events, next, hasMore: false }
-        rawAfter = page.cursor
-        if (pageCount === 9) return { historyStatus: 'available' as const, events, next, hasMore: true }
+    const history = await this.sessions.readSessionEvents(sessionId)
+    if (!history) return { historyStatus: sessionExpectedToExist ? 'missing' as const : 'not-started' as const,
+      events: [], next: after, hasMore: false }
+    const hidden = protectedResults(history)
+    let scanned = 0
+    for (const raw of history) {
+      const seq = Number(raw.seq)
+      if (rawAfter !== undefined && seq <= rawAfter) continue
+      if (events.length === limit || scanned++ === 1000) {
+        return { historyStatus: 'available' as const, events, next, hasMore: true }
       }
-    } catch (error) {
-      if (error instanceof CoreError && error.code === 'NOT_FOUND') {
-        return { historyStatus: sessionExpectedToExist ? 'missing' as const : 'not-started' as const,
-          events: [], next: after, hasMore: false }
-      }
-      throw error
+      next = seq
+      const time = Number(raw.time)
+      const inRange = orderedRanges.some(range => range.startSeq !== undefined || range.endSeq !== undefined
+        ? (range.startSeq === undefined || seq >= range.startSeq) && (range.endSeq === undefined || seq <= range.endSeq)
+        : Number.isFinite(time) && time >= range.startTime && (range.endTime === undefined || time < range.endTime))
+      if (!inRange) continue
+      const event = projectEvent(raw, sessionId, hidden)
+      if (event) events.push(event)
     }
-    return { historyStatus: 'available' as const, events, next, hasMore: true }
+    return { historyStatus: 'available' as const, events, next, hasMore: false }
   }
 
   private inRanges(seq: number, ranges: WorkObservationRange[], sessionId?: string) {

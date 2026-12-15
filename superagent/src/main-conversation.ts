@@ -353,7 +353,9 @@ export class MainConversation {
   private allocatedSessionId: string | undefined
   constructor(private readonly baseStorage: Storage, private readonly instanceId: string, private readonly source: DesktopSource,
     private readonly sessions?: NativeSessions,
-    private readonly prepare?: (sessionId: string, workspace?: WorkspaceSnapshot) => Promise<{ profile: RoleProfile; revision: number; revalidate?: () => Promise<void> }>,
+    private readonly prepare?: (sessionId: string, workspace?: WorkspaceSnapshot) => Promise<{
+      profile: RoleProfile; revision: number; injectedSkills?: readonly string[]; revalidate?: () => Promise<void>
+    }>,
     private readonly work?: () => WorkDelegation | undefined,
     private readonly defaultEnvironment?: (transaction: AsyncTx) => Promise<string | undefined>,
     private readonly attachments?: ProductAttachments,
@@ -1447,6 +1449,8 @@ export class MainConversation {
           ...(sourceContent ? { content: [{ type: 'text' as const, text: prompt }, ...sourceContent.content],
             onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => this.sourceAttachments(tx, handoff)) } } : {}),
           tools: [this.sourceTool(binding, handoff, prepared.messageId, configured?.revision ?? 1), ...(fromIm ? [] : this.memoryTools(binding))],
+          ...(configured?.revalidate ? { revalidate: configured.revalidate } : {}),
+          ...(configured?.injectedSkills ? { injectedSkills: configured.injectedSkills } : {}),
           ...(configured ? { profile: configured.profile } : {}) })
         if (result.forkedSessionId) {
           if (!rolloverPrepared) await prepareFork(result.forkedSessionId, result.turnEndSeq)
@@ -1583,6 +1587,7 @@ export class MainConversation {
             environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
         } } : {}),
         ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
+        ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
         tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
         onForkPrepared: async (childSessionId, throughSeq) => { await this.rollover(key, current, childSessionId, throughSeq) },
         ...(prepared ? { profile: prepared.profile } : {}) })
@@ -1775,6 +1780,8 @@ export class MainConversation {
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
+            ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
+            ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
             ...(prepared ? { profile: prepared.profile } : {}) })
           forkedSessionId = result.forkedSessionId
           inheritedThroughSeq = result.turnEndSeq
