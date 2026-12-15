@@ -54,7 +54,7 @@ import { assertReferenceShape } from './environment-assets.js'
 import { canonicalJson } from './commands.js'
 import { decodeMemoryExportBase64 } from './product-memory-import.js'
 import { localDeliveryChannel, type DeliveryChannel } from './deliveries.js'
-import type { RoleConfig, RoleModel } from './config.js'
+import { effectiveMainModel, type RoleConfig, type RoleModel } from './config.js'
 import type { LegacyPresetCopy, PresetRole } from './role-presets.js'
 import { productStatusPublisher, productWatchdogProbe } from './product-watchdog.js'
 import { createProductSupervision } from './product-supervision.js'
@@ -605,7 +605,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
     workRouter = new ProactiveWork(storage, instanceId, engine, sessions, actorId, usageBudgets.background)
     await usageBudgets.reconcile(sessions)
     engine.configureUsageBudgets(usageBudgets)
-    const auxiliaryModels = new AuxiliaryModels(extensionStorage, instanceId, context, usageBudgets)
+    const auxiliaryModels = new AuxiliaryModels(extensionStorage, instanceId, context, usageBudgets,
+      tx => effectiveMainModel(tx, sessions.mainRoute))
     sessions.configureCompaction(new ContextCompaction(extensionStorage, instanceId, auxiliaryModels))
     computer = new ProductComputer({ instanceId, storage: extensionStorage, adapter: computerAdapter })
     if (computerAdapter()) engine.configureWorkerComputer(computer)

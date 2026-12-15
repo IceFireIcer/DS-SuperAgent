@@ -31,7 +31,7 @@ function storage(records = new Map()) {
   }
 }
 
-function fixture() {
+function fixture({ budgets, resolveMain } = {}) {
   const calls = []
   const settings = { api: 'openai-completions', baseURL: 'http://127.0.0.1:43127/v1' }
   const llm = {
@@ -41,13 +41,14 @@ function fixture() {
     listConfigurableProviders: () => [{ provider: 'fixture-route', settingsNs: 'llm-pi-ai', settingsPath: [], defaultBaseURL: settings.baseURL }],
     async prepareCall(config) {
       if (this.failure) throw this.failure
-      await this.onPrepare?.()
+      await this.onPrepare?.(config)
       return {
         config,
         inputModalities: this.modalities ?? ['text'],
         stream: options => (async function* () {
           const text = options.messages.at(-1).content[0].text
           calls.push({ provider: options.provider, model: options.model, text })
+          await llm.onDispatch?.()
           const answer = text.startsWith('Classify') ? '{"kind":"request"}' : 'The team chose a violet banner on Tuesday.'
           yield* textResponse(llm.answer ?? answer, llm.missingUsage ? undefined : { inputTokens: 7, outputTokens: 3, totalTokens: 10 })
         })(),
@@ -60,7 +61,11 @@ function fixture() {
     return undefined
   } }
   const records = new Map()
-  return { models: new AuxiliaryModels(storage(records), 'fixture-instance', context), calls, llm, records, settings }
+  const store = storage(records)
+  const models = new AuxiliaryModels(store, 'fixture-instance', context, budgets, resolveMain)
+  const list = () => models.dispatch('auxiliary-models', { instanceId: 'fixture-instance' })
+  const check = (purpose = 'summary') => models.dispatch('auxiliary-model-check', { instanceId: 'fixture-instance', purpose, expectedRevision: 1 })
+  return { models, store, calls, llm, records, settings, list, check }
 }
 
 async function save(models, purpose, model, scopes, enabled = true, expectedRevision = 0) {
@@ -68,21 +73,66 @@ async function save(models, purpose, model, scopes, enabled = true, expectedRevi
     purpose, expectedRevision, enabled, provider: 'fixture-route', model, scopes })
 }
 
-test('independent purpose settings save and reread while embedding remains explicitly unsupported', async () => {
-  const { models, calls } = fixture()
+const mainSummary = { instanceId: 'fixture-instance', commandId: 'summary-main', purpose: 'summary',
+  expectedRevision: 0, enabled: true, source: 'main', scopes: ['main'] }
+const summaryRequest = { purpose: 'summary', scope: 'main', allowForward: true, canForward: () => true,
+  text: 'Private fixture notes', maxTokens: 32, lane: 'background' }
+
+test('Main can be enabled before setup and never borrows a target from the request', async () => {
+  const { models, records, calls, list, check } = fixture()
+  const initial = await list()
+  assert.equal(initial.main, null)
+  assert.deepEqual(initial.items.map(item => [item.purpose, item.revision, item.source, item.enabled, item.scopes]), [
+    ['classification', 0, 'main', false, []], ['summary', 0, 'main', false, []],
+  ])
+  assert.equal(records.size, 0)
+  for (const invalid of [{ provider: 'fixture-route' }, { model: 'fixture-summary' }, { source: 'unknown' }, { source: 'custom' }]) {
+    await assert.rejects(models.configure({ ...mainSummary, ...invalid }), { code: 'INVALID_INPUT' })
+  }
+  const saved = await models.configure(mainSummary)
+  assert.deepEqual([saved.source, saved.enabled, saved.supported, saved.provider, saved.model, saved.status],
+    ['main', true, true, '', '', 'missing-main'])
+  assert.deepEqual((await list()).items[1], saved)
+  await assert.rejects(check(), { code: 'AUXILIARY_MAIN_MISSING' })
+  await assert.rejects(models.send(summaryRequest), { code: 'AUXILIARY_MAIN_MISSING' })
+  assert.equal(calls.length, 0)
+})
+
+test('legacy records and their command retries keep the custom destination independently of Main', async () => {
+  let main = { provider: 'fixture-route', model: 'fixture-classifier' }
+  const { models, records, calls, list, check } = fixture({ resolveMain: async () => main })
+  const legacy = { purpose: 'summary', enabled: true, revision: 1, provider: 'fixture-route', model: 'fixture-summary', scopes: ['main'] }
+  records.set('fixture-instance:auxiliary-model:summary', legacy)
+  records.set('fixture-instance:auxiliary-model:command:summary-0', legacy)
+  assert.equal((await list()).items[1].source, 'custom')
+  const replay = await save(models, 'summary', 'fixture-summary', ['main'])
+  assert.deepEqual([replay.source, replay.revision, replay.model], ['custom', 1, 'fixture-summary'])
+  await check()
+  main = undefined
+  const result = await models.send(summaryRequest)
+  assert.equal(result.route, records.get('fixture-instance:auxiliary-model:summary').checkedRoute)
+  assert.deepEqual(calls.map(call => call.model), ['fixture-summary', 'fixture-summary'])
+  await assert.rejects(models.configure({ ...mainSummary, commandId: 'summary-0' }), { code: 'IDENTITY_CONFLICT' })
+})
+
+test('independent purpose settings save and reread while historical embedding settings remain read-only', async () => {
+  const { models, calls, records } = fixture()
   await save(models, 'classification', 'fixture-classifier', ['feishu'])
   await save(models, 'summary', 'fixture-summary', ['main', 'router'])
-  await save(models, 'embedding', 'fixture-embedding', ['memory'])
+  records.set('fixture-instance:auxiliary-model:embedding', { purpose: 'embedding', revision: 4, enabled: true,
+    provider: 'fixture-route', model: 'fixture-embedding', scopes: ['memory'] })
+  await assert.rejects(save(models, 'embedding', 'fixture-embedding', ['memory']), { code: 'AUXILIARY_UNSUPPORTED' })
 
   const view = await models.dispatch('auxiliary-models', { instanceId: 'fixture-instance' })
   assert.deepEqual(view.items.map(item => [item.purpose, item.provider, item.model, item.scopes, item.revision]), [
     ['classification', 'fixture-route', 'fixture-classifier', ['feishu'], 1],
     ['summary', 'fixture-route', 'fixture-summary', ['main', 'router'], 1],
-    ['embedding', 'fixture-route', 'fixture-embedding', ['memory'], 1],
+    ['embedding', 'fixture-route', 'fixture-embedding', ['memory'], 4],
   ])
   const embedding = view.items.find(item => item.purpose === 'embedding')
   assert.equal(embedding.status, 'unavailable')
   assert.equal(embedding.supported, false)
+  assert.equal(embedding.source, 'custom')
   assert.equal(embedding.enabled, false)
   assert.equal(embedding.checked, false)
   await assert.rejects(models.dispatch('auxiliary-model-check', { instanceId: 'fixture-instance', purpose: 'embedding', expectedRevision: 1 }),
@@ -126,6 +176,161 @@ test('authorized send uses the checked provider/model, records auxiliary-usage, 
   assert.equal(calls.length, 2)
   await assert.rejects(models.send({ ...access, allowForward: false }), { code: 'AUXILIARY_FORWARDING_DENIED' })
   assert.equal(calls.length, 2)
+})
+
+test('Main source follows the injected Main target and pins every successful check generation', async () => {
+  let main = { provider: 'fixture-route', model: 'fixture-summary' }
+  const { models, records } = fixture({ resolveMain: async () => main })
+  const initial = await models.dispatch('auxiliary-models', { instanceId: 'fixture-instance' })
+  assert.deepEqual(initial.main, main)
+  const defaultItem = initial.items.find(item => item.purpose === 'classification')
+  assert.deepEqual([defaultItem.source, defaultItem.enabled, defaultItem.scopes, defaultItem.provider, defaultItem.model],
+    ['main', false, [], 'fixture-route', 'fixture-summary'])
+
+  await assert.rejects(models.dispatch('auxiliary-model-save', { instanceId: 'fixture-instance', commandId: 'classification-main-target',
+    purpose: 'classification', expectedRevision: 0, enabled: true, source: 'main', provider: 'fixture-route',
+    model: 'fixture-classifier', scopes: ['feishu'] }), { code: 'INVALID_INPUT' })
+  await models.dispatch('auxiliary-model-save', { instanceId: 'fixture-instance', commandId: 'classification-main',
+    purpose: 'classification', expectedRevision: 0, enabled: true, source: 'main', scopes: ['feishu'] })
+  const saved = records.get('fixture-instance:auxiliary-model:classification')
+  assert.equal(saved.source, 'main')
+  assert.equal(Object.hasOwn(saved, 'provider'), false)
+  assert.equal(Object.hasOwn(saved, 'model'), false)
+  await models.dispatch('auxiliary-model-check', { instanceId: 'fixture-instance', purpose: 'classification', expectedRevision: 1 })
+  const original = await models.authorize({ purpose: 'classification', scope: 'feishu', allowForward: true, canForward: () => true })
+  assert.match(original.route, /^[a-f0-9]{64}$/u)
+
+  main = { provider: 'fixture-route', model: 'fixture-classifier' }
+  await assert.rejects(models.authorize({ purpose: 'classification', scope: 'feishu', allowForward: true, canForward: () => true }),
+    { code: 'AUXILIARY_UNCHECKED' })
+  main = { provider: 'fixture-route', model: 'fixture-summary' }
+  await assert.rejects(models.authorize({ purpose: 'classification', scope: 'feishu', allowForward: true, canForward: () => true }),
+    { code: 'AUXILIARY_UNCHECKED' })
+
+  await models.dispatch('auxiliary-model-check', { instanceId: 'fixture-instance', purpose: 'classification', expectedRevision: 1 })
+  const rechecked = await models.authorize({ purpose: 'classification', scope: 'feishu', allowForward: true, canForward: () => true })
+  assert.notEqual(rechecked.route, original.route)
+  await assert.rejects(models.authorize({ purpose: 'classification', scope: 'feishu', allowForward: true, expectedRoute: original.route,
+    canForward: () => true }), { code: 'AUXILIARY_UNCHECKED' })
+
+  main = undefined
+  const missing = await models.dispatch('auxiliary-models', { instanceId: 'fixture-instance' })
+  const item = missing.items.find(candidate => candidate.purpose === 'classification')
+  assert.equal(missing.main, null)
+  assert.deepEqual([item.source, item.enabled, item.supported, item.provider, item.model, item.status],
+    ['main', true, true, '', '', 'missing-main'])
+  await assert.rejects(models.dispatch('auxiliary-model-check', { instanceId: 'fixture-instance', purpose: 'classification', expectedRevision: 1 }),
+    { code: 'AUXILIARY_MAIN_MISSING' })
+})
+
+test('observed provider changes and checks cannot revive an earlier route digest', async () => {
+  const { models, settings, store, records, check, list, calls } = fixture()
+  await models.configure({ ...mainSummary, source: 'custom', provider: 'fixture-route', model: 'fixture-summary' })
+  await check()
+  const original = await store.transaction('fixture-instance', tx => models.authorizeIn(tx, summaryRequest))
+  const queued = { ...summaryRequest, expectedRevision: original.revision, expectedRoute: original.route }
+  settings.api = 'openai-responses'
+  assert.equal((await list()).items[1].checked, false)
+  assert.equal(records.get('fixture-instance:auxiliary-model:summary').checkedRoute, undefined)
+  settings.api = 'openai-completions'
+  await assert.rejects(models.authorize(summaryRequest), { code: 'AUXILIARY_UNCHECKED' })
+
+  await check()
+  const next = await models.authorize(summaryRequest)
+  assert.notEqual(next.route, original.route)
+  await assert.rejects(models.send(queued), { code: 'AUXILIARY_UNCHECKED' })
+  await assert.rejects(store.transaction('fixture-instance', tx => models.authorizeIn(tx, queued)), { code: 'AUXILIARY_UNCHECKED' })
+  assert.equal(calls.length, 2)
+  assert.equal((await models.send({ ...queued, expectedRoute: next.route })).route, next.route)
+  assert.doesNotMatch(JSON.stringify([...records.values()]), /127\.0\.0\.1|openai-completions|Private fixture notes/u)
+})
+
+test('a pending sample cannot approve a route that changed and returned during the budget wait', async () => {
+  const canceled = []
+  const budgets = {
+    async reserve() {
+      const previous = settings.baseURL
+      settings.baseURL = 'http://127.0.0.1:43128/v1'
+      await list()
+      settings.baseURL = previous
+      return 'sample'
+    },
+    async cancel(id) { canceled.push(id) },
+    async settle() { assert.fail('The sample must stay local') },
+  }
+  const { models, settings, list, calls, check } = fixture({ budgets })
+  await save(models, 'summary', 'fixture-summary', ['main'])
+  await assert.rejects(check(), { code: 'AUXILIARY_UNCHECKED' })
+  assert.deepEqual(canceled, ['sample'])
+  assert.equal(calls.length, 0)
+  assert.equal((await list()).items[1].checked, false)
+})
+
+test('a new Main approval during preparation or delivery cannot redirect an older send', async () => {
+  let main = { provider: 'fixture-route', model: 'first' }
+  const { models, llm, check, calls, records } = fixture({ resolveMain: async tx => {
+    assert.equal(tx.instanceId, 'fixture-instance')
+    return main
+  } })
+  await models.configure(mainSummary)
+  await check()
+  llm.onPrepare = async () => {
+    delete llm.onPrepare
+    main = { provider: 'second-provider', model: 'second' }
+    await check()
+  }
+  let delivered = 0
+  await assert.rejects(models.send({ ...summaryRequest, onDelivered: async () => { delivered++ } }), { code: 'CONFIG_REVISION_CONFLICT' })
+  assert.equal(delivered, 0)
+  await assert.rejects(models.send({ ...summaryRequest, onDelivered: async () => { await check() } }), { code: 'AUXILIARY_UNCHECKED' })
+  assert.deepEqual(calls.map(call => call.model), ['first', 'second', 'second'])
+  assert.ok(calls.every(call => call.text !== summaryRequest.text))
+  const result = await models.send(summaryRequest)
+  assert.deepEqual([result.provider, result.model], ['second-provider', 'second'])
+  assert.equal(result.route, records.get('fixture-instance:auxiliary-model:summary').checkedRoute)
+  assert.equal(Object.hasOwn(records.get('fixture-instance:auxiliary-model:summary'), 'provider'), false)
+})
+
+test('a route change while budget reservation is pending cancels before dispatch', async () => {
+  let releaseReservation
+  let markWaiting
+  const waiting = new Promise(resolve => { markWaiting = resolve })
+  let holdReservation = false
+  let canceled = 0
+  const budgets = {
+    async reserve() {
+      if (!holdReservation) return undefined
+      holdReservation = false
+      await new Promise(resolve => { releaseReservation = resolve; markWaiting() })
+      return 'fixture-reservation'
+    },
+    async cancel() { canceled++ },
+    async settle() {},
+  }
+  const { models, settings, calls } = fixture({ budgets })
+  await save(models, 'summary', 'fixture-summary', ['main'])
+  await models.dispatch('auxiliary-model-check', { instanceId: 'fixture-instance', purpose: 'summary', expectedRevision: 1 })
+  holdReservation = true
+  const pending = models.send({ purpose: 'summary', scope: 'main', allowForward: true, canForward: () => true,
+    text: 'Queued route fixture', maxTokens: 32, lane: 'background' })
+  await waiting
+  settings.baseURL = 'http://127.0.0.1:43128/v1'
+  releaseReservation()
+  await assert.rejects(pending, { code: 'AUXILIARY_UNCHECKED' })
+  assert.deepEqual([calls.length, canceled], [1, 1])
+})
+
+test('a route change during an in-flight response prevents returning a result as approved', async () => {
+  const { models, settings, llm, calls } = fixture()
+  await save(models, 'summary', 'fixture-summary', ['main'])
+  await models.dispatch('auxiliary-model-check', { instanceId: 'fixture-instance', purpose: 'summary', expectedRevision: 1 })
+  llm.onDispatch = () => { settings.baseURL = 'http://127.0.0.1:43128/v1' }
+  await assert.rejects(models.send({ purpose: 'summary', scope: 'main', allowForward: true, canForward: () => true,
+    text: 'In-flight route fixture', maxTokens: 32, lane: 'background' }), { code: 'AUXILIARY_UNCHECKED' })
+  assert.equal(calls.length, 2)
+  settings.baseURL = 'http://127.0.0.1:43127/v1'
+  await assert.rejects(models.authorize({ purpose: 'summary', scope: 'main', allowForward: true, canForward: () => true }),
+    { code: 'AUXILIARY_UNCHECKED' })
 })
 
 test('provider failures are classified without exposing upstream text or borrowing another model', async () => {

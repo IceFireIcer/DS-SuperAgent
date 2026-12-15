@@ -12,7 +12,7 @@ import type { AsyncTx, Storage } from './storage.js'
 
 export const auxiliaryFields = {
   'auxiliary-models': ['instanceId'],
-  'auxiliary-model-save': ['instanceId', 'commandId', 'purpose', 'expectedRevision', 'enabled', 'provider', 'model', 'scopes'],
+  'auxiliary-model-save': ['instanceId', 'commandId', 'purpose', 'expectedRevision', 'enabled', 'source', 'provider', 'model', 'scopes'],
   'auxiliary-model-check': ['instanceId', 'purpose', 'expectedRevision'],
 } as const
 
@@ -27,27 +27,34 @@ const scopes = {
 export type AuxiliaryPurpose = keyof typeof scopes
 export type AuxiliaryScope = typeof scopes[AuxiliaryPurpose][number]
 
-interface Configuration {
+interface Destination { provider: string; model: string }
+
+type Configuration = {
   purpose: AuxiliaryPurpose
   revision: number
   enabled: boolean
-  provider: string
-  model: string
   scopes: AuxiliaryScope[]
   checkedRoute?: string
   checkId?: string
-}
+  routeNonce?: string
+} & ({ source: 'main' } | ({ source?: 'custom' } & Destination))
 
-export type AuxiliaryTarget = Readonly<Pick<Configuration, 'purpose' | 'revision' | 'provider' | 'model'> & { scope: AuxiliaryScope }>
+type Route = Readonly<Destination & { purpose: AuxiliaryPurpose; revision: number; route: string }>
+type Binding = { target: Route; nonce: string | undefined }
+export type AuxiliaryTarget = Route & { readonly scope: AuxiliaryScope }
 
 export interface AuxiliaryAccess {
   purpose: AuxiliaryPurpose
   scope: AuxiliaryScope
   expectedRevision?: number
+  /** Carry the checked destination across queues and retries, even when the settings revision stays the same. */
+  expectedRoute?: string
   allowForward: boolean
   /** Recheck the source or Session grant using this transaction, including the exact destination. */
   canForward: (tx: AsyncTx, target: AuxiliaryTarget) => boolean | Promise<boolean>
 }
+
+export type PinnedAuxiliaryAccess = AuxiliaryAccess & { expectedRevision: number; expectedRoute: string }
 
 type Attribution = Pick<ProductAuxiliaryUsage, 'lane' | 'workBriefId' | 'workItemId' | 'ticketId'>
 
@@ -79,21 +86,36 @@ function incompatible() {
   return new CoreError('AUXILIARY_INCOMPATIBLE', 'This model could not complete the selected task. Choose a compatible model.')
 }
 
+function missingMain() {
+  return new CoreError('AUXILIARY_MAIN_MISSING', 'Choose a Main model or select a custom auxiliary model.')
+}
+
+function unchecked() {
+  return new CoreError('AUXILIARY_UNCHECKED', 'Check this model with a sample before sending data.')
+}
+
 function purposeOf(value: unknown): AuxiliaryPurpose {
-  if (value === 'classification' || value === 'summary' || value === 'embedding') return value
+  if (value === 'classification' || value === 'summary') return value
+  if (value === 'embedding') throw new CoreError('AUXILIARY_UNSUPPORTED', 'This DSH has no embedding API. Basic search remains available.')
   throw invalid('Choose an auxiliary model purpose.')
 }
 
 function savedConfig(purpose: AuxiliaryPurpose, revision: number, payload: Record<string, unknown>): Configuration {
-  const { provider, model, enabled, scopes: selected } = payload
-  identifier(provider, 'Provider ID')
-  identifier(model, 'Model ID')
+  const { source = 'custom', provider, model, enabled, scopes: selected } = payload
   const allowed: readonly string[] = scopes[purpose]
   if (typeof enabled !== 'boolean' || !Array.isArray(selected) || selected.length > allowed.length
     || new Set(selected).size !== selected.length || selected.some(scope => !allowed.includes(scope)) || enabled && !selected.length) {
     throw invalid('Choose the data this model may receive.')
   }
-  return { purpose, revision, enabled: purpose !== 'embedding' && enabled, provider, model, scopes: [...selected] }
+  const config = { purpose, revision, enabled, scopes: [...selected] }
+  if (source === 'main') {
+    if ('provider' in payload || 'model' in payload) throw invalid('Main supplies its own provider and model.')
+    return { ...config, source }
+  }
+  if (source !== 'custom') throw invalid('Choose Main or a custom auxiliary model.')
+  identifier(provider, 'Provider ID')
+  identifier(model, 'Model ID')
+  return { ...config, source, provider, model }
 }
 
 function usageOf(usage?: TokenUsage): SessionTokenUsage {
@@ -113,29 +135,65 @@ function checkSignal(signal: AbortSignal) {
 }
 
 export class AuxiliaryModels {
+  // An enclosing caller of authorizeIn may roll back its transaction after a denial.
+  private readonly invalidated = new Map<AuxiliaryPurpose, string>()
+
   constructor(private readonly storage: Storage, private readonly instanceId: string, private readonly context: Context,
-    private readonly budgets?: UsageBudgets) {}
+    private readonly budgets?: UsageBudgets,
+    private readonly resolveMain?: (tx: AsyncTx) => Promise<Destination | undefined>) {}
 
   private get llm(): Context['llm'] | undefined { return this.context.get('llm') }
 
-  // A provider ID can be reused for another gateway. Retain only a digest of its public, redacted configuration.
-  private route(config: Configuration) {
-    const entry = this.llm?.listConfigurableProviders?.().find(item => item.provider === config.provider)
+  private async main(tx: AsyncTx): Promise<Destination | null> {
+    const main = await this.resolveMain?.(tx)
+    if (!main || typeof main.provider !== 'string' || typeof main.model !== 'string'
+      || !main.provider.trim() || !main.model.trim() || main.provider === 'unconfigured') return null
+    identifier(main.provider, 'Main provider ID')
+    identifier(main.model, 'Main model ID')
+    return { provider: main.provider, model: main.model }
+  }
+
+  // Keep the legacy digest for existing approvals. A fresh nonce distinguishes every subsequent check, even on the same gateway.
+  private route({ provider, model }: Destination, nonce?: string) {
+    const entry = this.llm?.listConfigurableProviders?.().find(item => item.provider === provider)
     const settings = this.context.get('settings') as { describe(options: { redactSecrets: true }): { ns: string; value?: unknown }[] } | undefined
     let profile: unknown = entry && settings?.describe({ redactSecrets: true }).find(section => section.ns === entry.settingsNs)?.value
     for (const key of entry?.settingsPath ?? []) {
       profile = profile && typeof profile === 'object' ? (profile as Record<string, unknown>)[key] : undefined
     }
-    return createHash('sha256').update(JSON.stringify([config.provider, config.model, entry?.defaultBaseURL, profile])).digest('hex')
+    const parts: unknown[] = [provider, model, entry?.defaultBaseURL, profile]
+    if (nonce) parts.push(entry?.settingsNs, entry?.settingsPath, nonce)
+    return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
   }
 
-  private view(config: Configuration) {
-    const { purpose, revision, provider, model, checkedRoute } = config
-    const supported = purpose !== 'embedding' && typeof this.llm?.prepareCall === 'function'
+  private async destination(tx: AsyncTx, config: Configuration, main?: Destination | null) {
+    const target = config.source === 'main' ? (main === undefined ? await this.main(tx) : main)
+      : { provider: config.provider, model: config.model }
+    const approval = config.checkedRoute ?? config.checkId
+    if (config.purpose !== 'embedding' && approval && (this.invalidated.get(config.purpose) === approval
+      || !target || approval !== this.route(target, config.routeNonce))) {
+      await this.invalidate(tx, config, approval)
+    }
+    return target
+  }
+
+  private async invalidate(tx: AsyncTx, config: Configuration, approval: string) {
+    this.invalidated.set(config.purpose, approval)
+    delete config.checkedRoute
+    delete config.checkId
+    delete config.routeNonce
+    await tx.replace(auxiliaryRecordKind, config.purpose, config)
+  }
+
+  private async view(tx: AsyncTx, config: Configuration, main?: Destination | null) {
+    const target = await this.destination(tx, config, main)
+    const { purpose, revision, source = 'custom' } = config
     const enabled = purpose !== 'embedding' && config.enabled
-    const checked = enabled && supported && !!checkedRoute && checkedRoute === this.route(config)
-    const status = !supported ? 'unavailable' : !enabled ? 'off' : checked ? 'ready' : 'unchecked'
-    return { purpose, revision, provider, model, enabled, supported, checked, status,
+    const missing = enabled && !target
+    const supported = missing || purpose !== 'embedding' && typeof this.llm?.prepareCall === 'function'
+    const checked = enabled && supported && !!config.checkedRoute
+    const status = !supported ? 'unavailable' : !enabled ? 'off' : missing ? 'missing-main' : checked ? 'ready' : 'unchecked'
+    return { purpose, revision, source, provider: target?.provider ?? '', model: target?.model ?? '', enabled, supported, checked, status,
       scopes: [...config.scopes], availableScopes: [...scopes[purpose]] }
   }
 
@@ -145,15 +203,16 @@ export class AuxiliaryModels {
       const models = await llm.listModels(id).catch(() => [])
       return { id, name, models: models.map(model => ({ id: model.id, name: model.name })) }
     })) : []
-    const items = await this.storage.transaction(this.instanceId, async tx => {
-      const result = []
-      for (const purpose of Object.keys(scopes).map(purposeOf)) {
+    return this.storage.transaction(this.instanceId, async tx => {
+      const main = await this.main(tx)
+      const items = []
+      for (const purpose of ['classification', 'summary', 'embedding'] as const) {
         const config = await tx.get<Configuration>(auxiliaryRecordKind, purpose)
-        result.push(this.view(config ?? { purpose, revision: 0, enabled: false, provider: '', model: '', scopes: [] }))
+        if (!config && purpose === 'embedding') continue
+        items.push(await this.view(tx, config ?? { purpose, revision: 0, enabled: false, source: 'main', scopes: [] }, main))
       }
-      return result
+      return { items, providers, main }
     })
-    return { items, providers }
   }
 
   private validate(endpoint: keyof typeof auxiliaryFields, payload: Record<string, unknown>) {
@@ -183,53 +242,101 @@ export class AuxiliaryModels {
     const key = `command:${commandId}`
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const prior = await tx.get<Configuration>(auxiliaryRecordKind, key)
-      if (prior && canonicalJson(prior) !== canonicalJson(next)) {
+      if (prior && canonicalJson({ ...prior, source: prior.source ?? 'custom' }) !== canonicalJson(next)) {
         throw new CoreError('IDENTITY_CONFLICT', 'This command already saved different auxiliary model settings.')
       }
       const current = await tx.get<Configuration>(auxiliaryRecordKind, purpose)
-      if (prior && current) return this.view(current)
+      if (prior && current) return this.view(tx, current)
       if ((current?.revision ?? 0) !== expectedRevision) throw conflict()
       if (current) await tx.replace(auxiliaryRecordKind, purpose, next)
       else await tx.insert(auxiliaryRecordKind, purpose, next)
       await tx.insert(auxiliaryRecordKind, key, next)
-      return this.view(next)
+      return this.view(tx, next)
     })
+  }
+
+  // Return route denials from the transaction so an observed change stays revoked after the caller sees the error.
+  private async transaction<T>(operation: (tx: AsyncTx) => Promise<T | CoreError>): Promise<T> {
+    const result = await this.storage.transaction(this.instanceId, operation)
+    if (result instanceof CoreError) throw result
+    return result
   }
 
   private async active(tx: AsyncTx, purpose: AuxiliaryPurpose, expectedRevision?: number) {
     const config = await tx.get<Configuration>(auxiliaryRecordKind, purpose)
     if (expectedRevision !== undefined && expectedRevision !== (config?.revision ?? 0)) throw conflict()
-    if (purpose === 'embedding') throw new CoreError('AUXILIARY_UNSUPPORTED', 'This DSH has no embedding API. Basic search remains available.')
     if (!config?.enabled) throw new CoreError('AUXILIARY_DISABLED', 'This auxiliary model is off. Enable it in settings first.')
+    const destination = await this.destination(tx, config)
+    if (!destination) return missingMain()
     if (!this.llm?.prepareCall) throw new CoreError('AUXILIARY_UNSUPPORTED', 'This DSH cannot prepare auxiliary model calls.')
+    return { config, destination }
+  }
+
+  private async verify(tx: AsyncTx, target: Route, field: 'checkId' | 'checkedRoute') {
+    const active = await this.active(tx, target.purpose, target.revision)
+    if (active instanceof CoreError) return active
+    const { config, destination } = active
+    if (!config[field]) return unchecked()
+    if (config[field] !== target.route || destination.provider !== target.provider || destination.model !== target.model) return conflict()
     return config
   }
 
   async authorize(access: AuxiliaryAccess): Promise<AuxiliaryTarget> {
-    return this.storage.transaction(this.instanceId, tx => this.authorizeIn(tx, access))
+    const binding = await this.transaction(tx => this.authorized(tx, access))
+    return binding.target
   }
 
   async authorizeIn(tx: AsyncTx, access: AuxiliaryAccess): Promise<AuxiliaryTarget> {
+    const binding = await this.authorized(tx, access)
+    if (binding instanceof CoreError) {
+      if (binding.code === 'AUXILIARY_UNCHECKED' || binding.code === 'AUXILIARY_MAIN_MISSING') this.persistInvalidation(access.purpose)
+      throw binding
+    }
+    return binding.target
+  }
+
+  private persistInvalidation(purpose: AuxiliaryPurpose) {
+    const approval = this.invalidated.get(purpose)
+    if (!approval) return
+    void this.storage.transaction(this.instanceId, async tx => {
+      const current = await tx.get<Configuration>(auxiliaryRecordKind, purpose)
+      if (current?.checkedRoute !== approval && current?.checkId !== approval) return
+      await this.invalidate(tx, current, approval)
+    }).catch(() => {})
+  }
+
+  private async authorized(tx: AsyncTx, access: AuxiliaryAccess) {
     if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This model belongs to another Instance.')
-    const { scope, expectedRevision, canForward } = access
+    const { scope, expectedRevision, expectedRoute, canForward } = access
     const purpose = purposeOf(access.purpose)
     if (access.allowForward !== true) throw new CoreError('AUXILIARY_FORWARDING_DENIED', 'This data may not be forwarded to an auxiliary model.')
-    const config = await this.active(tx, purpose, expectedRevision)
-    if (!config.scopes.includes(scope)) throw new CoreError('AUXILIARY_SCOPE_DENIED', 'This data is outside the allowed model scope.')
-    const { provider, model, revision } = config
-    const target = Object.freeze({ purpose, provider, model, revision, scope })
+    const active = await this.active(tx, purpose, expectedRevision)
+    if (active instanceof CoreError) return active
+    const { config, destination } = active
+    if (!config.scopes.includes(scope)) return new CoreError('AUXILIARY_SCOPE_DENIED', 'This data is outside the allowed model scope.')
+    if (!config.checkedRoute) return unchecked()
+    if (expectedRoute !== undefined && expectedRoute !== config.checkedRoute) return unchecked()
+    const target = Object.freeze({ purpose, ...destination, revision: config.revision, route: config.checkedRoute, scope })
     if (typeof canForward !== 'function' || await canForward(tx, target) !== true) {
       throw new CoreError('AUXILIARY_REVOKED', 'Permission to send this data has expired or been revoked.')
     }
-    if (config.checkedRoute !== this.route(config)) {
-      throw new CoreError('AUXILIARY_UNCHECKED', 'Check this model with a sample before sending data.')
-    }
-    return target
+    const current = await this.verify(tx, target, 'checkedRoute')
+    if (current instanceof CoreError) return current
+    return { target, nonce: current.routeNonce }
   }
 
-  private async prepare(target: Pick<Configuration, 'provider' | 'model'>, maxTokens: number, signal: AbortSignal) {
+  private async rejectChangedRoute(target: Route): Promise<never> {
+    await this.storage.transaction(this.instanceId, async tx => {
+      const current = await tx.get<Configuration>(auxiliaryRecordKind, target.purpose)
+      if (current && (current.checkedRoute ?? current.checkId) === target.route) await this.invalidate(tx, current, target.route)
+    })
+    throw unchecked()
+  }
+
+  private async prepare({ target, nonce }: Binding, maxTokens: number, signal: AbortSignal) {
     const { provider, model } = target
     checkSignal(signal)
+    if (this.route(target, nonce) !== target.route) return this.rejectChangedRoute(target)
     const llm = this.llm
     if (!llm?.prepareCall) throw new CoreError('AUXILIARY_UNSUPPORTED', 'This DSH cannot prepare auxiliary model calls.')
     const prepared = await llm.prepareCall({ provider, model, maxTokens }, signal).catch(error => {
@@ -242,33 +349,36 @@ export class AuxiliaryModels {
   }
 
   private async check(purpose: AuxiliaryPurpose, revision: number) {
-    const checkId = randomUUID()
     // Revoke a previous success before any fallible preparation. Only the latest check can restore it.
-    const config = await this.storage.transaction(this.instanceId, async tx => {
-      const current = await this.active(tx, purpose, revision)
-      delete current.checkedRoute
-      current.checkId = checkId
-      await tx.replace(auxiliaryRecordKind, purpose, current)
-      return current
+    const binding = await this.transaction(async tx => {
+      const active = await this.active(tx, purpose, revision)
+      if (active instanceof CoreError) return active
+      const { config, destination } = active
+      const nonce = randomUUID()
+      const route = this.route(destination, nonce)
+      delete config.checkedRoute
+      config.routeNonce = nonce
+      config.checkId = route
+      await tx.replace(auxiliaryRecordKind, purpose, config)
+      return { target: { purpose, revision, ...destination, route }, nonce }
     })
-    const route = this.route(config)
-    const pending = async (tx: AsyncTx) => {
-      const current = await this.active(tx, purpose, revision)
-      if (current.checkId !== checkId || route !== this.route(current)) throw conflict()
-      return current
-    }
+    const pending = (tx: AsyncTx) => this.verify(tx, binding.target, 'checkId')
     const signal = AbortSignal.timeout(15_000)
-    const prepared = await this.prepare(config, 128, signal)
-    await this.storage.transaction(this.instanceId, pending)
+    const prepared = await this.prepare(binding, 128, signal)
+    await this.transaction(pending)
     const sample = purpose === 'classification' ? samples.classification : samples.summary
-    const { text } = await this.generate(purpose, prepared, sample, signal, { lane: 'foreground' })
-    if (!matchesSample(purpose, text)) throw incompatible()
-    return this.storage.transaction(this.instanceId, async tx => {
-      const current = await pending(tx)
-      current.checkedRoute = route
-      delete current.checkId
-      await tx.replace(auxiliaryRecordKind, purpose, current)
-      return this.view(current)
+    const { text } = await this.generate(binding, prepared, sample, signal, { lane: 'foreground' }, 15_000,
+      () => this.transaction(pending))
+    return this.transaction(async tx => {
+      const config = await pending(tx)
+      if (config instanceof CoreError) return config
+      checkSignal(signal)
+      if (!matchesSample(purpose, text)) throw incompatible()
+      config.checkedRoute = binding.target.route
+      delete config.checkId
+      await tx.replace(auxiliaryRecordKind, purpose, config)
+      const view = await this.view(tx, config)
+      return view.checked ? view : unchecked()
     })
   }
 
@@ -284,10 +394,12 @@ export class AuxiliaryModels {
     if (!Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > 60_000) throw invalid('Provide a bounded model deadline.')
     const signal = AbortSignal.timeout(durationMs)
     const deadline = input.signal ? AbortSignal.any([input.signal, signal]) : signal
-    const target = await this.authorize(input)
-    const pinned = { ...input, expectedRevision: target.revision }
-    const prepared = await this.prepare(target, input.maxTokens, deadline)
-    const result = await this.generate(target.purpose, prepared, input.text, deadline, input, durationMs, async () => {
+    const binding = await this.transaction(tx => this.authorized(tx, input))
+    const { target } = binding
+    const pinned: PinnedAuxiliaryAccess = { ...input, expectedRevision: target.revision, expectedRoute: target.route }
+    const prepared = await this.prepare(binding, input.maxTokens, deadline)
+    await this.transaction(tx => this.verify(tx, target, 'checkedRoute'))
+    const result = await this.generate(binding, prepared, input.text, deadline, input, durationMs, async () => {
       // A route change during preparation or reservation must not be recorded as a delivery.
       await this.authorize(pinned)
       if (input.onDelivered) {
@@ -295,22 +407,26 @@ export class AuxiliaryModels {
         await this.authorize(pinned)
       }
     })
+    await this.transaction(tx => this.verify(tx, target, 'checkedRoute'))
     checkSignal(deadline)
     return { ...target, ...result }
   }
 
-  private async generate(purpose: AuxiliaryPurpose, prepared: PreparedLlmCall, text: string, signal: AbortSignal, work: Attribution,
-    durationMs = 60_000, beforeDispatch?: () => Promise<void>) {
+  private async generate({ target, nonce }: Binding, prepared: PreparedLlmCall, text: string, signal: AbortSignal, work: Attribution,
+    durationMs: number, beforeDispatch: () => Promise<unknown>) {
     checkSignal(signal)
     const callId = randomUUID()
     const at = Date.now()
-    const { provider, model } = prepared.config
+    const { purpose, provider, model } = target
     const reservation = await this.budgets?.reserve({ ...work, requestId: callId, role: 'auxiliary', purpose, provider, model,
       inputTokens: estimateContextTokens(text), outputTokens: prepared.config.maxTokens ?? 4096, durationMs })
     try {
       checkSignal(signal)
-      await beforeDispatch?.()
+      await beforeDispatch()
       checkSignal(signal)
+      if (prepared.config.provider !== provider || prepared.config.model !== model) throw incompatible()
+      // The settings service can change independently while the last authorization transaction commits.
+      if (this.route(target, nonce) !== target.route) await this.rejectChangedRoute(target)
     } catch (error) {
       await this.budgets?.cancel(reservation)
       throw error
@@ -320,7 +436,7 @@ export class AuxiliaryModels {
     let complete = false
     let failure: unknown
     try {
-      const response = prepared.stream({ ...prepared.config, signal, messages: [{ role: 'user', content: [{ type: 'text', text }] }] })
+      const response = prepared.stream({ ...prepared.config, provider, model, signal, messages: [{ role: 'user', content: [{ type: 'text', text }] }] })
       for await (const chunk of response) {
         if (chunk.type === 'usage') usage = usageOf(chunk.usage)
         if (chunk.type === 'block-end' && chunk.block.type === 'text') output += chunk.block.text

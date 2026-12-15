@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
 import { createProductHost } from '../dist/index.js'
+import { ProductUsage } from '../dist/product-usage.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { UsageBudgets, usageBudgetFields } from '../dist/usage-budgets.js'
 
@@ -63,6 +64,45 @@ test('no matching scope leaves no ledger entries and settings mutations use exac
   assert.deepEqual(await call('usage-budget-delete', remove), { id: saved.id, deleted: true })
   assert.deepEqual(await call('usage-budget-delete', remove), { id: saved.id, deleted: true })
   assert.deepEqual(await rows(), [])
+})
+
+test('embedding is rejected for budget saves, reservations and background checks', async t => {
+  const { budgets, save } = await fixture(t)
+  const fields = { level: 'purpose', targetId: 'embedding', limits: { calls: 1 } }
+  await assert.rejects(save(fields), invalid)
+  const shared = await save({ limits: { calls: 1 } })
+  await assert.rejects(save({ ...fields, id: shared.id, expectedRevision: shared.revision }), invalid)
+  await assert.rejects(budgets.reserve(request({ purpose: 'embedding' })), invalid)
+  const task = { id: 'batch', stage: 'execution', purpose: 'embedding', evidence: [], nextStep: 'Process the batch.' }
+  await assert.rejects(budgets.background.check(task), invalid)
+  await assert.rejects(budgets.background.run(task, () => budgets.reserve(request())), invalid)
+  const state = await budgets.list()
+  assert.equal(state.budgets[0].level, 'global')
+  assert.equal(state.pending, 0)
+  assert.deepEqual(state.background, [])
+})
+
+test('historical embedding reservations reconcile and remain visible in budgets and usage reports', async t => {
+  const { budgets, storage, clock, row, call } = await fixture(t)
+  const attempt = request({ purpose: 'embedding', lane: 'background' })
+  const { requestId, purpose, lane } = attempt
+  await storage.transaction(instanceId, async tx => {
+    await tx.insert('usage-budget', 'rule:legacy', { id: 'legacy', revision: 1, level: 'purpose', targetId: purpose,
+      period: 'day', limits: { calls: 2 }, foregroundReserve: {} })
+    await tx.insert('usage-budget', `reservation:${requestId}`, { request: attempt, fingerprint: 'legacy', at: clock.at,
+      rate: price, accounts: [] })
+    await tx.insert('auxiliary-usage', requestId, { id: requestId, instanceId, ...route, purpose, lane,
+      at: clock.at, elapsedMs: 15, usage: usage() })
+  })
+  assert.equal((await row('legacy')).reserved.calls, 1)
+  assert.deepEqual(await budgets.reconcile(), { settled: 1, unresolved: 0 })
+  const current = await row('legacy')
+  assert.equal(current.targetId, 'embedding')
+  assert.equal(current.used.tokens, 30)
+  assert.equal(current.remaining.calls, 1)
+  await call('usage-budget-delete', { id: 'legacy', expectedRevision: 1, commandId: 'remove' })
+  const report = await new ProductUsage(storage, instanceId, undefined).read()
+  assert.equal(report.purposes.embedding.totalTokens, 30)
 })
 
 test('independent connections race for background slots while a foreground call can still reserve every resource', async t => {

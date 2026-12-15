@@ -100,14 +100,15 @@ test('scope changes drop stale values and destructive changes need explicit conf
   assert.equal(button('Save budget').disabled, true)
   await change('Budget scope', 'purpose')
   assert.equal(field('Purpose').value, 'classification')
-  await change('Purpose', 'embedding')
+  assert.equal(field('Purpose').querySelector('option[value="embedding"]'), null)
+  await change('Purpose', 'summary')
   await change('Amount', '')
   await change('Tokens', '')
   await change('Run time (seconds)', '1.125')
   await change('Calls', '0')
   await click('Save budget')
   assert.deepEqual(writes[0].input, { id: 'shared', instanceId: 'local', commandId: writes[0].input.commandId, expectedRevision: 2,
-    level: 'purpose', targetId: 'embedding', period: 'month', limits: { calls: 0, durationMs: 1125, concurrency: 3 }, foregroundReserve: { concurrency: 1 } })
+    level: 'purpose', targetId: 'summary', period: 'month', limits: { calls: 0, durationMs: 1125, concurrency: 3 }, foregroundReserve: { concurrency: 1 } })
   await click('Edit')
   await change('Budget scope', 'background')
   assert.equal(field('Scope ID'), null)
@@ -121,6 +122,21 @@ test('scope changes drop stale values and destructive changes need explicit conf
   assert.equal(writes[2].endpoint, 'usage-budget-delete')
   assert.deepEqual(writes[2].input, { instanceId: 'local', commandId: writes[2].input.commandId, id: 'shared', expectedRevision: 2 })
   assert.equal(button('Edit'), undefined)
+})
+
+test('historical embedding budgets show usage and allow removal without offering configuration', async t => {
+  const { document, button, click, change, field } = await mount(t, async endpoint => {
+    assert.equal(endpoint, 'usage-budget-list')
+    return { budgets: [{ ...rule, level: 'purpose', targetId: 'embedding' }] }
+  })
+  assert.match(document.body.textContent, /Purpose · Embedding · Monthly/u)
+  assert.match(document.body.textContent, /Limit 500 · Used 140 · Reserved 60/u)
+  assert.equal(button('Edit'), undefined)
+  assert.ok(button('Remove'))
+  await click('Add budget')
+  await change('Budget scope', 'purpose')
+  assert.doesNotMatch(field('Purpose').textContent, /Embedding/u)
+  assert.equal(field('Purpose').value, 'classification')
 })
 
 test('unknown prices, missing reports and interrupted calls are visible only in the active Instance', async t => {

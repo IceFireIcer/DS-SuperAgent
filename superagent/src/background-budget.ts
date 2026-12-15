@@ -17,7 +17,7 @@ export const backgroundBudgetRecordKind = 'background-budget'
 const kind = backgroundBudgetRecordKind
 const stages = ['classification', 'preparation', 'execution'] as const
 const scopeFields = ['workspaceId', 'projectId', 'workBriefId', 'workItemId', 'ticketId', 'goalId'] as const
-const identities = [...scopeFields, 'sourceInstanceId', 'evaluationId', 'runId', 'ruleId', 'inputId', 'generation'] as const
+const identities = [...scopeFields, 'sourceInstanceId', 'evaluationId', 'runId', 'ruleId', 'inputId', 'generation', 'auxiliaryRoute'] as const
 
 export interface BackgroundTask extends Pick<UsageBudgetScope, typeof scopeFields[number]> {
   id: string
@@ -32,6 +32,7 @@ export interface BackgroundTask extends Pick<UsageBudgetScope, typeof scopeField
   ruleId?: string
   ruleRevision?: number
   controlRevision?: number
+  auxiliaryRoute?: string
   inputId?: string
   generation?: string
   cooldownUntil?: number
@@ -100,7 +101,9 @@ function taskOf(input: BackgroundTask): BackgroundTask {
     const value = input[key]
     if (value === undefined) continue
     if (key === 'evaluationId') sourceKey(value)
-    else identifier(value, key)
+    else if (key === 'auxiliaryRoute') {
+      if (typeof value !== 'string' || !/^[a-f0-9]{64}$/iu.test(value)) throw new CoreError('INVALID_INPUT', 'Invalid background model route.')
+    } else identifier(value, key)
     task[key] = value
   }
   for (const key of ['ruleRevision', 'controlRevision', 'cooldownUntil'] as const) {

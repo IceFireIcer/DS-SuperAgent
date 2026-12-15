@@ -6,8 +6,9 @@ const levels = { global: 'Global', workspace: 'Workspace', project: 'Project', w
   foreground: 'Foreground', background: 'Background', purpose: 'Purpose' }
 const periods = { day: 'Daily', month: 'Monthly', lifetime: 'No reset' }
 const purposes = { classification: 'Classification', preparation: 'Preparation', supervision: 'Supervision',
-  summary: 'Summary', embedding: 'Embedding', conversation: 'Conversations', planning: 'Planning usage',
+  summary: 'Summary', conversation: 'Conversations', planning: 'Planning usage',
   execution: 'Work usage', delegation: 'Subagent', other: 'Other' }
+const purposeLabels = { ...purposes, embedding: 'Embedding' }
 const metrics = { amount: 'Amount', tokens: 'Tokens', durationMs: 'Run time (seconds)', calls: 'Calls', concurrency: 'Concurrent calls' }
 const shared = level => level !== 'foreground' && level !== 'background'
 const targeted = level => level !== 'global' && shared(level)
@@ -40,7 +41,8 @@ function BudgetEditor({ rule, busy, save, cancel }) {
   const holds = shared(level) ? numbers(reserve) : {}
   const keys = Object.keys(values)
   const tooLarge = keys.some(key => holds[key] > values[key])
-  const valid = keys.length && (!targeted(level) || targetId.trim()) && !tooLarge
+  const validTarget = level === 'purpose' ? Object.hasOwn(purposes, targetId) : !targeted(level) || targetId.trim()
+  const valid = keys.length && validTarget && !tooLarge
     && (values.amount === undefined || /^[A-Z]{3}$/u.test(currency))
     && keys.every(key => [values[key], holds[key] ?? 0].every(value => value >= 0
       && (key === 'amount' ? Number.isFinite(value) : Number.isSafeInteger(value))))
@@ -88,7 +90,7 @@ function BudgetEditor({ rule, busy, save, cancel }) {
 }
 
 function budgetTitle(rule) {
-  const target = rule.level === 'purpose' ? t(purposes[rule.targetId]) : rule.targetId
+  const target = rule.level === 'purpose' ? t(purposeLabels[rule.targetId]) : rule.targetId
   return [t(levels[rule.level]), target, t(periods[rule.period])].filter(Boolean).join(' · ')
 }
 
@@ -117,6 +119,7 @@ function BackgroundCheckpoints({ data }) {
 
 function BudgetRow({ rule, busy, edit, save }) {
   const [confirm, setConfirm] = useState(false)
+  const editable = rule.level !== 'purpose' || Object.hasOwn(purposes, rule.targetId)
   const remove = () => {
     if (!confirm) { setConfirm(true); return }
     save('usage-budget-delete', { id: rule.id, expectedRevision: rule.revision })
@@ -143,7 +146,7 @@ function BudgetRow({ rule, busy, edit, save }) {
       }, t('{value} left', { value: show(rule.remaining[metric]) })) })
     }),
     h('div', { className: 'bt-ps-actions' },
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: edit }, t('Edit')),
+      editable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: edit }, t('Edit')) : null,
       h('button', { type: 'button', className: `bt-soft bt-soft-sm${confirm ? ' bt-danger' : ''}`, disabled: busy,
         onClick: remove, onBlur: () => setConfirm(false) }, confirm ? t('Confirm removal') : t('Remove'))))
 }

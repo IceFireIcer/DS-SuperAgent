@@ -1,9 +1,10 @@
 import { isExecutionPaused } from './execution-pauses.js'
 import type { BackgroundBudget, BackgroundCheckpoint } from './background-budget.js'
+import type { AuxiliaryAccess } from './auxiliary-models.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { isCurrentSourceEvent, sourceIntakeForEvent, type SourceEvents, type SourceEvent, type SourceReceipt } from './source-events.js'
-import { classificationInput, classificationPrefix, classificationTask, classifySourceBatch, validateClassificationPolicy, withinClassificationDeadline,
+import { classificationInput, classificationPrefix, classificationTask, classifySourceBatch, isAuxiliaryRoute, validateClassificationPolicy, withinClassificationDeadline,
   type ClassificationBatch, type ClassificationResult, type SourceClassificationOptions } from './source-classification.js'
 import { proactiveSourceGrant } from './proactive-actions.js'
 import { CoreError, identifier, type IntakePolicy, type IntakeAssessment, type Receipt } from './model.js'
@@ -151,8 +152,17 @@ export class SourceEvaluations {
       || evaluation.classification.mode !== 'auto'
       || evaluation.classification.policyRevision !== checkpoint.ruleRevision
       || evaluation.classification.auxiliaryRevision !== checkpoint.controlRevision) return
+    if (!['queued', 'running'].includes(evaluation.state)) return
     const task = classificationTask(evaluation)
     if (!checkpoint.eventIds?.length || canonicalJson(task.eventIds) !== canonicalJson(checkpoint.eventIds)) return
+    if (!isAuxiliaryRoute(evaluation.classification.auxiliaryRoute)) {
+      await this.rejectClassificationRouteIn(tx, evaluation, 'AUXILIARY_ROUTE_UNAVAILABLE')
+      return
+    }
+    if (checkpoint.auxiliaryRoute !== evaluation.classification.auxiliaryRoute) {
+      await this.rejectClassificationRouteIn(tx, evaluation, 'AUXILIARY_ROUTE_CHANGED')
+      return
+    }
     if (recoverExpired && evaluation.state === 'running' && this.classificationExpired(evaluation)) {
       // A rejected reservation can commit its checkpoint before the runner transfers the queue entry.
       const head = await tx.get<EvalHead>('eval', `head:${this.threadKey(evaluation.threadId)}`)
@@ -212,7 +222,8 @@ export class SourceEvaluations {
 
   /** Admission, the batch membership and the original reception commit together. */
   async enqueueClassification(tx: AsyncTx, event: SourceEvent, policy: Omit<IntakePolicy, 'assess'>, revision = this.policyRevision) {
-    if (!this.classification || policy.mode !== 'auto' && policy.mode !== 'observe') return
+    const classification = this.classification
+    if (!classification || policy.mode !== 'auto' && policy.mode !== 'observe') return
     const item = this.gate(event, policy)
     const observe = policy.mode === 'observe'
     if (observe ? item.reason !== 'WOULD_ACCEPT' : item.outcome !== 'pending') return
@@ -220,12 +231,30 @@ export class SourceEvaluations {
     const auxiliary = await tx.get<{ revision: number }>('auxiliary-model', 'classification')
     const sourceGrant = await proactiveSourceGrant(tx, this.sources.sourceInstanceId)
     const auxiliaryRevision = auxiliary?.revision ?? 0
+    let auxiliaryRoute: string | undefined
+    let authorizationFailure: string | undefined
+    if (!observe) {
+      if (sourceGrant === null) authorizationFailure = 'SOURCE_NOT_AUTHORIZED'
+      else if (!classification.auxiliary.authorizeIn) authorizationFailure = 'AUXILIARY_UNCHECKED'
+      else {
+        try {
+          const access: AuxiliaryAccess = { purpose: 'classification', scope: this.sources.kind, allowForward: true,
+            expectedRevision: auxiliaryRevision, canForward: (transaction: AsyncTx) => classification.authorize(transaction, event) }
+          const target = await classification.auxiliary.authorizeIn(tx, access)
+          if (!isAuxiliaryRoute(target.route)) throw new CoreError('AUXILIARY_UNCHECKED', 'Check this model with a sample before sending data.')
+          auxiliaryRoute = target.route
+        } catch (error) {
+          if (!(error instanceof CoreError)) throw error
+          authorizationFailure = error.code
+        }
+      }
+    }
     const scope = [event.threadId, event.source.actorId, event.authorKind, event.authorId, event.addressing,
-      item.matchedRules, revision, auxiliaryRevision, sourceGrant ?? null]
+      item.matchedRules, revision, auxiliaryRevision, auxiliaryRoute ?? null, sourceGrant ?? null]
     const prefix = this.classificationKey
     const boundary = `${prefix}open:${createHash('sha256').update(canonicalJson(scope)).digest('hex')}`
     const inputBytes = Buffer.byteLength(JSON.stringify(classificationInput(event))) + 1
-    const open = observe ? undefined : await tx.get<EvalHead>('eval-command', boundary)
+    const open = observe || authorizationFailure ? undefined : await tx.get<EvalHead>('eval-command', boundary)
     const previous = open && await tx.get<SourceEvaluation>('eval', open.evaluationId)
     if (previous && previous.state === 'queued' && previous.classification && previous.classification.waitingForBudget === undefined
       && previous.items.length < policy.maxBatchSize
@@ -240,17 +269,17 @@ export class SourceEvaluations {
       }
     }
     const evaluation = await this.allocate(tx, event.threadId, `classification:${randomUUID()}`, [event.id], [item], observe ? 'completed' : 'queued')
-    evaluation.classification = { mode: policy.mode, policyRevision: revision, auxiliaryRevision, hits: 1, calls: 0,
+    evaluation.classification = { mode: policy.mode, policyRevision: revision, auxiliaryRevision,
+      ...(auxiliaryRoute ? { auxiliaryRoute } : {}), hits: 1, calls: 0,
       ...(sourceGrant ? { sourceGrant } : {}), routerCalls: 0, cost: 0, inputBytes, callIds: [] }
     const recentKey = `${prefix}recent:${String(Number.MAX_SAFE_INTEGER - evaluation.createdAt).padStart(16, '0')}:${evaluation.batchId}`
     await tx.insert('eval-command', recentKey, { evaluationId: evaluation.id })
     if (!observe) {
       const countKey = `${prefix}count:${event.threadId}`
       const count = await tx.get<number>('eval-command', countKey) ?? 0
-      let failure: string | undefined
-      if (sourceGrant === null) failure = 'SOURCE_NOT_AUTHORIZED'
-      else if (count >= (policy.maxQueuedEvals ?? 100)) failure = 'EVAL_QUEUE_FULL'
-      else if (inputBytes > 96_000 || !this.fitsClassification(evaluation)) failure = 'EVAL_BATCH_LIMIT'
+      let failure = authorizationFailure
+      if (!failure && count >= (policy.maxQueuedEvals ?? 100)) failure = 'EVAL_QUEUE_FULL'
+      if (!failure && (inputBytes > 96_000 || !this.fitsClassification(evaluation))) failure = 'EVAL_BATCH_LIMIT'
       if (failure) {
         evaluation.state = evaluation.status = 'unavailable'
         item.outcome = 'unavailable'
@@ -304,6 +333,11 @@ export class SourceEvaluations {
           if (!entry.id.startsWith(prefix)) break
           const evaluation = await tx.get<SourceEvaluation>('eval', entry.value.evaluationId)
           if (!evaluation?.classification) continue
+          if (!['queued', 'running'].includes(evaluation.state)) continue
+          if (!isAuxiliaryRoute(evaluation.classification.auxiliaryRoute)) {
+            await this.rejectClassificationRouteIn(tx, evaluation, 'AUXILIARY_ROUTE_UNAVAILABLE')
+            return { skipped: true }
+          }
           const headKey = `head:${this.threadKey(evaluation.threadId)}`
           const head = await tx.get<EvalHead>('eval', headKey)
           if (evaluation.state === 'running') {
@@ -385,6 +419,13 @@ export class SourceEvaluations {
     await tx.replace('eval', evaluation.id, evaluation)
     await this.updateClassificationReceipts(tx, evaluation)
     return evaluation
+  }
+
+  private async rejectClassificationRouteIn(tx: AsyncTx, evaluation: SourceEvaluation, reason: string) {
+    await this.interruptClassification(tx, evaluation, reason)
+    const headKey = `head:${this.threadKey(evaluation.threadId)}`
+    const head = await tx.get<EvalHead>('eval', headKey)
+    if (head?.evaluationId === evaluation.id) await tx.remove('eval', headKey)
   }
 
   private async interruptClassification(tx: AsyncTx, evaluation: SourceEvaluation, reason: string) {
@@ -697,9 +738,15 @@ export class SourceEvaluations {
     if (current?.revision !== batch.policyRevision || current.configuration.mode !== 'auto' || batch.policyRevision !== this.policyRevision) {
       throw new CoreError('POLICY_CHANGED', 'The intake policy changed during classification.')
     }
+    if (!isAuxiliaryRoute(batch.auxiliaryRoute)) {
+      throw new CoreError('AUXILIARY_ROUTE_UNAVAILABLE', 'This classification batch has no pinned auxiliary route.')
+    }
     const model = await tx.get<{ revision: number; enabled: boolean; scopes: string[]; checkedRoute?: string }>('auxiliary-model', 'classification')
     if (!model?.enabled || !model.checkedRoute || model.revision !== batch.auxiliaryRevision || !model.scopes.includes(this.sources.kind)) {
       throw new CoreError('AUXILIARY_REVOKED', 'The checked classification model or data scope changed.')
+    }
+    if (model.checkedRoute !== batch.auxiliaryRoute) {
+      throw new CoreError('AUXILIARY_ROUTE_CHANGED', 'The checked classification route changed after this batch was queued.')
     }
     if (await proactiveSourceGrant(tx, sourceId) !== batch.sourceGrant) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The source grant changed.')
     for (const event of events) {
@@ -754,8 +801,19 @@ export class SourceEvaluations {
 
   private async requireCheckedClassificationAccess(tx: AsyncTx, evaluation: SourceEvaluation, events: SourceEvent[]) {
     await this.requireClassificationAccess(tx, evaluation, events)
-    await this.classification?.auxiliary.authorizeIn?.(tx, { purpose: 'classification', scope: this.sources.kind,
-      allowForward: true, expectedRevision: evaluation.classification!.auxiliaryRevision, canForward: () => true })
+    const classification = this.classification
+    const authorizeIn = classification?.auxiliary.authorizeIn
+    if (!classification || !authorizeIn) {
+      throw new CoreError('AUXILIARY_ROUTE_UNAVAILABLE', 'The checked classification route cannot be revalidated.')
+    }
+    const batch = evaluation.classification!
+    if (!isAuxiliaryRoute(batch.auxiliaryRoute)) {
+      throw new CoreError('AUXILIARY_ROUTE_UNAVAILABLE', 'This classification batch has no pinned auxiliary route.')
+    }
+    const access: AuxiliaryAccess = { purpose: 'classification', scope: this.sources.kind,
+      allowForward: true, expectedRevision: batch.auxiliaryRevision, expectedRoute: batch.auxiliaryRoute,
+      canForward: () => true }
+    await authorizeIn.call(classification.auxiliary, tx, access)
   }
 
   private async classify(evaluation: SourceEvaluation, events: SourceEvent[], decisions: IntakeAssessment[]) {

@@ -82,15 +82,90 @@ test('recall ranks the new direction, budgets serialized references and suppress
   assert.doesNotMatch(await prepareContextRecall({ ...request, tools: renewed, sessionId: next.mainSessionId }), /绿色接口/u)
 })
 
-test('native requests see only the current Main memories and shared facts, with fresh lookup after forgetting', { timeout: 20000 }, async t => {
+async function recordedFixture(t) {
   const calls = []
-  const { engine, memory, sessions } = await fixture(t, function* (options) {
+  const setup = await fixture(t, function* (options) {
     const system = options.system ?? options.messages.filter(message => message.role === 'system')
       .flatMap(message => message.content).filter(block => block.type === 'text').map(block => block.text).join('\n')
     const messages = JSON.stringify(options.messages.filter(message => message.role !== 'system'))
-    calls.push({ system, messages })
+    calls.push({ model: options.model, system, messages, input: JSON.stringify([options.system, options.messages, options.tools]) })
     yield* textResponse('Received.')
   })
+  return { ...setup, calls }
+}
+
+function currentSystem(system) {
+  const marker = 'The following replaces the earlier instructions from superagent-evidence.\n'
+  const offset = system.lastIndexOf(marker)
+  return offset < 0 ? system : system.slice(offset + marker.length)
+}
+
+test('Main receives the best eight local memory and index references in one normal request', { timeout: 20000 }, async t => {
+  const { engine, memory, calls } = await recordedFixture(t)
+  await engine.openMain(home)
+  const expected = []
+  for (let i = 0; i < 4; i++) {
+    const note = await memory.save({ commandId: `note-${i}`, scope: { kind: 'main' }, text: `Blue widget note ${i}` })
+    const fact = await memory.projectIndex.dispatch('project-index-save', { instanceId, commandId: `fact-${i}`,
+      scope: { kind: 'global' }, text: `Blue widget convention ${i}` })
+    expected.push(note.id, fact.id)
+  }
+  const weak = await memory.projectIndex.dispatch('project-index-save', { instanceId, commandId: 'weak',
+    scope: { kind: 'global' }, text: 'Blue overflow' })
+  await engine.sendMainMessage({ instanceId, commandId: 'review', text: 'Review the blue widget.' })
+  assert.deepEqual(calls.map(call => call.model), ['main'])
+  const [call] = calls
+  assert.match(call.messages, /Review the blue widget/u)
+  const ids = call.system.split('\n').filter(line => /"tool":"read_(?:memory|project_index)"/u.test(line))
+    .map(line => JSON.parse(line).id)
+  assert.deepEqual(ids.sort(), expected.sort())
+  assert.ok(!call.input.includes(weak.id))
+  assert.doesNotMatch(call.input, /Blue overflow/u)
+  assert.doesNotMatch(call.messages, /Blue widget note|Blue widget convention/u)
+})
+
+test('Router recalls only current project grants in its normal requests, including after withdrawal', { timeout: 20000 }, async t => {
+  const { storage, engine, memory, sessions, calls } = await recordedFixture(t)
+  const { mainId, mainSessionId, routerSessionId } = await engine.openMain(home)
+  const reader = { role: 'router', sessionId: 'router-physical', routerSessionId, generation: 1, workBriefId: 'brief' }
+  const workspace = { instanceId, workspaceId: 'workspace-team', projectId: 'project-api', environmentId: 'env-api' }
+  const other = 'project-web'
+  await storage.transaction(instanceId, async tx => {
+    await tx.insert('workspace-registry', workspace.workspaceId, { id: workspace.workspaceId, revision: 1, projectIds: [workspace.projectId, other] })
+    await tx.insert('workspace-registry', workspace.projectId, { id: workspace.projectId, revision: 1, environmentIds: [workspace.environmentId] })
+    await tx.insert('workspace-registry', other, { id: other, revision: 1, environmentIds: ['env-web'] })
+    await tx.insert('work-router-state', routerSessionId, { routerSessionId, sessionId: reader.sessionId, generation: reader.generation })
+    await tx.insert('work-brief', reader.workBriefId, { id: reader.workBriefId, instanceId, mainId, mainSessionId, routerSessionId, workspace })
+  })
+  const save = (commandId, scope, text) => memory.projectIndex.dispatch('project-index-save', { instanceId, commandId, scope, text })
+  const personal = await save('personal', { kind: 'global' }, 'Blue widget personal preference')
+  await save('own', { kind: 'project', projectId: workspace.projectId }, 'Blue widget local contract')
+  const hidden = await save('hidden', { kind: 'project', projectId: other }, 'Blue widget private layout')
+  const shared = await save('shared', { kind: 'project', projectId: other }, 'Blue widget shared layout')
+  const share = (commandId, expectedRevision, projectIds) => memory.projectIndex.dispatch('project-index-share',
+    { instanceId, commandId, id: shared.id, expectedRevision, projectIds })
+  const request = { role: reader.role, sessionId: reader.sessionId, text: 'Plan the blue widget.', tools: memoryToolsFor(memory, reader) }
+  await share('grant', 1, [workspace.projectId])
+  await sessions.run(request)
+  assert.deepEqual(calls.map(call => call.model), ['router'])
+  assert.match(calls[0].system, /shared layout/u)
+  assert.ok(calls[0].system.includes(shared.id))
+  await share('withdraw', 2, [])
+  await sessions.run(request)
+  assert.deepEqual(calls.map(call => call.model), ['router', 'router'])
+  for (const call of calls) {
+    assert.match(call.messages, /Plan the blue widget/u)
+    assert.match(call.system, /local contract/u)
+    assert.doesNotMatch(call.input, /private layout|personal preference/u)
+    assert.ok(!call.input.includes(hidden.id) && !call.input.includes(personal.id))
+  }
+  const current = currentSystem(calls[1].system)
+  assert.doesNotMatch(current, /shared layout/u)
+  assert.ok(!current.includes(shared.id))
+})
+
+test('native requests see only the current Main memories and shared facts, with fresh lookup after forgetting', { timeout: 20000 }, async t => {
+  const { engine, memory, sessions, calls } = await recordedFixture(t)
   const main = await engine.openMain(home)
   const { conversationId } = await engine.createMainConversation(home)
   await memory.save({ commandId: 'first', scope: { kind: 'main' }, text: 'Blue widget private alpha' })
@@ -113,12 +188,20 @@ test('native requests see only the current Main memories and shared facts, with 
   assert.match(calls.at(-1).system, /named recipients/u)
   assert.doesNotMatch(calls.at(-1).system, /private alpha/u)
   assert.doesNotMatch(calls.at(-1).messages, /private alpha|private beta|global preference|named recipients/u)
-  await memory.share({ commandId: 'narrow', id: named.id, expectedRevision: 1, main: true, workItemIds: [] })
+  await memory.share({ commandId: 'narrow', id: named.id, expectedRevision: 1, main: false, workItemIds: [] })
   await assert.rejects(memory.sideRead({ kind: 'main', conversationId }, named.id), { code: 'NOT_FOUND' })
+  await engine.sendMainMessage({ instanceId, conversationId, commandId: 'ask-narrowed', text: 'Check the blue widget again.' })
+  const narrowed = currentSystem(calls.at(-1).system)
+  assert.match(narrowed, /private beta/u)
+  assert.doesNotMatch(narrowed, /named recipients|private alpha/u)
+  assert.ok(!narrowed.includes(named.id))
   await memory.projectIndex.dispatch('project-index-forget', { instanceId, commandId: 'withdraw', id: shared.id, expectedRevision: 1 })
   await engine.sendMainMessage({ instanceId, commandId: 'ask-again', text: 'Check the blue widget again.' })
-  assert.match(calls.at(-1).system, /private alpha/u)
-  assert.doesNotMatch(calls.at(-1).system, /global preference|private beta/u)
+  assert.deepEqual(calls.map(call => call.model), ['main', 'main', 'main', 'main'])
+  const forgotten = currentSystem(calls.at(-1).system)
+  assert.ok(!forgotten.includes(shared.id))
+  assert.match(forgotten, /private alpha/u)
+  assert.doesNotMatch(forgotten, /global preference|private beta|named recipients/u)
   assert.doesNotMatch(calls.at(-1).messages, /private alpha|private beta|global preference|named recipients/u)
   const events = await sessions.readSessionEvents(main.mainSessionId)
   assert.doesNotMatch(JSON.stringify(events.filter(event => event.type === 'user/message')), /private alpha|global preference/u)
@@ -130,7 +213,7 @@ test('a native Worker follows the recalled reference to the original source evid
   const { engine } = await fixture(t, function* (options) {
     if (options.model === 'router') { yield* routerResponse(options); return }
     const body = JSON.stringify([options.system, options.messages])
-    calls.push(body)
+    calls.push({ model: options.model, body })
     if (calls.length === 1) {
       yield* toolResponse('read_context', { kind: 'source-event', id: eventId, threadId: '', objectId: '', after: '', maxBytes: '4096' })
     } else yield* textResponse('Read the note.')
@@ -142,9 +225,10 @@ test('a native Worker follows the recalled reference to the original source evid
   eventId = (await receive('notes', 'Blue widget recovered detail ' + 'x'.repeat(400) + ' original ending')).eventId
   await engine.addThreadSubscription({ commandId: 'subscribe', ticketId, threadId: 'notes', mode: 'context', reason: 'Review related notes.' })
   for (let index = 0; index < 6; index++) await engine.effects.drain()
-  assert.match(calls[0], /recovered detail/u)
-  assert.doesNotMatch(calls[0], /original ending/u)
-  assert.match(calls[1], /original ending/u)
+  assert.deepEqual(calls.map(call => call.model), ['worker', 'worker'])
+  assert.match(calls[0].body, /recovered detail/u)
+  assert.doesNotMatch(calls[0].body, /original ending/u)
+  assert.match(calls[1].body, /original ending/u)
 })
 
 test('only the scoped lookup tools need live reauthorization instead of generic spill copies', () => {

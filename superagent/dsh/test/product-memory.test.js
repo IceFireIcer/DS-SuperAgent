@@ -5,6 +5,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { DICTIONARY } from '../src/client/i18n.js'
+
+const retrievalDescription = 'Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -163,6 +166,7 @@ test('memory settings show source evidence, review proposals and edit only the c
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
   await withMemorySettings(call, async ({ doc, click, change, render }) => {
+    assert.ok(doc.body.textContent.includes(retrievalDescription))
     assert.match(doc.body.textContent, /This proposal differs from its source/u)
     await click('Approve')
     await click('Decline')
@@ -205,6 +209,8 @@ test('memory settings show source evidence, review proposals and edit only the c
     await render({ readOnly: true })
     assert.equal(doc.querySelector('button'), null)
     assert.equal(calls.length, count)
+    assert.ok(doc.body.textContent.includes(retrievalDescription))
+    assert.match(DICTIONARY.zh[retrievalDescription], /无需向量模型.*不会单独发起模型请求.*上下文额度/u)
   })
 })
 

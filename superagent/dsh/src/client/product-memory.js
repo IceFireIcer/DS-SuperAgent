@@ -7,6 +7,11 @@ import { t } from './i18n.js'
 import { useLinger } from './motion.js'
 import { roleName } from './roles.js'
 
+function MemoryRetrieval() {
+  return h(InlineNotice, { title: t('Memory retrieval') },
+    t('Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.'))
+}
+
 const mainLabel = id => id && id !== 'main' ? `${roleName('main')} · ${id}` : roleName('main')
 const scopeLabel = scope => scope.kind === 'main' ? mainLabel(scope.conversationId)
   : scope.kind === 'work' ? `${t('Work private')} · ${scope.workItemId}`
@@ -320,7 +325,9 @@ function MemoryDialog({ open, onClose, instanceId, workItems, call }) {
 }
 
 export function ProductMemorySettings(props) {
-  if (props.readOnly) return h(InlineNotice, null, t('Read-only'))
+  if (props.readOnly) return h('div', { className: 'bt-ps-content bt-product-memory' },
+    h(InlineNotice, null, t('Read-only')),
+    h(MemoryRetrieval))
   return h(MemorySettings, { ...props, key: props.binding.instanceId })
 }
 
@@ -564,6 +571,7 @@ function MemorySettings({ binding, works = [], conversations = [], call }) {
     h(MemoryDialog, { open: dialogOpen, onClose: () => setDialogOpen(false), instanceId, workItems, call }),
     h(Card, { title: t('Saved memory') },
       h('p', null, t('Main, work private, and explicitly shared memories have separate readers. Searching does not save new memory.')),
+      h(MemoryRetrieval),
       h('form', { className: 'bt-product-memory-form', onSubmit: search },
         h('input', { type: 'search', value: query, 'aria-label': t('Search memory'), placeholder: t('Search memory'),
           onChange: event => setQuery(event.target.value) }),

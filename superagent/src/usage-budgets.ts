@@ -94,6 +94,13 @@ const empty = (): Consumption => ({ calls: 0, tokens: 0, durationMs: 0, concurre
 const balance = (): Balance => ({ foreground: empty(), background: empty() })
 const natural = (value: number) => Number.isSafeInteger(value) && value >= 0
 
+function validateBudgetPurpose(value: unknown) {
+  // Reports still recognize embedding in historical usage and receipts.
+  if (value === 'embedding' || !productUsagePurposes.some(purpose => purpose === value)) {
+    throw invalid('Select a model usage purpose.')
+  }
+}
+
 function limitsOf(value: unknown): UsageBudgetLimits {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('Provide budget limits by metric.')
   const result: UsageBudgetLimits = {}
@@ -114,7 +121,7 @@ function parseRule(payload: Record<string, unknown>, id: string, revision: numbe
   if (targetId !== undefined) identifier(targetId, 'targetId')
   const lane = level === 'foreground' || level === 'background'
   if ((level === 'global' || lane) !== (targetId === undefined)) throw invalid('Provide a target only for a scoped budget.')
-  if (level === 'purpose' && !productUsagePurposes.some(purpose => purpose === targetId)) throw invalid('Select a model usage purpose.')
+  if (level === 'purpose') validateBudgetPurpose(targetId)
   const limits = limitsOf(payload.limits)
   if (!Object.keys(limits).length) throw invalid('Set at least one budget limit.')
   if (limits.amount !== undefined ? typeof currency !== 'string' || !/^[A-Z]{3}$/u.test(currency) : currency !== undefined) {
@@ -154,7 +161,8 @@ function validateRequest(request: UsageBudgetRequest) {
   if (request.afterSeq !== undefined && (!Number.isSafeInteger(request.afterSeq) || request.afterSeq < -1)) {
     throw invalid('Provide the last Session event sequence before the model request.')
   }
-  if (!['foreground', 'background'].includes(request.lane) || !productUsagePurposes.includes(request.purpose)
+  validateBudgetPurpose(request.purpose)
+  if (!['foreground', 'background'].includes(request.lane)
     || !natural(request.inputTokens) || !natural(request.outputTokens) || !natural(request.inputTokens + request.outputTokens)
     || !request.inputTokens && !request.outputTokens || !natural(request.durationMs) || !request.durationMs) {
     throw invalid('Provide a usage lane, purpose, token estimate and run time limit.')
@@ -307,6 +315,7 @@ async function view(tx: AsyncTx, rule: UsageBudgetRule, pending: Reservation[], 
 
 function backgroundScope(task: BackgroundTask, request?: UsageBudgetRequest): UsageBudgetScope {
   const purpose = task.purpose ?? (task.stage === 'execution' ? request?.purpose : undefined) ?? task.stage
+  validateBudgetPurpose(purpose)
   const scope: UsageBudgetScope = { lane: 'background', purpose }
   for (const key of ['workspaceId', 'projectId', 'workBriefId', 'workItemId', 'ticketId', 'goalId'] as const) {
     const value = task[key] ?? request?.[key]

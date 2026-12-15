@@ -104,7 +104,7 @@ async function fixture(t, sourceAvailable) {
 }
 
 test('denied token estimates preserve the batch across restart and only one concurrent wake can resume it', async t => {
-  const { receive, save, budgets, drain, list, resume, reopen, calls, accepted } = await fixture(t)
+  const { receive, save, budgets, drain, list, resume, reopen, calls, accepted, storage } = await fixture(t)
   await save({ tokens: 1 })
   const first = await receive('private incident')
   const second = await receive('related check')
@@ -117,6 +117,14 @@ test('denied token estimates preserve the batch across restart and only one conc
   assert.deepEqual([checkpoint.stage, checkpoint.id, checkpoint.metric, pending, rule.used.calls],
     ['classification', waiting.batchId, 'tokens', 0, 0])
   assert.doesNotMatch(JSON.stringify(checkpoint), /private incident|related check/u)
+  const checkedRoute = await storage.transaction(instanceId, async tx => (await tx.get('auxiliary-model', 'classification')).checkedRoute)
+  const persistedCheckpoint = await storage.transaction(instanceId, async tx => {
+    const page = await tx.scan('background-budget', { after: 'active:', limit: 10 })
+    return page.items.find(item => item.id.startsWith('active:'))?.value
+  })
+  assert.equal(waiting.classification.auxiliaryRoute, checkedRoute)
+  assert.equal(classificationTask(waiting).auxiliaryRoute, checkedRoute)
+  assert.equal(persistedCheckpoint.auxiliaryRoute, checkedRoute)
   const direct = await receive('direct', { authorKind: 'human', authorId: 'alice' })
   assert.deepEqual([direct.intake.route, direct.intake.classificationCalls], ['main', 0])
   const restarted = await reopen()
@@ -199,6 +207,48 @@ test('a model route change after a wake prevents reuse of saved classifier decis
   const [finished] = await list()
   assert.deepEqual(finished.items.map(item => item.reason), ['AUXILIARY_UNCHECKED', 'AUXILIARY_UNCHECKED'])
   assert.deepEqual([calls, reviews, accepted], [[['clear', 'unclear']], [], []])
+})
+
+test('a replacement route checked at the same revision cannot resume a pinned batch', async t => {
+  const { receive, save, drain, resume, control, auxiliary, storage, budgets, list, calls, accepted } = await fixture(t)
+  await save({ calls: 0 })
+  await receive('held on original route')
+  await drain()
+  const [waiting] = await list()
+  const originalRoute = waiting.classification.auxiliaryRoute
+  control.route = 'replacement-route'
+  await budgets.dispatch('usage-budget-delete', { instanceId, commandId: randomUUID(), id: 'classifications', expectedRevision: 1 })
+  await auxiliary.dispatch('auxiliary-model-check', { instanceId, purpose: 'classification', expectedRevision: 1 })
+  await save({ calls: 0 })
+  const replacement = await storage.transaction(instanceId, async tx => tx.get('auxiliary-model', 'classification'))
+  assert.equal(replacement.revision, waiting.classification.auxiliaryRevision)
+  assert.notEqual(replacement.checkedRoute, originalRoute)
+  assert.equal(await resume(), 0)
+  assert.equal((await budgets.list()).background[0].reason, 'limit')
+  await drain()
+  const [held] = await list()
+  assert.equal(held.classification.auxiliaryRoute, originalRoute)
+  assert.equal(held.state, 'queued')
+  assert.deepEqual([calls, accepted], [[], []])
+})
+
+test('a legacy queued batch without a pinned route is retired without model or Router work', async t => {
+  const { receive, save, drain, resume, storage, budgets, list, calls, accepted } = await fixture(t)
+  await save({ calls: 0 })
+  await receive('legacy unpinned batch')
+  await drain()
+  const [waiting] = await list()
+  assert.equal(waiting.state, 'queued')
+  await storage.transaction(instanceId, async tx => {
+    const current = await tx.get('eval', waiting.id)
+    delete current.classification.auxiliaryRoute
+    await tx.replace('eval', current.id, current)
+  })
+  await save({ calls: 2 }, 1)
+  assert.equal(await resume(), 0)
+  const [retired] = await list()
+  assert.deepEqual([retired.state, retired.items[0].reason], ['unavailable', 'AUXILIARY_ROUTE_UNAVAILABLE'])
+  assert.deepEqual([calls, accepted, (await budgets.list()).background], [[], [], []])
 })
 
 test('route changes during model preparation release the reservation before recording delivery', async t => {

@@ -62,6 +62,7 @@ export interface ContextCheckpoint extends ContextEvidenceScope {
   summaryStatus: 'local' | 'summarized' | 'unavailable' | 'timeout' | 'revoked' | 'incompatible'
   summary?: string[]
   summaryRevision?: number
+  summaryRoute?: string
 }
 
 function digest(input: unknown) {
@@ -211,9 +212,10 @@ export class ContextCompaction {
     if (input.isCurrent && await input.isCurrent(tx) !== true) throw stale()
   }
 
-  private access(input: Preparation, revision?: number): AuxiliaryAccess {
+  private access(input: Preparation, revision?: number, route?: string): AuxiliaryAccess {
     return { purpose: 'summary', scope: input.role, allowForward: input.allowForward === true,
       ...(revision === undefined ? {} : { expectedRevision: revision }),
+      ...(route === undefined ? {} : { expectedRoute: route }),
       canForward: async (tx, target) => {
         await this.current(tx, input)
         return await input.canForward?.(tx, target) === true
@@ -235,10 +237,11 @@ export class ContextCompaction {
       signal.throwIfAborted()
       const summary = selectedNotes(response.text, notes)
       if (!summary) { record.summaryStatus = 'incompatible'; return }
-      await Promise.race([this.auxiliary.authorize(this.access(input, response.revision)), deadline])
+      await Promise.race([this.auxiliary.authorize(this.access(input, response.revision, response.route)), deadline])
       signal.throwIfAborted()
       record.summaryStatus = 'summarized'
       record.summaryRevision = response.revision
+      record.summaryRoute = response.route
       record.summary = summary
     } catch (error) {
       input.signal?.throwIfAborted()
@@ -299,12 +302,13 @@ export class ContextCompaction {
     const record = prior ?? checkpoint
     if (prior?.summary) {
       try {
-        if (!this.auxiliary || prior.summaryRevision === undefined) throw stale()
-        await this.auxiliary.authorize(this.access(guarded, prior.summaryRevision))
+        if (!this.auxiliary || prior.summaryRevision === undefined || !prior.summaryRoute) throw stale()
+        await this.auxiliary.authorize(this.access(guarded, prior.summaryRevision, prior.summaryRoute))
       } catch {
         await this.storage.transaction(this.instanceId, verify)
         delete record.summary
         delete record.summaryRevision
+        delete record.summaryRoute
         record.summaryStatus = 'revoked'
       }
     }
@@ -324,9 +328,9 @@ export class ContextCompaction {
       if (agent.session.id !== input.sessionId || agent.status !== 'idle') throw stale()
       return agent.runMaintenance(async signal => {
         let text = local
-        if (includeSummary && record.summaryRevision !== undefined && this.auxiliary) {
+        if (includeSummary && record.summaryRevision !== undefined && record.summaryRoute && this.auxiliary) {
           try {
-            await this.auxiliary.authorize(this.access(guarded, record.summaryRevision))
+            await this.auxiliary.authorize(this.access(guarded, record.summaryRevision, record.summaryRoute))
             text = annotated
           } catch { /* The local checkpoint remains sufficient after summary access expires. */ }
         }

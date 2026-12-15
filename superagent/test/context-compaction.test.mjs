@@ -65,7 +65,7 @@ async function fixture(t) {
       canForward: (_tx, target) => policy.allowed && target.scope === role && target.model === 'summarizer',
     } })
   const resume = sessionId => native.agents.resume({ resumeSessionId: SessionId(sessionId) })
-  return { storage, calls, summaries, native, sessions, options, resume, policy, save }
+  return { storage, calls, summaries, native, sessions, options, resume, policy, save, models }
 }
 
 test('all three roles replace only settled history, keep new directions and retain the original DSH log', async t => {
@@ -160,6 +160,25 @@ test('a superseded asynchronous summary cannot replace a newer checkpoint or cha
   assert.equal(records[0].facts.latestRequirement, 'Cancel publishing.')
   assert.equal(records[0].summary, undefined)
   assert.equal(summaries.length, 1)
+})
+
+test('a replacement approval cannot reuse or commit the prior summary at the same revision', async t => {
+  const { models, options, sessions, resume, summaries } = await fixture(t)
+  const sessionId = 'summary-recheck'
+  await sessions.run({ sessionId, role: 'main', tools: [], text: facts.originalGoal })
+  const input = options('main', sessionId, await sessions.readSessionEvents(sessionId))
+  const pending = await prepareNativeContext(input)
+  assert.equal(pending.checkpoint.summaryStatus, 'summarized')
+  await models.dispatch('auxiliary-model-check', { instanceId, purpose: 'summary', expectedRevision: 1 })
+  const recovered = await prepareNativeContext(input)
+  assert.equal(recovered.checkpoint.summaryStatus, 'revoked')
+  assert.equal(recovered.checkpoint.summary, undefined)
+  assert.equal(summaries.length, 1)
+  const owner = await resume(sessionId)
+  try { assert.equal(await pending.applyCompaction(owner.agent), true) } finally { await owner.dispose() }
+  const entry = (await sessions.readSessionEvents(sessionId)).find(event => event.surfaceOp?.op === 'replace')
+  assert.ok(JSON.stringify(entry.data).includes(facts.latestRequirement))
+  assert.doesNotMatch(JSON.stringify(entry.data), /Verified line count/u)
 })
 
 test('revocation between preparation and idle commit keeps the Session log intact', async t => {

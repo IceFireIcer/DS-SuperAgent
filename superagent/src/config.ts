@@ -103,6 +103,24 @@ export function validateRoleConfig(roles: RoleConfig) {
   validateProfile(roles.router, 'Router'); validateProfile(roles.worker, 'Worker')
 }
 
+export async function effectiveMainModel(tx: AsyncTx, fallback?: RoleModel) {
+  const saved = await tx.get<StoredRoleConfig>('role-config', configKey)
+  const target = saved ? saved.roles.main?.model : fallback
+  if (target && target.provider !== 'unconfigured' && target.model !== 'unconfigured') return target
+}
+
+async function invalidateMainFollowers(tx: AsyncTx) {
+  for (const purpose of ['classification', 'summary']) {
+    const config = await tx.get<{ source?: string; revision: number; checkedRoute?: string; checkId?: string; routeNonce?: string }>('auxiliary-model', purpose)
+    if (config?.source !== 'main') continue
+    config.revision++
+    delete config.checkedRoute
+    delete config.checkId
+    delete config.routeNonce
+    await tx.replace('auxiliary-model', purpose, config)
+  }
+}
+
 export function readRecentRoleUses(storage: Storage, instanceId: string, limit: number) {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new CoreError('INVALID_CONFIG', 'Role configuration use history needs a positive limit.')
   const boundedLimit = Math.min(limit, recentUseLimit)
@@ -163,6 +181,9 @@ export class RoleConfigStore {
     }
     const next: StoredRoleConfigRecord = { revision, roles: compact, updatedAt: this.now(),
       ...(Object.keys(imageChunks).length ? { imageChunks } : {}) }
+    const before = (current?.roles ?? this.defaults).main?.model
+    const after = roles.main?.model
+    if (before?.provider !== after?.provider || before?.model !== after?.model) await invalidateMainFollowers(transaction)
     if (!await transaction.replace('role-config', configKey, next)) await transaction.insert('role-config', configKey, next)
     await transaction.insert('role-config-history', historyKey(next.revision), next)
     return { revision, roles: structuredClone(roles), updatedAt: next.updatedAt }

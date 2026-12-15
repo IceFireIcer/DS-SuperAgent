@@ -66,7 +66,8 @@ test('search matches the task in either language and prioritizes exact matches o
   assert.equal(new Set(ids).size, ids.length)
   for (const [query, id] of [
     ['default_work-folder', 'general'], ['默认目录', 'general'], ['角色 模型', 'roles'], ['role model', 'roles'],
-    ['工具授权', 'capabilities'], ['ＭＣＰ', 'capabilities'], ['reverse proxy', 'providers'], ['向量模型', 'auxiliary-models'],
+    ['工具授权', 'capabilities'], ['ＭＣＰ', 'capabilities'], ['reverse proxy', 'providers'], ['分类模型', 'auxiliary-models'],
+    ['记忆检索', 'memory'], ['memory retrieval', 'memory'],
     ['项目', 'workspaces'], ['设备配对', 'execution'], ['飞书', 'connectors'], ['自动化', 'scheduled-tasks'],
     ['遗忘', 'memory'], ['操作授权', 'operation-policy'], ['预算', 'usage-budgets'], ['backup', 'status'],
   ]) assert.equal(searchSettings(query)[0]?.id, id, query)

@@ -2572,8 +2572,14 @@ var ZH = {
   "Exact approvals": "具体操作确认",
   "Approvals are tied to one operation fingerprint. Revoking one does not grant or revoke any other operation.": "每项确认只对应一个操作指纹。撤销后，其他操作的授权保持原状。",
   "No operation approvals.": "尚无操作确认。",
-  "Authorized auxiliary models": "已授权的辅助模型",
-  "Each purpose has its own model and data scope. A request is checked again before it leaves this product.": "每种用途都有独立模型和数据范围。数据离开此产品前会再次核验。",
+  "Both tasks are off by default. Choose which data each model can receive, then save and check it with a sample.": "两种用途默认关闭。选择各模型可接收的数据后，请保存并使用样例检查。",
+  "Model source": "模型来源",
+  "Follow Main": "跟随 Main",
+  "Custom model": "自定义模型",
+  "Main model": "Main 模型",
+  "Main model missing": "Main 模型未配置",
+  "Main model is not configured.": "尚未配置 Main 模型。",
+  "Set a model for Main in Roles or choose a custom model.": "请在角色设置中为 Main 配置模型，或选择自定义模型。",
   "Enabled": "启用",
   "Off never borrows another provider.": "关闭后不会借用其他供应商。",
   "Select a provider": "选择供应商",
@@ -2583,20 +2589,19 @@ var ZH = {
   "Save settings": "保存设置",
   "Check with a safe sample": "使用安全样例检查",
   "Event classification": "事件分类",
-  "Use this model only for selected source events.": "此模型只用于选定的来源事件。",
+  "Classify ambiguous events from the sources you allow. Clear requests and follow-ups go directly to Main.": "判断已授权来源中含义不明确的消息是否需要处理。明确请求和有效跟进直接交给 Main。",
   "Summary and compression": "摘要与压缩",
-  "Use this model only for selected conversation roles.": "此模型只用于选定的对话角色。",
-  "Embedding is saved separately for a future DSH capability.": "向量嵌入配置独立保存，等待未来 DSH 能力。",
+  "Shorten authorized progress notes when a conversation approaches its context limit.": "在对话接近上下文上限时，压缩已授权的历史进展记录。",
   "Paired IM": "已配对 IM",
   "Project": "项目",
-  "Ready for authorized data": "可向已授权数据发送",
+  "Ready for authorized data": "验证通过，可发送已授权数据",
   "Check required before sending data": "发送数据前需要检查",
-  "Choose a model and data scope": "请选择模型和数据范围",
-  "Embedding unavailable in this DSH": "此 DSH 不支持向量嵌入",
+  "Choose allowed data": "请选择允许的数据",
   "Enable Event classification": "启用事件分类",
   "Enable Summary and compression": "启用摘要与压缩",
-  "Enable Embedding": "启用向量嵌入",
   "The auxiliary model request failed.": "辅助模型请求失败。",
+  "Memory retrieval": "记忆检索",
+  "Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.": "系统在本地查找已授权的记忆和项目资料，由当前智能体在正常对话中判断是否采用。检索无需向量模型，也不会单独发起模型请求。选中的内容会占用当前模型的上下文额度。",
   "From (UTC)": "开始日期 (UTC)",
   "Through (UTC)": "截至日期 (UTC)",
   "Project name": "项目名称",
@@ -2620,6 +2625,7 @@ var ZH = {
   "Choose an authorized default work folder to start a new conversation.": "请先选择已授权的默认工作文件夹，再开始新对话。",
   "Check connection": "检查连接",
   "The check sends a short sample to this model and may incur a charge.": "检查会向此模型发送一条简短的示例消息，可能产生费用。",
+  "The sample check and subsequent requests may incur charges. Check again after changing the model or endpoint.": "样例验证和正式调用都可能产生费用。更换模型或端点后需要重新验证。",
   "Model responded.": "模型已响应。",
   "Estimated": "估算",
   "Actual": "实际",
@@ -6148,13 +6154,13 @@ var purposes = {
   preparation: "Preparation",
   supervision: "Supervision",
   summary: "Summary",
-  embedding: "Embedding",
   conversation: "Conversations",
   planning: "Planning usage",
   execution: "Work usage",
   delegation: "Subagent",
   other: "Other"
 };
+var purposeLabels = { ...purposes, embedding: "Embedding" };
 var metrics = { amount: "Amount", tokens: "Tokens", durationMs: "Run time (seconds)", calls: "Calls", concurrency: "Concurrent calls" };
 var shared = (level) => level !== "foreground" && level !== "background";
 var targeted = (level) => level !== "global" && shared(level);
@@ -6184,7 +6190,8 @@ function BudgetEditor({ rule, busy, save, cancel }) {
   const holds = shared(level) ? numbers(reserve) : {};
   const keys = Object.keys(values);
   const tooLarge = keys.some((key) => holds[key] > values[key]);
-  const valid = keys.length && (!targeted(level) || targetId.trim()) && !tooLarge && (values.amount === void 0 || /^[A-Z]{3}$/u.test(currency)) && keys.every((key) => [values[key], holds[key] ?? 0].every((value) => value >= 0 && (key === "amount" ? Number.isFinite(value) : Number.isSafeInteger(value))));
+  const validTarget = level === "purpose" ? Object.hasOwn(purposes, targetId) : !targeted(level) || targetId.trim();
+  const valid = keys.length && validTarget && !tooLarge && (values.amount === void 0 || /^[A-Z]{3}$/u.test(currency)) && keys.every((key) => [values[key], holds[key] ?? 0].every((value) => value >= 0 && (key === "amount" ? Number.isFinite(value) : Number.isSafeInteger(value))));
   const select = (label, value, options2, update) => (0, import_react7.createElement)(FieldRow, { label, control: (0, import_react7.createElement)("select", {
     className: "bt-select",
     "aria-label": label,
@@ -6270,7 +6277,7 @@ function BudgetEditor({ rule, busy, save, cancel }) {
   );
 }
 function budgetTitle(rule) {
-  const target = rule.level === "purpose" ? t(purposes[rule.targetId]) : rule.targetId;
+  const target = rule.level === "purpose" ? t(purposeLabels[rule.targetId]) : rule.targetId;
   return [t(levels[rule.level]), target, t(periods[rule.period])].filter(Boolean).join(" · ");
 }
 function BackgroundCheckpoints({ data }) {
@@ -6312,6 +6319,7 @@ function BackgroundCheckpoints({ data }) {
 }
 function BudgetRow({ rule, busy, edit, save }) {
   const [confirm2, setConfirm] = (0, import_react7.useState)(false);
+  const editable = rule.level !== "purpose" || Object.hasOwn(purposes, rule.targetId);
   const remove = () => {
     if (!confirm2) {
       setConfirm(true);
@@ -6347,7 +6355,7 @@ function BudgetRow({ rule, busy, edit, save }) {
     (0, import_react7.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react7.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: edit }, t("Edit")),
+      editable ? (0, import_react7.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: edit }, t("Edit")) : null,
       (0, import_react7.createElement)("button", {
         type: "button",
         className: `bt-soft bt-soft-sm${confirm2 ? " bt-danger" : ""}`,
@@ -11024,6 +11032,13 @@ var CHAT_SECRET_CSS = `.bt-secret-input{min-width:0;width:100%;font:inherit;colo
 
 // src/client/product-memory.js
 var import_react23 = require("react");
+function MemoryRetrieval() {
+  return (0, import_react23.createElement)(
+    InlineNotice,
+    { title: t("Memory retrieval") },
+    t("Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.")
+  );
+}
 var mainLabel = (id) => id && id !== "main" ? `${roleName("main")} · ${id}` : roleName("main");
 var scopeLabel = (scope2) => scope2.kind === "main" ? mainLabel(scope2.conversationId) : scope2.kind === "work" ? `${t("Work private")} · ${scope2.workItemId}` : `${t("Explicitly shared")} · ${[scope2.main ? roleName("main") : "", ...(scope2.conversationIds ?? []).map(mainLabel), ...scope2.workItemIds].filter(Boolean).join(", ") || t("No readers")}`;
 var sourceLabel = (source) => {
@@ -11490,7 +11505,12 @@ function MemoryDialog({ open, onClose, instanceId, workItems, call: call2 }) {
   );
 }
 function ProductMemorySettings(props) {
-  if (props.readOnly) return (0, import_react23.createElement)(InlineNotice, null, t("Read-only"));
+  if (props.readOnly) return (0, import_react23.createElement)(
+    "div",
+    { className: "bt-ps-content bt-product-memory" },
+    (0, import_react23.createElement)(InlineNotice, null, t("Read-only")),
+    (0, import_react23.createElement)(MemoryRetrieval)
+  );
   return (0, import_react23.createElement)(MemorySettings, { ...props, key: props.binding.instanceId });
 }
 function MemorySettings({ binding, works = [], conversations = [], call: call2 }) {
@@ -11836,6 +11856,7 @@ function MemorySettings({ binding, works = [], conversations = [], call: call2 }
       SectionCard,
       { title: t("Saved memory") },
       (0, import_react23.createElement)("p", null, t("Main, work private, and explicitly shared memories have separate readers. Searching does not save new memory.")),
+      (0, import_react23.createElement)(MemoryRetrieval),
       (0, import_react23.createElement)(
         "form",
         { className: "bt-product-memory-form", onSubmit: search },
@@ -15366,7 +15387,7 @@ var searchTerms = {
   general: ["default folder", "working directory", "default directory", "default work directory", "默认工作文件夹", "默认文件夹", "默认目录", "默认工作目录", "預設資料夾"],
   appearance: ["look and feel", "theme", "accent", "dark mode", "font size", "motion", "主题", "配色", "深色模式", "字体", "动画"],
   providers: ["API key", "model provider", "endpoint", "reverse proxy", "protocol", "密钥", "模型供应商", "反代", "协议"],
-  "auxiliary-models": ["classifier", "classification", "embedding", "summary", "辅助模型", "分类模型", "向量模型", "摘要模型"],
+  "auxiliary-models": ["classifier", "classification", "summary", "auxiliary model", "辅助模型", "分类模型", "摘要模型"],
   roles: ["agents", "role model", "role models", "instructions", "prompt", "thinking effort", "provider default", "智能体", "角色模型", "角色指令", "提示词", "推理强度", ...ROLE_IDS.map(roleName)],
   presets: ["role preset", "角色预设", "智能体预设"],
   capabilities: ["skill", "MCP", "tool permissions", "tool authorization", "tool approval", "tool access", "bundle", "loading policy", "工具授权", "工具权限", "工具审批", "技能", "能力包", "加载策略"],
@@ -15380,7 +15401,7 @@ var searchTerms = {
   "execution-pauses": ["pause", "resume", "background", "暂停", "恢复执行", "后台"],
   "source-classification": ["filter", "event rules", "事件过滤", "来源分类", "消息过滤"],
   preparations: ["proactive rules", "background", "主动规则", "后台准备"],
-  memory: ["recall", "forget", "retention", "context", "召回", "遗忘", "记忆管理", "上下文"],
+  memory: ["recall", "forget", "retention", "context", "memory retrieval", "召回", "遗忘", "记忆管理", "记忆检索", "上下文"],
   "operation-policy": ["operation permissions", "access rules", "approval", "操作授权", "审批", "权限策略", "操作权限"],
   "credential-resources": ["import", "credentials", "凭据导入", "凭证"],
   "usage-overview": ["tokens", "costs", "pricing", "费用", "开销", "用量统计"],
@@ -18052,28 +18073,23 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
 // src/client/auxiliary-models.js
 var import_react45 = require("react");
 var purposes2 = [
-  { id: "classification", title: "Event classification", detail: "Use this model only for selected source events." },
-  { id: "summary", title: "Summary and compression", detail: "Use this model only for selected conversation roles." },
-  { id: "embedding", title: "Embedding", detail: "Embedding is saved separately for a future DSH capability." }
+  { id: "classification", title: "Event classification", detail: "Classify ambiguous events from the sources you allow. Clear requests and follow-ups go directly to Main." },
+  { id: "summary", title: "Summary and compression", detail: "Shorten authorized progress notes when a conversation approaches its context limit." }
 ];
 var scopeLabels = {
   desktop: "Desktop",
   feishu: "Feishu",
   github: "GitHub",
   schedule: "Schedule",
-  im: "Paired IM",
-  main: "Main",
-  router: "Router",
-  worker: "Worker",
-  memory: "Memory",
-  project: "Project"
+  im: "Paired IM"
 };
-var purposeById = new Map(purposes2.map((purpose) => [purpose.id, purpose]));
-function modelOptions(providers, provider) {
-  return providers.find((item) => item.id === provider)?.models ?? [];
+function modelRef(route) {
+  if (!route?.provider || !route.model || route.status === "missing-main") return "";
+  return `${route.provider}/${route.model}`;
 }
 var errors = {
   AUXILIARY_INCOMPATIBLE: "This model could not complete the selected task. Choose a compatible model.",
+  AUXILIARY_MAIN_MISSING: "Set a model for Main in Roles or choose a custom model.",
   AUXILIARY_UNSUPPORTED: "This setting is unavailable here.",
   CONFIG_REVISION_CONFLICT: "Auxiliary model settings changed. Reload before trying again.",
   MODEL_NOT_FOUND: "The provider could not find this model. Check the model ID or refresh the model list.",
@@ -18081,31 +18097,35 @@ var errors = {
   PROVIDER_PROTOCOL_MISMATCH: "The endpoint did not accept this protocol. Check the base URL and protocol.",
   PROVIDER_UNAVAILABLE: "The model service is unavailable. Check the endpoint or try again later."
 };
-function draftOf(item, purpose) {
-  const supported = purpose.id !== "embedding" && item?.supported === true && item.status !== "unavailable";
+function draftOf(item) {
+  const supported = item?.supported !== false && item?.status !== "unavailable";
+  const source = item?.source ?? (modelRef(item) ? "custom" : "main");
   return {
-    purpose: purpose.id,
     revision: item?.revision ?? 0,
-    enabled: supported && item.enabled === true,
-    provider: item?.provider ?? "",
-    model: item?.model ?? "",
+    enabled: supported && item?.enabled === true,
+    source,
+    provider: source === "custom" ? item.provider ?? "" : "",
+    model: source === "custom" ? item.model ?? "" : "",
+    status: item?.status ?? "",
     scopes: [...item?.scopes ?? []],
     availableScopes: item?.availableScopes ?? [],
     supported,
-    checked: supported && item.checked === true,
+    checkedModel: supported && item?.checked === true ? modelRef(item) : "",
     dirty: false
   };
 }
-function statusOf(draft) {
-  if (draft.purpose === "embedding") return ["neutral", "Embedding unavailable in this DSH"];
+function statusOf(draft, model) {
   if (!draft.supported) return ["neutral", "Unavailable"];
+  if (draft.source === "main" && (draft.status === "missing-main" || draft.enabled && !model)) return ["warn", "Main model missing"];
+  if (draft.source === "custom" && !model) return ["warn", "Select a model"];
+  if (draft.enabled && !draft.scopes.length) return ["warn", "Choose allowed data"];
   if (draft.dirty) return ["warn", "Save changes"];
   if (!draft.enabled) return ["neutral", "Off"];
-  if (!draft.provider || !draft.model || !draft.scopes.length) return ["warn", "Choose a model and data scope"];
-  if (!draft.checked) return ["warn", "Check required before sending data"];
+  if (draft.checkedModel !== model) return ["warn", "Check required before sending data"];
   return ["success", "Ready for authorized data"];
 }
-function AuxiliaryModelSettings({ binding, call: call2 }) {
+function AuxiliaryModelSettings({ binding, call: call2, readOnly }) {
+  if (readOnly) return (0, import_react45.createElement)(InlineNotice, null, t("Read-only"));
   return (0, import_react45.createElement)(ModelSettings, { key: binding.instanceId, instanceId: binding.instanceId, call: call2 });
 }
 function ModelSettings({ instanceId, call: call2 }) {
@@ -18124,9 +18144,9 @@ function ModelSettings({ instanceId, call: call2 }) {
       if (!live) return;
       setDrafts(Object.fromEntries(purposes2.map((purpose) => [
         purpose.id,
-        draftOf(next.items.find((item) => item.purpose === purpose.id), purpose)
+        draftOf(next.items.find((item) => item.purpose === purpose.id))
       ])));
-      setView(next);
+      setView({ providers: next.providers, main: next.main ?? null });
     }).catch(() => {
       if (live) setError(t("Could not load this setting."));
     });
@@ -18138,7 +18158,8 @@ function ModelSettings({ instanceId, call: call2 }) {
   const providerNames = (0, import_react45.useMemo)(() => new Map(providers.map((provider) => [provider.id, provider.name ?? provider.id])), [providers]);
   const update = (purpose, values) => {
     setNotice("");
-    setDrafts((current) => ({ ...current, [purpose]: { ...current[purpose], ...values, checked: false, dirty: true } }));
+    setError("");
+    setDrafts((current) => ({ ...current, [purpose]: { ...current[purpose], ...values, status: "", checkedModel: "", dirty: true } }));
   };
   const run2 = async (purpose, operation) => {
     const draft = drafts[purpose];
@@ -18152,14 +18173,16 @@ function ModelSettings({ instanceId, call: call2 }) {
         ...payload,
         commandId: crypto.randomUUID(),
         enabled: draft.enabled,
-        provider: draft.provider,
-        model: draft.model,
-        scopes: draft.scopes
+        source: draft.source,
+        scopes: draft.scopes,
+        ...draft.source === "custom" ? { provider: draft.provider, model: draft.model } : {}
       }) : await call2("auxiliary-model-check", payload);
-      setDrafts((current) => ({ ...current, [purpose]: draftOf(value, purposeById.get(purpose)) }));
+      if (value.source === "main") setView((current) => ({ ...current, main: value.status === "missing-main" ? null : value }));
+      setDrafts((current) => ({ ...current, [purpose]: draftOf(value) }));
       setNotice(operation === "save" ? t("Saved.") : t("Model responded."));
     } catch (failure) {
-      setDrafts((current) => ({ ...current, [purpose]: { ...current[purpose], checked: false } }));
+      if (failure?.code === "AUXILIARY_MAIN_MISSING") setView((current) => ({ ...current, main: null }));
+      setDrafts((current) => ({ ...current, [purpose]: { ...current[purpose], checkedModel: "" } }));
       setError(Object.hasOwn(errors, failure?.code) ? hostText(errors[failure.code]) : t("The auxiliary model request failed."));
     } finally {
       setBusy("");
@@ -18179,17 +18202,20 @@ function ModelSettings({ instanceId, call: call2 }) {
     notice ? (0, import_react45.createElement)(InlineNotice, { tone: "accent" }, notice) : null,
     (0, import_react45.createElement)(
       InlineNotice,
-      { tone: "accent", title: t("Authorized auxiliary models") },
-      t("Each purpose has its own model and data scope. A request is checked again before it leaves this product.")
+      { tone: "accent" },
+      t("Both tasks are off by default. Choose which data each model can receive, then save and check it with a sample.")
     ),
     purposes2.map((purpose) => {
       const draft = drafts[purpose.id];
-      if (!draft) return null;
-      const [tone2, status] = statusOf(draft);
-      const models = modelOptions(providers, draft.provider);
-      const invalid = !draft.provider || !draft.model || draft.enabled && !draft.scopes.length;
-      const saveDisabled = !!busy || !draft.dirty || invalid;
-      const checkDisabled = !!busy || draft.dirty || !draft.enabled || !draft.revision || invalid;
+      const custom = draft.source === "custom";
+      const model = custom ? modelRef(draft) : modelRef(view.main);
+      const [tone2, status] = statusOf(draft, model);
+      const models = providers.find((item) => item.id === draft.provider)?.models ?? [];
+      const disabled = !!busy || !draft.supported;
+      const invalid = custom && !model || draft.enabled && !draft.scopes.length;
+      const saveDisabled = disabled || !draft.dirty || invalid;
+      const checkDisabled = disabled || draft.dirty || !draft.enabled || !draft.revision || invalid;
+      const label = (name2) => `${t(purpose.title)} · ${t(name2)}`;
       return (0, import_react45.createElement)(
         SectionCard,
         { key: purpose.id, title: t(purpose.title), description: t(purpose.detail) },
@@ -18200,54 +18226,71 @@ function ModelSettings({ instanceId, call: call2 }) {
           className: "bt-switch",
           "aria-checked": draft.enabled,
           "aria-label": t(`Enable ${purpose.title}`),
-          disabled: busy !== "" || purpose.id === "embedding" || !draft.supported,
+          disabled,
           onClick: () => update(purpose.id, { enabled: !draft.enabled })
         }, (0, import_react45.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true })) }),
-        (0, import_react45.createElement)(FieldRow, { label: t("Provider"), control: (0, import_react45.createElement)(
+        (0, import_react45.createElement)(FieldRow, { label: t("Model source"), control: (0, import_react45.createElement)(
+          "select",
+          {
+            className: "bt-select",
+            value: draft.source,
+            "aria-label": label("Model source"),
+            disabled,
+            onChange: (event) => update(purpose.id, { source: event.target.value })
+          },
+          (0, import_react45.createElement)("option", { value: "main" }, t("Follow Main")),
+          (0, import_react45.createElement)("option", { value: "custom" }, t("Custom model"))
+        ) }),
+        !custom && (0, import_react45.createElement)(FieldRow, { label: t("Main model"), control: (0, import_react45.createElement)(
+          "span",
+          { className: "bt-set-hint" },
+          model || t("Main model is not configured.")
+        ) }),
+        custom && (0, import_react45.createElement)(FieldRow, { label: t("Provider"), control: (0, import_react45.createElement)(
           "select",
           {
             className: "bt-select",
             value: draft.provider,
-            "aria-label": `${t(purpose.title)} · ${t("Provider")}`,
-            disabled: busy !== "",
+            "aria-label": label("Provider"),
+            disabled,
             onChange: (event) => update(purpose.id, { provider: event.target.value, model: "" })
           },
           (0, import_react45.createElement)("option", { value: "" }, t("Select a provider")),
           draft.provider && !providerNames.has(draft.provider) && (0, import_react45.createElement)("option", { value: draft.provider, disabled: true }, `${draft.provider} · ${t("Unavailable")}`),
           providers.map((provider) => (0, import_react45.createElement)("option", { key: provider.id, value: provider.id }, providerNames.get(provider.id)))
         ) }),
-        (0, import_react45.createElement)(FieldRow, { label: t("Model"), control: (0, import_react45.createElement)(
+        custom && (0, import_react45.createElement)(FieldRow, { label: t("Model"), control: (0, import_react45.createElement)(
           "select",
           {
             className: "bt-select",
             value: draft.model,
-            "aria-label": `${t(purpose.title)} · ${t("Model")}`,
-            disabled: busy !== "" || !draft.provider,
+            "aria-label": label("Model"),
+            disabled: disabled || !draft.provider,
             onChange: (event) => update(purpose.id, { model: event.target.value })
           },
           (0, import_react45.createElement)("option", { value: "" }, t("Select a model")),
           draft.model && !models.some((item) => item.id === draft.model) && (0, import_react45.createElement)("option", { value: draft.model, disabled: true }, `${draft.model} · ${t("Unavailable")}`),
-          models.map((model) => (0, import_react45.createElement)("option", { key: model.id, value: model.id }, model.name && model.name !== model.id ? `${model.name} · ${model.id}` : model.id))
+          models.map((model2) => (0, import_react45.createElement)("option", { key: model2.id, value: model2.id }, model2.name && model2.name !== model2.id ? `${model2.name} · ${model2.id}` : model2.id))
         ) }),
         (0, import_react45.createElement)(FieldRow, { label: t("Allowed data"), layout: "stack", control: (0, import_react45.createElement)(
           "div",
-          { className: "bt-ps-actions", role: "group", "aria-label": `${t(purpose.title)} · ${t("Allowed data")}` },
+          { className: "bt-ps-actions", role: "group", "aria-label": label("Allowed data") },
           draft.availableScopes.map((scope2) => (0, import_react45.createElement)(
             "label",
             { key: scope2, className: "bt-check" },
             (0, import_react45.createElement)("input", {
               type: "checkbox",
               checked: draft.scopes.includes(scope2),
-              disabled: busy !== "",
+              disabled,
               onChange: (event) => update(purpose.id, { scopes: event.target.checked ? [...draft.scopes, scope2] : draft.scopes.filter((value) => value !== scope2) })
             }),
-            (0, import_react45.createElement)("span", null, t(scopeLabels[scope2]))
+            (0, import_react45.createElement)("span", null, purpose.id === "summary" ? roleName(scope2) : t(scopeLabels[scope2]))
           ))
         ) }),
-        draft.supported && (0, import_react45.createElement)("p", { className: "bt-set-hint" }, t("The check sends a short sample to this model and may incur a charge.")),
+        draft.supported && (0, import_react45.createElement)("p", { className: "bt-set-hint" }, t("The sample check and subsequent requests may incur charges. Check again after changing the model or endpoint.")),
         (0, import_react45.createElement)(
           "div",
-          { className: "bt-ps-actions" },
+          { className: "bt-ps-actions", role: "group", "aria-label": t(purpose.title) },
           (0, import_react45.createElement)("button", {
             type: "button",
             className: "bt-soft",

@@ -16,6 +16,7 @@ export interface ClassificationBatch {
   mode: 'observe' | 'auto'
   policyRevision: number
   auxiliaryRevision: number
+  auxiliaryRoute?: string
   sourceGrant?: string
   hits: number
   calls: number
@@ -62,6 +63,10 @@ export function classificationInput(event: SourceEvent) {
   return { eventId: event.id, text: event.text, authorKind: event.authorKind, addressing: event.addressing }
 }
 
+export function isAuxiliaryRoute(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/iu.test(value)
+}
+
 export function classificationTask(evaluation: SourceEvaluation): BackgroundTask {
   const batch = evaluation.classification!
   const pending = evaluation.items.filter(item => item.outcome === 'pending')
@@ -70,6 +75,7 @@ export function classificationTask(evaluation: SourceEvaluation): BackgroundTask
     id: evaluation.batchId, stage: 'classification', purpose: 'classification', sourceInstanceId: evaluation.sourceInstanceId,
     evaluationId: evaluation.id, eventIds: pending.map(item => item.eventId),
     ruleRevision: batch.policyRevision, controlRevision: batch.auxiliaryRevision,
+    ...(batch.auxiliaryRoute ? { auxiliaryRoute: batch.auxiliaryRoute } : {}),
     evidence: [`Candidates ${pending.length} · Classifier calls ${batch.calls} · Router reviews ${batch.routerCalls}`],
     nextStep: uncertain ? 'Send the remaining uncertain candidates to the Router.' : 'Classify the saved source batch.',
   }
@@ -115,8 +121,11 @@ export async function classifySourceBatch(auxiliary: SourceClassificationOptions
     'Return only a JSON array. For each event return exactly {"eventId":"copied ID","outcome":"accept|reject|uncertain","reason":"short reason","evidence":"brief supporting detail"}.',
     'Use uncertain only when a decision requires Router context.',
     JSON.stringify(events.map(classificationInput))].join('\n')
+  if (!isAuxiliaryRoute(batch.auxiliaryRoute)) {
+    throw new CoreError('AUXILIARY_ROUTE_UNAVAILABLE', 'This classification batch has no pinned auxiliary route.')
+  }
   const access: AuxiliaryAccess = { purpose: 'classification', scope: events[0]!.source.kind, allowForward: true,
-    expectedRevision: batch.auxiliaryRevision, canForward }
+    expectedRevision: batch.auxiliaryRevision, expectedRoute: batch.auxiliaryRoute, canForward }
   for (let attempt = batch.calls + 1; attempt <= policy.maxAttempts; attempt++) {
     try {
       const send = () => withinClassificationDeadline(policy.timeoutMs, signal => auxiliary.send({ ...access, text,

@@ -1,26 +1,25 @@
 import { createElement as h, useEffect, useMemo, useState } from 'react'
 import { InlineNotice, SectionCard, StatusChip, FieldRow } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
+import { roleName } from './roles.js'
 
 const purposes = [
-  { id: 'classification', title: 'Event classification', detail: 'Use this model only for selected source events.' },
-  { id: 'summary', title: 'Summary and compression', detail: 'Use this model only for selected conversation roles.' },
-  { id: 'embedding', title: 'Embedding', detail: 'Embedding is saved separately for a future DSH capability.' },
+  { id: 'classification', title: 'Event classification', detail: 'Classify ambiguous events from the sources you allow. Clear requests and follow-ups go directly to Main.' },
+  { id: 'summary', title: 'Summary and compression', detail: 'Shorten authorized progress notes when a conversation approaches its context limit.' },
 ]
 
 const scopeLabels = {
   desktop: 'Desktop', feishu: 'Feishu', github: 'GitHub', schedule: 'Schedule', im: 'Paired IM',
-  main: 'Main', router: 'Router', worker: 'Worker', memory: 'Memory', project: 'Project',
 }
 
-const purposeById = new Map(purposes.map(purpose => [purpose.id, purpose]))
-
-function modelOptions(providers, provider) {
-  return providers.find(item => item.id === provider)?.models ?? []
+function modelRef(route) {
+  if (!route?.provider || !route.model || route.status === 'missing-main') return ''
+  return `${route.provider}/${route.model}`
 }
 
 const errors = {
   AUXILIARY_INCOMPATIBLE: 'This model could not complete the selected task. Choose a compatible model.',
+  AUXILIARY_MAIN_MISSING: 'Set a model for Main in Roles or choose a custom model.',
   AUXILIARY_UNSUPPORTED: 'This setting is unavailable here.',
   CONFIG_REVISION_CONFLICT: 'Auxiliary model settings changed. Reload before trying again.',
   MODEL_NOT_FOUND: 'The provider could not find this model. Check the model ID or refresh the model list.',
@@ -29,33 +28,38 @@ const errors = {
   PROVIDER_UNAVAILABLE: 'The model service is unavailable. Check the endpoint or try again later.',
 }
 
-function draftOf(item, purpose) {
-  const supported = purpose.id !== 'embedding' && item?.supported === true && item.status !== 'unavailable'
+function draftOf(item) {
+  const supported = item?.supported !== false && item?.status !== 'unavailable'
+  // Older configurations stored an explicit route without a source.
+  const source = item?.source ?? (modelRef(item) ? 'custom' : 'main')
   return {
-    purpose: purpose.id,
     revision: item?.revision ?? 0,
-    enabled: supported && item.enabled === true,
-    provider: item?.provider ?? '',
-    model: item?.model ?? '',
+    enabled: supported && item?.enabled === true,
+    source,
+    provider: source === 'custom' ? item.provider ?? '' : '',
+    model: source === 'custom' ? item.model ?? '' : '',
+    status: item?.status ?? '',
     scopes: [...(item?.scopes ?? [])],
     availableScopes: item?.availableScopes ?? [],
     supported,
-    checked: supported && item.checked === true,
+    checkedModel: supported && item?.checked === true ? modelRef(item) : '',
     dirty: false,
   }
 }
 
-function statusOf(draft) {
-  if (draft.purpose === 'embedding') return ['neutral', 'Embedding unavailable in this DSH']
+function statusOf(draft, model) {
   if (!draft.supported) return ['neutral', 'Unavailable']
+  if (draft.source === 'main' && (draft.status === 'missing-main' || draft.enabled && !model)) return ['warn', 'Main model missing']
+  if (draft.source === 'custom' && !model) return ['warn', 'Select a model']
+  if (draft.enabled && !draft.scopes.length) return ['warn', 'Choose allowed data']
   if (draft.dirty) return ['warn', 'Save changes']
   if (!draft.enabled) return ['neutral', 'Off']
-  if (!draft.provider || !draft.model || !draft.scopes.length) return ['warn', 'Choose a model and data scope']
-  if (!draft.checked) return ['warn', 'Check required before sending data']
+  if (draft.checkedModel !== model) return ['warn', 'Check required before sending data']
   return ['success', 'Ready for authorized data']
 }
 
-export function AuxiliaryModelSettings({ binding, call }) {
+export function AuxiliaryModelSettings({ binding, call, readOnly }) {
+  if (readOnly) return h(InlineNotice, null, t('Read-only'))
   return h(ModelSettings, { key: binding.instanceId, instanceId: binding.instanceId, call })
 }
 
@@ -74,8 +78,8 @@ function ModelSettings({ instanceId, call }) {
     void call('auxiliary-models', { instanceId }).then(next => {
       if (!live) return
       setDrafts(Object.fromEntries(purposes.map(purpose => [purpose.id,
-        draftOf(next.items.find(item => item.purpose === purpose.id), purpose)])))
-      setView(next)
+        draftOf(next.items.find(item => item.purpose === purpose.id))])))
+      setView({ providers: next.providers, main: next.main ?? null })
     }).catch(() => { if (live) setError(t('Could not load this setting.')) })
     return () => { live = false }
   }, [instanceId, call, version])
@@ -83,8 +87,8 @@ function ModelSettings({ instanceId, call }) {
   const providers = view?.providers ?? []
   const providerNames = useMemo(() => new Map(providers.map(provider => [provider.id, provider.name ?? provider.id])), [providers])
   const update = (purpose, values) => {
-    setNotice('')
-    setDrafts(current => ({ ...current, [purpose]: { ...current[purpose], ...values, checked: false, dirty: true } }))
+    setNotice(''); setError('')
+    setDrafts(current => ({ ...current, [purpose]: { ...current[purpose], ...values, status: '', checkedModel: '', dirty: true } }))
   }
 
   const run = async (purpose, operation) => {
@@ -95,12 +99,15 @@ function ModelSettings({ instanceId, call }) {
       const payload = { instanceId, purpose, expectedRevision: draft.revision }
       const value = operation === 'save'
         ? await call('auxiliary-model-save', { ...payload, commandId: crypto.randomUUID(), enabled: draft.enabled,
-          provider: draft.provider, model: draft.model, scopes: draft.scopes })
+          source: draft.source, scopes: draft.scopes,
+          ...(draft.source === 'custom' ? { provider: draft.provider, model: draft.model } : {}) })
         : await call('auxiliary-model-check', payload)
-      setDrafts(current => ({ ...current, [purpose]: draftOf(value, purposeById.get(purpose)) }))
+      if (value.source === 'main') setView(current => ({ ...current, main: value.status === 'missing-main' ? null : value }))
+      setDrafts(current => ({ ...current, [purpose]: draftOf(value) }))
       setNotice(operation === 'save' ? t('Saved.') : t('Model responded.'))
     } catch (failure) {
-      setDrafts(current => ({ ...current, [purpose]: { ...current[purpose], checked: false } }))
+      if (failure?.code === 'AUXILIARY_MAIN_MISSING') setView(current => ({ ...current, main: null }))
+      setDrafts(current => ({ ...current, [purpose]: { ...current[purpose], checkedModel: '' } }))
       setError(Object.hasOwn(errors, failure?.code) ? hostText(errors[failure.code]) : t('The auxiliary model request failed.'))
     }
     finally { setBusy('') }
@@ -113,42 +120,52 @@ function ModelSettings({ instanceId, call }) {
   return h('div', { className: 'bt-ps-content bt-auxiliary-model-settings' },
     problem,
     notice ? h(InlineNotice, { tone: 'accent' }, notice) : null,
-    h(InlineNotice, { tone: 'accent', title: t('Authorized auxiliary models') },
-      t('Each purpose has its own model and data scope. A request is checked again before it leaves this product.')),
+    h(InlineNotice, { tone: 'accent' },
+      t('Both tasks are off by default. Choose which data each model can receive, then save and check it with a sample.')),
     purposes.map(purpose => {
       const draft = drafts[purpose.id]
-      if (!draft) return null
-      const [tone, status] = statusOf(draft)
-      const models = modelOptions(providers, draft.provider)
-      const invalid = !draft.provider || !draft.model || draft.enabled && !draft.scopes.length
-      const saveDisabled = !!busy || !draft.dirty || invalid
-      const checkDisabled = !!busy || draft.dirty || !draft.enabled || !draft.revision || invalid
+      const custom = draft.source === 'custom'
+      const model = custom ? modelRef(draft) : modelRef(view.main)
+      const [tone, status] = statusOf(draft, model)
+      const models = providers.find(item => item.id === draft.provider)?.models ?? []
+      const disabled = !!busy || !draft.supported
+      const invalid = (custom && !model) || (draft.enabled && !draft.scopes.length)
+      const saveDisabled = disabled || !draft.dirty || invalid
+      const checkDisabled = disabled || draft.dirty || !draft.enabled || !draft.revision || invalid
+      const label = name => `${t(purpose.title)} · ${t(name)}`
       return h(SectionCard, { key: purpose.id, title: t(purpose.title), description: t(purpose.detail) },
         h(FieldRow, { label: t('Status'), hint: `${t('Configuration version')} v${draft.revision}`, control: h(StatusChip, { tone }, t(status)) }),
         h(FieldRow, { label: t('Enabled'), hint: t('Off never borrows another provider.'), control: h('button', {
           type: 'button', role: 'switch', className: 'bt-switch', 'aria-checked': draft.enabled,
-          'aria-label': t(`Enable ${purpose.title}`), disabled: busy !== '' || purpose.id === 'embedding' || !draft.supported,
+          'aria-label': t(`Enable ${purpose.title}`), disabled,
           onClick: () => update(purpose.id, { enabled: !draft.enabled }),
         }, h('span', { className: 'bt-switch-knob', 'aria-hidden': true })) }),
-        h(FieldRow, { label: t('Provider'), control: h('select', { className: 'bt-select', value: draft.provider,
-          'aria-label': `${t(purpose.title)} · ${t('Provider')}`, disabled: busy !== '',
+        h(FieldRow, { label: t('Model source'), control: h('select', { className: 'bt-select', value: draft.source,
+          'aria-label': label('Model source'), disabled,
+            onChange: event => update(purpose.id, { source: event.target.value }) },
+          h('option', { value: 'main' }, t('Follow Main')),
+          h('option', { value: 'custom' }, t('Custom model'))) }),
+        !custom && h(FieldRow, { label: t('Main model'), control: h('span', { className: 'bt-set-hint' },
+          model || t('Main model is not configured.')) }),
+        custom && h(FieldRow, { label: t('Provider'), control: h('select', { className: 'bt-select', value: draft.provider,
+          'aria-label': label('Provider'), disabled,
           onChange: event => update(purpose.id, { provider: event.target.value, model: '' }) },
         h('option', { value: '' }, t('Select a provider')),
         draft.provider && !providerNames.has(draft.provider) && h('option', { value: draft.provider, disabled: true }, `${draft.provider} · ${t('Unavailable')}`),
         providers.map(provider => h('option', { key: provider.id, value: provider.id }, providerNames.get(provider.id)))) }),
-        h(FieldRow, { label: t('Model'), control: h('select', { className: 'bt-select', value: draft.model,
-          'aria-label': `${t(purpose.title)} · ${t('Model')}`, disabled: busy !== '' || !draft.provider,
+        custom && h(FieldRow, { label: t('Model'), control: h('select', { className: 'bt-select', value: draft.model,
+          'aria-label': label('Model'), disabled: disabled || !draft.provider,
           onChange: event => update(purpose.id, { model: event.target.value }) },
         h('option', { value: '' }, t('Select a model')),
         draft.model && !models.some(item => item.id === draft.model) && h('option', { value: draft.model, disabled: true }, `${draft.model} · ${t('Unavailable')}`),
         models.map(model => h('option', { key: model.id, value: model.id }, model.name && model.name !== model.id ? `${model.name} · ${model.id}` : model.id))) }),
-        h(FieldRow, { label: t('Allowed data'), layout: 'stack', control: h('div', { className: 'bt-ps-actions', role: 'group', 'aria-label': `${t(purpose.title)} · ${t('Allowed data')}` },
+        h(FieldRow, { label: t('Allowed data'), layout: 'stack', control: h('div', { className: 'bt-ps-actions', role: 'group', 'aria-label': label('Allowed data') },
           draft.availableScopes.map(scope => h('label', { key: scope, className: 'bt-check' },
-            h('input', { type: 'checkbox', checked: draft.scopes.includes(scope), disabled: busy !== '',
+            h('input', { type: 'checkbox', checked: draft.scopes.includes(scope), disabled,
               onChange: event => update(purpose.id, { scopes: event.target.checked ? [...draft.scopes, scope] : draft.scopes.filter(value => value !== scope) }) }),
-            h('span', null, t(scopeLabels[scope]))))) }),
-        draft.supported && h('p', { className: 'bt-set-hint' }, t('The check sends a short sample to this model and may incur a charge.')),
-        h('div', { className: 'bt-ps-actions' },
+            h('span', null, purpose.id === 'summary' ? roleName(scope) : t(scopeLabels[scope]))))) }),
+        draft.supported && h('p', { className: 'bt-set-hint' }, t('The sample check and subsequent requests may incur charges. Check again after changing the model or endpoint.')),
+        h('div', { className: 'bt-ps-actions', role: 'group', 'aria-label': t(purpose.title) },
           h('button', { type: 'button', className: 'bt-soft', disabled: saveDisabled,
             onClick: () => void run(purpose.id, 'save') }, t('Save settings')),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: checkDisabled,
