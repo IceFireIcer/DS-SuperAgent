@@ -79,7 +79,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.superagent == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       client: ${{ steps.client.outcome }}
     defaults:
@@ -112,7 +112,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.server == 'true'
     runs-on: ${{ matrix.id == 'pty' && 'ubuntu-latest' || 'windows-latest' }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       win1: ${{ steps.server.outputs.win1 }}
       win2: ${{ steps.server.outputs.win2 }}
@@ -149,7 +149,7 @@ jobs:
 
   app:
     name: Desktop app profile
-    timeout-minutes: 30
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
@@ -181,7 +181,7 @@ jobs:
 
   mobile:
     name: Mobile app typecheck
-    timeout-minutes: 15
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest

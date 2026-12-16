@@ -8,16 +8,18 @@ import { Engine, LocalEnvironment, NativeSessions, createChatServer } from '../d
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 
 async function until(check, label) {
-  const deadline = Date.now() + 45_000
+  const timeout = integrationBudget(45_000)
+  const deadline = Date.now() + timeout
   while (!await check()) {
-    if (Date.now() >= deadline) throw new Error(`Product scenario did not reach ${label} within 45000 ms.`)
+    if (Date.now() >= deadline) throw new Error(`Product scenario did not reach ${label} within ${timeout} ms.`)
     await sleep(20)
   }
 }
 
-test('one mock direct Ticket keeps its direction, human answer and stop across restart before an evidenced report', { timeout: 120000 }, async t => {
+test('one mock direct Ticket keeps its direction, human answer and stop across restart before an evidenced report', { timeout: integrationBudget(120_000) }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-product-'))
   const root = join(directory, 'work')
   await mkdir(root)

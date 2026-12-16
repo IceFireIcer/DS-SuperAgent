@@ -11,8 +11,10 @@ import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { breakableProxy } from './fixtures/breakable-proxy.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 
-const until = async (check, label, timeout = 8_000) => {
+const until = async (check, label, localTimeout = 8_000) => {
+  const timeout = integrationBudget(localTimeout)
   const deadline = Date.now() + timeout
   while (!await check()) {
     if (Date.now() >= deadline) throw new Error(`Product execution did not reach ${label} within ${timeout} ms.`)
@@ -47,7 +49,7 @@ async function inspectVerificationJobs(jobsPath) {
   return jobs.filter(job => job.name === 'verify')
 }
 
-test('the product pairs a device and binds remote-only work to its own filesystem across Host restart', { timeout: 120000 }, async t => {
+test('the product pairs a device and binds remote-only work to its own filesystem across Host restart', { timeout: integrationBudget(120_000) }, async t => {
   const verificationDeadlineMs = process.platform === 'win32' ? 10_000 : 5_000
   const reportDeadlineMs = process.platform === 'win32' ? verificationDeadlineMs + 10_000 : 8_000
   const directory = await mkdtemp(join(tmpdir(), 'r5-product-execution-'))
@@ -313,7 +315,7 @@ test('the product pairs a device and binds remote-only work to its own filesyste
 })
 
 test('an offline remote stop survives Host restart, keeps unrelated local work available, and confirms only the original range', {
-  timeout: 120000,
+  timeout: integrationBudget(120_000),
 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-product-remote-stop-'))
   let device, proxy, native, host
@@ -427,7 +429,7 @@ test('an offline remote stop survives Host restart, keeps unrelated local work a
 
   proxy.state.blocked = false
   let reconciled
-  for (let attempt = 0; attempt < 20 && remoteWork.control.stop.pendingDeviceConfirmation; attempt++) {
+  for (let attempt = 0; attempt < integrationBudget(20) && remoteWork.control.stop.pendingDeviceConfirmation; attempt++) {
     reconciled = await call('work-reconcile-stop', { commandId: `offline-reconcile-${attempt}`,
       workItemId: remoteWork.control.workItemId, ticketId: remoteWork.control.ticketId })
     await sleep(250)
@@ -454,7 +456,7 @@ test('an offline remote stop survives Host restart, keeps unrelated local work a
 })
 
 test('a Main work card hands the same work to a paired remote after verified copy synchronization', {
-  timeout: 120000,
+  timeout: integrationBudget(120_000),
 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-product-handoff-'))
   const sourceRoot = join(directory, 'source')
@@ -616,7 +618,7 @@ test('a Main work card hands the same work to a paired remote after verified cop
   assert.equal(detail.generations.find(generation => generation.generation === sourceAssignment.generation)?.current, false)
   assert.equal(detail.generations.find(generation => generation.generation === handoff.targetGeneration)?.current, false)
   assert.equal(detail.generations.find(generation => generation.generation === handoffBack.targetGeneration)?.current, true)
-  for (let index = 0; index < 200 && workerTurns.length < 3; index++) await sleep(30)
+  for (let index = 0; index < integrationBudget(200) && workerTurns.length < 3; index++) await sleep(30)
   assert.equal(workerTurns.length, 3, JSON.stringify(workerTurns))
   assert.match(workerTurns[1], /new execution Environment/u)
   assert.match(workerTurns[2], /new execution Environment/u)

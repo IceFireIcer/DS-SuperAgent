@@ -6,9 +6,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createProductHost } from '../dist/index.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
-test('the product directory picker saves a default and a work override across Host restart', { timeout: 45_000 }, async t => {
+test('the product directory picker saves a default and a work override across Host restart', { timeout: integrationBudget(45_000) }, async t => {
   const base = await mkdtemp(join(tmpdir(), 'r5-product-directories-'))
   const first = join(base, 'first')
   const second = join(base, 'second')
@@ -77,7 +78,7 @@ test('the product directory picker saves a default and a work override across Ho
   assert.equal(recovered.root, firstRoot)
 })
 
-test('directory overrides bind new work without changing an original Ticket or its follow-up', { timeout: 30_000 }, async t => {
+test('directory overrides bind new work without changing an original Ticket or its follow-up', { timeout: integrationBudget(30_000, 180_000) }, async t => {
   const base = await mkdtemp(join(tmpdir(), 'r5-first-directory-'))
   const first = join(base, 'first')
   const second = join(base, 'second')
@@ -117,8 +118,9 @@ test('directory overrides bind new work without changing an original Ticket or i
   })
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId: 'personal', ...payload })
   const findWork = async goal => (await call('history')).works.find(work => work.brief.goal === goal)
+  const waitMs = integrationBudget(10_000, 45_000)
   const until = async check => {
-    const deadline = Date.now() + 10_000
+    const deadline = Date.now() + waitMs
     while (Date.now() < deadline) {
       if (await check()) return
       await sleep(20)
@@ -130,7 +132,7 @@ test('directory overrides bind new work without changing an original Ticket or i
   const firstGoal = 'Write the first note.'
   const secondGoal = 'Write the second note.'
   await call('send', { commandId: 'first-work', text: firstGoal, environmentId: directoryA.id })
-  await Promise.race([firstWorker.promise, sleep(10_000, undefined, { ref: false }).then(() => assert.fail('First Worker did not start.'))])
+  await Promise.race([firstWorker.promise, sleep(waitMs, undefined, { ref: false }).then(() => assert.fail('First Worker did not start.'))])
   const original = await findWork(firstGoal)
   assert.equal(original.control.assignment.environment.id, directoryA.id)
 

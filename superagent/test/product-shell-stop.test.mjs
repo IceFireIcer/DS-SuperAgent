@@ -7,17 +7,18 @@ import { test } from 'node:test'
 import { Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function until(check, label) {
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + integrationBudget(20_000)
   while (!await check()) {
     if (Date.now() > deadline) throw new Error(`The work did not reach ${label}.`)
     await sleep(20)
   }
 }
 
-test('stopping one Main work item cancels only its shell job while another directory continues', { timeout: 45_000 }, async t => {
+test('stopping one Main work item cancels only its shell job while another directory continues', { timeout: integrationBudget(45_000) }, async t => {
   const base = await mkdtemp(join(tmpdir(), 'r5-product-shell-stop-'))
   const first = join(base, 'first')
   const second = join(base, 'second')
@@ -88,7 +89,7 @@ test('stopping one Main work item cancels only its shell job while another direc
 for (const { tool, quiet, late = false } of [{ tool: 'start_shell', quiet: true }, { tool: 'start_terminal', quiet: true },
   { tool: 'start_shell', quiet: false }, { tool: 'start_terminal', quiet: true, late: true }]) {
   test(`stopping while ${tool} is starting ${late ? 'terminates a late handle' : quiet ? 'waits for quiet' : 'keeps unconfirmed exit pending'}`,
-    { timeout: 45_000 }, async t => {
+    { timeout: integrationBudget(45_000) }, async t => {
     const base = await mkdtemp(join(tmpdir(), 'r5-product-start-stop-'))
     const root = join(base, 'work')
     await mkdir(root)

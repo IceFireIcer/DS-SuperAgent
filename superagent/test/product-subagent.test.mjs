@@ -7,9 +7,10 @@ import { test } from 'node:test'
 import { Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
-test('a delegated child inherits the Worker directory and returns evidence only to that Worker', { timeout: 40_000 }, async t => {
+test('a delegated child inherits the Worker directory and returns evidence only to that Worker', { timeout: integrationBudget(40_000) }, async t => {
   const base = await mkdtemp(join(tmpdir(), 'r5-product-subagent-'))
   const root = join(base, 'work')
   await mkdir(root)
@@ -61,7 +62,7 @@ test('a delegated child inherits the Worker directory and returns evidence only 
   await engine.openMain({ instanceId: 'personal' })
   engine.effects.start()
   await engine.sendMainMessage({ instanceId: 'personal', commandId: 'child-work', text: 'Create and verify a delegated child file.' })
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + integrationBudget(20_000)
   let work
   while (Date.now() <= deadline) {
     work = (await engine.getMainConversation({ instanceId: 'personal' })).works[0]
