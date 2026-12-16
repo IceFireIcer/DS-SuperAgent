@@ -89,6 +89,29 @@ test('a release PR starts validation even when the default branch never received
   assert.equal(duplicate.validation_run, 60)
 })
 
+test('a queued automatic trigger cannot restart a cancelled or failed matrix in either order', async () => {
+  const prEvent = { pull_request: pr }
+  const completion = { workflow_run: { id: 50 } }
+  for (const [first, queued] of [[completion, prEvent], [prEvent, completion]]) {
+    const statuses = []
+    const options = candidateMocks({ prepareRunId: '50', runId: '60', event: first,
+      list: path => path.endsWith('/statuses') ? statuses : candidateMocks().list(path),
+      status: (repo, sha, state, description, id) => {
+        assert.equal(sha, candidate.commitSha)
+        statuses.unshift({ context: 'Release validation record', state, description, target_url: `https://github.com/${repo}/actions/runs/${id}` })
+      },
+    })
+    assert.equal((await resolveCandidateHandoff(options)).run, true)
+    const duplicate = { ...options, event: queued, runId: '61' }
+    await assert.rejects(resolveCandidateHandoff(duplicate), /runs\/60.*prepare_run_id=50/u)
+    statuses.unshift({ ...statuses[0], state: 'failure', description: 'Candidate validation failed or was cancelled' })
+    await assert.rejects(resolveCandidateHandoff(duplicate), /runs\/60/u)
+    assert.equal(statuses.length, 2)
+    assert.equal((await resolveCandidateHandoff(options)).run, true)
+    assert.equal((await resolveCandidateHandoff({ ...duplicate, event: {} })).run, true)
+  }
+})
+
 test('a PR from an older preparation can recover its exact handoff and cannot silently skip', async () => {
   const event = { pull_request: { ...pr, created_at: '2026-12-16T00:51:43Z' } }
   const preparation = { ...prepareRun, run_started_at: '2026-12-16T00:50:46Z', updated_at: '2026-12-16T00:51:49Z' }

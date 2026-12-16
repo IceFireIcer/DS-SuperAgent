@@ -16,7 +16,7 @@ Actions 摘要列出各分片的文件和预计耗时，每个分片还会报告
 
 在 Actions 中运行 **Prepare release PR**，选择版本升级方式和来源分支。工作流取正式发布版本、`main` 和准备合并后的代码中最高的版本号作为基准。例如 `main` 已合入 `1.4.0`，正式版仍为 `v1.3.6` 时，选择补丁会得到 `1.4.1`。自动策略从 `1.4.0` 合入的提交起统计改动。生成的 `release/v<版本号> -> main` PR 仍列出上次正式发布以来的提交摘要。
 
-**Release PR validation** 和准备成功事件都能触发 **DS-SuperAgent release validation**，同一个准备运行 ID 触发的验证会排队执行。工作流核对准备记录中的 PR、提交、版本及文件树，运行完整 Server 矩阵、PTY 生命周期、桌面 profile、移动端类型检查、Windows/macOS/Linux 安装包检查和 npm 打包。后续运行可复用该候选完整、有效的验证记录和产物，并在摘要中给出原运行链接。
+**Release PR validation** 和准备成功事件都能触发 **DS-SuperAgent release validation**，同一个准备运行 ID 触发的验证会排队执行。工作流核对准备记录中的 PR、提交、版本及文件树，运行完整 Server 矩阵、PTY 生命周期、桌面 profile、移动端类型检查、Windows/macOS/Linux 安装包检查和 npm 打包。同一次准备的候选只自动启动一轮完整验证。排队的入口会复用成功记录和产物。原验证失败或取消时，排队的入口会报告原运行链接，维护者可在原运行中重试或手动补跑。
 
 验证缺失或失败时，打开原 **Prepare release PR** 的运行页面，复制网址中 `/actions/runs/` 后面的数字。在 `main` 上选择 **DS-SuperAgent release validation → Run workflow**，将数字填入 `prepare_run_id`。合并前确认候选提交的 **Release validation record** 已通过。
 

@@ -9,14 +9,18 @@ import { artifactName, candidateKind, checkHandoff, createValidationRecord, reus
 const context = 'Release validation record'
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'))
 
+function validationRunId(status) {
+  return /\/actions\/runs\/(\d+)(?:\/|$)/u.exec(status.target_url ?? '')?.[1]
+}
+
 export function validationRunIds(statuses) {
   return [...new Set(statuses.filter(status => status.context === context && status.state === 'success')
-    .map(status => /\/actions\/runs\/(\d+)(?:\/|$)/u.exec(status.target_url ?? '')?.[1]).filter(Boolean))]
+    .map(validationRunId).filter(Boolean))]
 }
 
 export async function findValidation(repository, candidate, { get = api, list = pages, download = downloadArtifact,
-  read = readJson, directory = join(process.env.RUNNER_TEMP ?? '.', 'validation-records') } = {}) {
-  const statuses = list(`repos/${repository}/commits/${candidate.commitSha}/statuses`)
+  read = readJson, directory = join(process.env.RUNNER_TEMP ?? '.', 'validation-records'),
+  statuses = list(`repos/${repository}/commits/${candidate.commitSha}/statuses`) } = {}) {
   const runIds = validationRunIds(statuses)
   if (!candidate.prepareRunId) {
     const legacy = list(`repos/${repository}/actions/workflows/release-validation.yml/runs?head_sha=${candidate.commitSha}&status=success`, 'workflow_runs')
@@ -91,7 +95,7 @@ function preparationForPr(repository, pr, list) {
 
 export async function resolveCandidateHandoff({ repository, event, prepareRunId, get = api, list = pages,
   download = downloadArtifact, read = readJson, find = findValidation, status = setStatus,
-  wait = sleep, directory = process.env.RUNNER_TEMP ?? '.' }) {
+  wait = sleep, directory = process.env.RUNNER_TEMP ?? '.', runId = process.env.GITHUB_RUN_ID }) {
   let trigger = event.pull_request
   if (trigger) {
     if (!trigger.head) trigger = get(`repos/${repository}/pulls/${trigger.number}`)
@@ -146,12 +150,23 @@ export async function resolveCandidateHandoff({ repository, event, prepareRunId,
   if (!artifacts.length) Object.assign(candidate, { treeSha: commit.tree.sha, version })
   checkHandoff(candidate, run, pr, commit.tree.sha, version)
   const resolved = { kind: 'candidate', commit: candidate.commitSha, candidate: JSON.stringify(candidate), pr: candidate.prNumber }
-  const existing = await find(repository, candidate, { get, list, download, read, directory: join(directory, 'validation-records') })
+  const statuses = list(`repos/${repository}/commits/${candidate.commitSha}/statuses`)
+  const existing = await find(repository, candidate, { get, list, download, read, statuses, directory: join(directory, 'validation-records') })
   if (existing) {
     status(repository, candidate.commitSha, 'success', 'Reused complete candidate validation', existing.run.id)
     return { ...resolved, run: false, reused: true, validation_run: existing.run.id }
   }
-  status(repository, candidate.commitSha, 'pending', 'Candidate validation is running')
+  // The two automatic entries share a queue. The pending record survives cancellation even if finalize never ran.
+  const claim = `Validating preparation ${candidate.prepareRunId} attempt ${candidate.prepareRunAttempt}`
+  if (trigger || event.workflow_run) {
+    const started = statuses.find(item => item.context === context && item.state === 'pending' && item.description === claim)
+    const previous = started && validationRunId(started)
+    if (previous && previous !== String(runId)) {
+      throw new Error(`This candidate already started validation at https://github.com/${repository}/actions/runs/${previous}. ` +
+        `Retry that run or dispatch release validation with prepare_run_id=${candidate.prepareRunId}.`)
+    }
+  }
+  status(repository, candidate.commitSha, 'pending', claim, runId)
   return { ...resolved, run: true, reused: false }
 }
 
