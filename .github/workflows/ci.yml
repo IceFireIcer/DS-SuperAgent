@@ -1,7 +1,7 @@
 name: DS-SuperAgent daily CI
 
-# Dev pushes and PRs use path-filtered checks; workflow_dispatch deliberately runs every scope.
-# Installer packages and release artifacts belong to the dev -> main validation workflow.
+# Dev pushes validate cumulative changes since the last successful daily acceptance.
+# Pull requests run repository checks. Manual runs select every daily scope.
 
 on:
   push:
@@ -10,9 +10,10 @@ on:
     branches: [dev]
   workflow_dispatch:
 
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'All daily checks · 全部日常范围' || github.event.pull_request.title || github.event.head_commit.message }}
+
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: daily-ci-${{ github.event_name }}-${{ github.ref }}
@@ -22,92 +23,55 @@ jobs:
   changes:
     name: Change scope
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
-      superagent: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.superagent == 'true' }}
-      app: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.app == 'true' }}
-      mobile: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.mobile == 'true' }}
-      docker: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docker == 'true' }}
-      shards: ${{ steps.shards.outputs.shards }}
+      base: ${{ steps.scope.outputs.base }}
+      superagent: ${{ steps.scope.outputs.superagent }}
+      server: ${{ steps.scope.outputs.server }}
+      client: ${{ steps.scope.outputs.client }}
+      app: ${{ steps.scope.outputs.app }}
+      mobile: ${{ steps.scope.outputs.mobile }}
+      shards: ${{ steps.shards.outputs.shards || '[]' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - uses: dorny/paths-filter@v3
-        id: filter
-        if: github.event_name != 'workflow_dispatch'
-        with:
-          base: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          filters: |
-            superagent:
-              - '.github/workflows/ci.yml'
-              - 'superagent/src/**'
-              - 'superagent/test/**'
-              - 'superagent/dev/**'
-              - 'superagent/scripts/**'
-              - 'superagent/dsh/**'
-              - 'superagent/package.json'
-              - 'superagent/package-lock.json'
-              - 'superagent/tsconfig.json'
-              - 'superagent/.oxlintrc.json'
-              - '.github/actions/npm-ci/**'
-              - 'scripts/superagent-ci-tests.mjs'
-            app:
-              - 'app/src/**'
-              - 'app/test/**'
-              - 'app/scripts/**'
-              - 'app/ui/**'
-              - 'app/package.json'
-              - 'app/package-lock.json'
-              - 'app/electron-builder.yml'
-              - 'app/assets/**'
-              - 'superagent/src/**'
-              - 'superagent/dsh/**'
-              - 'superagent/package.json'
-              - 'superagent/package-lock.json'
-              - '.github/actions/npm-ci/**'
-            mobile:
-              - 'mobile/src/**'
-              - 'mobile/test/**'
-              - 'mobile/App.tsx'
-              - 'mobile/index.ts'
-              - 'mobile/app.json'
-              - 'mobile/metro.config.js'
-              - 'mobile/tsconfig.json'
-              - 'mobile/package.json'
-              - 'mobile/package-lock.json'
-              - 'superagent/src/phone-link/**'
-              - 'superagent/package.json'
-              - 'superagent/package-lock.json'
-              - '.github/actions/npm-ci/**'
-            docker:
-              - 'docker/**'
-              - 'docker-compose.yml'
-              - '.dockerignore'
       - uses: actions/setup-node@v4
-        if: github.event_name == 'workflow_dispatch' || steps.filter.outputs.superagent == 'true'
         with:
           node-version: 24
+      - name: Resolve the cumulative daily scope
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-daily.mjs
       - name: Plan daily Server tests
         id: shards
-        if: github.event_name == 'workflow_dispatch' || steps.filter.outputs.superagent == 'true'
+        if: steps.scope.outputs.server == 'true'
         env:
-          CI_TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_TEST_BASE: ${{ steps.scope.outputs.base }}
+          CI_TEST_FULL: ${{ steps.scope.outputs.full }}
         run: node scripts/superagent-ci-tests.mjs --plan-daily
 
   scan:
-    name: Leak scan
+    name: Repository quick checks
+    needs: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - uses: ./.github/actions/repository-scan
         with:
+          base: ${{ needs.changes.outputs.base }}
           scan-extra-patterns: ${{ secrets.SCAN_EXTRA_PATTERNS }}
 
   superagent-check:
@@ -116,6 +80,8 @@ jobs:
     if: needs.changes.outputs.superagent == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      client: ${{ steps.client.outcome }}
     defaults:
       run:
         shell: bash
@@ -138,11 +104,13 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test:client
+        id: client
+        if: needs.changes.outputs.client == 'true'
 
   superagent-tests:
     name: Super-agent daily tests · ${{ matrix.label }}
     needs: changes
-    if: needs.changes.outputs.superagent == 'true' && needs.changes.outputs.shards != '[]'
+    if: needs.changes.outputs.server == 'true'
     runs-on: ${{ matrix.id == 'pty' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 45
     outputs:
@@ -179,35 +147,9 @@ jobs:
           CI_TEST_SHARD: ${{ toJSON(matrix) }}
         run: node ../scripts/superagent-ci-tests.mjs --daily
 
-  superagent:
-    name: Super-agent CI
-    needs: [changes, superagent-check, superagent-tests]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require the Super-agent jobs
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          CHECK_RESULT: ${{ needs.superagent-check.result }}
-          TEST_RESULT: ${{ needs.superagent-tests.result }}
-          REQUIRED: ${{ needs.changes.outputs.superagent }}
-          PLAN: ${{ needs.changes.outputs.shards }}
-          COMPLETED: ${{ toJSON(needs.superagent-tests.outputs) }}
-        run: |
-          test "$CHANGES" = success
-          if [ "$REQUIRED" = true ]; then
-            test "$CHECK_RESULT" = success
-            if [ "$PLAN" = '[]' ]; then
-              test "$TEST_RESULT" = skipped
-            else
-              test "$TEST_RESULT" = success
-              jq -en --argjson plan "$PLAN" --argjson completed "$COMPLETED" \
-                '($plan | length > 0) and all($plan[]; .id as $id | $completed[$id] == "passed")'
-            fi
-          fi
-
   app:
     name: Desktop app profile
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
@@ -239,6 +181,7 @@ jobs:
 
   mobile:
     name: Mobile app typecheck
+    timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest
@@ -265,16 +208,12 @@ jobs:
           directory: mobile
       - run: npm run typecheck
 
-  docker:
-    name: Docker startup and migration
-    needs: [changes, scan]
-    if: >-
-      always() &&
-      needs.changes.result == 'success' &&
-      needs.scan.result == 'success' &&
-      needs.changes.outputs.docker == 'true'
+  status:
+    name: Dev CI status
+    needs: [changes, scan, superagent-check, superagent-tests, app, mobile]
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -282,29 +221,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: docker compose -f docker-compose.yml config --quiet
-      - run: docker compose -f docker/compose.yml config --quiet
-      - run: docker build -f docker/Dockerfile -t ds-superagent:test .
-      - run: node docker/test.mjs ds-superagent:test
-
-  status:
-    name: Dev CI status
-    needs: [changes, scan, superagent, app, mobile, docker]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
       - name: Require every selected check
         env:
-          CHANGES: ${{ needs.changes.result }}
-          SCAN: ${{ needs.scan.result }}
-          SUPERAGENT: ${{ needs.superagent.result }}
-          APP: ${{ needs.app.result }}
-          MOBILE: ${{ needs.mobile.result }}
-          DOCKER: ${{ needs.docker.result }}
-        run: |
-          for result in "$CHANGES" "$SCAN" "$SUPERAGENT" "$APP" "$MOBILE" "$DOCKER"; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "A selected daily CI check ended with: $result"; exit 1 ;;
-            esac
-          done
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-daily.mjs status

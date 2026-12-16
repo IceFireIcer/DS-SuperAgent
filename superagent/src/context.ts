@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto'
+import { contextOffset, contextPage, contextPageLimit, contextSummary } from './context-evidence.js'
+import { bindRecall, recallScore, type RecallScore } from './context-recall.js'
 import { CoreError, identifier, type Work } from './model.js'
+import type { NativeTool } from './native-sessions.js'
+import { currentWorkerIn } from './project-index.js'
 import type { AsyncTx, Storage } from './storage.js'
-import type { SourceEvent } from './source-events.js'
-import type { SourceEvents } from './source-events.js'
+import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './source-events.js'
+import type { ThreadSubscription } from './work-inputs.js'
 import type { Attentions, Attention } from './attention.js'
 import type { Deliveries, DeliveryView } from './deliveries.js'
-import type { ReadyReport } from './execution.js'
+import type { Assignment, ReadyReport } from './execution.js'
 
 export type ContextKind = 'ticket' | 'trigger' | 'decision' | 'mandate' | 'report' | 'attention' | 'delivery' | 'source-event' | 'source-thread'
 export interface ContextRef {
@@ -36,51 +40,17 @@ export interface ContextCandidate {
   score: number
   snippet: string
 }
+interface WorkerBinding { ticketId: string; assignmentId: string; sessionId: string; generation: string }
+type ScanPage<T> = { items: { id: string; value: T }[]; cursor?: string }
 
-const maxBytesLimit = 16384
 const defaultMaxBytes = 4096
 const reportPrefix = (ticketId: string) => `${JSON.stringify(['report-history', ticketId])}:`
 const subscriptionPrefix = (ticketId: string) => `${JSON.stringify(['ticket-thread-subscription', ticketId])}:`
 
-function contextVersion(ref: ContextRef, facts: Record<string, unknown>, text: string) {
-  return createHash('sha256').update(JSON.stringify([ref.kind, ref.id ?? null, ref.threadId ?? null, ref.objectId ?? null, facts, text]))
+function contextVersion(ref: ContextRef, facts: Record<string, unknown>, text: string, work: Work, assignment?: Assignment) {
+  return createHash('sha256').update(JSON.stringify([work.ticket.instanceId, work.ticket.id, work.ticket.directionVersion,
+    assignment?.id, assignment?.generation, ref.kind, ref.id, ref.threadId, ref.objectId, facts, text]))
     .digest('hex')
-}
-
-function chunkText(text: string, after: string | undefined, maxBytes: number, version: string) {
-  const totalBytes = Buffer.byteLength(text)
-  const [rawOffset, boundVersion, ...extra] = after?.split(':') ?? []
-  if (after !== undefined && (extra.length || !rawOffset || boundVersion !== undefined && boundVersion !== version)) {
-    throw new CoreError('CONTEXT_CURSOR_STALE', 'The evidence changed after this cursor was issued; restart from its first page.')
-  }
-  const offset = rawOffset === undefined ? 0 : Number(rawOffset)
-  if (!Number.isInteger(offset) || offset < 0 || offset > totalBytes) throw new CoreError('INVALID_INPUT', 'Use a byte cursor from this context card.')
-  if (offset === totalBytes) return { text: '', totalBytes, returnedBytes: 0, truncated: false, cursor: undefined }
-  let counted = 0
-  let start = -1
-  let startByte = 0
-  let bytes = 0
-  let end = text.length
-  let index = 0
-  for (const character of text) {
-    const width = Buffer.byteLength(character)
-    if (start < 0 && counted + width > offset) { start = index; startByte = counted }
-    if (start >= 0) {
-      if (bytes + width > maxBytes) { end = index; break }
-      bytes += width
-    }
-    counted += width
-    index += character.length
-  }
-  if (start < 0) return { text: '', totalBytes, returnedBytes: 0, truncated: false, cursor: undefined }
-  const returned = text.slice(start, end)
-  const cursor = startByte + bytes < totalBytes ? `${startByte + bytes}:${version}` : undefined
-  return { text: returned, totalBytes, returnedBytes: Buffer.byteLength(returned), truncated: cursor !== undefined, ...(cursor ? { cursor } : {}) }
-}
-
-function summary(text: string) {
-  const compact = text.replace(/\s+/gu, ' ').trim()
-  return compact.length > 240 ? `${compact.slice(0, 237)}…` : compact
 }
 
 export class ContextReader {
@@ -90,7 +60,36 @@ export class ContextReader {
     private readonly sourceEvents: SourceEvents,
     private readonly attentions: Attentions,
     private readonly deliveries: Deliveries,
+    private readonly authorizeEvent?: (tx: AsyncTx, event: SourceEvent) => Promise<boolean>,
   ) {}
+
+  bindWorkerTool(tool: NativeTool, owner: WorkerBinding): NativeTool {
+    if (tool.name !== 'read_context') throw new CoreError('INVALID_CONFIG', 'Bind recall to the Worker context reader.')
+    return bindRecall({ ...tool, execute: async (args, signal, agent) => {
+      signal.throwIfAborted()
+      await this.storage.transaction(this.instanceId, tx => currentWorkerIn(tx, owner))
+      const result = await tool.execute(args, signal, agent)
+      await this.storage.transaction(this.instanceId, async tx => {
+        await currentWorkerIn(tx, owner)
+        if (args.kind !== 'source-event' && args.kind !== 'source-thread') return
+        const work = await this.readWork(tx, owner.ticketId)
+        if (!work) throw new CoreError('NOT_FOUND', 'The context Ticket does not exist.')
+        if (args.kind === 'source-event') {
+          const event = await tx.get<SourceEvent>('source-event', args.id)
+          if (!event || !await this.currentEvent(tx, event)) throw new CoreError('SOURCE_NOT_CURRENT', 'The source event is no longer available.')
+          await this.authorizeThread(tx, work, event.threadId)
+        } else await this.authorizeThread(tx, work, args.threadId)
+      })
+      signal.throwIfAborted()
+      return result
+    } }, { role: 'worker', sessionId: owner.sessionId }, score => this.storage.transaction(this.instanceId, async tx => {
+      await currentWorkerIn(tx, owner)
+      const work = await this.readWork(tx, owner.ticketId)
+      if (!work || work.trigger.proactive) return []
+      const matches = await this.candidatesIn(tx, work, score, 8)
+      return matches.map(({ ref, score, snippet }) => ({ id: ref.id!, kind: 'source-event' as const, score, snippet }))
+    }))
+  }
 
   read(request: ContextRequest): Promise<ContextCard> {
     identifier(request.ticketId, 'ticketId')
@@ -98,15 +97,16 @@ export class ContextReader {
       throw new CoreError('INVALID_INPUT', 'Unknown context reference.')
     }
     const maxBytes = request.maxBytes ?? defaultMaxBytes
-    if (!Number.isInteger(maxBytes) || maxBytes < 256 || maxBytes > maxBytesLimit) throw new CoreError('INVALID_INPUT', 'Choose a context page between 256 and 16384 bytes.')
+    if (!Number.isInteger(maxBytes) || maxBytes < 256 || maxBytes > contextPageLimit) throw new CoreError('INVALID_INPUT', 'Choose a context page between 256 and 16384 bytes.')
     return this.storage.transaction(this.instanceId, async tx => {
       const work = await this.readWork(tx, request.ticketId)
       if (!work) throw new CoreError('NOT_FOUND', 'The context Ticket does not exist.')
       const card = await this.resolve(tx, work, { ...request.ref, ticketId: request.ticketId })
-      const chunk = chunkText(card.text, request.after, maxBytes, contextVersion(card.ref, card.facts, card.text))
-      return { ticketId: request.ticketId, ref: card.ref, title: card.title, summary: summary(card.text), text: chunk.text,
-        facts: card.facts, pagination: { ...(chunk.cursor ? { cursor: chunk.cursor } : {}), totalBytes: chunk.totalBytes,
-          returnedBytes: chunk.returnedBytes, truncated: chunk.truncated }, next: card.next }
+      const version = contextVersion(card.ref, card.facts, card.text, work, await tx.get<Assignment>('assignment', request.ticketId))
+      const bytes = Buffer.from(card.text)
+      const offset = contextOffset(request.after, version, bytes.length, true)
+      return { ...card, ticketId: request.ticketId, summary: contextSummary(card.text),
+        ...contextPage(bytes.subarray(offset), offset, maxBytes, bytes.length, version) }
     })
   }
 
@@ -115,40 +115,68 @@ export class ContextReader {
     identifier(ticketId, 'ticketId')
     if (typeof text !== 'string' || !text.trim()) throw new CoreError('INVALID_INPUT', 'A candidate query needs nonempty text.')
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new CoreError('INVALID_INPUT', 'A candidate query returns 1–50 items.')
-    const wanted = new Set(tokens(text))
+    const score = recallScore(text)
     return this.storage.transaction(this.instanceId, async tx => {
       const work = await this.readWork(tx, ticketId)
       if (!work) throw new CoreError('NOT_FOUND', 'The candidate Ticket does not exist.')
-      const threads = await this.reachableThreads(tx, work)
-      const matches: ContextCandidate[] = []
-      let cursor: string | undefined
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
-        const page = await tx.scan<SourceEvent>('source-event', { limit: 100, ...(cursor ? { after: cursor } : {}) })
-        for (const item of page.items) {
-          const event = item.value
-          if (event.type === 'deleted' || !event.text || !threads.has(event.threadId)) continue
-          const score = [...new Set(tokens(event.text))].filter(token => wanted.has(token)).length
-          if (!score) continue
-          matches.push({ ref: { kind: 'source-event', ticketId, id: event.id, threadId: event.threadId, objectId: event.objectId },
-            score, snippet: event.text.slice(0, 240) })
-        }
-        if (!page.cursor) break
-        cursor = page.cursor
-        if (pageCount === 9) throw new CoreError('CONTEXT_BUDGET', 'The candidate scan exceeded its 1000-event budget.')
-      }
-      return matches.sort((left, right) => right.score - left.score || right.ref.id!.localeCompare(left.ref.id!)).slice(0, limit)
+      return score ? this.candidatesIn(tx, work, score, limit) : []
     })
+  }
+
+  private async currentEvent(tx: AsyncTx, event: SourceEvent) {
+    if (!this.sourceEvents.belongsToSource(event) || !await isCurrentSourceEvent(tx, event)) return false
+    return this.authorizeEvent ? this.authorizeEvent(tx, event) : event.source.kind !== 'im'
+  }
+
+  private async candidatesIn(tx: AsyncTx, work: Work, rank: RecallScore, limit: number) {
+    const threads = await this.reachableThreads(tx, work)
+    const matches: ContextCandidate[] = []
+    let scanned = 0
+    for (const threadId of threads) {
+      const prefix = this.threadPrefix(work, threadId)
+      let cursor = prefix
+      for (;;) {
+        const page: ScanPage<SourceEvent> = await tx.scan<SourceEvent>('source-event', { limit: 100, after: cursor })
+        for (const item of page.items) {
+          if (!item.id.startsWith(prefix)) break
+          if (++scanned > 1000) throw new CoreError('CONTEXT_BUDGET', 'The candidate scan exceeded its 1000-event budget.')
+          const event = item.value
+          if (!event.text || event.threadId !== threadId || event.id !== item.id || !await this.currentEvent(tx, event)) continue
+          const score = rank(event.text)
+          if (!score) continue
+          matches.push({ ref: { kind: 'source-event', ticketId: work.ticket.id, id: event.id, threadId, objectId: event.objectId },
+            score, snippet: contextSummary(event.text) })
+        }
+        if (!page.cursor?.startsWith(prefix)) break
+        cursor = page.cursor
+      }
+    }
+    return matches.sort((left, right) => right.score - left.score || right.ref.id!.localeCompare(left.ref.id!)).slice(0, limit)
   }
 
   private async reachableThreads(tx: AsyncTx, work: Work): Promise<Set<string>> {
     const threads = new Set<string>()
+    const source = work.trigger.source
+    if (source.kind !== this.sourceEvents.kind || source.sourceInstanceId !== this.sourceEvents.sourceInstanceId
+      || source.actorId !== this.sourceEvents.actorId) return threads
     if (work.trigger.threadId) threads.add(work.trigger.threadId)
-    let cursor = subscriptionPrefix(work.ticket.id)
+    const prefix = subscriptionPrefix(work.ticket.id)
+    let cursor = prefix
     for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await tx.scan<{ threadId: string }>('ticket-thread-subscription', { limit: 100, after: cursor })
-      for (const item of page.items) if (item.id.startsWith(subscriptionPrefix(work.ticket.id))) threads.add(item.value.threadId)
-      if (!page.cursor || !page.cursor.startsWith(subscriptionPrefix(work.ticket.id))) break
+      const page: ScanPage<ThreadSubscription> = await tx.scan<ThreadSubscription>('ticket-thread-subscription', { limit: 100, after: cursor })
+      for (const { id, value } of page.items) {
+        if (!id.startsWith(prefix)) break
+        if (value.instanceId === this.instanceId && value.ticketId === work.ticket.id
+          && value.sourceInstanceId === source.sourceInstanceId) threads.add(value.threadId)
+      }
+      if (!page.cursor?.startsWith(prefix)) break
       cursor = page.cursor
+    }
+    for (const threadId of threads) {
+      try { this.sourceEvents.authorizeThread(threadId) } catch (error) {
+        if (!(error instanceof CoreError) || !['SOURCE_SCOPE_DENIED', 'SOURCE_NOT_AUTHORIZED'].includes(error.code)) throw error
+        threads.delete(threadId)
+      }
     }
     return threads
   }
@@ -225,6 +253,9 @@ export class ContextReader {
     const event = await tx.get<SourceEvent>('source-event', ref.id)
     if (!event) throw new CoreError('NOT_FOUND', 'The source event does not exist.')
     await this.authorizeThread(tx, work, event.threadId)
+    if (event.id !== ref.id || !this.sourceEvents.belongsToSource(event) || this.authorizeEvent && !await this.authorizeEvent(tx, event)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This source event is outside the current Ticket grant.')
+    }
     return { ref: { ...ref, id: event.id, threadId: event.threadId, objectId: event.objectId }, title: 'Source event',
       text: event.text ?? '', facts: { type: event.type, version: event.version, authorId: event.authorId, authorKind: event.authorKind,
         addressing: event.addressing, ...(event.deletionEvidence ? { deletionEvidence: event.deletionEvidence } : {}) },
@@ -250,31 +281,26 @@ export class ContextReader {
   }
 
   private async authorizeThread(tx: AsyncTx, work: Work, threadId: string) {
-    if (work.trigger.threadId === threadId) return
-    let cursor = subscriptionPrefix(work.ticket.id)
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await tx.scan<{ threadId: string }>('ticket-thread-subscription', { limit: 100, after: cursor })
-      for (const item of page.items) {
-        if (!item.id.startsWith(subscriptionPrefix(work.ticket.id))) continue
-        if (item.value.threadId === threadId) return
-      }
-      if (!page.cursor || !page.cursor.startsWith(subscriptionPrefix(work.ticket.id))) break
-      cursor = page.cursor
-    }
+    if ((await this.reachableThreads(tx, work)).has(threadId)) return
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Thread did not legally reach this Ticket.')
   }
 
+  private threadPrefix(work: Work, threadId: string) {
+    const { kind, sourceInstanceId } = work.trigger.source
+    return JSON.stringify([this.instanceId, kind, sourceInstanceId, threadId]).slice(0, -1) + ','
+  }
+
   private async threadEvents(tx: AsyncTx, work: Work, threadId: string, objectId?: string) {
-    const sourceInstanceId = work.trigger.source.sourceInstanceId
-    const prefix = JSON.stringify([this.instanceId, work.trigger.source.kind, sourceInstanceId, threadId]).slice(0, -1)
+    const prefix = this.threadPrefix(work, threadId)
     const items: SourceEvent[] = []
-    let cursor = `${prefix},`
+    let cursor = prefix
     for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await tx.scan<SourceEvent>('source-event', { limit: 100, after: cursor })
+      const page: ScanPage<SourceEvent> = await tx.scan<SourceEvent>('source-event', { limit: 100, after: cursor })
       for (const item of page.items) {
-        if (!item.id.startsWith(`${prefix},`)) return this.orderEvents(items)
-        if (item.value.threadId !== threadId || item.value.source.sourceInstanceId !== sourceInstanceId) continue
+        if (!item.id.startsWith(prefix)) return this.orderEvents(items)
+        if (item.value.threadId !== threadId || !this.sourceEvents.belongsToSource(item.value)) continue
         if (objectId && item.value.objectId !== objectId) continue
+        if (this.authorizeEvent && !await this.authorizeEvent(tx, item.value)) continue
         items.push(item.value)
       }
       if (!page.cursor) break
@@ -314,8 +340,4 @@ export class ContextReader {
   private async findAttention(tx: AsyncTx, ticketId: string, attentionId: string): Promise<Attention | undefined> {
     return (await this.attentions.history(tx, ticketId)).find(attention => attention.id === attentionId)
   }
-}
-
-function tokens(text: string) {
-  return (text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? [])
 }

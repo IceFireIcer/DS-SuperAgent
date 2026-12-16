@@ -12,13 +12,14 @@ const requireHarness = createRequire(join(plugin, 'dev', 'harness', 'package.jso
 test('the existing operations page installs, backs up and restores without sending Main work', async () => {
   const { JSDOM } = requireHarness('jsdom')
   const React = requireHarness('react')
-  const { createRoot } = requireHarness('react-dom/client')
   const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
     HTMLElement: globalThis.HTMLElement, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
   globalThis.window = dom.window; globalThis.document = dom.window.document
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator })
   globalThis.HTMLElement = dom.window.HTMLElement; globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  // React DOM checks input event support when the module loads.
+  const { createRoot } = requireHarness('react-dom/client')
   const { outputFiles } = await build({ entryPoints: [join(plugin, 'src/client/product-operations.js')], bundle: true,
     platform: 'browser', format: 'cjs', write: false, external: ['react'] })
   const module = { exports: {} }
@@ -28,7 +29,7 @@ test('the existing operations page installs, backs up and restores without sendi
   const calls = []
   const backupCalls = []
   const status = { main: { state: 'ready' }, processingPaused: false, supervision: {} }
-  const usage = { createdAt: Date.now(), roles: { main: { status: 'none' }, router: { status: 'none' }, worker: { status: 'none' } },
+  let usage = { createdAt: Date.now(), roles: { main: { status: 'none' }, router: { status: 'none' }, worker: { status: 'none' } },
     planning: [], works: [], unattributed: { status: 'none' }, cost: { reason: 'No price catalog.' },
     hourly: [{ at: Date.now(), owner: 'worker', provider: 'mock', model: 'fixture', kind: 'execution', usage: { totalTokens: 54 } }],
     coverage: { status: 'available', includedSessions: 2, knownSessions: 2, omittedRoleUses: 0, omittedSessions: 0,
@@ -42,7 +43,12 @@ test('the existing operations page installs, backs up and restores without sendi
       restore: async id => { backupCalls.push(`restore:${id}`) } },
     diagnostics: async () => ({ appVersion: '0.2.5', backupsAvailable: true, events: [] }),
   }
-  const call = async endpoint => { calls.push(endpoint); return endpoint === 'product-status' ? status : usage }
+  const call = async endpoint => {
+    calls.push(endpoint)
+    if (endpoint === 'product-status') return status
+    if (!usage) throw new Error('Access denied.')
+    return usage
+  }
   const root = createRoot(dom.window.document.querySelector('#root'))
   const render = async section => React.act(async () => root.render(React.createElement(module.exports.ProductOperationsSettings, {
     binding: { instanceId: 'local' }, call, app, section, onNavigate() {},
@@ -67,6 +73,72 @@ test('the existing operations page installs, backs up and restores without sendi
     assert.equal(dom.window.document.querySelector('[role=img]').getAttribute('aria-label'), 'Active on 1 day in the last year')
     assert.equal(button('Create backup'), undefined)
     assert.equal(button('Install and restart'), undefined)
+
+    const document = dom.window.document
+    const measured = { calls: 1, reportedCalls: 1, totalTokens: 19, cost: { actualCalls: 1, estimatedCalls: 0, unknownCalls: 0,
+      amounts: [{ currency: 'USD', amount: 0.05, kind: 'actual', basis: 'Provider invoice' }] } }
+    const estimated = { calls: 1, reportedCalls: 1, totalTokens: 7, cost: { actualCalls: 0, estimatedCalls: 1, unknownCalls: 0,
+      amounts: [{ currency: 'EUR', amount: 0.000007, kind: 'estimated', basis: 'Mock rates v1' }] } }
+    const unknown = { calls: 2, reportedCalls: 1, totalTokens: 2, cost: { actualCalls: 0, estimatedCalls: 0, unknownCalls: 2,
+      missingUsageCalls: 1, missingPriceCalls: 1, amounts: [] } }
+    const cost = { ...unknown.cost, amounts: [...measured.cost.amounts, ...estimated.cost.amounts], actualCalls: 1, estimatedCalls: 1 }
+    const day = Date.UTC(2026, 11, 2)
+    usage = { ...usage, createdAt: day, total: { calls: 4, reportedCalls: 3, totalTokens: 28, cost }, cost,
+      roles: { worker: measured, subagent: estimated, auxiliary: unknown },
+      byWork: [{ id: 'a', title: 'Verify sum', total: measured, roles: { worker: measured }, purposes: { execution: measured } },
+        { id: 'b', title: 'Read code', total: estimated, roles: { subagent: estimated }, purposes: { delegation: estimated } }],
+      hourly: [
+        { at: day - 3_600_000, owner: 'worker', provider: 'mock', model: 'worker', kind: 'execution', workId: 'a', lane: 'foreground', usage: measured },
+        { at: day, owner: 'subagent', provider: 'mock', model: 'child', kind: 'delegation', workId: 'b', lane: 'foreground', usage: estimated },
+        { at: day, owner: 'auxiliary', provider: 'mock', model: 'helper', kind: 'classification', lane: 'background', usage: unknown },
+      ], unattributed: unknown, coverage: { ...usage.coverage, status: 'partial', missingTimeCalls: 1, duplicateReports: 2 } }
+    await React.act(async () => button('Refresh status and usage').click())
+    const change = (label, value) => React.act(async () => {
+      const field = document.querySelector(`[aria-label="${label}"]`)
+      const prototype = field.tagName === 'SELECT' ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype
+      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value)
+      field.dispatchEvent(new dom.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+    })
+    const sectionText = title => [...document.querySelectorAll('.bt-ps-section')].find(item => item.querySelector('h3')?.textContent === title)?.textContent
+    const reset = () => React.act(async () => button('Clear filters').click())
+    assert.match(sectionText('Cost'), /Actual USD 0\.05 · Provider invoice/u)
+    assert.match(sectionText('Cost'), /Estimated EUR 0\.000007 · Mock rates v1/u)
+    assert.match(sectionText('Cost'), /Unknown cost for 2 calls/u)
+    assert.match(sectionText('Cost'), /Calls with a known price2 of 4/u)
+    assert.match(sectionText('Cost'), /Missing usage1Missing prices1/u)
+    assert.match(sectionText('Usage coverage'), /Duplicate reports excluded2/u)
+    assert.match(document.body.textContent, /without timestamps/u)
+    const [first] = document.querySelectorAll('.bt-usage-work')
+    assert.equal(first.open, false)
+    await React.act(async () => first.querySelector('summary').click())
+    assert.equal(first.open, true)
+    assert.match(first.textContent, /Worker.*Provider invoice/u)
+    await change('Work', 'b')
+    assert.match(sectionText('Work usage'), /Read code/u)
+    assert.doesNotMatch(sectionText('Work usage'), /Verify sum/u)
+    assert.match(sectionText('Token usage by role'), /Subagent7/u)
+    assert.doesNotMatch(sectionText('Cost'), /USD|Unknown cost/u)
+    await change('Role', 'worker')
+    assert.match(sectionText('Cost'), /Nothing in this range/u)
+    await reset()
+    await change('Through (UTC)', '2026-12-01')
+    assert.equal(document.querySelector('[aria-label="Through (UTC)"]').value, '2026-12-01')
+    assert.ok(button('Clear filters'))
+    assert.match(sectionText('Cost'), /Provider invoice/u)
+    assert.doesNotMatch(sectionText('Cost'), /EUR|Unknown cost/u)
+    await reset()
+    await change('From (UTC)', '2026-12-02')
+    await change('Purpose', 'classification')
+    await change('Activity', 'background')
+    assert.match(sectionText('Cost'), /Unknown cost for 2 calls/u)
+    assert.doesNotMatch(sectionText('Cost'), /USD|EUR|0\.00/u)
+    assert.match(sectionText('Unattributed usage'), /2 tokens/u)
+    assert.deepEqual(calls, ['usage-breakdown', 'usage-breakdown'])
+    await reset()
+    usage = null
+    await React.act(async () => button('Refresh status and usage').click())
+    assert.match(document.body.textContent, /Access denied/u)
+    assert.doesNotMatch(document.body.textContent, /Verify sum|Provider invoice|Read code/u)
 
     calls.length = 0
     await render('status')

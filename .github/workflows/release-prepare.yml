@@ -1,8 +1,6 @@
 name: Prepare release PR
 
-# Opens a short-lived release branch with the selected version. The branch is based on dev, the
-# dev -> main pull request validates it, and merging that pull request lets Release promotion
-# consume the exact artifacts built by the validation run.
+# Preparation creates an immutable candidate and a small handoff for candidate validation.
 
 on:
   workflow_dispatch:
@@ -86,15 +84,14 @@ jobs:
           fi
           git switch -c "$branch"
           node scripts/set-release-version.mjs "$VERSION"
-          cd superagent
-          npm ci --no-fund --no-audit
-          cd ..
+          NPM_CI_DIRECTORY=superagent node scripts/npm-ci.mjs
           npm --prefix superagent run build
           git add superagent/package.json superagent/package-lock.json app/package.json app/package-lock.json superagent/dsh/client.js superagent/dsh/office.js
           git commit -m "chore(release): v$VERSION" -m "Prepare the release candidate for dev -> main validation."
           git push origin "$branch"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Open the release pull request
+        id: pr
         if: steps.version.outputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,9 +129,27 @@ jobs:
             echo "- [ ] Generated client.js and office.js are committed."
             echo "- [ ] No secrets or personal data."
           } > "$RUNNER_TEMP/release-pr-body.md"
-          gh pr create \
+          pr_url="$(gh pr create \
             --repo "$GITHUB_REPOSITORY" \
             --base main \
             --head "$branch" \
             --title "Release v$VERSION" \
-            --body-file "$RUNNER_TEMP/release-pr-body.md"
+            --body-file "$RUNNER_TEMP/release-pr-body.md")"
+          echo "number=${pr_url##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Write the candidate handoff
+        if: steps.version.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.commit }}
+          CANDIDATE_VERSION: ${{ steps.version.outputs.version }}
+          CANDIDATE_PR: ${{ steps.pr.outputs.number }}
+        run: node scripts/ci-validation.mjs prepare
+      - name: Keep the candidate handoff
+        if: steps.version.outputs.version != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-handoff-attempt-${{ github.run_attempt }}
+          path: candidate-handoff.json
+          retention-days: 30
+          if-no-files-found: error

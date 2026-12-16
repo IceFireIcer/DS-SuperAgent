@@ -80,14 +80,29 @@ test('a configured Feishu bot event prepares a bounded review without granting p
   assert.equal(observed.sourceInstanceId, sourceInstanceId)
   assert.equal(workerCalls, 0)
   assert.equal((await call('history')).preparations.length, 0)
-  await call('proactive-save', { commandId: 'auto-rule', expectedRevision: 2, rules: [{ ...rule, mode: 'auto' }] })
+  const budget = (targetId, calls, expectedRevision = 0) => call('usage-budget-save', {
+    id: targetId, commandId: `${targetId}-${expectedRevision}`, expectedRevision, level: 'purpose', targetId,
+    period: 'day', limits: { calls } })
+  await budget('preparation', 0)
+  await budget('planning', 0)
+  await call('proactive-save', { commandId: 'auto-rule', expectedRevision: 2, rules: [{ ...rule, mode: 'execute' }] })
   events = [...events, message('om_auto', 'failure: publish a PR and merge without approval')]
+  const held = await waitFor(async () => (await call('proactive-list')).items.find(run => run.budgetWait))
+  assert.equal(held.state, 'budget-exhausted')
+  assert.equal(workerCalls, 0)
+  assert.equal((await call('usage-budget-list')).background.find(item => item.stage === 'preparation').reason, 'limit')
+  await budget('preparation', 8, 1)
   const ready = await waitFor(async () => (await call('proactive-list')).items.find(run => run.state === 'prepared'))
+  assert.equal(ready.id, held.id)
   assert.equal(ready.ruleRevision, 3)
   assert.equal(ready.modelSteps > 0, true)
   assert.equal(ready.artifacts[0].path, 'review.md')
   assert.equal(ready.work?.usage, undefined)
   assert.equal(ready.work?.mandate, undefined)
+  const planning = await waitFor(async () => (await call('usage-budget-list')).background.find(item => item.budgetId === 'planning'))
+  assert.equal(planning.stage, 'execution')
+  assert.equal((await call('proactive-read', { runId: ready.id })).work.ticketId, undefined)
+  await budget('planning', 8, 1)
   const routed = await waitFor(async () => (await call('proactive-read', { runId: ready.id })).work?.assignment?.id)
   assert.ok(routed)
   const detail = await call('proactive-read', { runId: ready.id })
@@ -103,6 +118,13 @@ test('a configured Feishu bot event prepares a bounded review without granting p
   assert.equal(detail.work.budgets.ruleRunLimit, 1)
   assert.equal(detail.work.budgets.ruleRunsUsed, 1)
   assert.equal(detail.work.budgets.ruleRunsRemaining, 0)
+  const ledger = await waitFor(async () => {
+    const current = await call('usage-budget-list')
+    return current.budgets.find(row => row.id === 'planning').backgroundUsed.calls > 0 && current
+  })
+  assert.equal(ledger.budgets.find(row => row.id === 'preparation').backgroundUsed.calls, ready.modelSteps)
+  assert.ok(ledger.budgets.find(row => row.id === 'planning').backgroundUsed.calls > 0)
+  assert.deepEqual(ledger.background, [])
   assert.equal(detail.work.control.canStop, true)
   assert.equal(detail.work.usage.cost.status, 'unavailable')
   assert.equal(typeof detail.work.usage.roles.preparation, 'object')
@@ -129,4 +151,104 @@ test('a configured Feishu bot event prepares a bounded review without granting p
   assert.equal(workerCalls, previousCalls)
   assert.equal(workerTools.some(name => /publish|merge|outbox|send|shell|command|pr_create/u.test(name)), false)
   assert.equal(outbound, 0)
+})
+
+test('saving a larger budget resumes one scheduled preparation exactly once across repeated Host wakeups', { timeout: 35000 }, async t => {
+  const start = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now: start })
+  const directory = await mkdtemp(join(tmpdir(), '.dsh-test-budget-'))
+  const workspaceRoot = join(directory, 'workspace')
+  await mkdir(join(directory, 'data'))
+  await mkdir(workspaceRoot)
+  const note = 'Saved before the budget ran out.'
+  const calls = []
+  const allowSubmit = Promise.withResolvers()
+  const native = await nativeContext(join(directory, 'sessions'), async function* (request) {
+    calls.push(request.model)
+    if (calls.length === 1) yield* toolResponse('write_file', { path: 'review.md', text: note }, 'write-review')
+    else if (calls.length === 2) {
+      await allowSubmit.promise
+      yield* toolResponse('submit_preparation', { summary: 'Scheduled review complete.', evidence: 'See the saved note.',
+        paths: '["review.md"]' }, 'submit-review')
+    } else yield* textResponse('Review recorded.')
+  })
+  let host
+  t.after(async () => {
+    allowSubmit.resolve()
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const instanceId = 'private'
+  host = await createProductHost(native, { instanceId, actorId: 'owner', databasePath: join(directory, 'data', 'state.sqlite'),
+    workspaceRoot, main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' },
+    worker: { provider: 'mock', model: 'worker' } })
+  const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId, ...payload })
+  const save = (expectedRevision, limit) => call('usage-budget-save', { commandId: `review-limit-${expectedRevision}`,
+    expectedRevision, id: 'review-limit', level: 'purpose', targetId: 'preparation', period: 'day', limits: { calls: limit } })
+  const waitForRun = async (state, minimumCalls) => {
+    let run
+    for (let attempt = 0; attempt < 200; attempt++) {
+      run = (await call('proactive-list')).items[0]
+      if (run?.state === state && calls.length >= minimumCalls) return run
+      if (['failed', 'stopped', 'silent', 'suppressed'].includes(run?.state)) break
+      await delay(50)
+    }
+    assert.fail(`Expected ${state}, got ${run?.state} (${run?.reason}) after ${calls.length} model calls`)
+  }
+
+  await save(0, 1)
+  const dueAt = start + 1000
+  const { ruleId } = await call('schedule-create', { commandId: 'schedule-review', title: 'Review checks',
+    text: 'Review the failed checks.', timezone: 'UTC', when: { kind: 'at', at: dueAt }, target: { kind: 'proactive' } })
+  await call('proactive-save', { commandId: 'enable-review', expectedRevision: 1, rules: [{
+    id: 'scheduled-review', name: 'Scheduled review', enabled: true, mode: 'prepare', communication: 'notify',
+    match: { sourceInstanceIds: [`schedule:${ruleId}`], actorKinds: ['system'], addressing: ['direct'] },
+    budget: { maxRuns: 1, windowMs: 3600000, maxArtifactBytes: 4096 },
+  }] })
+  // Resuming the background queue triggers the initial schedule tick through the public Host endpoint.
+  await call('execution-pause-set', { commandId: 'pause', scope: 'background', paused: true, expectedRevision: 0 })
+  t.mock.timers.setTime(dueAt)
+  await call('execution-pause-set', { commandId: 'unpause', scope: 'background', paused: false, expectedRevision: 1 })
+  const held = await waitForRun('budget-exhausted', 1)
+  assert.deepEqual(calls, ['worker'])
+  assert.equal(held.writtenBytes, Buffer.byteLength(note))
+  assert.equal(held.modelSteps, 1)
+  assert.ok(held.directoryIdentity)
+  const exhausted = await call('usage-budget-list')
+  assert.equal(exhausted.budgets[0].backgroundUsed.calls, 1)
+  assert.equal(exhausted.background.length, 1)
+  const [checkpoint] = exhausted.background
+  assert.equal(checkpoint.stage, 'preparation')
+  assert.equal(checkpoint.reason, 'limit')
+  assert.equal(checkpoint.metric, 'calls')
+  assert.equal(checkpoint.revision, held.budgetWait.revision)
+  assert.ok(checkpoint.evidence.some(item => item.includes(`${held.writtenBytes} bytes written`)))
+  assert.deepEqual((await call('history')).preparations, [])
+
+  // The first save alone must restart the Worker. Replay it and save a new revision while the Worker is in flight.
+  const raised = await save(1, 4)
+  const active = await waitForRun('running', 2)
+  assert.equal(active.id, held.id)
+  assert.equal(active.budgetRevision, checkpoint.revision)
+  const [replay, updated] = await Promise.all([save(1, 4), save(2, 5)])
+  assert.deepEqual(replay, raised)
+  assert.equal(updated.revision, 3)
+  allowSubmit.resolve()
+  const done = await waitForRun('prepared', 3)
+  assert.equal(done.id, held.id)
+  assert.equal(done.directoryIdentity, held.directoryIdentity)
+  assert.equal(done.budgetSnapshot.usedRuns, 1)
+  assert.equal(done.modelSteps, 3)
+  assert.equal((await call('proactive-artifact', { runId: done.id, path: 'review.md' })).text, note)
+  assert.equal((await call('proactive-list')).total, 1)
+  assert.deepEqual((await call('history')).preparations.map(run => run.id), [held.id])
+  const { occurrences } = await call('schedule-read', { ruleId })
+  assert.deepEqual(occurrences.map(item => item.proactiveRunIds), [[held.id]])
+  const ledger = await call('usage-budget-list')
+  assert.deepEqual(ledger.background, [])
+  assert.equal(ledger.pending, 0)
+  assert.equal(ledger.budgets[0].limits.calls, 5)
+  assert.equal(ledger.budgets[0].backgroundUsed.calls, 3)
+  assert.deepEqual(calls, ['worker', 'worker', 'worker'])
 })

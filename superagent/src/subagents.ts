@@ -6,7 +6,9 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
-import type { NativeTool } from './native-sessions.js'
+import { sessionUsage, type NativeTool } from './native-sessions.js'
+import type { UsageBudgets } from './usage-budgets.js'
+import { estimateContextTokens } from './context-window.js'
 import { BackgroundWork } from './background.js'
 import type { RoleModel } from './config.js'
 
@@ -110,12 +112,15 @@ interface SubagentHistory { ticketId: string; ids: string[] }
 const settledStates: SubagentState[] = ['completed', 'failed', 'cancelled']
 
 /**
- * Delegated subtasks running as real DSH child Agents. A child is created with `parentAgent`, so DSH records the
- * runtime ownership and the durable lineage; its tools are the parent's restricted work tools, its directory is the
+ * Delegated subtasks run under the Worker's initiator scope with durable Session lineage.
+ * A child's tools are the parent's restricted work tools, its directory is the
  * parent's bound Environment, and it is disposed (never left running) when its Assignment ends or the Ticket stops.
  */
 export class Subagents {
   readonly maxPerTicket: number
+  private budgets: UsageBudgets | undefined
+  configureBudgets(budgets: UsageBudgets) { this.budgets = budgets }
+
   readonly deadlineMs: number
   readonly maxResultBytes: number
   readonly cleanupMs: number
@@ -170,7 +175,7 @@ export class Subagents {
 
   /**
    * Launches the child Agent for a committed start record. The child is created through DSH's public registry with
-   * `parentAgent`, its own Session metadata (`origin: 'subagent'`, inherited depth) and a restricted tool scope.
+   * Worker attribution, its own Session metadata (`origin: 'subagent'`, inherited depth) and a restricted tool scope.
    */
   attach(record: SubagentRecord, scope: SubagentScope) {
     const timer = setTimeout(() => { void this.expire(record.id) }, this.deadlineMs)
@@ -315,20 +320,42 @@ export class Subagents {
   private async drive(record: SubagentRecord, scope: SubagentScope, created: () => void) {
     let handle: AgentHandle | undefined
     let settled: SubagentRecord | undefined
+    const messageId = randomUUID()
+    let reservation: { id: string; offset: number; started: number } | undefined
+    const settleBudget = async () => {
+      if (!reservation) return
+      const events = handle?.agent.session.snapshotEvents().slice(reservation.offset) ?? []
+      await this.budgets!.settle(reservation.id, sessionUsage(events), Math.max(0, Date.now() - reservation.started))
+      reservation = undefined
+    }
     try {
-      handle = await this.context.agents.create({
+      handle = await this.context.agents.withInitiator(scope.parent, () => this.context.agents.create({
         sessionId: SessionId(record.sessionId),
-        parentAgent: scope.parent,
         meta: { cwd: scope.cwd, origin: 'subagent', delegationDepth: 1, parentSession: scope.parent.id },
         agentOptions: { provider: scope.model.provider, model: scope.model.model,
           ...(scope.model.effort ? { reasoningEffort: ReasoningEffortId(scope.model.effort) } : {}) },
         setup: scoped => {
           // The child inherits only the parent's already-authorised work tools; a fresh scope, never a global one.
+          if (this.budgets) scoped.on('agent/pre-step', async ({ agent }, next) => {
+            await settleBudget()
+            await scope.guard()
+            const decision = await next()
+            if (decision.kind === 'enter') {
+              const events = agent.session.snapshotEvents()
+              const id = await this.budgets!.reserve({ requestId: randomUUID(), messageId, sessionId: record.sessionId,
+                role: 'subagent', purpose: 'delegation', lane: 'foreground', ticketId: record.ticketId,
+                afterSeq: Number(events.at(-1)?.seq ?? -1),
+                provider: scope.model.provider, model: scope.model.model, durationMs: this.deadlineMs,
+                inputTokens: estimateContextTokens(JSON.stringify([record.task, events, decision.messages, scope.tools])), outputTokens: 4096 })
+              if (id) reservation = { id, offset: events.length, started: Date.now() }
+            }
+            return decision
+          })
           scoped.tools.restrict({ allow: [] })
           for (const tool of scope.tools) scoped.tools.register(defineChildTool(tool, scope.guard))
           scoped.systemPrompt.section({ name: 'superagent-subagent', order: 0, text: 'You are a delegated subtask of one Worker. Do the subtask, report what you did in plain text, and do not deliver results, ask a human or delegate further. Your working directory and tools are the Worker\'s own.' })
         },
-      })
+      }))
       const entry = this.running.get(record.id)
       // A stop that landed while the child was being created removed its entry; the handle must still be disposed.
       if (!entry) { created(); await this.disposeBounded(handle); return }
@@ -338,8 +365,9 @@ export class Subagents {
       // A stop or cancel that landed while the child was starting must not be overtaken by this turn.
       if (!current || current.state !== 'running') { await this.close(record.id, this.stops.has(record.id)); return }
       await scope.recordUse(record.sessionId)
-      handle.agent.followup({ id: MessageId(randomUUID()), role: 'user', content: [{ type: 'text', text: record.task }], source: { kind: 'user' } })
+      handle.agent.followup({ id: MessageId(messageId), role: 'user', content: [{ type: 'text', text: record.task }], source: { kind: 'user' } })
       await handle.agent.whenIdle()
+      await settleBudget()
       if (!await this.context.sessions.flush(handle.agent.session)) throw new CoreError('PERSISTENCE_REQUIRED', 'No persistence provider confirmed the child Session flush.')
       const agent = handle.agent
       const result = boundedResult(agent, this.maxResultBytes)
@@ -348,6 +376,7 @@ export class Subagents {
       await this.close(record.id, this.stops.has(record.id))
     } catch (error) {
       created()
+      await settleBudget().catch(() => { /* The next Host reconciles a durable reservation. */ })
       await this.close(record.id, this.stops.has(record.id))
       const reason = error instanceof CoreError ? error.message : 'The child Agent did not finish its subtask.'
       settled = await this.storage.transaction(this.instanceId, tx => this.fail(tx, record, reason)).catch(() => undefined)

@@ -406,7 +406,11 @@ test('a Main work card answers only the exact current Attention and records the 
   const observations = await engine.getWorkObservations({ instanceId: 'personal', query: 'Ask the beta question' })
   const workerObservation = observations.items.find(item => item.role === 'worker')
   assert.ok(workerObservation)
+  assert.equal(workerObservation.generation, rolledGeneration)
   const observation = await engine.readWorkObservation({ instanceId: 'personal', observationId: workerObservation.id,
-    generation: workerObservation.generation })
+    generation: assignment.generation })
   assert.equal(observation.facts.some(fact => fact.label === 'Attention v1' && fact.value.includes('Yes')), true)
+  const current = await engine.readWorkObservation({ instanceId: 'personal', observationId: workerObservation.id,
+    generation: rolledGeneration })
+  assert.equal(current.facts.some(fact => fact.label === 'Attention v1'), false)
 })

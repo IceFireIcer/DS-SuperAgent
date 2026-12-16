@@ -1,0 +1,188 @@
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import { DetailList, EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
+import { hostText, t } from './i18n.js'
+
+const levels = ['global', 'workspace', 'project', 'work', 'operation']
+const names = {
+  global: 'Global', workspace: 'Workspace', project: 'Project', work: 'Work', operation: 'Operation',
+  allow: 'Allow', confirm: 'Confirm', deny: 'Deny', low: 'Low risk', medium: 'Medium risk', high: 'High risk',
+  pending: 'Awaiting approval', approved: 'Approved', denied: 'Declined', revoked: 'Revoked', used: 'Used', blocked: 'Blocked',
+  'not-applied': 'Not executed', running: 'Running', unknown: 'Needs verification', applied: 'Executed',
+  hold: 'On hold', recheck: 'Recheck requested', stop: 'Stop requested',
+}
+const name = key => t(names[key] ?? key)
+const summary = item => `${item.capability} / ${item.resource} / ${item.action}`
+const scope = rule => [name(rule.level), rule.targetId].filter(Boolean).join(' · ')
+const tone = decision => decision === 'deny' ? 'danger' : decision === 'confirm' ? 'warn' : 'success'
+const blank = { level: 'global', targetId: '', capability: '', resource: '', action: '', decision: 'confirm', risk: 'low',
+  description: '', enabled: true, reusable: false }
+
+function RuleEditor({ rule, busy, cancel, save }) {
+  const [draft, setDraft] = useState({ ...blank, ...rule })
+  const canReuse = draft.level === 'project' && draft.decision !== 'deny' && draft.risk !== 'high'
+    && draft.capability.trim() !== '*' && draft.resource.trim() !== '*' && ['comment', 'push'].includes(draft.action.trim())
+  const valid = [draft.capability, draft.resource, draft.action, ...(draft.level === 'global' ? [] : [draft.targetId])]
+    .every(value => value.trim())
+  const field = (key, label, options) => {
+    const props = { 'aria-label': label, value: draft[key], disabled: busy, required: key !== 'description',
+      onChange: event => setDraft({ ...draft, [key]: event.currentTarget.value }) }
+    const control = options ? h('select', { ...props, className: 'bt-select' },
+      options.map(value => h('option', { key: value, value }, name(value))))
+      : h('input', { ...props, className: 'bt-bs-input', maxLength: 512 })
+    return h(FieldRow, { label, control })
+  }
+  const toggle = (key, label, hint) => h(FieldRow, { label, hint, control: h('input', {
+    type: 'checkbox', 'aria-label': label, checked: draft[key], disabled: busy,
+    onChange: event => setDraft({ ...draft, [key]: event.currentTarget.checked }),
+  }) })
+  const submit = event => {
+    event.preventDefault()
+    if (!valid || busy) return
+    save('operation-policy-save', { expectedRevision: rule.revision ?? 0, ...(rule.id ? { id: rule.id } : {}),
+      level: draft.level, ...(draft.level === 'global' ? {} : { targetId: draft.targetId.trim() }),
+      capability: draft.capability.trim(), resource: draft.resource.trim(), action: draft.action.trim(), decision: draft.decision,
+      risk: draft.risk, reusable: canReuse && draft.reusable, enabled: draft.enabled, description: draft.description.trim() })
+  }
+  return h('form', { onSubmit: submit, onKeyDown: event => {
+    if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
+  } },
+  field('level', t('Policy level'), levels),
+  draft.level !== 'global' ? field('targetId', t('Scope ID')) : null,
+  field('capability', t('Capability')), field('resource', t('Resource')), field('action', t('Action')),
+  field('decision', t('Decision'), ['allow', 'confirm', 'deny']), field('risk', t('Risk'), ['low', 'medium', 'high']),
+  canReuse ? toggle('reusable', t('Allow project reuse'), t('Reuse requires the same resource, parameters, work, generation and device.')) : null,
+  field('description', t('Description')), toggle('enabled', t('Rule active')),
+  h('div', { className: 'bt-ps-actions' },
+    h('button', { type: 'submit', className: 'bt-send bt-soft bt-soft-sm', disabled: busy || !valid }, t('Save policy')),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: cancel, disabled: busy }, t('Cancel'))))
+}
+
+function Confirmation({ label, confirm, busy, submit }) {
+  const [pending, setPending] = useState(false)
+  return h('button', { type: 'button', className: `bt-soft bt-soft-sm${pending ? ' bt-danger' : ''}`, disabled: busy,
+    onBlur: () => setPending(false), onClick: () => pending ? submit() : setPending(true) }, pending ? confirm : label)
+}
+
+function RuleRow({ rule, edit, busy, save }) {
+  const hint = [scope(rule), rule.id, rule.description, rule.reusable ? t('Allow project reuse') : null].filter(Boolean).join(' · ')
+  return h(FieldRow, { label: summary(rule), hint, control: h('div', { className: 'bt-ps-actions' },
+    h(StatusChip, { tone: rule.enabled ? tone(rule.decision) : 'neutral' }, rule.enabled ? name(rule.decision) : t('Off')),
+    h('span', { className: 'bt-ps-hint' }, name(rule.risk)),
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: edit }, t('Edit')),
+    h(Confirmation, { label: t('Remove'), confirm: t('Confirm removal'), busy,
+      submit: () => save('operation-policy-delete', { id: rule.id, expectedRevision: rule.revision }) })) })
+}
+
+function ApprovalRow({ approval, busy, save }) {
+  const { request, rules = [], status, stale } = approval
+  const pending = !stale && status === 'pending' && approval.decision !== 'deny'
+  const decide = (approved, reusable = false) => save('operation-approval-decide', { approvalId: approval.id, approved, reusable })
+  const items = [
+    { label: t('Operation'), value: approval.operationId }, { label: t('Workspace'), value: request.workspaceId },
+    { label: t('Project'), value: request.projectId }, { label: t('Work'), value: request.workItemId },
+    { label: t('Device ID'), value: request.deviceId }, { label: t('Generation'), value: request.generation },
+    { label: t('Parameter digest'), value: approval.parameterDigest, mono: true },
+  ].filter(item => item.value)
+  return h('div', null,
+    h('div', { className: 'bt-ps-actions' }, h('strong', null, summary(request)),
+      h(StatusChip, { tone: stale ? 'neutral' : tone(approval.decision ?? 'confirm') }, stale ? t('Out of date') : name(status)),
+      approval.reusable ? h(StatusChip, null, t('Project reuse')) : null),
+    h(DetailList, { items }),
+    approval.reason === 'high-risk-confirmation' ? h('p', { className: 'bt-ps-description' }, t('High-risk actions require approval every time.')) : null,
+    approval.reason === 'mode-confirmation' ? h('p', { className: 'bt-ps-description' }, t('The current mode requires confirmation.')) : null,
+    approval.reason === 'no-policy' ? h('p', { className: 'bt-ps-description' }, t('No rule grants this operation.')) : null,
+    rules.map(rule => h('div', { className: 'bt-ps-hint', key: rule.id },
+      [scope(rule), rule.id, summary(rule), rule.matched === false ? t('Outside allowed scope') : name(rule.decision)].join(' · '))),
+    pending ? h('div', { className: 'bt-ps-actions' },
+      h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: busy, onClick: () => decide(true) }, t('Approve once')),
+      approval.canReuse ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+        onClick: () => decide(true, true) }, t('Approve for this project')) : null,
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => decide(false) }, t('Decline'))) : null,
+    status === 'approved' ? h(Confirmation, { label: t('Revoke approval'), confirm: t('Confirm revoke'), busy,
+      submit: () => save('operation-approval-revoke', { approvalId: approval.id }) }) : null)
+}
+
+function ReceiptRow({ receipt, busy, save }) {
+  const { operationId, request, revision, state, decision, externalReceipt } = receipt
+  const unresolved = state === 'unknown'
+  const decide = value => save('operation-receipt-decide', { operationId, expectedRevision: revision, decision: value })
+  const items = [
+    { label: t('Operation'), value: operationId }, { label: t('Ticket'), value: receipt.ticketId },
+    { label: t('Project'), value: request.projectId }, { label: t('Work'), value: request.workItemId },
+    { label: t('Generation'), value: receipt.generation }, { label: t('Attempts'), value: String(receipt.attempts) },
+    { label: t('Approval'), value: receipt.approvalId }, { label: t('Operation policies'), value: receipt.ruleIds?.join(', ') },
+    { label: t('Parameter digest'), value: receipt.parameterDigest, mono: true },
+    { label: t('Comment ID'), value: externalReceipt?.messageId }, { label: t('Job ID'), value: receipt.jobId },
+    { label: t('Receipt digest'), value: externalReceipt?.digest, mono: true },
+  ].filter(item => item.value)
+  return h('div', null,
+    h('details', { open: unresolved },
+      h('summary', null, h('strong', null, summary(request)), receipt.targetId ? ` · ${receipt.targetId} ` : ' ',
+        h(StatusChip, { tone: unresolved ? 'warn' : state === 'applied' ? 'success' : 'neutral' },
+          externalReceipt?.outcome === 'cancelled' ? t('Cancelled') : name(state)),
+        decision && (unresolved || decision === 'stop') ? h(StatusChip, { tone: decision === 'stop' ? 'danger' : 'neutral' }, name(decision)) : null),
+      h(DetailList, { items })),
+    unresolved && decision !== 'stop' ? h('div', { className: 'bt-ps-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => decide('recheck') }, t('Check again')),
+      decision !== 'hold' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+        onClick: () => decide('hold') }, t('Keep paused')) : null,
+      h(Confirmation, { label: receipt.ticketId ? t('Stop work') : t('Stop'), confirm: t('Confirm stop'), busy,
+        submit: () => decide('stop') })) : null)
+}
+
+function PolicySettings({ instanceId, call }) {
+  const [data, setData] = useState(null)
+  const [editor, setEditor] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [refresh, setRefresh] = useState(0)
+  const command = useRef(null)
+  useEffect(() => {
+    let active = true
+    setData(null)
+    setError(null)
+    void call('operation-policy-list', { instanceId }).then(result => {
+      if (active) setData(result)
+    }).catch(failure => { if (active) setError(failure) })
+    return () => { active = false }
+  }, [instanceId, call, refresh])
+  const reload = () => { setEditor(null); setRefresh(value => value + 1) }
+  const save = async (endpoint, fields) => {
+    if (busy) return
+    const key = JSON.stringify([endpoint, fields])
+    if (command.current?.key !== key) command.current = { key, id: crypto.randomUUID() }
+    setBusy(true)
+    setError(null)
+    try {
+      await call(endpoint, { instanceId, commandId: command.current.id, ...fields })
+      command.current = null
+      reload()
+    } catch (failure) { setError(failure) }
+    finally { setBusy(false) }
+  }
+  const retry = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: reload }, t('Reload'))
+  const notice = error ? h(InlineNotice, { tone: 'danger', action: retry }, hostText(error.message ?? String(error))) : null
+  if (!data) return notice ?? h(InlineNotice, { tone: 'neutral' }, t('Loading…'))
+  const approvals = data.approvals ?? []
+  const receipts = data.receipts ?? []
+  return h('div', { className: 'bt-ps-content bt-operation-policy' }, notice,
+    receipts.length ? h(SectionCard, { title: t('Operation receipts') },
+      receipts.map(receipt => h(ReceiptRow, { key: receipt.operationId, receipt, busy: busy || !!editor, save }))) : null,
+    h(SectionCard, { title: t('Operation requests'), description: t('Review the operation and its rules. After approval, retry the same operation to apply the decision.') },
+      approvals.length ? approvals.map(approval => h(ApprovalRow, { key: approval.id, approval, busy: busy || !!editor, save }))
+        : h(EmptyState, { title: t('No operation requests.') }),
+      !editor && !error ? retry : null),
+    h(SectionCard, { title: t('Operation policies'),
+      description: t('Global, Workspace, Project, Work and Operation rules apply together. Each level can narrow access. A denial takes priority over confirmation and permission.') },
+      h('p', { className: 'bt-ps-description' }, t('For Worker tools, use environment as the capability, the environment ID as the resource and read, write, test, command, shell, push or commit as the action.')),
+      h('p', { className: 'bt-ps-description' }, t('For GitHub comments, use github as the capability, owner/repo as the resource and comment as the action.')),
+      h('p', { className: 'bt-ps-description' }, t('Comments and pushes require a first confirmation. Only an exact project rule can allow reuse. High-risk actions require approval every time.')),
+      levels.flatMap(level => data.policies.filter(rule => rule.level === level).map(rule => h(RuleRow, { key: rule.id, rule,
+        busy: busy || !!editor, edit: () => setEditor(rule), save }))),
+      editor ? h(RuleEditor, { rule: editor, busy, save, cancel: () => { setEditor(null); setError(null) } })
+        : h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: busy, onClick: () => setEditor(blank) }, t('Add policy'))))
+}
+
+export function OperationPolicySettings({ binding, call }) {
+  return h(PolicySettings, { key: binding.instanceId, instanceId: binding.instanceId, call })
+}

@@ -9,10 +9,11 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import {
   Engine, LocalEnvironment, NativeSessions, RemoteEnvironment, createClientGateway,
@@ -87,14 +88,15 @@ try {
   businessStorage = await PostgresStorage.open(pg)
   context = new Context()
   await context.plugin(SessionStore)
+  await context.plugin(PersistedSessionDataService)
   await context.plugin(SessionProjectionRegistry)
   await context.plugin(AgentRegistry)
   await context.plugin(SystemPrompt, {})
   await context.plugin(ToolRuntime)
-  await context.plugin(NativeToolExecutor)
+  await context.plugin(NativeToolRegistry)
   await context.plugin(LlmRuntime)
   await context.plugin(PostgresSessionPersistence, pg)
-  await context.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 })
+  await context.plugin(AgentLoop, {})
 
   const runtime = createRealModelRuntime({
     provider: process.env.SUPERAGENT_MODEL_PROVIDER ?? 'pokexiao',

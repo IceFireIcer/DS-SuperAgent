@@ -1,3 +1,4 @@
+import { recordRemoteOperationIn } from './operation-receipts.js'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { Artifact, LocalJob, LocalJobResult, RemoteJobObservation } from './local-environment.js'
@@ -200,6 +201,11 @@ export class Jobs {
   }
 
   /** Persists the original remote identity before any start request can leave the Host. */
+  private async updateJob(tx: AsyncTx, record: JobRecord) {
+    await tx.replace('job', jobKey(record.ticketId, record.id), record)
+    await recordRemoteOperationIn(tx, record)
+  }
+
   async beginRemote(tx: AsyncTx, request: { ticketId: string; assignmentId: string; generation: string; environmentId: string
     command: string; jobId: string; remote: RemoteJobObservation }) {
     identifier(request.ticketId, 'ticketId'); identifier(request.assignmentId, 'assignmentId'); identifier(request.environmentId, 'environmentId')
@@ -208,6 +214,7 @@ export class Jobs {
       generation: request.generation, environmentId: request.environmentId, environmentKind: 'remote', command: request.command,
       state: 'starting', startedAt: this.now(), runtimeToken: this.runtimeToken, remote: request.remote }
     await tx.insert('job', jobKey(record.ticketId, record.id), record)
+    await recordRemoteOperationIn(tx, record)
     await tx.insert('remote-job', remoteKey(record.ticketId, record.id), { ticketId: record.ticketId, jobId: record.id })
     await this.index.add(tx, record.ticketId, { id: record.id, assignmentId: record.assignmentId })
     await this.remember(tx, record.ticketId, record.id)
@@ -220,7 +227,7 @@ export class Jobs {
     if (!record || record.state !== 'starting') return record
     const active: JobRecord = { ...record, state: 'running',
       ...(request.remote ? { remote: { ...record.remote, ...request.remote } } : {}) }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), active)
+    await this.updateJob(tx, active)
     this.pending.set(active.id, { job: request.job, record: active })
     return active
   }
@@ -230,7 +237,7 @@ export class Jobs {
     const record = await tx.get<JobRecord>('job', jobKey(request.ticketId, request.jobId))
     if (!record || record.state === 'exited' || record.state === 'cancelled') return record
     const failed: JobRecord = { ...record, state: 'unknown', finishedAt: this.now(), reason: request.reason }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), failed)
+    await this.updateJob(tx, failed)
     await this.index.remove(tx, request.ticketId, request.jobId)
     return failed
   }
@@ -307,7 +314,7 @@ export class Jobs {
     if (!record) throw new CoreError('NOT_FOUND', 'The background job does not belong to this Ticket.')
     if (!isActive(record.state)) return record
     const cancelling: JobRecord = { ...record, state: 'cancelling', cancelReason: request.reason }
-    await tx.replace('job', jobKey(record.ticketId, record.id), cancelling)
+    await this.updateJob(tx, cancelling)
     return cancelling
   }
 
@@ -318,7 +325,7 @@ export class Jobs {
     const output = request.output ?? record.output
     const cancelled: JobRecord = { ...record, state: 'cancelled', cancelled: true, finishedAt: this.now(), ...(output ? { output } : {}),
       ...(record.cancelReason === 'deadline' ? { reason: 'The declared background wait expired; the process range was confirmed stopped and no result was accepted.' } : {}) }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), cancelled)
+    await this.updateJob(tx, cancelled)
     await this.index.remove(tx, request.ticketId, request.jobId)
     await tx.remove('remote-job', remoteKey(request.ticketId, request.jobId))
     return cancelled
@@ -332,7 +339,7 @@ export class Jobs {
     }
     const cancelled: JobRecord = { ...record, state: 'cancelled', cancelled: true, finishedAt: this.now(),
       ...(request.output ? { output: request.output } : {}) }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), cancelled)
+    await this.updateJob(tx, cancelled)
     await this.index.remove(tx, request.ticketId, request.jobId)
     await tx.remove('remote-job', remoteKey(request.ticketId, request.jobId))
     return cancelled
@@ -346,7 +353,7 @@ export class Jobs {
     const adopted: JobRecord = { ...record, state: request.state, runtimeToken: this.runtimeToken,
       remote: { ...record.remote, ...request.remote, recoveredAt: this.now() },
       reason: 'The Host reattached to the original device range; its exit has not been observed by this process.' }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), adopted)
+    await this.updateJob(tx, adopted)
     await this.index.add(tx, request.ticketId, { id: adopted.id, assignmentId: adopted.assignmentId })
     await this.remember(tx, request.ticketId, adopted.id)
     this.pending.set(adopted.id, { job: request.job, record: adopted })
@@ -365,7 +372,7 @@ export class Jobs {
       ...(request.exitCode === undefined ? {} : { exitCode: request.exitCode }),
       ...(request.state === 'cancelled' ? { cancelled: true } : record.cancelled === undefined ? {} : { cancelled: record.cancelled }),
       ...(request.reason ? { reason: request.reason } : {}) }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), next)
+    await this.updateJob(tx, next)
     await this.index.remove(tx, request.ticketId, request.jobId)
     if (request.state !== 'unknown') await tx.remove('remote-job', remoteKey(request.ticketId, request.jobId))
     return next
@@ -376,7 +383,7 @@ export class Jobs {
     if (!record || settledStates.includes(record.state)) return record
     const next: JobRecord = { ...record, state: 'unknown', finishedAt: this.now(),
       remote: { ...record.remote, ...request.remote, recoveredAt: this.now() }, reason: request.reason }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), next)
+    await this.updateJob(tx, next)
     await this.index.remove(tx, request.ticketId, request.jobId)
     return next
   }
@@ -412,7 +419,7 @@ export class Jobs {
     if (!record?.remote) return record
     const next: JobRecord = { ...record, remote: { ...record.remote, recoveryQuestionId: request.attentionId,
       recoveryEvidence: request.evidence } }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), next)
+    await this.updateJob(tx, next)
     return next
   }
 
@@ -425,7 +432,7 @@ export class Jobs {
     if (!record || record.state !== 'cancelling') return record
     const pending: JobRecord = { ...record, state: 'unknown', finishedAt: this.now(),
       reason: 'The cancellation was requested, but this Host could not confirm the process range stopped.' }
-    await tx.replace('job', jobKey(request.ticketId, request.jobId), pending)
+    await this.updateJob(tx, pending)
     await this.index.remove(tx, request.ticketId, request.jobId)
     return pending
   }
@@ -459,7 +466,7 @@ export class Jobs {
     for (const record of records) {
       if (record.assignmentId !== request.fromAssignmentId || !isActive(record.state) || record.runtimeToken !== this.runtimeToken) continue
       const next: JobRecord = { ...record, assignmentId: request.assignmentId, generation: request.generation }
-      await tx.replace('job', jobKey(record.ticketId, record.id), next)
+      await this.updateJob(tx, next)
       await this.index.add(tx, record.ticketId, { id: record.id, assignmentId: request.assignmentId })
       await this.remember(tx, record.ticketId, record.id)
       moved.push(record.id)
@@ -664,7 +671,7 @@ export class Jobs {
         const next: JobRecord = { ...current, state, ...(output ? { output } : {}), exitCode: result.exitCode, cancelled: result.cancelled,
           truncated: result.truncated, finishedAt: this.now(), ...(remote ? { remote: { ...current.remote, ...remote } } : {}),
           ...(reason ? { reason } : {}) }
-        await tx.replace('job', jobKey(handle.record.ticketId, jobId), next)
+        await this.updateJob(tx, next)
         await this.index.remove(tx, handle.record.ticketId, jobId)
         return next
       })
@@ -692,7 +699,7 @@ export class Jobs {
       reason: record.runtimeToken === this.runtimeToken
         ? 'This process no longer holds the job; its exit could not be recorded and is unknown.'
         : 'The Host restarted before this background job reported exit; its outcome is unknown.' }
-    await tx.replace('job', jobKey(record.ticketId, record.id), recovered)
+    await this.updateJob(tx, recovered)
     await this.index.remove(tx, record.ticketId, record.id)
     return recovered
   }

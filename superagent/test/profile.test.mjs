@@ -38,10 +38,8 @@ test('the managed profile reads PostgreSQL and Host lease settings from trusted 
 test('the package resolves its own nested Office bundle', () => {
   const directory = mkdtempSync(join(tmpdir(), 'ds-superagent-office-'))
   try {
-    for (const skill of ['office', 'office-docx']) {
-      mkdirSync(join(directory, 'office-skills', skill), { recursive: true })
-      writeFileSync(join(directory, 'office-skills', skill, 'SKILL.md'), '---\ndescription: fixture\n---\n')
-    }
+    mkdirSync(join(directory, 'office-skills', 'office'), { recursive: true })
+    writeFileSync(join(directory, 'office-skills', 'office', 'SKILL.md'), '---\ndescription: fixture\n---\n')
     const office = officeProfileConfig({ DS_SUPERAGENT_OFFICE_NODE: process.execPath, DS_SUPERAGENT_RUNTIME_DIR: directory })
     assert.equal(office.cli, fileURLToPath(new URL('../dsh/office.js', import.meta.url)))
   } finally {

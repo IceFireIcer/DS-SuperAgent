@@ -1,3 +1,4 @@
+import { instructionProblem } from './instruction-history.js'
 import { randomUUID } from 'node:crypto'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
@@ -33,7 +34,6 @@ const recentUsePrefix = JSON.stringify(['role-config-use-recent'])
 const recentUseMetaKey = JSON.stringify(['role-config-use-meta'])
 const recentUseKey = (sequence: number) => `${recentUsePrefix}:${String(sequence).padStart(16, '0')}`
 const recentUseLimit = 100
-const allowedPlaceholders = new Set(['goal', 'constraints', 'evidence'])
 const reservedSkills = new Set(['superagent-role', 'superagent-skills'])
 
 function validImage(value: unknown): value is string {
@@ -85,17 +85,8 @@ function validateProfile(profile: RoleProfile, label: string) {
   }
   if (typeof profile.name !== 'string' || !profile.name.trim() || Buffer.byteLength(profile.name) > 128) throw new CoreError('INVALID_CONFIG', `${label} needs a bounded nonempty name.`)
   validateModel(profile.model, label)
-  if (typeof profile.instructions !== 'string' || Buffer.byteLength(profile.instructions) > 16384) throw new CoreError('INVALID_CONFIG', `${label} instructions exceed the 16384-byte budget.`)
-  for (const match of profile.instructions.matchAll(/\{\{([^}]+)\}\}/gu)) {
-    if (!allowedPlaceholders.has(match[1]!)) throw new CoreError('INVALID_CONFIG', `${label} instructions use an unknown placeholder.`)
-  }
-  if (label === 'Router' && profile.instructions.trim() && !profile.instructions.includes('{{goal}}')) {
-    throw new CoreError('INVALID_CONFIG', 'The Router prompt must keep the {{goal}} placeholder.')
-  }
-  if (label === 'Worker' && profile.instructions.trim()
-    && (!profile.instructions.includes('{{goal}}') || !profile.instructions.includes('{{constraints}}'))) {
-    throw new CoreError('INVALID_CONFIG', 'The Worker prompt must keep the {{goal}} and {{constraints}} placeholders.')
-  }
+  const problem = instructionProblem(label, profile.instructions)
+  if (problem) throw new CoreError('INVALID_CONFIG', problem)
   if (!Array.isArray(profile.skills) || profile.skills.length > 20 || new Set(profile.skills).size !== profile.skills.length) {
     throw new CoreError('INVALID_CONFIG', `${label} needs at most 20 distinct skills.`)
   }
@@ -110,6 +101,24 @@ export function validateRoleConfig(roles: RoleConfig) {
   if (!roles || Object.keys(roles).some(key => !['main', 'router', 'worker'].includes(key))) throw new CoreError('INVALID_CONFIG', 'Role configuration accepts main, router and worker only.')
   if (roles.main !== undefined) validateProfile(roles.main, 'Main')
   validateProfile(roles.router, 'Router'); validateProfile(roles.worker, 'Worker')
+}
+
+export async function effectiveMainModel(tx: AsyncTx, fallback?: RoleModel) {
+  const saved = await tx.get<StoredRoleConfig>('role-config', configKey)
+  const target = saved ? saved.roles.main?.model : fallback
+  if (target && target.provider !== 'unconfigured' && target.model !== 'unconfigured') return target
+}
+
+async function invalidateMainFollowers(tx: AsyncTx) {
+  for (const purpose of ['classification', 'summary']) {
+    const config = await tx.get<{ source?: string; revision: number; checkedRoute?: string; checkId?: string; routeNonce?: string }>('auxiliary-model', purpose)
+    if (config?.source !== 'main') continue
+    config.revision++
+    delete config.checkedRoute
+    delete config.checkId
+    delete config.routeNonce
+    await tx.replace('auxiliary-model', purpose, config)
+  }
 }
 
 export function readRecentRoleUses(storage: Storage, instanceId: string, limit: number) {
@@ -172,6 +181,9 @@ export class RoleConfigStore {
     }
     const next: StoredRoleConfigRecord = { revision, roles: compact, updatedAt: this.now(),
       ...(Object.keys(imageChunks).length ? { imageChunks } : {}) }
+    const before = (current?.roles ?? this.defaults).main?.model
+    const after = roles.main?.model
+    if (before?.provider !== after?.provider || before?.model !== after?.model) await invalidateMainFollowers(transaction)
     if (!await transaction.replace('role-config', configKey, next)) await transaction.insert('role-config', configKey, next)
     await transaction.insert('role-config-history', historyKey(next.revision), next)
     return { revision, roles: structuredClone(roles), updatedAt: next.updatedAt }

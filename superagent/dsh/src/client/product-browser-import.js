@@ -166,7 +166,8 @@ export function ProductBrowserImport({ binding, call, browserBridge, directoryOp
       h('strong', null, pending.preview.source.label),
       h('p', null, previewText(pending.preview)),
       h('p', null, `${t('Source ownership')}: ${pending.preview.source.kind} · ${t('Privacy scope')}: ${t('Isolated browser profile')}`),
-      h('p', null, `${t('Target instance')}: ${instanceId} · ${t('Target role')}: ${t('Local browser')} · ${t('The new browser starts with no work grants.')}`),
+      h('p', null, `${t('Target instance')}: ${instanceId} · ${t('Target role')}: ${t('Local browser')}`),
+      h('p', null, t('After import, choose which tasks can use this browser. Each task needs separate approval.')),
       pending.preview.sites?.length ? h('ul', null, pending.preview.sites.slice(0, 20).map(site =>
         h('li', { key: site.site }, `${site.site} · ${site.cookies} cookies · ${site.httpOnly} HTTP-only`))) : null,
       h(Row, { label: t('Browser Environment') }, h('select', { className: 'bt-bs-input', value: environmentId,

@@ -5,9 +5,12 @@ import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import type { ClassicSessionAccess } from './classic-session.js'
 import type { ProductHost } from './product-host.js'
 
-type UpgradeRoute = { path: string; handler(request: IncomingMessage, socket: Duplex, head: Buffer): void | Promise<void> }
+type UpgradeRoute = {
+  path: string
+  handler(request: IncomingMessage, socket: Duplex, head: Buffer, peer?: PeerScope): void | Promise<void>
+}
 type WebServer = { registerUpgrade(route: UpgradeRoute): () => void }
-type Connection = { browserPeer: PeerScope; admit(request: IncomingMessage): { peer: PeerScope } | { rejection: number } }
+type Connection = { browserPeer: PeerScope }
 type Notification = { event: string; args: readonly unknown[] }
 type Invocation = {
   event: string
@@ -64,15 +67,14 @@ export function apply(context: Context) {
 
   context.provide('webServer', {
     registerUpgrade(route: UpgradeRoute) {
-      return webServer.registerUpgrade({ ...route, handler(request, socket, head) {
-        const admission = connection.admit(request)
-        if (!desktopPeer || desktopPeer.signal.aborted || !('peer' in admission) || admission.peer !== desktopPeer) {
+      return webServer.registerUpgrade({ ...route, handler(request, socket, head, peer) {
+        if (!peer || peer !== desktopPeer || peer.signal.aborted) {
           socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
           return
         }
         sockets.add(socket)
         socket.once('close', () => { sockets.delete(socket) })
-        return route.handler(request, socket, head)
+        return route.handler(request, socket, head, peer)
       } })
     },
   })

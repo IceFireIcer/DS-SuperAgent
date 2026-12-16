@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { CoreError } from './model.js'
 import { completeUtf8Length } from './remote-output.js'
 import { sanitizeSecrets } from './sanitize.js'
-import type { EnvironmentKind } from './environment.js'
+import type { EnvironmentKind, PreparedEnvironment } from './environment.js'
 
 export const maxAssetBytes = 65536
 export const maxProductAttachmentBytes = 8 * 1024 * 1024
@@ -58,10 +58,43 @@ export interface EnvironmentAssetCapabilities {
 export interface EnvironmentSkillSummary {
   name: string
   description: string
+  whenToUse?: string
   path?: string
   source: string
   provider: string
   modelInvocable: boolean
+}
+
+/** Keep the provider's locator and digest inside the bound Environment. */
+export async function readLocalSkill(bound: PreparedEnvironment, environmentId: string, summary: EnvironmentSkillSummary,
+  signal: AbortSignal) {
+  if (!summary.modelInvocable) throw new CoreError('GRANT_DENIED', 'This skill is unavailable to the Worker.')
+  const id = `skill:${summary.name}`
+  let reference: EnvironmentAssetReference | undefined
+  let offset = 0
+  let instructions = ''
+  do {
+    signal.throwIfAborted()
+    const page: Record<string, unknown> = await bound.invoke('read_asset', { kind: 'skill', id, path: '', offset: String(offset),
+      maxBytes: String(maxAssetPageBytes), bytes: String(reference?.bytes ?? 0), sha256: reference?.sha256 ?? '' }, signal)
+    const current: unknown = page.reference
+    assertReferenceShape(current)
+    if (current.kind !== 'skill' || current.id !== id || current.path !== summary.path || current.environmentKind !== 'local'
+      || current.environmentId !== environmentId || !/^[a-f0-9]{64}$/u.test(current.sha256)
+      || reference && (current.sha256 !== reference.sha256 || current.bytes !== reference.bytes
+        || current.environmentFingerprint !== reference.environmentFingerprint)) {
+      throw new CoreError('REFERENCE_STALE', 'The local skill changed while loading. Search again.')
+    }
+    if (current.bytes > 1_048_576 || page.encoding !== 'utf8' || typeof page.text !== 'string'
+      || page.offset !== offset || typeof page.nextOffset !== 'number' || !Number.isSafeInteger(page.nextOffset)
+      || page.nextOffset > current.bytes || (page.nextOffset <= offset && current.bytes !== 0)) {
+      throw new CoreError('INVALID_INPUT', 'A skill needs valid UTF-8 instructions within the 1 MiB limit.')
+    }
+    reference = current
+    instructions += page.text
+    offset = page.nextOffset
+  } while (offset < reference.bytes)
+  return sanitizeSecrets(instructions)
 }
 
 export interface EnvironmentAssetSupport {

@@ -15,7 +15,7 @@ import type { FeishuSourceReply } from './feishu-delivery.js'
 import type { DeliveryResult, DeliveryView } from './deliveries.js'
 import { FeishuMemberSync } from './feishu-sync.js'
 import type { MembershipSnapshot } from './membership.js'
-import type { SourceReceipt } from './source-events.js'
+import { recordSourceEcho, type ProactiveIncident, type SourceReceipt } from './source-events.js'
 
 export interface FeishuRuntimeOptions {
   storage: Storage
@@ -30,6 +30,10 @@ export interface FeishuRuntimeOptions {
   api: FeishuApiOptions
   /** Supplied by the trusted product Host; never selected by a native message or model. */
   attachmentIntake?: { upload: ProductAttachments['upload']; environmentId: () => Promise<string> }
+  /** The Host must verify the exact bot message revision and its audience against independent check evidence. */
+  resolveIncident?: (origin: Readonly<{ sourceInstanceId: string; tenantKey: string; chatId: string; threadId: string;
+    senderId: string; messageId: string; updateTime: string }>, signal: AbortSignal) =>
+    ProactiveIncident | undefined | Promise<ProactiveIncident | undefined>
   intervalMs?: number
   pollTimeoutMs?: number
   maxBackoffMs?: number
@@ -67,9 +71,10 @@ export class FeishuRuntime {
     if (!Array.isArray(options.allowedActorIds) || !options.allowedActorIds.includes(options.actorId)
       || !Array.isArray(options.selfActorIds) || !options.selfActorIds.length) throw new CoreError('INVALID_CONFIG', 'Configure the Feishu receiving actor and native bot identities explicitly.')
     for (const id of [...options.allowedActorIds, ...options.selfActorIds]) identifier(id, 'nativeActorId')
-    const { api, intake, storage, attachmentIntake, ...configuration } = options
+    const { api, intake, storage, attachmentIntake, resolveIncident, ...configuration } = options
+    if (resolveIncident !== undefined && typeof resolveIncident !== 'function') throw new CoreError('INVALID_CONFIG', 'Use a trusted Feishu incident resolver.')
     this.options = { ...structuredClone(configuration), storage, api: { ...api }, ...(intake ? { intake: { ...intake } } : {}),
-      ...(attachmentIntake ? { attachmentIntake } : {}) }
+      ...(attachmentIntake ? { attachmentIntake } : {}), ...(resolveIncident ? { resolveIncident } : {}) }
     this.setupTimeoutMs = options.setupTimeoutMs ?? 60000
     if (!Number.isInteger(this.setupTimeoutMs) || this.setupTimeoutMs < 1000 || this.setupTimeoutMs > 300000) throw new CoreError('INVALID_CONFIG', 'Feishu setup is bounded at 1–300 seconds.')
     this.config = { tenantKey: options.tenantKey, chatIds: [...options.chatIds], selfActorIds: [...new Set([...options.selfActorIds, api.appId])],
@@ -107,8 +112,8 @@ export class FeishuRuntime {
     if (this.engine || this.state !== 'idle') throw new CoreError('RUNTIME_ACTIVE', 'The Feishu runtime has already been bound.')
     this.engine = engine
     const source = new FeishuRuntimeSource(this.options.storage, this.options.instanceId, engine, this.config,
-      this.binding.sourceInstanceId, this.binding.actorId, this.binding.intake?.allowedRequesterIds ?? [],
-      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake)
+      this.binding.sourceInstanceId, this.binding.actorId, !!this.binding.intake,
+      this.api, () => this.controller?.signal ?? AbortSignal.abort(), this.options.attachmentIntake, this.options.resolveIncident)
     this.members = new FeishuMemberSync(this.api, engine, this.config.chatIds)
     this.poller = new FeishuPoller(source, {
       setup: async () => {},
@@ -255,8 +260,9 @@ class FeishuRuntimeSource extends FeishuSource {
   afterPage: (failed: number) => void = () => {}
   constructor(private readonly runtimeStorage: Storage, private readonly runtimeInstanceId: string, private readonly runtimeEngine: Engine,
     private readonly scope: FeishuSourceConfig, sourceInstanceId: string, private readonly receiverActorId: string,
-    private readonly allowedRequesterIds: string[], private readonly api: FeishuOpenApi,
-    private readonly runtimeSignal: () => AbortSignal, private readonly attachmentIntake?: FeishuRuntimeOptions['attachmentIntake']) {
+    private readonly intakeConfigured: boolean, private readonly api: FeishuOpenApi,
+    private readonly runtimeSignal: () => AbortSignal, private readonly attachmentIntake?: FeishuRuntimeOptions['attachmentIntake'],
+    private readonly resolveIncident?: FeishuRuntimeOptions['resolveIncident']) {
     super(runtimeStorage, runtimeInstanceId, runtimeEngine, scope)
     this.sourceInstanceId = sourceInstanceId
   }
@@ -269,29 +275,35 @@ class FeishuRuntimeSource extends FeishuSource {
     const root = event.rootId ?? event.messageId
     const threadId = `feishu:${event.tenantKey}:${event.chatId}${event.chatType === 'p2p' ? '' : `:message:${root}`}`
     const addressing = event.chatType === 'p2p' ? 'direct' : event.mentionIds?.some(id => this.scope.selfActorIds?.includes(id)) ? 'mention' : 'ambient'
+    const commandId = `feishu:${event.eventId}`
+    const objectId = `message:${event.messageId}`
+    const type = event.deleted ? 'deleted' : event.edited ? 'edited' : 'created'
     let receipt: SourceReceipt
-    if (this.scope.selfActorIds?.includes(event.senderId)) receipt = { status: 'filtered', reason: 'SOURCE_SELF' }
-    else if (event.updateTime === undefined && !event.deleted) {
+    if (this.scope.selfActorIds?.includes(event.senderId)) {
+      receipt = await recordSourceEcho(this.runtimeStorage, this.runtimeInstanceId, commandId, {
+        source: { kind: 'feishu', sourceInstanceId: this.sourceInstanceId, actorId: this.receiverActorId }, threadId, objectId, type,
+        version: event.updateTime ? { order: 'sequence', value: event.updateTime } : { order: 'opaque', value: event.eventId },
+        authorId: event.senderId, authorKind: event.senderKind ?? 'bot', addressing,
+      })
+    } else if (event.updateTime === undefined && !event.deleted) {
       // The guarded source transaction must revoke the old projection before any cursor advances.
       // Recording only a quarantine checkpoint would leave its old text usable as authorization.
       const recorded = await this.runtimeEngine.receiveUnverifiedSource({ commandId: `feishu:unverified:${event.eventId}`,
-        threadId, objectId: `message:${event.messageId}`, type: event.edited ? 'edited' : 'created',
+        threadId, objectId, type,
         version: `unverified:${event.eventId}`, text: event.text ?? '', authorId: event.senderId,
         authorKind: event.senderKind ?? 'human', addressing })
-      const projection = await this.runtimeEngine.getSourceObject({ threadId, objectId: `message:${event.messageId}` })
+      const projection = await this.runtimeEngine.getSourceObject({ threadId, objectId })
       if (projection?.state !== 'unknown' && projection?.state !== 'deleted') {
         throw new CoreError('SOURCE_UNVERIFIED_NOT_APPLIED', 'The unverified Feishu observation did not invalidate its source projection.')
       }
       const key = JSON.stringify(['feishu-unverified-version', this.sourceInstanceId, event.chatId, event.messageId])
       await this.runtimeStorage.transaction(this.runtimeInstanceId, async tx => {
-        const { resource: _resource, resourceMissing: _missing, ...boundedEvent } = event
+        const { resource: _resource, resourceMissing: _missing, incident: _incident, ...boundedEvent } = event
         const record = { state: 'unknown', event: boundedEvent, sourceReceipt: recorded, cursor: event.cursor, updatedAt: Date.now() }
         if (!await tx.replace('channel-cursor', key, record)) await tx.insert('channel-cursor', key, record)
       })
-      receipt = { status: 'filtered', reason: 'SOURCE_VERSION_UNVERIFIED' }
-    }
-    else {
-      const commandId = `feishu:${event.eventId}`
+      receipt = { ...recorded, status: 'filtered', reason: 'SOURCE_VERSION_UNVERIFIED' }
+    } else {
       const prior = await this.runtimeEngine.getSourceReceipt(commandId)
       if (prior) receipt = { status: 'filtered', reason: 'SOURCE_REPLAY' }
       else {
@@ -299,8 +311,9 @@ class FeishuRuntimeSource extends FeishuSource {
         let environmentId: string | undefined
         if (event.resourceMissing || event.resource) {
           if (!event.resource || !this.attachmentIntake) throw new CoreError('ATTACHMENT_UNAVAILABLE', 'This native resource cannot be admitted.')
-          if (event.senderKind !== 'human' || !this.scope.mainIntake || !this.allowedRequesterIds.includes(event.senderId)
-            || event.chatType !== 'p2p' && !event.mentionIds?.some(id => this.scope.selfActorIds?.includes(id))) {
+          const policy = this.intakeConfigured ? (await this.runtimeEngine.getIntakePolicy()).policy : undefined
+          if (event.senderKind !== 'human' || !this.scope.mainIntake || !policy?.allowedRequesterIds.includes(event.senderId)
+            || policy.selfActorIds?.includes(event.senderId) || addressing === 'ambient') {
             throw new CoreError('ACTOR_NOT_ALLOWED', 'This native resource is not an addressed human request.')
           }
           if (!event.updateTime) throw new CoreError('SOURCE_VERSION_UNVERIFIED', 'The native resource has no verified message version.')
@@ -321,8 +334,16 @@ class FeishuRuntimeSource extends FeishuSource {
           signal.throwIfAborted()
           attachmentIds = [uploaded.id]
         }
-        const input = { commandId, threadId, objectId: `message:${event.messageId}`,
-          type: event.deleted ? 'deleted' : event.edited ? 'edited' : 'created', version: event.updateTime ?? '0',
+        let incident: ProactiveIncident | undefined
+        if (this.resolveIncident && event.senderKind === 'bot' && !event.deleted && event.updateTime) {
+          const signal = AbortSignal.any([this.runtimeSignal(), AbortSignal.timeout(30_000)])
+          signal.throwIfAborted()
+          incident = await this.resolveIncident({ sourceInstanceId: this.sourceInstanceId, tenantKey: event.tenantKey,
+            chatId: event.chatId, threadId, senderId: event.senderId, messageId: event.messageId, updateTime: event.updateTime }, signal)
+          signal.throwIfAborted()
+        }
+        const input = { commandId, threadId, objectId, type, version: event.updateTime ?? '0',
+          ...(incident ? { incident } : {}),
           ...(event.deleted ? { deletionEvidence: event.deletionEvidence ?? `Feishu recalled message ${event.messageId}.` } : { text: event.text ?? '' }),
           ...(attachmentIds && environmentId ? { attachmentIds, environmentId } : {}),
           authorId: event.senderId, authorKind: event.senderKind ?? 'human',

@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mountProduct } from './helpers/mount-product.js'
+
+const theme = { preference: 'system', fontSizes: { text: 14 } }
+const remotes = { theme: { getTheme: () => theme, overrideTokens: () => () => {} } }
+const previous = 'Draft {{goal}} under {{constraints}}.'
+const current = 'Check {{goal}} under {{constraints}}.'
+
+async function openEditor(context) {
+  let state
+  const product = await mountProduct(context, { remotes,
+    settings(initial) {
+      if (state) return state
+      const roles = {
+        main: { ...initial.roles.main, instructions: 'Be concise.' },
+        router: { ...initial.roles.router, name: 'Router', instructions: 'Plan {{goal}}.' },
+        worker: { ...initial.roles.worker, name: 'Worker', instructions: current, skills: ['office'] },
+      }
+      state = { ...initial, roles, revision: 3, history: [
+        { revision: 3, updatedAt: 300, roles },
+        { revision: 2, updatedAt: 200, roles: { ...roles, worker: { ...roles.worker, instructions: previous,
+          model: { provider: 'older', model: 'previous' }, skills: [] } } },
+      ] }
+      return state
+    },
+    responses: {
+      'settings-save': ({ roles, expectedRevision }) => {
+        if (expectedRevision !== state.revision) {
+          throw Object.assign(new Error('Version changed.'), { code: 'CONFIG_REVISION_CONFLICT' })
+        }
+        const entry = { roles: structuredClone(roles), revision: state.revision + 1, updatedAt: 400 }
+        state = { ...state, ...entry, history: [entry, ...state.history] }
+        return { ...entry, uses: [] }
+      },
+    },
+  })
+  const { click, document, findButton, requests } = product
+  await click(findButton('Settings'))
+  const dialog = document.querySelector('[role=dialog]')
+  await click([...dialog.querySelectorAll('.bt-settings-item')].find(item =>
+    item.querySelector('.bt-settings-label')?.textContent === 'Roles'))
+  await click(findButton('Roles', dialog.querySelector('.bt-settings-anchors')))
+  const field = role => dialog.querySelector(`textarea[aria-label="${role} instructions"]`)
+  const editor = role => field(role).closest('.bt-role-instructions')
+  const action = (role, title) => findButton(title, editor(role))
+  const save = () => click(findButton('Save configuration', dialog))
+  const saves = () => requests.filter(item => item.endpoint === 'settings-save').map(item => item.payload)
+  return { ...product, dialog, field, editor, action, save, saves }
+}
+
+test('role previews distinguish example input from fixed hints and never send a turn or persist the example', async context => {
+  const { click, fill, field, editor, action, requests, save, saves } = await openEditor(context)
+  const start = requests.length
+  for (const role of ['Main', 'Router', 'Worker']) {
+    const text = `${role} reviews {{goal}} under {{constraints}} using {{evidence}}.`
+    await fill(field(role), text)
+    const preview = action(role, 'Preview')
+    await click(preview)
+    const section = editor(role)
+    assert.equal(preview.getAttribute('aria-expanded'), 'true')
+    assert.match(section.textContent, /Example turn input/u)
+    assert.match(section.textContent, /current turn input/u)
+    assert.match(section.textContent, /Fixed hints/u)
+    assert.match(section.textContent, /next turn\. Running turns keep their version/u)
+    const example = section.querySelector('input')
+    assert.equal(example.value, 'Summarize the changes in the draft.')
+    await fill(example, '<draft> $& {{goal}}')
+    assert.equal(section.querySelector('pre').textContent,
+      `${role} reviews <draft> $& {{goal}} under current Ticket constraints using the supplied evidence cards.`)
+    assert.equal(section.querySelector('draft'), null)
+    assert.equal(field(role).value, text)
+    await click(preview)
+    assert.equal(preview.getAttribute('aria-expanded'), 'false')
+  }
+  assert.deepEqual(requests.slice(start).filter(item => ['send', 'work-follow-up', 'settings-save', 'preset-apply'].includes(item.endpoint)), [])
+  await save()
+  assert.equal(saves().length, 1)
+  assert.doesNotMatch(JSON.stringify(saves()[0]), /<draft>|Summarize the changes/u)
+})
+
+test('the editor prevents invalid saves, reports missing placeholders and counts UTF-8 bytes', async context => {
+  const { click, fill, field, editor, action, save, saves } = await openEditor(context)
+  await fill(field('Main'), '界'.repeat(5462))
+  assert.match(editor('Main').textContent, /16386 \/ 16384 bytes/u)
+  assert.match(editor('Main').querySelector('[role=alert]').textContent, /UTF-8/u)
+  await save()
+  await fill(field('Main'), 'Explain in plain language.')
+  assert.equal(field('Main').getAttribute('aria-invalid'), 'false')
+  await fill(field('Router'), 'Plan it.')
+  assert.match(editor('Router').querySelector('[role=alert]').textContent, /\{\{goal\}\}/u)
+  await save()
+  await fill(field('Router'), '')
+  await fill(field('Worker'), '{{goal}} only')
+  assert.equal(field('Worker').getAttribute('aria-invalid'), 'true')
+  assert.match(editor('Worker').querySelector('[role=alert]').textContent, /\{\{constraints\}\}/u)
+  await fill(field('Worker'), '{{goal}} {{constraints}} {{unknown}}')
+  await click(action('Worker', 'Preview'))
+  assert.equal(editor('Worker').querySelector('pre'), null)
+  await save()
+  assert.equal(saves().length, 0)
+  await click(action('Worker', 'Restore default'))
+  assert.equal(editor('Worker').querySelector('pre').textContent, 'Built-in instructions only')
+  await save()
+  assert.equal(saves().length, 1)
+  assert.equal(saves()[0].roles.router.instructions, '')
+  assert.equal(saves()[0].roles.worker.instructions, '')
+})
+
+test('version comparison restores only the selected instructions into the draft and keeps the normal revision check', async context => {
+  const { act, click, document, fill, field, editor, action, save, saves, window } = await openEditor(context)
+  await fill(field('Main'), 'An unrelated draft edit.')
+  await click(action('Worker', 'Compare versions'))
+  const section = editor('Worker')
+  const select = section.querySelector('select[aria-label="Worker instruction version"]')
+  assert.equal(select.value, '2')
+  assert.deepEqual([...section.querySelectorAll('pre')].map(entry => entry.textContent), [previous, current])
+  assert.equal(section.querySelector('del').textContent, 'Draft')
+  assert.equal(section.querySelector('ins').textContent, 'Check')
+  const choose = revision => act(async () => {
+    select.value = String(revision)
+    select.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await choose(3)
+  assert.equal(action('Worker', 'Restore version').disabled, true)
+  await choose(2)
+  await click(action('Worker', 'Restore version'))
+  assert.equal(document.activeElement, field('Worker'))
+  assert.equal(field('Worker').value, previous)
+  assert.equal(field('Main').value, 'An unrelated draft edit.')
+  assert.equal(saves().length, 0)
+  await save()
+  const [submitted] = saves()
+  assert.equal(submitted.expectedRevision, 3)
+  assert.equal(submitted.roles.main.instructions, 'An unrelated draft edit.')
+  assert.equal(submitted.roles.worker.instructions, previous)
+  assert.equal(submitted.roles.worker.model.provider, 'deepseek-official')
+  assert.equal(submitted.roles.worker.model.model, 'chat')
+  assert.deepEqual([...submitted.roles.worker.skills], ['office'])
+  assert.equal(editor('Worker').querySelector('select').options[0].value, '4')
+  await click(action('Worker', 'Restore default'))
+  assert.equal(field('Worker').value, '')
+  assert.equal(saves().length, 1)
+  await save()
+  assert.equal(saves()[1].expectedRevision, 4)
+  assert.equal(saves()[1].roles.worker.instructions, '')
+})
+
+test('a conflicting restore keeps the draft for review and saves against the newer revision only after rebase', async context => {
+  const { action, click, dialog, field, findButton, responses, save, saves } = await openEditor(context)
+  await click(action('Worker', 'Compare versions'))
+  await click(action('Worker', 'Restore version'))
+  const other = structuredClone(responses.settings().roles)
+  other.main.instructions = 'New instructions from another window.'
+  responses['settings-save']({ roles: other, expectedRevision: 3 })
+  await save()
+  assert.equal(field('Worker').value, previous)
+  assert.equal(saves()[0].expectedRevision, 3)
+  await click(findButton('Merge my edits', dialog))
+  assert.equal(saves().length, 1)
+  assert.equal(field('Main').value, other.main.instructions)
+  assert.equal(field('Worker').value, previous)
+  await save()
+  assert.equal(saves()[1].expectedRevision, 4)
+  assert.equal(saves()[1].roles.worker.instructions, previous)
+  assert.equal(saves()[1].roles.main.instructions, other.main.instructions)
+  assert.equal(responses.settings().revision, 5)
+})

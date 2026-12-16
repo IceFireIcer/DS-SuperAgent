@@ -1,5 +1,10 @@
+import { RoleInstructions, roleInstructionsProblem, ROLE_INSTRUCTIONS_CSS } from './role-instructions.js'
+import { UsageBudgetSettings } from './usage-budgets.js'
+import { ExecutionPauseSettings } from './execution-pauses.js'
+import { SourceClassificationSettings } from './source-classification.js'
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ProductChatRow } from './product-chat.js'
+import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
 import { MainComposer } from './composer.js'
 import { installMainCells } from './main-cells.js'
 import { MainQuestion } from './main-question.js'
@@ -15,6 +20,7 @@ import { ProductPresetSettings, PRODUCT_PRESET_CSS } from './product-presets.js'
 import { ProductCredentialSettings, PRODUCT_CREDENTIAL_CSS } from './product-credentials.js'
 import { ChatSecrets, CHAT_SECRET_CSS } from './chat-secrets.js'
 import { ProductMemorySettings, PRODUCT_MEMORY_CSS } from './product-memory.js'
+import { ProductWorkspacesSettings, WorkspaceTargetPicker } from './product-workspaces.js'
 import { ProductSupervisionSettings, PRODUCT_SUPERVISION_CSS } from './product-supervision.js'
 import { FolderMenu, FOLDER_CSS } from './folder-menu.js'
 import { MENU_TRIGGER_CSS } from './anchored-menu.js'
@@ -36,6 +42,8 @@ import { DEEPSEEK_SIGN_IN_SLOT, mainModelSetup, MODEL_ONBOARDING_CSS, Superagent
 import { SHELL_CSS, CONVERSATION_CSS, installCompiledStyles, installStyles } from './styles.js'
 import { ProductMcpSettings } from './product-mcp-settings.js'
 import { CapabilitySettings } from './capability-settings.js'
+import { AuxiliaryModelSettings } from './auxiliary-models.js'
+import { OperationPolicySettings } from './operation-policy.js'
 import { ConnectorSettings } from './connector-settings.js'
 import { ProductImSettings } from './im-settings.js'
 import { ProductPhoneSettings } from './product-phone-settings.js'
@@ -148,6 +156,7 @@ export function applyProduct(ctx) {
     executionTarget: null,
     localEnvironmentOverride: null,
     remoteEnvironmentOverride: null,
+    workspaceTarget: null,
     directoryBusy: false,
     directoryError: null,
   })
@@ -168,6 +177,35 @@ export function applyProduct(ctx) {
   let nextObservationPoll = 0
   let nextRoleObservationPoll = 0
   let memberRequest = 0
+  let conversationEpoch = 0
+
+  const noObservationState = () => ({ selectedObservation: null, roleTarget: null, observationReturn: null,
+    observationGeneration: null, observation: null, observationError: null, observationLoading: false,
+    observationDetail: null, observationDetailLoading: false, observationDetailError: null })
+
+  function resetConversation() {
+    // A -> B -> A must also discard reads started during the first visit to A.
+    conversationEpoch++
+    observationListRequest++
+    roleObservationListRequest++
+    observationRequest++
+    observationDetailRequest++
+    memberRequest++
+    nextMemberPoll = nextMainPoll = nextObservationPoll = nextRoleObservationPoll = 0
+    boardFlight = undefined
+    return { ...noObservationState(), route: 'main', messages: [], works: [], boardItems: null, boardError: '',
+      messageBefore: null, messagesComplete: false, messagesLoading: false, activeTurn: null, workerMembers: [],
+      sources: [], preparations: [], mainEvidence: null, mainEvidenceWorkItemId: null, mainEvidenceLoading: false,
+      mainEvidenceError: null, observations: [], roleObservations: [], observationCursor: null, observationQuery: '',
+      activityLoading: false, activityError: null }
+  }
+
+  function clearRevokedRead(error) {
+    if (stopped || !['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
+      'HTTP_401', 'HTTP_403'].includes(error.code)) return false
+    view.set(state => ({ ...state, ...resetConversation(), conversations: [], conversationsLoaded: false, error: error.message }))
+    return true
+  }
 
   async function refreshMembers(binding) {
     const request = ++memberRequest
@@ -176,32 +214,36 @@ export function applyProduct(ctx) {
       const { workers } = await productCall('work-members', { instanceId: binding.instanceId,
         conversationId: view.getSnapshot().conversationId ?? 'main' })
       if (!stopped && request === memberRequest) view.set(state => ({ ...state, workerMembers: workers }))
-    } catch { /* Hold the last confirmed membership until the next successful read. */ }
+    } catch (error) { if (request === memberRequest) clearRevokedRead(error) }
     finally { if (request === memberRequest) nextMemberPoll = Date.now() + 5000 }
   }
 
   function refreshBoard(binding) {
     if (boardFlight) return boardFlight
+    const epoch = conversationEpoch
+    const conversationId = view.getSnapshot().conversationId ?? 'main'
     boardFlight = (async () => {
       try {
         const items = new Map()
         const visited = new Set()
         let after
         do {
-          if (stopped) return
+          if (stopped || epoch !== conversationEpoch) return
           const page = await productCall('work-board', { instanceId: binding.instanceId,
-            conversationId: view.getSnapshot().conversationId ?? 'main', ...(after ? { after } : {}) })
+            conversationId, ...(after ? { after } : {}) })
           for (const item of page.items) items.set(item.id, item)
           after = page.cursor
           if (after && visited.has(after)) throw new Error(t('Could not refresh Work.'))
           if (after) visited.add(after)
         } while (after)
-        if (!stopped) view.set(state => ({ ...state, boardItems: [...items.values()], boardError: '' }))
+        if (!stopped && epoch === conversationEpoch) view.set(state => ({ ...state, boardItems: [...items.values()], boardError: '' }))
       } catch (error) {
-        if (!stopped) view.set(state => ({ ...state, boardError: error.message }))
+        if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) view.set(state => ({ ...state, boardError: error.message }))
       } finally {
-        boardFlight = undefined
-        nextBoardPoll = Date.now() + 5000
+        if (epoch === conversationEpoch) {
+          boardFlight = undefined
+          nextBoardPoll = Date.now() + 5000
+        }
       }
     })()
     return boardFlight
@@ -271,10 +313,11 @@ export function applyProduct(ctx) {
   }
 
   const refreshMain = async binding => {
+    const epoch = conversationEpoch
     try {
       const conversationId = view.getSnapshot().conversationId ?? 'main'
       const page = await productCall('history', { instanceId: binding.instanceId, conversationId, limit: 100 })
-      if (!stopped && (view.getSnapshot().conversationId ?? 'main') === conversationId) {
+      if (!stopped && epoch === conversationEpoch && (view.getSnapshot().conversationId ?? 'main') === conversationId) {
         view.set(state => {
           const messages = mergeMessages(state.messages, page.messages)
           const lastReply = messages.findLast(message => message.role === 'main')
@@ -293,7 +336,7 @@ export function applyProduct(ctx) {
         nextMainPoll = Date.now() + (mainBusy(view.getSnapshot()) ? 750 : 1500)
       }
     } catch (error) {
-      if (!stopped) {
+      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) {
         view.set(state => ({ ...state, error: error.message }))
         nextMainPoll = Date.now() + 1500
       }
@@ -316,11 +359,7 @@ export function applyProduct(ctx) {
   }
 
   const directoryActions = binding => ({
-    folders: async () => {
-      const options = await loadDirectories(binding)
-      return { team: options.default?.root ?? null, picker: options.picker,
-        folders: options.directories.map(directory => ({ path: directory.root, title: directory.title })) }
-    },
+    folders: async () => directoryMenuOptions(await loadDirectories(binding)),
     folderPick: () => productCall('directory-pick', { instanceId: binding.instanceId }),
     folderList: path => productCall('directory-list', { instanceId: binding.instanceId, ...(path ? { path } : {}) }),
   })
@@ -363,28 +402,28 @@ export function applyProduct(ctx) {
   const directoryError = error => view.set(current => ({ ...current, directoryError: error ? t(error.message) : null }))
   const changeWorkDirectory = async pick => {
     const state = view.getSnapshot()
-    if (!state.binding || state.connection?.connected || effectiveTarget(state) !== 'local-only'
+    if (!state.binding || state.connection?.connected || state.workspaceTarget || effectiveTarget(state) !== 'local-only'
       || state.directoryBusy || state.mainUploading || mainBusy(state)) return
     view.set(current => ({ ...current, directoryBusy: true, directoryError: null }))
     try {
       const path = await pick(state.binding)
       if (path === null || path === undefined || path === state.directoryOverride?.root) return
       if (view.getSnapshot().mainAttachments.length) throw new Error('Remove attached files before changing directories.')
-      const selected = path ? await registerDirectory(state.binding, path) : null
+      const selected = path && path !== state.directoryOptions?.default?.root ? await registerDirectory(state.binding, path) : null
       await loadDirectories(state.binding)
-      view.set(current => ({ ...current, directoryOverride: selected }))
+      view.set(current => current.workspaceTarget ? current : { ...current, directoryOverride: selected })
     } catch (error) { directoryError(error) }
     finally { view.set(current => ({ ...current, directoryBusy: false })) }
   }
 
   function MainWorkDirectory({ sidebar = false, wide = true }) {
     const state = useView()
-    if (!state.binding || !state.directoryOptions || state.connection?.connected || effectiveTarget(state) !== 'local-only') return null
+    if (!state.binding || !state.directoryOptions || state.workspaceTarget || state.connection?.connected || effectiveTarget(state) !== 'local-only') return null
     const actions = directoryActions(state.binding)
-    const fallback = state.directoryOptions.default?.root
+    const fallback = workDirectoryRoot(state.directoryOptions.default)
     return h('div', { className: sidebar ? 'bt-sidebar-directory' : 'bt-main-directory' },
       sidebar ? null : h('span', { className: 'bt-main-label' }, t('Work directory')),
-      h(FolderMenu, { value: state.directoryOverride?.root, defaultPath: fallback,
+      h(FolderMenu, { oneTime: true, value: state.directoryOverride?.root, defaultPath: fallback,
         label: t('Work directory'), fallbackLabel: t(fallback ? 'Instance default' : 'No directory selected'),
         actions, onNativePick: () => changeWorkDirectory(() => actions.folderPick()),
         onPick: path => changeWorkDirectory(() => path), compact: sidebar && !wide,
@@ -395,17 +434,18 @@ export function applyProduct(ctx) {
 
   const loadEarlierMessages = async binding => {
     const current = view.getSnapshot()
+    const epoch = conversationEpoch
     if (!current.messageBefore || current.messagesLoading) return
     try {
       view.set(state => ({ ...state, messagesLoading: true }))
       const page = await productCall('history', { instanceId: binding.instanceId, conversationId: current.conversationId ?? 'main', before: current.messageBefore, limit: 100 })
-      if (stopped) return
+      if (stopped || epoch !== conversationEpoch) return
       view.set(state => {
         return { ...state, messages: mergeMessages(state.messages, page.messages),
           messageBefore: page.cursor ?? null, messagesComplete: page.cursor === undefined, messagesLoading: false }
       })
     } catch (error) {
-      if (!stopped) view.set(state => ({ ...state, messagesLoading: false, error: error.message }))
+      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) view.set(state => ({ ...state, messagesLoading: false, error: error.message }))
     }
   }
 
@@ -453,7 +493,9 @@ export function applyProduct(ctx) {
           selectedObservation, activityLoading: false, activityError: null }
       })
     } catch (error) {
-      if (!stopped) view.set(state => ({ ...state, activityLoading: false, activityError: error.message }))
+      if (!stopped && request === observationListRequest && !clearRevokedRead(error)) {
+        view.set(state => ({ ...state, activityLoading: false, activityError: error.message }))
+      }
     }
   }
 
@@ -464,7 +506,7 @@ export function applyProduct(ctx) {
         conversationId: view.getSnapshot().conversationId ?? 'main', limit: 30 })
       if (stopped || request !== roleObservationListRequest) return
       view.set(state => ({ ...state, roleObservations: page.items }))
-    } catch { /* Keep the last confirmed role cards until the next read. */ }
+    } catch (error) { if (request === roleObservationListRequest) clearRevokedRead(error) }
   }
 
   const loadObservation = async (binding, item, { reset = false, older = false } = {}) => {
@@ -491,8 +533,9 @@ export function applyProduct(ctx) {
           observationLoading: false, observationError: null }
       })
     } catch (error) {
-      if (!stopped && request === observationRequest && view.getSnapshot().selectedObservation?.id === item.id) {
-        view.set(state => ({ ...state, observationLoading: false, observationError: error.message }))
+      if (!stopped && request === observationRequest && view.getSnapshot().selectedObservation?.id === item.id && !clearRevokedRead(error)) {
+        view.set(state => ({ ...state, observationLoading: false, observationError: error.message,
+          ...(error.code === 'NOT_FOUND' ? { observation: null, observationDetail: null } : {}) }))
       }
     }
   }
@@ -518,8 +561,8 @@ export function applyProduct(ctx) {
         return { ...state, observationDetail: { ...page, text }, observationDetailLoading: false, observationDetailError: null }
       })
     } catch (error) {
-      if (!stopped && request === observationDetailRequest) {
-        view.set(state => ({ ...state, observationDetailLoading: false, observationDetailError: error.message }))
+      if (!stopped && request === observationDetailRequest && !clearRevokedRead(error)) {
+        view.set(state => ({ ...state, observationDetail: null, observationDetailLoading: false, observationDetailError: error.message }))
       }
     }
   }
@@ -561,6 +604,8 @@ export function applyProduct(ctx) {
   }
 
   const refresh = async ({ poll = false } = {}) => {
+    const epoch = conversationEpoch
+    let checkingAccess = false
     try {
       const bridge = clientBridge()
       const connection = bridge ? await bridge.status() : { connected: false }
@@ -569,7 +614,12 @@ export function applyProduct(ctx) {
         || previous.connected && (previous.address !== connection.address || previous.instanceId !== connection.instanceId
           || previous.client.id !== connection.client.id))) { location.reload(); return }
       if (!stopped) view.set(state => ({ ...state, connection }))
-      if (connection.connected) await bridge.events()
+      if (connection.connected) {
+        checkingAccess = true
+        await bridge.events()
+        checkingAccess = false
+      }
+      if (stopped || epoch !== conversationEpoch) return
       const current = view.getSnapshot()
       const binding = current.binding ?? await productCall('open')
       if (!current.conversationsLoaded) {
@@ -577,26 +627,31 @@ export function applyProduct(ctx) {
           const result = await productCall('main-conversations', { instanceId: binding.instanceId })
           const saved = localStorage.getItem(`ds-superagent-main-conversation:${binding.instanceId}`)
           const conversationId = result.items.some(item => item.conversationId === saved) ? saved : 'main'
-          if (!stopped) view.set(state => ({ ...state, conversations: result.items, conversationId, conversationsLoaded: true }))
-        } catch {
-          if (!stopped) view.set(state => ({ ...state, conversations: [{ conversationId: 'main', title: 'Main conversation' }],
+          if (!stopped && epoch === conversationEpoch) view.set(state => ({ ...state, conversations: result.items, conversationId, conversationsLoaded: true }))
+        } catch (error) {
+          if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return
+          view.set(state => ({ ...state, conversations: [{ conversationId: 'main', title: 'Main conversation' }],
             conversationId: state.conversationId ?? 'main', conversationsLoaded: true }))
         }
       }
+      if (stopped || epoch !== conversationEpoch) return
       const now = Date.now()
       if (!poll || now >= nextMemberPoll) void refreshMembers(binding)
       if ((current.route === 'work' || current.settingsOpen) && !boardFlight && (!poll || now >= nextBoardPoll)) void refreshBoard(binding)
       if (!poll || now >= nextMainPoll || mainBusy(current)) {
         await refreshMain(binding)
       }
+      if (stopped || epoch !== conversationEpoch) return
       if (!connection.connected && !current.binding) void refreshModelSettings(binding)
       if (!connection.connected && !view.getSnapshot().directoryOptions) await loadDirectories(binding)
       else if (connection.connected && !view.getSnapshot().directoryOptions?.execution) {
         const execution = await productCall('execution-options', { instanceId: binding.instanceId })
         if (!stopped) view.set(state => ({ ...state, directoryOptions: { directories: [], ...state.directoryOptions, execution } }))
       }
+      if (stopped || epoch !== conversationEpoch) return
       if (!poll || now >= nextObservationPoll) {
         await loadObservations(binding)
+        if (stopped || epoch !== conversationEpoch) return
         nextObservationPoll = Date.now() + 1500
       }
       if (view.getSnapshot().observationQuery && (!poll || now >= nextRoleObservationPoll)) {
@@ -606,7 +661,10 @@ export function applyProduct(ctx) {
       const selected = view.getSnapshot().selectedObservation
       if (selected && (!poll || current.route === 'observe' || current.route === 'router')) await loadObservation(binding, selected)
     } catch (error) {
-      if (!stopped) view.set(state => ({ ...state, error: error.message }))
+      if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return
+      // Electron may drop a remote error's code. Hide the last snapshot until the Host confirms access again.
+      view.set(state => ({ ...state, ...(checkingAccess ? { ...resetConversation(), conversations: [], conversationsLoaded: false } : {}),
+        error: error.message }))
     }
   }
 
@@ -848,14 +906,16 @@ export function applyProduct(ctx) {
     const stop = control?.stop
     const openToolFacts = async () => {
       if (!state.binding || !work.receipt.ticketId || toolFactsBusy) return
+      const epoch = conversationEpoch
       setToolFactsBusy(true); setToolFactsError(null)
       try {
         const page = await productCall('observe-list', { instanceId: state.binding.instanceId,
-          query: work.receipt.ticketId, limit: 100 })
+          conversationId: state.conversationId ?? 'main', query: work.receipt.ticketId, limit: 100 })
+        if (stopped || epoch !== conversationEpoch) return
         const item = page.items.find(candidate => candidate.role === 'worker' && candidate.ticketId === work.receipt.ticketId)
         if (!item) throw new Error(t('Worker activity is unavailable.'))
         openObservation(item)
-      } catch (error) { setToolFactsError(error.message) }
+      } catch (error) { if (epoch === conversationEpoch && !clearRevokedRead(error)) setToolFactsError(error.message) }
       finally { setToolFactsBusy(false) }
     }
     const attention = control?.attention
@@ -1182,14 +1242,16 @@ export function applyProduct(ctx) {
       restoreScroll.current = null
     }, [state.messages.length])
     const execution = state.directoryOptions?.execution
-    const executionTarget = effectiveTarget(state)
+    const workspaceTarget = state.connection?.connected ? null : state.workspaceTarget
+    const executionTarget = workspaceTarget?.target ?? effectiveTarget(state)
     const localEnvironments = execution?.environments?.filter(environment => environment.kind === 'local') ?? []
     const remoteEnvironments = execution?.environments?.filter(environment => environment.kind === 'remote') ?? []
-    const selectedRemoteEnvironment = remoteEnvironments.find(environment =>
-      environment.id === state.remoteEnvironmentOverride) ?? remoteEnvironments[0]
+    const selectedRemoteEnvironment = state.remoteEnvironmentOverride
+      ? remoteEnvironments.find(environment => environment.id === state.remoteEnvironmentOverride) : remoteEnvironments[0]
     const selectedLocalEnvironmentId = state.directoryOverride?.id ?? state.directoryOptions?.default?.environmentId
       ?? state.localEnvironmentOverride ?? (state.connection?.connected ? localEnvironments[0]?.id : undefined)
-    const selectedEnvironmentId = executionTarget === 'remote-only' ? selectedRemoteEnvironment?.id
+    const selectedEnvironmentId = workspaceTarget ? workspaceTarget.environmentId
+      : executionTarget === 'remote-only' ? selectedRemoteEnvironment?.id
       : executionTarget === 'local-only' ? selectedLocalEnvironmentId : undefined
     const selectedEnvironment = execution?.environments?.find(environment => environment.id === selectedEnvironmentId)
     useEffect(() => {
@@ -1242,7 +1304,8 @@ export function applyProduct(ctx) {
       if (current.directoryBusy || current.mainSending) throw new Error(t('Wait for the current action before sending.'))
       const attachmentIds = attachments.map(attachment => attachment.id)
       const environmentId = attachments[0]?.environmentId ?? selectedEnvironmentId
-      if (executionTarget === 'local-only' && !environmentId || attachmentIds.length && !environmentId) {
+      if (!environmentId && (executionTarget === 'local-only' || attachmentIds.length
+        || executionTarget === 'remote-only' && state.remoteEnvironmentOverride)) {
         throw new Error(t('Choose an authorized Environment for this execution target.'))
       }
       if (executionTarget === 'auto' && attachmentIds.length) {
@@ -1256,10 +1319,13 @@ export function applyProduct(ctx) {
           try { pending.current = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') } catch { /* Draft storage is optional. */ }
         }
         if (!pending.current || pending.current.text !== text
+          || pending.current.workspaceId !== workspaceTarget?.workspaceId
+          || pending.current.projectId !== workspaceTarget?.projectId
           || pending.current.target !== executionTarget
           || pending.current.environmentId !== environmentId
           || JSON.stringify(pending.current.attachments ?? []) !== JSON.stringify(attachmentIds)) {
           pending.current = { commandId: crypto.randomUUID(), text,
+          ...(workspaceTarget ? { workspaceId: workspaceTarget.workspaceId, projectId: workspaceTarget.projectId } : {}),
           ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
           target: executionTarget, ...(environmentId ? { environmentId } : {}) }
         }
@@ -1345,12 +1411,16 @@ export function applyProduct(ctx) {
         ? t('No remote Environment is available. This work will wait for an eligible device.')
         : null
     const targetControl = execution ? h('div', { className: 'bt-main-directory' },
-      h(MenuSelect, { className: 'bt-choice-target', label: t('Execution target'), value: executionTarget,
+      !state.connection?.connected && state.binding ? h(WorkspaceTargetPicker, { api: productCall,
+        instanceId: state.binding.instanceId, value: workspaceTarget, disabled: busy || state.directoryBusy || Boolean(attachments.length),
+        onChange: workspaceTarget => view.set(current => ({ ...current, workspaceTarget, directoryOverride: null })),
+        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }) : null,
+      !workspaceTarget ? h(MenuSelect, { className: 'bt-choice-target', label: t('Execution target'), value: executionTarget,
         options: [{ value: 'local-only', label: t('Local') }, { value: 'remote-only', label: t('Remote only') },
           { value: 'auto', label: t('Auto') }],
         onChange: chooseTarget, disabled: busy || state.directoryBusy,
-        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }),
-      executionTarget === 'remote-only' ? h(MenuSelect, {
+        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }) : null,
+      !workspaceTarget && executionTarget === 'remote-only' ? h(MenuSelect, {
         className: 'bt-choice-environment', label: t('Remote Environment'),
         value: selectedRemoteEnvironment?.id ?? '',
         options: [{ value: '', label: t('Choose an authorized remote Environment') },
@@ -1384,7 +1454,7 @@ export function applyProduct(ctx) {
       onFiles: !state.connection?.connected && executionTarget !== 'auto' && selectedEnvironmentId
         ? files => void uploadFiles(files) : undefined,
       directoryControl: execution ? h('div', { className: 'bt-main-context' },
-        targetControl, h(MainWorkDirectory)) : null })
+        targetControl, !workspaceTarget ? h(MainWorkDirectory) : null) : null })
     const showModelSetup = !question && state.binding && !state.connection?.connected
     let modelChoice
     if (showModelSetup && state.mainModelSetup) {
@@ -1813,13 +1883,7 @@ export function applyProduct(ctx) {
         return next
       })
     }
-    const validate = () => {
-      if (draft.router.instructions.trim() && !draft.router.instructions.includes('{{goal}}')) return 'The Router prompt must keep the {{goal}} placeholder.'
-      if (draft.worker.instructions.trim() && (!draft.worker.instructions.includes('{{goal}}') || !draft.worker.instructions.includes('{{constraints}}'))) {
-        return 'The Worker prompt must keep the {{goal}} and {{constraints}} placeholders.'
-      }
-      return null
-    }
+    const validate = () => roleInstructionsProblem(draft)
     const refreshSavedRoles = async () => {
       try {
         const latest = await readModelSettings(binding, 50)
@@ -1936,9 +2000,9 @@ export function applyProduct(ctx) {
             error ? h('p', { className: 'bt-main-error', role: 'alert' }, error) : null,
             viewState.directoryError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewState.directoryError) : null,
             conflict ? h('div', { className: 'bt-main-settings-conflict', role: 'status' },
-              h('p', null, t('Newer settings exist. Rebase only your changed fields, then review and save.')),
+              h('p', null, t('Settings changed elsewhere. Merge your edits into the latest version, then review and save.')),
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-disabled': saving,
-                onClick: event => { void rebase(event.currentTarget) } }, t('Rebase my edits'))) : null,
+                onClick: event => { void rebase(event.currentTarget) } }, t('Merge my edits'))) : null,
             notice ? h('p', { className: 'bt-main-status', role: 'status' }, notice) : null,
             refreshFailed ? h('div', null,
               h('p', { className: 'bt-main-status', role: 'status' }, t('Configuration saved. Could not refresh model settings.')),
@@ -1962,15 +2026,13 @@ export function applyProduct(ctx) {
                   !models.some(model => model.ref === ref) ? h('option', { value: ref }, ref) : null,
                   snapshot.providers.map(provider => h('optgroup', { key: provider.id, label: provider.name },
                     provider.models.map(model => h('option', { key: model.ref, value: model.ref }, model.name)))))),
-                reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort'), hint: t('Kept with the model route and recorded in configuration uses.') },
+                reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort'), hint: t('Adjust how much effort this role spends on reasoning.') },
                   h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} thinking effort', { role: label }),
                     value: profile.model.effort ?? '', disabled: saving, onChange: event => updateEffort(role, event.target.value) },
                   h('option', { value: '' }, t('Provider default')),
                   reasoning.efforts.map(effort => h('option', { key: effort.id, value: effort.id }, effort.name)))) : null,
-                h(Row, { label: t('Instructions'), hint: t('Role prompts are versioned. Router keeps {{goal}}; Worker keeps {{goal}} and {{constraints}}.'), stack: true },
-                  h('textarea', { className: 'bt-bs-input bt-bs-area bt-main-settings-prompt', value: profile.instructions,
-                    maxLength: 16384, spellCheck: false, disabled: saving, 'aria-label': t('{role} instructions', { role: label }),
-                    onChange: event => updateRole(role, { instructions: event.target.value }) })),
+                h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
+                  revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }),
                 h(Row, { label: t('Profile'), hint: `${profile.name} · ${profile.skills.length ? t('Skills: {skills}', { skills: profile.skills.join(', ') }) : t('No reserved skills')}` },
                   h('span', { className: 'bt-main-settings-route' }, ref)))
             }),
@@ -1988,23 +2050,34 @@ export function applyProduct(ctx) {
                 h('time', null, new Date(use.createdAt).toLocaleString()))) : h('p', { className: 'bt-main-status' }, t('No role turn has recorded a configuration version yet.')))) : loadingSettings
     const providers = h(ProviderSettingsPage, {
       instanceId: binding.instanceId,
+      roleRevision: snapshot?.revision,
       call: productCall,
       roles: snapshot ? roleRows.map(([id, label]) => ({ id, label, model: snapshot.roles[id]?.model })) : [],
       onChanged: () => { void load({ preserve: draft !== null }) },
     })
     const pageProps = { binding, call: productCall }
+    const retryDirectories = async () => {
+      view.set(current => ({ ...current, directoryBusy: true, directoryError: null }))
+      try { await loadDirectories(binding) }
+      catch { /* loadDirectories displays the directory error. */ }
+      finally { view.set(current => ({ ...current, directoryBusy: false })) }
+    }
+    const directorySettings = h(Fragment, null,
+      viewState.directoryError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewState.directoryError) : null,
+      viewState.directoryOptions ? h(Card, { title: t('Work directories') },
+        viewState.directoryOptions.default?.unavailable ? h('p', { role: 'alert', className: 'bt-main-error' },
+          t('The saved work directory is unavailable. Choose another directory.')) : null,
+        h(Row, { label: t('Default work folder'), hint: t('Choose a folder for new work. You can override it for one request.') },
+          h(FolderMenu, { value: workDirectoryRoot(viewState.directoryOptions.default), team: true,
+            label: t('Default work folder'), actions: directoryActions(binding),
+            run: promise => void Promise.resolve(promise).catch(directoryError),
+            onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy })))
+        : viewState.directoryError ? h('button', { type: 'button', className: 'bt-soft', disabled: viewState.directoryBusy,
+          onClick: retryDirectories }, t('Retry')) : h(SettingsSectionState, { status: 'loading' }),
+      !viewState.connection?.connected && viewState.directoryOptions ? h(ProductWorkspacesSettings, { ...pageProps,
+        directories: viewState.directoryOptions.directories, defaultDirectory: viewState.directoryOptions.default }) : null)
     const pages = {
-      general: h(Fragment, null,
-        viewState.directoryError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewState.directoryError) : null,
-        viewState.directoryOptions ? h(Card, { title: t('Work directories') },
-          viewState.directoryOptions.default?.unavailable ? h('p', { role: 'alert', className: 'bt-main-error' },
-            t('The saved work directory is unavailable. Choose another directory.')) : null,
-          h(Row, { label: t('Instance default directory'), hint: t('New work starts here unless you choose a work directory in Main.') },
-            h(FolderMenu, { value: viewState.directoryOptions.default?.root, team: true,
-              label: t('Instance default directory'), actions: directoryActions(binding),
-              run: promise => void Promise.resolve(promise).catch(failure =>
-                view.set(current => ({ ...current, directoryError: failure.message }))),
-              onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy }))) : null),
+      general: directorySettings,
       appearance: h(AppearanceSettings, { ctx }),
       providers,
       'built-in-plugins': h(BuiltinPluginSettings, pageProps),
@@ -2014,7 +2087,8 @@ export function applyProduct(ctx) {
       preparations: h(ProductProactiveSettings, pageProps),
       presets: snapshot ? h(ProductPresetSettings, { ...pageProps,
         settingsRevision: snapshot.revision, roleSettings: snapshot, onApplied: refreshAfterPreset, onReload: refreshAfterPreset }) : loadingSettings,
-      memory: h(ProductMemorySettings, { ...pageProps, key: binding.instanceId, works: viewState.works }),
+      memory: h(ProductMemorySettings, { ...pageProps, key: binding.instanceId, works: viewState.works,
+        conversations: viewState.conversations, readOnly: Boolean(viewState.connection?.connected) }),
       'browser-resources': h(ProductBrowserSettings, { ...pageProps, works: viewState.works,
         directoryOptions: viewState.directoryOptions, browserBridge: globalThis.dsSuperagentApp?.browser }),
       'browser-plugin': h(ProductBrowserPluginSettings, pageProps),
@@ -2028,6 +2102,14 @@ export function applyProduct(ctx) {
       capabilities: h(Fragment, null, h(CapabilitySettings, { ...pageProps, works: viewState.boardItems,
         environments: viewState.directoryOptions?.execution?.environments }), h(ProductMcpSettings, pageProps)),
       'remote-clients': h(ClientSettings, { binding }),
+    }
+    if (!viewState.connection?.connected) {
+      pages['auxiliary-models'] = h(AuxiliaryModelSettings, pageProps)
+      pages.workspaces = directorySettings
+      pages['operation-policy'] = h(OperationPolicySettings, pageProps)
+      pages['usage-budgets'] = h(UsageBudgetSettings, pageProps)
+      pages['execution-pauses'] = h(ExecutionPauseSettings, pageProps)
+      pages['source-classification'] = h(SourceClassificationSettings, pageProps)
     }
     const sections = Object.fromEntries(Object.entries(pages).map(([id, content]) => [id, { render: () => content }]))
     sections.roles = { render: ({ close }) => roles(close) }
@@ -2043,10 +2125,12 @@ export function applyProduct(ctx) {
       loading,
       needsModel: !loading && snapshot !== null && overviewModels.length === 0,
       modelCount: overviewModels.length,
+      defaultDirectory: viewState.directoryOptions ? viewState.directoryOptions.default ?? null : undefined,
       roles: snapshot ? roleRows.map(([role, label]) => ({ id: role, label,
         model: snapshot.roles[role]?.model ? refOf(snapshot.roles[role].model) : '' })) : [],
     }
     return h(SettingsShell, { open, onClose, returnFocus, initialPage, renderSlot, sections, overview,
+      readOnly: Boolean(viewState.connection?.connected && !viewState.connection.capabilities.includes('command')),
       roleDraft: { dirty: rolesDirty, saving: () => savingRef.current, discard: discardRoleDraft }, leaveRequest: settingsLeaveRequest,
       onNavigate: previous => {
         if (previous === 'roles') {
@@ -2162,7 +2246,7 @@ export function applyProduct(ctx) {
         onEvidence: selected => void loadMainEvidence(state.binding, selected) })))
   }
 
-  function NativeActivity({ openView }) {
+  function NativeActivity() {
     const state = useView()
     const instanceId = state.binding?.instanceId
     useEffect(() => {
@@ -2177,7 +2261,7 @@ export function applyProduct(ctx) {
     if (!instanceId) return null
     return state.roleTarget
       ? h(RoleConversationView)
-      : h(ObservationConversation, { onBack: () => openView('chat', '') })
+      : h(ObservationConversation, { onBack: shellActions.openMain })
   }
 
   function NativeMainActions() {
@@ -2361,9 +2445,6 @@ export function applyProduct(ctx) {
     return h(ClassicReturn, { wide, onReturn: () => void setSurface('product'), busy: state.surfaceChanging })
   }
 
-  const noObservationState = () => ({ selectedObservation: null, roleTarget: null, observationReturn: null,
-    observationGeneration: null, observation: null, observationError: null, observationLoading: false,
-    observationDetail: null, observationDetailError: null })
   const observationView = (item, returnTo = null) => ({ ...noObservationState(), route: 'observe',
     selectedObservation: item ?? null, observationReturn: returnTo, observationGeneration: item?.generation ?? null })
   const openObservation = (item, { returnTo = null } = {}) => {
@@ -2389,17 +2470,15 @@ export function applyProduct(ctx) {
     const state = view.getSnapshot()
     if (!conversationId || conversationId === state.conversationId) return
     localStorage.setItem(`ds-superagent-main-conversation:${state.binding?.instanceId}`, conversationId)
-    view.set(current => ({ ...current, conversationId, messages: [], works: [], boardItems: null,
-      messageBefore: null, messagesComplete: false, activeTurn: null, ...noObservationState(), route: 'main' }))
+    view.set(current => ({ ...current, ...resetConversation(), conversationId }))
     void refresh()
   }
   const createConversation = async () => {
     const state = view.getSnapshot()
     if (!state.binding) return
     const created = await productCall('main-conversation-create', { instanceId: state.binding.instanceId })
-    view.set(current => ({ ...current, conversations: [created, ...current.conversations], conversationId: created.conversationId,
-      messages: [], works: [], boardItems: null, messageBefore: null, messagesComplete: false,
-      activeTurn: null, ...noObservationState(), route: 'main' }))
+    view.set(current => ({ ...current, ...resetConversation(), conversations: [created, ...current.conversations],
+      conversationId: created.conversationId }))
     localStorage.setItem(`ds-superagent-main-conversation:${state.binding.instanceId}`, created.conversationId)
     void refresh()
   }
@@ -2435,7 +2514,7 @@ export function applyProduct(ctx) {
       if (item) { void loadObservation(state.binding, item, { reset: true }); return }
       const query = card.ticketId ?? card.workBriefId ?? card.sessionId
       if (!query) return
-      void productCall('observe-list', { instanceId: state.binding.instanceId, query, limit: 100 })
+      void productCall('observe-list', { instanceId: state.binding.instanceId, conversationId: state.conversationId ?? 'main', query, limit: 100 })
         .then(page => {
           if (stopped || view.getSnapshot().roleTarget !== card) return
           const item = page.items.find(candidate => candidate.role === card.role
@@ -2445,7 +2524,11 @@ export function applyProduct(ctx) {
           else view.set(current => ({ ...current, observationError: t(card.role === 'router'
             ? 'Router activity is unavailable.' : 'Worker activity is unavailable.') }))
         })
-        .catch(error => { if (!stopped && view.getSnapshot().roleTarget === card) view.set(current => ({ ...current, observationError: error.message })) })
+        .catch(error => {
+          if (!stopped && view.getSnapshot().roleTarget === card && !clearRevokedRead(error)) {
+            view.set(current => ({ ...current, observationError: error.message }))
+          }
+        })
     },
     openSettings(settingsPage = 'overview', { nativeModels = false, trigger = document.activeElement, modelGuide = false } = {}) {
       const state = view.getSnapshot()
@@ -2470,7 +2553,8 @@ export function applyProduct(ctx) {
     const roleCards = projectRoleCards({ observations: state.roleObservations, works: state.works,
       workerMembers: state.workerMembers })
     const selectedId = state.roleTarget?.id ?? roleCardIdForObservation(state.selectedObservation)
-    return h(RoleCards, { ...roleCards, wide, selectedId,
+    return h(RoleCards, { ...roleCards, key: conversationEpoch, wide, selectedId, call: productCall,
+      instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main',
       onOpen: card => shellActions.openRoleCard(card) })
   }
   function RoleConversationView() {
@@ -2483,6 +2567,7 @@ export function applyProduct(ctx) {
     }, [card, first?.workBriefId])
     if (!card) return null
     return h(RoleConversation, { key: `${card.id}:${card.workBriefId ?? ''}:${state.observationGeneration ?? ''}`, card,
+      call: productCall, instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main',
       observation: state.observation, overview, loading: state.observationLoading, error: state.observationError,
       onBrief: item => shellActions.openRoleCard({ ...item, role: 'router', id: 'router' }),
       onGeneration: generation => {
@@ -2519,7 +2604,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, 'main')]
   if (!nativeSession) conversationSteps.push(() => register('main.conversation', ProductSurface))
   else {
     conversationSteps.push(() => installMainCells(ctx), () => register('conversation.header.leading', NativeMainActions))

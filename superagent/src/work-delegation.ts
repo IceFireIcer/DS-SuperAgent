@@ -1,3 +1,5 @@
+import type { WorkspaceSnapshot } from './product-workspaces.js'
+import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type PathGrant, type RecordKind, type Work } from './model.js'
@@ -59,6 +61,7 @@ export interface MainWorkBrief {
   requestedItems?: MainWorkIntent[]
   sourceEventId?: string
   evidence: { kind: 'main-message'; id: string }
+  workspace?: WorkspaceSnapshot
   environmentId?: string
   pathGrants?: PathGrant[]
   target: ExecutionTarget
@@ -154,6 +157,7 @@ export interface MainWorkCardBrief extends MainWorkIntent {
   position: number
   mainMessageId: string
   configurationRevision?: number
+  workspace?: WorkspaceSnapshot
   environmentId?: string
   pathGrants?: PathGrant[]
   target: ExecutionTarget
@@ -215,6 +219,7 @@ export interface MainWorkRequest {
   constraints?: string
   acceptanceCriteria?: string
   configurationRevision: number
+  workspace?: WorkspaceSnapshot
   environmentId?: string
   pathGrants?: PathGrant[]
   target?: ExecutionTarget
@@ -376,6 +381,14 @@ export interface WorkRouterBinding {
   handoff?: WorkRouterHandoff
 }
 
+export function routerEvidence(storage: Storage, instanceId: string, binding: WorkRouterBinding) {
+  return new ContextEvidence(storage, instanceId).bind({ role: 'router', sessionId: binding.sessionId,
+    generation: binding.generation }, async tx => {
+    const state = await tx.get<WorkRouterSessionState>('work-router-state', binding.routerSessionId)
+    return state?.sessionId === binding.sessionId && state.generation === binding.generation && !state.pendingHandoffId
+  })
+}
+
 export interface MainAttentionAnswerFact {
   version: 1
   id: string
@@ -464,7 +477,11 @@ export interface WorkDelegationOptions {
   now?: () => number
   createTicket(brief: MainWorkBrief, item: MainWorkItem, binding?: WorkRouterBinding): Promise<{ ticketId: string }>
   readTicket(ticketId: string): Promise<MainWorkTicketSnapshot>
-  routerProfile(): Promise<RoleConfigView>
+  routerMemory?(binding: WorkRouterBinding, workBriefId: string): NativeTool[]
+  routerProfile(brief?: MainWorkBrief, phase?: import('./router-capabilities.js').RouterCapabilityPhase,
+    binding?: WorkRouterBinding, ticketId?: string, workItemId?: string): Promise<RoleConfigView & {
+      injectedSkills?: readonly string[]; revalidate?: () => Promise<void>; revalidateIn?: (tx: AsyncTx) => Promise<void>
+    }>
   recordRouterUse(sessionId: string, config: RoleConfigView): Promise<void>
   notifyMain(notification: MainWorkNotification, signal: AbortSignal, isCurrent: (transaction?: AsyncTx) => Promise<boolean>): Promise<void>
   notifyMainSource(handoff: MainSourceHandoff, signal: AbortSignal): Promise<void>
@@ -864,8 +881,9 @@ export class WorkDelegation {
     })
   }
 
-  private async acknowledgeRouterInput(turn: WorkRouterTurn, factId: string) {
+  private async acknowledgeRouterInput(turn: WorkRouterTurn, factId: string, revalidateIn?: (tx: AsyncTx) => Promise<void>) {
     await this.options.storage.transaction(this.options.instanceId, async transaction => {
+      await revalidateIn?.(transaction)
       const brief = await transaction.get<MainWorkBrief>('work-brief', turn.workBriefId)
       if (!brief) throw new CoreError('INCOMPLETE_STATE', 'The Router answer owner brief is missing.')
       await this.assertRouterGeneration(transaction, { routerSessionId: brief.routerSessionId,
@@ -901,7 +919,7 @@ export class WorkDelegation {
 
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
-      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'environmentId', 'pathGrants', 'target', 'capabilities',
+      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'pathGrants', 'target', 'capabilities',
       'resources', 'images', 'attachments', 'attachmentClientId'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A Main delegation accepts only its source and independent work items.')
     }
@@ -1029,7 +1047,7 @@ export class WorkDelegation {
         request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, requestedItems,
         environmentId ?? null, target, capabilities, request.configurationRevision, request.sourceHandoffId ?? null, resources ?? [], images ?? [],
         ...(attachments ? [attachments] : []), ...(request.attachmentClientId ? [request.attachmentClientId] : []),
-        ...(pathGrants?.length ? [pathGrants] : [])]
+        ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : [])]
       const fingerprint = createHash('sha256').update(canonicalJson(['main-work-brief-v3', ...briefInput])).digest('hex')
       if (existing) {
         if (existing.fingerprint !== fingerprint) {
@@ -1044,7 +1062,7 @@ export class WorkDelegation {
             request.mainId, request.mainSessionId, request.routerSessionId, request.mainMessageId,
             originalUserText.trim(), formerItems, environmentId, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
-          if (requestedItems.length !== 1 || oldBrief?.attachments
+          if (request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
             throw new CoreError('IDENTITY_CONFLICT', 'This Main delegation identity was already used for different work.')
@@ -1090,6 +1108,7 @@ export class WorkDelegation {
         authorization: { kind: 'authorized-main-actor', sourceInstanceId: this.options.source.sourceInstanceId, actorId: this.options.source.actorId },
         goal, constraints, acceptanceCriteria, requestedItems, sourceEventId: `main-work-source:${id}`,
         evidence: { kind: 'main-message', id: request.mainMessageId }, target, ...(capabilities.length ? { capabilities } : {}),
+        ...(request.workspace ? { workspace: structuredClone(request.workspace) } : {}),
         ...(environmentId ? { environmentId } : {}), ...(pathGrants?.length ? { pathGrants } : {}),
         configurationRevision: request.configurationRevision, ...(sourceHandoff ? { sourceHandoffId: sourceHandoff.id } : {}), createdAt: this.now() }
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, status: 'routing',
@@ -1123,13 +1142,13 @@ export class WorkDelegation {
       return
     }
 
-    const config = await this.options.routerProfile()
     const routerBrief = { ...brief,
       ...(brief.attachments?.length ? { attachments: brief.attachments.map(({ id, asset, image }) => ({
         id, name: asset.name, kind: image ? 'image' : 'file',
       })) } : {}),
     }
     let routerBinding: WorkRouterBinding | undefined
+    let validatePlan: ((tx: AsyncTx) => Promise<void>) | undefined
     const tool: NativeTool = {
       name: 'establish_work_plan',
       description: 'Establish each missing Ticket for this authorized WorkBrief. Each item gets a durable Engine identity, Mandate, acceptance criteria and delivery. Repeating the same plan reuses it. A different plan for this brief is a target conflict.',
@@ -1149,7 +1168,7 @@ export class WorkDelegation {
       execute: async (args, callSignal) => {
         callSignal.throwIfAborted()
         if (!routerBinding) throw new CoreError('STALE_ROUTER', 'The Router turn has no active generation binding.')
-        const decision = await this.persistSplit(brief, workIntents(args.items, 'Router work item'), routerBinding)
+        const decision = await this.persistSplit(brief, workIntents(args.items, 'Router work item'), routerBinding, validatePlan)
         await this.establishPlan(decision.brief, decision.items, callSignal, routerBinding)
         return JSON.stringify(await this.plan(brief.mainId, brief.id))
       },
@@ -1177,21 +1196,29 @@ export class WorkDelegation {
         ? 'Continue the existing Router plan for this accepted WorkBrief. The previous Router turn has no durable plan receipt. Keep the original request unchanged and call establish_work_plan once to persist only the missing plan.'
         : brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
           : 'Decide the independent work items for this versioned Main WorkBrief.'
+      const config = await this.options.routerProfile(brief, 'planning', binding)
       const attempt = await this.startRouterTurn(brief, 'route', config.revision, binding, undefined, undefined, config.roles.router)
       routerBinding = binding
+      validatePlan = config.revalidateIn
       let result: Awaited<ReturnType<NativeSessions['run']>>
       let handoffReason: WorkRouterHandoff['reason'] | undefined
       try {
         result = await this.options.sessions.run({ sessionId: binding.sessionId, role: 'router', signal,
           stepBudget: routerStepBudget,
+          checkpoint: { facts: { originalGoal: brief.goal, constraints: [brief.constraints],
+            permissions: [brief.target ?? 'local-only'], acceptanceCriteria: [brief.acceptanceCriteria] } },
+          phase: 'planning', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
+          ...(binding.workBriefId ? { usageScope: { workBriefId: binding.workBriefId } } : {}),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
             await this.options.recordRouterUse(binding.sessionId, config)
           },
+          ...(config.revalidate ? { revalidate: config.revalidate } : {}),
+          ...(config.injectedSkills ? { injectedSkills: config.injectedSkills } : {}),
           profile: structuredClone(config.roles.router),
           text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
-          tools: [tool] })
+          tools: [tool, ...this.options.routerMemory?.(binding, brief.id) ?? []] })
         handoffReason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
         await this.finishRouterTurn(attempt, { ...result, status: 'completed', ...(handoffReason ? { handoffReason } : {}) })
       } catch (error) {
@@ -1297,7 +1324,7 @@ export class WorkDelegation {
         }
         return { type: 'success' }
       } catch (error) {
-        if (error instanceof CoreError && error.code === 'MAIN_BUSY') return { type: 'defer', reason: error.message }
+        if (error instanceof CoreError && ['MAIN_BUSY', 'EXECUTION_PAUSED'].includes(error.code)) return { type: 'defer', reason: error.message }
         if (error instanceof CoreError && error.code === 'SOURCE_STOPPED' && effect.payload.type === 'proactive-work') return { type: 'defer', reason: error.message }
         if (error instanceof CoreError && error.code === 'MAIN_SOURCE_ROLLOVER') return { type: 'transient', reason: error.message }
         if (error instanceof CoreError && (error.code === 'MAIN_UPDATE_FAILED' || error.code === 'MAIN_SOURCE_FAILED')) {
@@ -1335,9 +1362,9 @@ export class WorkDelegation {
     const brief = await this.options.storage.transaction(this.options.instanceId,
       tx => tx.get<MainWorkBrief>('work-brief', fact.workBriefId))
     if (!brief || brief.instanceId !== this.options.instanceId) throw new CoreError('NOT_FOUND', 'The Attention answer Router brief is missing.')
-    const config = await this.options.routerProfile()
     for (let handoffs = 0; handoffs <= 3; handoffs++) {
       const binding = await this.routerBinding(brief.routerSessionId, brief.id)
+      const config = await this.options.routerProfile(brief, 'answer', binding, fact.ticketId, fact.workItemId)
       const previousAttempt = await this.latestRouterTurn(brief.id, 'update')
       if (previousAttempt?.sourceFactId === fact.id && previousAttempt.sessionId === binding.sessionId
         && previousAttempt.generation === binding.generation && previousAttempt.handoffReason) {
@@ -1355,7 +1382,11 @@ export class WorkDelegation {
       let handoffReason: WorkRouterHandoff['reason'] | undefined
       try {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
+          ...(config.revalidate ? { revalidate: config.revalidate } : {}),
+          ...(config.injectedSkills ? { injectedSkills: config.injectedSkills } : {}),
           profile: structuredClone(config.roles.router), stepBudget: 2,
+          phase: 'answer', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
+          ...(binding.workBriefId ? { usageScope: { workBriefId: binding.workBriefId } } : {}),
           ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
@@ -1366,7 +1397,7 @@ export class WorkDelegation {
             : `Record this authorized human answer as a durable Router fact. Do not alter the user's choice.\n${JSON.stringify(fact)}`}`,
           tools: [{ name: 'acknowledge_attention_answer', description: 'Acknowledge the supplied authorized Attention answer fact.',
             parameters: {}, execute: async () => {
-              await this.acknowledgeRouterInput(attempt, fact.id)
+              await this.acknowledgeRouterInput(attempt, fact.id, config.revalidateIn)
               acknowledged = true
               return 'Attention answer fact acknowledged.'
             } }] })
@@ -1389,7 +1420,8 @@ export class WorkDelegation {
     throw new CoreError('ROUTER_CONTEXT_EXHAUSTED', 'The Router could not consume an authorized answer after three bounded context handoffs.')
   }
 
-  private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding) {
+  private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding,
+    revalidateIn?: (tx: AsyncTx) => Promise<void>) {
     if (brief.attachments?.length && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
       throw new CoreError('ATTACHMENT_SCOPE_AMBIGUOUS', 'Router must confirm each Main-authorized work item and its exact attachment IDs.')
     }
@@ -1400,6 +1432,7 @@ export class WorkDelegation {
     const fingerprint = createHash('sha256').update(canonicalJson(['main-work-split-v1', brief.id, sourceEventId, suggestions])).digest('hex')
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       await this.assertRouterGeneration(tx, binding)
+      await revalidateIn?.(tx)
       const prior = await tx.get<MainWorkSplit>('work-split', brief.id)
       const persistedSourceEventId = prior?.sourceEventId ?? sourceEventId
       const normalizedBrief: MainWorkBrief = brief.sourceEventId === persistedSourceEventId ? brief
@@ -1466,7 +1499,7 @@ export class WorkDelegation {
       }
       ticket = await this.options.createTicket(brief, item, binding)
     } catch (error) {
-      if (error instanceof CoreError && ['COMMIT_UNKNOWN', 'STORAGE_UNAVAILABLE', 'HOST_LEASE_LOST', 'STALE_ROUTER'].includes(error.code)) throw error
+      if (error instanceof CoreError && ['COMMIT_UNKNOWN', 'STORAGE_UNAVAILABLE', 'HOST_LEASE_LOST', 'STALE_ROUTER', 'EXECUTION_PAUSED'].includes(error.code)) throw error
       const reason = error instanceof CoreError ? error.code : 'WORK_REJECTED'
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'rejected', reason,
         nextStep: 'No Ticket was established for this item. Resolve the stated blocker before a new decision.', createdAt: this.now() }
@@ -1590,17 +1623,21 @@ export class WorkDelegation {
     if (receipt.status !== 'accepted' || receipt.ticketId !== ticketId) receipt = await this.acceptItem(source.brief, source.item, ticketId)
     const updateId = this.updateId(source.brief.id, source.item.id, receipt, outcome, followUps)
     if (await this.options.storage.transaction(this.options.instanceId, tx => tx.get('work-update', updateId))) return
-    const config = await this.options.routerProfile()
     let recorded = false
     for (let handoffs = 0; handoffs <= 3 && !recorded; handoffs++) {
       const binding = await this.routerBinding(source.brief.routerSessionId, source.brief.id)
+      const config = await this.options.routerProfile(source.brief, 'delivery', binding, ticketId, source.item.id)
       const attempt = await this.startRouterTurn(source.brief, 'update', config.revision, binding, undefined, undefined, config.roles.router)
       let result: Awaited<ReturnType<NativeSessions['run']>>
       let handoffReason: WorkRouterHandoff['reason'] | undefined
       try {
         result = await this.options.sessions.run({ role: 'router', sessionId: binding.sessionId, signal,
+          ...(config.revalidate ? { revalidate: config.revalidate } : {}),
+          ...(config.injectedSkills ? { injectedSkills: config.injectedSkills } : {}),
           profile: structuredClone(config.roles.router),
           stepBudget: routerStepBudget,
+          phase: 'delivery', evidence: routerEvidence(this.options.storage, this.options.instanceId, binding),
+          ...(binding.workBriefId ? { usageScope: { workBriefId: binding.workBriefId } } : {}),
           onBeforeModel: async () => {
             await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
             await this.options.recordRouterUse(binding.sessionId, config)
@@ -1609,7 +1646,7 @@ export class WorkDelegation {
             workBriefId: source.brief.id, workItemId: source.item.id, receipt, outcome, followUps,
           })}`,
           tools: [{ name: 'record_work_update', description: 'Record the supplied work status and evidence exactly and notify Main once.', parameters: {},
-            execute: async () => { await this.publishUpdate(source.brief, source.item, receipt, outcome, followUps, binding); recorded = true; return 'The bounded work update is queued for Main.' } }] })
+            execute: async () => { await this.publishUpdate(source.brief, source.item, receipt, outcome, followUps, binding, config.revalidateIn); recorded = true; return 'The bounded work update is queued for Main.' } }] })
         handoffReason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
         await this.finishRouterTurn(attempt, { ...result, status: recorded ? 'completed' : 'failed',
           ...(handoffReason ? { handoffReason } : {}) })
@@ -1628,8 +1665,8 @@ export class WorkDelegation {
     followUps: MainWorkFollowUpView[] = []) {
     const { updatedAt: _time, ...facts } = outcome ?? {}
     const followUpFacts = followUps.map(followUp => ({ id: followUp.id, status: followUp.status,
-      persisted: followUp.persisted, adopted: followUp.adopted, delivery: followUp.delivery?.outcome,
-      ownership: followUp.ownership?.state, reason: followUp.ownership?.reason ?? followUp.blockedReason }))
+      persisted: followUp.persisted, adopted: followUp.adopted, delivery: followUp.delivery?.outcome ?? null,
+      ownership: followUp.ownership?.state ?? null, reason: followUp.ownership?.reason ?? followUp.blockedReason ?? null }))
     return createHash('sha256').update(canonicalJson([workBriefId, workItemId, receipt, facts, followUpFacts])).digest('hex')
   }
 
@@ -1699,9 +1736,10 @@ export class WorkDelegation {
   }
 
   private async publishUpdate(brief: MainWorkBrief, item: MainWorkItem, receipt: MainWorkReceipt, outcome?: MainWorkOutcome,
-    followUps: MainWorkFollowUpView[] = [], binding?: WorkRouterBinding) {
+    followUps: MainWorkFollowUpView[] = [], binding?: WorkRouterBinding, revalidateIn?: (tx: AsyncTx) => Promise<void>) {
     return commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       if (binding) await this.assertRouterGeneration(tx, binding)
+      await revalidateIn?.(tx)
       const id = this.updateId(brief.id, item.id, receipt, outcome, followUps)
       if (await tx.get('work-update', id)) return
       if (!outcome && !followUps.length && await tx.get('work-update-head', item.id)) return
@@ -2178,7 +2216,8 @@ export class WorkDelegation {
       ...(brief.capabilities ? { capabilities: [...brief.capabilities] } : {}),
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants) } : {}),
       ...(brief.environmentId ? { environmentId: brief.environmentId } : {}),
-      ...(brief.environmentId && this.options.environmentRoot?.(brief.environmentId)
+      ...(brief.workspace ? { workspace: structuredClone(brief.workspace), directory: brief.workspace.directory }
+        : brief.environmentId && this.options.environmentRoot?.(brief.environmentId)
         ? { directory: this.options.environmentRoot(brief.environmentId)! } : {}),
       createdAt: brief.createdAt }
     const projection = await this.options.storage.transaction(this.options.instanceId, async tx => ({

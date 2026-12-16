@@ -13,7 +13,7 @@ async function fixture(t, channel, effects = {}, versioned = false, sourceInstan
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   t.after(async () => { await storage.close(); await rm(directory, { recursive: true, force: true }) })
   const engine = new core.Engine(storage, 'private', {
-    sourceInstanceId, actorId: 'user', allowedActorIds: ['user'],
+    sourceInstanceId, actorId: 'user', allowedActorIds: versioned ? ['user', 'alice'] : ['user'],
     ...(versioned ? { allowedThreadIds: ['room'], versionOrder: 'sequence' } : {}),
   }, effects, undefined, [], {}, {}, {}, { channel })
   return { engine, storage, directory }

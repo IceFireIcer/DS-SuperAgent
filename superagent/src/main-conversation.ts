@@ -1,3 +1,5 @@
+import type { WorkspaceSnapshot, WorkspaceSelection } from './product-workspaces.js'
+import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AdmittedPromptContentPart, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -71,6 +73,7 @@ interface MainCommand {
   text?: string
   inputDigest?: string
   environmentId?: string | null
+  workspace?: WorkspaceSnapshot
   target?: ExecutionTarget
   content?: AdmittedPromptContentPart[]
   assets?: EnvironmentAssetReference[]
@@ -144,7 +147,7 @@ export interface MainHealth {
   errorMessage?: string
 }
 export interface MainAddress { instanceId: string; conversationId?: string }
-export interface MainSend extends MainAddress { commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string;
+export interface MainSend extends MainAddress { workspaceId?: string; projectId?: string; commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string;
   attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
@@ -350,14 +353,17 @@ export class MainConversation {
   private allocatedSessionId: string | undefined
   constructor(private readonly baseStorage: Storage, private readonly instanceId: string, private readonly source: DesktopSource,
     private readonly sessions?: NativeSessions,
-    private readonly prepare?: (sessionId: string) => Promise<{ profile: RoleProfile; revision: number }>,
+    private readonly prepare?: (sessionId: string, workspace?: WorkspaceSnapshot) => Promise<{
+      profile: RoleProfile; revision: number; injectedSkills?: readonly string[]; revalidate?: () => Promise<void>
+    }>,
     private readonly work?: () => WorkDelegation | undefined,
     private readonly defaultEnvironment?: (transaction: AsyncTx) => Promise<string | undefined>,
     private readonly attachments?: ProductAttachments,
-    private readonly memoryTools: (binding: MainBinding) => NativeTool[] = () => [],
+    private readonly memoryTools: (binding: MainBinding, messageId?: string) => NativeTool[] = () => [],
     private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>,
     private readonly conversationId = 'main',
-    private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>) {
+    private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>,
+    private readonly resolveWorkspace?: (tx: AsyncTx, selection: WorkspaceSelection) => Promise<WorkspaceSnapshot>) {
     this.storage = conversationId === 'main' ? baseStorage : scopedMainStorage(baseStorage, conversationId)
   }
 
@@ -366,7 +372,7 @@ export class MainConversation {
     if (conversationId === this.conversationId) return this
     return new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
       this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId,
-      this.allocateSessionId)
+      this.allocateSessionId, this.resolveWorkspace)
   }
 
   private authorize(request: MainAddress) {
@@ -375,6 +381,15 @@ export class MainConversation {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Main conversation is outside the authorized Instance.')
     }
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The Main conversation is closed.')
+  }
+
+  private mainEvidence(binding: MainBinding) {
+    return new ContextEvidence(this.storage, this.instanceId).bind({ role: 'main', sessionId: binding.mainSessionId,
+      generation: binding.generation }, async tx => {
+      const current = await tx.get<MainState>('main-state', 'main')
+      return current?.mainId === binding.mainId && current.mainSessionId === binding.mainSessionId
+        && current.generation === binding.generation
+    })
   }
 
   private async state(tx: AsyncTx): Promise<MainState> {
@@ -518,6 +533,11 @@ export class MainConversation {
       if (pageCount === 9) throw new CoreError('MAIN_ROLLOVER_BUDGET', 'Main rollover history exceeds its 1000-record budget.')
     }
     return latest
+  }
+
+  async sourceDestination(request: MainAddress) {
+    this.authorize(request)
+    return commandTransaction(this.storage, this.instanceId, async tx => (await this.state(tx)).mainId)
   }
 
   async open(request: MainAddress): Promise<MainBinding> {
@@ -837,6 +857,13 @@ export class MainConversation {
     if (request.clientId !== undefined) identifier(request.clientId, 'clientId')
     if (request.nativeRequestId !== undefined) identifier(request.nativeRequestId, 'nativeRequestId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
+    if (request.workspaceId !== undefined || request.projectId !== undefined) {
+      identifier(request.workspaceId, 'workspaceId')
+      if (request.projectId !== undefined) identifier(request.projectId, 'projectId')
+      if (request.clientId || !this.resolveWorkspace || !request.environmentId || request.target === 'auto') {
+        throw new CoreError('ENVIRONMENT_DENIED', 'Choose a specific authorized project target in the local product window.')
+      }
+    }
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
@@ -856,6 +883,7 @@ export class MainConversation {
       ...(request.target === undefined ? [] : [request.target]),
       ...(request.clientId === undefined ? [] : [request.clientId]),
       ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
+      ...(request.workspaceId ? [{ workspaceId: request.workspaceId, projectId: request.projectId ?? null }] : []),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
     const accepted = await commandTransaction(this.storage, this.instanceId, async tx => {
       await authorize?.(tx)
@@ -872,7 +900,10 @@ export class MainConversation {
       const state = await this.state(tx)
       const sequence = state.sequence + 1
       const messageId = `main-input-${randomUUID()}`
-      const target = request.target ?? 'local-only'
+      const workspace = request.workspaceId ? await this.resolveWorkspace!(tx, { workspaceId: request.workspaceId,
+        ...(request.projectId ? { projectId: request.projectId } : {}), environmentId: request.environmentId! }) : undefined
+      const target = request.target ?? workspace?.target ?? 'local-only'
+      if (workspace && target !== workspace.target) throw new CoreError('ENVIRONMENT_DENIED', 'The selected project target changed.')
       const environmentId = request.environmentId
         ?? (target === 'local-only' ? await this.defaultEnvironment?.(tx) ?? null : null)
       const references = request.attachments?.length ? await this.attachments?.resolve(tx, { instanceId: this.instanceId,
@@ -886,7 +917,7 @@ export class MainConversation {
         ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } as const } : {}) })
       const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text,
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
-        environmentId, target,
+        environmentId, target, ...(workspace ? { workspace } : {}),
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
@@ -1117,7 +1148,7 @@ export class MainConversation {
         environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
     }
     return [
-      ...this.memoryTools(binding),
+      ...this.memoryTools(binding, command.messageId),
       { name: 'delegate_work', description: 'Create one durable WorkBrief for one to four independent items on the execution target selected by the user. Give every item a clear goal, strict constraints and observable acceptance criteria. When attachments are present, assign their exact IDs to each item with attachmentIds; an item without attachments uses an empty array. Set capabilities to browser, mcp or office when the request requires one. Use pathGrants only for exact absolute paths and operations the user explicitly authorized for this task; never infer or expand them, and ask before adding access that the user has not granted. The Router cannot expand these grants. The Router decides and establishes the Tickets; this tool does not mean any Worker started or completed.'
           + (command.attachmentIds?.length ? ` Available attachments: ${JSON.stringify(command.attachmentIds.map((id, index) => ({ id, name: command.assets?.[index]?.name ?? '' })))}.` : ''),
         parameters: delegationParameters,
@@ -1155,6 +1186,7 @@ export class MainConversation {
             ...(items ? { items } : { goal: args.goal ?? '', constraints: args.constraints ?? '', acceptanceCriteria: args.acceptanceCriteria ?? '' }),
             configurationRevision, target, ...(capabilities?.length ? { capabilities } : {}),
             ...(args.pathGrants === undefined ? {} : { pathGrants: args.pathGrants }),
+            ...(command.workspace ? { workspace: command.workspace } : {}),
             ...(command.environmentId ? { environmentId: command.environmentId } : {}) })
           return JSON.stringify(await work.query(binding.mainId, { workBriefId: brief.id }))
         } },
@@ -1409,12 +1441,16 @@ export class MainConversation {
               ...(handoff.attachments ? { attachments: handoff.attachments.map(({ id, name, kind }) => ({ id, name, kind })) } : {}),
             })}`
         const result = await this.sessions!.run({ role: 'main', sessionId: prepared.sessionId, messageId: prepared.turnMessageId, signal,
+          usageScope: { lane: 'background' },
+          ...(!fromIm ? { evidence: this.mainEvidence(binding) } : {}), phase: 'source',
           timeoutMs: 15_000, requireExisting: !fromIm && prepared.sessionGeneration > 0,
           onForkPrepared: prepareFork,
           text: prompt,
           ...(sourceContent ? { content: [{ type: 'text' as const, text: prompt }, ...sourceContent.content],
             onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => this.sourceAttachments(tx, handoff)) } } : {}),
           tools: [this.sourceTool(binding, handoff, prepared.messageId, configured?.revision ?? 1), ...(fromIm ? [] : this.memoryTools(binding))],
+          ...(configured?.revalidate ? { revalidate: configured.revalidate } : {}),
+          ...(configured?.injectedSkills ? { injectedSkills: configured.injectedSkills } : {}),
           ...(configured ? { profile: configured.profile } : {}) })
         if (result.forkedSessionId) {
           if (!rolloverPrepared) await prepareFork(result.forkedSessionId, result.turnEndSeq)
@@ -1527,6 +1563,8 @@ export class MainConversation {
           ...(command.clientId ? { clientId: command.clientId } : {}),
           environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
       }
+      // Once the turn is visible as running, a settings save must apply only to later turns.
+      const prepared = await this.prepare?.(current.mainSessionId, command.workspace)
       await this.updateCommand(key, 'running', undefined, { attempts, run: { attempts, messageId, sessionId: current.mainSessionId,
         generation: state.generation, startedAt: Date.now() } })
       this.turnControllers.set(key, controller)
@@ -1536,9 +1574,9 @@ export class MainConversation {
       // An adopted Session may still be finishing an ordinary DSH turn that began before this
       // conversation became a product Main. Let it settle so two writers never share the Session.
       await this.sessions!.pendingTurn?.(current.mainSessionId)
-      const prepared = await this.prepare?.(current.mainSessionId)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
-        requireExisting: current.generation > 0,
+        ...(command.workspace ? { usageScope: { workspaceId: command.workspace.workspaceId, projectId: command.workspace.projectId } } : {}),
+        evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: current.generation > 0,
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
         ...(!priorDelivery.found && command.nativeRequestId ? { source: {
           kind: 'user' as const, rpcId: command.nativeRequestId as SessionRequestId,
@@ -1548,6 +1586,8 @@ export class MainConversation {
             actorId: this.source.actorId, ...(command.clientId ? { clientId: command.clientId } : {}),
             environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
         } } : {}),
+        ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
+        ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
         tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
         onForkPrepared: async (childSessionId, throughSeq) => { await this.rollover(key, current, childSessionId, throughSeq) },
         ...(prepared ? { profile: prepared.profile } : {}) })
@@ -1735,9 +1775,13 @@ export class MainConversation {
               workBriefId: notification.update.workBriefId, summary: notification.update.summary }),
           }
           const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: binding.generation > 0,
+            usageScope: { workBriefId: notification.update.workBriefId },
+            evidence: this.mainEvidence(binding), phase: 'delivery',
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
+            ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
+            ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
             ...(prepared ? { profile: prepared.profile } : {}) })
           forkedSessionId = result.forkedSessionId
           inheritedThroughSeq = result.turnEndSeq

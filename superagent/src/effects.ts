@@ -20,13 +20,20 @@ export interface Effect extends EffectRequest {
   owner?: string
 }
 export interface EffectGate {
+  hold?(transaction: AsyncTx, effect: Effect): Promise<boolean>
   paused(transaction: AsyncTx): Promise<boolean>
 }
 export interface EffectReceipt { id: string; generation: string; state: 'pending' | 'done' | 'failed' | 'unknown' | 'superseded'; delivery?: 'pending' | 'sent' | 'dropped' | 'unknown'; transient?: boolean; reason?: string; attempts?: number }
 export type EffectResult = { type: 'success' } | { type: 'transient' | 'permanent' | 'unknown' | 'defer' | 'not-applied'; reason: string }
+export interface EffectContext {
+  idempotencyKey: string
+  signal: AbortSignal
+  /** Look up the original receipt without issuing or scheduling another external write. */
+  inspectOnly?: boolean
+}
 export interface EffectHandler {
-  execute(effect: Effect, context: { idempotencyKey: string; signal: AbortSignal }): Promise<EffectResult>
-  reconcile?(effect: Effect, context: { idempotencyKey: string; signal: AbortSignal }): Promise<EffectResult>
+  execute(effect: Effect, context: EffectContext): Promise<EffectResult>
+  reconcile?(effect: Effect, context: EffectContext): Promise<EffectResult>
   batch?: {
     maxSize: number
     key?(transaction: AsyncTx, effect: Effect): Promise<string | undefined>
@@ -266,15 +273,19 @@ export class Effects {
   }
 
   /** Reconcile one unknown external outcome under its original Effect identity and idempotency key. */
-  async reconcile(id: string, generation: string, options: { allowPending?: boolean } = {}): Promise<boolean> {
+  async reconcile(id: string, generation: string, options: { allowPending?: boolean; inspectOnly?: boolean } = {}): Promise<boolean> {
     identifier(id, 'effect ID')
     identifier(generation, 'effect generation')
+    const inspectOnly = options.inspectOnly === true
+    const allowPending = !inspectOnly && options.allowPending === true
+    const matches = (effect: Effect) => effect.id === id && effect.generation === generation
+      && (!inspectOnly || effect.stream === 'outbox')
+      && (effect.state === 'unknown' || allowPending && effect.state === 'pending' && effect.attempts > 0)
     let queueKey: string | undefined
     let cursor: string | undefined
     for (let pageCount = 0; pageCount < 10 && queueKey === undefined; pageCount++) {
       const page = await this.list(cursor)
-      const match = page.items.find(effect => effect.id === id && effect.generation === generation
-        && (effect.state === 'unknown' || options.allowPending && effect.state === 'pending' && effect.attempts > 0))
+      const match = page.items.find(matches)
       if (match) queueKey = match.queueKey
       else if (page.cursor === undefined) break
       else cursor = page.cursor
@@ -282,17 +293,12 @@ export class Effects {
     if (queueKey === undefined) return false
     const claimed = await this.storage.transaction(this.instanceId, async transaction => {
       const current = await transaction.get<Effect>('effect', queueKey!)
-      if (!current || current.id !== id || current.generation !== generation
-        || (current.state !== 'unknown' && !(options.allowPending && current.state === 'pending' && current.attempts > 0))) return undefined
-      if (current.availableAt > this.now()) {
-        current.availableAt = this.now()
-        await transaction.replace('effect', queueKey!, current)
-      }
-      return this.claim(transaction, queueKey!)
+      if (!current || !matches(current)) return undefined
+      return this.claim(transaction, queueKey!, undefined, inspectOnly ? 'inspect' : 'manual')
     })
     if (!claimed || claimed.id !== id || claimed.generation !== generation) return false
-    const result = await this.invoke(claimed)
-    await this.settle(claimed, result)
+    const result = await this.invoke(claimed, inspectOnly)
+    await this.settle(claimed, result, inspectOnly)
     return (await this.receipt(id, generation))?.state === 'done'
   }
 
@@ -326,15 +332,20 @@ export class Effects {
     throw new CoreError('QUEUE_FULL', 'The ordered lane check exceeded the durable queue budget.')
   }
 
-  private async claim(transaction: AsyncTx, queueKey: string, batchKeys = new Set<string>()): Promise<Effect | undefined> {
-    if (this.paused || await this.gate?.paused(transaction)) return undefined
+  private async claim(transaction: AsyncTx, queueKey: string, batchKeys = new Set<string>(),
+    mode: 'scheduled' | 'manual' | 'inspect' = 'scheduled'): Promise<Effect | undefined> {
+    if (this.stopped || this.paused || await this.gate?.paused(transaction)) return undefined
     const effect = await transaction.get<Effect>('effect', queueKey)
-    if (!effect || effect.state === 'failed' || effect.availableAt > this.now()) return undefined
+    if (!effect || effect.state === 'failed' || mode === 'scheduled' && effect.availableAt > this.now()) return undefined
+    // Manual checks may bypass backoff, but an in-flight lookup still owns its lease.
+    if (effect.leaseUntil !== undefined && effect.leaseUntil > this.now()) return undefined
+    const inspectOnly = mode === 'inspect'
+    if (inspectOnly && (effect.state !== 'unknown' || effect.stream !== 'outbox' || !this.handlers.outbox?.reconcile)) return undefined
     if (effect.owner && effect.owner !== this.owner) return undefined
     if (!effect.owner && !this.claimUnowned) return undefined
     if (!this.handlers[effect.stream]) return undefined
+    if (effect.state === 'pending' && await this.gate?.hold?.(transaction, effect)) return undefined
     if (await this.hasEarlier(transaction, effect, batchKeys)) return undefined
-    if (effect.state === 'running' && effect.leaseUntil! > this.now()) return undefined
     const recovering = effect.state === 'running' || effect.state === 'unknown'
     if (recovering && !this.handlers[effect.stream]?.reconcile) {
       effect.state = 'unknown'
@@ -343,7 +354,8 @@ export class Effects {
       await this.writeReceipt(transaction, effect, 'unknown', effect.reason)
       return undefined
     }
-    if ((!recovering && effect.attempts >= this.maxAttempts) || (recovering && (effect.reconcileAttempts ?? 0) >= this.maxAttempts)) {
+    const attempts = recovering ? effect.reconcileAttempts ?? 0 : effect.attempts
+    if (!inspectOnly && attempts >= this.maxAttempts) {
       effect.state = recovering ? 'unknown' : 'failed'
       effect.reason = 'The effect attempt budget was exhausted.'
       await transaction.replace('effect', queueKey, effect)
@@ -351,11 +363,13 @@ export class Effects {
       return undefined
     }
     effect.state = recovering ? 'unknown' : 'running'
-    effect.attempts++
-    if (recovering) effect.reconcileAttempts = (effect.reconcileAttempts ?? 0) + 1
+    if (!inspectOnly) {
+      effect.attempts++
+      if (recovering) effect.reconcileAttempts = (effect.reconcileAttempts ?? 0) + 1
+    }
     effect.token = randomUUID()
     effect.leaseUntil = this.now() + this.timeoutMs + 1000
-    effect.availableAt = effect.leaseUntil
+    if (!inspectOnly) effect.availableAt = effect.leaseUntil
     await transaction.replace('effect', queueKey, effect)
     return effect
   }
@@ -392,7 +406,7 @@ export class Effects {
     })
   }
 
-  private async settle(effect: Effect, result: EffectResult) {
+  private async settle(effect: Effect, result: EffectResult, inspectOnly = false) {
     return this.storage.transaction(this.instanceId, async transaction => {
       const current = await transaction.get<Effect>('effect', effect.queueKey)
       if (!current || current.id !== effect.id || current.generation !== effect.generation || current.token !== effect.token) return false
@@ -405,29 +419,36 @@ export class Effects {
       }
       current.reason = result.reason.slice(0, 1024)
       // A defer means "not now", not "failed": keep the attempt budget intact so a bounded wait cannot exhaust it.
-      if (result.type === 'defer') {
+      if (!inspectOnly && result.type === 'defer') {
         current.attempts = Math.max(0, current.attempts - 1)
         if (effect.state === 'unknown' && current.reconcileAttempts) current.reconcileAttempts--
       }
-      current.state = effect.state === 'unknown' && result.type !== 'not-applied' || result.type === 'unknown' ? 'unknown' : result.type === 'permanent' || current.attempts >= this.maxAttempts ? 'failed' : 'pending'
-      current.availableAt = this.now() + (result.type === 'defer' ? 0 : Math.min(60000, this.retryDelayMs * 2 ** (current.attempts - 1)))
+      // Even a negative lookup must not turn an inspection into an implicit retry.
+      const unresolved = inspectOnly || result.type === 'unknown' || (effect.state === 'unknown' && result.type !== 'not-applied')
+      const exhausted = result.type === 'permanent' || current.attempts >= this.maxAttempts
+      const state = unresolved ? 'unknown' : exhausted ? 'failed' : 'pending'
+      current.state = state
+      if (!inspectOnly) {
+        current.availableAt = this.now() + (result.type === 'defer' ? 0 : Math.min(60000, this.retryDelayMs * 2 ** (current.attempts - 1)))
+      }
       delete current.token
       delete current.leaseUntil
       await transaction.replace('effect', effect.queueKey, current)
-      await this.writeReceipt(transaction, current, current.state === 'pending' ? 'pending' : current.state, current.reason, result.type === 'transient')
-      return current.state === 'failed'
+      await this.writeReceipt(transaction, current, state, current.reason, result.type === 'transient')
+      return state === 'failed'
     })
   }
 
-  private async invoke(effect: Effect): Promise<EffectResult> {
+  private async invoke(effect: Effect, inspectOnly = false): Promise<EffectResult> {
     const handler = this.handlers[effect.stream]
-    const action = effect.state === 'unknown' ? handler?.reconcile?.bind(handler) : handler?.execute.bind(handler)
+    const action = inspectOnly || effect.state === 'unknown' ? handler?.reconcile?.bind(handler) : handler?.execute.bind(handler)
     if (!action) return { type: 'permanent', reason: 'No adapter is configured for this effect stream.' }
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const result = await Promise.race([
-        Promise.resolve().then(() => action(structuredClone(effect), { idempotencyKey: this.receiptKey(effect.id, effect.generation), signal: controller.signal })),
+        Promise.resolve().then(() => action(structuredClone(effect), { idempotencyKey: this.receiptKey(effect.id, effect.generation),
+          signal: controller.signal, ...(inspectOnly ? { inspectOnly: true } : {}) })),
         new Promise<EffectResult>(resolve => { timer = setTimeout(() => { controller.abort(); resolve({ type: 'unknown', reason: 'The adapter deadline expired; reconcile before another execution.' }) }, this.timeoutMs) }),
       ])
       if (!result || !['success', 'transient', 'permanent', 'unknown', 'defer', 'not-applied'].includes(result.type) || result.type !== 'success' && typeof result.reason !== 'string' || result.type === 'not-applied' && effect.state !== 'unknown') return { type: 'unknown', reason: 'The adapter returned an invalid outcome.' }

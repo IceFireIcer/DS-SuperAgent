@@ -3,12 +3,13 @@ import { t } from './i18n.js'
 import { BotMark } from './mark.js'
 import { roleName } from './roles.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
+import { ContextObserver, CONTEXT_OBSERVER_CSS } from './context-observations.js'
 
 const markState = card => card.role === 'router'
   ? card.status === 'routing' ? 'orbit' : 'idle'
   : workStatusMark(card.status)
 
-export function RoleCards({ active = [], history = [], selectedId = null, wide = true, onOpen }) {
+export function RoleCards({ active = [], history = [], selectedId = null, wide = true, onOpen, call, instanceId, conversationId }) {
   const cards = [...active, ...history]
   const readCardIds = useRef(null)
   if (readCardIds.current === null) readCardIds.current = new Set(cards.map(card => card.id))
@@ -16,7 +17,7 @@ export function RoleCards({ active = [], history = [], selectedId = null, wide =
   const historySelected = Boolean(history.find(card => card.id === selectedId))
   const [historyOpen, setHistoryOpen] = useState(historySelected)
   useEffect(() => { if (historySelected) setHistoryOpen(true) }, [historySelected])
-  if (!cards.length) return null
+  if (!cards.length && (!call || !instanceId)) return null
   const markRead = ids => {
     if (!ids.some(id => !readCardIds.current.has(id))) return
     for (const id of ids) readCardIds.current.add(id)
@@ -52,6 +53,7 @@ export function RoleCards({ active = [], history = [], selectedId = null, wide =
   const historyUnread = history.some(card => !readCardIds.current.has(card.id))
   return h('section', { className: 'bt-role-cards', 'aria-label': t('Execution process') },
     h('div', { className: 'bt-role-cards-head' }, t('Execution process')),
+    h(ContextObserver, { call, instanceId, conversationId, wide }),
     active.map(renderCard),
     history.length ? h('details', {
       className: 'bt-role-card-history',
@@ -67,6 +69,7 @@ export function RoleCards({ active = [], history = [], selectedId = null, wide =
 }
 
 export const ROLE_CARDS_CSS = `
+${CONTEXT_OBSERVER_CSS}
 .bt-role-cards{display:flex;flex-direction:column;gap:4px;padding:2px 8px 8px}
 .bt-role-cards-head{padding:6px 8px 2px;color:var(--bt-ink-3);font-size:11px;line-height:16px;text-transform:uppercase;letter-spacing:.04em}
 .bt-role-card{position:relative;display:flex;align-items:center;gap:8px;width:100%;min-height:48px;box-sizing:border-box;padding:6px 8px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer}

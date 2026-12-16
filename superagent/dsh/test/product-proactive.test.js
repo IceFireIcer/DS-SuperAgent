@@ -14,6 +14,7 @@ test('product settings save scoped rules and review and stop a prepared result',
   const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
     HTMLElement: globalThis.HTMLElement, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
+  dom.window.matchMedia = () => ({ matches: true })
   globalThis.window = dom.window
   globalThis.document = dom.window.document
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator })
@@ -28,6 +29,7 @@ test('product settings save scoped rules and review and stop a prepared result',
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports, require: id => id === 'react' ? React : requireHarness(id),
       window: dom.window, document: dom.window.document, crypto: globalThis.crypto, structuredClone,
+      requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
       setInterval, clearInterval, setTimeout, clearTimeout, console })
     const { ProductProactiveSettings } = module.exports
     const calls = []
@@ -78,11 +80,11 @@ test('product settings save scoped rules and review and stop a prepared result',
       const document = dom.window.document
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'New rule'))
       await change(document.querySelector('form input[maxlength="128"]'), 'Review changes')
-      await change(document.querySelector('form select[value="observe"]') ?? document.querySelectorAll('form select')[1], 'auto')
+      await click([...document.querySelectorAll('form button')].find(button => button.textContent === 'Prepare'))
       await click(document.querySelector('form button[type="submit"]'))
       const saved = calls.find(([endpoint]) => endpoint === 'proactive-save')[1].rules[0]
       assert.deepEqual(saved.match.sourceInstanceIds, ['feishu:fixture'])
-      assert.equal(saved.mode, 'auto')
+      assert.equal(saved.mode, 'prepare')
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Edit rule'))
       await change(document.querySelectorAll('form select')[0], 'github:acme/repo')
       assert.deepEqual([...document.querySelectorAll('fieldset input')].map(input => input.checked), [true, true])

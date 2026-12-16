@@ -25,7 +25,7 @@ export function officeProfileConfig(env: NodeJS.ProcessEnv = process.env): Produ
     .replace(`${sep}app.asar${sep}`, `${sep}app.asar.unpacked${sep}`) }
   catch { return undefined }
   const skillsPath = join(runtime, 'office-skills')
-  if (![node, cli, join(skillsPath, 'office', 'SKILL.md'), join(skillsPath, 'office-docx', 'SKILL.md')]
+  if (![node, cli, join(skillsPath, 'office', 'SKILL.md')]
     .every(path => existsSync(path))) return undefined
   return { node, cli, skillsPath }
 }

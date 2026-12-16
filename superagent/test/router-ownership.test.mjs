@@ -77,6 +77,103 @@ async function restartableHost(context, model = respond, beforeAcquire) {
   return restart()
 }
 
+test('one Main delegation carries Router instructions and scope through dispatch, an answer and both delivery actions',
+  { timeout: 30000 }, async context => {
+    const requests = []
+    const marker = 'Confirm the approved routing boundary.'
+    const revisionMarker = 'Check the revised routing policy.'
+    const model = async function* (options) {
+      const system = options.system ?? options.messages.filter(message => message.role === 'system')
+        .flatMap(message => message.content).filter(block => block.type === 'text').map(block => block.text).join('\n')
+      const tools = options.tools.map(tool => tool.name)
+      const calls = completedToolCount(options)
+      requests.push({ model: options.model, system, tools })
+      if (tools.includes('establish_work_plan') && !calls) {
+        await engine.updateRoleConfig({ commandId: 'revise-during-planning', expectedRevision: config.revision, roles: {
+          ...config.roles, router: { ...config.roles.router, instructions: `${revisionMarker} {{goal}}` },
+        } })
+      }
+      if (options.model !== 'worker') {
+        yield* respond(options)
+      } else if (lastUserText(options) === 'Yes') {
+        if (!calls) yield* toolResponse('write_file', { path: 'note-checked.txt', text: 'Yes' })
+        else if (calls === 1) yield* toolResponse('read_file', { path: 'note-checked.txt' })
+        else if (calls === 2) yield* toolResponse('report_ready', { result: 'Approved.',
+          evidence: 'Read back the approved note.', artifacts: 'note-checked.txt' })
+        else yield* textResponse('Done.')
+      } else if (!calls) {
+        yield* toolResponse('ask_human', { question: 'Continue the check?', options: 'Yes\nNo' })
+      } else yield* textResponse('Recorded.')
+    }
+    const { engine } = await restartableHost(context, model)
+    const library = engine.configureCapabilityLibrary()
+    const skill = await library.dispatch('capability-save', { instanceId, commandId: 'save', expectedRevision: 0,
+      name: 'Routing rule', definition: { kind: 'skill', instructions: marker } })
+    const edit = (action, expectedRevision, extra) => library.dispatch(action, { instanceId, commandId: action,
+      id: skill.id, expectedRevision, ...extra })
+    const approved = await edit('capability-approve', skill.revision, { approved: true })
+    const bound = await edit('capability-bind', approved.revision, { enabled: true, scope: { role: 'router' } })
+    await edit('capability-policy', bound.revision, { enabled: true, policy: { level: 'role', targetId: 'router', mode: 'always' } })
+    const config = await engine.getRoleConfig()
+    async function waitFor(predicate) {
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline) {
+        await engine.effects.drain()
+        if (await predicate()) return
+        await delay(20)
+      }
+      assert.fail(`Router actions received: ${requests.filter(request => request.model === 'router').map(request => request.tools[0])}`)
+    }
+    await engine.openMain({ instanceId })
+    await engine.sendMainMessage({ instanceId, commandId: 'ask', text: 'Ask before finishing the check.' })
+    await waitFor(async () => {
+      const control = (await engine.getMainConversation({ instanceId })).works[0]?.control
+      return control?.assignment?.state === 'ended' && control.attention?.status === 'waiting'
+    })
+    const [work] = (await engine.getMainConversation({ instanceId })).works
+    const { assignment, attention } = work.control
+    assert.equal(attention.status, 'waiting')
+    await engine.answerMainAttention({ instanceId, commandId: 'answer', workItemId: work.brief.workItemId,
+      ticketId: work.receipt.ticketId, expectedGeneration: assignment.generation, attentionId: attention.id,
+      attentionVersion: attention.version, text: 'Yes' })
+    await waitFor(async () => requests.some(request => request.tools.includes('acknowledge_attention_answer'))
+      && (await engine.getTicketDeliveries(work.receipt.ticketId)).some(item => item.purpose === 'result' && item.state === 'sent'))
+    const phases = new Map([['establish_work_plan', 'planning'], ['assign_worker', 'dispatch'],
+      ['acknowledge_attention_answer', 'answer'], ['record_work_update', 'delivery'], ['deliver_result', 'delivery']])
+    const versions = new Set()
+    const seen = new Set()
+    for (const request of requests) {
+      if (request.model !== 'worker') {
+        assert.ok(!request.tools.some(name => /^(?:write_file|run_command|mcp_call|read_skill|browser_navigate)$/u.test(name)))
+      }
+      if (request.model !== 'router') {
+        assert.equal(request.system.includes(marker), false)
+        continue
+      }
+      const tool = request.tools.find(name => phases.has(name))
+      assert.ok(tool)
+      seen.add(tool)
+      const scope = JSON.parse(request.system.match(/Router scope (\{[^\n]+\})/u)[1])
+      assert.equal(scope.role, 'router')
+      assert.equal(scope.phase, phases.get(tool))
+      assert.equal(scope.configurationRevision, scope.phase === 'planning' ? config.revision : config.revision + 1)
+      assert.equal(request.system.includes(revisionMarker), scope.phase !== 'planning')
+      assert.equal(scope.workBriefId, work.brief.id)
+      assert.equal(scope.environmentId, work.brief.environmentId)
+      assert.equal(scope.environmentKind, 'local')
+      if (scope.phase !== 'planning') {
+        assert.equal(scope.workItemId, work.brief.workItemId)
+        assert.equal(scope.ticketId, work.receipt.ticketId)
+      }
+      assert.ok(request.system.includes(marker))
+      assert.match(scope.capabilityVersion, /^[a-f0-9]{64}$/u)
+      versions.add(scope.capabilityVersion)
+    }
+    assert.deepEqual(seen, new Set(phases.keys()))
+    assert.ok(requests.filter(request => request.tools.includes('establish_work_plan')).length >= 2)
+    assert.equal(versions.size, 1)
+  })
+
 async function interruptSettlement({ engine, storage }, isTarget) {
   const transaction = storage.transaction.bind(storage)
   let interrupted
@@ -445,19 +542,26 @@ test('a queued Main result update resumes after restart while another Main compl
 test('source requests from different authors stay outside the open Main and in separate turns', async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-source-router-'))
   await mkdir(join(directory, 'workspace'))
-  const runtime = await openEngine(directory, { ...source, allowedThreadIds: ['room'], versionOrder: 'sequence' })
+  const runtime = await openEngine(directory, { ...source, allowedActorIds: ['alice', 'bob'], allowedThreadIds: ['room'], versionOrder: 'sequence' })
   context.after(async () => { await runtime.close(); await rm(directory, { recursive: true, force: true }) })
   const { engine, standaloneRouter } = runtime
   const { conversationId } = await engine.createMainConversation({ instanceId })
   const selected = await engine.openMain({ instanceId, conversationId })
-  const tickets = []
+  const unapproved = { objectId: 'object-carol', threadId: 'room' }
+  const candidate = await engine.receiveSource({ ...unapproved, commandId: 'receive-carol', type: 'created', version: '1',
+    authorId: 'carol', text: 'Create note-room.txt' })
+  await assert.rejects(engine.acceptSource({ ...unapproved, commandId: 'accept-carol', expectedEventId: candidate.eventId }),
+    { code: 'ACTOR_NOT_ALLOWED' })
+  // Both are new requests received before either Ticket subscribes to the thread.
+  const requests = []
   for (const authorId of ['alice', 'bob']) {
     const address = { objectId: `object-${authorId}`, threadId: 'room' }
     const received = await engine.receiveSource({ ...address, commandId: `receive-${authorId}`, type: 'created', version: '1',
       authorId, text: 'Create note-room.txt' })
-    const receipt = await engine.acceptSource({ ...address, commandId: `accept-${authorId}`, expectedEventId: received.eventId })
-    tickets.push(receipt.ticketId)
+    requests.push({ ...address, commandId: `accept-${authorId}`, expectedEventId: received.eventId })
   }
+  const tickets = []
+  for (const request of requests) tickets.push((await engine.acceptSource(request)).ticketId)
   await engine.effects.drain()
   const inputs = await routerInputs(engine, standaloneRouter)
   assert.deepEqual(inputs.map(text => tickets.filter(id => text.includes(id))).sort(), tickets.map(id => [id]).sort())

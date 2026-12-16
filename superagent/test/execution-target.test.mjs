@@ -223,6 +223,41 @@ test('explicit or ticket selection cannot escape the actor allowlist or the tick
     environmentId: 'remote-work', target: 'local-only' }), { code: 'ENVIRONMENT_DENIED' })
 })
 
+test('a recommendation and a positive probe cannot widen the permissions of a local or remote target', async context => {
+  const local = new ProbeEnvironment('read-only', 'local', { permissions: ['read'] })
+  const remote = new ProbeEnvironment('remote-office', 'remote')
+  local.state.capabilities.push('command')
+  local.state.productCapabilities = { office: true, mcp: true }
+  remote.state.productCapabilities = { office: true, mcp: true }
+  const { engine } = await fixture(context, [local, remote])
+  const receipt = await engine.submit({ commandId: 'recommend', eventId: 'recommend', text: 'Review the document.',
+    target: 'auto', capabilities: ['office', 'mcp'] })
+  const waiting = await settle(engine, receipt.ticketId, work => work.reason === 'environment-waiting')
+  assert.deepEqual(waiting.assignments, [])
+  const { candidates, requiredCapabilities, status } = waiting.executionSelection
+  assert.equal(status, 'waiting')
+  assert.deepEqual(requiredCapabilities, ['office', 'mcp'])
+  assert.deepEqual(candidates[0].permissions, ['read'])
+  assert.match(candidates[0].reasons.join(' '), /Office permission command/u)
+  assert.match(candidates[0].reasons.join(' '), /MCP is not declared/u)
+  assert.match(candidates[1].reasons.join(' '), /remote-office-contract-unverified/u)
+})
+
+test('selection rechecks a previously probed target when a later probe observes a revocation', async context => {
+  const first = new ProbeEnvironment('first', 'local')
+  const second = new ProbeEnvironment('second', 'local')
+  const probe = second.probe.bind(second)
+  second.probe = async identity => {
+    first.config.allowedActorIds = []
+    return probe(identity)
+  }
+  const { engine } = await fixture(context, [first, second])
+  const preview = await engine.getExecutionPreview()
+  assert.equal(preview.selected.id, 'second')
+  assert.equal(preview.candidates[0].eligible, false)
+  assert.match(preview.candidates[0].reasons.join(' '), /authorization/u)
+})
+
 test('actual local and paired remote Environments form one dual-mode selection loop', { timeout: 20000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-execution-target-real-'))
   const localRoot = join(directory, 'local-work')

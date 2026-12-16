@@ -12,14 +12,15 @@ export function hostExecutable(runtimeDir, platform = process.platform) {
     : process.execPath
 }
 
-// The web server prints its launch URL, and the launch token in it opens the Host.
+// User bundles can include a launch URL in diagnostics even with WebApp printing disabled.
 const redact = (text) => text.replace(/([?&]token=)[^&\s]+/gu, '$1<hidden>')
 
 // The engine's own report of a failure is on the Host's stderr; the error box
 // gets its tail with the message so the real cause reaches the user.
 export const withLogTail = (message, stderr) => {
+  const summary = redact(message)
   const tail = redact(stderr.trim())
-  return tail === '' ? message : `${message}:\n${tail}`
+  return tail === '' ? summary : `${summary}:\n${tail}`
 }
 
 const settlesWithin = (promise, ms) => new Promise((resolve) => {
@@ -44,7 +45,7 @@ export class HostProcess {
   #messageListeners = new Set()
 
   /**
-   * @param {{ entry: string, cwd: string, env: NodeJS.ProcessEnv, pnpm: string, onFailure: (error: Error) => void }} options
+   * @param {{ entry: string, cwd: string, env: NodeJS.ProcessEnv, pnpm?: string, onFailure: (error: Error) => void }} options
    *   `onFailure` receives the first unexpected failure, also after the Host was ready.
    */
   constructor(options, platform = process.platform) { this.#options = options; this.#platform = platform }
@@ -57,7 +58,9 @@ export class HostProcess {
     this.#exited = false
     this.#ready ??= new Promise((resolve, reject) => {
       const { entry, cwd, env, pnpm } = this.#options
-      const child = spawn(hostExecutable(env.DS_SUPERAGENT_RUNTIME_DIR, this.#platform), ['--expose-internals', entry, pnpm], {
+      const args = ['--expose-internals', entry]
+      if (pnpm !== undefined) args.push(pnpm)
+      const child = spawn(hostExecutable(env.DS_SUPERAGENT_RUNTIME_DIR, this.#platform), args, {
         cwd, env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       })
       this.#child = child

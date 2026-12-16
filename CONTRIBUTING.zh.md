@@ -79,7 +79,7 @@
 
 需要：
 
-- Node.js 24 系列的 `24.9` 或更高版本。
+- Node.js 24 系列的 `24.22.3` 或更高版本。
 - Git。
 - 从 DeepSeek Harness 源码运行测试时需要 pnpm `11`。
 
@@ -96,7 +96,7 @@ npm ci
 ```sh
 cd ..
 git clone https://github.com/deepseek-ai/deepseek-harness.git
-git -C deepseek-harness checkout dsh-v0.2.2-rc.1
+git -C deepseek-harness checkout dsh-v0.3.0-rc.1
 (cd deepseek-harness && pnpm install)
 ```
 

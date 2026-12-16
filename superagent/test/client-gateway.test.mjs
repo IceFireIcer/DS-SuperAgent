@@ -155,6 +155,62 @@ test('the product gateway exposes view answers only to clients with command acce
   assert.equal(calls.length, 1)
 })
 
+for (const [route, query] of [
+  ['observe-context', { conversationId: 'main' }],
+  ['observe-list', { conversationId: 'main' }],
+  ['observe-read', { observationId: 'held-observation' }],
+  ['observe-detail', { observationId: 'held-observation', detailId: 'detail' }],
+  ['snapshot'],
+  ['events'],
+]) {
+  test(`product/${route} withholds a pending read when the paired client is revoked`, { timeout: 15000 }, async t => {
+    const { access, open } = await fixture(t)
+    const grants = [{ instanceId: 'private', capabilities: ['read'] }]
+    const viewer = await access.enroll({ commandId: 'viewer', label: 'Viewer', grants })
+    const other = await access.enroll({ commandId: 'other', label: 'Other viewer', grants })
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    t.signal.addEventListener('abort', () => release.resolve(), { once: true })
+    const delay = async result => {
+      entered.resolve('reading')
+      await release.promise
+      return result
+    }
+    if (route === 'events') {
+      // Revocation can also land after the snapshot, while reading the journal page.
+      const readEvents = access.readProductEvents.bind(access)
+      access.readProductEvents = async (...args) => delay(await readEvents(...args))
+    }
+    const observation = { id: 'held-observation', role: 'worker', status: 'running' }
+    const gateway = await open({ product: { async dispatch(endpoint) {
+      if (endpoint === 'open') return { instanceId: 'private' }
+      if (endpoint === 'history') return { messages: [], works: [] }
+      if (endpoint === 'observe-context') return delay({ role: 'main', items: [{ id: observation.id }] })
+      if (endpoint === 'observe-read') return delay(observation)
+      if (endpoint === 'observe-detail') return delay({ text: observation.id })
+      const page = { items: [observation] }
+      return route === 'events' ? page : delay(page)
+    } } })
+    const url = `${gateway.url}/instances/private/product/${route}`
+    const request = query ? { method: 'POST', body: { instanceId: 'private', ...query } } : {}
+    const pending = send(url, { ...request, token: viewer.token })
+    try {
+      assert.equal(await Promise.race([entered.promise, pending]), 'reading')
+      await access.revoke({ commandId: 'revoke-viewer', clientId: viewer.client.id, reason: 'Access withdrawn.' })
+    } finally {
+      release.resolve()
+    }
+    const denied = await pending
+    assert.equal(denied.status, 401)
+    assert.equal(denied.body.code, 'CLIENT_REVOKED')
+    assert.doesNotMatch(JSON.stringify(denied.body), /held-observation/u)
+
+    const allowed = await send(url, { ...request, token: other.token })
+    assert.equal(allowed.status, 200)
+    assert.match(JSON.stringify(allowed.body), /held-observation/u)
+  })
+}
+
 test('the gateway refuses a public bind without TLS and serves a self-signed protected listener when configured', async t => {
   const { access, open } = await fixture(t)
   await assert.rejects(open({ host: '0.0.0.0' }), { code: 'TRANSPORT_INSECURE' })

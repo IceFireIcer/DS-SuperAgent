@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { CoreError } from './model.js'
+import type { ProductUsagePrice } from './product-usage.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { hostTakeoverKey, type HostTakeoverRecord } from './host-takeover.js'
 
@@ -9,6 +10,7 @@ export interface HostOptions {
   leaseMs?: number
   now?: () => number
   initialWorkDirectoryId?: string | null
+  usagePrices?: readonly ProductUsagePrice[]
 }
 
 export interface HostLeaseRecord {

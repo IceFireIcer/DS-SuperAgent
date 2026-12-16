@@ -2,9 +2,42 @@ import { createHash } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { resolveProductAttachments, sourceAttachmentView, type SourceAttachment, type ProductAttachmentView } from './product-attachments.js'
 import { CoreError, identifier, type DesktopSource, type IntakeAddressing, type IntakeActorKind, type Source } from './model.js'
+import { ignoredSourceIntake, type IntakeFact, type SourceIntake } from './source-intake.js'
 import type { AsyncTx, Storage } from './storage.js'
 
 export interface SourceObjectRef { threadId: string; objectId: string }
+/** The adapter supplies a stable failure signature and the exact audience allowed to share it. */
+export interface ProactiveIncident {
+  repository: string
+  commit: string
+  check: string
+  failure: string
+  visibility: string
+  target?: string
+  authority?: string
+  executionScope?: string
+}
+
+export function normalizeProactiveIncident(value: unknown): ProactiveIncident {
+  const fields = ['repository', 'commit', 'check', 'failure', 'visibility', 'target', 'authority', 'executionScope']
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !fields.includes(key))) {
+    throw new CoreError('INVALID_INPUT', 'Provide a bounded, structured check failure.')
+  }
+  const input = value as ProactiveIncident
+  for (const field of ['repository', 'commit', 'check', 'failure', 'visibility'] as const) identifier(input[field], field)
+  for (const field of ['target', 'authority', 'executionScope'] as const) {
+    if (input[field] !== undefined) identifier(input[field], field)
+  }
+  if (!/^[a-z0-9-]{1,100}\/[a-z0-9_.-]{1,100}$/iu.test(input.repository) || /\/\.{1,2}$/u.test(input.repository)
+    || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(input.commit)) {
+    throw new CoreError('INVALID_INPUT', 'A check failure needs an owner/repository and a full commit hash.')
+  }
+  return { repository: input.repository.toLowerCase(), commit: input.commit.toLowerCase(), check: input.check.trim(),
+    failure: input.failure.trim(), visibility: input.visibility,
+    ...(input.target ? { target: input.target } : {}), ...(input.authority ? { authority: input.authority } : {}),
+    ...(input.executionScope ? { executionScope: input.executionScope } : {}) }
+}
+
 export interface AcceptSourceRequest extends SourceObjectRef {
   commandId: string
   expectedEventId: string
@@ -23,6 +56,7 @@ export interface ReceiveSourceEvent extends SourceObjectRef {
   authorId?: string
   authorKind?: IntakeActorKind
   addressing?: IntakeAddressing
+  incident?: ProactiveIncident
 }
 export interface SourceEvent extends SourceObjectRef {
   id: string
@@ -38,6 +72,7 @@ export interface SourceEvent extends SourceObjectRef {
   authorKind: IntakeActorKind
   addressing: IntakeAddressing
   versionVerified?: false
+  incident?: ProactiveIncident
 }
 export interface SourceProjection extends SourceObjectRef {
   id: string
@@ -49,14 +84,49 @@ export interface SourceProjection extends SourceObjectRef {
   text?: string
   attachments?: ProductAttachmentView[]
 }
-export type SourceEventView = Omit<SourceEvent, 'attachments'> & { attachments?: ProductAttachmentView[] }
-export interface SourceReceipt { status: 'recorded' | 'filtered'; eventId?: string; reason?: string }
+export type SourceEventView = Omit<SourceEvent, 'attachments'> & { attachments?: ProductAttachmentView[]; intake?: SourceIntake }
+export interface SourceReceipt { status: 'recorded' | 'filtered'; eventId?: string; reason?: string; intake?: SourceIntake }
 interface Reception { fingerprint: string; receipt: SourceReceipt }
+type OnRecorded = (tx: AsyncTx, event: SourceEvent) => Promise<SourceIntake | void>
+
+const receptionKey = (source: Source, commandId: string) => JSON.stringify([source.sourceInstanceId, source.actorId, commandId])
+
+/** Native self messages are filtered before downloading resources or storing message content. */
+export async function recordSourceEcho(storage: Storage, instanceId: string, commandId: string,
+  fact: Omit<IntakeFact, 'instanceId'>): Promise<SourceReceipt> {
+  identifier(commandId, 'commandId')
+  identifier(fact.authorId, 'authorId')
+  identifier(fact.threadId, 'threadId'); identifier(fact.objectId, 'objectId'); identifier(fact.version.value, 'nativeVersion')
+  const key = receptionKey(fact.source, commandId)
+  const fingerprint = createHash('sha256').update(canonicalJson(['source-echo', fact])).digest('hex')
+  return commandTransaction(storage, instanceId, async tx => {
+    const prior = await tx.get<Reception>('source-command', key)
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'A filtered delivery changed its source identity.')
+      return prior.receipt
+    }
+    const receipt: SourceReceipt = { status: 'filtered', reason: 'SOURCE_SELF', intake: ignoredSourceIntake({ ...fact, instanceId }, 'SOURCE_SELF_MESSAGE') }
+    await tx.insert('source-command', key, { fingerprint, receipt })
+    return receipt
+  })
+}
+
+// A native event can arrive under multiple transport commands. History points to the original decision.
+const intakeKey = (eventId: string) => JSON.stringify(['source-intake', createHash('sha256').update(eventId).digest('hex')])
+
+export async function sourceIntakeForEvent(tx: AsyncTx, eventId: string): Promise<SourceIntake | undefined> {
+  const first = await tx.get<{ commandKey: string }>('source-command', intakeKey(eventId))
+  if (!first) return undefined
+  const reception = await tx.get<Reception>('source-command', first.commandKey)
+  if (reception?.receipt.eventId === eventId) return reception.receipt.intake
+  return undefined
+}
 
 export async function isCurrentSourceEvent(tx: AsyncTx, event: SourceEvent): Promise<boolean> {
   const key = JSON.stringify([tx.instanceId, event.source.kind, event.source.sourceInstanceId, event.threadId, event.objectId])
   const projection = await tx.get<SourceProjection>('source-object', key)
-  return event.instanceId === tx.instanceId && event.type !== 'deleted' && projection?.state === 'current' && projection.eventId === event.id
+  return event.instanceId === tx.instanceId && event.versionVerified !== false && event.type !== 'deleted'
+    && projection?.state === 'current' && projection.eventId === event.id
 }
 
 export class SourceEvents {
@@ -77,6 +147,7 @@ export class SourceEvents {
   }
 
   get kind() { return this.binding.kind ?? 'desktop' }
+  private get productIntake() { return this.kind === 'feishu' || this.kind === 'github' || this.kind === 'im' }
   private source(): Source { return { kind: this.kind, sourceInstanceId: this.binding.sourceInstanceId, actorId: this.binding.actorId } }
   private modeKey() { return JSON.stringify([this.kind, this.binding.sourceInstanceId]) }
 
@@ -101,7 +172,8 @@ export class SourceEvents {
   authorizeThread(threadId: string) { this.authorize({ threadId, objectId: '__thread-scope-query__' }) }
 
   belongsToSource(event: SourceEvent) {
-    return event.source.sourceInstanceId === this.binding.sourceInstanceId && event.source.actorId === this.binding.actorId
+    return event.instanceId === this.instanceId && event.source.kind === this.kind
+      && event.source.sourceInstanceId === this.binding.sourceInstanceId && event.source.actorId === this.binding.actorId
   }
 
   /** Recheck native identity, current content and the receiving source's human grant at association time. */
@@ -118,7 +190,7 @@ export class SourceEvents {
     return event
   }
 
-  receive(input: ReceiveSourceEvent, onRecorded?: (tx: AsyncTx, event: SourceEvent) => Promise<void>): Promise<SourceReceipt> {
+  receive(input: ReceiveSourceEvent, onRecorded?: OnRecorded): Promise<SourceReceipt> {
     return this.receiveObservation(input, false, onRecorded)
   }
 
@@ -126,14 +198,14 @@ export class SourceEvents {
     return this.receiveObservation(input, true)
   }
 
-  private async receiveObservation(input: ReceiveSourceEvent, unverified: boolean, onRecorded?: (tx: AsyncTx, event: SourceEvent) => Promise<void>): Promise<SourceReceipt> {
+  private async receiveObservation(input: ReceiveSourceEvent, unverified: boolean, onRecorded?: OnRecorded): Promise<SourceReceipt> {
     identifier(input?.commandId, 'commandId')
     input = structuredClone({ ...input, authorId: input.authorId ?? this.binding.actorId, authorKind: input.authorKind ?? 'human', addressing: input.addressing ?? 'direct' })
     const authorId = input.authorId!
     const authorKind = input.authorKind!
     const addressing = input.addressing!
     const fingerprint = createHash('sha256').update(canonicalJson([this.source(), input, this.binding.versionOrder ?? 'opaque', ...(unverified ? ['unverified-observation-v1'] : [])])).digest('hex')
-    const commandKey = JSON.stringify([this.binding.sourceInstanceId, this.binding.actorId, input.commandId])
+    const commandKey = receptionKey(this.source(), input.commandId)
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const existing = await tx.get<Reception>('source-command', commandKey)
       if (existing) {
@@ -142,14 +214,26 @@ export class SourceEvents {
       }
       let reason: string | undefined
       let attachments: SourceAttachment[] | undefined
+      let incident: ProactiveIncident | undefined
       try {
-        if (Object.keys(input).some(key => !['commandId', 'threadId', 'objectId', 'type', 'version', 'text', 'attachmentIds', 'environmentId', 'deletionEvidence', 'authorId', 'authorKind', 'addressing'].includes(key))) throw new CoreError('INVALID_INPUT', 'Source identity comes from the receiving adapter.')
+        if (Object.keys(input).some(key => !['commandId', 'threadId', 'objectId', 'type', 'version', 'text', 'attachmentIds', 'environmentId', 'deletionEvidence', 'authorId', 'authorKind', 'addressing', 'incident'].includes(key))) throw new CoreError('INVALID_INPUT', 'Source identity comes from the receiving adapter.')
         this.key(input)
         this.authorize(input)
         identifier(input.version, 'nativeVersion')
         identifier(authorId, 'authorId')
         if (!['human', 'bot', 'ci', 'system'].includes(authorKind) || !['direct', 'mention', 'ambient'].includes(addressing)) throw new CoreError('INVALID_INPUT', 'Unsupported source actor or addressing kind.')
         if (!['created', 'edited', 'deleted'].includes(input.type)) throw new CoreError('INVALID_INPUT', 'Unsupported native event type.')
+        if (input.incident !== undefined) {
+          incident = normalizeProactiveIncident(input.incident)
+          const trusted = this.kind === 'github' && (authorKind === 'ci' || authorKind === 'bot')
+              && this.sourceInstanceId.toLowerCase() === `github:${incident.repository}`
+            || this.kind === 'feishu' && authorKind === 'bot' && this.sourceInstanceId.startsWith('feishu:')
+            || this.kind === 'schedule' && this.sourceInstanceId.startsWith('schedule:') && this.actorId === 'schedule'
+              && authorKind === 'system' && authorId === 'schedule' && input.type === 'created' && addressing === 'direct'
+          if (!trusted || unverified || input.type === 'deleted' || input.attachmentIds !== undefined) {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only a verified source adapter can identify a check failure.')
+          }
+        }
         if (!unverified && this.binding.versionOrder === 'sequence' && !/^(?:0|[1-9][0-9]{0,39})$/u.test(input.version)) throw new CoreError('INVALID_INPUT', 'A native sequence must be a canonical unsigned integer of at most 40 digits.')
         if (input.type === 'deleted') {
           if (input.text !== undefined || input.attachmentIds !== undefined || input.environmentId !== undefined
@@ -158,7 +242,7 @@ export class SourceEvents {
           }
         } else {
           if (typeof input.text !== 'string' || Buffer.byteLength(input.text) > 65536 || input.deletionEvidence !== undefined
-            || !input.text.trim() && !input.attachmentIds?.length) {
+            || !unverified && !input.text.trim() && !input.attachmentIds?.length) {
             throw new CoreError('INVALID_INPUT', 'A create or edit needs bounded text or admitted attachments and no deletion evidence.')
           }
           if (input.attachmentIds !== undefined || input.environmentId !== undefined) {
@@ -190,19 +274,25 @@ export class SourceEvents {
         const fact = { instanceId: this.instanceId, source: this.source(), threadId: input.threadId, objectId: input.objectId, type: input.type, authorId, authorKind, addressing,
           version: { order: unverified ? 'opaque' : this.binding.versionOrder ?? 'opaque', value: input.version },
           ...(unverified ? { versionVerified: false as const } : {}),
+          ...(incident ? { incident } : {}),
           ...(input.text !== undefined ? { text: input.text } : {}), ...(attachments ? { attachments, environmentId: input.environmentId } : {}),
           ...(input.deletionEvidence !== undefined ? { deletionEvidence: input.deletionEvidence } : {}) }
         const eventId = `${objectKey}:${createHash('sha256').update(canonicalJson(fact)).digest('hex')}`
         const event: SourceEvent = { id: eventId, ...fact }
-        if (!await tx.get('source-event', eventId)) {
+        const duplicate = !!await tx.get('source-event', eventId)
+        if (!duplicate) {
           await tx.insert('source-event', eventId, event)
           const current = await tx.get<SourceProjection>('source-object', objectKey)
           const projection = await this.project(tx, objectKey, current, event)
           if (current) await tx.replace('source-object', objectKey, projection)
           else await tx.insert('source-object', objectKey, projection)
         }
-        if (!unverified) await onRecorded?.(tx, event)
-        receipt = { status: 'recorded', eventId }
+        let intake: SourceIntake | void
+        if (duplicate && this.productIntake) intake = ignoredSourceIntake(event, 'SOURCE_REPLAY')
+        else if (unverified) intake = ignoredSourceIntake(event, 'SOURCE_VERSION_UNVERIFIED')
+        else intake = await onRecorded?.(tx, event)
+        if (intake && !duplicate) await tx.insert('source-command', intakeKey(eventId), { commandKey })
+        receipt = { status: 'recorded', eventId, ...(intake ? { intake } : {}) }
       }
       await tx.insert('source-command', commandKey, { fingerprint, receipt })
       return receipt
@@ -222,6 +312,10 @@ export class SourceEvents {
       // A later verified native observation is the resolution for an unversioned quarantine.
       current = undefined
     }
+    // Feishu can attest a recall without an update timestamp. Its adapter uses zero for that case.
+    const undatedRecall = event.source.kind === 'feishu' && event.type === 'deleted' && event.version.value === '0'
+    if (!undatedRecall && current?.version.order === 'sequence' && event.version.order === 'sequence'
+      && BigInt(current.version.value) > BigInt(event.version.value)) return current
     if (event.type === 'deleted') return { id: objectKey, instanceId: this.instanceId, source: event.source, threadId: event.threadId, objectId: event.objectId,
       state: 'deleted', eventId: event.id, version: event.version }
     if (current) {
@@ -229,13 +323,14 @@ export class SourceEvents {
         const { text: _text, attachments: _attachments, ...withoutContent } = current
         return { ...withoutContent, state: 'unknown' }
       }
-      if (current.version.order === 'sequence' && BigInt(current.version.value) > BigInt(event.version.value)) return current
       if (current.version.value === event.version.value) {
         const original = await tx.get<SourceEvent>('source-event', current.eventId)
         if (!original) throw new CoreError('INCOMPLETE_STATE', 'The current projection is missing its immutable event.')
         if (current.state === 'conflict' || original.text !== event.text || original.type !== event.type
+          || canonicalJson(original.incident ?? null) !== canonicalJson(event.incident ?? null)
           || canonicalJson(original.attachments ?? []) !== canonicalJson(event.attachments ?? [])
-          || original.source.actorId !== event.source.actorId) {
+          || original.source.actorId !== event.source.actorId || original.authorId !== event.authorId
+          || original.authorKind !== event.authorKind || original.addressing !== event.addressing) {
           const { text: _text, attachments: _attachments, ...withoutContent } = current
           return { ...withoutContent, state: 'conflict' }
         }
@@ -291,7 +386,8 @@ export class SourceEvents {
       const matching = page.items.filter(item => item.id.startsWith(prefix))
       const items: SourceEventView[] = await Promise.all(matching.slice(0, limit).map(async item => {
         const { attachments, ...event } = item.value
-        return { ...event, ...(attachments ? { attachments: await Promise.all(attachments.map(async attachment =>
+        const intake = this.productIntake ? await sourceIntakeForEvent(tx, event.id) : undefined
+        return { ...event, ...(intake ? { intake } : {}), ...(attachments ? { attachments: await Promise.all(attachments.map(async attachment =>
           sourceAttachmentView(attachment, await this.attachmentState(tx, attachment.id)))) } : {}) }
       }))
       return { items, ...(matching.length > limit ? { cursor: matching[limit - 1]!.id } : {}) }
@@ -300,6 +396,6 @@ export class SourceEvents {
 
   receipt(commandId: string) {
     identifier(commandId, 'commandId')
-    return this.storage.transaction(this.instanceId, async tx => (await tx.get<Reception>('source-command', JSON.stringify([this.binding.sourceInstanceId, this.binding.actorId, commandId])))?.receipt)
+    return this.storage.transaction(this.instanceId, async tx => (await tx.get<Reception>('source-command', receptionKey(this.source(), commandId)))?.receipt)
   }
 }

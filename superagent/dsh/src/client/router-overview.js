@@ -3,6 +3,7 @@ import { t } from './i18n.js'
 import { ProductChatRow } from './product-chat.js'
 import { roleName } from './roles.js'
 import { workStatusCopy } from './work-feedback.js'
+import { ContextObserver } from './context-observations.js'
 
 function roleMessages(card, observation) {
   if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time)
@@ -15,7 +16,8 @@ function roleMessages(card, observation) {
   return rows
 }
 
-export function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onBack, onDetails, dock }) {
+export function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onBack, onDetails, dock,
+  call, instanceId, conversationId }) {
   const role = card.role
   const rows = roleMessages(card, observation)
   const scroll = useRef(null)
@@ -31,6 +33,9 @@ export function RoleConversation({ card, observation, overview, loading, error, 
       h('span', { className: 'bt-observation-status', role: 'status' }, observation ? workStatusCopy(observation.status) : card.status ? workStatusCopy(card.status) : t('Ready'),
         observation?.current === false ? ` · ${t('Historical generation')}` : null),
       h('span', { className: 'bt-observation-readonly' }, t('Read-only')),
+      observation?.role === role && (!card.workBriefId || card.workBriefId === observation.workBriefId)
+        && (!card.ticketId || card.ticketId === observation.ticketId)
+        ? h(ContextObserver, { call, instanceId, conversationId, role, observationId: observation.id, generation: observation.generation }) : null,
       observation ? h('button', { type: 'button', className: 'bt-soft', onClick: onDetails }, t('Activity')) : null),
     overview?.items.length ? h('details', { className: 'bt-role-choices' },
       h('summary', null, card.title || t('WorkBriefs')),

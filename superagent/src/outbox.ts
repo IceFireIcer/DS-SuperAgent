@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError } from './model.js'
 import { triggerDeliveryTarget, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
-import type { Effect, EffectHandler, EffectResult } from './effects.js'
+import type { Effect, EffectContext, EffectHandler, EffectResult } from './effects.js'
 import type { SourceEvent, SourceEvents } from './source-events.js'
 import { isCurrentSourceEvent } from './source-events.js'
 import { localDeliveryChannel, type Deliveries, type Delivery, type DeliveryChannel } from './deliveries.js'
@@ -13,6 +14,8 @@ import { associatedInput, type WorkInputs } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
 import type { FeishuSourceReply } from './feishu-delivery.js'
 import { mainResultReply, type MainWorkBrief } from './work-delegation.js'
+import { operationBlockedIn } from './operation-receipts.js'
+import { isExecutionPaused } from './execution-pauses.js'
 
 interface MainReplyRecord extends FeishuSourceReply {
   handoffId: string
@@ -37,6 +40,14 @@ function matchesOrigin(origin: NonNullable<Work['trigger']['deliveryOrigin']>, r
     && origin.nativeVersion.order === version.order && origin.nativeVersion.value === version.value
 }
 
+async function reconciliationBlock(tx: AsyncTx, sourceInstanceId: string, requesterId: string) {
+  const policy = await tx.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
+    JSON.stringify(['policy-state', sourceInstanceId]))
+  if (!policy?.configuration.allowedRequesterIds.includes(requesterId)) {
+    return 'SOURCE_POLICY_REVOKED: the original requester is no longer authorized for reconciliation.'
+  }
+}
+
 export class Outbox {
   private readonly channel: SourceReplyChannel
   constructor(
@@ -58,7 +69,10 @@ export class Outbox {
     }
   }
 
-  private async deliver(effect: Effect, context: { idempotencyKey: string; signal: AbortSignal }, reconciling: boolean): Promise<EffectResult> {
+  private async deliver(effect: Effect, context: EffectContext, reconciling: boolean): Promise<EffectResult> {
+    if (context.inspectOnly && (!reconciling || effect.state !== 'unknown' || effect.payload.type === 'main-source-reply')) {
+      return { type: 'unknown', reason: 'READ_ONLY_INSPECTION_UNAVAILABLE' }
+    }
     if (effect.payload.type === 'main-source-reply') return this.deliverMainReply(effect, context, reconciling)
     const ticketId = String(effect.payload.ticketId)
     const deliveryId = typeof effect.payload.deliveryId === 'string' ? effect.payload.deliveryId : undefined
@@ -70,15 +84,28 @@ export class Outbox {
           ? 'INVALID_DELIVERY: reconciliation requires the immutable delivery record.'
           : 'INVALID_DELIVERY: the outbox effect has no immutable delivery record.' }
       }
+      const mismatch = await this.validateImmutableDelivery(transaction, delivery, effect)
+      if (mismatch) return { invalid: mismatch }
       if (reconciling) {
-        const invalid = await this.validateImmutableDelivery(transaction, delivery, effect)
-        if (invalid) return { invalid }
-        if (delivery.purpose === 'result' && (trigger.deliveryOrigin || trigger.source.sourceInstanceId === 'product-desktop'
+        const github = delivery.destination.sourceInstanceId.startsWith('github:')
+        // Other channels can implement reconciliation by sending again with the same UUID.
+        if (context.inspectOnly && !github) {
+          return { blocked: 'READ_ONLY_INSPECTION_UNAVAILABLE' }
+        }
+        // GitHub can read the original marker after a direction change, while the requester remains authorized.
+        const origin = trigger.deliveryOrigin
+        if (github && delivery.purpose === 'result' && origin) {
+          const blocked = await reconciliationBlock(transaction, origin.source.sourceInstanceId, origin.authorId)
+          if (blocked) return { blocked }
+        } else if (!github && delivery.purpose === 'result' && (origin || trigger.source.sourceInstanceId === 'product-desktop'
           || await transaction.get('work-ticket', ticketId))) {
           const blocked = await this.validateDelivery(transaction, delivery, trigger, effect)
           if (blocked) return { blocked }
         }
-        return { view: await this.deliveries.view(transaction, delivery) }
+        return { delivery, view: await this.deliveries.view(transaction, delivery) }
+      }
+      if (await this.dispatchBlocked(transaction, delivery, trigger)) {
+        return { blocked: 'OPERATION_BLOCKED' }
       }
       if (delivery.purpose === 'result') {
         const target = await this.deliveryState.target(transaction, ticketId, 'result')
@@ -91,22 +118,57 @@ export class Outbox {
       }
       const invalid = await this.validateDelivery(transaction, delivery, trigger, effect)
       if (invalid) return { invalid }
-      if (delivery.purpose === 'result') {
-        const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
-        if (!ticket) return { invalid: 'INCOMPLETE_STATE: result delivery is missing its Ticket.' }
-        const outstanding = (await this.deliveryState.outstanding(transaction, ticketId)).length > 0
-        const pendingInputs = await this.inputs.pendingInputsForTicket(transaction, ticketId)
-        // A result may still be delivered and the Ticket left open while it keeps tracked PR delivery conditions.
-        // A pending follow-up also owns the next direction: the earlier result must not close its Ticket.
-        if (!ticket.constraint && !outstanding && pendingInputs.length === 0) await transaction.replace('ticket', ticketId, { ...ticket, state: 'ended' })
-      }
-      return { view: await this.deliveries.view(transaction, delivery) }
+      return { delivery, view: await this.deliveries.view(transaction, delivery) }
     })
     if ('invalid' in prepared) return { type: 'permanent', reason: prepared.invalid }
     if ('blocked' in prepared) return { type: 'defer', reason: prepared.blocked }
     const action = reconciling ? this.channel.reconcile?.bind(this.channel) : this.channel.deliver.bind(this.channel)
     if (!action) return { type: 'unknown', reason: 'The delivery channel cannot reconcile an unknown outcome.' }
-    return action(prepared.view, context)
+    const snapshot = canonicalJson(prepared.delivery)
+    const currentDelivery = async (tx: AsyncTx) => {
+      const active = await tx.get<Effect>('effect', effect.queueKey)
+      if (tx.instanceId !== this.instanceId || !active?.token || active.token !== effect.token || active.id !== effect.id
+        || active.scope !== effect.scope || active.owner !== effect.owner || active.stream !== effect.stream || active.key !== effect.key
+        || active.generation !== effect.generation || active.state !== effect.state || active.leaseUntil !== effect.leaseUntil
+        || canonicalJson(active.payload) !== canonicalJson(effect.payload)) return
+      const current = await this.deliveries.get(tx, prepared.delivery.id)
+      if (current && canonicalJson(current) === snapshot) return current
+    }
+    const revalidate = async (tx: AsyncTx) => {
+      context.signal.throwIfAborted()
+      const current = await currentDelivery(tx)
+      if (reconciling || !current) throw new CoreError('DELIVERY_STALE', 'The original delivery or dispatch lease changed.')
+      const trigger = await this.trigger(tx, ticketId)
+      if (await this.dispatchBlocked(tx, current, trigger)) {
+        throw new CoreError('OPERATION_BLOCKED', 'The work is paused or waiting for an external receipt.')
+      }
+      const invalid = await this.validateDelivery(tx, current, trigger, effect)
+      if (invalid) throw new CoreError(invalid.startsWith('TICKET_STOPPED') ? 'TICKET_STOPPED' : 'DELIVERY_STALE', invalid)
+      context.signal.throwIfAborted()
+    }
+    const result = await action(prepared.view, { ...context, revalidate })
+    if (result.type === 'success' && prepared.delivery.purpose === 'result' && !context.signal.aborted) {
+      await commandTransaction(this.storage, this.instanceId, async tx => {
+        const current = await currentDelivery(tx)
+        if (!current || await this.validateDelivery(tx, current, await this.trigger(tx, ticketId), effect)) return
+        const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+        // An accepted result cannot end a newer direction or undo a stop while the platform was responding.
+        if (!ticket || ticket.constraint || ticket.state !== 'open' || await operationBlockedIn(tx, ticketId)
+          || (await this.deliveryState.outstanding(tx, ticketId)).length || (await this.inputs.pendingInputsForTicket(tx, ticketId)).length) return
+        await tx.replace('ticket', ticketId, { ...ticket, state: 'ended' })
+      })
+    }
+    return result
+  }
+
+  private async dispatchBlocked(tx: AsyncTx, delivery: Delivery, trigger: Work['trigger']) {
+    const { ticketId } = delivery
+    if (await isExecutionPaused(tx, { ticketId }) || await operationBlockedIn(tx, ticketId)) return true
+    const sources = new Set([trigger.source.sourceInstanceId, delivery.destination.sourceInstanceId])
+    for (const id of sources) {
+      if ((await tx.get<{ paused: boolean }>('processing-state', JSON.stringify(['processing-state', id])))?.paused) return true
+    }
+    return false
   }
 
   private async deliverMainReply(effect: Effect, context: { idempotencyKey: string; signal: AbortSignal }, reconciling: boolean): Promise<EffectResult> {
@@ -122,11 +184,8 @@ export class Outbox {
         // An unknown external outcome keeps the original reply identity. A later edit,
         // recall or handoff transition must not turn an already accepted send into a
         // permanent failure; the Feishu channel owns the stable UUID reconciliation.
-        const policy = await tx.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
-          JSON.stringify(['policy-state', reply.destination.sourceInstanceId]))
-        if (!policy?.configuration.allowedRequesterIds.includes(reply.destination.actorId)) {
-          return { blocked: 'SOURCE_POLICY_REVOKED: the original requester is no longer authorized for reconciliation.' }
-        }
+        const blocked = await reconciliationBlock(tx, reply.destination.sourceInstanceId, reply.destination.actorId)
+        if (blocked) return { blocked }
         return { reply: { ...reply, attempts: receipt?.attempts ?? effect.attempts } }
       }
       const handoff = await tx.get<MainSourceHandoff>('main-source-handoff', reply.handoffId)
@@ -156,7 +215,8 @@ export class Outbox {
   }
 
   private async validateImmutableDelivery(transaction: AsyncTx, delivery: Delivery, effect: Effect): Promise<string | undefined> {
-    if (delivery.effectId !== effect.id || delivery.effectGeneration !== effect.generation) {
+    if (delivery.instanceId !== this.instanceId || delivery.ticketId !== effect.payload.ticketId || delivery.id !== effect.payload.deliveryId
+      || delivery.purpose !== effect.payload.purpose || delivery.effectId !== effect.id || delivery.effectGeneration !== effect.generation) {
       return 'INVALID_DELIVERY: the delivery does not match its original Effect generation.'
     }
     if (!await transaction.get<Work['ticket']>('ticket', delivery.ticketId)) return 'NOT_FOUND: the delivery Ticket does not exist.'
@@ -183,7 +243,9 @@ export class Outbox {
   }
 
   private async validateDelivery(transaction: AsyncTx, delivery: Delivery, trigger: Work['trigger'], effect: Effect): Promise<string | undefined> {
-    if (!await transaction.get<Work['ticket']>('ticket', delivery.ticketId)) return 'NOT_FOUND: the delivery Ticket does not exist.'
+    const ticket = await transaction.get<Work['ticket']>('ticket', delivery.ticketId)
+    if (!ticket) return 'NOT_FOUND: the delivery Ticket does not exist.'
+    if (ticket.constraint?.kind === 'stopped') return 'TICKET_STOPPED: the Ticket was stopped before dispatch.'
     const authorizedTarget = delivery.purpose === 'result' ? await this.deliveryState.target(transaction, delivery.ticketId, 'result') : undefined
     const defaultTarget = triggerDeliveryTarget(trigger)
     const foreign = delivery.destination.sourceInstanceId !== defaultTarget.source.sourceInstanceId
@@ -192,16 +254,27 @@ export class Outbox {
     const originPolicy = trigger.deliveryOrigin
       ? await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
         JSON.stringify(['policy-state', trigger.deliveryOrigin.source.sourceInstanceId])) : undefined
+    const requireOriginPolicy = delivery.purpose === 'result' || trigger.deliveryOrigin?.source.kind === 'github'
     if (trigger.deliveryOrigin && (!originEvent || !await isCurrentSourceEvent(transaction, originEvent)
       || originEvent.authorId !== trigger.deliveryOrigin.authorId
       || originPolicy && !originPolicy.configuration.allowedRequesterIds.includes(originEvent.authorId)
-      || delivery.purpose === 'result' && (!originPolicy || !matchesOrigin(trigger.deliveryOrigin, originEvent)))) {
+      || requireOriginPolicy && (!originPolicy || !matchesOrigin(trigger.deliveryOrigin, originEvent)))) {
       return 'SOURCE_NOT_CURRENT: the original Main source is no longer current and authorized.'
+    }
+    if (!trigger.deliveryOrigin && trigger.source.kind === 'github' && trigger.nativeVersion && trigger.threadId) {
+      const event = await this.sourceEvents.candidate(transaction, { threadId: trigger.threadId, objectId: trigger.eventId })
+      const policy = await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state',
+        JSON.stringify(['policy-state', trigger.source.sourceInstanceId]))
+      if (!event || !this.sourceEvents.belongsToSource(event) || event.version.order !== trigger.nativeVersion.order
+        || event.version.value !== trigger.nativeVersion.value || policy && !policy.configuration.allowedRequesterIds.includes(event.authorId)) {
+        return 'SOURCE_NOT_CURRENT: the GitHub request changed before dispatch.'
+      }
     }
     if (foreign && !authorizedTarget && delivery.purpose !== 'attention' && delivery.purpose !== 'answer') return 'SOURCE_MISMATCH: the delivery destination belongs to another source instance.'
     if (delivery.purpose === 'acknowledgement') {
       if (delivery.basis.kind !== 'accepted-request' || delivery.basis.triggerId !== trigger.id) return 'INVALID_DELIVERY: an acknowledgement needs the accepted request.'
-      if (delivery.destination.eventId !== defaultTarget.eventId || delivery.destination.threadId !== defaultTarget.threadId) {
+      if (delivery.destination.eventId !== defaultTarget.eventId || delivery.destination.threadId !== defaultTarget.threadId
+        || delivery.destination.actorId !== defaultTarget.source.actorId) {
         return 'DESTINATION_MISMATCH: an acknowledgement returns to the original request.'
       }
       return undefined
@@ -227,12 +300,11 @@ export class Outbox {
       }
       if (delivery.basis.kind !== 'ready-report') return 'INVALID_DELIVERY: a result needs a ready-report basis.'
       const report = await transaction.get<ReadyReport>('report', delivery.ticketId)
-      if (!report || report.id !== delivery.basis.reportId) return 'NOT_READY: result delivery requires the current ready report.'
+      if (!report || report.id !== delivery.basis.reportId || report.ticketId !== delivery.ticketId
+        || report.directionVersion !== delivery.basis.directionVersion || report.directionVersion !== ticket.directionVersion
+        || effect.payload.reportId !== undefined && effect.payload.reportId !== report.id) return 'NOT_READY: result delivery requires the current ready report.'
       const assignment = await transaction.get<Assignment>('assignment', delivery.ticketId)
-      if (!assignment || report.assignmentId !== assignment.id) return 'NOT_READY: the ready report belongs to an older Assignment generation.'
-      const ticket = await transaction.get<Work['ticket']>('ticket', delivery.ticketId)
-      if (!ticket) return 'INCOMPLETE_STATE: result delivery is missing its Ticket.'
-      if (ticket.constraint?.kind === 'stopped') return 'TICKET_STOPPED: a stopped Ticket cannot deliver a result.'
+      if (!assignment || assignment.ticketId !== ticket.id || report.assignmentId !== assignment.id) return 'NOT_READY: the ready report belongs to an older Assignment generation.'
       if (ticket.constraint) return 'TICKET_CONSTRAINED: the Ticket is waiting for a person before delivery.'
       if (mainWork) {
         if (!await this.matchesMainRequest(transaction, mainWork.workBriefId, trigger)) {
@@ -248,9 +320,10 @@ export class Outbox {
         }
       }
       const authorizedEventId = authorizedTarget?.destination.objectId ?? defaultTarget.eventId
-      const authorizedThreadId = authorizedTarget?.destination.threadId ?? defaultTarget.threadId
+      const authorizedThreadId = authorizedTarget ? authorizedTarget.destination.threadId : defaultTarget.threadId
       const authorizedActorId = authorizedTarget?.destination.actorId ?? defaultTarget.source.actorId
-      if (delivery.destination.eventId !== authorizedEventId || delivery.destination.threadId !== authorizedThreadId
+      const authorizedSource = authorizedTarget?.destination.sourceInstanceId ?? defaultTarget.source.sourceInstanceId
+      if (delivery.destination.sourceInstanceId !== authorizedSource || delivery.destination.eventId !== authorizedEventId || delivery.destination.threadId !== authorizedThreadId
         || delivery.destination.actorId !== authorizedActorId) {
         return 'DESTINATION_MISMATCH: the result destination has not been authorized to change.'
       }
@@ -274,9 +347,8 @@ export class Outbox {
         const policy = await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state', JSON.stringify(['policy-state', event.source.sourceInstanceId]))
         if (policy && !policy.configuration.allowedRequesterIds.includes(event.authorId)) return 'ACTOR_NOT_ALLOWED: the question author is no longer authorized.'
       }
-      const ticket = await transaction.get<Work['ticket']>('ticket', delivery.ticketId)
-      if (ticket?.constraint?.kind !== 'waiting-human' || ticket.constraint.attentionId !== attention.id) return 'ATTENTION_STALE: the question is no longer the current constraint.'
-      if (JSON.stringify(delivery.destination) !== JSON.stringify(attention.destination)) return 'DESTINATION_MISMATCH: a question returns to the message that caused it.'
+      if (ticket.constraint?.kind !== 'waiting-human' || ticket.constraint.attentionId !== attention.id) return 'ATTENTION_STALE: the question is no longer the current constraint.'
+      if (canonicalJson(delivery.destination) !== canonicalJson(attention.destination)) return 'DESTINATION_MISMATCH: a question returns to the message that caused it.'
       return undefined
     }
     if (delivery.purpose === 'answer') {

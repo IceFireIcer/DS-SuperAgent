@@ -111,7 +111,7 @@ function gateFixture() {
         end(response) { this.response = response },
         destroy() { this.destroyed = true; this.emit('close') },
       })
-      upgrade({ peer }, socket, Buffer.alloc(0))
+      upgrade({ peer }, socket, Buffer.alloc(0), peer)
       return socket
     },
     accepted: () => accepted,

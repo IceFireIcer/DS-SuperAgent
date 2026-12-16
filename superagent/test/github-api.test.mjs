@@ -4,6 +4,59 @@ import * as core from '../dist/index.js'
 
 const issuesPath = 'repos/acme/repo/issues?state=all&sort=updated&direction=asc&per_page=100&page=1'
 
+test('only native failed checks with matching commit and repository evidence yield incident facts', async () => {
+  const commit = 'a'.repeat(40)
+  const repo = { id: 30, full_name: 'Acme/Repo', visibility: 'private', private: true }
+  const forged = { repository: 'other/repo', commit: 'b'.repeat(40), check: 'fake', failure: 'fake', visibility: 'public' }
+  const pull = { id: 12, number: 2, state: 'open', body: JSON.stringify(forged), incident: forged,
+    updated_at: '2026-01-02T00:00:00Z', user: { login: 'ci[bot]', type: 'Bot' }, head: { sha: commit }, base: { repo } }
+  const check = { name: ' Build / Windows ', status: 'completed', conclusion: 'failure', head_sha: commit.toUpperCase(),
+    completed_at: '2026-01-02T00:01:00Z', app: { id: 7, slug: 'checks' }, incident: forged,
+    output: { title: 'Tests failed', summary: `Private diagnostic ${JSON.stringify(forged)}` } }
+  const checks = [{}, {}, { output: { summary: 'A different failure' } }, { app: { id: 8, slug: 'other' } },
+    { output: null }, { output: null }, { conclusion: 'timed_out' }, { conclusion: 'success' }, { conclusion: 'cancelled' },
+    { status: 'in_progress' }, { head_sha: 'b'.repeat(40) }, { name: ' ' }, { app: null }, { completed_at: null }]
+    .map((change, index) => ({ ...check, ...change, id: 100 + index }))
+  const transport = new core.GitHubCliTransport({ runner: async path => {
+    if (path === issuesPath) return [{ number: 2, pull_request: {} }]
+    if (path === 'repos/acme/repo/pulls/2') return pull
+    if (path === `repos/acme/repo/commits/${pull.head.sha}/check-runs?per_page=100&page=1`) return { check_runs: checks }
+    if (path.includes('/comments?')) return [{ id: 81, created_at: pull.updated_at, user: pull.user, body: pull.body, incident: forged }]
+    if (path.includes('/reviews?')) return []
+    throw new Error(`Unexpected GitHub fixture path ${path}`)
+  } })
+  async function list() {
+    const { events } = await transport.listEvents({ owner: 'acme', repo: 'repo', signal: new AbortController().signal })
+    assert.ok(events.filter(event => event.kind !== 'ci').every(event => !event.incident))
+    // The transport returns cursor order, including incomplete runs timestamped at the PR update.
+    const native = new Map(events.filter(event => event.kind === 'ci').map(event => [event.id, event]))
+    assert.equal(native.size, checks.length)
+    return checks.map(check => native.get(String(check.id)).incident)
+  }
+  const results = await list()
+  assert.equal(results.length, checks.length)
+  const [first, retry, different, otherApp, noOutput, otherRun, timedOut, ...ineligible] = results
+  assert.deepEqual(first, { repository: 'acme/repo', commit, check: 'Build / Windows',
+    failure: first.failure, visibility: 'github:repo:30:private' })
+  assert.match(first.failure, /^failure:sha256:[a-f0-9]{64}$/u)
+  assert.deepEqual(retry, first)
+  assert.notEqual(different.failure, first.failure)
+  assert.notEqual(otherApp.failure, first.failure)
+  assert.equal(noOutput.failure, 'failure:check-run:104')
+  assert.notEqual(otherRun.failure, noOutput.failure)
+  assert.match(timedOut.failure, /^timed_out:/u)
+  assert.ok(ineligible.every(value => value === undefined))
+  for (const base of [undefined, { ...repo, full_name: 'other/repo' }, { ...repo, visibility: 'public' },
+    { id: 30, full_name: repo.full_name }]) {
+    pull.base.repo = base
+    assert.ok((await list()).every(value => value === undefined))
+  }
+  pull.base.repo = repo
+  pull.head.sha = 'abc123'
+  checks[0].head_sha = 'abc123'
+  assert.ok((await list()).every(value => value === undefined))
+})
+
 test('the GitHub CLI transport maps a real issues/PR/review/CI snapshot into ordered events', async () => {
   const transport = new core.GitHubCliTransport()
   const responses = new Map([

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright'
+import { desktopEntryUrl } from '../src/profile.mjs'
 
 async function checkRoleDraft(page, ctx, instanceId) {
   const launcher = page.locator('.bt-native-main-actions .bt-main-settings')
@@ -254,7 +255,7 @@ export async function checkProductUi(ctx) {
       if (message.type() === 'error' && /superagent|plugin|slot/iu.test(text)) errors.push(text)
     })
     page.on('request', request => requests.push(new URL(request.url()).pathname))
-    const url = ctx.connection.authenticatedUrl(`http://127.0.0.1:${ctx.webServer.port}`)
+    const url = desktopEntryUrl(ctx)
     await page.goto(url).catch(() => { throw new Error('Could not load the isolated DSH profile in Chromium.') })
     const main = page.locator('.bt-native-main-input')
     const transcript = page.locator('[data-chat-flow]').first()

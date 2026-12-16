@@ -33,6 +33,53 @@ const readObservation = payload => {
 const settle = (act, ms = 80) => act(async () => { await delay(ms) })
 const roleCard = (document, role, id) => document.querySelector(`[data-role-card="${role}"]${id ? `[data-card-id="${id}"]` : ''}`)
 
+test('changing Main discards the old activity, cursor, members and pending tool lookup', async context => {
+  const delayed = Promise.withResolvers()
+  const conversations = [{ conversationId: 'main', title: 'First Main' }, { conversationId: 'other', title: 'Second Main' }]
+  const work = { brief: { id: worker.workBriefId, workItemId: worker.workItemId, goal: worker.title,
+    constraints: 'Local files', acceptanceCriteria: 'Prepare a report', target: 'local-only' },
+    receipt: { status: 'accepted', ticketId: worker.ticketId }, status: 'running' }
+  const { act, click, document, findButton, requests } = await mountProduct(context, { responses: {
+    'main-conversations': () => ({ items: conversations }),
+    history: ({ conversationId }) => ({ messages: [], works: conversationId === 'other' ? [work] : [], health: { state: 'ready' } }),
+    'work-members': ({ conversationId }) => ({ workers: conversationId === 'other' ? [member] : [] }),
+    'observe-list': ({ conversationId, query }) => {
+      if (query) return delayed.promise
+      return conversationId === 'other' ? { items: [worker], cursor: 'other-page' } : { items: [] }
+    },
+    'observe-read': readObservation,
+  } })
+  await click(findButton('Second Main'))
+  await settle(act)
+  assert.ok(roleCard(document, 'worker'))
+  await click(findButton('View tool facts'))
+  assert.equal(requests.find(({ payload }) => payload.query === worker.ticketId)?.payload.conversationId, 'other')
+  await click(findButton('First Main'))
+  await act(async () => delayed.resolve({ items: [worker] }))
+  assert.equal(roleCard(document, 'worker'), null)
+  assert.equal(requests.some(({ endpoint }) => endpoint === 'observe-read'), false)
+  assert.ok(document.querySelector('#main-message'))
+  await click(findButton('Activity'))
+  assert.equal(document.querySelector('.bt-observation-nav-item'), null)
+  assert.equal(findButton('Load more activity'), undefined)
+})
+
+test('a revoked reader loses the displayed Worker and its context when the next read fails', async context => {
+  const { act, click, document, responses, findButton } = await mountProduct(context, { responses: {
+    'work-members': () => ({ workers: [member] }),
+    'observe-list': () => ({ items: [worker] }),
+    'observe-read': readObservation,
+  } })
+  await settle(act)
+  await click(roleCard(document, 'worker'))
+  assert.ok(document.querySelector('.bt-observation'))
+  responses['observe-list'] = () => { throw Object.assign(new Error('Access revoked'), { code: 'CLIENT_REVOKED' }) }
+  await click(findButton('Activity'))
+  assert.equal(document.querySelector('.bt-observation, .bt-observation-nav-item, .bt-context-dialog'), null)
+  assert.equal(roleCard(document, 'worker'), null)
+  assert.doesNotMatch(document.body.textContent, /Prepare the report/u)
+})
+
 test('the member dock and sidebar switch the same read-only conversation', async context => {
   const { act, click, document, fill, requests } = await mountProduct(context, { responses: {
     'work-members': () => ({ workers: [member] }),

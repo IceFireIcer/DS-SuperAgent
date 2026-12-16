@@ -57,7 +57,7 @@ async function fixture(t, { commands, plan, slots = {}, jobs = {}, source = {} }
   await mkdir(root)
   let environment, native, storage, sessions, engine
   t.after(async () => {
-    engine?.shutdown()
+    await engine?.shutdown()
     await engine?.effects.stop(); await sessions?.close(); await native?.fiber.dispose(); await storage?.close(); await environment?.close()
     await rm(directory, { recursive: true, force: true })
   })

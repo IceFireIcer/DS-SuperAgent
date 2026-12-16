@@ -40,7 +40,8 @@ function persistedReader(native) {
     async *follow(request, signal) {
       const page = await events(request)
       let cursor = page.cursor
-      yield { type: 'snapshot', header: { id: request.address.sessionId }, ...page, projections: {}, assistantStream: { revision: 0 } }
+      yield { type: 'snapshot', header: { id: request.address.sessionId }, ...page, projections: { asOfSeq: cursor, values: {} },
+        ...(request.assistantStream ? { assistantStream: { revision: 0 } } : {}) }
       while (!signal.aborted) {
         await delay(10)
         if (signal.aborted) return
@@ -479,6 +480,8 @@ test('Classic desktop mode opens and creates Main conversations through product 
   const mains = new Map([[mainSessionId, binding]])
   let mainCreatedCount = 0
   const productCommands = []
+  const projectionReads = []
+  const baseline = { kind: 'sequenced', asOfSeq: 3, values: {} }
   const controller = {
     async list() { return { items: [...sessions.values()] } },
     async create() { assert.fail('Classic Session creation must use the Main product command.') },
@@ -490,8 +493,11 @@ test('Classic desktop mode opens and creates Main conversations through product 
     async updateQueue() { return { accepted: true } },
     async rename() { return { renamed: true } },
     async selectModel() { return { selected: true } },
-    async modelCatalog() { return { groups: [] } },
-    async projections() { return { values: {} } },
+    async projections({ sessionId }, signal) {
+      signal.throwIfAborted()
+      projectionReads.push(sessionId)
+      return baseline
+    },
   }
   native.provide('superagentSessionReader', controller)
   const browserPeer = { principal: { kind: 'owner' } }
@@ -529,6 +535,7 @@ test('Classic desktop mode opens and creates Main conversations through product 
   const readerFor = peer => native.extend({ invocation: { peer } }).get('sessionController')
   const reader = readerFor(desktopPeer)
   const signal = abort.signal
+  assert.equal(reader.modelCatalog, undefined)
   assert.equal(opened.workspaceId, workspace.id)
   assert.equal(opened.sessionId, mainSessionId, 'Classic opens the existing default Main Session')
   assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId), [mainSessionId],
@@ -573,6 +580,9 @@ test('Classic desktop mode opens and creates Main conversations through product 
   await assert.rejects(reader.prompt({ sessionId: binding.routerSessionId, requestId: 'router-input', mode: 'queue',
     content: [{ type: 'text', text: 'Do not write internal Sessions.' }] }, signal), denied)
   const browserReader = readerFor(browserPeer)
+  await assert.rejects(browserReader.projections({ sessionId: created.sessionId }, signal), denied)
+  await assert.rejects(reader.projections({ sessionId: binding.routerSessionId }, signal), denied)
+  assert.deepEqual(projectionReads, [])
   assert.equal((await browserReader.create({ workspaceId: workspace.id })).sessionId, 'main-created-2')
   assert.deepEqual(await browserReader.events({ address: { kind: 'session', sessionId: created.sessionId } }, signal), { records: [] })
   await assert.rejects(browserReader.events({ address: { kind: 'session', sessionId: binding.routerSessionId } }, signal), denied)
@@ -599,6 +609,12 @@ test('Classic desktop mode opens and creates Main conversations through product 
   await reconnect(rolled.mainSessionId)
   assert.equal((await classic.dispatch('classic-renew', { instanceId }, 'desktop-proof', desktopPeer)).sessionId, rolled.mainSessionId)
   await reconnect(created.sessionId)
+  assert.deepEqual(await reader.projections({ sessionId: created.sessionId }, signal), baseline)
+  assert.deepEqual(projectionReads, [rolled.mainSessionId])
+  mains.set(created.sessionId, { ...rolled, readableThroughSeq: 2 })
+  assert.equal(await reader.projections({ sessionId: created.sessionId }, signal), null)
+  assert.deepEqual(projectionReads, [rolled.mainSessionId])
+  mains.set(created.sessionId, rolled)
   await classic.dispatch('classic-close', { instanceId }, 'desktop-proof', desktopPeer)
   assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId).sort(),
     [mainSessionId, rolled.mainSessionId, 'main-created-2'].sort())

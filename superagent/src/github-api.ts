@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { CoreError } from './model.js'
 import { isGitHubDeliveryComment } from './github-delivery.js'
+import { normalizeProactiveIncident, type ProactiveIncident } from './source-events.js'
 import type { GitHubEvent } from './channels.js'
 import type { GitHubTransport } from './pollers.js'
 import type { GitHubComment, GitHubReplyRequest, GitHubReplyTransport } from './github-delivery.js'
@@ -60,7 +61,9 @@ export class GitHubCliTransport implements GitHubTransport {
     const run: GitHubApiRunner = this.withCredential && this.runner
       ? (path, options) => this.withCredential!('source', async () => raw(path, options)) : raw
     const events = await this.mapEvents(run, request.owner, request.repo)
-    return { events: request.cursor === undefined ? events : events.filter(event => event.cursor > request.cursor!) }
+    const cursor = request.cursor
+    // A pre-upgrade check cursor already covered the entire check, before PR-specific receipts existed.
+    return { events: cursor === undefined ? events : events.filter(event => event.cursor > cursor && !event.cursor.startsWith(`${cursor}#pr#`)) }
   }
 
   private cliRunner(signal: AbortSignal): GitHubApiRunner {
@@ -112,7 +115,7 @@ export class GitHubCliTransport implements GitHubTransport {
       for (const review of reviews) if (review?.submitted_at) events.push(reviewEvent(review, pull.number, repository))
       if (pull.head?.sha) {
         const checks = await listCheckPages(run, `${base}/commits/${pull.head.sha}/check-runs?per_page=${pageSize}`)
-        for (const checkRun of checks) if (checkRun?.id) events.push(checkRunEvent(checkRun, pull.number, repository, pull.updated_at))
+        for (const checkRun of checks) if (checkRun?.id) events.push(checkRunEvent(checkRun, pull, repository))
       }
       const comments = await listPages(run, `${base}/issues/${issue.number}/comments?per_page=${pageSize}`, 'comment')
       events.push(withCommentActivity(parent, comments))
@@ -292,10 +295,48 @@ function commentEvent(comment: Record<string, any>, number: number, repository: 
     body: comment.body ?? '', updatedAt }
 }
 
-function checkRunEvent(checkRun: Record<string, any>, number: number, repository: string, fallback: string): GitHubEvent {
-  const updatedAt = checkRun.completed_at ?? checkRun.started_at ?? fallback
-  return { deliveryId: `ci-${checkRun.id}-${updatedAt}`, cursor: cursorFor(updatedAt, 'ci', checkRun.id), repo: repository, kind: 'ci',
-    action: checkRun.status === 'completed' ? 'completed' : 'created', number, id: String(checkRun.id),
+function repositoryAudience(base: Record<string, any> | undefined, repository: string) {
+  if (!base || typeof base.full_name !== 'string' || base.full_name.toLowerCase() !== repository.toLowerCase()
+    || !Number.isSafeInteger(base.id) || base.id < 1) return
+  const scope = `github:repo:${base.id}`
+  if (base.visibility === undefined && typeof base.private === 'boolean') return `${scope}:private=${base.private}`
+  if (!['private', 'public', 'internal'].includes(base.visibility)
+    || base.visibility === 'public' && base.private === true || base.visibility === 'private' && base.private === false) return
+  return `${scope}:${base.visibility}`
+}
+
+function checkIncident(checkRun: Record<string, any>, pull: Record<string, any>, repository: string): ProactiveIncident | undefined {
+  const visibility = repositoryAudience(pull.base?.repo, repository)
+  const commit = pull.head?.sha
+  if (!visibility || checkRun.status !== 'completed' || !['failure', 'timed_out'].includes(checkRun.conclusion)
+    || !Number.isSafeInteger(checkRun.id) || checkRun.id < 1 || typeof checkRun.app?.slug !== 'string' || !checkRun.app.slug.trim()
+    || typeof checkRun.completed_at !== 'string' || !Number.isFinite(Date.parse(checkRun.completed_at))
+    || typeof commit !== 'string' || checkRun.head_sha !== undefined && (typeof checkRun.head_sha !== 'string'
+      || checkRun.head_sha.toLowerCase() !== commit.toLowerCase())) return
+
+  // Equal conclusions alone do not identify a failure. Without diagnostics only the exact native run can match.
+  const output = checkRun.output
+  const diagnostics = [output?.title, output?.summary, output?.text].map(value => typeof value === 'string' ? value.trim() : '')
+  const signature = diagnostics[1] || diagnostics[2]
+    ? `sha256:${createHash('sha256').update(JSON.stringify([checkRun.app.id, checkRun.app.slug, ...diagnostics])).digest('hex')}`
+    : `check-run:${checkRun.id}`
+  try {
+    return normalizeProactiveIncident({ repository, commit, check: checkRun.name, failure: `${checkRun.conclusion}:${signature}`, visibility })
+  } catch (error) {
+    if (!(error instanceof CoreError) || error.code !== 'INVALID_INPUT') throw error
+    return undefined
+  }
+}
+
+function checkRunEvent(checkRun: Record<string, any>, pull: Record<string, any>, repository: string): GitHubEvent {
+  const updatedAt = checkRun.completed_at ?? checkRun.started_at ?? pull.updated_at
+  const incident = checkIncident(checkRun, pull, repository)
+  // Multiple PRs can point to one checked commit. Each discussion has its own receipt and reply target.
+  const deliveryId = `ci-${checkRun.id}-${updatedAt}${incident ? `-pr-${pull.number}` : ''}`
+  const cursor = cursorFor(updatedAt, 'ci', checkRun.id) + (incident ? `#pr#${String(pull.number).padStart(12, '0')}` : '')
+  return { deliveryId, cursor, repo: repository, kind: 'ci',
+    action: checkRun.status === 'completed' ? 'completed' : 'created', number: pull.number, id: String(checkRun.id),
+    ...(incident ? { incident } : {}),
     authorId: checkRun.app?.slug ?? 'github-actions', authorKind: 'ci',
     body: `Check run ${checkRun.name ?? 'unnamed'} ${checkRun.conclusion ?? checkRun.status}.${checkRun.details_url ? `\n\n${checkRun.details_url}` : ''}`,
     updatedAt }

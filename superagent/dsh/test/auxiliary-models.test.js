@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { AuxiliaryModelSettings } from '../src/client/auxiliary-models.js'
+import { DICTIONARY } from '../src/client/i18n.js'
+import { searchSettings } from '../src/client/settings-navigation.js'
+import { mountProduct } from './helpers/mount-product.js'
+
+const main = { provider: 'main-route', model: 'main-model' }
+const providers = [
+  { id: main.provider, name: 'Main provider', models: [{ id: main.model }] },
+  { id: 'fixture-route', name: 'Custom provider', models: [{ id: 'fixture-classifier', name: 'Classifier' }] },
+]
+const purposes = ['classification', 'summary']
+
+function defaultItem(purpose) {
+  return { purpose, revision: 1, source: 'main', enabled: false, provider: main.provider, model: main.model,
+    scopes: [], availableScopes: purpose === 'classification' ? ['desktop', 'feishu', 'github', 'schedule', 'im'] : ['main', 'router', 'worker'],
+    supported: true, checked: false, status: 'off' }
+}
+
+async function openAuxiliarySettings(context, responses) {
+  const mounted = await mountProduct(context, { responses })
+  await mounted.click(mounted.findButton('Account'))
+  await mounted.click(mounted.findButton('Models and API keys', mounted.document.querySelector('[role=menu]')))
+  await mounted.click(mounted.findButton('Auxiliary models', mounted.document.querySelector('.bt-settings-anchors')))
+  return { ...mounted, page: mounted.document.querySelector('.bt-auxiliary-model-settings') }
+}
+
+const choose = async (act, window, field, value) => act(async () => {
+  field.value = value
+  field.dispatchEvent(new window.Event('change', { bubbles: true }))
+})
+
+test('auxiliary settings expose no editing controls in read-only mode', () => {
+  const markup = renderToStaticMarkup(h(AuxiliaryModelSettings, {
+    binding: { instanceId: 'fixture' }, call: () => {}, readOnly: true,
+  }))
+  assert.match(markup, /Read-only/u)
+  assert.doesNotMatch(markup, /<select|role="switch"|Save settings|Check with a safe sample/u)
+})
+
+test('classification and summary follow Main by default with empty scopes and no Embedding settings', async context => {
+  const { page, requests } = await openAuxiliarySettings(context, {
+    'auxiliary-models': () => ({ items: purposes.map(defaultItem), providers, main }),
+  })
+
+  assert.ok(page && !page.closest('[hidden]'))
+  const sections = [...page.querySelectorAll('section')]
+  assert.equal(sections.length, 2)
+  assert.deepEqual(sections.map(section => section.querySelector('h3').textContent), ['Event classification', 'Summary and compression'])
+  for (const purpose of ['Event classification', 'Summary and compression']) {
+    const section = sections.find(item => item.querySelector('h3').textContent === purpose)
+    const source = section.querySelector(`select[aria-label="${purpose} · Model source"]`)
+    assert.equal(source.value, 'main')
+    assert.match(section.textContent, /main-route\/main-model/u)
+    assert.equal(section.querySelector('[role=switch]').getAttribute('aria-checked'), 'false')
+    assert.equal([...section.querySelectorAll('input[type=checkbox]')].every(input => !input.checked), true)
+  }
+  assert.equal(page.textContent.includes('Embedding'), false)
+  assert.deepEqual(requests.filter(request => request.endpoint === 'auxiliary-model-save' || request.endpoint === 'auxiliary-model-check'), [])
+  for (const query of ['embedding', '向量模型', '向量嵌入']) {
+    assert.equal(searchSettings(query).some(result => result.id === 'auxiliary-models'), false, query)
+  }
+  assert.equal(DICTIONARY.zh.Embedding, '向量嵌入', 'historical report translation remains available')
+})
+
+test('legacy custom configurations remain selected without a saved source field', async context => {
+  const classification = { ...defaultItem('classification'), provider: 'fixture-route', model: 'fixture-classifier' }
+  delete classification.source
+  const { page } = await openAuxiliarySettings(context, {
+    'auxiliary-models': () => ({ items: [classification, defaultItem('summary')], providers, main: null }),
+  })
+
+  const section = page.querySelector('section')
+  assert.equal(section.querySelector('select[aria-label="Event classification · Model source"]').value, 'custom')
+  assert.equal(section.querySelector('select[aria-label="Event classification · Provider"]').value, 'fixture-route')
+  assert.equal(section.querySelector('select[aria-label="Event classification · Model"]').value, 'fixture-classifier')
+})
+
+test('switching sources saves custom routes and Main routes through the existing endpoints', async context => {
+  const items = purposes.map(defaultItem)
+  let activeMain = main
+  const { act, click, findButton, page, requests, window } = await openAuxiliarySettings(context, {
+    'auxiliary-models': () => ({ items, providers, main: activeMain }),
+    'auxiliary-model-save': payload => {
+      const current = items.find(item => item.purpose === payload.purpose)
+      Object.assign(current, payload, { revision: current.revision + 1, checked: false, status: 'unchecked',
+        ...(payload.source === 'main' ? { provider: activeMain?.provider ?? '', model: activeMain?.model ?? '', status: activeMain ? 'unchecked' : 'missing-main' }
+          : { provider: payload.provider, model: payload.model }) })
+      return current
+    },
+    'auxiliary-model-check': payload => {
+      if (!activeMain) throw Object.assign(new Error('Main model is not configured.'), { code: 'AUXILIARY_MAIN_MISSING' })
+      const current = items.find(item => item.purpose === payload.purpose)
+      Object.assign(current, { checked: true, status: 'ready' })
+      return current
+    },
+  })
+
+  const section = page.querySelector('section')
+  const source = section.querySelector('select[aria-label="Event classification · Model source"]')
+  await choose(act, window, source, 'custom')
+  const provider = section.querySelector('select[aria-label="Event classification · Provider"]')
+  await choose(act, window, provider, 'fixture-route')
+  await choose(act, window, section.querySelector('select[aria-label="Event classification · Model"]'), 'fixture-classifier')
+  await click(section.querySelector('[role=switch]'))
+  await click(section.querySelector('input[type=checkbox]'))
+  await click(findButton('Save settings', section))
+
+  const customSave = requests.find(request => request.endpoint === 'auxiliary-model-save')
+  assert.deepEqual({ ...customSave.payload, commandId: undefined }, { instanceId: 'fixture', commandId: undefined,
+    purpose: 'classification', expectedRevision: 1, enabled: true, source: 'custom', provider: 'fixture-route',
+    model: 'fixture-classifier', scopes: ['desktop'] })
+  const check = findButton('Check with a safe sample', section)
+  assert.equal(check.disabled, false)
+  await click(check)
+  assert.deepEqual(requests.filter(request => request.endpoint === 'auxiliary-model-check').map(request => request.payload),
+    [{ instanceId: 'fixture', purpose: 'classification', expectedRevision: 2 }])
+  assert.match(section.textContent, /Ready for authorized data/u)
+
+  await choose(act, window, source, 'main')
+  activeMain = null
+  await click(findButton('Save settings', section))
+  const mainSave = requests.filter(request => request.endpoint === 'auxiliary-model-save').at(-1).payload
+  assert.equal(mainSave.source, 'main')
+  assert.equal(Object.hasOwn(mainSave, 'provider'), false)
+  assert.equal(Object.hasOwn(mainSave, 'model'), false)
+  assert.match(section.textContent, /Main model missing/u)
+
+  await click(findButton('Check with a safe sample', section))
+  assert.match(page.querySelector('[role=alert]').textContent, /Set a model for Main/u)
+  assert.match(section.textContent, /Main model missing/u)
+})

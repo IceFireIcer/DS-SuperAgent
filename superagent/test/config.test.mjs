@@ -87,6 +87,44 @@ test('virtual defaults stay unpersisted until an explicit save and a second engi
   assert.equal((await reopened.ensure()).roles.worker.model.model, 'desktop-worker')
 })
 
+test('a Main target change revokes only Main-following auxiliary approvals', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-config-main-auxiliary-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  t.after(async () => { await storage.close(); await rm(directory, { recursive: true, force: true }) })
+  const defaults = { ...roles(), main: { name: 'Main', model: { provider: 'mock', model: 'main' }, instructions: '', skills: [] } }
+  const store = new core.RoleConfigStore(storage, 'main-auxiliary', defaults)
+  await storage.transaction('main-auxiliary', async tx => {
+    await tx.insert('auxiliary-model', 'classification', { purpose: 'classification', revision: 3, source: 'main',
+      enabled: true, scopes: ['github'], checkedRoute: 'old-main-route', routeNonce: 'old-check' })
+    await tx.insert('auxiliary-model', 'summary', { purpose: 'summary', revision: 4, source: 'custom', provider: 'mock',
+      model: 'summarizer', enabled: true, scopes: ['worker'], checkedRoute: 'custom-route', routeNonce: 'custom-check' })
+  })
+  await storage.transaction('main-auxiliary', tx => store.write(tx, 1, {
+    ...defaults, main: { ...defaults.main, instructions: 'Keep the current route.' },
+  }))
+  let [classification, summary] = await storage.transaction('main-auxiliary', async tx => Promise.all([
+    tx.get('auxiliary-model', 'classification'), tx.get('auxiliary-model', 'summary'),
+  ]))
+  assert.equal(classification.revision, 3)
+  assert.equal(classification.checkedRoute, 'old-main-route')
+  assert.equal(summary.revision, 4)
+  assert.equal(summary.checkedRoute, 'custom-route')
+
+  await storage.transaction('main-auxiliary', tx => store.write(tx, 2, {
+    ...defaults, main: { ...defaults.main, model: { provider: 'mock', model: 'main-next' } },
+  }))
+  const changed = await storage.transaction('main-auxiliary', async tx => Promise.all([
+    tx.get('auxiliary-model', 'classification'), tx.get('auxiliary-model', 'summary'),
+  ]))
+  classification = changed[0]
+  summary = changed[1]
+  assert.equal(classification.revision, 4)
+  assert.equal(classification.checkedRoute, undefined)
+  assert.equal(classification.routeNonce, undefined)
+  assert.equal(summary.revision, 4)
+  assert.equal(summary.checkedRoute, 'custom-route')
+})
+
 test('a rolled back role configuration is not visible to currentView', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-config-rollback-'))
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))

@@ -1,7 +1,7 @@
 import { CoreError } from './model.js'
 import type { Storage } from './storage.js'
 import type { Engine } from './engine.js'
-import type { ReceiveSourceEvent, SourceReceipt } from './source-events.js'
+import type { ProactiveIncident, ReceiveSourceEvent, SourceReceipt } from './source-events.js'
 import { isGitHubDeliveryComment } from './github-delivery.js'
 
 interface Cursor { cursor: string; updatedAt: number }
@@ -32,6 +32,8 @@ export interface GitHubEvent {
   authorKind?: 'human' | 'bot' | 'ci' | 'system'
   title?: string
   body?: string
+  /** Verified by the transport against the native check and its repository audience. */
+  incident?: ProactiveIncident
   /** IDs admitted to this Instance and Environment by the trusted source adapter. */
   attachmentIds?: string[]
   environmentId?: string
@@ -94,8 +96,13 @@ export class GitHubSource {
     const type = event.action === 'deleted' ? 'deleted' : event.action === 'edited' || event.action === 'synchronize' ? 'edited' : 'created'
     const body = githubBody(event)
     const authorKind = event.authorKind ?? (event.authorId.endsWith('[bot]') ? 'bot' : 'human')
+    // An inferred login suffix is sufficient for routing, but cannot attest a check failure.
+    const incident = type !== 'deleted' && event.attachmentIds === undefined && event.environmentId === undefined
+      && (event.authorKind === 'ci' || event.authorKind === 'bot') && (event.kind !== 'ci' || event.action === 'completed')
+      && (sequenceCursor.test(event.cursor) || Number.isFinite(Date.parse(event.updatedAt))) ? event.incident : undefined
     const input: ReceiveSourceEvent = { commandId: `github:${event.deliveryId}`, threadId, objectId, type,
       version: sequenceVersion(event),
+      ...(incident ? { incident } : {}),
       ...(type === 'deleted' ? { deletionEvidence: event.deletionEvidence ?? `GitHub deleted ${event.kind} ${event.id}.` } : { text: body }),
       ...(type !== 'deleted' && event.attachmentIds !== undefined ? { attachmentIds: event.attachmentIds,
         ...(event.environmentId === undefined ? {} : { environmentId: event.environmentId }) } : {}),
@@ -140,9 +147,11 @@ export class GitHubSource {
   }
 }
 
+const sequenceCursor = /^(?:0|[1-9][0-9]{0,39})$/u
+
 /** Keep an adapter-provided canonical sequence; derive one only for composite API cursors. */
 function sequenceVersion(event: GitHubEvent) {
-  return /^(?:0|[1-9][0-9]{0,39})$/u.test(event.cursor) ? event.cursor : nativeVersion(event.updatedAt, event.id)
+  return sequenceCursor.test(event.cursor) ? event.cursor : nativeVersion(event.updatedAt, event.id)
 }
 
 function githubBody(event: GitHubEvent) {
@@ -177,6 +186,8 @@ export interface FeishuEvent {
   senderId: string
   senderKind?: 'human' | 'bot' | 'system'
   text?: string
+  /** The trusted transport independently matched this bot, chat, message and revision. */
+  incident?: ProactiveIncident
   /** IDs admitted to this Instance and Environment by the trusted source adapter. */
   attachmentIds?: string[]
   environmentId?: string
@@ -225,8 +236,12 @@ export class FeishuSource {
       : event.mentionIds?.some(id => this.config.selfActorIds?.includes(id)) ? 'mention' : 'ambient'
     const commandId = `feishu:${event.eventId}`
     const prior = await this.engine.getSourceReceipt(commandId)
+    const revision = feishuRevision(event)
+    const incident = revision && event.senderKind === 'bot' && !event.deleted && event.attachmentIds === undefined
+      && event.environmentId === undefined ? event.incident : undefined
     const input: ReceiveSourceEvent = { commandId, threadId, objectId,
-      type: event.deleted ? 'deleted' : event.edited ? 'edited' : 'created', version: feishuVersion(event),
+      type: event.deleted ? 'deleted' : event.edited ? 'edited' : 'created', version: revision ?? `${event.createTime}:${event.eventId}`,
+      ...(incident ? { incident } : {}),
       ...(event.deleted ? { deletionEvidence: event.deletionEvidence ?? `Feishu deleted message ${event.messageId}.` } : { text: event.text ?? '' }),
       ...(!event.deleted && event.attachmentIds !== undefined ? { attachmentIds: event.attachmentIds,
         ...(event.environmentId === undefined ? {} : { environmentId: event.environmentId }) } : {}),
@@ -267,16 +282,16 @@ export class FeishuSource {
 }
 
 /** A native message revision is reliable only when Feishu reports an update time; otherwise the event id is opaque. */
-function feishuVersion(event: FeishuEvent) {
+function feishuRevision(event: FeishuEvent) {
   if (event.updateTime !== undefined) {
     const millis = /^\d+$/u.test(event.updateTime) ? Number(event.updateTime) : Date.parse(event.updateTime)
     if (Number.isSafeInteger(millis) && millis > 0) return String(millis)
   }
-  return `${event.createTime}:${event.eventId}`
+  return undefined
 }
 
 function compareCursor(left: string, right: string) {
-  if (/^(?:0|[1-9][0-9]{0,39})$/u.test(left) && /^(?:0|[1-9][0-9]{0,39})$/u.test(right)) {
+  if (sequenceCursor.test(left) && sequenceCursor.test(right)) {
     const a = BigInt(left), b = BigInt(right)
     return a < b ? -1 : a > b ? 1 : 0
   }

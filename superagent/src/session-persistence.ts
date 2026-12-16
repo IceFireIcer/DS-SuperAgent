@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { SessionLogOffset, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, needsInheritedSeedMarker, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
 import {
   SessionAlreadyExistsError,
   SessionAlreadyOwnedError,
@@ -18,6 +18,7 @@ import {
   validateStoredEvents,
   type SessionAccess,
   type SessionHandle,
+  type SessionPersistenceCreateOptions,
   type SessionPersistenceSnapshot,
 } from '@deepseek-ai/dsh-session-persistence'
 import { CoreError } from './model.js'
@@ -88,6 +89,22 @@ async function readEvents(transaction: AsyncTx, id: SessionId, meta: StoredSessi
   return validated
 }
 
+function forkEvents(header: SessionHeader, inherited: SessionLogOffset, source: NonNullable<SessionPersistenceCreateOptions['parentSource']>) {
+  const { endSeq, events } = source
+  const batch = materializeAppendBatch(events)
+  // A cold read can add repair events after the stored parent prefix and before the inherited marker.
+  if (!Number.isSafeInteger(endSeq) || endSeq < 0 || endSeq > batch.length || (header.isSeeded && endSeq > inherited)) {
+    throw new TypeError('Invalid stored parent prefix length for the Session fork.')
+  }
+  assertContiguous(header.id, batch, 0)
+  if (needsInheritedSeedMarker(header, batch, inherited)) throw new TypeError('Missing inherited marker at the Session fork boundary.')
+  return validateStoredEvents(header, [...batch])
+}
+
+async function insertEvents(transaction: AsyncTx, id: string, events: readonly SessionEvent[]) {
+  for (const event of events) await transaction.insert('session-event', eventKey(id, event.seq), event)
+}
+
 async function readWriter(transaction: AsyncTx, id: SessionId): Promise<StoredWriter | undefined> {
   return transaction.get<StoredWriter>('session-writer', writerKey(String(id)))
 }
@@ -117,12 +134,11 @@ class StorageSessionHandle implements SessionHandle {
   private observedLength = 0
   private closed = false
   private closing: Promise<void> | undefined
-  private materialized = false
   private liveChain = Promise.resolve()
   private liveError: unknown
   constructor(private readonly storage: Storage, readonly id: SessionId,
     readonly header: SessionHeader, inheritedEventCount: number, readonly access: SessionAccess, private readonly epoch: number,
-    private readonly created: boolean, private readonly release: () => void, private readonly lease?: WriterLease) {
+    private materialized: boolean, private readonly release: () => void, private readonly lease?: WriterLease) {
     this.inheritedEventCount = SessionLogOffset(inheritedEventCount)
   }
 
@@ -153,7 +169,7 @@ class StorageSessionHandle implements SessionHandle {
     this.assertOpen('append')
     this.assertWritable('append')
     options?.signal?.throwIfAborted()
-    const batch = materializeAppendBatch(events) as SessionEvent[]
+    const batch = materializeAppendBatch(events)
     let committedLength = 0
     try {
       await this.storage.transaction(storeNamespace, async transaction => {
@@ -161,7 +177,7 @@ class StorageSessionHandle implements SessionHandle {
         await this.assertWriter(transaction)
         if (this.liveError) throw this.liveError
         assertContiguous(this.id, batch, meta.nextSeq)
-        for (const event of batch) await transaction.insert('session-event', eventKey(String(this.id), event.seq), event)
+        await insertEvents(transaction, String(this.id), batch)
         committedLength = meta.nextSeq + batch.length
         await transaction.replace('session-meta', metaKey(String(this.id)), { ...meta, nextSeq: committedLength,
           revision: meta.revision + 1, updatedAt: Date.now() })
@@ -207,7 +223,7 @@ class StorageSessionHandle implements SessionHandle {
       const meta = await requireMeta(transaction, this.id)
       const writer = await readWriter(transaction, this.id)
       assertActiveWriter(this.id, writer, this.epoch)
-      if (this.created && !this.materialized) {
+      if (!this.materialized) {
         await transaction.remove('session-writer', writerKey(String(this.id)))
         await transaction.remove('session-meta', metaKey(String(this.id)))
       } else {
@@ -250,25 +266,28 @@ export class StorageSessionPersistence extends SessionPersistence {
     super(context)
   }
 
-  async create(header: SessionHeader, options?: { signal?: AbortSignal; inheritedEventCount?: SessionLogOffset }) {
+  async create(header: SessionHeader, options?: SessionPersistenceCreateOptions) {
     this.assertOpen()
     options?.signal?.throwIfAborted()
     const value = materializeCreateHeader(header)
     assertVersion(value)
-    const inherited = options?.inheritedEventCount ?? 0
+    const inherited = options?.inheritedEventCount ?? SessionLogOffset(0)
     if (value.isSeeded && (!Number.isSafeInteger(inherited) || inherited < 1)) throw new TypeError('a seeded Session needs its inherited event count')
     if (!value.isSeeded && inherited !== 0) throw new TypeError('an unseeded Session cannot inherit an event prefix')
+    const source = options?.parentSource
+    const events = source === undefined ? [] : forkEvents(value, inherited, source)
     const id = String(value.id)
     const lease = await this.acquireLease(id)
     if (this.storage.acquireWriterLease && !lease) throw new SessionAlreadyExistsError(value.id)
     const handle = await this.releasingOnFailure(this.storage.transaction(storeNamespace, async transaction => {
       if (await readMeta(transaction, value.id)) throw new SessionAlreadyExistsError(value.id)
-      const meta: StoredSessionMeta = { header: structuredClone(value), inheritedEventCount: inherited, nextSeq: 0, revision: 1, updatedAt: Date.now() }
+      const meta: StoredSessionMeta = { header: structuredClone(value), inheritedEventCount: inherited, nextSeq: events.length, revision: 1, updatedAt: Date.now() }
       const writer = writerFor(id, 1, lease)
       await transaction.insert('session-meta', metaKey(id), meta)
       await transaction.insert('session-writer', writerKey(id), writer)
+      await insertEvents(transaction, id, events)
       let handle: StorageSessionHandle
-      handle = new StorageSessionHandle(this.storage, value.id, value, inherited, 'write', writer.epoch, true, () => {
+      handle = new StorageSessionHandle(this.storage, value.id, value, inherited, 'write', writer.epoch, source !== undefined, () => {
         this.writers.delete(id)
         this.openHandles.delete(handle)
       }, lease)
@@ -296,7 +315,7 @@ export class StorageSessionPersistence extends SessionPersistence {
     }), lease)
     let handle: StorageSessionHandle
     handle = new StorageSessionHandle(this.storage, id, result.meta.header, result.meta.inheritedEventCount,
-      access, result.epoch, false, () => {
+      access, result.epoch, true, () => {
         if (access === 'write') this.writers.delete(String(id))
         this.openHandles.delete(handle)
       }, lease)

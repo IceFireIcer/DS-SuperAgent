@@ -248,7 +248,7 @@ test('stopping the product GitHub receiver rejects a fetched page before intake 
   assert.equal((await call('github-status')).cursor, '1')
 })
 
-test('auto CI preparation enters a real bounded Router Ticket without treating preparation as completion', { timeout: 35000 }, async t => {
+test('explicitly authorized CI preparation enters a real bounded Router Ticket without treating preparation as completion', { timeout: 35000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-proactive-ticket-'))
   await mkdir(join(directory, 'data'))
   let events = [], host, workerTools = [], routerCalls = 0, completeTicket = false, originalSourceRead = false
@@ -288,7 +288,7 @@ test('auto CI preparation enters a real bounded Router Ticket without treating p
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId: 'private', ...payload })
   const main = await host.dispatch('open')
   await call('proactive-save', { commandId: 'ci-auto', expectedRevision: 1, rules: [{
-    id: 'ci-work', name: 'Inspect CI', mode: 'auto', enabled: true,
+    id: 'ci-work', name: 'Inspect CI', mode: 'execute', enabled: true,
     match: { sourceInstanceIds: ['github:acme/repo'], actorKinds: ['ci'], addressing: ['direct'] },
     scope: 'Investigate CI evidence in the isolated directory only.', communication: 'silent',
     budget: { maxRuns: 1, windowMs: 3600000, maxArtifactBytes: 4096 },
@@ -326,7 +326,7 @@ test('auto CI preparation enters a real bounded Router Ticket without treating p
   assert.equal(routerCalls, 1, 'Host recovery does not repeat a Router decision')
   completeTicket = true
   await call('proactive-save', { commandId: 'ci-auto-next', expectedRevision: 2, rules: [{
-    id: 'ci-work', name: 'Inspect CI', mode: 'auto', enabled: true,
+    id: 'ci-work', name: 'Inspect CI', mode: 'execute', enabled: true,
     match: { sourceInstanceIds: ['github:acme/repo'], actorKinds: ['ci'], addressing: ['direct'] },
     scope: 'Investigate CI evidence in the isolated directory only.', communication: 'silent',
     budget: { maxRuns: 3, windowMs: 3600000, maxArtifactBytes: 4096 },
@@ -419,7 +419,7 @@ test('pausing a standing rule before the Router tool runs prevents a late CI Tic
       allowedActorIds: ['receiver'], transport: { listEvents: async () => ({ events }) }, intervalMs: 40, maxBackoffMs: 40 } })
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId: 'private', ...payload })
   await call('proactive-save', { commandId: 'auto-stale', expectedRevision: 1, rules: [{ id: 'stale-ci', name: 'CI review',
-    mode: 'auto', enabled: true, match: { sourceInstanceIds: ['github:acme/repo'], actorKinds: ['ci'], addressing: ['direct'] },
+    mode: 'execute', enabled: true, match: { sourceInstanceIds: ['github:acme/repo'], actorKinds: ['ci'], addressing: ['direct'] },
     scope: 'Inspect evidence only.', communication: 'silent', budget: { maxRuns: 1, windowMs: 3600000 } }] })
   events = [{ deliveryId: 'ci-late', cursor: '1', repo: 'acme/repo', kind: 'ci', action: 'completed', number: 7,
     id: 'check-late', authorId: 'github-actions', authorKind: 'ci', body: 'A failing check.', updatedAt: '2026-11-16T00:00:00Z' }]

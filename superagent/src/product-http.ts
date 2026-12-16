@@ -14,7 +14,7 @@ interface NativeResponse {
 interface ProductScope {
   superagentProduct: ProductHost
   connection: {
-    admit?(request: { headers: Headers }): { peer?: object }
+    admit?(request: { headers: Headers; method?: string; url?: string; signal?: AbortSignal }): { peer?: object }
     fetch: {
       register(route: {
         path: string
@@ -50,7 +50,7 @@ const errorResponses: Record<string, { status: number; message?: string; detail?
   UNAVAILABLE: { status: 400, message: 'This product capability is not connected yet.' },
 }
 
-const classicNativePaths = new Set(['create', 'prompt', 'cancel', 'updateQueue', 'rename', 'selectModel', 'modelCatalog', 'projections']
+const classicNativePaths = new Set(['create', 'prompt', 'cancel', 'updateQueue', 'rename', 'selectModel', 'projections']
   .map(method => `/api/session/${method}`))
 const workspaceSessionWrites = new Set(['insertSessionBefore', 'archiveSession', 'unarchiveSession', 'pinSession', 'unpinSession']
   .map(method => `/api/workspace/${method}`))
@@ -72,12 +72,12 @@ function productError(endpoint: unknown, error: unknown) {
   return { code, message, status }
 }
 
-export const inject = ['connection', 'superagentProduct']
+export const inject = ['connection', 'connection.authentication', 'superagentProduct']
 
 /** Register the existing client's product protocol beside the production Engine host. */
 export function apply(context: Context) {
   const ctx = context as unknown as ProductScope
-  return ctx.inject(['connection', 'superagentProduct'], scope => {
+  return ctx.inject(['connection', 'connection.authentication', 'superagentProduct'], scope => {
     const productScope = scope as unknown as ProductScope
     const classic = () => scope.get('superagentClassicSession') as ClassicSessionAccess | undefined
     productScope.effect(() => productScope.on('connection/request', async (request, response, next) => {
@@ -114,7 +114,7 @@ export function apply(context: Context) {
           if (classicEndpoints.has(endpoint)) {
             const access = classic()
             if (!access) throw new CoreError('CLASSIC_DENIED', 'Classic Agent mode is available from the local desktop window only.')
-            const peer = productScope.connection.admit?.({ headers: request.headers }).peer
+            const peer = productScope.connection.admit?.({ headers: request.headers, method: request.method, url: request.url, signal: request.signal }).peer
             value = await access.dispatch(endpoint, payload, request.headers.get(classicProofHeader), peer)
           } else value = await productScope.superagentProduct.dispatch(endpoint, payload)
           return Response.json({ ok: true, value })

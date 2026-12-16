@@ -1,7 +1,11 @@
+import type { OperationAuthorization, OperationPolicy, OperationRequest } from './operation-policy.js'
+import { claimOperationIn, observeOperationIn, prepareOperationIn, readOperationIn, restoreDispatchIn, type OperationReceipt } from './operation-receipts.js'
+import { digest, operationFingerprint } from './operation-approval.js'
+import type { MainWorkBrief } from './work-delegation.js'
 import { createHash } from 'node:crypto'
-import { canonicalJson } from './commands.js'
-import { CoreError, identifier } from './model.js'
-import type { DeliveryChannel, DeliveryContext, DeliveryResult, DeliveryView } from './deliveries.js'
+import { commandTransaction } from './commands.js'
+import { CoreError, identifier, type Work } from './model.js'
+import type { Delivery, DeliveryChannel, DeliveryContext, DeliveryResult, DeliveryView } from './deliveries.js'
 import type { AsyncTx, Storage } from './storage.js'
 
 export interface GitHubReplySource { sourceInstanceId: string; host: string; owner: string; repo: string; actorId: string }
@@ -21,7 +25,7 @@ export interface GitHubPlatformReceipt {
   marker: string
   recordedAt: number
 }
-export interface GitHubDeliveryChannelOptions { storage: Storage; instanceId: string; sources: GitHubReplySource[] }
+export interface GitHubDeliveryChannelOptions { storage: Storage; instanceId: string; sources: GitHubReplySource[]; operations?: () => OperationPolicy }
 interface Dispatch { fingerprint: string; state: 'posting' | 'sent'; receipt?: GitHubPlatformReceipt }
 
 export function isGitHubDeliveryComment(body: string | undefined) {
@@ -30,8 +34,36 @@ export function isGitHubDeliveryComment(body: string | undefined) {
 
 const receiptKey = (idempotencyKey: string) => `github-outbound:${createHash('sha256').update(idempotencyKey).digest('hex')}`
 
-export async function readGitHubDeliveryReceipt(tx: AsyncTx, idempotencyKey: string) {
-  return (await tx.get<Dispatch>('work-command', receiptKey(idempotencyKey)))?.receipt
+function outboundMarker(instanceId: string, idempotencyKey: string) {
+  return `<!-- ds-superagent:${digest([instanceId, idempotencyKey])} -->`
+}
+
+function outboundFingerprint(delivery: Delivery, body: string) {
+  return digest([delivery.id, delivery.purpose, delivery.destination, body])
+}
+
+export async function readGitHubDeliveryReceipt(tx: AsyncTx, idempotencyKey: string, delivery?: Delivery) {
+  const dispatch = await tx.get<Dispatch>('work-command', receiptKey(idempotencyKey))
+  if (dispatch?.state !== 'sent' || !dispatch.receipt) return
+  const marker = outboundMarker(tx.instanceId, idempotencyKey)
+  if (dispatch.receipt.marker !== marker) return
+  if (delivery && (delivery.instanceId !== tx.instanceId || dispatch.fingerprint !== outboundFingerprint(delivery, `${delivery.text}\n\n${marker}`))) return
+  return dispatch.receipt
+}
+
+async function operationScopeIn(tx: AsyncTx, ticketId: string) {
+  const link = await tx.get<{ workBriefId: string; workItemId?: string }>('work-ticket', ticketId)
+  const brief = link ? await tx.get<MainWorkBrief>('work-brief', link.workBriefId) : undefined
+  const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+  const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+  const workspace = brief?.workspace ?? trigger?.workspace
+  return { ...(link?.workItemId ? { workItemId: link.workItemId } : {}),
+    ...(workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : {}) }
+}
+
+function matchesComment(source: GitHubReplySource, number: number, id: string, url: string) {
+  const base = `https://${source.host}/${source.owner}/${source.repo}`
+  return /^[1-9]\d*$/u.test(id) && ['issues', 'pull'].some(path => url === `${base}/${path}/${number}#issuecomment-${id}`)
 }
 
 /** GitHub has no POST idempotency key. Persist the intent first and only reconcile uncertain sends; never blindly repost. */
@@ -51,7 +83,7 @@ export class GitHubDeliveryChannel implements DeliveryChannel {
     }
   }
 
-  deliver(delivery: DeliveryView, context: DeliveryContext): Promise<DeliveryResult> { return this.send(delivery, context, false) }
+  deliver(delivery: DeliveryView, context: DeliveryContext): Promise<DeliveryResult> { return this.send(delivery, context, context.inspectOnly === true) }
   reconcile(delivery: DeliveryView, context: DeliveryContext): Promise<DeliveryResult> { return this.send(delivery, context, true) }
 
   async getReceipt(idempotencyKey: string): Promise<GitHubPlatformReceipt | undefined> {
@@ -67,81 +99,163 @@ export class GitHubDeliveryChannel implements DeliveryChannel {
     if (!native || !Number.isSafeInteger(number) || delivery.destination.threadId !== `${source.sourceInstanceId}#${number}`) {
       return { type: 'permanent', reason: 'DESTINATION_MISMATCH: the native object and Thread must identify the same permitted discussion.' }
     }
-    const marker = `<!-- ds-superagent:${createHash('sha256').update(JSON.stringify([this.options.instanceId, context.idempotencyKey])).digest('hex')} -->`
+    const marker = outboundMarker(this.options.instanceId, context.idempotencyKey)
     const body = `${delivery.text}\n\n${marker}`
     if (Buffer.byteLength(body) > 60000) return { type: 'permanent', reason: 'MESSAGE_TOO_LARGE: the full GitHub reply exceeds the declared 60000-byte budget.' }
-    const fingerprint = createHash('sha256').update(canonicalJson([delivery.id, delivery.purpose, delivery.destination, body])).digest('hex')
+    const fingerprint = outboundFingerprint(delivery, body)
     const key = receiptKey(context.idempotencyKey)
-    const previous = await this.options.storage.transaction(this.options.instanceId, tx => tx.get<Dispatch>('work-command', key))
-    if (previous?.fingerprint !== undefined && previous.fingerprint !== fingerprint) return { type: 'permanent', reason: 'IDENTITY_CONFLICT: this outbound identity was used for different content or destination.' }
-    if (previous?.receipt) return { type: 'success' }
+    const { storage, instanceId } = this.options
+    const operations = this.options.operations?.()
+    const prepared = await commandTransaction(storage, instanceId, async tx => {
+      const previous = await tx.get<Dispatch>('work-command', key)
+      if (previous && previous.fingerprint !== fingerprint) return
+      // A later report reuses its Ticket's result slot. Keep the original policy ID for the first generation.
+      const first = await readOperationIn(tx, delivery.id)
+      const successor = first?.source === 'github' && first.ticketId === delivery.ticketId && first.generation !== delivery.effectGeneration
+      const operationId = successor ? `github:${digest([delivery.id, delivery.effectId, delivery.effectGeneration])}` : delivery.id
+      const existing = successor ? await readOperationIn(tx, operationId) : first
+      if (context.inspectOnly && !previous && !existing) return { untracked: true }
+      const scope = await operationScopeIn(tx, delivery.ticketId)
+      const input: OperationRequest = { operationId, capability: 'github', action: 'comment',
+        resource: `${source.owner}/${source.repo}`, params: { destination: delivery.destination, body, actorId: source.actorId, host: source.host },
+        ticketId: delivery.ticketId, generation: delivery.effectGeneration, ...scope }
+      const inspecting = reconcile || !!previous || !!existing && existing.state !== 'not-applied'
+      const auth = inspecting ? await operations?.authorizeIn(tx, input) : await operations?.requestIn(tx, input)
+      let operation = await prepareOperationIn(tx, input, { source: 'github', actorId: source.actorId,
+        targetId: delivery.destination.threadId!, deliveryId: delivery.id, effectId: delivery.effectId }, auth)
+      if (previous && !existing) operation = await restoreDispatchIn(tx, operation)
+      const receipt = previous?.receipt
+      if (receipt && previous?.state === 'sent' && receipt.marker === marker && receipt.sourceInstanceId === source.sourceInstanceId
+        && receipt.threadId === delivery.destination.threadId && matchesComment(source, number, receipt.messageId, receipt.url)) {
+        operation = await observeOperationIn(tx, operation, { state: 'applied', externalReceipt: { kind: 'github', messageId: receipt.messageId } })
+        return { operation, input, scope, confirmed: true as const }
+      }
+      if (operation.state === 'not-applied' && (previous || reconcile && !existing
+        || operation.attempts > 0 && operation.lastVerifiedAttempt !== operation.attempts)) {
+        // An absent legacy marker alone cannot disprove a send.
+        operation = await observeOperationIn(tx, operation, { state: 'unknown' })
+      }
+      const mayHavePosted = !!previous || operation.state !== 'not-applied'
+      const canInspect = operations && auth ? await operations.canInspectIn(tx, operation, auth) : !operation.policyRevision
+      const decision = auth?.configured ? auth.decision : operation.policyRevision ? 'deny' : 'allow'
+      return { operation, input, scope, confirmed: false as const, mayHavePosted, canInspect, decision }
+    }).catch(error => {
+      if (error instanceof CoreError && error.code === 'IDENTITY_CONFLICT') return undefined
+      throw error
+    })
+    if (!prepared) return { type: 'permanent', reason: 'IDENTITY_CONFLICT: this outbound identity was used for different content or destination.' }
+    if ('untracked' in prepared) return { type: 'unknown', reason: 'GITHUB_RECEIPT_UNAVAILABLE' }
+    if (prepared.confirmed) return { type: 'success' }
+    const { input, mayHavePosted } = prepared
+    let { operation } = prepared
+    if (operation.decision === 'hold' || operation.decision === 'stop') return { type: 'defer', reason: 'OPERATION_BLOCKED' }
+    if (!mayHavePosted) {
+      // This exact generation has a journal and no dispatch intent, or a verified refusal removed it atomically.
+      if (reconcile) return { type: 'not-applied', reason: 'GITHUB_POST_NOT_STARTED' }
+      if (prepared.decision === 'deny') return { type: 'permanent', reason: 'OPERATION_NOT_AUTHORIZED' }
+      if (prepared.decision === 'confirm') return { type: 'defer', reason: 'OPERATION_APPROVAL_REQUIRED' }
+    }
     const request = { host: source.host, owner: source.owner, repo: source.repo, number, signal: context.signal }
-    const transport = typeof this.transport === 'function' ? this.transport() : this.transport
-    let mayHavePosted = previous !== undefined
     let claimedHere = false
+    const unknown = async (reason: string): Promise<DeliveryResult> => {
+      const latest = await commandTransaction(storage, instanceId, tx => observeOperationIn(tx, operation, { state: 'unknown' }))
+      if (latest.state === 'applied' && latest.externalReceipt?.kind === 'github') {
+        const receipt = await storage.transaction(instanceId, tx => readGitHubDeliveryReceipt(tx, context.idempotencyKey, delivery))
+        if (receipt?.messageId === latest.externalReceipt.messageId && matchesComment(source, number, receipt.messageId, receipt.url)) {
+          return { type: 'success' }
+        }
+      }
+      return { type: 'unknown', reason }
+    }
     try {
       context.signal.throwIfAborted()
-      if (await transport.getActor(request) !== source.actorId) return { type: 'permanent', reason: 'GITHUB_ACTOR_MISMATCH: the authenticated account is not the configured posting actor.' }
-      if (!reconcile && !previous) {
+      if (mayHavePosted && !prepared.canInspect) return unknown('OPERATION_NOT_AUTHORIZED')
+      const transport = typeof this.transport === 'function' ? this.transport() : this.transport
+      if (await transport.getActor(request) !== source.actorId) {
+        if (mayHavePosted) return unknown('GITHUB_ACTOR_MISMATCH')
+        return { type: 'permanent', reason: 'GITHUB_ACTOR_MISMATCH: the authenticated account is not the configured posting actor.' }
+      }
+      if (!mayHavePosted) {
         const target = await transport.getTarget({ ...request, objectId: delivery.destination.eventId })
         if (target.number !== number) return { type: 'permanent', reason: 'DESTINATION_MISMATCH: native GitHub evidence points at a different discussion.' }
       }
       const matches: GitHubComment[] = []
       for (let page = 1; page <= 10; page++) {
+        context.signal.throwIfAborted()
         const result = await transport.listComments({ ...request, page })
         for (const comment of result.items) if (comment.body.includes(marker)) {
           if (comment.authorId !== source.actorId || comment.body !== body) {
-            return { type: 'unknown', reason: 'MARKER_CONFLICT: a marker without the exact authenticated author and body is not a receipt.' }
+            return unknown('MARKER_CONFLICT: a marker without the exact authenticated author and body is not a receipt.')
           }
           matches.push(comment)
         }
         if (!result.hasMore) break
-        if (page === 10) return { type: 'unknown', reason: 'RECONCILIATION_BUDGET: the marker scan exceeded 1000 comments.' }
+        if (page === 10) return unknown('RECONCILIATION_BUDGET: the marker scan exceeded 1000 comments.')
       }
-      if (matches.length > 1) return { type: 'unknown', reason: 'MARKER_CONFLICT: more than one platform message has this outbound identity.' }
-      if (matches[0]) return await this.record(key, fingerprint, source, number, marker, matches[0])
-      if (reconcile || previous) return { type: 'unknown', reason: 'GITHUB_OUTCOME_UNKNOWN: no exact platform receipt was found; an uncertain POST is never repeated.' }
-      const claimed = await this.options.storage.transaction(this.options.instanceId, async tx => {
-        if (await tx.get<Dispatch>('work-command', key)) return false
-        await tx.insert<Dispatch>('work-command', key, { fingerprint, state: 'posting' })
-        return true
-      })
-      if (!claimed) return { type: 'unknown', reason: 'GITHUB_POST_IN_PROGRESS: reconcile the original outbound identity.' }
-      claimedHere = true
-      mayHavePosted = true
-      context.signal.throwIfAborted()
-      const posted = await transport.createComment({ ...request, body })
-      if (posted.body !== body || posted.authorId !== source.actorId) return { type: 'unknown', reason: 'GITHUB_RECEIPT_INVALID: the API response did not confirm the expected body and posting actor.' }
-      return await this.record(key, fingerprint, source, number, marker, posted)
-    } catch (error) {
-      if (error instanceof CoreError && ['GRANT_DENIED', 'RESOURCE_UNAVAILABLE', 'RESOURCE_STALE'].includes(error.code)) {
-        if (claimedHere) {
-          await this.options.storage.transaction(this.options.instanceId, async tx => {
-            const current = await tx.get<Dispatch>('work-command', key)
-            if (current?.fingerprint === fingerprint && current.state === 'posting') await tx.remove('work-command', key)
-          })
-          return { type: 'permanent', reason: error.code }
+      if (matches.length > 1) return unknown('MARKER_CONFLICT: more than one platform message has this outbound identity.')
+      if (matches[0]) return await this.record(key, fingerprint, source, number, marker, matches[0], operation)
+      if (reconcile || mayHavePosted) return unknown('GITHUB_OUTCOME_UNKNOWN: no exact platform receipt was found.')
+      const claim = async (tx: AsyncTx, auth?: OperationAuthorization) => {
+        context.signal.throwIfAborted()
+        await context.revalidate?.(tx)
+        const scope = await operationScopeIn(tx, delivery.ticketId)
+        if (digest(scope) !== digest(prepared.scope) || operationFingerprint(input) !== prepared.operation.fingerprint) {
+          throw new CoreError('DELIVERY_STALE', 'The delivery or its work and project scope changed during verification.')
         }
-        return { type: reconcile || mayHavePosted ? 'unknown' : 'permanent', reason: error.code }
+        if (await tx.get<Dispatch>('work-command', key)) throw new CoreError('OPERATION_IN_PROGRESS', 'Check the original outbound identity.')
+        operation = await claimOperationIn(tx, prepared.operation, auth)
+        await tx.insert<Dispatch>('work-command', key, { fingerprint, state: 'posting' })
+        context.signal.throwIfAborted()
       }
-      const status = error instanceof CoreError && /^GITHUB_HTTP_\d+$/u.test(error.code) ? Number(error.code.slice('GITHUB_HTTP_'.length)) : undefined
-      if (status === 401 || status === 403 || status === 404 || status === 410 || status === 422) return { type: 'permanent', reason: `GITHUB_HTTP_${status}` }
-      if (!mayHavePosted) return { type: 'transient', reason: status === undefined ? 'GITHUB_PREFLIGHT_TRANSIENT' : `GITHUB_HTTP_${status}` }
-      return { type: 'unknown', reason: 'GITHUB_OUTCOME_UNKNOWN: inspect the original outbound marker before any retry.' }
+      const post = async (): Promise<DeliveryResult> => {
+        claimedHere = true
+        context.signal.throwIfAborted()
+        const posted = await transport.createComment({ ...request, body })
+        if (posted.body !== body || posted.authorId !== source.actorId) return unknown('GITHUB_RECEIPT_INVALID: check the expected body and posting actor.')
+        return await this.record(key, fingerprint, source, number, marker, posted, operation)
+      }
+      if (operations) return await operations.enforceConfigured(input, post, (tx, _request, auth) => claim(tx, auth))
+      await commandTransaction(storage, instanceId, tx => claim(tx))
+      return await post()
+    } catch (error) {
+      const code = error instanceof CoreError ? error.code : ''
+      const refused = ['GRANT_DENIED', 'RESOURCE_UNAVAILABLE', 'RESOURCE_STALE', 'GITHUB_HTTP_401', 'GITHUB_HTTP_403',
+        'GITHUB_HTTP_404', 'GITHUB_HTTP_410', 'GITHUB_HTTP_422'].includes(code)
+      if (claimedHere && refused) {
+        const rejected = await commandTransaction(storage, instanceId, async tx => {
+          const current = await tx.get<Dispatch>('work-command', key)
+          if (current?.fingerprint !== fingerprint || current.state !== 'posting') return false
+          const next = await observeOperationIn(tx, operation, { state: 'not-applied' })
+          if (next.state !== 'not-applied' || next.lastVerifiedAttempt !== operation.attempts) return false
+          await tx.remove('work-command', key)
+          return true
+        })
+        return rejected ? { type: 'permanent', reason: code } : unknown('GITHUB_OUTCOME_UNKNOWN')
+      }
+      if (claimedHere || mayHavePosted) return unknown(refused ? code : 'GITHUB_OUTCOME_UNKNOWN: inspect the original outbound marker before any retry.')
+      if (refused || ['INVALID_INPUT', 'IDENTITY_CONFLICT', 'OPERATION_NOT_AUTHORIZED', 'OPERATION_RETRY_EXHAUSTED',
+        'TICKET_STOPPED', 'DELIVERY_STALE'].includes(code)) return { type: 'permanent', reason: code }
+      if (code === 'OPERATION_BLOCKED' || code === 'OPERATION_APPROVAL_REQUIRED') return { type: 'defer', reason: code }
+      if (code.startsWith('OPERATION_') || code === 'COMMIT_UNKNOWN') return unknown('GITHUB_OUTCOME_UNKNOWN')
+      return { type: 'transient', reason: /^GITHUB_HTTP_\d{3}$/u.test(code) ? code : 'GITHUB_PREFLIGHT_TRANSIENT' }
     }
   }
 
-  private async record(key: string, fingerprint: string, source: GitHubReplySource, number: number, marker: string, comment: GitHubComment): Promise<DeliveryResult> {
-    const url = new URL(comment.url)
-    if (!/^[1-9]\d*$/u.test(comment.id) || url.protocol !== 'https:' || url.hostname !== source.host
-      || ![`/${source.owner}/${source.repo}/issues/${number}`, `/${source.owner}/${source.repo}/pull/${number}`].includes(url.pathname)
-      || url.hash !== `#issuecomment-${comment.id}`) return { type: 'unknown', reason: 'GITHUB_RECEIPT_INVALID: missing or mismatched native platform identity.' }
+  private async record(key: string, fingerprint: string, source: GitHubReplySource, number: number, marker: string,
+    comment: GitHubComment, operation: OperationReceipt): Promise<DeliveryResult> {
+    if (!matchesComment(source, number, comment.id, comment.url)) {
+      await commandTransaction(this.options.storage, this.options.instanceId, tx => observeOperationIn(tx, operation, { state: 'unknown' }))
+      return { type: 'unknown', reason: 'GITHUB_RECEIPT_INVALID: missing or mismatched native platform identity.' }
+    }
     const receipt: GitHubPlatformReceipt = { messageId: comment.id, url: comment.url, sourceInstanceId: source.sourceInstanceId,
       threadId: `${source.sourceInstanceId}#${number}`, marker, recordedAt: Date.now() }
-    await this.options.storage.transaction(this.options.instanceId, async tx => {
+    await commandTransaction(this.options.storage, this.options.instanceId, async tx => {
       const prior = await tx.get<Dispatch>('work-command', key)
       if (prior && prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The outbound identity changed during reconciliation.')
-      if (prior?.receipt) return
+      const confirmed = await observeOperationIn(tx, operation, { state: 'applied', externalReceipt: { kind: 'github', messageId: comment.id } })
+      if (confirmed.state !== 'applied') throw new CoreError('IDENTITY_CONFLICT', 'The original dispatch changed during reconciliation.')
+      if (prior?.state === 'sent' && prior.receipt?.messageId === receipt.messageId && prior.receipt.url === receipt.url
+        && prior.receipt.marker === marker && prior.receipt.threadId === receipt.threadId && prior.receipt.sourceInstanceId === receipt.sourceInstanceId) return
       const record: Dispatch = { fingerprint, state: 'sent', receipt }
       if (!await tx.replace('work-command', key, record)) await tx.insert('work-command', key, record)
     })

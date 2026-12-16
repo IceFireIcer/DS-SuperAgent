@@ -1,15 +1,77 @@
 // Adapted from DS Bot 0.3.8 (Apache-2.0), ds-bot/src/client/memory-panel.js (see NOTICE).
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { Card, Row } from './product-card.js'
-import { EmptyState, InlineNotice, StatusChip } from './product-settings-components.js'
+import { DetailList, EmptyState, InlineNotice, StatusChip } from './product-settings-components.js'
 import { CloseIcon } from './icons.js'
 import { t } from './i18n.js'
 import { useLinger } from './motion.js'
 import { roleName } from './roles.js'
 
-const scopeLabel = scope => scope.kind === 'main' ? roleName('main')
+function MemoryRetrieval() {
+  return h(InlineNotice, { title: t('Memory retrieval') },
+    t('Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.'))
+}
+
+const mainLabel = id => id && id !== 'main' ? `${roleName('main')} · ${id}` : roleName('main')
+const scopeLabel = scope => scope.kind === 'main' ? mainLabel(scope.conversationId)
   : scope.kind === 'work' ? `${t('Work private')} · ${scope.workItemId}`
-    : `${t('Explicitly shared')} · ${[scope.main ? roleName('main') : '', ...scope.workItemIds].filter(Boolean).join(', ') || t('No readers')}`
+    : `${t('Explicitly shared')} · ${[scope.main ? roleName('main') : '', ...(scope.conversationIds ?? []).map(mainLabel), ...scope.workItemIds].filter(Boolean).join(', ') || t('No readers')}`
+
+const sourceLabel = source => {
+  if (!source) return t('Unknown original scope')
+  if (source.role === 'user') return t('by you')
+  if (source.role === 'main') return [mainLabel(source.conversationId), source.messageId].filter(Boolean).join(' · ')
+  return `${roleName(source.role)} · ${source.workItemId ?? source.workBriefId}`
+}
+
+const dateLabel = value => new Date(value).toLocaleString()
+const localDate = value => {
+  if (value == null) return ''
+  const date = new Date(value)
+  return new Date(value - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+
+const confirmationLabel = entry => {
+  if (entry.confirmation?.status === 'corrected') return t('Corrected')
+  if (entry.confirmation?.status === 'verified') return t('Verified')
+  return entry.confirmation ? t('Confirmed') : t('Saved memory')
+}
+
+function MemoryStatus({ entry }) {
+  if (entry.validity === 'expired') return h(StatusChip, { tone: 'warn' }, t('Expired'))
+  if (entry.validity === 'conflict') return h(StatusChip, { tone: 'danger' }, t('Conflict'))
+  return h(StatusChip, null, confirmationLabel(entry))
+}
+
+function MemoryEvidence({ fact, instanceId, call, inactive }) {
+  const [result, setResult] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef(null)
+  useEffect(() => () => request.current?.abort(), [instanceId, fact.id, fact.revision, inactive])
+  const read = async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setResult(null); setBusy(true); setError('')
+    try {
+      const workspaceId = fact.workspaceId ?? fact.scope.workspaceId
+      const detail = await call('project-index-read', { instanceId, id: fact.id, maxBytes: 4096,
+        ...(workspaceId ? { workspaceId } : {}), ...(fact.scope.projectId ? { projectId: fact.scope.projectId } : {}) }, controller.signal)
+      if (controller.signal.aborted) return
+      if (detail.id !== fact.id || detail.revision !== fact.revision || detail.shared) throw new Error(t('Evidence changed or expired.'))
+      setResult(detail)
+    } catch (failure) { if (!controller.signal.aborted) setError(failure.message) }
+    finally { if (!controller.signal.aborted) setBusy(false) }
+  }
+  return h('div', { className: 'bt-product-memory-evidence' },
+    h('p', null, [fact.scope.projectId ?? fact.scope.workspaceId, fact.id, `v${fact.revision}`].filter(Boolean).join(' · ')),
+    inactive ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      onClick: () => void read() }, t('View evidence')),
+    error ? h(InlineNotice, { tone: 'warn' }, error) : null,
+    result && !inactive ? h('pre', null, [result.text, result.evidence?.summary, result.evidence?.evidence,
+      result.source?.workItemId, result.source?.reportId].filter(Boolean).join('\n')) : null)
+}
 
 const originalScopeLabel = scope => {
   const kind = scope.kind === 'main' ? roleName('main')
@@ -35,7 +97,7 @@ const fileBase64 = async file => {
   return window.btoa(binary)
 }
 
-function ProductMemoryEntryRow({ entry, remove, open }) {
+function ProductMemoryEntryRow({ entry, remove, open, disabled }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -43,22 +105,24 @@ function ProductMemoryEntryRow({ entry, remove, open }) {
     const timer = setTimeout(() => setConfirming(false), 3000)
     return () => clearTimeout(timer)
   }, [confirming])
-  const meta = [entry.added, entry.source === 'memory panel' ? t('by you') : entry.by ? t('by {name}', { name: entry.by }) : null]
+  const meta = [scopeLabel(entry.scope), entry.provenance?.originalOwner ?? sourceLabel(entry.confirmation?.source),
+    entry.updatedAt != null && dateLabel(entry.updatedAt), entry.expiresAt != null && `${t('Expires')} ${dateLabel(entry.expiresAt)}`]
     .filter(Boolean).join(' · ')
   const click = async () => {
     if (!confirming) { setConfirming(true); return }
     setBusy(true)
-    if (!await remove(entry)) setBusy(false)
+    if (!await remove(entry)) { setBusy(false); setConfirming(false) }
   }
   return h('li', { className: 'bt-product-memory-entry', 'data-busy': busy || undefined },
     h('div', null, h('span', { className: 'bt-product-memory-entry-text' }, entry.text),
       meta ? h('span', { className: 'bt-product-memory-entry-meta' }, meta) : null),
-    open ? h('button', { type: 'button', className: 'bt-soft', onClick: () => open(entry) }, t('View full detail')) : null,
-    h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => void click() },
+    h(MemoryStatus, { entry }),
+    h('button', { type: 'button', className: 'bt-soft', disabled, onClick: () => open(entry) }, t('View full detail')),
+    h('button', { type: 'button', className: 'bt-soft', disabled: disabled || busy, onClick: () => void click() },
       confirming ? t('Click again to remove') : t('Remove from memory')))
 }
 
-function ProductMemoryProposalCard({ proposal, onAnswer }) {
+function ProductMemoryProposalCard({ proposal, onAnswer, instanceId, call, disabled }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const titleId = useId()
@@ -68,16 +132,101 @@ function ProductMemoryProposalCard({ proposal, onAnswer }) {
     catch (failure) { setError(failure?.message ?? String(failure)) }
     finally { setBusy(false) }
   }
-  const scope = proposal.scope.kind === 'main' ? roleName('main') : `${t('Work private')} · ${proposal.scope.workItemId}`
   return h('section', { className: 'bt-product-memory-proposal', 'aria-labelledby': titleId, 'aria-busy': busy },
     h('h4', { id: titleId }, t('Learning proposal')),
-    h('p', null, `${scope} · ${proposal.reason}`),
+    h('p', null, [t('Pending'), sourceLabel(proposal.source), dateLabel(proposal.createdAt)].join(' · ')),
+    h('p', null, [scopeLabel(proposal.scope), proposal.reason].filter(Boolean).join(' · ')),
     h('pre', null, proposal.text ?? ''),
-    h('p', null, `${t('Expires')}: ${new Date(proposal.expiresAt).toLocaleString()}`),
+    proposal.conflict ? h(InlineNotice, { tone: 'warn' }, t('This proposal differs from its source.')) : null,
+    proposal.fact ? h(MemoryEvidence, { fact: proposal.fact, instanceId, call }) : null,
+    h('p', null, `${t('Expires')} ${dateLabel(Math.min(proposal.expiresAt, proposal.fact?.expiresAt ?? Infinity))}`),
     error ? h('p', { className: 'bt-product-memory-error', role: 'alert' }, error) : null,
     h('div', { className: 'bt-product-memory-form' },
-      h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => void answer(false) }, t('Decline')),
-      h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => void answer(true) }, t('Approve'))))
+      h('button', { type: 'button', className: 'bt-soft', disabled: disabled || busy, onClick: () => void answer(false) }, t('Decline')),
+      h('button', { type: 'button', className: 'bt-soft', disabled: disabled || busy, onClick: () => void answer(true) }, t('Approve'))))
+}
+
+const readersFor = scope => ({
+  main: scope.kind === 'main' ? !scope.conversationId || scope.conversationId === 'main' : !!scope.main,
+  conversationIds: scope.kind === 'main' && scope.conversationId && scope.conversationId !== 'main'
+    ? [scope.conversationId] : scope.conversationIds ?? [],
+  workItemIds: scope.kind === 'work' ? [scope.workItemId] : scope.workItemIds ?? [],
+})
+const hasReaders = readers => readers.main || readers.conversationIds.length > 0 || readers.workItemIds.length > 0
+
+function MemoryReaders({ value, onChange, workItems, conversations, disabled }) {
+  const toggle = (field, id) => {
+    const selected = value[field]
+    onChange({ ...value, [field]: selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id] })
+  }
+  const labels = new Map(conversations.filter(item => item.conversationId !== 'main').map(item => [item.conversationId, item.title]))
+  const goals = new Map(workItems.map(item => [item.id, item.goal]))
+  for (const id of value.conversationIds) if (!labels.has(id)) labels.set(id, id)
+  for (const id of value.workItemIds) if (!goals.has(id)) goals.set(id, id)
+  return h('fieldset', { className: 'bt-product-memory-import-sharing', disabled },
+    h('legend', null, t('Choose shared recipients')),
+    h('label', null, h('input', { type: 'checkbox', checked: value.main,
+      onChange: event => onChange({ ...value, main: event.target.checked }) }), roleName('main')),
+    [...labels].map(([id, title]) => h('label', { key: `main-${id}` }, h('input', { type: 'checkbox',
+      checked: value.conversationIds.includes(id), onChange: () => toggle('conversationIds', id) }), mainLabel(title || id))),
+    [...goals].map(([id, goal]) => h('label', { key: `work-${id}` }, h('input', { type: 'checkbox',
+      checked: value.workItemIds.includes(id), onChange: () => toggle('workItemIds', id) }), goal)))
+}
+
+function MemoryDetail({ entry, call, instanceId, workItems, conversations, busy, change }) {
+  const [readers, setReaders] = useState(() => readersFor(entry.scope))
+  const [editing, setEditing] = useState(false)
+  const [text, setText] = useState(entry.text)
+  const [reason, setReason] = useState('')
+  const [expires, setExpires] = useState(entry.validity === 'expired' ? '' : localDate(entry.expiresAt))
+  const inactive = entry.validity === 'expired' || entry.validity === 'conflict'
+  const shared = entry.scope.kind === 'shared' && hasReaders(readersFor(entry.scope))
+  const confirmation = entry.confirmation
+  const evidence = entry.fact ?? entry.originalFact
+  const correct = event => {
+    event.preventDefault()
+    if (busy || !text.trim()) return
+    const expiresAt = expires ? new Date(expires).getTime() : null
+    change('memory-correct', { text: text.trim(), ...(reason.trim() ? { reason: reason.trim() } : {}),
+      ...(expires !== localDate(entry.expiresAt) ? { expiresAt } : {}) }, 'Memory corrected.')
+  }
+  return h('div', null,
+    h(DetailList, { items: [
+      { label: t('Owner'), value: scopeLabel(entry.scope) },
+      { label: t('Source'), value: sourceLabel(confirmation?.source) },
+      { label: t('Created'), value: dateLabel(entry.createdAt) },
+      { label: t('Updated'), value: `${dateLabel(entry.updatedAt)} · v${entry.revision}` },
+      { label: t('Expires'), value: entry.expiresAt == null ? t('No expiration') : dateLabel(entry.expiresAt) },
+      ...(confirmation ? [{ label: confirmationLabel(entry), value: dateLabel(confirmation.confirmedAt) }] : []),
+      ...(confirmation?.proposalId ? [{ label: t('Learning proposal'), value: confirmation.proposalId }] : []),
+      ...(confirmation?.reason ? [{ label: t('Reason'), value: confirmation.reason }] : []),
+    ] }),
+    entry.provenance ? h('p', null, `${t('Imported from')} ${entry.provenance.originalOwner} · ${originalScopeLabel(entry.provenance.originalScope)}`) : null,
+    inactive ? h(InlineNotice, { tone: 'warn' }, t('Evidence changed or expired.')) : null,
+    evidence ? h(MemoryEvidence, { fact: evidence, inactive, instanceId, call }) : null,
+    editing ? h('form', { className: 'bt-product-memory-form', onSubmit: correct },
+      shared ? h(InlineNotice, { tone: 'warn' }, t('Correcting this memory revokes sharing.')) : null,
+      h('textarea', { value: text, maxLength: 4096, disabled: busy, 'aria-label': t('Corrected memory'),
+        onChange: event => setText(event.target.value) }),
+      h('textarea', { value: reason, maxLength: 512, disabled: busy, 'aria-label': t('Correction reason'),
+        placeholder: t('Correction reason'), onChange: event => setReason(event.target.value) }),
+      h('label', null, t('Expires'), h('input', { type: 'datetime-local', disabled: busy, value: expires,
+        onChange: event => setExpires(event.target.value) })),
+      h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => {
+        setEditing(false); setText(entry.text); setReason(''); setExpires(entry.validity === 'expired' ? '' : localDate(entry.expiresAt))
+      } }, t('Cancel')),
+      h('button', { type: 'submit', className: 'bt-soft', disabled: busy || !text.trim()
+        || text.trim() === entry.text && (inactive || expires === localDate(entry.expiresAt)) }, t('Save changes')))
+      : h('div', { className: 'bt-product-memory-form' },
+        h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => setEditing(true) }, t('Correct memory')),
+        entry.canUndo ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
+          onClick: () => change('memory-undo', {}, 'Correction undone.') }, t('Undo correction')) : null),
+    !inactive && !editing ? h(MemoryReaders, { value: readers, onChange: setReaders, workItems, conversations, disabled: busy }) : null,
+    !editing ? h('div', { className: 'bt-product-memory-form' },
+      !inactive ? h('button', { type: 'button', className: 'bt-soft', disabled: busy || !hasReaders(readers),
+        onClick: () => change('memory-share', readers, 'Memory sharing updated.') }, t('Update sharing')) : null,
+      shared ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
+        onClick: () => change('memory-share', { main: false, workItemIds: [], conversationIds: [] }, 'Sharing revoked.') }, t('Revoke sharing')) : null) : null)
 }
 
 function MemorySideQuery({ instanceId, workItems, call, active }) {
@@ -176,10 +325,13 @@ function MemoryDialog({ open, onClose, instanceId, workItems, call }) {
 }
 
 export function ProductMemorySettings(props) {
+  if (props.readOnly) return h('div', { className: 'bt-ps-content bt-product-memory' },
+    h(InlineNotice, null, t('Read-only')),
+    h(MemoryRetrieval))
   return h(MemorySettings, { ...props, key: props.binding.instanceId })
 }
 
-function MemorySettings({ binding, works = [], call }) {
+function MemorySettings({ binding, works = [], conversations = [], call }) {
   const instanceId = binding.instanceId
   const workItems = works.filter(work => work.brief?.workItemId && work.receipt?.status === 'accepted')
     .map(work => ({ id: work.brief.workItemId, goal: work.brief.goal }))
@@ -188,10 +340,11 @@ function MemorySettings({ binding, works = [], call }) {
   const [cursor, setCursor] = useState(null)
   const [query, setQuery] = useState('')
   const [text, setText] = useState('')
+  const [expires, setExpires] = useState('')
   const [kind, setKind] = useState('main')
+  const [conversationId, setConversationId] = useState('main')
   const [workId, setWorkId] = useState('')
-  const [mainReader, setMainReader] = useState(true)
-  const [recipients, setRecipients] = useState([])
+  const [readers, setReaders] = useState(() => readersFor({ kind: 'main' }))
   const [selected, setSelected] = useState(null)
   const [full, setFull] = useState(null)
   const [access, setAccess] = useState(null)
@@ -211,8 +364,10 @@ function MemorySettings({ binding, works = [], call }) {
   const detailRequest = useRef(0)
   const activeQuery = useRef('')
 
-  const reload = async (search = activeQuery.current) => {
+  const reload = async (search = activeQuery.current, reopenId) => {
     const request = ++listRequest.current
+    const detail = ++detailRequest.current
+    setSelected(null); setFull(null)
     activeQuery.current = search
     const [page, pendingProposals, savedImports] = await Promise.allSettled([
       call('memory-list', { instanceId, limit: 50, ...(search ? { query: search } : {}) }),
@@ -224,7 +379,8 @@ function MemorySettings({ binding, works = [], call }) {
     setProposals(pendingProposals.value ?? null); setImportBatches(savedImports.value?.items ?? null)
     setReadFailed([page.status === 'rejected' && 'Saved memory', pendingProposals.status === 'rejected' && 'Learning proposals',
       savedImports.status === 'rejected' && 'Saved memory imports'].filter(Boolean))
-    setSelected(current => current ? page.value?.items?.find(item => item.id === current.id) ?? null : null)
+    const entry = reopenId && page.value?.items?.find(item => item.id === reopenId)
+    if (entry && detail === detailRequest.current) await open(entry)
   }
   useEffect(() => {
     void reload().catch(failure => setError(failure.message))
@@ -238,39 +394,41 @@ function MemorySettings({ binding, works = [], call }) {
     return () => { live = false }
   }, [instanceId, workId])
 
-  const run = async (action, success) => {
+  const run = async (action, success, reopenId) => {
     setBusy(true); setError(''); setNotice('')
     try {
       await action()
-      await reload()
+      await reload(activeQuery.current, reopenId)
       setNotice(t(success))
-    } catch (failure) { setError(failure.message) }
+    } catch (failure) {
+      if (failure.code === 'MEMORY_STALE' || failure.code === 'NOT_FOUND') await reload()
+      setError(failure.message)
+    }
     finally { setBusy(false) }
   }
-  const scope = () => kind === 'main' ? { kind: 'main' }
+  const scope = () => kind === 'main' ? { kind: 'main', ...(conversationId === 'main' ? {} : { conversationId }) }
     : kind === 'work' ? { kind: 'work', workItemId: workId }
-      : { kind: 'shared', main: mainReader, workItemIds: recipients }
+      : { kind: 'shared', ...readers }
   const save = event => {
     event.preventDefault()
     if (busy || !text.trim()) return
-    const input = { scope: scope(), text: text.trim() }
+    const input = { scope: scope(), text: text.trim(), ...(expires ? { expiresAt: new Date(expires).getTime() } : {}) }
     void run(async () => {
       const key = JSON.stringify(input)
       if (pending.current?.key !== key) pending.current = { key, commandId: crypto.randomUUID() }
       const result = await call('memory-save', { instanceId, commandId: pending.current.commandId, ...input })
       if (result.status !== 'saved') throw new Error(t('Memory was already forgotten.'))
-      pending.current = null; setText('')
+      pending.current = null; setText(''); setExpires('')
     }, 'Memory saved.')
   }
   const open = async entry => {
     const request = ++detailRequest.current
     setError(''); setFull(null); setSelected(entry)
-    setMainReader(entry.scope.kind === 'shared' ? entry.scope.main : entry.scope.kind === 'main')
-    setRecipients(entry.scope.kind === 'shared' ? entry.scope.workItemIds : entry.scope.kind === 'work' ? [entry.scope.workItemId] : [])
     try {
       const detail = await call('memory-read', { instanceId, id: entry.id, maxBytes: 4096 })
-      if (request === detailRequest.current) setFull(detail)
-    } catch (failure) { if (request === detailRequest.current) setError(failure.message) }
+      if (request !== detailRequest.current || detail.id !== entry.id) return
+      setFull(detail); setSelected(detail)
+    } catch (failure) { if (request === detailRequest.current) { setError(failure.message); setSelected(null) } }
   }
   const moreText = async () => {
     if (!full?.pagination.cursor || !selected) return
@@ -278,27 +436,30 @@ function MemorySettings({ binding, works = [], call }) {
     try {
       const next = await call('memory-read', { instanceId, id: selected.id, after: full.pagination.cursor, maxBytes: 4096 })
       if (request === detailRequest.current) setFull({ ...next, text: full.text + next.text })
-    } catch (failure) { if (request === detailRequest.current) { setError(failure.message); setFull(null) } }
+    } catch (failure) { if (request === detailRequest.current) { setError(failure.message); setFull(null); setSelected(null) } }
+  }
+  const clearImport = () => {
+    importPending.current = null
+    setImportBatch(null); setImportChoices({}); setSavedImportId('')
   }
   const remove = async entry => {
     setBusy(true); setError('')
     try {
       await call('memory-forget', { instanceId, commandId: crypto.randomUUID(), id: entry.id, expectedRevision: entry.revision })
-      detailRequest.current++
-      setFull(null); setSelected(null); await reload()
+      clearImport(); await reload()
       setNotice(t('Memory forgotten.'))
       return true
-    } catch (failure) { setError(failure.message); return false }
+    } catch (failure) { setError(failure.message); await reload(); return false }
     finally { setBusy(false) }
   }
-  const toggleRecipient = id => setRecipients(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
-  const share = () => {
-    if (!selected || busy) return
+  const change = (endpoint, fields, success) => {
+    if (!full || busy || importBusy) return
     void run(async () => {
-      const result = await call('memory-share', { instanceId, commandId: crypto.randomUUID(), id: selected.id,
-        expectedRevision: selected.revision, main: mainReader, workItemIds: recipients })
-      setSelected(current => current ? { ...current, scope: result.scope, revision: result.revision } : current)
-    }, 'Memory sharing updated.')
+      const result = await call(endpoint, { instanceId, commandId: crypto.randomUUID(), id: full.id,
+        expectedRevision: full.revision, ...fields })
+      if (result.status === 'forgotten') throw new Error(t('Memory was already forgotten.'))
+      if (full.provenance) clearImport()
+    }, success, full.id)
   }
   const toggleAccess = () => {
     if (!workId || !access || busy) return
@@ -410,24 +571,20 @@ function MemorySettings({ binding, works = [], call }) {
     h(MemoryDialog, { open: dialogOpen, onClose: () => setDialogOpen(false), instanceId, workItems, call }),
     h(Card, { title: t('Saved memory') },
       h('p', null, t('Main, work private, and explicitly shared memories have separate readers. Searching does not save new memory.')),
+      h(MemoryRetrieval),
       h('form', { className: 'bt-product-memory-form', onSubmit: search },
         h('input', { type: 'search', value: query, 'aria-label': t('Search memory'), placeholder: t('Search memory'),
           onChange: event => setQuery(event.target.value) }),
         h('button', { type: 'submit', className: 'bt-soft' }, t('Search'))),
       items?.length ? h('ul', { className: 'bt-product-memory-list' }, items.map(entry => h(ProductMemoryEntryRow, {
-        key: entry.id, entry: { ...entry, source: 'memory panel' }, open, remove,
+        key: `${entry.id}-${entry.revision}`, entry, open, remove, disabled: busy || importBusy,
       }))) : items ? h(EmptyState, { title: t(activeQuery.current ? 'No matching memories.' : 'Nothing saved yet') }) : null,
       cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => void loadMore() }, t('Load more')) : null,
       selected ? h('section', { className: 'bt-product-memory-detail', 'aria-label': t('Full detail') },
-        h('strong', null, scopeLabel(selected.scope)),
-        full?.provenance ? h('p', null, `${t('Imported from')} ${full.provenance.originalOwner}: ${originalScopeLabel(full.provenance.originalScope)}`) : null,
-        full ? h('pre', null, full.text) : null,
+        full ? h('pre', null, full.text) : h('p', { role: 'status' }, t('Loading…')),
         full?.pagination.truncated ? h('button', { type: 'button', className: 'bt-soft', onClick: () => void moreText() }, t('Load more detail')) : null,
-        h('div', { className: 'bt-product-memory-form' },
-          h('label', null, h('input', { type: 'checkbox', checked: mainReader, onChange: event => setMainReader(event.target.checked) }), roleName('main')),
-          workItems.map(work => h('label', { key: work.id }, h('input', { type: 'checkbox', checked: recipients.includes(work.id),
-            onChange: () => toggleRecipient(work.id) }), work.goal)),
-          h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: share }, t('Update sharing')))) : null),
+        full && !full.pagination.truncated ? h(MemoryDetail, { key: `${full.id}-${full.revision}`, entry: full,
+          call, instanceId, workItems, conversations, busy: busy || importBusy, change }) : null) : null),
     h(Card, { title: t('Import memory') },
       h('p', null, t('Preview a portable JSON memory copy before importing selected items.')),
       importBatches?.length ? h('div', { className: 'bt-product-memory-form' },
@@ -436,11 +593,11 @@ function MemorySettings({ binding, works = [], call }) {
           h('option', { value: '' }, t('Choose saved import')),
           importBatches.map(batch => h('option', { key: batch.id, value: batch.id },
             `${batch.sourceName} · ${importStatusLabel(batch.status)}`))),
-        h('button', { type: 'button', className: 'bt-soft', disabled: importBusy || !savedImportId,
+        h('button', { type: 'button', className: 'bt-soft', disabled: busy || importBusy || !savedImportId,
           onClick: () => void openSavedImport() }, t('Open import'))) : null,
       h('label', { className: 'bt-product-memory-import-file' }, t('Choose memory export'),
         h('input', { type: 'file', accept: '.json,application/json', 'aria-label': t('Choose memory export'),
-          disabled: importBusy, onChange: event => void chooseImportFile(event) })),
+          disabled: busy || importBusy, onChange: event => void chooseImportFile(event) })),
       importBatch ? h('section', { className: 'bt-product-memory-import', 'aria-label': t('Memory import preview') },
         h('div', { className: 'bt-product-memory-import-meta' },
           h('strong', null, importBatch.sourceName),
@@ -493,28 +650,33 @@ function MemorySettings({ binding, works = [], call }) {
         })) : null,
         h('div', { className: 'bt-product-memory-form' },
           h('button', { type: 'button', className: 'bt-soft',
-            disabled: importBusy || importBatch.status === 'cancelled' || !importBatch.items.some(item => importChoices[item.sourceId]?.checked),
+            disabled: busy || importBusy || importBatch.status === 'cancelled' || !importBatch.items.some(item => importChoices[item.sourceId]?.checked),
             onClick: () => void importSelected() }, t('Import selected')),
           importBatch.status === 'ready' || importBatch.status === 'partial'
-            ? h('button', { type: 'button', className: 'bt-soft', disabled: importBusy,
+            ? h('button', { type: 'button', className: 'bt-soft', disabled: busy || importBusy,
               onClick: () => void changeImportStatus(false) }, t('Cancel import')) : null,
-          importBatch.status === 'cancelled' ? h('button', { type: 'button', className: 'bt-soft', disabled: importBusy,
+          importBatch.status === 'cancelled' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy || importBusy,
             onClick: () => void changeImportStatus(true) }, t('Retry import')) : null)) : null),
     h(Card, { title: t('Save memory') },
       h('form', { className: 'bt-product-memory-form', onSubmit: save },
         h(Row, { label: t('Owner') }, h('select', { value: kind, onChange: event => setKind(event.target.value) },
           h('option', { value: 'main' }, roleName('main')), h('option', { value: 'work' }, t('Work private')),
           h('option', { value: 'shared' }, t('Explicitly shared')))),
+        kind === 'main' && conversations.some(item => item.conversationId !== 'main') ? h('select', {
+          value: conversationId, 'aria-label': roleName('main'), onChange: event => setConversationId(event.target.value) },
+        h('option', { value: 'main' }, roleName('main')),
+        conversations.filter(item => item.conversationId !== 'main').map(item => h('option', {
+          key: item.conversationId, value: item.conversationId }, item.title || item.conversationId))) : null,
         kind === 'work' ? h('select', { value: workId, 'aria-label': t('Work'), onChange: event => setWorkId(event.target.value) },
           h('option', { value: '' }, t('Choose work')),
           workItems.map(work => h('option', { key: work.id, value: work.id }, work.goal))) : null,
-        kind === 'shared' ? h('div', { className: 'bt-product-memory-form' },
-          h('label', null, h('input', { type: 'checkbox', checked: mainReader, onChange: event => setMainReader(event.target.checked) }), roleName('main')),
-          workItems.map(work => h('label', { key: work.id }, h('input', { type: 'checkbox', checked: recipients.includes(work.id),
-            onChange: () => toggleRecipient(work.id) }), work.goal))) : null,
+        kind === 'shared' ? h(MemoryReaders, { value: readers, onChange: setReaders, workItems, conversations, disabled: busy }) : null,
         h('textarea', { value: text, maxLength: 4096, 'aria-label': t('Memory text'), placeholder: t('One lasting fact'),
           onChange: event => setText(event.target.value) }),
-        h('button', { type: 'submit', className: 'bt-soft', disabled: busy || !text.trim() }, t('Save')))),
+        h('label', null, t('Expires'), h('input', { type: 'datetime-local', disabled: busy, value: expires,
+          onChange: event => setExpires(event.target.value) })),
+        h('button', { type: 'submit', className: 'bt-soft', disabled: busy || !text.trim()
+          || kind === 'work' && !workId || kind === 'shared' && !hasReaders(readers) }, t('Save')))),
     h(Card, { title: t('Work memory access') },
       h('p', null, t('Worker memory access is off until you grant it for this work. Revoking blocks later reads and proposals.')),
       h('select', { value: workId, 'aria-label': t('Work'), onChange: event => setWorkId(event.target.value) },
@@ -523,7 +685,8 @@ function MemorySettings({ binding, works = [], call }) {
       workId && access ? h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: toggleAccess },
         t(access.enabled ? 'Revoke Worker access' : 'Grant Worker access')) : null),
     h(Card, { title: t('Learning proposals') }, proposals?.length
-      ? proposals.map(proposal => h(ProductMemoryProposalCard, { key: proposal.id, proposal, onAnswer: decide }))
+      ? proposals.map(proposal => h(ProductMemoryProposalCard, { key: proposal.id, proposal, onAnswer: decide,
+        instanceId, call, disabled: busy || importBusy }))
       : proposals ? h(EmptyState, { title: t('No learning proposals are waiting for review.') }) : null))
 }
 
@@ -536,9 +699,10 @@ export const PRODUCT_MEMORY_CSS = `
 .bt-product-memory p:not(.bt-ps-empty p){font-size:var(--bt-ps-small);line-height:18px;color:var(--bt-ink-2)}
 .bt-product-memory-form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
 .bt-product-memory-form label:not(.bt-ps-row){display:inline-flex;align-items:center;gap:5px;font-size:var(--bt-ps-small);overflow-wrap:anywhere}
-.bt-product-memory select,.bt-product-memory input[type=search],.bt-product-memory textarea{min-width:0;max-width:100%;box-sizing:border-box;padding:7px;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-control);background:var(--bt-card);color:var(--bt-ink);font:inherit}
+.bt-product-memory select,.bt-product-memory input[type=search],.bt-product-memory input[type=datetime-local],.bt-product-memory textarea{min-width:0;max-width:100%;box-sizing:border-box;padding:7px;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-control);background:var(--bt-card);color:var(--bt-ink);font:inherit}
 .bt-product-memory textarea{width:100%;min-height:72px;resize:vertical}
-.bt-product-memory-detail{padding:10px 0;border-top:1px solid var(--bt-line-2);font-size:var(--bt-ps-small)}
+.bt-product-memory-detail{padding:10px 0;border-top:1px solid var(--bt-line-2);font-size:var(--bt-ps-small);overflow-wrap:anywhere}
+.bt-product-memory-evidence,.bt-product-memory-entry-meta,.bt-product-memory-proposal p{overflow-wrap:anywhere}
 .bt-product-memory-detail pre{max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-product-memory-list{display:flex;flex-direction:column;gap:7px;margin:0;padding:0;list-style:none}
 .bt-product-memory-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-small)}

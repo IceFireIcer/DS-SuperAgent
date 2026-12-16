@@ -1,5 +1,6 @@
 import { t } from './i18n.js'
 import { readAsset, readAssetChunk, stageImage } from './product-api-assets.js'
+import { directoryMenuOptions } from './product-work-directory.js'
 import { roleName } from './roles.js'
 
 const unavailable = 'This product capability is not connected yet.'
@@ -244,10 +245,7 @@ export function createUpstreamAdapter(productCall, storage, appearance) {
       await request('stop-main', { commandId: crypto.randomUUID(), messageId })
       return true
     },
-    folders: async (input, { request }) => {
-      const { default: directory, picker, directories } = await request('directory-options')
-      return { team: directory?.root, picker, folders: directories.map(({ root, title }) => ({ path: root, title })) }
-    },
+    folders: async (input, { request }) => directoryMenuOptions(await request('directory-options')),
     'folder-pick': (input, { request }) => request('directory-pick'),
     'folder-list': (input, { request }) => {
       if (input.path != null && typeof input.path !== 'string') fail('bot/invalid', 'Choose a directory path.')

@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { buildForkCreation } from '@deepseek-ai/dsh-session-data'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import * as core from '../dist/index.js'
 import { Engine } from '../dist/index.js'
@@ -130,6 +130,34 @@ test('an inferred source batch is evaluated by one native DSH Router Session', {
   assert.ok(routerRequests[0].messages.at(-1).content.some(block => block.text.includes('Candidates JSON:')))
   assert.deepEqual(routerRequests[0].tools.map(tool => tool.name), ['record_batch_assessment'])
 })
+
+for (const code of ['SOURCE_STOPPED', 'EVAL_PAUSED']) {
+  test(`a recorded Router assessment survives ${code} before its follow-up request`, { timeout: 15000 }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), '.dsh-test-review-stop-'))
+    let native, runtime
+    t.after(async () => { await runtime?.close(); await native?.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
+    const decision = { eventId: 'candidate', outcome: 'accept', reason: 'The check needs a fix.' }
+    let requests = 0, deliveries = 0, recorded = false, blocked = false
+    native = await nativeContext(directory, options => {
+      requests++
+      if (completedToolCount(options)) return textResponse('Assessment recorded.')
+      return toolResponse('record_batch_assessment', { results: JSON.stringify([decision]) })
+    })
+    native.on('session/event', (_session, event) => {
+      if (event.type === 'tool/result') recorded = true
+    })
+    runtime = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+    const results = await runtime.assessSourceBatch([{ eventId: decision.eventId, text: 'Review the check.' }],
+      new AbortController().signal, async () => { deliveries++ }, async () => {
+        if (recorded) {
+          blocked = true
+          throw new core.CoreError(code, 'The source is no longer running.')
+        }
+      })
+    assert.equal(blocked, true)
+    assert.deepEqual([requests, deliveries, results], [1, 1, [decision]])
+  })
+}
 
 test('busy Router notifications coalesce into one subsequent Session turn', { timeout: 15000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-burst-'))
@@ -329,15 +357,14 @@ test('a durability-barrier failure while storing the pre-publication suffix prev
   native = await nativeContext(directory, () => textResponse('Unused.'),
     { persistence: SqlitePersistence, persistenceConfig: { databasePath: sessionDatabase } })
   const persistence = native.get('sessionPersistence')
-  const create = persistence.create.bind(persistence)
-  let failNext = true
-  persistence.create = async (header, options) => {
-    const handle = await create(header, options)
-    if (!failNext) return handle
-    failNext = false
-    handle.append = async () => { throw new Error('injected pre-publication durability failure') }
-    return handle
-  }
+  const create = native.sessionData.create.bind(native.sessionData)
+  context.mock.method(native.sessionData, 'create', async (...args) => {
+    const data = await create(...args)
+    context.mock.method(data, 'flush', async () => {
+      throw new Error('injected pre-publication durability failure')
+    }, { times: 1 })
+    return data
+  }, { times: 1 })
   let announced = 0
   native.on('session/created', () => { announced++ })
   await assert.rejects(native.agents.create({
@@ -350,6 +377,15 @@ test('a durability-barrier failure while storing the pre-publication suffix prev
   assert.deepEqual(await persistence.list(), [])
 })
 
+async function storedParent(native, id, cwd) {
+  const parentId = SessionId(id)
+  const parent = await native.sessionData.create(parentId, { cwd }, {
+    seed: [{ type: 'session/end-seed', seq: 0, time: Date.now(), data: {} }],
+  })
+  try { await parent.flush() } finally { await parent.close() }
+  return native.sessionData.open(parentId, { mode: 'read' })
+}
+
 test('a native DSH fork persists its inherited prefix and parent lineage through SQLite', { timeout: 20000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-native-fork-sqlite-'))
   const sessionDatabase = join(directory, 'sessions.sqlite')
@@ -357,29 +393,23 @@ test('a native DSH fork persists its inherited prefix and parent lineage through
   context.after(async () => { await native?.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
   native = await nativeContext(directory, () => textResponse('Fork turn complete.'),
     { persistence: SqlitePersistence, persistenceConfig: { databasePath: sessionDatabase } })
-  const forkContext = new Context()
-  await forkContext.plugin(SessionStore)
-  const liveParent = forkContext.sessions.create('fork-parent', { cwd: directory })
-  liveParent.append('session/end-seed', {})
-  const child = forkContext.sessions.fork(liveParent, undefined, 'fork-child')
+  const parent = await storedParent(native, 'fork-parent', directory)
+  const childId = SessionId('fork-child')
+  const child = await parent.fork(childId, { at: SessionSeq(0), meta: { parentSession: parent.header.id } })
   const seed = child.snapshotEvents()
-  const childHeader = child.header
-  const inheritedEventCount = child.inheritedEventCount
-  await forkContext.fiber.dispose()
-  const handle = await native.agents.create({
-    sessionId: childHeader.id, seed, inheritedEventCount,
-    meta: { cwd: directory, parentSession: childHeader.parentSession, isSeeded: true },
-    agentOptions: { provider: 'mock', model: 'worker' },
+  const handle = await native.agents.createFromData(child, {
+    mode: 'create', agentOptions: { provider: 'mock', model: 'worker' },
   })
   await handle.dispose()
-  const persistence = native.get('sessionPersistence')
-  const read = await persistence.open(childHeader.id, 'read')
-  const stored = await read.read()
-  assert.equal(read.header.isSeeded, true)
-  assert.equal(read.header.parentSession, childHeader.parentSession)
-  assert.equal(read.inheritedEventCount, inheritedEventCount)
-  assert.ok(stored.events.some(event => event.type === 'session/end-seed'))
-  await read.close()
+  const read = await native.sessionPersistence.open(childId, 'read')
+  try {
+    const { events } = await read.read()
+    assert.equal(read.header.isSeeded, true)
+    assert.equal(read.header.parentSession, parent.header.id)
+    assert.equal(read.inheritedEventCount, parent.seq)
+    assert.deepEqual(events.slice(0, seed.length), seed)
+    assert.equal(events[read.inheritedEventCount].data.inherited, true)
+  } finally { await read.close() }
 })
 
 test('a seeded Session stores its construction records before session/created is announced', { timeout: 20000 }, async context => {
@@ -389,33 +419,27 @@ test('a seeded Session stores its construction records before session/created is
   context.after(async () => { await native?.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
   native = await nativeContext(directory, () => textResponse('Announcement turn complete.'),
     { persistence: SqlitePersistence, persistenceConfig: { databasePath: sessionDatabase } })
-  const forkContext = new Context()
-  await forkContext.plugin(SessionStore)
-  const liveParent = forkContext.sessions.create('announce-parent', { cwd: directory })
-  liveParent.append('session/end-seed', {})
-  const child = forkContext.sessions.fork(liveParent, undefined, 'announced-session')
-  const seed = child.snapshotEvents()
-  const childHeader = child.header
-  const inheritedEventCount = child.inheritedEventCount
-  await forkContext.fiber.dispose()
+  const parent = await storedParent(native, 'announce-parent', directory)
+  const childId = SessionId('announced-session')
+  const { options } = buildForkCreation(parent, childId, { at: SessionSeq(0), meta: { parentSession: parent.header.id } })
   const persistence = native.get('sessionPersistence')
+  let announced
   let observed
   native.on('session/created', session => {
-    if (session.id !== childHeader.id) return
+    if (session.id !== childId) return
+    announced = session.snapshotEvents()
     observed = persistence.open(session.id, 'read').then(async handle => {
-      const result = await handle.read()
-      await handle.close()
-      return result.events
+      try { return (await handle.read()).events } finally { await handle.close() }
     })
   })
   const handle = await native.agents.create({
-    sessionId: childHeader.id, seed, inheritedEventCount,
-    meta: { cwd: directory, parentSession: childHeader.parentSession, isSeeded: true },
+    sessionId: childId, ...options,
+    meta: { cwd: directory, parentSession: parent.header.id, isSeeded: true },
     agentOptions: { provider: 'mock', model: 'worker' },
   })
-  const announced = await observed
-  await handle.dispose()
-  assert.equal(announced.length, seed.length)
-  assert.equal(announced.at(-1)?.type, 'session/end-seed')
-  assert.deepEqual(announced.map(event => event.seq), seed.map(event => event.seq))
+  try {
+    assert.deepEqual(announced.slice(0, options.seed.length), options.seed)
+    assert.equal(announced[options.inheritedEventCount].data.inherited, true)
+    assert.deepEqual(await observed, announced)
+  } finally { await handle.dispose() }
 })

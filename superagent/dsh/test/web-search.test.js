@@ -15,12 +15,13 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
 /** A provider over recorded fakes; `keys` is the whole credential store, `fetch` answers by URL. */
-function harness({ route, keys = {}, fetch, webFetch, token, now, config } = {}) {
+function harness({ route, keys = {}, fetch, webFetch, deepseekAuth, now, config } = {}) {
   const calls = { fetch: [], webFetch: [], keys: [] }
   const provider = createAutoSearchProvider({
     route: () => route,
     resolveKey: async (ref) => { calls.keys.push(ref); return keys[ref] },
-    resolveAccountToken: async () => token,
+    deepseekAuth,
+    keyConfigured: async ref => Boolean(keys[ref]),
     fetch: async (url, init) => { calls.fetch.push({ url, init }); return fetch ? fetch(url, init) : json({}, 500) },
     webFetch: async (request, signal) => { calls.webFetch.push(request.url); return webFetch ? webFetch(request, signal) : page(fixture('bing.html')) },
     ...now ? { now } : {},
@@ -84,7 +85,8 @@ test('routeOf reads the asking Session route: protocol, endpoint, key name, and 
   ]
   const directory = [
     { provider: 'mimo', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mimo'] },
-    { provider: 'moonshotai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'moonshotai'] },
+    { provider: 'moonshotai', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'moonshotai'],
+      defaultBaseURL: 'https://api.moonshot.ai/v1', nativeAuth: { env: ['MOONSHOT_API_KEY'], oauth: false } },
     { provider: 'deepseek-official', settingsNs: 'llm-deepseek-api-key', settingsPath: [] },
   ]
   const ctxFor = (provider, env = {}, id) => ({
@@ -107,6 +109,8 @@ test('routeOf reads the asking Session route: protocol, endpoint, key name, and 
     provider: 'deepseek-account', model: 'x', api: 'anthropic-messages', baseURL: 'https://api.deepseek.com/anthropic', apiKeyEnv: undefined, account: true, headers: {},
   })
   assert.equal(routeOf(ctxFor('openrouter')).api, undefined)
+  assert.equal(routeOf(ctxFor('mimo'), 'deepseek-account'), undefined)
+  assert.equal(routeOf(ctxFor('deepseek-official')).apiKeyEnv, undefined)
   assert.equal(routeOf({ get: () => undefined }), undefined)
   // 公开#184: OpenCode's gateways answered HTTP 400 "missing x-opencode-session" to every
   // native search, so web_search always fell back to the keyless results page.
@@ -125,7 +129,9 @@ test('a native search on an OpenCode route names the asking Session, as the gate
   const ctx = {
     get: name => ({
       agents: { currentInitiator: () => ({ session: { id: 'sess-184', requestContext: () => ({ provider: 'opencode-go', model: 'glm-5' }) } }) },
-      llm: { listConfigurableProviders: () => [] },
+      llm: { listConfigurableProviders: () => [{ provider: 'opencode-go', settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'opencode-go'], defaultBaseURL: 'https://opencode.ai/zen/go/v1',
+        nativeAuth: { env: ['OPENCODE_API_KEY'], oauth: false } }] },
       settings: { describe: () => [] },
     })[name],
   }
@@ -232,22 +238,80 @@ test('a route without its own key never borrows another one and falls back', asy
   assert.match(result.content, /route "moonshotai-cn" could not search natively: no API key is stored for MOONSHOT_API_KEY/)
 })
 
-test('a DeepSeek account route sends only the account token, with the Session model', async () => {
-  const { provider, calls } = harness({
-    route: { provider: 'deepseek-account', model: 'deepseek-v4-pro', api: 'anthropic-messages', baseURL: 'https://api.deepseek.com/anthropic', account: true, headers: {} },
-    keys: { DEEPSEEK_API_KEY: 'sk-should-not-be-used' },
-    token: 'acct-token',
-    fetch: () => json(MESSAGES_HIT),
-  })
-  const result = await provider.search({ query: 'q' })
+const accountRoute = { provider: 'deepseek-account', model: 'deepseek-flash', api: 'anthropic-messages', baseURL: 'https://api.deepseek.com/anthropic' }
+const accountEndpoint = 'https://api.deepseek.com/anthropic/v1/messages'
+
+test('DeepSeek search asks for only the calling route billing kind and sends the released headers', async () => {
+  for (const kind of ['account', 'api-key']) {
+    const id = kind === 'account' ? 'deepseek-account' : 'deepseek-official'
+    const requests = []
+    const deepseekAuth = {
+      routeKind: route => route === id ? kind : undefined,
+      candidates: () => [{ kind, configured: async () => true }],
+      authorize: async request => {
+        requests.push(request)
+        return { kind, endpoint: accountEndpoint, headers: { 'x-fixture-auth': 'synthetic', 'x-fixture-meta': 'client' } }
+      },
+    }
+    const { provider, calls } = harness({ route: { ...accountRoute, provider: id }, deepseekAuth,
+      config: { fallback: false }, fetch: () => json(MESSAGES_HIT) })
+    assert.equal(await provider.ready(id), true)
+    assert.deepEqual(requests, [])
+    const result = await provider.search({ query: 'q', llmProvider: id })
+    assert.deepEqual(requests, [{ consumer: 'web-search-auto', accepts: [kind], billing: kind, route: id,
+      destination: { url: accountEndpoint }, ...(kind === 'api-key' ? { apiKeyHeaders: ['x-api-key', 'authorization'] } : {}) }])
+    assert.deepEqual(calls.keys, [])
+    const { url, init } = calls.fetch[0]
+    assert.equal(url, accountEndpoint)
+    assert.equal(init.headers['x-fixture-meta'], 'client')
+    assert.equal(init.headers['x-fixture-auth'], 'synthetic')
+    assert.equal(init.headers.authorization, undefined)
+    assert.equal(init.redirect, 'error')
+    assert.equal(JSON.parse(init.body).model, 'deepseek-flash')
+    assert.doesNotMatch(result.content, /synthetic/u)
+  }
+})
+
+test('an absent account, a different request route and a foreign authorization never release another route key', async () => {
+  const { provider, calls } = harness({ route: accountRoute, deepseekAuth: {
+    routeKind: () => 'account', authorize: async () => ({ kind: 'account', endpoint: 'https://other.example/' }),
+  } })
+  await provider.search({ query: 'q', llmProvider: 'deepseek-official' })
+  await provider.search({ query: 'q', llmProvider: accountRoute.provider })
   assert.deepEqual(calls.keys, [])
-  const { url, init } = calls.fetch[0]
-  assert.equal(url, 'https://api.deepseek.com/anthropic/v1/messages')
-  assert.equal(init.headers['x-dsh-auth-token'], 'acct-token')
-  assert.equal(init.headers['x-api-key'], undefined)
-  assert.equal(init.headers.authorization, undefined)
-  assert.equal(JSON.parse(init.body).model, 'deepseek-v4-pro')
-  assert.match(result.content, /billed to the DeepSeek account sign-in/)
+  assert.deepEqual(calls.fetch, [])
+  assert.equal(calls.webFetch.length, 2)
+  const missing = harness({ route: accountRoute, config: { fallback: false } })
+  assert.equal(await missing.provider.ready(accountRoute.provider), false)
+  await assert.rejects(missing.provider.search({ query: 'q' }), { code: 'WEB_SEARCH_UNAVAILABLE' })
+})
+
+test('a 401 rejects only its account grant, and a replacement sign-in can immediately search', async () => {
+  let rejected = 0
+  const { provider, calls } = harness({ route: accountRoute, deepseekAuth: {
+    routeKind: () => 'account', authorize: async () => ({ kind: 'account', endpoint: accountEndpoint, headers: {},
+      reject: async () => { rejected++ } }),
+  }, fetch: () => rejected ? json(MESSAGES_HIT) : json({ error: { message: 'private detail' } }, 401) })
+  const first = await provider.search({ query: 'first' })
+  assert.equal(rejected, 1)
+  assert.doesNotMatch(first.content, /private detail/u)
+  const next = await provider.search({ query: 'next' })
+  assert.equal(next.sources[0].url, 'https://m.example/')
+  assert.equal(calls.webFetch.length, 1)
+})
+
+test('account revocation stops the native request and leaves keyless fallback available', async () => {
+  const controller = new AbortController()
+  const { provider, calls } = harness({ route: accountRoute, deepseekAuth: {
+    routeKind: () => 'account', authorize: async () => ({ kind: 'account', endpoint: accountEndpoint, headers: {}, revoked: controller.signal }),
+  }, fetch: (_url, { signal }) => {
+    controller.abort()
+    signal.throwIfAborted()
+    return json(MESSAGES_HIT)
+  } })
+  const result = await provider.search({ query: 'q' })
+  assert.equal(calls.fetch[0].init.signal.aborted, true)
+  assert.match(result.content, /keyless fallback.*signed out/u)
 })
 
 test('profile headers go with the request, but cannot replace the credential', async () => {

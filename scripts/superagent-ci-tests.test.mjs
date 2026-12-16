@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { planDailyShards, selectDailyShard, selectFullServerTests, selectSuperagentTests, smokeTests } from './superagent-ci-tests.mjs'
+import { planDailyShards, planFullShards, selectDailyShard, selectFullServerTests, selectSuperagentTests, smokeTests } from './superagent-ci-tests.mjs'
 
 const tests = new Map([
   ...smokeTests.map(name => [name, "import { Engine } from '../dist/index.js'"]),
@@ -123,7 +123,7 @@ test('the daily CLI passes only assigned files and publishes a receipt only on s
     assert.equal(result.status, exit, result.stdout + result.stderr)
     return readFileSync(output, 'utf8').trim()
   }
-  assert.equal(run(['--plan-daily']), `shards=${JSON.stringify(planDailyShards(smokeTests))}`)
+  assert.equal(run(['--plan-daily']), `shards=${JSON.stringify(planDailyShards([...smokeTests, terminal]))}`)
   const shards = planDailyShards([...smokeTests, terminal])
   const shard = process.platform === 'win32' ? shards[0] : shards.at(-1)
   assert.equal(run(['--daily'], shard), `${shard.id}=passed`)
@@ -142,6 +142,18 @@ test('full Server allocation runs each discovered file exactly once across Windo
   assert.deepEqual(windows, [...tests.keys()].sort())
   assert.deepEqual(linux, [terminal])
   assert.deepEqual([...windows, ...linux].sort(), files.sort())
+})
+
+test('full release planning balances all Windows Server files dynamically', () => {
+  const terminal = 'test/product-terminal.test.mjs'
+  const files = [...tests.keys(), terminal]
+  const shards = planFullShards(files)
+  const windows = selectFullServerTests(files, 'win32')
+  assert.ok(shards.length >= 1 && shards.length <= 6)
+  assert.deepEqual(shards.map(shard => [shard.index, shard.count]), shards.map((_, index) => [index + 1, shards.length]))
+  assert.deepEqual(shards.flatMap(shard => shard.files).sort(), windows)
+  assert.ok(shards.every(shard => /^win[1-6]$/u.test(shard.id) && shard.files.length > 0))
+  assert.deepEqual(planFullShards([...files].reverse()), shards)
 })
 
 test('full Server allocation refuses a missing PTY fixture or unsupported platform', () => {

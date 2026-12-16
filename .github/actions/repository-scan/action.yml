@@ -5,9 +5,35 @@ inputs:
     description: Optional additional scan patterns.
     required: false
     default: ''
+  base:
+    description: Cumulative push baseline for workflow checks.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
+    - id: workflows
+      shell: bash
+      env:
+        WORKFLOW_BASE: ${{ inputs.base }}
+      run: node scripts/check-workflows.mjs scope
+    - name: Install the pinned workflow checker
+      if: steps.workflows.outputs.lint == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/actionlint"
+        cd "$RUNNER_TEMP/actionlint"
+        gh release download v1.7.12 --repo rhysd/actionlint --pattern actionlint_1.7.12_linux_amd64.tar.gz
+        echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz' | sha256sum --check --strict
+        tar -xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
+    - name: Check affected workflow semantics
+      if: steps.workflows.outputs.lint == 'true'
+      shell: bash
+      env:
+        ACTIONLINT_BINARY: ${{ runner.temp }}/actionlint/actionlint
+      run: node scripts/check-workflows.mjs run
     - shell: bash
       run: node --test scripts/*.test.mjs
     - shell: bash

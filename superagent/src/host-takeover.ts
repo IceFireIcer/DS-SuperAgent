@@ -2,12 +2,12 @@ import { CoreError } from './model.js'
 import type { AsyncTx } from './storage.js'
 
 export type HostTakeoverOutcome = 'resumed' | 'waiting-job' | 'waiting-human' | 'stopped' | 'blocked'
-  | 'idle' | 'ended' | 'revoked' | 'input-pending' | 'handoff-pending'
+  | 'replanning' | 'idle' | 'ended' | 'revoked' | 'input-pending' | 'handoff-pending'
 
 export type HostTakeoverBlockerCode = 'device-unconfirmed' | 'waiting-human' | 'authority-revoked'
   | 'handoff-pending' | 'unknown-effect' | 'unknown-mcp' | 'unknown-job' | 'unknown-subagent' | 'unconfirmed-subagent'
   | 'preview-pending' | 'takeover-failed'
-  | 'unknown-browser'
+  | 'unknown-browser' | 'checkpoint-unverified'
 
 export interface HostTakeoverBlocker {
   code: HostTakeoverBlockerCode

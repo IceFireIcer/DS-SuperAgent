@@ -18,7 +18,7 @@ import { CoreError } from './model.js'
 import type { ProductHost } from './product-host.js'
 import { maxProductAttachmentBytes } from './environment-assets.js'
 
-type SessionReads = Pick<SessionController, 'list' | 'events' | 'follow' | 'control' | 'create'>
+type SessionReads = Pick<SessionController, 'list' | 'events' | 'follow' | 'control' | 'projections'>
 
 export const name = 'superagent-session-reader'
 export const inject = ['sessionController']
@@ -263,7 +263,7 @@ async function uploadMainPromptAttachments(scope: Context, host: ProductHost, bi
 
 export function exposeMainSession(context: Context, host: ProductHost, desktop = false) {
   return context.inject(desktop ? ['superagentSessionReader', 'connection', 'workspaceRegistry'] : ['superagentSessionReader'], scope => {
-    const controller = scope.get('superagentSessionReader') as SessionController
+    const controller = scope.get('superagentSessionReader') as SessionReads
     const connection = scope.get('connection') as { browserPeer?: object; allowsRemoteAuthorities?: boolean } | undefined
     const workspaces = scope.get('workspaceRegistry') as ClassicWorkspaces | undefined
     const classic = desktop && connection?.browserPeer && connection.allowsRemoteAuthorities === false && workspaces
@@ -297,7 +297,7 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       const { items } = await host.dispatch('main-sessions', { instanceId }) as { items: { sessionId: string; mainId: string; errorCode?: string }[] }
       return new Set(items.filter(item => !item.errorCode && (!allowed || allowed.has(item.mainId))).map(item => item.sessionId))
     }
-    class MainSessionReader extends TypertRemoteService implements SessionReads {
+    class MainSessionReader extends TypertRemoteService implements SessionReads, Pick<SessionController, 'create' | 'prompt'> {
       constructor() {
         super(scope, 'sessionController', { namespace: 'session' })
       }
@@ -414,11 +414,6 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
 
       async selectModel() {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main model selection is managed by the product settings.')
-      }
-
-      modelCatalog() {
-        if (!classicFor(this.ctx)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The native model catalog requires Classic Agent mode.')
-        return controller.modelCatalog()
       }
 
       async projections(request: SessionProjectionsRequest, signal: AbortSignal) {

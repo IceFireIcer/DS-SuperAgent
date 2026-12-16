@@ -58,6 +58,23 @@ export function planDailyShards(selected) {
   return shards
 }
 
+export function planFullShards(files) {
+  const selected = selectFullServerTests(files, 'win32')
+  const shards = planDailyShards(selected)
+  return shards.map((shard, index) => ({ ...shard, index: index + 1, count: shards.length }))
+}
+
+export function requireServerReceipts(plan, completed) {
+  if (!Array.isArray(plan) || !plan.length || new Set(plan.map(shard => shard.id)).size !== plan.length) {
+    throw new Error('Server validation requires a nonempty plan with unique shard IDs.')
+  }
+  for (const { id } of plan) {
+    if (!/^(?:win[1-6]|pty)$/u.test(id) || completed?.[id] !== 'passed') {
+      throw new Error(`Missing successful receipt for Server shard ${id}.`)
+    }
+  }
+}
+
 export function selectDailyShard(shard, tests, platform) {
   const files = shard?.files
   if (!Array.isArray(files) || !files.length || new Set(files).size !== files.length || files.some(file => !tests.has(file))) {
@@ -79,6 +96,16 @@ function publishDailyPlan(selected) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `shards=${JSON.stringify(shards)}\n`)
   report([
     `### Daily Server plan · ${selected.length} files across ${shards.length} shards`,
+    '', '| Runner | Files | Estimate | Test files |', '| --- | ---: | ---: | --- |',
+    ...shards.map(shard => `| ${shard.label} | ${shard.files.length} | ${shard.seconds}s | ${shard.files.map(file => `\`${file}\``).join(', ')} |`),
+  ].join('\n'))
+}
+
+function publishFullPlan(files) {
+  const shards = planFullShards(files)
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `shards=${JSON.stringify(shards)}\n`)
+  report([
+    `### Release Server plan · ${files.length} files across ${shards.length} Windows shards`,
     '', '| Runner | Files | Estimate | Test files |', '| --- | ---: | ---: | --- |',
     ...shards.map(shard => `| ${shard.label} | ${shard.files.length} | ${shard.seconds}s | ${shard.files.map(file => `\`${file}\``).join(', ')} |`),
   ].join('\n'))
@@ -144,6 +171,13 @@ function main() {
     const correctFlags = process.platform === 'win32' ? flags.length === 1 && /^--test-shard=[1-4]\/4$/u.test(flags[0]) : !flags.length
     if (!correctFlags) throw new Error('Full Server tests require one of four Windows shards or one unsharded Ubuntu PTY job.')
     console.log(`Full Super-agent Server selection for ${process.platform}: ${selected.length}/${files.length} test files${flags.length ? ` (${flags[0]})` : ''}.`)
+  } else if (mode === '--plan-full') {
+    if (flags.length) throw new Error('Full release planning does not accept additional flags.')
+    return publishFullPlan(files)
+  } else if (mode === '--full-shard') {
+    if (flags.length || !process.env.CI_TEST_SHARD) throw new Error('Full release shards require the planned CI_TEST_SHARD and no additional flags.')
+    shard = JSON.parse(process.env.CI_TEST_SHARD)
+    selected = selectDailyShard(shard, new Set(files), process.platform)
   } else if (mode === '--daily') {
     if (flags.length || !process.env.CI_TEST_SHARD) throw new Error('Daily Server tests require the planned CI_TEST_SHARD and no additional flags.')
     shard = JSON.parse(process.env.CI_TEST_SHARD)
@@ -153,9 +187,11 @@ function main() {
     const tests = new Map(files.map(file => [file, readFileSync(join(directory, file), 'utf8')]))
     const base = process.env.CI_TEST_BASE
     const paths = !base || /^0+$/u.test(base) ? [] : execFileSync('git', [
-      'diff', '--name-only', '-z', base, 'HEAD', '--', 'superagent/',
+      'diff', '--no-renames', '--name-only', '-z', base, 'HEAD', '--', 'superagent/',
     ], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
-    selected = selectSuperagentTests(paths, tests)
+    selected = process.env.CI_TEST_FULL === 'true' || !base || /^0+$/u.test(base)
+      ? [...tests.keys()].sort()
+      : selectSuperagentTests(paths, tests)
     if (mode === '--plan-daily') return publishDailyPlan(selected)
   } else {
     throw new Error(`Unknown Server test selection mode ${mode}.`)

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as core from '../dist/index.js'
+import { ExecutionPauses } from '../dist/execution-pauses.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
@@ -128,7 +129,22 @@ test('opening an interrupted Engine cannot race an unconfirmed stop past the res
     await transaction.replace('stop-state', stop.id, { ...stop, state: 'stopping', runtimeToken: 'previous-engine', cancellationConfirmedAt: undefined })
   })
   const reopened = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] }, {}, sessions)
-  await reopened.conversation(receipt.ticketId)
+  const recovered = await reopened.conversation(receipt.ticketId)
+  const pauses = new ExecutionPauses(storage, 'private')
+  const change = (scope, paused) => pauses.dispatch('execution-pause-set', { instanceId: 'private',
+    commandId: `${scope}-${paused}`, scope, paused, expectedRevision: paused ? 0 : 1,
+    ...(scope === 'work' ? { targetId: receipt.ticketId } : {}) })
+  await change('work', true)
+  await change('all', true)
+  await change('all', false)
+  const item = (await pauses.list()).work.find(work => work.ticketId === receipt.ticketId)
+  assert.equal(item.manualStop.cancellationConfirmed, false)
+  assert.deepEqual(item.pausedBy.map(layer => layer.scope), ['work'])
+  await change('work', false)
+  const after = await reopened.conversation(receipt.ticketId)
+  assert.deepEqual(after.stop, recovered.stop)
+  assert.equal(after.status, 'stopped')
+  assert.deepEqual(after.resumeHistory, [])
   await assert.rejects(reopened.resumeTicket({ commandId: 'race-resume', ticketId: receipt.ticketId }), { code: 'CANCELLATION_UNCONFIRMED' })
 })
 

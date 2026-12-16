@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import * as JsonlSessions from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { backupBeforeProfileChange, completeProductRestore, createProductBackup, listProductBackups,
   recoverInterruptedProductRestore, restoreProductBackup, sessionInventory } from '../src/product-backups.mjs'
@@ -13,6 +15,7 @@ import { backupBeforeProfileChange, completeProductRestore, createProductBackup,
 async function sessionStore(home, operation) {
   const ctx = new Context()
   try {
+    await ctx.plugin(SessionStore)
     await ctx.plugin(JsonlSessions, { root: join(home, 'sessions') })
     return await operation(ctx.get('sessionPersistence'))
   } finally { await ctx.fiber.dispose() }
@@ -41,7 +44,8 @@ async function fixture(t) {
   put('stop-state', 'work-a', { state: 'stopped', id: 'stop-a' })
   put('resource-credential', 'resource-a', { state: 'revoked' })
   await sessionStore(home, async persistence => {
-    const handle = await persistence.create({ version: 4, id: 'main-session', createdAt: Date.now(), isSeeded: false, cwd: home })
+    const handle = await persistence.create({ version: sessionFormatCatalog.currentVersion, id: 'main-session',
+      createdAt: Date.now(), isSeeded: false, cwd: home })
     try {
       await handle.append([{ type: 'session/end-seed', seq: 0, time: Date.now(), data: {} }])
       await handle.flush()
@@ -80,6 +84,43 @@ test('restores a verified business and Session pair without rewinding stop, auth
   assert.deepEqual(await sessionStore(home, sessionInventory), expectedSessions)
   assert.equal(await completeProductRestore({ home }), true)
   assert.equal(await readFile(join(project, 'notes.txt'), 'utf8'), 'keep project files')
+})
+
+test('an offline snapshot refuses the optional SQLite store even when it retains JSONL sources', async t => {
+  const { home, backupRoot } = await fixture(t)
+  const saved = await createProductBackup({ home, backupRoot })
+  const segments = join(home, 'sessions', '.segments')
+  await mkdir(segments, { recursive: true })
+  await writeFile(join(segments, 'sessions.sqlite'), '')
+  await assert.rejects(createProductBackup({ home, backupRoot }), { code: 'BACKUP_SESSION_STORE_MISMATCH' })
+  await assert.rejects(restoreProductBackup({ home, backupRoot, backupId: saved.id }), { code: 'BACKUP_SESSION_STORE_MISMATCH' })
+  assert.deepEqual(await listProductBackups(backupRoot), [saved])
+  assert.equal(await readFile(join(segments, 'sessions.sqlite'), 'utf8'), '')
+})
+
+test('the Host checkpoint only covers materialized Sessions in the product JSONL directory', async t => {
+  const { home } = await fixture(t)
+  await sessionStore(home, async persistence => {
+    const inventory = await sessionInventory(persistence, join(home, 'sessions'))
+    assert.equal(inventory.count, 1)
+    await assert.rejects(sessionInventory(persistence, join(home, 'other')), { code: 'BACKUP_SESSION_STORE_MISMATCH' })
+  })
+})
+
+test('the inventory reads a supported historical generation without opening a writer', async () => {
+  const header = { id: 'historical' }
+  let closed = false
+  const persistence = {
+    async list() { return [{ header, formatStatus: 'migration-required' }] },
+    async open(id, access) {
+      assert.equal(id, header.id)
+      assert.equal(access, 'read')
+      return { header, inheritedEventCount: 0, async read() { return { events: [] } }, async close() { closed = true } }
+    },
+  }
+  const inventory = await sessionInventory(persistence)
+  assert.equal(inventory.count, 1)
+  assert.equal(closed, true)
 })
 
 test('restore refuses changed authorization and external effects without altering either store', async t => {

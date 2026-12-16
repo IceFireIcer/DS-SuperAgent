@@ -148,8 +148,7 @@ test('local MCP settings save, approve, disconnect and retry at the actual Worke
     generation: worker.generation })
   assert.ok(confirmed.facts.some(fact => fact.label === 'MCP request'
     && fact.value.includes(`confirmed success · approved/check · original request ${mcpFacts[0].output.requestId}`)))
-  assert.ok(confirmed.facts.some(fact => fact.label === 'Tool fact 1: mcp__approved__check'
-    && fact.value.includes(mcpFacts[0].output.requestId)))
+  assert.equal(confirmed.facts.find(fact => fact.label === 'Tool fact 1: mcp__approved__check')?.value, 'success')
   failNextCall = true
   const failed = await send('server-rejected')
   assert.equal(failed.status, 'failed')

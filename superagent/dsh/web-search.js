@@ -8,6 +8,7 @@
 // unavailable, a keyless fallback parses a public results page fetched through ctx.web.fetch.
 // Every result says which path answered it; when both fail, the error tells the model not to
 // guess. Independent of the Bot team code in index.js.
+import { credentialRef, credentialRefConfigured, resolveCredentialRef } from '@deepseek-ai/dsh-credentials'
 import { WebError } from '@deepseek-ai/dsh-web'
 
 export const name = 'web-search-auto'
@@ -40,46 +41,25 @@ const SKIP_FOR = {
 }
 const STATUS_OUTCOMES = { 404: 'absent', 405: 'absent', 501: 'absent', 400: 'rejected', 415: 'rejected', 422: 'rejected', 401: 'denied', 402: 'denied', 403: 'denied' }
 
-// Routes whose profile leaves protocol, endpoint, or key name to the adapter: dsh's DeepSeek
-// adapters, and the pi-ai 0.87.1 catalog routes that sign in with an API key
-// (models.generated.js, env-api-keys.js). The protocol is undefined where it differs per model.
-const CATALOG = {
-  'deepseek-official': ['anthropic-messages', 'https://api.deepseek.com/anthropic', 'DEEPSEEK_API_KEY'],
-  'deepseek-account': ['anthropic-messages', 'https://api.deepseek.com/anthropic', undefined],
-  'ant-ling': ['openai-completions', 'https://api.ant-ling.com/v1', 'ANT_LING_API_KEY'],
-  anthropic: ['anthropic-messages', 'https://api.anthropic.com', 'ANTHROPIC_API_KEY'],
-  baseten: ['openai-completions', 'https://inference.baseten.co/v1', 'BASETEN_API_KEY'],
-  cerebras: ['openai-completions', 'https://api.cerebras.ai/v1', 'CEREBRAS_API_KEY'],
-  deepseek: ['openai-completions', 'https://api.deepseek.com', 'DEEPSEEK_API_KEY'],
-  fireworks: [undefined, 'https://api.fireworks.ai/inference/v1', 'FIREWORKS_API_KEY'],
-  google: ['google-generative-ai', 'https://generativelanguage.googleapis.com/v1beta', 'GEMINI_API_KEY'],
-  groq: ['openai-completions', 'https://api.groq.com/openai/v1', 'GROQ_API_KEY'],
-  huggingface: ['openai-completions', 'https://router.huggingface.co/v1', 'HF_TOKEN'],
-  'kimi-coding': ['anthropic-messages', 'https://api.kimi.com/coding', 'KIMI_API_KEY'],
-  meta: ['openai-responses', 'https://api.meta.ai/v1', 'META_API_KEY'],
-  minimax: ['anthropic-messages', 'https://api.minimax.io/anthropic', 'MINIMAX_API_KEY'],
-  'minimax-cn': ['anthropic-messages', 'https://api.minimaxi.com/anthropic', 'MINIMAX_CN_API_KEY'],
-  moonshotai: ['openai-completions', 'https://api.moonshot.ai/v1', 'MOONSHOT_API_KEY'],
-  'moonshotai-cn': ['openai-completions', 'https://api.moonshot.cn/v1', 'MOONSHOT_API_KEY'],
-  nvidia: ['openai-completions', 'https://integrate.api.nvidia.com/v1', 'NVIDIA_API_KEY'],
-  openai: ['openai-responses', 'https://api.openai.com/v1', 'OPENAI_API_KEY'],
-  opencode: [undefined, 'https://opencode.ai/zen/v1', 'OPENCODE_API_KEY'],
-  'opencode-go': [undefined, 'https://opencode.ai/zen/go/v1', 'OPENCODE_API_KEY'],
-  openrouter: [undefined, 'https://openrouter.ai/api/v1', 'OPENROUTER_API_KEY'],
-  'qwen-token-plan': ['openai-completions', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_API_KEY'],
-  'qwen-token-plan-cn': ['openai-completions', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_CN_API_KEY'],
-  'qwen-token-plan-individual': ['openai-completions', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'QWEN_TOKEN_PLAN_API_KEY'],
-  together: ['openai-completions', 'https://api.together.ai/v1', 'TOGETHER_API_KEY'],
-  'vercel-ai-gateway': ['anthropic-messages', 'https://ai-gateway.vercel.sh', 'AI_GATEWAY_API_KEY'],
-  xai: ['openai-responses', 'https://api.x.ai/v1', 'XAI_API_KEY'],
-  xiaomi: ['openai-completions', 'https://api.xiaomimimo.com/v1', 'XIAOMI_API_KEY'],
-  'xiaomi-token-plan-ams': ['openai-completions', 'https://token-plan-ams.xiaomimimo.com/v1', 'XIAOMI_TOKEN_PLAN_AMS_API_KEY'],
-  'xiaomi-token-plan-cn': ['openai-completions', 'https://token-plan-cn.xiaomimimo.com/v1', 'XIAOMI_TOKEN_PLAN_CN_API_KEY'],
-  'xiaomi-token-plan-sgp': ['openai-completions', 'https://token-plan-sgp.xiaomimimo.com/v1', 'XIAOMI_TOKEN_PLAN_SGP_API_KEY'],
-  zai: ['openai-completions', 'https://api.z.ai/api/coding/paas/v4', 'ZAI_API_KEY'],
-  'zai-coding-cn': ['openai-completions', 'https://open.bigmodel.cn/api/coding/paas/v4', 'ZAI_CODING_CN_API_KEY'],
+const DEEPSEEK_KINDS = new Map([['deepseek-account', 'account'], ['deepseek-official', 'api-key']])
+
+// The configurable-provider directory supplies endpoints and authentication, but not protocol names.
+const DEFAULT_APIS = new Map([
+  ['google', 'google-generative-ai'],
+  ...['anthropic', 'kimi-coding', 'minimax', 'minimax-cn', 'vercel-ai-gateway'].map(id => [id, 'anthropic-messages']),
+  ...['meta', 'openai', 'xai'].map(id => [id, 'openai-responses']),
+  ...['ant-ling', 'baseten', 'cerebras', 'deepseek', 'groq', 'huggingface', 'moonshotai', 'moonshotai-cn', 'nvidia',
+    'qwen-token-plan', 'qwen-token-plan-cn', 'qwen-token-plan-individual', 'together', 'xiaomi', 'xiaomi-token-plan-ams',
+    'xiaomi-token-plan-cn', 'xiaomi-token-plan-sgp', 'zai', 'zai-coding-cn'].map(id => [id, 'openai-completions']),
+])
+
+function deepSeekRequest(route, url) {
+  const kind = DEEPSEEK_KINDS.get(route.provider)
+  return {
+    consumer: name, accepts: [kind], billing: kind, route: route.provider, destination: { url },
+    ...(kind === 'api-key' ? { apiKeyHeaders: ['x-api-key', 'authorization'] } : {}),
+  }
 }
-const DSH_DEEPSEEK_ROUTES = new Set(['deepseek-official', 'deepseek-account'])
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -532,7 +512,7 @@ const errorDetail = (text) => {
  * Build the `auto` search provider over injected effects, so tests run it without a host.
  * @param deps.route - the asking Session's route: `{ provider, model, api, baseURL, apiKeyEnv, account, headers }`.
  * @param deps.resolveKey - credential reference → key, or undefined.
- * @param deps.resolveAccountToken - endpoint → DeepSeek account token, or undefined.
+ * @param deps.deepseekAuth - the Host authorization service for DeepSeek deployments.
  * @param deps.fetch - the HTTP client for native searches.
  * @param deps.webFetch - `ctx.web.fetch`.
  */
@@ -542,20 +522,48 @@ export function createAutoSearchProvider(deps, config = {}) {
   // route + endpoint + model → `{ works: true }` or `{ until, reason }`, for this process.
   const memory = new Map()
 
-  async function credentialFor(route, endpoint) {
-    if (route.account) {
-      let token
-      try { token = str(await deps.resolveAccountToken?.(endpoint)) } catch (error) { return { reason: `the DeepSeek account token could not be read: ${reasonOf(error)}` } }
-      return token === undefined
-        ? { reason: 'it is not signed in to a DeepSeek account' }
-        : { headers: () => ({ 'x-dsh-auth-token': token }), via: 'the DeepSeek account sign-in' }
+  async function ready(llmProvider) {
+    if (options.fallback && options.engines.length) return true
+    if (!options.native) return false
+    try {
+      const route = deps.route(llmProvider)
+      if (!route?.baseURL) return false
+      const kind = DEEPSEEK_KINDS.get(route.provider)
+      if (kind) {
+        const auth = deps.deepseekAuth
+        if (auth?.routeKind(route.provider) !== kind) return false
+        const [candidate] = auth.candidates(deepSeekRequest(route, `${messagesRoot(route.baseURL)}/messages`))
+        return candidate?.kind === kind && !candidate.unresolved && await candidate.configured()
+      }
+      for (const ref of route.keyRefs ?? [route.apiKeyEnv]) {
+        if (ref && await deps.keyConfigured(ref)) return true
+      }
+    } catch { return false }
+    return false
+  }
+
+  async function credentialFor(route, candidate, signal, keys) {
+    const kind = DEEPSEEK_KINDS.get(route.provider)
+    if (kind) {
+      const unavailable = { reason: kind === 'account' ? 'it is not signed in to a DeepSeek account' : 'the DeepSeek API key is unavailable' }
+      try {
+        const auth = deps.deepseekAuth
+        if (auth?.routeKind(route.provider) !== kind) return unavailable
+        const grant = await auth.authorize(deepSeekRequest(route, candidate.url), signal)
+        if (grant?.kind !== kind || grant.endpoint !== candidate.url || grant.revoked?.aborted) return unavailable
+        return { grant, headers: grant.headers, via: kind === 'account' ? 'the DeepSeek account sign-in' : 'the DeepSeek API key' }
+      } catch { return unavailable }
     }
-    if (route.apiKeyEnv === undefined) return { reason: 'it names no API key' }
-    let key
-    try { key = str(await deps.resolveKey(route.apiKeyEnv)) } catch (error) { return { reason: `the key ${route.apiKeyEnv} could not be read: ${reasonOf(error)}` } }
-    return key === undefined
-      ? { reason: `no API key is stored for ${route.apiKeyEnv}` }
-      : { headers: candidate => candidate.auth(key), via: `the API key ${route.apiKeyEnv}` }
+    const refs = route.keyRefs ?? [route.apiKeyEnv].filter(Boolean)
+    for (const ref of refs) {
+      let key
+      try {
+        if (!keys.has(ref)) keys.set(ref, str(await deps.resolveKey(ref)))
+        key = keys.get(ref)
+      } catch { return { reason: 'the route API key could not be read' } }
+      if (key) return { headers: candidate.auth(key), via: `the API key ${ref}` }
+    }
+    return { reason: refs.length ? `no API key is stored for ${refs[0]}` : 'it names no API key' }
   }
 
   async function attempt(candidate, route, credential, request, signal, budget, known) {
@@ -564,23 +572,31 @@ export function createAutoSearchProvider(deps, config = {}) {
     let response
     let text
     try {
-      response = await deps.fetch(candidate.url, {
+      response = await deps.fetch(credential.grant?.endpoint ?? candidate.url, {
         method: 'POST',
         // Credential-bearing requests never follow redirects (deepseek-harness/packages/web/AGENTS.md).
         redirect: 'error',
-        headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': USER_AGENT, ...route.headers, ...call.headers, ...credential.headers(candidate) },
+        headers: { 'content-type': 'application/json', accept: 'application/json', 'user-agent': USER_AGENT,
+          ...(credential.grant ? {} : route.headers), ...call.headers, ...credential.headers },
         body: JSON.stringify(call.body),
-        signal: signal === undefined ? timeout.signal : AbortSignal.any([signal, timeout.signal]),
+        signal: AbortSignal.any([signal, timeout.signal, credential.grant?.revoked].filter(Boolean)),
       })
+      if (response.status === 401 && credential.grant?.kind === 'account') {
+        await credential.grant.reject?.()
+        return { reason: 'HTTP 401: sign in to DeepSeek again', final: true }
+      }
       text = await response.text()
+      if (credential.grant?.revoked?.aborted) return { reason: 'the DeepSeek account signed out', final: true }
     } catch (error) {
       if (signal?.aborted) throw aborted(signal)
+      if (credential.grant?.revoked?.aborted) return { reason: 'the DeepSeek account signed out', final: true }
+      if (credential.grant && !timeout.signal.aborted) return { reason: 'DeepSeek request failed' }
       return timeout.signal.aborted ? { reason: `timed out after ${seconds(budget)}`, timedOut: true } : { reason: `request failed: ${reasonOf(error)}` }
     } finally {
       clearTimeout(timer)
     }
     if (!response.ok) {
-      const detail = errorDetail(text)
+      const detail = credential.grant ? '' : errorDetail(text)
       return { reason: `HTTP ${response.status}${detail ? `: ${clip(detail, 200)}` : ''}`, skip: STATUS_OUTCOMES[response.status] }
     }
     let body
@@ -597,8 +613,8 @@ export function createAutoSearchProvider(deps, config = {}) {
   async function runNative(request, signal) {
     if (!options.native) return { reason: 'native search is turned off (web-search-auto native: false)' }
     let route
-    try { route = deps.route() } catch (error) { return { reason: `the conversation's model route could not be read: ${reasonOf(error)}` } }
-    if (route === undefined) return { reason: 'no conversation model route is known for this search' }
+    try { route = deps.route(request.llmProvider) } catch { return { reason: 'the conversation model route could not be read' } }
+    if (!route || (request.llmProvider !== undefined && request.llmProvider !== route.provider)) return { reason: 'no conversation model route is known for this search' }
     const plan = planNative(route, options.searchApis)
     if (plan.candidates.length === 0) return { reason: plan.reason }
     const keyOf = candidate => [route.provider, candidate.url, candidate.model ?? ''].join('\n')
@@ -606,7 +622,8 @@ export function createAutoSearchProvider(deps, config = {}) {
     const ordered = [...plan.candidates.filter(works), ...plan.candidates.filter(candidate => !works(candidate))]
     let deadline = now() + options.nativeTimeoutMs
     const notes = []
-    let credential
+    // Protocol probes share one route lookup per search. Endpoint-specific grants are issued per attempt.
+    const keys = new Map()
     for (const candidate of ordered) {
       const where = `${candidate.name} (${new URL(candidate.url).host}${new URL(candidate.url).pathname})`
       const memo = memory.get(keyOf(candidate))
@@ -614,7 +631,7 @@ export function createAutoSearchProvider(deps, config = {}) {
         notes.push(`${where}: ${memo.reason}; not retried for ${Math.ceil((memo.until - now()) / MINUTE)} min`)
         continue
       }
-      credential ??= await credentialFor(route, candidate.url)
+      const credential = await credentialFor(route, candidate, signal, keys)
       if (signal?.aborted) throw aborted(signal)
       if (credential.reason !== undefined) return { reason: `route "${route.provider}" could not search natively: ${credential.reason}` }
       const remaining = deadline - now()
@@ -631,7 +648,7 @@ export function createAutoSearchProvider(deps, config = {}) {
         }
       }
       notes.push(`${where}: ${outcome.reason}`)
-      if (outcome.skip !== undefined) memory.set(keyOf(candidate), { until: now() + SKIP_FOR[outcome.skip], reason: outcome.reason })
+      if (outcome.skip !== undefined && !(credential.grant && outcome.skip === 'denied')) memory.set(keyOf(candidate), { until: now() + SKIP_FOR[outcome.skip], reason: outcome.reason })
       if (outcome.final) break
       // A timed-out attempt had all the time that was left, but the timer and now() use
       // different clocks, so now() can still read a millisecond before the deadline.
@@ -688,10 +705,12 @@ export function createAutoSearchProvider(deps, config = {}) {
 
   return {
     id: AUTO_PROVIDER_ID,
-    available: () => options.native || options.fallback,
+    available: () => options.native || (options.fallback && options.engines.length > 0),
+    ready,
     async search(request, signal) {
       if (signal?.aborted) throw aborted(signal)
       const native = await runNative(request, signal)
+      if (signal?.aborted) throw aborted(signal)
       if (native.result !== undefined) return native.result
       let fallbackReason = 'turned off (web-search-auto fallback: false)'
       if (options.fallback) {
@@ -731,44 +750,42 @@ const withConversation = (provider, headers, sessionId) => (!OPENCODE_ROUTES.has
   : { ...headers, [OPENCODE_SESSION]: sessionId })
 
 /** The route of the Session that started the current tool call: protocol, endpoint, key name, and headers. */
-export function routeOf(ctx) {
+export function routeOf(ctx, llmProvider) {
   const session = ctx.get('agents')?.currentInitiator()?.session
   const request = session?.requestContext()
-  const provider = str(request?.provider)
-  if (provider === undefined) return undefined
+  const provider = str(llmProvider) ?? str(request?.provider)
+  if (!provider || (request?.provider && request.provider !== provider)) return undefined
+  const entry = ctx.get('llm')?.listConfigurableProviders().find(item => item.provider === provider)
   let section
-  try {
-    const entry = ctx.get('llm')?.listConfigurableProviders().find(item => item.provider === provider)
-    if (entry !== undefined) {
-      const descriptor = ctx.get('settings')?.describe().find(item => item.ns === entry.settingsNs)
-      section = entry.settingsPath.reduce((value, key) => value?.[key], descriptor?.value)
-    }
-  } catch { section = undefined }
-  const [catalogApi, catalogBase, catalogKey] = CATALOG[provider] ?? []
-  const account = provider === 'deepseek-account'
+  if (entry) {
+    const descriptor = ctx.get('settings')?.describe().find(item => item.ns === entry.settingsNs)
+    section = entry.settingsPath.reduce((value, key) => value?.[key], descriptor?.value)
+  }
+  const kind = DEEPSEEK_KINDS.get(provider)
+  const explicit = str(section?.apiKeyEnv)
+  const refs = kind ? [] : explicit ? [explicit] : (entry?.nativeAuth?.env ?? []).filter(ref =>
+    !entry.baseURLEnv?.includes(ref) && !/oauth/i.test(ref))
+  const environment = ctx.get('launchEnvironment')
+  const override = kind ? str(environment?.get('DEEPSEEK_BASE_URL')?.value) : undefined
+  const baseURL = str(section?.baseURL) ?? override ?? str(entry?.defaultBaseURL) ?? (kind ? 'https://api.deepseek.com/anthropic' : undefined)
   return {
     provider,
-    model: str(request.model),
-    api: str(section?.api) ?? catalogApi,
-    baseURL: str(section?.baseURL) ?? (DSH_DEEPSEEK_ROUTES.has(provider) ? str(envOf(ctx)('DEEPSEEK_BASE_URL')) : undefined) ?? catalogBase,
-    apiKeyEnv: account ? undefined : str(section?.apiKeyEnv) ?? catalogKey,
-    account,
-    headers: withConversation(provider, stringRecord(section?.headers), str(session.id)),
+    model: str(request?.model),
+    api: kind ? 'anthropic-messages' : str(section?.api) ?? DEFAULT_APIS.get(provider),
+    baseURL,
+    apiKeyEnv: refs[0],
+    ...(refs.length > 1 ? { keyRefs: refs } : {}),
+    account: kind === 'account',
+    headers: withConversation(provider, stringRecord(section?.headers), str(session?.id)),
   }
 }
 
-const envOf = ctx => name => ctx.get('launchEnvironment')?.get(name)?.value ?? process.env[name]
-
 export function apply(ctx, config = {}) {
-  const env = envOf(ctx)
   ctx.web.registerSearchProvider(createAutoSearchProvider({
-    route: () => routeOf(ctx),
-    resolveKey: async (ref) => {
-      const credentials = ctx.get('credentials')
-      // Without the seam the environment is the whole credential plane, as in dsh's own adapters.
-      return credentials === undefined ? env(ref) : (await credentials.resolve(ref))?.value
-    },
-    resolveAccountToken: endpoint => ctx.get('deepseekAccount')?.resolveToken(endpoint),
+    route: llmProvider => routeOf(ctx, llmProvider),
+    get deepseekAuth() { return ctx.get('deepseekAuth') },
+    keyConfigured: ref => credentialRefConfigured(ctx, credentialRef(ref)),
+    resolveKey: ref => resolveCredentialRef(ctx, credentialRef(ref)),
     fetch: (url, init) => fetch(url, init),
     webFetch: (request, signal) => ctx.web.fetch(request, signal),
   }, config))

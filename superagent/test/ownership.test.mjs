@@ -5,21 +5,26 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import * as core from '../dist/index.js'
 import { Engine } from '../dist/index.js'
+import { SourceEvents } from '../dist/source-events.js'
 import { SqliteStorage } from '../dist/storage.js'
+import { WorkInputs } from '../dist/work-inputs.js'
 import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function fixture(t, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-ownership-'))
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   t.after(async () => { await storage.close(); await rm(directory, { recursive: true, force: true }) })
-  const engine = new Engine(storage, 'private', {
+  const binding = {
     sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'], allowedThreadIds: ['alpha', 'beta'], versionOrder: 'sequence',
     intake: { mode: 'auto', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 500, allowedRequesterIds: ['alice'], allowedBotActorIds: options.inferBots ? ['bot'] : [],
       rules: [{ id: 'human-direct', actorKinds: ['human'], addressing: ['direct'], mode: 'explicit' },
         ...(options.inferBots ? [{ id: 'bot-mention', actorKinds: ['bot'], addressing: ['mention'], mode: 'inferred' }] : [])],
       ...(options.inferBots ? { assess: async (events, _signal, onDelivered) => { await onDelivered(); return events.map(event => ({ eventId: event.eventId, outcome: 'accept', reason: 'Actionable bot report.' })) } } : {}) },
-  })
-  return { engine, storage }
+  }
+  const engine = new Engine(storage, 'private', binding)
+  const inputs = new WorkInputs(storage, 'private', binding, new SourceEvents(storage, 'private', binding),
+    async () => assert.fail('Ownership management cannot dispatch a Worker.'))
+  return { engine, storage, inputs }
 }
 
 async function accept(engine, threadId, objectId) {
@@ -98,8 +103,15 @@ test('all owners must hand back before manual requeue creates a new evaluation i
     assert.equal(direction.ownerships.find(ownership => ownership.sourceEventId === shared.eventId)?.state, 'handed-back')
     assert.match(direction.ownerships.find(ownership => ownership.sourceEventId === shared.eventId)?.reason ?? '', /different work item/u)
   }
+  const ordinary = await engine.assessSourceBatch({ commandId: 'ordinary-after-handback', threadId: 'beta', eventIds: [shared.eventId] })
+  assert.equal(ordinary.items[0].reason, 'ALREADY_OWNED')
+  assert.deepEqual(ordinary.receipts, [])
+  await assert.rejects(engine.attachSourceEvent({ commandId: 'reattach-shared', eventId: shared.eventId,
+    ticketId: first.ticketId, reason: 'Retry the original Ticket.' }), { code: 'OWNERSHIP_INACTIVE' })
   const requeued = await engine.requeueSourceEvent({ commandId: 'requeue-shared', eventId: shared.eventId })
   assert.equal(requeued.items[0].outcome, 'accepted')
+  assert.deepEqual(await engine.requeueSourceEvent({ commandId: 'requeue-shared', eventId: shared.eventId }), requeued)
+  await assert.rejects(engine.requeueSourceEvent({ commandId: 'requeue-again', eventId: shared.eventId }), { code: 'WORK_REQUEUE_CONSUMED' })
   const newTicketId = requeued.receipts[0].ticketId
   assert.notEqual(newTicketId, first.ticketId)
   assert.notEqual(newTicketId, second.ticketId)
@@ -113,14 +125,58 @@ test('all owners must hand back before manual requeue creates a new evaluation i
   assert.equal((await engine.listTickets()).items.length, 3)
 })
 
+test('a partial handback keeps the event reserved and a superseded or revoked input cannot be requeued', async t => {
+  const { engine, storage, inputs } = await fixture(t)
+  const first = await accept(engine, 'alpha', 'owner-alpha')
+  const second = await accept(engine, 'beta', 'owner-beta')
+  await engine.addThreadSubscription({ commandId: 'share-beta', ticketId: first.ticketId, threadId: 'beta', reason: 'Follow both discussions.' })
+  const message = { threadId: 'beta', objectId: 'shared', type: 'created', version: '1', text: 'A separate request.', authorId: 'alice' }
+  const { eventId } = await engine.receiveSource({ ...message, commandId: 'shared' })
+  async function handback(ticketId, sourceEventId) {
+    const direction = await engine.getTicketDirection(ticketId)
+    const input = direction.inputs.find(item => item.sourceEventId === sourceEventId)
+    return storage.transaction('private', tx => inputs.handback(tx, ticketId, input.id, 'Outside this mandate.'))
+  }
+  const returned = await handback(first.ticketId, eventId)
+  assert.deepEqual(await handback(first.ticketId, eventId), returned)
+  await assert.rejects(engine.requeueSourceEvent({ commandId: 'partial', eventId }), { code: 'OWNERSHIP_ACTIVE' })
+  const ordinary = await engine.assessSourceBatch({ commandId: 'partial-eval', threadId: 'beta', eventIds: [eventId] })
+  assert.equal(ordinary.items[0].reason, 'ALREADY_OWNED')
+  assert.deepEqual(ordinary.receipts, [])
+  for (const [ticketId, state] of [[first.ticketId, 'handed-back'], [second.ticketId, 'owned']]) {
+    const direction = await engine.getTicketDirection(ticketId)
+    assert.deepEqual(direction.ownerships.map(owner => owner.state), [state])
+    assert.deepEqual(direction.requeues, [])
+  }
+  await handback(second.ticketId, eventId)
+  const edited = await engine.receiveSource({ ...message, commandId: 'edit-shared', type: 'edited', version: '2', text: 'Revised scope.' })
+  await assert.rejects(engine.requeueSourceEvent({ commandId: 'stale', eventId }), { code: 'SOURCE_NOT_CURRENT' })
+  for (const ticketId of [first.ticketId, second.ticketId]) await handback(ticketId, edited.eventId)
+
+  const { policy, revision } = await engine.getIntakePolicy()
+  await engine.updateIntakePolicy({ commandId: 'revoke-alice', expectedRevision: revision, policy: { ...policy, allowedRequesterIds: [] } })
+  await assert.rejects(engine.requeueSourceEvent({ commandId: 'revoked', eventId: edited.eventId }), { code: 'ACTOR_NOT_ALLOWED' })
+  const late = await engine.receiveSource({ ...message, commandId: 'late', objectId: 'after-revocation' })
+  for (const ticketId of [first.ticketId, second.ticketId]) {
+    const direction = await engine.getTicketDirection(ticketId)
+    assert.deepEqual(direction.ownerships.map(owner => owner.state), ['handed-back', 'handed-back'])
+    assert.deepEqual(direction.requeues, [])
+    assert.equal(direction.fanouts.find(item => item.eventId === late.eventId).reason, 'ACTOR_NOT_ALLOWED')
+    assert.equal(direction.directionVersion, 3)
+  }
+  assert.equal((await engine.listTickets()).items.length, 2)
+})
+
 test('context-only subscriptions never own or recover work even for an authorized human follow-up', async t => {
-  const { engine, storage } = await fixture(t)
+  const { engine, storage, inputs } = await fixture(t)
   const work = await accept(engine, 'alpha', 'context-owner')
   await storage.transaction('private', async tx => {
     const ticket = await tx.get('ticket', work.ticketId)
     await tx.replace('ticket', work.ticketId, { ...ticket, state: 'ended' })
   })
   await engine.addThreadSubscription({ commandId: 'context-beta', ticketId: work.ticketId, threadId: 'beta', mode: 'context', reason: 'Use beta only as background.' })
+  await assert.rejects(storage.transaction('private', tx => inputs.addSubscription(tx, work.ticketId, 'beta', 'worker', false,
+    'worker', 'Upgrade the manual subscription.', 'assignment')), { code: 'SUBSCRIPTION_DENIED' })
   const background = await engine.receiveSource({ commandId: 'context-message', threadId: 'beta', objectId: 'beta-context', type: 'created', version: '1', text: 'Only background.', authorId: 'alice', authorKind: 'human', addressing: 'direct' })
   const direction = await engine.getTicketDirection(work.ticketId)
   assert.equal(direction.state, 'ended')

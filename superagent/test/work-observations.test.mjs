@@ -6,6 +6,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
+import { ContextObservations } from '../dist/context-observations.js'
+import { WorkObservations } from '../dist/work-observations.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
@@ -213,6 +215,8 @@ test('work observations auto-discover bounded Router and Worker history with sta
   assert.equal(old.generations.some(generation => generation.generation === refreshed.generation && generation.current), true)
   const current = await engine.readWorkObservation({ instanceId: 'personal', observationId: alpha.id, generation: refreshed.generation })
   assert.equal(current.current, true)
+  await assert.rejects(engine.readWorkObservationDetail({ instanceId: 'personal', observationId: alpha.id,
+    generation: refreshed.generation, detailId: evidenceFact.detailId }), { code: 'NOT_FOUND' })
   assert.equal(current.facts.some(fact => fact.label === 'Configuration revision' && fact.value === '2'), true)
   const alphaWork = (await engine.getMainConversation({ instanceId: 'personal' })).works.find(work => work.brief.goal.includes('alpha'))
   assert.equal(alphaWork.brief.configurationRevision, 1, 'the Worker projection does not reuse the earlier Main revision')
@@ -263,4 +267,75 @@ test('work observations auto-discover bounded Router and Worker history with sta
   await assert.rejects(engine.readWorkObservation({ instanceId: 'personal', observationId: alpha.id, generation: 'guessed-generation' }), { code: 'NOT_FOUND' })
   await assert.rejects(engine.getWorkObservations({ instanceId: 'team' }), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(engine.getWorkObservations({ instanceId: 'personal', limit: 2, query: 'different', after: first.cursor }), { code: 'INVALID_INPUT' })
+})
+
+test('context follows physical Router handoffs, isolates shared Sessions and checks Worker generation and work grants', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'work-observer-'))
+  const storage = await SqliteStorage.open(join(root, 'state.sqlite'))
+  t.after(async () => { await storage.close(); await rm(root, { recursive: true, force: true }) })
+  const instanceId = 'personal'
+  const log = new ContextObservations(storage, instanceId)
+  const history = [
+    { type: 'tool/call', seq: 10, data: { id: 'memory-call', name: 'read_memory' } },
+    { type: 'tool/result', seq: 11, data: { message: { toolCallId: 'memory-call', content: [{ type: 'text', text: 'Private note' }] } } },
+    { type: 'tool/call', seq: 12, data: { id: 'file-call', name: 'read_file' } },
+    { type: 'tool/result', seq: 13, data: { message: { toolCallId: 'file-call', content: [{ type: 'text', text: '{"password":"fictional value"}' }] } } },
+  ]
+  const view = new WorkObservations(storage, instanceId, { readSessionEvents: async () => history }, { history: async () => [] })
+  const brief = { id: 'brief', instanceId, mainId: 'main-id', routerSessionId: 'router', createdAt: 1,
+    goal: 'Review', constraints: 'Read only', acceptanceCriteria: 'Verify' }
+  const link = { ticketId: 'ticket', workBriefId: brief.id, workItemId: 'item' }
+  const address = fields => Buffer.from(JSON.stringify({ version: 1, workBriefId: brief.id, ...fields })).toString('base64url')
+  const router = { instanceId, observationId: address({ role: 'router' }) }
+  const worker = { instanceId, observationId: address({ role: 'worker', ...link }), generation: 'current' }
+  const current = { id: 'second', ticketId: 'ticket', generation: 'current', sessionId: 'worker-b', state: 'running',
+    sessionStartSeq: 10, sessionEndSeq: 15, createdAt: 20 }
+  const previous = { ...current, id: 'first', sessionId: 'worker-a', state: 'ended', generation: 'old', createdAt: 10 }
+  await storage.transaction(instanceId, async tx => {
+    await tx.insert('main-state', 'main', { instanceId, mainId: brief.mainId, mainSessionId: 'main-session', generation: 0, routerSessionId: 'router' })
+    await tx.insert('main-state', 'main-conversation:other:main', { instanceId, mainId: 'other', conversationId: 'other', mainSessionId: 'other-session' })
+    await tx.insert('work-brief', brief.id, brief)
+    await tx.insert('work-router-state', 'router', { routerSessionId: 'router', sessionId: 'router-b', generation: 1 })
+    for (const [generation, sessionId] of [[0, 'router-a'], [1, 'router-b']]) {
+      const id = `${JSON.stringify(['work-router-turn', brief.id])}:${generation}`
+      await tx.insert('work-router-turn', id, { id, workBriefId: brief.id, routerSessionId: 'router', sessionId, generation,
+        status: 'completed', createdAt: generation + 10, updatedAt: generation + 15, startSeq: 10, endSeq: 15,
+        ...(generation ? {} : { handoffReason: 'CONTEXT_WINDOW' }) })
+    }
+    await tx.insert('work-item', 'item', { ...brief, id: 'item', workBriefId: brief.id })
+    await tx.insert('work-receipt', 'item', { status: 'accepted', ...link })
+    await tx.insert('work-item-ticket', 'item', link)
+    await tx.insert('work-ticket', 'ticket', link)
+    await tx.insert('ticket', 'ticket', { id: 'ticket', instanceId, triggerId: 'trigger', mandateId: 'mandate', state: 'open' })
+    await tx.insert('trigger', 'trigger', { id: 'trigger', instanceId })
+    await tx.insert('assignment', 'ticket', current)
+    for (const item of [previous, current]) await tx.insert('assignment-history', `${JSON.stringify(['assignment-history', 'ticket'])}:${item.id}`, item)
+    await tx.insert('product-memory-access', 'item', { revision: 1, enabled: true })
+    await tx.insert('product-memory', 'note', { id: 'note', status: 'active', revision: 1, scope: { kind: 'work', workItemId: 'item' }, text: 'Private note' })
+  })
+  const record = (scope, fields) => log.record({ scope, startSeq: 10, endSeq: 15, events: [], ...fields })
+  await record({ role: 'router', sessionId: 'router-a', generation: 0 })
+  await record({ role: 'router', sessionId: 'router-b', generation: 1 })
+  await record({ role: 'router', sessionId: 'router-b', generation: 1 }, { startSeq: 16, endSeq: 20, model: 'other-brief' })
+  const page = await view.context({ ...router, limit: 1 })
+  assert.deepEqual(page.items.map(row => row.generation), ['1'])
+  const older = await view.context({ ...router, after: page.cursor })
+  assert.deepEqual(older.items.map(row => row.generation), ['0'])
+  assert.deepEqual(older.items[0].handoff, { reason: 'CONTEXT_WINDOW', generation: '1' })
+  await assert.rejects(view.context({ ...router, conversationId: 'other' }), { code: 'NOT_FOUND' })
+  await assert.rejects(view.context({ ...worker, generation: 'unknown' }), { code: 'NOT_FOUND' })
+  await record({ role: 'worker', ticketId: 'ticket', sessionId: 'worker-b', generation: 'current' }, {
+    recall: JSON.stringify({ tool: 'read_memory', scope: 'work', id: 'note', summary: 'Private note' }) })
+  await record({ role: 'worker', ticketId: 'ticket', sessionId: 'worker-a', generation: 'old' }, { forkedSessionId: 'worker-b' })
+  const archived = (await view.context({ ...worker, generation: 'old' })).items
+  assert.equal(archived[0].current, false)
+  assert.equal(archived[0].handoff.generation, 'current')
+  assert.equal((await view.context(worker, {})).items[0].origins[0].id, 'note')
+  await storage.transaction(instanceId, tx => tx.replace('product-memory-access', 'item', { revision: 2, enabled: false }))
+  assert.equal((await view.context(worker, {})).items[0].origins[0].id, undefined)
+  const detail = await view.read(brief.mainId, { ...worker, after: 10 })
+  assert.doesNotMatch(JSON.stringify(detail), /Private note|fictional value/u)
+  assert.match(detail.events.at(-1).detail, /redacted/u)
+  const detailId = Buffer.from(JSON.stringify({ version: 1, kind: 'event', sessionId: current.sessionId, seq: 11 })).toString('base64url')
+  await assert.rejects(view.detail(brief.mainId, { ...worker, detailId }), { code: 'NOT_FOUND' })
 })

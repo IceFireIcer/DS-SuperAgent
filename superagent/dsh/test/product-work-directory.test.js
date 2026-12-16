@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import { createUpstreamAdapter } from '../src/client/product-api-upstream.js'
+import { installMainCells } from '../src/client/main-cells.js'
 import { mountProduct } from './helpers/mount-product.js'
 
 const first = { id: 'fixture-directory-a', root: '/fixture/directory-a', title: 'directory-a' }
@@ -39,12 +41,15 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   const draft = document.querySelector('textarea')
   const send = () => document.querySelector('.bt-main-composer button[type="submit"]')
   const shows = root => {
-    assert.equal(sidebar().getAttribute('aria-label'), `Work directory: ${root}`)
-    assert.equal(composer().getAttribute('aria-label'), `Work directory: ${root}`)
+    for (const trigger of [sidebar(), composer()]) {
+      assert.equal(trigger.getAttribute('aria-label'), `Work directory: ${root}`)
+      assert.equal(trigger.getAttribute('aria-description'), root === second.root ? 'Next message only' : null)
+    }
   }
 
   shows(first.root)
   await click(sidebar())
+  assert.equal(menu().querySelector('.bt-model-group').textContent, 'Next message only')
   assert.equal(document.activeElement.getAttribute('aria-checked'), 'true')
   await key(document.activeElement, 'ArrowDown')
   assert.equal(document.activeElement.title, second.root)
@@ -77,6 +82,14 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   await click(sidebar())
   await click(findButton('Choose a folder…', menu()))
   assert.match(nav.querySelector('[role="alert"]').textContent, /not authorized/u)
+  shows(second.root)
+  pickerResult = first.root
+  await click(sidebar())
+  await click(findButton('Choose a folder…', menu()))
+  shows(first.root)
+  assert.deepEqual(directoryRequests, [second.root, '/fixture/denied'])
+  await click(composer())
+  await click(menu().querySelector(`button[title="${second.root}"]`))
   shows(second.root)
 
   const filePicker = document.querySelector('.bt-main-composer input[type="file"]')
@@ -114,6 +127,50 @@ test('Main and both sidebar widths share the directory for the next accepted inp
     { environmentId: second.id, target: 'local-only' }, { environmentId: second.id, target: 'local-only' },
   ])
   assert.equal(sendRequests[0].commandId, sendRequests[1].commandId)
+})
+
+test('the next-message folder can be reset by typing the default even after a late browse response', async context => {
+  const listing = Promise.withResolvers()
+  const { act, click, document, fill, findButton, key, requests } = await mountProduct(context, { responses: {
+    'directory-options': () => ({ default: { environmentId: first.id, root: first.root }, directories: [first, second], picker: 'browse' }),
+    'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [first, second]
+      .map(entry => ({ ...entry, kind: 'local', eligible: true })) }),
+    'directory-list': () => listing.promise,
+    'directory-register': input => input.path === second.root ? second : failure('Unexpected folder registration.'),
+    send: input => ({ messageId: input.commandId, status: 'completed' }),
+  } })
+  const trigger = () => document.querySelector('.bt-main-composer .bt-folder-trigger')
+  const menu = () => document.querySelector('[role="menu"][aria-label="Work directory"]:not([inert])')
+  const send = async text => {
+    await fill(document.querySelector('#main-message'), text)
+    await click(document.querySelector('.bt-main-composer button[type="submit"]'))
+  }
+  const chooseSecond = async () => {
+    await click(trigger())
+    await click(menu().querySelector(`button[title="${second.root}"]`))
+    assert.match(trigger().textContent, /Next message only/u)
+  }
+
+  await send('Work in the default folder.')
+  await chooseSecond()
+  await send('Use the second folder once.')
+  assert.equal(trigger().title, first.root)
+  await chooseSecond()
+  await click(trigger())
+  await click(findButton('Browse folders…', menu()))
+  await click(findButton('Enter a path…', menu()))
+  const field = menu().querySelector('input')
+  await fill(field, first.root)
+  await act(async () => listing.resolve({ path: second.root, entries: [], crumbs: [] }))
+  assert.equal(menu().querySelector('input'), field)
+  await key(field, 'Enter')
+  assert.equal(trigger().title, first.root)
+  await send('Continue in the default folder.')
+  assert.deepEqual(requests.filter(item => item.endpoint === 'send').map(item => item.payload.environmentId),
+    [first.id, second.id, first.id])
+  assert.deepEqual(requests.filter(item => item.endpoint === 'directory-register').map(item => item.payload.path),
+    [second.root, second.root])
+  assert.equal(requests.some(item => item.endpoint === 'directory-default-save'), false)
 })
 
 test('Main can send its first input before an instance default exists', async context => {
@@ -185,4 +242,54 @@ test('an unconfirmed receipt can be retried with the original command and a fail
   assert.deepEqual(submitted[0], submitted[1])
   assert.equal(draft.value, '')
   assert.match(document.querySelector('.bt-main-composer [role=alert]').textContent, /Your message is saved/u)
+})
+
+test('the folder adapter uses the active Host backend and preserves Host paths on refresh', async () => {
+  const folder = { id: 'drive', root: 'D:\\Work dir\\', title: 'Work dir' }
+  let picker
+  const call = createUpstreamAdapter(async (endpoint, payload) => {
+    if (endpoint === 'open') return { instanceId: 'local', mainId: 'main', mainSessionId: 'main-session' }
+    assert.equal(endpoint, 'directory-options')
+    assert.deepEqual(payload, { instanceId: 'local' })
+    return { picker, directories: [folder], default: { ...first, unavailable: true } }
+  })
+  for (const backend of ['native', 'browse', null, 'unknown']) {
+    picker = backend
+    const options = await call('folders')
+    assert.equal(options.picker, picker === 'unknown' ? null : picker)
+    assert.equal(options.team, undefined)
+    assert.deepEqual(options.folders, [{ path: folder.root, title: folder.title }])
+  }
+})
+
+test('the Main turn tail follows the bound Session through the slot hook', () => {
+  const entries = new Map()
+  const slots = {
+    inject: (_name, install) => install(),
+    register(options, component) {
+      entries.set(options.name, { options, component })
+      return () => entries.delete(options.name)
+    },
+  }
+  const start = { type: 'turn/start', seq: 4, time: 1_800_001 }
+  const eventSource = { getSnapshot: () => ({ entries: [{ event: start }] }), subscribe: () => () => {} }
+  const dispose = installMainCells({ slots, sessions: { binding: id => id === 'main' ? { eventSource } : undefined } })
+  const { options, component } = entries.get('conversation.chat.turnTail')
+  const render = sessionId => {
+    const { hooks } = options.inject(sessionId)
+    return component({ turn: { end: { seq: 3, time: 1 } }, useMainEvents: select => select(hooks.mainEvents.getSnapshot()) })
+  }
+  assert.equal(render('main').props.role, 'separator')
+  assert.equal(render('withdrawn'), null)
+  start.time -= 1
+  assert.equal(render('main'), null)
+  const failureCell = entries.get('conversation.chat.node')
+  assert.equal(failureCell.options.key, 'turn-error')
+  for (const [code, message] of [['CONTENT_REFUSED', 'The model service refused the request'],
+    ['INVALID_TOOL_ARGUMENTS', 'The model supplied invalid tool arguments.']]) {
+    const row = failureCell.component({ node: { data: { code } }, t: key => key })
+    assert.equal(row.props.children[1].props.children, message)
+  }
+  dispose()
+  assert.equal(entries.size, 0)
 })
