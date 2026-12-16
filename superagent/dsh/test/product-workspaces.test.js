@@ -240,6 +240,7 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
   const choice = text => [...document.querySelectorAll('[role="menu"][aria-label="Workspace target"]:not([inert]) [role="menuitemradio"]')]
     .find(item => item.textContent.includes(text))
   assert.equal(sidebarDirectory().title, web.root)
+  await click(document.querySelector('.bt-location'))
   await key(trigger(), 'ArrowDown')
   assert.match(choice(web.root).textContent, /Default project/u)
   assert.match(choice(remote.root).textContent, /Offline/u)
@@ -258,6 +259,7 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
   assert.equal(sent.target, 'remote-only')
   assert.equal(sent.sources, undefined)
   pairedAt += 1
+  await click(document.querySelector('.bt-location'))
   await click(trigger())
   assert.match(trigger().textContent, /Device changed/u)
   assert.equal(sidebarDirectory(), null)

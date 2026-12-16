@@ -1,6 +1,6 @@
 // Adapted from DS Bot v0.3.8 (Apache-2.0), ds-bot/src/client/palette.js.
 import { createElement as h, Fragment, useEffect, useId, useRef, useState } from 'react'
-import { CloseIcon, GaugeIcon, GearIcon, GlobeIcon, SearchIcon } from './icons.js'
+import { CloseIcon, FolderIcon, GaugeIcon, GearIcon, GlobeIcon, SearchIcon } from './icons.js'
 import { ProductBrandMark } from './product-brand.js'
 import { QUICK_EDGES, reducedMotion, useFlip, useGlide } from './motion.js'
 import { t } from './i18n.js'
@@ -20,6 +20,7 @@ export function ShellPalette({ actions, connectLabel, settingsAvailable, onClose
   const wanted = query.trim().toLowerCase()
   const rows = [
     { key: 'main', title: roleName('main'), avatar: h(ProductBrandMark), run: actions.openMain },
+    { key: 'work', title: t('Work'), icon: h(FolderIcon), run: actions.openWork },
     { key: 'activity', title: t('Activity'), icon: h(GaugeIcon), run: actions.openActivity },
     connectLabel ? { key: 'connection', title: connectLabel, icon: h(GlobeIcon), run: actions.openConnection } : null,
     settingsAvailable !== false && actions.openSettings
@@ -51,7 +52,7 @@ export function ShellPalette({ actions, connectLabel, settingsAvailable, onClose
     setLeaving(true)
     timer.current = setTimeout(() => {
       dialog.current?.close()
-      onClose()
+      onClose(Boolean(run))
       if (run) void Promise.resolve().then(run).catch(reportError)
     }, quiet || reducedMotion() ? 0 : PALETTE_EXIT_MS)
   }

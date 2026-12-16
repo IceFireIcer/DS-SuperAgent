@@ -10,7 +10,7 @@ const plugin = fileURLToPath(new URL('../', import.meta.url))
 const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
 const { JSDOM } = requireHarness('jsdom')
 
-test('product shell offers Main and Activity in the sidebar, header and command palette', async () => {
+test('product shell keeps work navigation and settings in separate slots with shared commands and notifications', async () => {
   const dom = new JSDOM('<!doctype html><html><body data-bt-motion="quiet"><main id="root"></main></body></html>', {
     url: 'http://localhost/', pretendToBeVisual: true,
   })
@@ -62,21 +62,42 @@ test('product shell offers Main and Activity in the sidebar, header and command 
     const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener) }
     const snapshot = () => state
     const update = change => { state = { ...state, ...change }; listeners.forEach(listener => listener()) }
+    const creation = Promise.withResolvers()
+    let creates = 0
+    let connections = 0
     const actions = {
+      createConversation: () => { creates += 1; return creation.promise },
+      openConnection: () => { connections += 1 },
       openMain: () => update({ activity: false }),
       openActivity: () => update({ activity: true }),
-      openSettings: page => { opened.push(page); if (page === 'overview') throw new Error('Settings unavailable') },
+      openSettings: (page, options) => { opened.push({ page, trigger: options?.trigger }); if (page === 'overview' && !options) throw new Error('Settings unavailable') },
     }
-    installProductShell(ctx, { actions, useShell: () => useSyncExternalStore(subscribe, snapshot), nativeHeader: true })
-    assert.deepEqual([...slots.keys()], ['sidebar.workspaces', 'sidebar.brand.mark', 'sidebar.brand.name', 'conversation.session.header', 'shell.overlay'])
-    await act(async () => root.render(render(React.Fragment, null, [...slots].map(([name, Component]) => render(Component, { key: name })))))
+    installProductShell(ctx, { actions, useShell: () => useSyncExternalStore(subscribe, snapshot), nativeHeader: true,
+      WorkDirectory: () => render('button', null, 'Work directory'),
+      RoleCards: () => render('button', null, 'Worker'),
+      ConversationNav: () => render('button', null, 'Last conversation'),
+    })
+    assert.deepEqual([...slots.keys()], ['sidebar.workspaces', 'sidebar.settings', 'sidebar.brand.mark', 'sidebar.brand.name', 'conversation.session.header', 'shell.overlay'])
+    const show = (wide = true, drawer = true) => act(async () => root.render(render(React.Fragment, null,
+      [...slots].map(([name, Component]) => drawer || !name.startsWith('sidebar.') ? render(Component, { key: name, wide }) : null))))
+    await show()
 
+    const nav = document.querySelector('.bt-product-side')
     const button = name => [...document.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === name)
     assert.equal(document.querySelector('.bt-product-brand-name').textContent, 'DS SuperAgent')
-    assert.match(document.querySelector('nav [aria-current=page]').textContent, /Main/u)
+    assert.match(document.querySelector('.bt-product-side [aria-current=page]').textContent, /Main/u)
     assert.equal(posted.length, 0, 'cached history must not announce on startup')
-    await act(async () => button('View activity').click())
-    assert.equal(document.querySelector('nav [aria-current=page]').textContent, 'Activity')
+    const settlePalette = () => new Promise(resolve => setTimeout(resolve, 20))
+    const choose = async name => {
+      await act(async () => button('Search').click())
+      await act(async () => {
+        [...document.querySelectorAll('[role=option]')].find(node => node.textContent === name).click()
+        await settlePalette()
+      })
+    }
+    await choose('Activity')
+    assert.equal(document.querySelector('.bt-product-side [aria-current=page]'), null)
+    assert.equal(nav.querySelector('[aria-label=Activity]'), null)
 
     button('Search').focus()
     await act(async () => button('Search').click())
@@ -87,10 +108,9 @@ test('product shell offers Main and Activity in the sidebar, header and command 
     const key = (target, value, modifiers = {}) => target.dispatchEvent(new window.KeyboardEvent('keydown', {
       key: value, bubbles: true, cancelable: true, ...modifiers,
     }))
-    const settlePalette = () => new Promise(resolve => setTimeout(resolve, 20))
     await act(async () => { key(search, 'Enter'); await settlePalette() })
     assert.equal(document.querySelector('dialog'), null)
-    assert.match(document.querySelector('nav [aria-current=page]').textContent, /Main/u)
+    assert.match(document.querySelector('.bt-product-side [aria-current=page]').textContent, /Main/u)
 
     await act(async () => { key(document.body, 'k', { ctrlKey: true }) })
     const dialog = document.querySelector('dialog')
@@ -104,17 +124,66 @@ test('product shell offers Main and Activity in the sidebar, header and command 
     await act(async () => { update({ modalOpen: true }); key(document.body, 'k', { ctrlKey: true }) })
     assert.equal(document.querySelector('dialog'), null)
     await act(async () => update({ modalOpen: false }))
-    await act(async () => { button('Search').click() })
-    await act(async () => {
-      [...document.querySelectorAll('[role=option]')].find(node => node.textContent === 'Settings').click()
-      await settlePalette()
-    })
+    await choose('Settings')
     assert.match(document.querySelector('[role=alert]').textContent, /Settings unavailable/u)
     await act(async () => button('Dismiss').click())
     assert.equal(document.querySelector('[role=alert]'), null)
 
-    const account = button('Account')
-    await act(async () => account.click())
+    const footer = document.querySelector('.bt-product-footer')
+    assert.ok(!nav.contains(footer))
+    assert.deepEqual([...footer.querySelectorAll('button')].map(item => item.getAttribute('aria-label')), ['Settings', 'Connectors'])
+    assert.deepEqual([...nav.querySelectorAll('.bt-sidebar-tools button')].map(item => item.getAttribute('aria-label') ?? item.textContent),
+      ['Work directory', 'Search', 'New conversation'])
+    await act(async () => button('New conversation').click())
+    assert.ok(button('New conversation').disabled)
+    await act(async () => button('New conversation').click())
+    assert.equal(creates, 1)
+    await act(async () => creation.reject(new Error('Cannot create conversation')))
+    assert.equal(button('New conversation').disabled, false)
+    assert.match(document.querySelector('[role=alert]').textContent, /Cannot create conversation/u)
+    await act(async () => button('Dismiss').click())
+    await act(async () => update({ canCreateConversation: false, work: true, connectLabel: 'Connect to Host' }))
+    assert.equal(button('New conversation'), undefined)
+    assert.equal(nav.querySelector('[aria-label="Connect to Host"]'), null)
+    await choose('Connect to Host')
+    assert.equal(connections, 1)
+    assert.equal(nav.querySelector('[data-role-card=main]').getAttribute('aria-current'), null)
+    await act(async () => update({ canCreateConversation: true, work: false }))
+
+    const split = nav.querySelector('[role=separator]')
+    const roles = document.getElementById(split.getAttribute('aria-controls'))
+    const chats = nav.querySelector('.bt-sidebar-conversations')
+    assert.match(roles.textContent, /MainWorker/u)
+    assert.equal(chats.textContent, 'Last conversation')
+    assert.equal(split.tabIndex, 0)
+    const initial = split.getAttribute('aria-valuenow')
+    for (const [command, value] of [['Home', '20'], ['ArrowUp', '20'], ['ArrowDown', '25'], ['End', '80'],
+      ['ArrowDown', '80'], ['Enter', initial], ['ArrowUp', String(Number(initial) - 5)]]) {
+      await act(async () => key(split, command))
+      assert.equal(split.getAttribute('aria-valuenow'), value)
+    }
+    roles.scrollTop = 137
+    chats.scrollTop = 505
+    await show(false)
+    assert.equal(nav.querySelector('[role=separator]'), null)
+    assert.equal(document.querySelector('.bt-sidebar-roles').scrollTop, 0)
+    for (const [label, page] of [['Settings', 'overview'], ['Connectors', 'connectors']]) {
+      const target = button(label)
+      assert.ok(target.title.includes(label))
+      await act(async () => target.click())
+      assert.deepEqual(opened.at(-1), { page, trigger: target })
+      assert.equal(document.querySelector('[role=menu]'), null)
+    }
+    await show(true)
+    assert.equal(document.querySelector('.bt-sidebar-roles').scrollTop, 137)
+    assert.equal(document.querySelector('.bt-sidebar-conversations').scrollTop, 505)
+    await show(true, false)
+    await show()
+    assert.equal(document.querySelector('.bt-sidebar-roles').scrollTop, 137)
+    assert.equal(document.querySelector('.bt-sidebar-conversations').scrollTop, 505)
+    assert.equal(document.querySelector('.bt-sidebar-split').getAttribute('aria-valuenow'), String(Number(initial) - 5))
+    const account = button('Settings')
+    await act(async () => key(account, 'F10', { shiftKey: true }))
     assert.equal(account.getAttribute('aria-expanded'), 'true')
     const menu = document.getElementById(account.getAttribute('aria-controls'))
     const menuItems = [...menu.querySelectorAll('[role=menuitem]')]
@@ -125,13 +194,13 @@ test('product shell offers Main and Activity in the sidebar, header and command 
     await act(async () => key(menuItems[1], 'Escape'))
     assert.equal(account.getAttribute('aria-expanded'), 'false')
     assert.equal(document.activeElement, account)
-    await act(async () => account.click())
+    await act(async () => account.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
     await act(async () => document.getElementById(account.getAttribute('aria-controls')).querySelectorAll('[role=menuitem]')[3].click())
-    assert.equal(opened.at(-1), 'scheduled-tasks')
+    assert.deepEqual(opened.at(-1), { page: 'scheduled-tasks', trigger: account })
     await act(async () => button('Connectors').click())
-    assert.equal(opened.at(-1), 'connectors')
+    assert.deepEqual(opened.at(-1), { page: 'connectors', trigger: button('Connectors') })
     await act(async () => update({ settingsAvailable: false }))
-    assert.equal(button('Account'), undefined)
+    assert.equal(button('Settings'), undefined)
     assert.equal(button('Connectors'), undefined)
 
     await act(async () => update({ unread: 'private reply identifier', pending: 'private question identifier' }))
@@ -143,8 +212,10 @@ test('product shell offers Main and Activity in the sidebar, header and command 
     window.localStorage.removeItem('ds-superagent:notify')
     await act(async () => update({ notificationScope: 'remote', unread: 'different history' }))
     assert.equal(posted.length, 1)
+    assert.equal(document.querySelector('.bt-sidebar-roles').scrollTop, 0)
+    assert.equal(document.querySelector('.bt-sidebar-conversations').scrollTop, 0)
     await act(async () => onOpenSession('main'))
-    assert.match(document.querySelector('nav [aria-current=page]').textContent, /Main/u)
+    assert.match(document.querySelector('.bt-product-side [aria-current=page]').textContent, /Main/u)
     delete window.dsSuperagentApp.notify
     await act(async () => update({ pending: undefined, unread: 'new reply' }))
     assert.match(document.querySelector('.bt-toast[role=status]').textContent, /A new reply is waiting/u)

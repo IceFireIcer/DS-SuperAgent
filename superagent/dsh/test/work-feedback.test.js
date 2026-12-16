@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { JSDOM } from 'jsdom'
-import { WorkBoard, WorkMemberDock } from '../src/client/work-board.js'
+import { WorkBoard } from '../src/client/work-board.js'
+import { RoleCards } from '../src/client/role-cards.js'
 import { workStatusMark } from '../src/client/work-feedback.js'
 
 function mount(component, props) {
@@ -26,16 +27,17 @@ test('the Work view identifies a Ticket and shows the same status copy as the Ma
   } finally { window.close() }
 })
 
-test('Main, Router and Workers display their own activity as text and role marks', () => {
-  const window = mount(WorkMemberDock, { activeTurn: { status: 'running' }, routing: true, workers: [
-    { sessionId: 'working-worker', state: 'running', item: { goal: 'Working on the export' } },
-    { sessionId: 'waiting-worker', state: 'waiting', item: { goal: 'Needs layout approval' } },
+test('Router and Workers display their own activity as text and role marks in the sidebar', () => {
+  const window = mount(RoleCards, { active: [
+    { id: 'router', role: 'router', status: 'routing', title: 'Plan the export' },
+    { id: 'working-worker', role: 'worker', status: 'running', title: 'Working on the export' },
+    { id: 'waiting-worker', role: 'worker', status: 'waiting', title: 'Needs layout approval' },
   ] })
   try {
-    const rows = [...window.document.querySelectorAll('.bt-work-member')]
-    assert.deepEqual(rows.map(row => row.querySelector('.bt-mark')?.dataset.state), ['thinking', 'orbit', 'working', 'alert'])
-    assert.deepEqual(rows.map(row => row.querySelector('[data-role-status]')?.textContent),
-      ['Replying', 'Routing work', 'Running work', 'Waiting for an answer'])
+    const rows = [...window.document.querySelectorAll('[data-role-card]')]
+    assert.deepEqual(rows.map(row => row.querySelector('.bt-mark')?.dataset.state), ['orbit', 'working', 'alert'])
+    assert.deepEqual(rows.map(row => row.querySelector('.bt-role-card-status')?.textContent),
+      ['Routing work', 'Running work', 'Waiting for an answer'])
   } finally { window.close() }
 })
 

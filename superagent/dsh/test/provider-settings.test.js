@@ -17,7 +17,7 @@ async function openProviders(context, responses) {
       providers: [...snapshot.providers, { ...relay, models: models.map(model => ({ ...model, provider: 'relay', model: model.id })) }],
     }),
   })
-  await ui.click(ui.findButton('Account'))
+  await ui.key(ui.findButton('Settings', ui.document.querySelector('.bt-product-footer')), 'ContextMenu')
   await ui.click(ui.findButton('Models and API keys', ui.document.querySelector('[role=menu]')))
   const page = ui.document.querySelector('.bt-provider-settings')
   assert.ok(page)

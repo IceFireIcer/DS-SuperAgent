@@ -7,8 +7,10 @@ import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 function navigate(groupId, partId, selector) {
   const dialog = document.querySelector('.bt-superagent-settings[role="dialog"]')
   if (!dialog) {
-    const buttons = document.querySelectorAll('button.bt-main-settings:enabled')
-    Array.from(buttons).find(button => button.getClientRects().length)?.click()
+    const launcher = document.querySelector('[data-superagent-settings-trigger]:enabled')
+    if (launcher?.getClientRects().length && !launcher.closest('[inert]')) {
+      if (launcher.getBoundingClientRect().left >= 0) launcher.click()
+    } else document.querySelector('[data-slot="shell.leading"] button')?.click()
     return false
   }
   const group = dialog.querySelector(`button.bt-settings-item[data-group="${groupId}"]`)

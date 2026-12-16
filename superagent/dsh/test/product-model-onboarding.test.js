@@ -303,11 +303,13 @@ test('custom model setup prefers the available native editor and rechecks Main o
 
 test('the mounted account menu opens existing settings and returns focus to its launcher', async context => {
   const { act, click, document, findButton, key, window } = await mountProduct(context)
-  const sidebar = document.querySelector('nav')
-  const account = findButton('Account', sidebar)
-  const connectors = findButton('Connectors', sidebar)
-  assert.ok(findButton('Connect to Host', sidebar))
-  await click(account)
+  const sidebar = document.querySelector('.bt-product-side')
+  const footer = document.querySelector('.bt-product-footer')
+  const account = findButton('Settings', footer)
+  const connectors = findButton('Connectors', footer)
+  assert.ok(!sidebar.contains(footer))
+  assert.ok(!findButton('Connect to Host', sidebar))
+  await key(account, 'ContextMenu')
   const menu = document.getElementById(account.getAttribute('aria-controls'))
   const items = [...menu.querySelectorAll('[role=menuitem]')]
   await key(items[0], 'End')
@@ -321,7 +323,7 @@ test('the mounted account menu opens existing settings and returns focus to its 
   await act(async () => delay(5))
   assert.ok(document.activeElement === account)
 
-  await click(account)
+  await key(account, 'ContextMenu')
   await act(async () => document.body.dispatchEvent(new window.MouseEvent('click', { bubbles: true })))
   assert.equal(account.getAttribute('aria-expanded'), 'false')
   assert.ok(document.activeElement === account)
@@ -338,12 +340,16 @@ test('the mounted account menu opens existing settings and returns focus to its 
 test('a paired viewer keeps Connect to Host controls without access to local setup', async context => {
   const connection = { connected: true, address: 'https://fixture.invalid', instanceId: 'fixture', client: { id: 'viewer', label: 'Viewer' },
     capabilities: ['read'] }
-  const { click, document, findButton, requests } = await mountProduct(context, { connection })
-  assert.ok(!findButton('Account'))
+  const { act, click, document, findButton, requests, window } = await mountProduct(context, { connection })
+  assert.ok(!document.querySelector('.bt-product-footer'))
   assert.ok(!findButton('Connectors'))
   assert.ok(!findButton('Enter a DeepSeek API key'))
   assert.ok(document.querySelector('textarea').disabled)
-  await click(findButton('Connection'))
+  window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  window.HTMLDialogElement.prototype.close ??= function () { this.open = false }
+  await click(findButton('Search', document.querySelector('.bt-product-side')))
+  await click(findButton('Connection', document.querySelector('.bt-product-palette')))
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)))
   assert.match(document.querySelector('[role=dialog]').textContent, /Read-only/u)
   assert.ok(!requests.some(({ endpoint }) => endpoint === 'settings' || endpoint === 'provider-key'))
 })

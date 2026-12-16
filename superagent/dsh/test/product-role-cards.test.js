@@ -3,6 +3,11 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mountProduct } from './helpers/mount-product.js'
 
+async function openActivity(document, click) {
+  await click(document.querySelector('.bt-pages [aria-haspopup=menu]'))
+  await click(document.querySelector('.bt-pages-menu [role=menuitem]'))
+}
+
 const router = {
   id: 'router-one', role: 'router', workBriefId: 'brief-one', title: 'Prepare the report',
   status: 'routing', summary: 'Router is deciding the work plan.',
@@ -59,13 +64,13 @@ test('changing Main discards the old activity, cursor, members and pending tool 
   assert.equal(roleCard(document, 'worker'), null)
   assert.equal(requests.some(({ endpoint }) => endpoint === 'observe-read'), false)
   assert.ok(document.querySelector('#main-message'))
-  await click(findButton('Activity'))
+  await openActivity(document, click)
   assert.equal(document.querySelector('.bt-observation-nav-item'), null)
   assert.equal(findButton('Load more activity'), undefined)
 })
 
 test('a revoked reader loses the displayed Worker and its context when the next read fails', async context => {
-  const { act, click, document, responses, findButton } = await mountProduct(context, { responses: {
+  const { act, click, document, responses } = await mountProduct(context, { responses: {
     'work-members': () => ({ workers: [member] }),
     'observe-list': () => ({ items: [worker] }),
     'observe-read': readObservation,
@@ -74,13 +79,13 @@ test('a revoked reader loses the displayed Worker and its context when the next 
   await click(roleCard(document, 'worker'))
   assert.ok(document.querySelector('.bt-observation'))
   responses['observe-list'] = () => { throw Object.assign(new Error('Access revoked'), { code: 'CLIENT_REVOKED' }) }
-  await click(findButton('Activity'))
+  await openActivity(document, click)
   assert.equal(document.querySelector('.bt-observation, .bt-observation-nav-item, .bt-context-dialog'), null)
   assert.equal(roleCard(document, 'worker'), null)
   assert.doesNotMatch(document.body.textContent, /Prepare the report/u)
 })
 
-test('the member dock and sidebar switch the same read-only conversation', async context => {
+test('the single sidebar role list switches read-only conversations', async context => {
   const { act, click, document, fill, requests } = await mountProduct(context, { responses: {
     'work-members': () => ({ workers: [member] }),
     'observe-list': () => ({ items: [router, worker] }),
@@ -94,10 +99,10 @@ test('the member dock and sidebar switch the same read-only conversation', async
   } })
   await settle(act)
   await fill(document.querySelector('#main-message'), 'Remember this draft')
-  const dock = role => document.querySelector(`.bt-work-members button[data-role-target="${role}"]`)
+  assert.equal(document.querySelector('.bt-work-members'), null)
   for (const [role, sender, reply] of [['router', 'Main', 'I assigned the report.'], ['worker', 'Router', 'The report is ready.']]) {
-    assert.ok(dock(role), `the ${role} dock control exists`)
-    await click(dock(role))
+    assert.equal(document.querySelectorAll(`[data-role-card="${role}"]`).length, 1)
+    await click(roleCard(document, role))
     await settle(act)
     const chat = document.querySelector('.bt-role-conversation')
     assert.ok(chat)
@@ -105,11 +110,10 @@ test('the member dock and sidebar switch the same read-only conversation', async
     assert.match(chat.querySelector('.bt-product-message-user').textContent, /Prepare the report/u)
     assert.equal(chat.querySelector('.bt-product-message-bot').textContent, reply)
     assert.deepEqual([...chat.querySelectorAll('.bt-product-message')].map(row => row.textContent), [worker.title, reply])
-    assert.equal(dock(role).getAttribute('aria-current'), 'page')
     assert.equal(roleCard(document, role).getAttribute('aria-current'), 'page')
     assert.equal(document.querySelector('#main-message, .bt-work-stop, .bt-q-submit'), null)
   }
-  await click(dock('main'))
+  await click(roleCard(document, 'main'))
   assert.equal(document.querySelector('#main-message').value, 'Remember this draft')
   assert.equal(requests.some(({ endpoint }) => ['send', 'work-stop', 'work-answer', 'work-retry'].includes(endpoint)), false)
 })
@@ -152,8 +156,8 @@ test('role cards open read-only observations and Main keeps its draft', async co
   assert.equal(document.querySelector('#main-message'), null)
   assert.ok(document.querySelector('.bt-observation'))
   assert.equal(roleCard(document, 'worker').getAttribute('aria-current'), 'page')
-  const activity = [...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Activity')
-  assert.equal(activity.getAttribute('aria-current'), null)
+  const activity = document.querySelector('.bt-pages [data-page=activity]')
+  assert.equal(activity.getAttribute('aria-current'), 'page')
   assert.equal(requests.some(({ endpoint }) => ['send', 'work-stop', 'work-retry', 'work-answer',
     'answer-question', 'work-follow-up', 'work-resume', 'work-handoff'].includes(endpoint)), false)
 
@@ -182,7 +186,7 @@ test('leaving Main for Activity does not cancel its in-flight reply', async cont
   })
   await fill(document.querySelector('#main-message'), 'Keep replying while I inspect Activity')
   await click(findButton('Send'))
-  await click(findButton('Activity'))
+  await openActivity(document, click)
   assert.equal(document.querySelector('#main-message'), null)
   messages.push(
     { id: 'switch-input', sequence: 1, role: 'user', text: 'Keep replying while I inspect Activity', status: 'completed' },
@@ -236,7 +240,7 @@ test('the narrow sidebar keeps the same role cards and opens a read-only view', 
   await click(roleCard(document, 'router'))
   assert.ok(document.querySelector('.bt-router-overview'))
   assert.equal(document.querySelector('#main-message'), null)
-  await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Back to Main'))
+  await click(document.querySelector('.bt-pages [aria-label="Back to Main"]'))
   const narrowWorker = roleCard(document, 'worker')
   narrowWorker.focus()
   assert.equal(document.activeElement, narrowWorker)
@@ -274,7 +278,7 @@ test('Activity search does not remove the role cards', async context => {
     },
   })
   await settle(act)
-  await click([...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Activity'))
+  await openActivity(document, click)
   await settle(act)
   await fill(document.querySelector('#work-observation-search'), 'report')
   await settle(act, 1800)
@@ -291,7 +295,7 @@ test('loading older Activity pages does not replace the role cards', async conte
     },
   })
   await settle(act)
-  await click([...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Activity'))
+  await openActivity(document, click)
   await settle(act)
   await click(findButton('Load more activity'))
   await settle(act)
@@ -506,7 +510,7 @@ test('the sidebar history is bounded while Activity keeps the full result', asyn
   })
   await settle(act)
   assert.match(document.querySelector('.bt-role-card-history summary').textContent, /Ended · 20/u)
-  await click([...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Activity'))
+  await openActivity(document, click)
   await settle(act)
   assert.equal(document.querySelectorAll('.bt-observation-nav-item').length, 25)
 })

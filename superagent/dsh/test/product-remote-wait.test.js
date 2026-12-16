@@ -109,6 +109,7 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
     const document = dom.window.document
     assert.match(document.querySelector('[role="alert"]').textContent, /Open Settings to select models/u)
     assert.equal(document.querySelector('select[aria-label="Execution target"]'), null)
+    await React.act(async () => document.querySelector('.bt-location').click())
     const targetTrigger = document.querySelector('button[aria-label="Execution target: Remote only"]')
     assert.ok(targetTrigger)
     assert.equal(targetTrigger.getAttribute('aria-expanded'), 'false')

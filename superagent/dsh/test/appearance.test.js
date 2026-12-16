@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom'
 import { createElement, act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AppearanceSettings, installAppearance, normalizeAppearance, setAppearance } from '../src/client/appearance.js'
-import { ACCENT_INKS, INKS } from '../src/client/inks.js'
+import { ACCENT_INKS, INKS, luminance } from '../src/client/inks.js'
 import { CONVERSATION_CSS, SHELL_CSS } from '../src/client/styles.js'
 import { allThemes, themeCss } from '../src/client/themes.js'
 
@@ -41,6 +41,28 @@ test('every theme and preset declares both palettes on the document root', () =>
     }
   }
   assert.doesNotMatch(themeCss(themes.deepseek, '#fff;}'), /#fff;}/)
+})
+
+test('text, focus and necessary control edges stay legible on workbench surfaces', () => {
+  const accents = [undefined, ...ACCENT_INKS.map(id => INKS[id][0]), '#000000', '#ffffff', '#777777', '#ffff00']
+  for (const theme of Object.values(allThemes())) {
+    for (const accent of accents) {
+      for (const palette of themeCss(theme, accent).split('\n').slice(0, 2)) {
+        const colors = Object.fromEntries([...palette.matchAll(/--bt-([a-z0-9-]+):(#[a-f0-9]{6})/giu)].map(([, name, hex]) => [name, hex]))
+        const check = (ink, surface, minimum) => {
+          const values = [ink, surface].map(name => luminance(colors[name]) + 0.05)
+          assert.ok(Math.max(...values) / Math.min(...values) >= minimum,
+            [theme.label, accent, ink, colors[ink], surface, colors[surface]].join(' '))
+        }
+        for (const surface of ['main', 'sidebar', 'card', 'active']) {
+          for (const text of ['ink', 'ink-2', 'ink-3', 'accent-text', 'warn', 'danger', 'green']) check(text, surface, 4.5)
+          for (const boundary of ['focus', 'control-edge']) check(boundary, surface, 3)
+        }
+        check('accent-ink', 'accent', 4.5)
+        check('user-ink', 'user', 4.5)
+      }
+    }
+  }
 })
 
 test('the shared component styles consume font, radius and color tokens', () => {

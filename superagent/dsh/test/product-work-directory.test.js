@@ -41,8 +41,11 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   const draft = document.querySelector('textarea')
   const send = () => document.querySelector('.bt-main-composer button[type="submit"]')
   const shows = root => {
-    for (const trigger of [sidebar(), composer()]) {
-      assert.equal(trigger.getAttribute('aria-label'), `Work directory: ${root}`)
+    assert.equal(sidebar().getAttribute('aria-label'), `Work directory: ${root}`)
+    const location = document.querySelector('.bt-location')
+    assert.equal(location.title, root)
+    assert.equal(sidebar().title, root === second.root ? root + ' · Next message only' : root)
+    for (const trigger of [sidebar(), location]) {
       assert.equal(trigger.getAttribute('aria-description'), root === second.root ? 'Next message only' : null)
     }
   }
@@ -88,6 +91,7 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   await click(findButton('Choose a folder…', menu()))
   shows(first.root)
   assert.deepEqual(directoryRequests, [second.root, '/fixture/denied'])
+  await click(document.querySelector('.bt-location'))
   await click(composer())
   await click(menu().querySelector(`button[title="${second.root}"]`))
   shows(second.root)
@@ -109,6 +113,7 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   shows(second.root)
   await click(findButton('Remove note.txt'))
 
+  await click(document.querySelector('.bt-location'))
   await click(composer())
   await act(async () => document.body.dispatchEvent(new window.MouseEvent('click', { bubbles: true })))
   assert.equal(menu(), null)
@@ -146,6 +151,7 @@ test('the next-message folder can be reset by typing the default even after a la
     await click(document.querySelector('.bt-main-composer button[type="submit"]'))
   }
   const chooseSecond = async () => {
+    await click(document.querySelector('.bt-location'))
     await click(trigger())
     await click(menu().querySelector(`button[title="${second.root}"]`))
     assert.match(trigger().textContent, /Next message only/u)
@@ -154,7 +160,7 @@ test('the next-message folder can be reset by typing the default even after a la
   await send('Work in the default folder.')
   await chooseSecond()
   await send('Use the second folder once.')
-  assert.equal(trigger().title, first.root)
+  assert.equal(document.querySelector('.bt-location').title, first.root)
   await chooseSecond()
   await click(trigger())
   await click(findButton('Browse folders…', menu()))

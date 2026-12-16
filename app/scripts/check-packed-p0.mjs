@@ -115,7 +115,7 @@ async function readMain() {
 export async function checkPackedP0(port, windowState, output) {
   const { browser, context, page } = await packedPage(port)
   const cdp = await context.newCDPSession(page)
-  const launcher = page.locator('button.bt-main-settings:visible').first()
+  const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *):visible').first()
   const dialog = page.locator('.bt-superagent-settings')
   const chooser = dialog.getByRole('button', { name: /^(Choose a page|选择设置页面)$/u })
   const search = dialog.getByRole('combobox', { name: /^(Search settings|搜索设置)$/u })
@@ -153,6 +153,7 @@ export async function checkPackedP0(port, windowState, output) {
         sample.viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
           documentWidth: document.documentElement.scrollWidth }))
         if (width === 721 || width === 719) assert.equal(sample.viewport.width < 720, width === 719)
+        if (!await launcher.isVisible()) await page.locator('[data-slot="shell.leading"] button').first().click(interaction)
         await launcher.press('Enter', interaction)
         await dialog.waitFor(interaction)
         const compact = sample.viewport.width < 720

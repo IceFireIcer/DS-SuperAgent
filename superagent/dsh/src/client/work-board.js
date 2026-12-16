@@ -1,9 +1,7 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
-import { BotMark } from './mark.js'
-import { MAIN_LOOK } from './characters.js'
-import { roleName } from './roles.js'
-import { workStatusCopy, workStatusMark } from './work-feedback.js'
+import { createSource } from './sources.js'
+import { workStatusCopy } from './work-feedback.js'
 
 const groups = [
   ['running', 'Running'],
@@ -48,75 +46,75 @@ function StopWork({ item, execute }) {
     error ? h('span', { className: 'bt-main-error', role: 'alert' }, error) : null)
 }
 
-function MemberState({ role, identity, goal, label, mark, children, onOpen, selected }) {
-  return h('div', { className: 'bt-work-member', 'data-active': mark !== 'idle' },
-    h('button', { type: 'button', className: 'bt-member-target', 'data-role-target': role, disabled: !onOpen,
-      'aria-current': selected ? 'page' : undefined, 'aria-label': [roleName(role), goal, label].filter(Boolean).join(', '),
-      title: goal, onClick: onOpen },
-    h(BotMark, { bot: { id: identity }, look: role === 'main' ? MAIN_LOOK : undefined, size: 20, state: mark }),
-    h('span', { 'data-role-name': '' }, roleName(role)), h('span', { 'data-role-status': '' }, label)), children)
-}
-
-export function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execute, onOpen, selectedId }) {
-  const mainStatus = activeTurn?.status
-  const [mainLabel, mainMark] = mainStatus === 'running' ? ['Replying', 'thinking']
-    : mainStatus === 'stopping' ? ['Stopping…', 'waiting']
-      : mainHealth?.state === 'degraded' ? ['Main degraded', 'alert']
-        : mainHealth?.queuedInputs ? ['Queued', 'waiting'] : ['Ready', 'idle']
-  return h('div', { className: 'bt-work-members', role: 'group', 'aria-label': t('Work members') },
-    h(MemberState, { role: 'main', identity: 'main', mark: mainMark, label: t(mainLabel), selected: selectedId === 'main', onOpen: () => onOpen('main') }),
-    h(MemberState, { role: 'router', identity: 'router', mark: routing ? 'orbit' : 'idle', label: t(routing ? 'Routing work' : 'Ready'), selected: selectedId === 'router', onOpen: () => onOpen('router') }),
-    workers.map(({ sessionId, item, state }) => h(MemberState, { key: sessionId, role: 'worker', identity: item?.ticketId ? `worker:${item.ticketId}` : sessionId, goal: item?.goal,
-      mark: workStatusMark(state), label: workStatusCopy(state), selected: selectedId === `worker:${item?.ticketId}`,
-      onOpen: () => onOpen('worker', item, sessionId) },
-      execute && item?.stop ? h(StopWork, { item, execute }) : null)))
+export function createBoardPosition() {
+  return { drafts: createSource({}), requests: new Map(), filter: '', scrollTop: 0 }
 }
 
 const deliveryDetails = { dropped: 'Delivery failed', unknown: 'Delivery needs reconciliation' }
 
-export function WorkBoard({ items, error, execute, members, renderQuestion }) {
-  const [drafts, setDrafts] = useState({})
-  const [filter, setFilter] = useState('')
-  const requests = useRef(new Map())
-  const setDraft = (id, change) => setDrafts(current => ({ ...current, [id]: { ...current[id], ...change } }))
+export function WorkBoard({ items, error, execute, renderQuestion, position, onRetry }) {
+  const [initial] = useState(() => position ?? createBoardPosition())
+  const { requests, drafts: notes } = initial
+  const drafts = useSyncExternalStore(notes.subscribe, notes.getSnapshot, notes.getSnapshot)
+  const [filter, setFilter] = useState(initial.filter)
+  const list = useRef(null)
+  const select = useRef(null)
+  const setDraft = (id, change) => notes.set(current => ({ ...current, [id]: { ...current[id], ...change } }))
+  const changeFilter = value => {
+    initial.filter = value
+    initial.scrollTop = list.current.scrollTop = 0
+    setFilter(value)
+    select.current.focus({ preventScroll: true })
+  }
+  useLayoutEffect(() => {
+    list.current.scrollTop = initial.scrollTop
+    select.current.focus({ preventScroll: true })
+  }, [initial])
 
   async function saveNote(item) {
     const text = drafts[item.id]?.text?.trim()
-    if (!text || requests.current.get(item.id)?.running) return
-    const previous = requests.current.get(item.id)
+    if (!text || requests.get(item.id)?.running) return
+    const previous = requests.get(item.id)
     const commandId = previous?.text === text ? previous.commandId : crypto.randomUUID()
-    requests.current.set(item.id, { text, commandId, running: true })
+    requests.set(item.id, { text, commandId, running: true })
     setDraft(item.id, { busy: true, error: '', saved: false })
     try {
       await execute('work-follow-up', { commandId, workItemId: item.id, ticketId: item.ticketId, text })
-      requests.current.delete(item.id)
+      requests.delete(item.id)
       setDraft(item.id, { text: '', open: false, busy: false, saved: true })
     } catch (failure) {
-      requests.current.set(item.id, { text, commandId, running: false })
+      requests.set(item.id, { text, commandId, running: false })
       setDraft(item.id, { busy: false, error: failure.message })
     }
   }
 
   const sorted = (items ?? []).toSorted((first, second) => second.createdAt - first.createdAt || first.id.localeCompare(second.id))
+  const matchingGroups = groups.filter(([state]) => !filter || filter === state)
+    .map(([state, label]) => ({ state, label, matching: sorted.filter(item => item.state === state) }))
+    .filter(group => group.matching.length)
   return h('div', { className: 'bt-work-board', 'aria-label': t('Work') },
-    members,
-    h('label', { className: 'bt-field bt-work-filter' }, t('Filter work'),
-      h('select', { className: 'bt-select', value: filter, onChange: event => setFilter(event.target.value) },
-        h('option', { value: '' }, t('All work')),
-        groups.map(([state, label]) => h('option', { value: state, key: state }, t(label))))),
-    error ? h('p', { role: 'alert', className: 'bt-main-error' }, error) : null,
-    !items && !error ? h('p', { role: 'status', className: 'bt-empty' }, t('Loading…')) : null,
-    items ? groups.filter(([state]) => !filter || filter === state).map(([state, label]) => {
-      const matching = sorted.filter(item => item.state === state)
-      return h('section', { className: 'bt-work-group', key: state, 'aria-label': t(label) },
-        h('h3', null, `${t(label)} · ${matching.length}`),
-        matching.length ? matching.map(item => {
+    h('div', { className: 'bt-work-toolbar' },
+      h('h1', null, t('Work')),
+      h('select', { className: 'bt-select bt-work-filter', ref: select, 'aria-label': t('Filter work'),
+        value: filter, onChange: event => changeFilter(event.target.value) },
+      h('option', { value: '' }, t('All work')),
+      groups.map(([state, label]) => h('option', { value: state, key: state }, t(label))))),
+    h('div', { className: 'bt-work-results', ref: list, onScroll: event => { initial.scrollTop = event.currentTarget.scrollTop } },
+      error ? h('div', { role: 'alert', className: 'bt-main-error' }, error,
+        onRetry ? h('button', { type: 'button', className: 'bt-soft', onClick: onRetry }, t('Retry')) : null) : null,
+      !items && !error ? h('p', { role: 'status', className: 'bt-empty' }, t('Loading…')) : null,
+      items && !error && !matchingGroups.length ? h('div', { className: 'bt-work-empty', role: 'status' },
+        h('p', null, t(filter ? 'No work matches this filter.' : 'No work in this conversation yet.')),
+        filter ? h('button', { type: 'button', className: 'bt-soft', onClick: () => changeFilter('') }, t('Clear filter')) : null) : null,
+      matchingGroups.map(({ state, label, matching }) => h('section', { className: 'bt-work-group', key: state, 'aria-label': t(label) },
+        h('h2', null, t(label), h('span', null, matching.length)),
+        matching.map(item => {
           const draft = drafts[item.id] ?? {}
           const deliveryDetail = item.status === 'success' ? deliveryDetails[item.detail] : undefined
           return h('article', { key: item.id, className: 'bt-work-board-item', 'data-ticket-id': item.ticketId },
-            h('h4', null, item.goal), h('p', { role: 'status' }, workStatusCopy(item.status ?? item.detail)),
+            h('h3', null, item.goal), h('p', { role: 'status' }, workStatusCopy(item.status ?? item.detail)),
             deliveryDetail ? h('p', null, t(deliveryDetail)) : null,
-            h('p', null, item.summary), renderQuestion?.(item),
+            item.summary ? h('p', null, item.summary) : null, renderQuestion?.(item),
             item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null,
             execute && item.ticketId && state !== 'stopped' ? h('div', { className: 'bt-work-actions' },
               item.stop ? h(StopWork, { item, execute }) : null,
@@ -130,30 +128,31 @@ export function WorkBoard({ items, error, execute, members, renderQuestion }) {
               h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: draft.busy || !draft.text?.trim() }, t('Send follow-up'))) : null,
             draft.error ? h('p', { role: 'alert', className: 'bt-main-error' }, draft.error) : null,
             draft.saved ? h('p', { role: 'status' }, t('Follow-up saved.')) : null)
-        }) : h('p', { className: 'bt-empty' }, t('No work in this group.')))
-    }) : null)
+        })))))
 }
 
 export const WORK_BOARD_CSS = `
-.bt-work-members,.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.bt-work-members{padding:4px 12px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
-.bt-work-member{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-pill)}
-.bt-work-member[data-active="true"]{color:var(--bt-ink)}
-.bt-member-target{display:inline-flex;align-items:center;gap:6px;padding:2px;border:0;border-radius:var(--bt-radius-pill);background:transparent;color:inherit;font:inherit;cursor:pointer}
-.bt-member-target[aria-current=page]{font-weight:600;color:var(--bt-ink)}
-.bt-work-member:has(.bt-member-target:hover){background:var(--bt-hover)}
-.bt-work-member:has(.bt-member-target[aria-current=page]){border-color:var(--bt-accent);background:var(--bt-active)}
-.bt-work-member [data-role-status]{color:var(--bt-ink-2)}
+.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .bt-work-board-item .bt-q-dock{margin:0;width:100%;max-width:none}
-body[data-bt-motion=quiet] .bt-work-member .bt-mark *{animation:none}
-.bt-work-board{overflow:auto;padding:16px;display:grid;gap:16px;align-content:start;min-width:0;color:var(--bt-ink)}
-.bt-work-filter{max-width:240px}
-.bt-work-group{display:grid;gap:8px;min-width:0}
-.bt-work-group h3,.bt-work-board-item h4{font-size:var(--bt-font-body);font-weight:600;margin:0}
-.bt-work-board-item{display:grid;gap:8px;padding:12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-card);overflow-wrap:anywhere}
-.bt-work-board-item p,.bt-work-board-item ul{margin:0;font-size:var(--bt-font-small);color:var(--bt-ink-2)}
+.bt-work-board{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;--bt-board-gutter:clamp(12px,2.4vw,32px);color:var(--bt-ink)}
+.bt-work-toolbar{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:16px var(--bt-board-gutter);flex:none}
+.bt-work-toolbar h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0}
+.bt-work-toolbar .bt-work-filter{width:auto;min-width:0;max-width:100%;font-size:var(--bt-font-body);padding-right:8px}
+.bt-work-results{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scroll-padding-block:12px;padding:0 var(--bt-board-gutter) max(32px,env(safe-area-inset-bottom,0px))}
+.bt-work-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding-block:12vh;text-align:center;color:var(--bt-ink-2)}
+.bt-work-empty p{margin:0}
+.bt-work-group+.bt-work-group{margin-top:24px}
+.bt-work-group h2,.bt-work-board-item h3{margin:0;font-size:var(--bt-font-body);font-weight:600}
+.bt-work-group h2{display:flex;align-items:center;gap:8px;font-size:var(--bt-font-large);padding-bottom:8px;border-bottom:1px solid var(--bt-line-2)}
+.bt-work-group h2 span{color:var(--bt-ink-2);font-size:var(--bt-font-body);font-variant-numeric:tabular-nums}
+.bt-work-board-item{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:16px 0;overflow-wrap:anywhere}
+.bt-work-board-item+.bt-work-board-item{border-top:1px solid var(--bt-line)}
+.bt-work-board-item p,.bt-work-board-item ul{margin:0;color:var(--bt-ink-2)}
+.bt-work-board-item p[role=status]{font-size:var(--bt-font-small);font-weight:500;color:var(--bt-accent-text)}
 .bt-work-board-item form{display:grid;gap:8px;justify-items:start}
 .bt-work-board-item form label{width:100%}
 .bt-work-board-item textarea{min-height:80px;resize:vertical}
-.bt-work-board :focus-visible,.bt-work-members :focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-work-board :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+@media(max-height:540px){.bt-work-toolbar{padding-block:8px}.bt-work-toolbar h1{font-size:var(--bt-font-large)}}
+@media(max-height:360px){.bt-work-empty{padding-block:8px}.bt-work-results{padding-bottom:12px}}
 `

@@ -1118,6 +1118,21 @@ var ko_default = {
 
 // src/client/locales/zh-tw.js
 var zh_tw_default = {
+  "Account": "帳戶",
+  "Automation tasks": "自動化任務",
+  "Classic Agent mode": "經典 Agent 模式",
+  "Conversations": "對話",
+  "Execution process": "執行過程",
+  "Models and API keys": "模型與 API 金鑰",
+  "New conversation": "新對話",
+  "Next message only": "僅下一則訊息",
+  "No directory selected": "尚未選取目錄",
+  "Resize roles and conversations": "調整角色區和對話區的高度",
+  "Right-click or press Shift+F10 for account shortcuts": "按右鍵或按 Shift+F10 開啟帳戶快捷選單",
+  "Sign in to DeepSeek": "登入 DeepSeek 帳戶",
+  "Turn context": "本輪上下文",
+  "Usage": "用量",
+  "Waiting for your answer": "等待你的回答",
   "A name for the explicit copy you provide.": "為你提供的副本指定一個標識。",
   "A new reply is waiting": "有一條新回覆",
   "A newer Worker assignment makes the previous report stale.": "新的 Worker 執行安排使舊報告失效。",
@@ -1131,7 +1146,34 @@ var zh_tw_default = {
   "Accepted by work": "已進入原工作",
   "Acknowledgement": "確認",
   "Action": "動作",
-  "Activity": "活躍度",
+  "Activity": "活動記錄",
+  "Conversation": "對話",
+  "Execution location": "執行位置",
+  "All work": "全部工作",
+  "Filter work": "篩選工作",
+  "Waiting for delivery": "等待交付",
+  "Waiting for a person": "等待人工處理",
+  "Delivered": "已交付",
+  "Stopped": "已停止",
+  "Waiting for an answer": "等待回答",
+  "Confirm stop": "確認停止",
+  "Confirm stop for {goal}": "確認停止：{goal}",
+  "Stop work: {goal}": "停止工作：{goal}",
+  "Stop work": "停止工作",
+  "Add note": "新增備註",
+  "Close note": "收起備註",
+  "Work follow-up": "工作跟進",
+  "Send follow-up": "傳送跟進",
+  "Follow-up saved.": "已儲存跟進。",
+  "Workspace pages": "工作臺頁面",
+  "More pages": "更多頁面",
+  "Pin {page}": "固定{page}",
+  "Unpin {page}": "取消固定{page}",
+  "No work matches this filter.": "沒有符合篩選條件的工作。",
+  "No work in this conversation yet.": "此對話還沒有委派工作。",
+  "Clear filter": "清除篩選",
+  "Work": "工作",
+  "Back to Main": "返回 Main",
   "Actor events": "執行者事件",
   "Agent presets": "智能體預設",
   "Allowed": "已允許",
@@ -1462,6 +1504,9 @@ var zh_tw_default = {
   "Hide review": "收起審閱",
   "Historical generation": "歷史代次",
   "Host connection": "Host 連接",
+  "Local Host": "本機 Host",
+  "Connection details": "連線詳細資料",
+  "Host status unavailable": "暫時無法取得 Host 狀態",
   "Host only; remote execution unsupported.": "僅在 Host 本地運行；暫不支持遠端執行。",
   "Host revoked this device; confirmation was unavailable.": "Host 已復原該設備，但設備確認不可用。",
   "I inspected the page without recording its contents": "已人工檢查頁面，但沒有記錄頁面內容",
@@ -3431,6 +3476,9 @@ var ZH = {
   "Remote Host": "远程 Host",
   "Connect to Host": "连接 Host",
   "Host connection": "Host 连接",
+  "Local Host": "本地 Host",
+  "Connection details": "连接详情",
+  "Host status unavailable": "暂时无法获取 Host 状态",
   "Host address": "Host 地址",
   Instance: "工作空间",
   Client: "客户端",
@@ -3598,6 +3646,8 @@ var ZH = {
   Reason: "原因",
   bytes: "字节",
   "Work navigation": "工作导航",
+  "Resize roles and conversations": "调整角色区和对话区的高度",
+  "Right-click or press Shift+F10 for account shortcuts": "右键单击或按 Shift+F10 打开账户快捷菜单",
   "Work activity": "工作活动",
   "Read-only": "只读",
   "Back to Main": "返回 Main",
@@ -4767,7 +4817,16 @@ var ZH = {
   "Nothing in this range.": "这段时间没有用量。",
   "Who used it": "谁在用",
   "What for": "用途",
-  Activity: "活跃度",
+  Activity: "活动记录",
+  Conversation: "对话",
+  "Execution location": "执行位置",
+  "Workspace pages": "工作台页面",
+  "More pages": "更多页面",
+  "Pin {page}": "固定{page}",
+  "Unpin {page}": "取消固定{page}",
+  "No work matches this filter.": "没有符合筛选条件的工作。",
+  "No work in this conversation yet.": "此对话还没有委托工作。",
+  "Clear filter": "清除筛选",
   "Time range": "时间范围",
   "All usage": "全部用量",
   "Group usage by": "用量分组",
@@ -5432,8 +5491,8 @@ function bodyOf(def, paint2, flat = false) {
     return "";
   }
 }
-var eyeMarkup = ([cx, cy, w, h66, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h66 / 2}" width="${w}" height="${h66}" rx="${w / 2}"/></g>`;
-var happyEyeMarkup = ([cx, cy, w, h66, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><path class="bt-eye-happy" opacity="0" d="M${-w * 0.62} ${h66 * 0.14}Q0 ${-h66 * 0.42} ${w * 0.62} ${h66 * 0.14}" fill="none" stroke="#000" stroke-width="${w * 0.5}" stroke-linecap="round"/></g>`;
+var eyeMarkup = ([cx, cy, w, h69, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h69 / 2}" width="${w}" height="${h69}" rx="${w / 2}"/></g>`;
+var happyEyeMarkup = ([cx, cy, w, h69, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><path class="bt-eye-happy" opacity="0" d="M${-w * 0.62} ${h69 * 0.14}Q0 ${-h69 * 0.42} ${w * 0.62} ${h69 * 0.14}" fill="none" stroke="#000" stroke-width="${w * 0.5}" stroke-linecap="round"/></g>`;
 var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
 var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
 var markSerial = 0;
@@ -5520,12 +5579,12 @@ function liveSprings(apply2) {
     const dt = Math.min(0.5, Math.max(1e-3, (now - last) / 1e3));
     last = now;
     const steps = Math.ceil(dt * 240);
-    const h66 = dt / steps;
+    const h69 = dt / steps;
     let moving = false;
     for (const value of values.values()) {
       for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h66;
-        value.x += value.v * h66;
+        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h69;
+        value.x += value.v * h69;
       }
       if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
         value.x = value.to;
@@ -5707,9 +5766,9 @@ function useGaze(ref, enabled) {
       const node = ref.current;
       if (!node || !point || !mascotInteraction()) return;
       const box = node.getBoundingClientRect();
-      const clamp = (value) => Math.max(-1, Math.min(1, value));
-      node.style.setProperty("--bt-gx", clamp((point.x - box.left - box.width / 2) / 160).toFixed(2));
-      node.style.setProperty("--bt-gy", clamp((point.y - box.top - box.height / 2) / 160).toFixed(2));
+      const clamp2 = (value) => Math.max(-1, Math.min(1, value));
+      node.style.setProperty("--bt-gx", clamp2((point.x - box.left - box.width / 2) / 160).toFixed(2));
+      node.style.setProperty("--bt-gy", clamp2((point.y - box.top - box.height / 2) / 160).toFixed(2));
     };
     const onMove = (event) => {
       if (!mascotInteraction()) return;
@@ -13450,8 +13509,8 @@ var THEME_KEYS = ["bg", "sidebar", "bubble", "card", "text", "user", "userText",
 var THEMES = {
   deepseek: {
     label: "DeepSeek",
-    light: { bg: "#fcfcfc", sidebar: "#f7f7f7", bubble: "#eeeeee", card: "#ffffff", text: "#141414", user: "#070707", userText: "#fcfcfc", accent: "#4d6bfe" },
-    dark: { bg: "#141414", sidebar: "#1b1b1b", bubble: "#262626", card: "#1f1f1f", text: "#f2f2f2", user: "#f2f2f2", userText: "#141414", accent: "#5b7bff" }
+    light: { bg: "#ffffff", sidebar: "#f4f6f9", bubble: "#f4f6f9", card: "#ffffff", text: "#191c23", user: "#e8efff", userText: "#191c23", accent: "#406bff" },
+    dark: { bg: "#181b21", sidebar: "#12151a", bubble: "#242933", card: "#20242d", text: "#eef1f7", user: "#293959", userText: "#eef1f7", accent: "#91abff" }
   },
   mono: {
     label: "Mono",
@@ -13469,14 +13528,33 @@ var THEMES = {
     dark: { bg: "#0b1020", sidebar: "#10172a", bubble: "#1a2340", card: "#141c33", text: "#e8edf7", user: "#3b6fd8", userText: "#ffffff", accent: "#4f9dff" }
   }
 };
-var DARK_INK = "#141414";
-var accentInk = (accent) => (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : "#ffffff";
+var accentInk = (accent) => (luminance(accent) + 0.05) ** 2 > 1.05 * 0.05 ? "#000000" : "#ffffff";
+function readable(color, surfaces, ratio, fallback) {
+  const values = surfaces.map((surface) => luminance(surface) + 0.05);
+  const passes = (ink) => {
+    const light = luminance(ink) + 0.05;
+    return values.every((value) => Math.max(light, value) / Math.min(light, value) >= ratio);
+  };
+  if (passes(color)) return color;
+  const channels = [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16));
+  const target = [1, 3, 5].map((index) => parseInt(fallback.slice(index, index + 2), 16));
+  for (let step = 1; step < 20; step++) {
+    const mixed = channels.map((value, i) => Math.round(value + (target[i] - value) * step / 20));
+    const ink = "#" + mixed.map((value) => value.toString(16).padStart(2, "0")).join("");
+    if (passes(ink)) return ink;
+  }
+  return fallback;
+}
 var rgba = (hex, alpha) => `rgba(${[1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16)).join(",")},${alpha})`;
 function themeVars(mode, dark, accent = mode.accent) {
+  const active = dark ? "#293959" : "#e8efff";
+  const surfaces = [mode.bg, mode.sidebar, mode.card, active];
+  const secondary = readable(dark ? "#b0b9ca" : "#626b79", surfaces, 4.5, mode.text);
+  const focus = readable(accent, surfaces, 3, mode.text);
   return {
     "--bt-ink": mode.text,
-    "--bt-ink-2": rgba(mode.text, 0.6),
-    "--bt-ink-3": rgba(mode.text, 0.36),
+    "--bt-ink-2": secondary,
+    "--bt-ink-3": secondary,
     "--bt-bubble": mode.bubble,
     "--bt-sidebar": mode.sidebar,
     "--bt-main": mode.bg,
@@ -13485,14 +13563,19 @@ function themeVars(mode, dark, accent = mode.accent) {
     "--bt-line-2": rgba(mode.text, 0.15),
     "--bt-line-weak": rgba(mode.text, 0.1),
     "--bt-hover": dark ? "rgba(160,160,160,.12)" : "rgba(119,119,119,.09)",
-    "--bt-active": dark ? "rgba(160,160,160,.2)" : "rgba(119,119,119,.17)",
+    "--bt-active": active,
+    "--bt-focus": focus,
+    "--bt-control-edge": readable(dark ? "#909bac" : "#818a99", surfaces, 3, mode.text),
+    "--bt-accent-text": readable(accent, surfaces, 4.5, mode.text),
     "--bt-accent": accent,
     "--bt-accent-ink": accentInk(accent),
     "--bt-user": mode.user,
     "--bt-user-ink": mode.userText,
     "--bt-tag-bg": rgba(mode.text, dark ? 0.09 : 0.06),
-    "--bt-tag-ink": rgba(mode.text, 0.58),
-    "--bt-warn": dark ? "#f0b84a" : "#8a5a00",
+    "--bt-tag-ink": secondary,
+    "--bt-warn": readable(dark ? "#f0b84a" : "#8a5000", surfaces, 4.5, mode.text),
+    "--bt-danger": readable(dark ? "#ff949c" : "#b72135", surfaces, 4.5, mode.text),
+    "--bt-green": readable(dark ? "#59d49c" : "#067143", surfaces, 4.5, mode.text),
     "--bt-glass-bg": `color-mix(in srgb,var(--bt-main) ${dark ? 74 : 78}%,transparent)`,
     "--bt-glass-border": dark ? "rgba(255,255,255,.13)" : "rgba(255,255,255,.72)",
     "--bt-glass-rim": dark ? "rgba(255,255,255,.11)" : "rgba(20,20,20,.09)",
@@ -13525,8 +13608,6 @@ ${theme.css ?? ""}`;
 };
 var FOUNDATION_TOKENS_CSS = `
 :root{
-  --bt-danger:#e02135;
-  --bt-green:#00c972;
   --bt-star:#ff9800;
   --bt-knob:#ffffff;
   --bt-static-light:#ffffff;
@@ -13541,14 +13622,15 @@ var FOUNDATION_TOKENS_CSS = `
   --bt-font-badge:8.5px;
   --bt-font-caption:11px;
   --bt-font-small:12px;
-  --bt-font-body:13px;
+  --bt-font-body:14px;
   --bt-font-control:14px;
   --bt-font-heading:15px;
   --bt-font-large:16px;
   --bt-font-title:17px;
   --bt-font-display:18px;
+  --bt-font-page:22px;
   --bt-line-caption:16px;
-  --bt-line-body:18px;
+  --bt-line-body:21px;
   --bt-line-heading:20px;
   --bt-line-control:22px;
   --bt-radius-none:0;
@@ -13766,11 +13848,6 @@ body[data-bt-motion=quiet] .bt-mark[data-poke]{cursor:default}
 html[data-windows-titlebar] .bt-leftcol,html[data-platform=darwin] .bt-leftcol{border-right:none}
 .bt-leftcol-grip{position:absolute;right:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:3;touch-action:none}
 .bt-leftcol-grip:hover,.bt-leftcol-grip:active{background:linear-gradient(to right,transparent 3px,var(--bt-line-2) 3px,var(--bt-line-2) 5px,transparent 5px)}
-/* The shell's collapsed sidebar keeps no track in the product view, so a hidden
-   column leaves nothing behind (the shell's right column, when open, keeps its
-   own geometry). Our own collapse of it lands without the shell's slide. */
-[class*="_frame"][data-sidebar-collapsed][data-rightbar-collapsed]:has(>[class*="_sidebarCol"]){grid-template-columns:0px minmax(0,1fr) 0px!important}
-html[data-bt-collapsing] [class*="_frame"]:has(>[class*="_sidebarCol"]){transition:none!important}
 .bt-leftcol[data-left=drawer]{background:var(--bt-sidebar);box-shadow:8px 0 24px color-mix(in srgb,var(--bt-shadow-ink) 14%,transparent)}
 .bt-leftcol>.bt-side{width:100%}
 .bt-leftcol-foot{display:flex;align-items:center;gap:9px;padding-top:8px;flex:none}
@@ -13999,7 +14076,9 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 @keyframes bt-foot-in{from{opacity:0;transform:translateY(6px)}}
 @keyframes bt-foot-out{to{opacity:0;transform:translateY(6px)}}
 @media (prefers-reduced-motion:reduce){.bt-exchange,.bt-exchange .bt-dialog-foot{animation-duration:.01s}}
-.bt-soft{height:36px;border-radius:var(--bt-radius-pill);border:0;background:var(--bt-hover);color:var(--bt-ink);padding:0 16px;font-size:var(--bt-font-control);cursor:pointer;flex:none;white-space:nowrap}
+.bt-soft{min-height:34px;max-width:100%;box-sizing:border-box;border-radius:var(--bt-radius-input);border:1px solid transparent;background:var(--bt-hover);color:var(--bt-ink);padding:6px 12px;font:500 var(--bt-font-control)/var(--bt-line-heading) var(--bt-font);cursor:pointer;overflow-wrap:anywhere;transition:background-color .12s}
+:is(.bt-soft,.bt-input,.bt-select,.bt-icon-btn,.bt-model-trigger,.bt-main-icon-btn,.bt-main-submit):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-soft:disabled{opacity:.6;cursor:default}
 .bt-soft:hover{background:var(--bt-active)}
 .bt-time{display:block;text-align:center;font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);padding:6px 0}
 
@@ -14007,9 +14086,6 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 .bt-panel[data-leaving]{transform:translateX(100%);transition:transform .3s cubic-bezier(.2,0,0,1);pointer-events:none}
 .bt-panel[data-instant]{transition:none}
 @keyframes bt-pane-in{from{transform:translateX(100%)}}
-/* The right margin glides with the details panel's slide; the left one lands at once,
-   as our left column appears, folds and hides without a slide of its own. */
-[class*="_centerCol"]{transition:margin-right ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-panel-grip{position:absolute;left:-5px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:3;touch-action:none}
 .bt-panel-grip:hover,.bt-panel[data-dragging] .bt-panel-grip{background:linear-gradient(to right,transparent 4px,var(--bt-line-2) 4px,var(--bt-line-2) 6px,transparent 6px)}
 .bt-drag-shield{position:fixed;inset:0;z-index:45;cursor:col-resize}
@@ -14051,11 +14127,11 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 /* Role settings: fields, the avatar editor popover, and the details-pane sub-view. */
 .bt-field{display:flex;flex-direction:column;gap:6px}
 .bt-field-label{font-size:var(--bt-font-body);line-height:18px;font-weight:500}
-.bt-input{width:100%;box-sizing:border-box;height:36px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);padding:0 10px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:var(--bt-font-body);outline:none}
-.bt-input:focus{border-color:var(--bt-line-2)}
+.bt-input{width:100%;min-width:0;box-sizing:border-box;min-height:36px;border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-input);padding:0 10px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:var(--bt-font-body);outline:none}
+.bt-input:focus{border-color:var(--bt-focus)}
 .bt-input-area{height:auto;min-height:96px;padding:8px 10px;line-height:18px;resize:vertical}
 .bt-note{font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-3)}
-.bt-soft-sm{height:28px;padding:0 12px;font-size:var(--bt-font-small)}
+.bt-soft-sm{min-height:32px;padding:4px 10px;font-size:var(--bt-font-control)}
 .bt-set-avatar{display:flex;justify-content:center;padding:4px 0}
 .bt-avatar-anchor{position:relative}
 .bt-avatar-trigger{position:relative;width:64px;height:64px;border:0;border-radius:var(--bt-radius-round);background:none;cursor:pointer;padding:0}
@@ -14091,7 +14167,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 .bt-more:hover{color:var(--bt-ink)}
 .bt-subhead{display:flex;align-items:center;gap:4px;padding:10px 12px 4px}
 .bt-subhead-title{flex:1;font-size:var(--bt-font-heading);line-height:24px;font-weight:600;padding-left:4px}
-.bt-icon-btn{width:28px;height:28px;border-radius:var(--bt-radius-round);border:0;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.bt-icon-btn{width:32px;height:32px;border-radius:var(--bt-radius-input);border:0;background:none;color:var(--bt-ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
 .bt-icon-btn:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-set-body{gap:20px}
 .bt-drawer-model{display:flex;flex-direction:column}
@@ -14189,37 +14265,6 @@ button.bt-set-row:hover{background:var(--bt-hover)}
 .bt-connector-form-row{display:flex;align-items:center;gap:6px}
 .bt-connector-link{flex:1;font-size:var(--bt-font-small);color:var(--bt-ink-2)}
 .bt-connector-error{padding-left:48px;font-size:var(--bt-font-small);line-height:16px;color:var(--bt-danger)}
-
-/* Shell chrome reshaped for the team view. Selectors use stable data attributes where the
-   shell offers them and CSS-module name suffixes elsewhere. */
-[class*="_newSession"],nav[class*="_panelList"],[class*="_logoRow"]>[class*="_brand"],[class*="_logoRow"]:not(:has([class*="_toggle"])){display:none!important}
-/* The shell's sidebar switch stays where the shell puts it whenever the sidebar is
-   collapsed: on the rail, or fixed in a Windows title bar, where it also stays while
-   the sidebar is open. Elsewhere an open sidebar uses the team's own top row. */
-html:not([data-windows-titlebar]) :not([class*="_collapsed"])>[class*="_logoRow"]{display:none!important}
-html[data-windows-titlebar] :not([class*="_collapsed"])>[class*="_logoRow"]{height:0!important;margin:0!important}
-html[data-windows-titlebar] .bt-side-collapse{display:none}
-/* Under a Windows title bar our own switch replaces the shell's: the shell's
-   toggle expands the shell sidebar first, and pulling it back afterwards is a
-   visible flash of the shell's column. */
-html[data-windows-titlebar] [class*="_logoRow"]>[class*="_toggle"]{display:none!important}
-html[data-windows-titlebar] .bt-title-toggle{position:fixed;left:12px;top:calc((var(--dsh-windows-titlebar-height,0px) - 28px) / 2);width:28px;height:28px;z-index:30;-webkit-app-region:no-drag;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:var(--bt-radius-menu-item);padding:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:var(--bt-font)}
-html[data-windows-titlebar] .bt-title-toggle:hover{background:var(--bt-hover)}
-/* Elsewhere the switch shows only while the column is hidden, where the column's
-   own top row had it. */
-html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--dsh-frame-top-clearance,0px) + 6px);z-index:30}
-/* The footer ends in the identity row: the whale's settings seat, then the account menu
-   when no plugin holds that seat. Every other plugin's entry takes a whole row above
-   it, in the shell's order, so none of them squeezes the identity row. */
-[class*="_footArea"]{grid-template-columns:auto minmax(0,1fr);grid-auto-flow:row dense;align-items:center;gap:4px 9px;padding:8px 6px 6px!important}
-/* DSH hides the footer of a collapsed sidebar under a Windows title bar; the grid
-   stays out of that one place. */
-html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"])>[class*="_footArea"]{display:grid!important}
-[class*="_footArea"]>[class*="_footerActions"],[class*="_footArea"]>[class*="_footerActions"]>div{display:contents!important}
-[class*="_footArea"]>[class*="_footerActions"]>div>*{grid-column:1/-1}
-[class*="_footArea"]>[class*="_settingsArea"]{grid-column:1;order:1;width:auto!important}
-[class*="_footArea"] button[aria-label="Settings"]{width:auto!important;padding:0!important;background:none!important;border-radius:var(--bt-radius-round)!important;height:auto!important}
-[class*="_widthHandle"]{display:none!important}
 
 .bt-voice-pane{flex-direction:column;align-items:center;justify-content:center;animation:bt-fade .2s ease-out}
 .bt-voice-stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;max-width:560px;text-align:center}
@@ -14357,7 +14402,7 @@ button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-side
 .bt-pick[aria-pressed=true]{border-color:var(--bt-line-2);background:var(--bt-hover)}
 .bt-pick>span:last-child:not(.bt-mark){max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-pick:hover .bt-mark[data-state=idle] .bt-eye{animation:bt-blink .5s linear 1}
-.bt-select{width:100%;height:34px;box-sizing:border-box;border-radius:var(--bt-radius-input);border:1px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink);padding:0 8px;font:inherit;font-size:var(--bt-font-body)}
+.bt-select{width:100%;min-width:0;min-height:36px;box-sizing:border-box;border-radius:var(--bt-radius-input);border:1px solid var(--bt-control-edge);background:var(--bt-card);color:var(--bt-ink);padding:0 8px;font:inherit;font-size:var(--bt-font-body)}
 .bt-note{font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);margin-top:6px}
 .bt-swatch-sep{width:1px;height:22px;background:var(--bt-line-2);margin:0 2px}
 .bt-swatch-custom{position:relative;overflow:hidden;background:conic-gradient(var(--bt-ink-red),var(--bt-ink-yellow),var(--bt-ink-green),var(--bt-ink-cyan),var(--bt-ink-blue),var(--bt-ink-violet),var(--bt-ink-magenta),var(--bt-ink-red));box-sizing:border-box}
@@ -14566,7 +14611,6 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 /* One button cannot wrap like separate parts, so a long name is cut to fit the chat. */
 .bt-event-whole>.bt-event-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-time-sep{display:flex;justify-content:center;align-items:center;height:28px;margin:14px 0 8px;font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
-[class*="_scroll"]>[class*="_column"]::before{content:var(--bt-first-sep,none);display:block;flex:none;height:28px;margin:17px 0 12px;font-size:var(--bt-font-small);line-height:28px;text-align:center;color:var(--bt-ink-2);white-space:nowrap}
 .bt-activity{display:flex;align-items:center;gap:10px;margin:8px 0 4px 2px;font-size:var(--bt-font-control);color:var(--bt-ink-2)}
 .bt-group-replies{display:contents}
 /* A product chat is flat in every work-details mode, without changing the user's mode
@@ -14576,46 +14620,15 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 [data-step-process]>div:first-child{display:none!important}
 [data-step-process]>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
 :is([data-step-process],[data-turn-process-hidden])[hidden]{content-visibility:visible!important}
-[class*="_flowItem"]:has(> [data-slot="conversation.chat.node"]:empty, > [data-slot="conversation.chat.node"][data-bt-emptied]){display:none!important}
 /* A turn's process seat is a flow child of its own, not a flowItem: a seat whose
    member cells all emptied themselves (a hidden exchange turn, a turn whose
    calls draw nothing) still kept its margin, stacking a blank band per hidden
    call. Only the slot a DS SuperAgent cell marked counts, so a seat another renderer
    fills — even with plain text and no element child — is never taken for empty. */
 [data-step-process]:has(> [data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]):not(:has(> [data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied]))){display:none!important}
-[class*="_header"]:has(.bt-head){border-bottom-color:transparent!important;box-shadow:none!important}
-/* The transcript runs under a floating header pill. */
-header[class*="_header"]:has(.bt-head){position:absolute!important;top:0;left:0;right:0;z-index:8;display:flex!important;padding:10px 0 0!important;background:transparent!important;pointer-events:none;justify-content:center}
-header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(60px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main),color-mix(in srgb,var(--bt-main) 0%,transparent));pointer-events:none;z-index:-1}
-header[class*="_header"]:has(.bt-head)>[class*="_headerLeading"]{position:absolute;left:12px;top:10px;pointer-events:auto}
-header[class*="_header"] .bt-head{flex:1 1 auto;width:100%}
-/* On macOS the shell's header row is the window's drag strip (data-window-drag
-   becomes -webkit-app-region:drag). The floating header stays click-through, so
-   the transcript under it still takes links and the wheel. Only the 40px .bt-head
-   bar the pill sits in is hit again and carries the drag mark; controls inside
-   keep no-drag. The data-slot anchor must not take no-drag, or the bar inherits it. */
-html[data-platform=darwin] header[class*="_header"]:has(.bt-head) .bt-head{pointer-events:auto;-webkit-app-region:drag}
-html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,input,textarea,select,[role=button],[role=menuitem],[role=menu],[contenteditable=true]){-webkit-app-region:no-drag}
-[class*="_body"]:has(> [class*="_scrollBody"]){--dsh-chat-content-width:min(960px,100%)}
-/* The shell writes the column's width on the conversation root at every resize, only to
-   derive the content width that the rule above replaces. Inherited, each write restyled
-   the whole conversation: once a frame while the details panel glides, most in a long
-   group chat. Kept on the root alone, a write restyles one element. */
-@property --dsh-conversation-column-width{syntax:"*";inherits:false}
-@property --dsh-chat-user-width{syntax:"*";inherits:false}
 /* DSH's turn tail keeps what plugins put in it (delivered files, the product separators),
    without its copy and branch row; a tail with nothing in it takes no room. */
 [data-turn-tail]>:not([data-slot="conversation.chat.turnTail"]){display:none!important}
-[class*="_flowItem"][data-chat-flow-kind="turn-tail"]:not(:has([data-slot="conversation.chat.turnTail"]:not(:empty))){display:none!important}
-/* Every product Session belongs to a role or a group, so a blank one is an empty chat, not
-   the shell's new-session hero: no headline, no workspace or mode picker, and the
-   composer stays docked at the bottom. */
-[data-content-phase=hero] [class*="_scrollBody"]{justify-content:flex-end!important}
-[data-content-phase=hero] [class*="_composerHero"]{align-self:stretch!important;width:auto!important;padding-bottom:0!important}
-[data-content-phase=hero] [class*="_composerHero"]>[class$="_root"],[data-content-phase=hero] [class*="_heroWorkspaceRow"]{display:none!important}
-[data-content-phase=hero] [class*="_composerHero"] [class*="_input"]{min-height:0!important}
-/* The right sides give back the scrollbar gutter so both edges sit 16px from the column. */
-[class*="_scroll"]:has(> [class*="_column"]){padding:calc(60px + env(safe-area-inset-top,0px)) calc(11px + env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px))!important}
 /* The shell's running status only hosts the activity row (.bt-typing). */
 [data-chat-running]{display:block!important;width:100%;min-height:0!important;margin:0!important;padding:0!important}
 [data-chat-running]>span:not([role=status]){display:none!important}
@@ -14652,46 +14665,6 @@ html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,i
 }
 @keyframes bt-fade-in{from{opacity:0}to{opacity:1}}
 @keyframes bt-fade-out{from{opacity:1}to{opacity:0}}
-[data-composer-card]{display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;align-items:center!important;gap:0!important;min-height:44px!important;border-radius:var(--bt-radius-composer)!important;padding:7.5px!important;box-sizing:border-box;background:var(--bt-main)!important;border:.5px solid var(--bt-line-2)!important;box-shadow:0 2px 8px -1px color-mix(in srgb,var(--bt-shadow-ink) 5%,transparent),0 1px 2px color-mix(in srgb,var(--bt-shadow-ink) 3%,transparent),0 0 0 1px var(--bt-hairline)!important;transition:border-color .15s ease,background-color .15s ease,${spring(SPRING_SHAPE, "border-radius")}!important}
-[data-composer-card]:hover,[data-composer-card]:focus-within{border-color:color-mix(in srgb,var(--bt-ink) 30%,transparent)!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] *),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:var(--bt-radius-bubble)!important}
-[class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
-[class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:min(992px,100%)!important}
-[data-composer-card]>[class*="_row"]{display:contents!important}
-[data-composer-card] [class*="_tools"]{order:1!important;flex:none!important;align-self:flex-end!important;margin:0!important}
-[data-composer-card]>[data-input-scroll]{order:2!important;flex:1 1 0!important;min-width:0!important;padding:0 8px!important;margin:0!important}
-[data-composer-card] [class*="_trailing"]{order:3!important;flex:none!important;align-self:flex-end!important;margin:0!important}
-/* The slot anchor is display:contents, so the rail inside it is the flex item. */
-[data-composer-card]>[data-slot="conversation.input.attachments"]>[class*="_rail"]{order:0!important;flex:0 0 100%!important;margin:0!important;padding:2px 8px 6px!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"])>[data-input-scroll]{order:1!important;flex:0 0 100%!important;margin:0 0 6px!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"]) [class*="_tools"]{order:2!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] > [class*="_rail"]) [class*="_trailing"]{margin-left:auto!important}
-[data-composer-card] [data-composer-input]{min-height:24px!important;padding:2px 0!important}
-[data-composer-card] [data-composer-placeholder]{left:0!important;top:2px!important}
-[data-composer-placeholder]{font-size:var(--bt-font-hidden)!important;line-height:0!important}
-/* The name sits on ::before so that ::after stays free for other composer skins. */
-[data-composer-placeholder]::before{content:var(--bt-placeholder,"Message")!important;display:block!important;font-size:var(--bt-font-control)!important;line-height:24px!important;color:color-mix(in srgb,var(--bt-ink) 36%,transparent)!important}
-/* The team's "+" (ComposerPlus) takes the seat of the shell's command-menu button. */
-[data-composer-card] button[class*="_add"]{display:none!important}
-.bt-plus{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:var(--bt-radius-round);display:inline-flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2);cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
-.bt-plus:hover,.bt-plus[aria-expanded=true]{background:color-mix(in srgb,var(--bt-ink) 10%,transparent);color:var(--bt-ink)}
-.bt-plus:active{scale:.9}
-.bt-plus svg{width:14px;height:14px;transition:${spring(SPRING_POP, "rotate")}}
-.bt-plus[aria-expanded=true] svg{rotate:45deg}
-.bt-plus-menu{min-width:180px}
-[data-composer-card] [class*="_tools"]{gap:0!important}
-[data-composer-card] [class*="_modes"]:empty{display:none!important}
-[data-composer-card] [class*="_activity"]:not(:has([data-slot] > *)){display:none!important}
-[data-composer-card] [class*="_trailing"]{gap:8px!important}
-/* No display here: DSH hides these controls with [hidden] while SuperAgent works. */
-[data-composer-card] [class*="_standardControls"]{align-items:center!important;gap:8px!important}
-[data-composer-card] button[class*="_primary"]{width:28px!important;height:28px!important;background:var(--bt-accent)!important;color:var(--bt-accent-ink)!important;border-radius:var(--bt-radius-round)!important;transition:opacity .15s ease,${spring(SPRING_TAP, "scale")};animation:bt-icon-swap ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
-[data-composer-card] button[class*="_primary"]:hover:not(:disabled){opacity:.9}
-[data-composer-card] button[class*="_primary"]:active:not(:disabled){scale:.9}
-@keyframes bt-icon-swap{from{opacity:0;transform:scale(.5) rotate(-30deg)}}
-[data-composer-card] button[class*="_primary"] svg{width:14px;height:14px}
-[data-composer-card] button[class*="_primary"]:disabled{display:none!important}
-[data-composer-dock]{display:none!important}
 .bt-mic,.bt-voice{flex:none;width:28px;height:28px;border-radius:var(--bt-radius-round);border:0;padding:0;display:inline-grid;place-items:center;cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
 .bt-mic{background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2)}
 .bt-mic:hover{background:color-mix(in srgb,var(--bt-ink) 10%,transparent);color:var(--bt-ink)}
@@ -14709,50 +14682,17 @@ html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,i
   .bt-menu button,.bt-menu [role=menuitem],.bt-react-strip button{min-height:44px}
   .bt-utools[data-open]{opacity:1;visibility:visible}
   .bt-utools button{width:44px;height:44px}
-  [data-chat-flow-kind=user] [class*="_actions"] button{width:44px;height:44px}
 }
-[data-composer-card]:has(button[class*="_primary"]:disabled) .bt-voice{display:inline-grid}
 body[data-bt-room] .bt-voice{display:none!important}
-body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink)}
 .bt-mic-note{position:absolute;right:12px;bottom:calc(100% + 8px);padding:5px 10px;border-radius:var(--bt-radius-input);background:var(--bt-user);color:var(--bt-user-ink);font-size:var(--bt-font-small);line-height:16px;white-space:nowrap;pointer-events:none;animation:bt-rise .16s ease-out}
 [data-chain-overlay-fallback="conversation.composer"]:has(~ .bt-q){display:block!important;order:2}
 .bt-q{order:1}
-div:has(> nav [class*="_marks"]){display:none!important}
-/* Every user-side bubble (sent, steering mid-turn, not yet admitted, question replies)
-   takes its surface and its text from the one --bt-user pair: a skin that repaints
-   the host's bubble surface alone would otherwise leave the text unreadable. */
-[class*="_userRow"] [class*="_bubble"],[data-chat-flow-kind=question-reply] [class*="_bubble"],[data-chat-flow-kind=command-input] [class*="_bubble"]{background:var(--bt-user)!important;color:var(--bt-user-ink)!important;border-radius:var(--bt-radius-bubble)!important;padding:7px 12px!important;font-size:var(--dsh-content-font-size,var(--bt-font-control))!important;line-height:calc(var(--dsh-content-font-size,var(--bt-font-control)) + 8px)!important}
-[class*="_userRow"] [class*="_bubble"] [class*="_markdown"],[class*="_userRow"] [class*="_bubble"] a{color:inherit}
-/* Sent messages get the hover toolbar below; steering and unsent bubbles keep none. */
-[class*="_userRow"] [class*="_actions"]{display:none!important}
-/* A steering message SuperAgent has not read yet shows a small unread label under
-   its bubble's right edge; --bt-steer-unread is set per window (header.js), and
-   the none fallback means no English can leak into a Chinese window. */
-[data-pending-steering]{flex-wrap:wrap}
-[data-pending-steering]::after{content:var(--bt-steer-unread,none);display:block;flex-basis:100%;width:100%;order:99;margin-top:4px;font-size:var(--bt-font-caption);line-height:14px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
-[data-chat-flow-kind=user] [class*="_userRow"]{flex-direction:row-reverse;align-items:center;justify-content:flex-start}
-[data-chat-flow-kind=user] [class*="_actions"]{display:flex!important;height:24px!important;gap:2px!important;opacity:0!important;visibility:hidden;transition:opacity .12s ease,visibility .12s!important;flex:none}
-[data-chat-flow-kind=user] [class*="_userRow"]:hover [class*="_actions"],[data-chat-flow-kind=user] [class*="_userRow"]:focus-within [class*="_actions"]{opacity:1!important;visibility:visible}
-@media (hover:none){[data-chat-flow-kind=user] [class*="_actions"]{opacity:1!important;visibility:visible}}
-[data-chat-flow-kind=user] [class*="_actions"] [class*="_timeStart"]{display:none}
-[data-chat-flow-kind=user] [class*="_actions"] button{width:24px;height:24px;border-radius:var(--bt-radius-menu-item);color:var(--bt-ink-2)}
-[data-chat-flow-kind=user] [class*="_actions"] button:hover{background:var(--bt-hover);color:var(--bt-ink)}
-[data-chat-flow-kind=user] [class*="_actions"] svg{width:15px;height:15px}
 .bt-q-inline{display:flex;margin:4px 0 6px}
 [data-chat-flow-kind=assistant-step]+[data-step-process]:has(.bt-q-inline){margin-top:0!important}
 [data-chat-flow-kind=question-reply]:has(.bt-q-inline),[data-chat-group-key]:has([data-chat-flow-kind=question-reply] .bt-q-inline),[data-chat-group-key]:has(.bt-q-gone){margin-top:0!important}
 .bt-q-inline .bt-q{margin:0;max-width:min(550px,86%);order:0}
 .bt-q-dock{width:100%;display:flex;justify-content:center}
 .bt-q-dock .bt-q{margin:0 auto 8px}
-[class*="_toBottomSlot"]{justify-content:center!important;padding-right:0!important}
-[data-conversation-scroll] [class*="_toBottomSlot"]{bottom:calc(var(--dsh-composer-height,152px) + 8px)!important}
-[class*="_toBottomSlot"]>button{width:36px!important;height:36px!important;margin-top:-36px!important;background:var(--bt-main)!important;color:var(--bt-ink)!important;box-shadow:0 0 0 .5px var(--bt-line-2),0 2px 8px -2px color-mix(in srgb,var(--bt-shadow-ink) 12%,transparent)!important;animation:bt-tobottom-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out;transition:background-color .12s ease,${spring(SPRING_TAP, "scale")}}
-[class*="_toBottomSlot"]>button:active{scale:.9}
-[class*="_toBottomSlot"]>button:hover{background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main))!important}
-[class*="_toBottomSlot"]>button svg{display:none}
-[class*="_toBottomSlot"]>button::before{content:"";width:20px;height:20px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4v12M5 11l5 5 5-5'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 4v12M5 11l5 5 5-5'/%3E%3C/svg%3E") center/contain no-repeat}
-@keyframes bt-tobottom-in{from{translate:0 8px;scale:.8}}
-[data-bt-news] [class*="_toBottomSlot"]>button{visibility:hidden!important;pointer-events:none!important}
 .bt-news{position:fixed;z-index:30;transform:translateX(-50%);display:inline-flex;align-items:center;overflow:hidden;border-radius:var(--bt-radius-pill);background:var(--bt-accent);color:var(--bt-accent-ink);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bt-shadow-ink) 5%,transparent),0 1px 3px 0 color-mix(in srgb,var(--bt-shadow-ink) 12%,transparent);font-family:var(--bt-font);animation:bt-news-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
 @keyframes bt-news-in{from{translate:0 8px;scale:.9}}
 .bt-news[data-direction=up]{animation-name:bt-news-in-up,bt-veil-in}
@@ -14763,7 +14703,6 @@ div:has(> nav [class*="_marks"]){display:none!important}
 .bt-news-x{position:absolute;right:4px;top:50%;z-index:1;transform:translateY(-50%);width:20px;height:20px;padding:0;border:0;border-radius:var(--bt-radius-pill);background:transparent;color:inherit;opacity:.75;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
 .bt-news-x svg{width:12px;height:12px}
 .bt-news-x:hover{opacity:1;background:color-mix(in srgb,var(--bt-shadow-ink) 50%,transparent)}
-@media (prefers-reduced-motion:reduce){.bt-news,[class*="_toBottomSlot"]>button{animation:none}}
 .bt-new-sep{display:flex;align-items:center;gap:8px;margin:14px 0 8px;padding:2px 0;font-size:var(--bt-font-caption);line-height:14px;font-weight:500;letter-spacing:.02em;text-transform:uppercase;color:var(--bt-accent);font-family:var(--bt-font)}
 .bt-new-sep::before,.bt-new-sep::after{content:"";flex:1;height:1px;background:color-mix(in srgb,var(--bt-accent) 20%,transparent)}
 .bt-open-new{display:flex;flex-direction:column}
@@ -16637,24 +16576,195 @@ function ProductBrandMark({ size = 24 }) {
   return (0, import_react36.createElement)(ProductLogo, { size });
 }
 
-// src/client/shell-palette.js
+// src/client/workbench-nav.js
 var import_react37 = require("react");
+var import_react_dom4 = require("react-dom");
+var pinnedKey = "ds-superagent-pinned-pages";
+function readPins() {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(pinnedKey));
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function navigateByKey(event) {
+  if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+  const buttons = [...event.currentTarget.querySelectorAll("button")].filter((button2) => button2.getClientRects().length);
+  const index = buttons.indexOf(event.target);
+  const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: -1 }[event.key];
+  if (next === void 0 || !buttons.length) return;
+  event.preventDefault();
+  buttons[(next + buttons.length) % buttons.length].focus();
+}
+function WorkbenchNav({ actions: actions2, current, title, modalOpen, children }) {
+  const [pinned, setPinned] = (0, import_react37.useState)(readPins);
+  const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: 242 });
+  const menuFirst = (0, import_react37.useRef)(null);
+  const primary = [
+    { id: "main", name: t("Conversation"), icon: ChatsIcon, open: actions2.openMain },
+    { id: "work", name: t("Work"), icon: FolderIcon, open: actions2.openWork }
+  ].filter((page) => page.open);
+  const extra = [
+    { id: "activity", name: t("Activity"), icon: GaugeIcon, open: actions2.openActivity }
+  ].filter((page) => page.open);
+  (0, import_react37.useEffect)(() => {
+    if (menu.isOpen && menu.shownPlace) menuFirst.current?.focus({ preventScroll: true });
+  }, [menu.isOpen, Boolean(menu.shownPlace)]);
+  const togglePin = (id) => {
+    const next = pinned.includes(id) ? pinned.filter((value) => value !== id) : [...pinned, id];
+    setPinned(next);
+    try {
+      window.localStorage.setItem(pinnedKey, JSON.stringify(next));
+    } catch {
+    }
+  };
+  const pageButton = (page, secondary = false) => {
+    const back = page.id === "main" && current !== "main";
+    const label = back ? t("Back to Main") : page.name;
+    return (0, import_react37.createElement)(
+      "button",
+      {
+        type: "button",
+        key: page.id,
+        "data-page": page.id,
+        "aria-label": label,
+        title: label,
+        "aria-current": current === page.id ? "page" : void 0,
+        className: secondary ? "bt-page-extra" : void 0,
+        onClick: page.open,
+        "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0
+      },
+      (0, import_react37.createElement)(page.icon),
+      (0, import_react37.createElement)("span", null, back ? "Main" : page.name)
+    );
+  };
+  const more = extra.length ? (0, import_react37.createElement)("button", {
+    type: "button",
+    ref: menu.button,
+    "aria-label": t("More pages"),
+    title: t("More pages"),
+    "aria-haspopup": "menu",
+    "aria-expanded": menu.isOpen,
+    onClick: menu.isOpen ? menu.close : menu.open,
+    onKeyDown: (event) => {
+      if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        menu.open();
+      }
+    }
+  }, (0, import_react37.createElement)(DotsIcon)) : null;
+  const popup = menu.shownPlace ? (0, import_react_dom4.createPortal)((0, import_react37.createElement)("div", {
+    className: "bt-pages-menu",
+    ref: menu.menu,
+    role: "menu",
+    "aria-label": t("More pages"),
+    style: menu.shownPlace,
+    inert: !menu.isOpen,
+    "data-leaving": menu.leaving || void 0,
+    onKeyDown: (event) => {
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === "Escape" || event.key === "Tab") {
+        event.preventDefault();
+        event.stopPropagation();
+        menu.close();
+      } else focusMenuItem(event, menu.menu.current);
+    }
+  }, extra.map((page, index) => {
+    const selected = pinned.includes(page.id);
+    const pinLabel = t(selected ? "Unpin {page}" : "Pin {page}", { page: page.name });
+    return (0, import_react37.createElement)(
+      "div",
+      { key: page.id, role: "none" },
+      (0, import_react37.createElement)("button", {
+        type: "button",
+        ref: index === 0 ? menuFirst : void 0,
+        role: "menuitem",
+        "aria-current": page.id === current ? "page" : void 0,
+        onClick: () => {
+          menu.close();
+          page.open();
+        }
+      }, (0, import_react37.createElement)(page.icon), page.name),
+      (0, import_react37.createElement)("button", {
+        type: "button",
+        role: "menuitemcheckbox",
+        "aria-checked": selected,
+        "aria-label": pinLabel,
+        title: pinLabel,
+        onClick: () => togglePin(page.id)
+      }, (0, import_react37.createElement)(PinIcon))
+    );
+  })), document.body) : null;
+  return (0, import_react37.createElement)(
+    "div",
+    { className: "bt-workbench-nav", "data-window-drag": "" },
+    (0, import_react37.createElement)(
+      "nav",
+      { className: "bt-pages", "aria-label": t("Workspace pages"), onKeyDown: navigateByKey },
+      primary.map((page) => pageButton(page)),
+      extra.filter((page) => current === page.id || pinned.includes(page.id)).map((page) => pageButton(page, true)),
+      more
+    ),
+    title ? (0, import_react37.createElement)("strong", { className: "bt-page-title", title }, title) : null,
+    children,
+    popup
+  );
+}
+var WORKBENCH_CSS = `
+.bt-workbench-panel{height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;box-sizing:border-box;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main)}
+.bt-workbench-panel>:is(.bt-main-conversation,.bt-observation){height:auto;flex:1;min-height:0}
+.bt-workbench-nav{display:flex;align-items:center;gap:16px;box-sizing:border-box;min-width:0;max-width:100%;font:var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);color:var(--bt-ink);flex:none}
+.bt-workbench-panel>.bt-workbench-nav{min-height:48px;padding:6px 16px 6px max(16px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line)}
+.bt-pages,.bt-pages-menu>div{display:flex;align-items:center;gap:4px;min-width:0}
+.bt-pages button,.bt-pages-menu button{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:6px;min-height:34px;min-width:32px;max-width:100%;padding:5px 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:background-color .12s,color .12s}
+.bt-pages button>svg,.bt-pages-menu button>svg{width:17px;height:17px;flex:none}
+.bt-pages button[aria-haspopup=menu]>svg{stroke-width:3;stroke-linecap:round}
+.bt-pages button:hover,.bt-pages-menu button:hover,.bt-pages button[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-pages button[aria-current],.bt-pages-menu :is([aria-checked=true],[aria-current]){background:var(--bt-active);color:var(--bt-accent-text);font-weight:600}
+.bt-pages button:focus-visible,.bt-pages-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
+.bt-page-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-card);background:var(--bt-card);box-shadow:var(--bt-glass-shadow);font:var(--bt-font-body)/1.4 var(--bt-font)}
+.bt-pages-menu [role=menuitem]{flex:1;min-width:0;justify-content:flex-start;gap:10px;overflow-wrap:anywhere;color:var(--bt-ink)}
+.bt-pages-menu[data-leaving]{opacity:0;transition:opacity .12s;pointer-events:none}
+/* The host supplies the drawer opener in shell.leading, above every page. */
+[data-slot="conversation.header"] header:has(.bt-pages){align-items:center;min-height:48px;padding-block:6px;padding-inline:16px}
+[data-slot="conversation.header"] header:has(.bt-pages):has([role=tablist]){grid-template-columns:auto auto minmax(0,1fr);grid-template-rows:auto;gap:8px}
+[data-slot="conversation.header"]:has([role=tablist]) .bt-pages [data-page=main]{display:none}
+[data-slot="conversation.header"] header:has([role=tablist])>:has(>[data-slot="conversation.header.leading"]){grid-area:1/2}
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]:has([role=tablist])>:not(:has([role=tablist])){grid-area:1/3;min-width:0}
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]>:has(>[role=tablist]){grid-area:1/1;min-width:0;align-items:center;margin:0;padding:0}
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"] [role=tablist]{padding:0;margin-inline:8px}
+[data-slot="conversation.header"]:has(.bt-pages) [role=tab]{color:var(--bt-ink-2)}
+[data-slot="conversation.header"]:has(.bt-pages) [role=tab][aria-selected=true]{color:var(--bt-accent-text);font-weight:600}
+body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
+@media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
+@media(max-width:1279px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}
+@media(max-width:959px){.bt-workbench-nav{gap:8px}.bt-pages button:not([aria-current])>span{display:none}.bt-pages{gap:2px}}
+@media(max-width:767px){html:not([data-windows-titlebar]) :is([data-slot="conversation.header"] header:has(.bt-pages),.bt-workbench-panel>.bt-workbench-nav){padding-inline-start:max(52px,var(--dsh-frame-leading-clearance,0px))}}
+@media(max-width:719px){.bt-workbench-panel>.bt-workbench-nav{padding-inline-end:8px}.bt-pages button{padding-inline:6px}}
+@media(max-width:420px){.bt-pages button[aria-current]>svg{display:none}.bt-pages button[aria-current]>span{max-width:28vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+`;
+
+// src/client/shell-palette.js
+var import_react38 = require("react");
 var PALETTE_EXIT_MS = 160;
 function ShellPalette({ actions: actions2, connectLabel, settingsAvailable, onClose, reportError }) {
-  const [query, setQuery] = (0, import_react37.useState)("");
-  const [cursor, setCursor] = (0, import_react37.useState)(0);
-  const [leaving, setLeaving] = (0, import_react37.useState)(false);
-  const dialog = (0, import_react37.useRef)(null);
-  const input = (0, import_react37.useRef)(null);
-  const timer = (0, import_react37.useRef)(null);
-  const listId = (0, import_react37.useId)();
+  const [query, setQuery] = (0, import_react38.useState)("");
+  const [cursor, setCursor] = (0, import_react38.useState)(0);
+  const [leaving, setLeaving] = (0, import_react38.useState)(false);
+  const dialog = (0, import_react38.useRef)(null);
+  const input = (0, import_react38.useRef)(null);
+  const timer = (0, import_react38.useRef)(null);
+  const listId = (0, import_react38.useId)();
   const quiet = document.body.dataset.btMotion === "quiet";
   const wanted = query.trim().toLowerCase();
   const rows3 = [
-    { key: "main", title: roleName("main"), avatar: (0, import_react37.createElement)(ProductBrandMark), run: actions2.openMain },
-    { key: "activity", title: t("Activity"), icon: (0, import_react37.createElement)(GaugeIcon), run: actions2.openActivity },
-    connectLabel ? { key: "connection", title: connectLabel, icon: (0, import_react37.createElement)(GlobeIcon), run: actions2.openConnection } : null,
-    settingsAvailable !== false && actions2.openSettings ? { key: "settings", title: t("Settings"), icon: (0, import_react37.createElement)(GearIcon), run: () => actions2.openSettings("overview") } : null
+    { key: "main", title: roleName("main"), avatar: (0, import_react38.createElement)(ProductBrandMark), run: actions2.openMain },
+    { key: "work", title: t("Work"), icon: (0, import_react38.createElement)(FolderIcon), run: actions2.openWork },
+    { key: "activity", title: t("Activity"), icon: (0, import_react38.createElement)(GaugeIcon), run: actions2.openActivity },
+    connectLabel ? { key: "connection", title: connectLabel, icon: (0, import_react38.createElement)(GlobeIcon), run: actions2.openConnection } : null,
+    settingsAvailable !== false && actions2.openSettings ? { key: "settings", title: t("Settings"), icon: (0, import_react38.createElement)(GearIcon), run: () => actions2.openSettings("overview") } : null
   ].filter((row2) => row2?.run && row2.title.toLowerCase().includes(wanted));
   const active = Math.min(cursor, Math.max(rows3.length - 1, 0));
   const shown = rows3.map((row2) => row2.key).join("\n");
@@ -16662,7 +16772,7 @@ function ShellPalette({ actions: actions2, connectLabel, settingsAvailable, onCl
 ${shown}`, { axis: "y", ...QUICK_EDGES });
   const listRef = glide.box;
   useFlip(listRef, shown, "[data-flip]");
-  (0, import_react37.useEffect)(() => {
+  (0, import_react38.useEffect)(() => {
     const element = dialog.current;
     const previous = document.activeElement;
     element.showModal();
@@ -16673,7 +16783,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
       if (document.activeElement === document.body && previous?.isConnected) previous.focus();
     };
   }, []);
-  (0, import_react37.useEffect)(() => {
+  (0, import_react38.useEffect)(() => {
     dialog.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" });
   }, [active, query, shown]);
   const close = (run2) => {
@@ -16681,14 +16791,14 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
     setLeaving(true);
     timer.current = setTimeout(() => {
       dialog.current?.close();
-      onClose();
+      onClose(Boolean(run2));
       if (run2) void Promise.resolve().then(run2).catch(reportError);
     }, quiet || reducedMotion() ? 0 : PALETTE_EXIT_MS);
   };
   const choose = (row2) => {
     if (row2) close(row2.run);
   };
-  return (0, import_react37.createElement)(
+  return (0, import_react38.createElement)(
     "dialog",
     {
       ref: dialog,
@@ -16701,15 +16811,15 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
         close();
       }
     },
-    (0, import_react37.createElement)("div", { className: "bt-backdrop", onMouseDown: () => close(), "aria-hidden": true }),
-    (0, import_react37.createElement)(
+    (0, import_react38.createElement)("div", { className: "bt-backdrop", onMouseDown: () => close(), "aria-hidden": true }),
+    (0, import_react38.createElement)(
       "div",
       { className: "bt-palette bt-product-palette" },
-      (0, import_react37.createElement)(
+      (0, import_react38.createElement)(
         "div",
         { className: "bt-palette-head" },
-        (0, import_react37.createElement)("span", { className: "bt-palette-glyph", "aria-hidden": true }, (0, import_react37.createElement)(SearchIcon)),
-        (0, import_react37.createElement)("input", {
+        (0, import_react38.createElement)("span", { className: "bt-palette-glyph", "aria-hidden": true }, (0, import_react38.createElement)(SearchIcon)),
+        (0, import_react38.createElement)("input", {
           ref: input,
           value: query,
           placeholder: t("Search commands"),
@@ -16737,7 +16847,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
             }
           }
         }),
-        (0, import_react37.createElement)("button", {
+        (0, import_react38.createElement)("button", {
           type: "button",
           className: "bt-palette-clear",
           "aria-label": query ? t("Clear search") : t("Close search"),
@@ -16750,22 +16860,22 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
             setCursor(0);
             input.current?.focus();
           }
-        }, (0, import_react37.createElement)(CloseIcon))
+        }, (0, import_react38.createElement)(CloseIcon))
       ),
-      (0, import_react37.createElement)(
+      (0, import_react38.createElement)(
         "div",
         { ref: quiet ? void 0 : listRef, id: listId, className: "bt-palette-list", role: "listbox", "aria-label": t("Results") },
-        (0, import_react37.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }),
-        rows3.length === 0 ? (0, import_react37.createElement)(
+        (0, import_react38.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }),
+        rows3.length === 0 ? (0, import_react38.createElement)(
           "div",
           { className: "bt-palette-empty", role: "status" },
-          (0, import_react37.createElement)("span", { className: "bt-palette-empty-icon", "aria-hidden": true }, (0, import_react37.createElement)(SearchIcon)),
-          (0, import_react37.createElement)("span", { className: "bt-palette-empty-label" }, t("No results"))
-        ) : (0, import_react37.createElement)(
-          import_react37.Fragment,
+          (0, import_react38.createElement)("span", { className: "bt-palette-empty-icon", "aria-hidden": true }, (0, import_react38.createElement)(SearchIcon)),
+          (0, import_react38.createElement)("span", { className: "bt-palette-empty-label" }, t("No results"))
+        ) : (0, import_react38.createElement)(
+          import_react38.Fragment,
           null,
-          (0, import_react37.createElement)("div", { className: "bt-palette-section", role: "presentation", "data-flip": "section:commands" }, t("Commands")),
-          rows3.map((row2, index) => (0, import_react37.createElement)(
+          (0, import_react38.createElement)("div", { className: "bt-palette-section", role: "presentation", "data-flip": "section:commands" }, t("Commands")),
+          rows3.map((row2, index) => (0, import_react38.createElement)(
             "button",
             {
               key: row2.key,
@@ -16782,8 +16892,8 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
               },
               onClick: () => choose(row2)
             },
-            (0, import_react37.createElement)("span", { className: "bt-palette-lead" }, row2.avatar ?? (0, import_react37.createElement)("span", { className: "bt-palette-cmd" }, row2.icon)),
-            (0, import_react37.createElement)("span", { className: "bt-palette-text" }, (0, import_react37.createElement)("span", { className: "bt-palette-title" }, row2.title))
+            (0, import_react38.createElement)("span", { className: "bt-palette-lead" }, row2.avatar ?? (0, import_react38.createElement)("span", { className: "bt-palette-cmd" }, row2.icon)),
+            (0, import_react38.createElement)("span", { className: "bt-palette-text" }, (0, import_react38.createElement)("span", { className: "bt-palette-title" }, row2.title))
           ))
         )
       )
@@ -16792,7 +16902,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
 }
 
 // src/client/shell-notifications.js
-var import_react38 = require("react");
+var import_react39 = require("react");
 var NOTIFY_KEY = "ds-superagent:notify";
 var TOAST_MS = 5200;
 var bridge = () => window.dsSuperagentApp;
@@ -16811,14 +16921,14 @@ function shellNoticeKind({ before, after, viewing, focused, enabled }) {
 }
 function ShellNotificationWatcher({ useShell, onOpenMain, showNotice }) {
   const { notificationScope, unread, pending, activity } = useShell();
-  const previous = (0, import_react38.useRef)(null);
-  (0, import_react38.useEffect)(() => {
+  const previous = (0, import_react39.useRef)(null);
+  (0, import_react39.useEffect)(() => {
     const dispose = bridge()?.onOpenSession?.((id) => {
       if (id === "main") onOpenMain();
     });
     return typeof dispose === "function" ? dispose : void 0;
   }, [onOpenMain]);
-  (0, import_react38.useEffect)(() => {
+  (0, import_react39.useEffect)(() => {
     const current = notificationScope ? { notificationScope, unread, pending } : null;
     const before = previous.current;
     previous.current = current;
@@ -16840,14 +16950,14 @@ function ShellNotificationWatcher({ useShell, onOpenMain, showNotice }) {
     }
     shell?.setBadge?.(current && (unread || pending) ? 1 : 0);
   }, [notificationScope, unread, pending, activity, showNotice]);
-  (0, import_react38.useEffect)(() => () => bridge()?.setBadge?.(0), []);
+  (0, import_react39.useEffect)(() => () => bridge()?.setBadge?.(0), []);
   return null;
 }
 function ShellToast({ toast, onDismiss, onOpenMain }) {
-  const [leaving, setLeaving] = (0, import_react38.useState)(false);
-  const dismiss = (0, import_react38.useRef)(onDismiss);
+  const [leaving, setLeaving] = (0, import_react39.useState)(false);
+  const dismiss = (0, import_react39.useRef)(onDismiss);
   dismiss.current = onDismiss;
-  (0, import_react38.useEffect)(() => {
+  (0, import_react39.useEffect)(() => {
     setLeaving(false);
     const fade = setTimeout(() => setLeaving(true), TOAST_MS);
     const gone = setTimeout(() => dismiss.current(), TOAST_MS + 200);
@@ -16857,21 +16967,311 @@ function ShellToast({ toast, onDismiss, onOpenMain }) {
     };
   }, [toast]);
   const notice = toast.tone === "notice";
-  return (0, import_react38.createElement)(
+  return (0, import_react39.createElement)(
     "div",
     { className: "bt-toast", role: notice ? "status" : "alert", "data-tone": toast.tone, "data-leaving": leaving || void 0 },
-    (0, import_react38.createElement)("span", { className: "bt-toast-text" }, toast.text),
-    notice ? (0, import_react38.createElement)("button", { type: "button", className: "bt-toast-link", onClick: () => {
+    (0, import_react39.createElement)("span", { className: "bt-toast-text" }, toast.text),
+    notice ? (0, import_react39.createElement)("button", { type: "button", className: "bt-toast-link", onClick: () => {
       onDismiss();
       onOpenMain();
     } }, t("Open Main")) : null,
-    (0, import_react38.createElement)("button", { type: "button", className: "bt-icon-btn bt-toast-close", "aria-label": t("Dismiss"), onClick: onDismiss }, (0, import_react38.createElement)(CloseIcon))
+    (0, import_react39.createElement)("button", { type: "button", className: "bt-icon-btn bt-toast-close", "aria-label": t("Dismiss"), onClick: onDismiss }, (0, import_react39.createElement)(CloseIcon))
   );
 }
 
+// src/client/host-connection-menu.js
+var import_react40 = require("react");
+var import_react_dom5 = require("react-dom");
+function HostConnectionMenu({ wide, modalOpen, canCreateConversation, instanceId, leaveDrawer, openConnection, openClients }) {
+  const { button: button2, menu, isOpen, open, close, leaving, shownPlace } = useAnchoredMenu({
+    compact: !wide,
+    dismiss: modalOpen,
+    align: "start",
+    minWidth: 248
+  });
+  const id = (0, import_react40.useId)();
+  const [status, setStatus] = (0, import_react40.useState)(null);
+  const [retry, setRetry] = (0, import_react40.useState)(0);
+  const launch = (0, import_react40.useRef)(null);
+  const label = t("Host connection");
+  (0, import_react40.useLayoutEffect)(() => {
+    if (!isOpen) return void 0;
+    let current = true;
+    setStatus(null);
+    const read = async () => {
+      try {
+        const connection = await window.dsSuperagentApp?.productClient?.status();
+        if (!current) return;
+        if (connection?.connected === false) {
+          setStatus({ remote: false, instance: instanceId });
+        } else if (connection?.connected === true && Array.isArray(connection.capabilities) && connection.capabilities.includes("read")) {
+          setStatus({ remote: true, instance: connection.instanceId, command: connection.capabilities.includes("command") });
+        } else setStatus({ unavailable: true });
+      } catch {
+        if (current) setStatus({ unavailable: true });
+      }
+    };
+    void read();
+    return () => {
+      current = false;
+    };
+  }, [isOpen, retry, instanceId, canCreateConversation]);
+  (0, import_react40.useEffect)(() => {
+    if (isOpen && shownPlace) (menu.current?.querySelector("[role=menuitem]") ?? menu.current)?.focus({ preventScroll: true });
+  }, [isOpen, Boolean(shownPlace), status]);
+  (0, import_react40.useEffect)(() => {
+    if (!modalOpen || !launch.current) return void 0;
+    const { trigger, restore } = launch.current;
+    launch.current = null;
+    const dialog = document.querySelector(".bt-main-connect-dialog");
+    if (!dialog) return void 0;
+    if (!dialog.contains(document.activeElement)) dialog.querySelector(".bt-settings-close")?.focus();
+    return () => {
+      if (restore) requestAnimationFrame(restore);
+      else if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [modalOpen]);
+  const onKeyDown = (event) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      close();
+    } else focusMenuItem(event, menu.current);
+  };
+  const manage = () => {
+    close();
+    launch.current = { trigger: button2.current, restore: leaveDrawer(button2.current) };
+    openConnection();
+  };
+  const access = status?.remote && (status.command ? t("Read and command") : t("Read-only"));
+  const summary2 = !status ? t("Loading…") : status.unavailable ? t("Host status unavailable") : [status.remote ? t("Remote Host") : t("Local Host"), status.instance, access].filter(Boolean).join(" · ");
+  const action = (text, Icon, onClick) => (0, import_react40.createElement)("button", {
+    type: "button",
+    role: "menuitem",
+    tabIndex: -1,
+    "aria-describedby": `${id}-status`,
+    onClick
+  }, (0, import_react40.createElement)(Icon), text);
+  return (0, import_react40.createElement)(
+    import_react40.Fragment,
+    null,
+    (0, import_react40.createElement)("button", {
+      ref: button2,
+      type: "button",
+      className: "bt-sidebar-action bt-host-connection",
+      title: label,
+      "aria-label": label,
+      "aria-haspopup": "menu",
+      "aria-expanded": isOpen,
+      "aria-controls": isOpen ? id : void 0,
+      onClick: isOpen ? close : open,
+      onKeyDown: (event) => {
+        if (event.key === "ArrowDown" && !isOpen) {
+          event.preventDefault();
+          open();
+        }
+      }
+    }, (0, import_react40.createElement)(GlobeIcon), wide ? (0, import_react40.createElement)("span", null, label) : null),
+    shownPlace ? (0, import_react_dom5.createPortal)((0, import_react40.createElement)(
+      "div",
+      {
+        id,
+        ref: menu,
+        role: "menu",
+        tabIndex: -1,
+        "aria-label": label,
+        className: "bt-menu bt-host-menu",
+        style: shownPlace,
+        onKeyDown,
+        inert: leaving,
+        "aria-hidden": leaving || void 0,
+        "data-leaving": leaving || void 0,
+        "data-rail": !wide || void 0
+      },
+      (0, import_react40.createElement)("div", { id: `${id}-status`, role: "status" }, summary2),
+      status?.unavailable ? action(t("Retry"), GlobeIcon, () => setRetry((value) => value + 1)) : null,
+      status && !status.unavailable ? action(status.remote ? t("Connection details") : t("Connect to Host"), PlugIcon, manage) : null,
+      status?.remote === false && openClients ? action(t("Remote clients"), PeopleIcon, () => {
+        close();
+        openClients(button2.current);
+      }) : null
+    ), document.body) : null
+  );
+}
+
+// src/client/sidebar-sections.js
+var import_react41 = require("react");
+var shareKey = "ds-superagent:sidebar-role-share";
+var defaultShare = 45;
+var minShare = 20;
+var maxShare = 80;
+var clamp = (share) => Math.max(minShare, Math.min(maxShare, Math.round(share)));
+function readShare() {
+  try {
+    const saved = Number(window.localStorage.getItem(shareKey));
+    if (saved >= minShare && saved <= maxShare) return clamp(saved);
+  } catch {
+  }
+  return defaultShare;
+}
+function rememberShare(share) {
+  try {
+    window.localStorage.setItem(shareKey, String(share));
+  } catch {
+  }
+}
+function SidebarSections({ wide, scope: scope2, positions, conversations, children }) {
+  const rolesId = (0, import_react41.useId)();
+  const roles2 = (0, import_react41.useRef)(null);
+  const chats = (0, import_react41.useRef)(null);
+  const [share, setShare] = (0, import_react41.useState)(readShare);
+  const drag = (0, import_react41.useRef)(null);
+  const mode = wide ? "wide" : "rail";
+  (0, import_react41.useLayoutEffect)(() => {
+    const saved = positions[mode];
+    const roleList = roles2.current;
+    const chatList = chats.current;
+    roleList.scrollTop = saved && saved.scope === scope2 ? saved.roles : 0;
+    if (chatList) chatList.scrollTop = saved && saved.scope === scope2 ? saved.chats : 0;
+    return () => {
+      positions[mode] = { scope: scope2, roles: roleList.scrollTop, chats: chatList?.scrollTop ?? 0 };
+      drag.current = null;
+    };
+  }, [positions, mode, scope2]);
+  const change = (value) => {
+    const next = clamp(value);
+    setShare(next);
+    rememberShare(next);
+  };
+  const onKeyDown = (event) => {
+    const values = { ArrowUp: share - 5, ArrowDown: share + 5, Home: minShare, End: maxShare, Enter: defaultShare };
+    if (!Object.hasOwn(values, event.key)) return;
+    event.preventDefault();
+    change(values[event.key]);
+  };
+  const onPointerDown = (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const handle = event.currentTarget;
+    const available = handle.parentElement.clientHeight - handle.offsetHeight;
+    if (available <= 0) return;
+    handle.setPointerCapture(event.pointerId);
+    drag.current = { id: event.pointerId, y: event.clientY, share, available, next: share };
+  };
+  const onPointerMove = (event) => {
+    const start = drag.current;
+    if (!start || start.id !== event.pointerId) return;
+    start.next = clamp(start.share + (event.clientY - start.y) * 100 / start.available);
+    setShare(start.next);
+  };
+  const finish = (event) => {
+    if (!drag.current || drag.current.id !== event.pointerId) return;
+    if (event.type === "pointercancel") setShare(drag.current.share);
+    else rememberShare(drag.current.next);
+    drag.current = null;
+  };
+  return (0, import_react41.createElement)(
+    "div",
+    { className: "bt-sidebar-sections", style: conversations ? {
+      gridTemplateRows: `minmax(min(40px, 42%), ${share}fr) 12px minmax(min(34px, 36%), ${100 - share}fr)`
+    } : void 0 },
+    (0, import_react41.createElement)("div", { ref: roles2, id: rolesId, className: "bt-sidebar-roles" }, children),
+    conversations ? (0, import_react41.createElement)("div", {
+      role: "separator",
+      tabIndex: 0,
+      className: "bt-sidebar-split",
+      "aria-label": t("Resize roles and conversations"),
+      title: t("Resize roles and conversations"),
+      "aria-controls": rolesId,
+      "aria-orientation": "horizontal",
+      "aria-valuemin": minShare,
+      "aria-valuemax": maxShare,
+      "aria-valuenow": share,
+      onKeyDown,
+      onPointerDown,
+      onPointerMove,
+      onPointerUp: finish,
+      onPointerCancel: finish,
+      onLostPointerCapture: finish,
+      onDoubleClick: () => change(defaultShare)
+    }) : null,
+    conversations ? (0, import_react41.createElement)("div", { ref: chats, className: "bt-sidebar-conversations" }, conversations) : null
+  );
+}
+var SIDEBAR_CSS = `
+.bt-product-brand-name{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;font-size:14px}
+/* The workspace outlet normally grows to its content inside a scrolling grid.
+   Let this product's two panes own that remaining height instead. */
+[data-slot="sidebar"]:has(.bt-product-side) :has(>[data-slot="sidebar.session.action"]),
+[data-slot="sidebar"]:has(.bt-product-side) nav:has([data-slot="sidebar.panellist"]){display:none}
+[data-sidebar-scrollport]:has(.bt-product-side){display:flex;flex-direction:column;margin-inline:0}
+[data-sidebar-scrollport]>:has(>[data-slot="sidebar.workspaces"]>.bt-product-side){flex:1;min-height:0}
+.bt-side.bt-product-side{height:100%;width:100%;box-sizing:border-box;min-width:0;padding:0 var(--dsh-sidebar-inline-padding,8px);gap:4px}
+.bt-sidebar-tools{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding-block:4px}
+.bt-sidebar-directory{position:relative;min-width:0;flex:1}
+.bt-sidebar-tools .bt-host-connection{flex:0 1 auto;margin-inline-end:auto;justify-content:flex-start}
+.bt-host-connection span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-sidebar-directory+.bt-host-connection span{display:none}
+.bt-product-side.bt-rail .bt-host-connection{margin-inline-end:0}
+.bt-menu.bt-host-menu{z-index:1000;min-width:0;overflow:auto;overscroll-behavior:contain}
+@media (min-width:360px){.bt-menu.bt-host-menu[data-rail]{margin-inline-start:44px}}
+.bt-host-menu [role=status]{padding:6px 8px;color:var(--bt-ink-2);font:500 12px/18px var(--bt-font);overflow-wrap:anywhere}
+.bt-menu.bt-host-menu button{min-height:34px;gap:8px;overflow-wrap:anywhere}
+.bt-host-menu button:focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:-2px}
+.bt-sidebar-directory .bt-model-trigger{width:100%;justify-content:space-between;background:transparent}
+.bt-sidebar-directory .bt-model-trigger:hover,.bt-sidebar-directory .bt-model-trigger[aria-expanded=true]{background:var(--bt-hover)}
+.bt-sidebar-directory>.bt-main-error{position:absolute;top:100%;left:0;z-index:59;width:max-content;max-width:min(240px,calc(100vw - 24px));margin:4px 0 0;padding:6px 8px;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:var(--bt-glass-shadow);overflow-wrap:anywhere}
+.bt-sidebar-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;gap:8px;min-width:32px;height:32px;padding:0 6px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:500 13px/18px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease}
+.bt-sidebar-action svg{flex:none}
+.bt-sidebar-action:hover,.bt-sidebar-action[aria-expanded=true]{background:var(--bt-hover)}
+.bt-sidebar-action:active{background:var(--bt-active)}
+.bt-sidebar-action:disabled{opacity:.5;cursor:progress}
+.bt-sidebar-sections{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);min-height:0;min-width:0;flex:1;align-self:stretch}
+.bt-sidebar-roles,.bt-sidebar-conversations{min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;padding-block:4px;box-sizing:border-box}
+.bt-sidebar-split{display:grid;place-items:center;cursor:row-resize;touch-action:none;user-select:none;border-radius:4px}
+.bt-sidebar-split::before,.bt-sidebar-split::after{content:'';grid-area:1/1;border-radius:4px;background:var(--bt-line)}
+.bt-sidebar-split::before{height:1px;width:100%}
+.bt-sidebar-split::after{height:4px;width:32px;background:var(--bt-ink-3)}
+.bt-sidebar-split:is(:hover,:active,:focus-visible)::after{background:var(--bt-accent)}
+.bt-product-footer{display:flex;align-items:center;justify-content:space-evenly;flex:none;box-sizing:border-box;min-width:0;width:100%;height:52px;padding:8px;gap:4px;border-top:1px solid var(--bt-line);color:var(--bt-ink);container-type:inline-size}
+.bt-product-footer .bt-sidebar-action{flex:1;height:34px}
+.bt-product-footer[data-rail]{min-width:32px;flex-direction:column;height:auto;padding:4px 0}
+.bt-product-footer[data-rail] .bt-sidebar-action{flex:none;height:32px}
+@container (width < 216px){.bt-product-footer .bt-sidebar-action span{display:none}}
+:is(.bt-product-footer,.bt-product-side) .bt-sidebar-action:focus-visible,.bt-sidebar-split:focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:-2px}
+.bt-product-side .bt-tile-wrap{padding:4px 0 8px}
+.bt-product-side .bt-tile,.bt-product-side .bt-row{position:relative}
+.bt-product-side.bt-rail{padding-inline:0}
+.bt-product-side.bt-rail .bt-sidebar-tools{flex-direction:column}
+.bt-product-side.bt-rail .bt-row{width:100%;height:44px;min-height:44px}
+.bt-product-side.bt-rail :is(.bt-role-card,.bt-context-observer,.bt-context-observer>button,.bt-role-card-history,.bt-role-card-history-summary){max-width:100%}
+.bt-product-side.bt-rail .bt-sidebar-roles{scrollbar-width:none}
+.bt-product-side.bt-rail .bt-context-observer>button{padding-inline:0}
+.bt-product-side.bt-rail .bt-folder-trigger{width:32px;height:32px}
+.bt-product-side.bt-rail .bt-row>.bt-mark::before{inset:0}
+.bt-product-side.bt-rail .bt-role-card:focus-visible{outline-offset:-2px}
+@media (max-height:520px){
+  .bt-product-side .bt-tile{width:100%;flex-direction:row;gap:8px;padding:4px 8px}
+  .bt-product-side .bt-tile>.bt-mark{max-width:32px;max-height:32px}
+  .bt-product-side .bt-tile-wrap{padding:0 0 4px}
+}
+@media (max-height:360px){
+  [data-slot="sidebar"]>:has(.bt-product-side)>:has(.bt-product-brand-name){height:32px;padding-block:0}
+  .bt-sidebar-tools,.bt-sidebar-roles,.bt-sidebar-conversations{padding-block:0}
+  .bt-sidebar-directory .bt-model-provider{display:none}
+  .bt-sidebar-roles .bt-role-cards{padding-block:0}
+  .bt-sidebar-roles .bt-role-card{min-height:40px;padding-block:3px}
+}
+.bt-sidebar-conversations{padding-bottom:12px;scroll-padding-bottom:12px}
+body[data-bt-motion=quiet] .bt-sidebar-action{transition:none}
+@media (prefers-reduced-motion:reduce){.bt-sidebar-action{transition:none}}
+`;
+
 // src/client/product-account.js
-var import_react39 = require("react");
-var import_react_dom4 = require("react-dom");
+var import_react42 = require("react");
+var import_react_dom6 = require("react-dom");
 var destinations = [
   ["Usage", GaugeIcon, "usage-overview"],
   ["Models and API keys", SlidersIcon, "models"],
@@ -16880,56 +17280,19 @@ var destinations = [
   ["Settings", GearIcon, "overview"]
 ];
 function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSettings }) {
-  const [open, setOpen] = (0, import_react39.useState)(false);
-  const [placement, setPlacement] = (0, import_react39.useState)(null);
-  const [kept, leaving] = useLinger(open && placement, 120);
-  const shown = reducedMotion() || document.body.dataset.btMotion === "quiet" ? open && placement : kept;
-  const trigger = (0, import_react39.useRef)(null);
-  const menu = (0, import_react39.useRef)(null);
-  const menuId = (0, import_react39.useId)();
-  const viewport = useViewport();
-  const close = () => {
-    setOpen(false);
-    trigger.current?.focus();
-  };
-  const anchor = () => {
-    const rect = trigger.current?.getBoundingClientRect();
-    if (!rect) return;
-    const width = Math.min(224, window.innerWidth - 16);
-    const menuBottom = rect.top - 5;
-    setPlacement({
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      width,
-      bottom: viewBottom() - menuBottom,
-      maxHeight: Math.max(0, menuBottom - (window.visualViewport?.offsetTop ?? 0) - 8)
-    });
-  };
-  (0, import_react39.useLayoutEffect)(() => {
-    if (open) anchor();
-  }, [open, viewport, wide]);
-  (0, import_react39.useEffect)(() => {
-    if (modalOpen) setOpen(false);
-  }, [modalOpen]);
-  (0, import_react39.useEffect)(() => {
-    if (!open) return void 0;
-    const onOutside = (event) => {
-      if (menu.current?.contains(event.target) || trigger.current?.contains(event.target)) return;
-      setOpen(false);
-      const active = document.activeElement;
-      if (active === document.body || menu.current?.contains(active)) trigger.current?.focus();
-    };
-    window.addEventListener("click", onOutside);
-    window.addEventListener("resize", anchor);
-    return () => {
-      window.removeEventListener("click", onOutside);
-      window.removeEventListener("resize", anchor);
-    };
-  }, [open]);
-  (0, import_react39.useEffect)(() => {
-    if (open && placement) menu.current?.querySelector("[role=menuitem]")?.focus();
-  }, [open, Boolean(placement)]);
+  const menuId = (0, import_react42.useId)();
+  const [drawer, setDrawer] = (0, import_react42.useState)(null);
+  const { isOpen, shownPlace, leaving, button: button2, menu, open, close } = useAnchoredMenu({
+    compact: !wide,
+    dismiss: modalOpen,
+    align: "start",
+    minWidth: 224
+  });
+  (0, import_react42.useEffect)(() => {
+    if (isOpen && shownPlace) menu.current?.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+  }, [isOpen, Boolean(shownPlace)]);
   const onKeyDown = (event) => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     if (event.key === "Tab") {
       close();
       return;
@@ -16938,51 +17301,60 @@ function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSet
       event.preventDefault();
       event.stopPropagation();
       close();
-      return;
-    }
-    const items = [...event.currentTarget.querySelectorAll("[role=menuitem]")];
-    const last = items.length - 1;
-    const current = items.indexOf(event.target);
-    const targets2 = {
-      Home: 0,
-      End: last,
-      ArrowDown: current >= last ? 0 : current + 1,
-      ArrowUp: current <= 0 ? last : current - 1
-    };
-    if (!Object.hasOwn(targets2, event.key)) return;
-    event.preventDefault();
-    items[targets2[event.key]]?.focus();
+    } else focusMenuItem(event, menu.current);
   };
-  const activate = (action) => {
-    close();
-    action();
-  };
-  const item = (label, Icon, action) => (0, import_react39.createElement)("button", {
+  const item = (label, Icon, action) => (0, import_react42.createElement)("button", {
     key: label,
     type: "button",
     role: "menuitem",
     tabIndex: -1,
-    onClick: () => activate(action)
-  }, (0, import_react39.createElement)(Icon), (0, import_react39.createElement)("span", { className: "bt-menu-label" }, t(label)));
-  const iconButton = (label, Icon, extra) => (0, import_react39.createElement)("button", {
-    type: "button",
-    className: "bt-account",
-    "aria-label": t(label),
-    title: t(label),
-    ...extra
-  }, (0, import_react39.createElement)("span", { className: "bt-you", "aria-hidden": true }, (0, import_react39.createElement)(Icon)));
-  return (0, import_react39.createElement)(
+    onClick: () => {
+      close();
+      action();
+    }
+  }, (0, import_react42.createElement)(Icon), (0, import_react42.createElement)("span", { className: "bt-menu-label" }, t(label)));
+  const showMenu = (event) => {
+    event.preventDefault();
+    if (isOpen) return;
+    setDrawer(event.currentTarget.closest('[role="dialog"][aria-modal="true"]'));
+    open();
+  };
+  const goTo = (event, page) => {
+    if (isOpen) close();
+    openSettings(page, { trigger: event.currentTarget });
+  };
+  const launcher = (label, Icon, page, props) => (0, import_react42.createElement)(
+    "button",
+    {
+      type: "button",
+      className: "bt-sidebar-action",
+      "aria-label": t(label),
+      title: t(label),
+      onClick: (event) => goTo(event, page),
+      ...props
+    },
+    (0, import_react42.createElement)(Icon),
+    wide ? (0, import_react42.createElement)("span", null, t(label)) : null
+  );
+  const shortcuts = t("Right-click or press Shift+F10 for account shortcuts");
+  return (0, import_react42.createElement)(
     "div",
-    { className: `bt-leftcol-foot${wide ? "" : " bt-leftcol-foot-rail"}` },
-    iconButton("Account", GearIcon, {
-      ref: trigger,
-      "aria-haspopup": "menu",
-      "aria-expanded": open,
-      "aria-controls": menuId,
-      onClick: () => open ? close() : setOpen(true)
+    { className: "bt-product-footer", "data-rail": !wide || void 0 },
+    launcher("Settings", GearIcon, "overview", {
+      ref: button2,
+      "data-superagent-settings-trigger": "",
+      title: `${t("Settings")} · ${shortcuts}`,
+      "aria-description": shortcuts,
+      "aria-keyshortcuts": "Shift+F10",
+      "aria-expanded": isOpen,
+      "aria-controls": isOpen ? menuId : void 0,
+      onContextMenu: showMenu,
+      onKeyDown: (event) => {
+        if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10" || event.key === "ArrowDown") showMenu(event);
+      }
     }),
-    iconButton("Connectors", ConnectorIcon, { onClick: (event) => openSettings("connectors", { trigger: event.currentTarget }) }),
-    shown ? (0, import_react_dom4.createPortal)((0, import_react39.createElement)(
+    launcher("Connectors", ConnectorIcon, "connectors"),
+    shownPlace ? (0, import_react_dom6.createPortal)((0, import_react42.createElement)(
       "div",
       {
         ref: menu,
@@ -16993,174 +17365,202 @@ function SuperagentAccountFooter({ wide, modalOpen, signIn, openClassic, openSet
         inert: leaving,
         "aria-hidden": leaving || void 0,
         "data-leaving": leaving ? "" : void 0,
-        style: shown,
+        style: shownPlace,
         onKeyDown
       },
-      destinations.map(([label, Icon, page]) => item(label, Icon, () => openSettings(page, { trigger: trigger.current }))),
-      openClassic || signIn ? (0, import_react39.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+      destinations.map(([label, Icon, page]) => item(label, Icon, () => openSettings(page, { trigger: button2.current }))),
+      openClassic || signIn ? (0, import_react42.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
       openClassic ? item("Classic Agent mode", SwitchIcon, openClassic) : null,
       signIn ? item("Sign in to DeepSeek", SlidersIcon, signIn) : null
-    ), document.body) : null
+    ), drawer ?? document.body) : null
   );
 }
 
 // src/client/product-shell.js
-var import_react40 = require("react");
-var import_react_dom5 = require("react-dom");
+var import_react43 = require("react");
+var import_react_dom7 = require("react-dom");
 var BRAND = "DS SuperAgent";
-var ShellBrandName = () => (0, import_react40.createElement)("span", { className: "bt-product-brand-name" }, BRAND);
-var MainMark = ({ state = "idle", size }) => (0, import_react40.createElement)(BotMark, { look: MAIN_LOOK, size, state, live: true });
-var GoArrow = () => (0, import_react40.createElement)("svg", {
-  width: 14,
-  height: 14,
-  viewBox: "-12 -12 24 24",
-  fill: "none",
-  stroke: "currentColor",
-  strokeWidth: 2.2,
-  strokeLinecap: "round",
-  strokeLinejoin: "round",
-  "aria-hidden": true
-}, (0, import_react40.createElement)("path", { d: "M-7 0H7M2 -5L7 0L2 5" }));
-function ProductShellHeader({ activity = false, markState: markState2, onMain, onActivity, children }) {
-  const action = activity ? onMain : onActivity;
-  const label = activity ? t("Back to chat") : roleName("main");
-  const contents = (0, import_react40.createElement)(
-    import_react40.Fragment,
-    null,
-    (0, import_react40.createElement)(MainMark, { size: 24, state: markState2 }),
-    (0, import_react40.createElement)("span", { className: "bt-pill-name" }, label),
-    action ? (0, import_react40.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react40.createElement)(GoArrow)) : null
-  );
-  return (0, import_react40.createElement)(
-    "div",
-    { className: "bt-head bt-product-head" },
-    action ? (0, import_react40.createElement)("button", {
-      type: "button",
-      className: "bt-pill",
-      "aria-label": activity ? label : t("View activity"),
-      onClick: action
-    }, contents) : (0, import_react40.createElement)("span", { className: "bt-pill" }, contents),
-    children
-  );
-}
-function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, WorkDirectory, RoleCards: RoleCards2, ConversationNav }) {
-  const { activity, roleActive, markState: markState2, preview, pending, unread, connectLabel, settingsAvailable, modalOpen, signIn, classicAvailable } = useShell();
+var ShellBrandName = () => (0, import_react43.createElement)("span", { className: "bt-product-brand-name" }, BRAND);
+var MainMark = ({ state = "idle", size }) => (0, import_react43.createElement)(BotMark, { look: MAIN_LOOK, size, state, live: true });
+function ShellSidebar({ wide = true, useShell, actions: actions2, openPalette, leaveDrawer, reportError, WorkDirectory, RoleCards: RoleCards2, ConversationNav, positions }) {
+  const {
+    activity,
+    work,
+    roleActive,
+    markState: markState2,
+    preview,
+    pending,
+    unread,
+    notificationScope,
+    canCreateConversation,
+    connectLabel,
+    modalOpen,
+    settingsAvailable
+  } = useShell();
+  const [creating, setCreating] = (0, import_react43.useState)(false);
+  const mainSelected = !activity && !work && !roleActive;
   const mainLabel2 = [roleName("main"), pending ? t("Waiting for your answer") : unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
-  const row2 = (label, icon, onClick, selected, extra = {}) => (0, import_react40.createElement)("button", {
-    type: "button",
-    className: "bt-row",
-    "aria-current": selected ? "page" : void 0,
-    "aria-label": label,
-    title: wide ? void 0 : label,
-    onClick,
-    ...extra
-  }, icon, wide ? (0, import_react40.createElement)(
-    "span",
-    { className: "bt-row-body" },
-    (0, import_react40.createElement)("span", { className: "bt-row-name" }, (0, import_react40.createElement)("span", { className: "bt-row-title" }, label))
-  ) : null);
-  return (0, import_react40.createElement)(
+  const create = async () => {
+    if (creating || canCreateConversation === false) return;
+    setCreating(true);
+    try {
+      await actions2.createConversation();
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setCreating(false);
+    }
+  };
+  const main = (0, import_react43.createElement)(
+    "button",
+    {
+      type: "button",
+      className: wide ? "bt-tile" : "bt-row",
+      "aria-current": mainSelected ? "page" : void 0,
+      "data-role-card": "main",
+      "data-card-id": "main",
+      "aria-label": mainLabel2,
+      title: wide ? preview || roleName("main") : mainLabel2,
+      onClick: actions2.openMain
+    },
+    (0, import_react43.createElement)(MainMark, { size: wide ? 60 : 32, state: markState2 }),
+    wide ? (0, import_react43.createElement)("span", { className: "bt-tile-name" }, roleName("main")) : null,
+    (pending || unread) && !mainSelected ? (0, import_react43.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
+  );
+  return (0, import_react43.createElement)(
     "nav",
     { className: `bt-side bt-product-side${wide ? "" : " bt-rail"}`, "aria-label": t("Work navigation") },
-    (0, import_react40.createElement)(
+    (0, import_react43.createElement)(
       "div",
-      { className: wide ? "bt-side-top" : "bt-rail-top" },
-      WorkDirectory ? (0, import_react40.createElement)(WorkDirectory, { wide }) : null,
-      (0, import_react40.createElement)("button", {
+      { className: "bt-sidebar-tools" },
+      WorkDirectory ? (0, import_react43.createElement)(WorkDirectory, { wide }) : null,
+      connectLabel && actions2.openConnection ? (0, import_react43.createElement)(HostConnectionMenu, {
+        wide,
+        modalOpen,
+        canCreateConversation,
+        instanceId: notificationScope,
+        leaveDrawer,
+        openConnection: actions2.openConnection,
+        openClients: settingsAvailable && actions2.openSettings ? (trigger) => actions2.openSettings("remote-clients", { trigger }) : void 0
+      }) : null,
+      (0, import_react43.createElement)("button", {
         type: "button",
-        className: "bt-round",
+        className: "bt-sidebar-action",
         title: t("Search"),
         "aria-label": t("Search"),
         "aria-keyshortcuts": "Control+k Meta+k",
         onClick: openPalette
-      }, (0, import_react40.createElement)(SearchIcon))
+      }, (0, import_react43.createElement)(SearchIcon)),
+      actions2.createConversation && canCreateConversation !== false ? (0, import_react43.createElement)("button", {
+        type: "button",
+        className: "bt-sidebar-action",
+        title: t("New conversation"),
+        "aria-label": t("New conversation"),
+        "aria-busy": creating || void 0,
+        disabled: creating,
+        onClick: create
+      }, (0, import_react43.createElement)(PlusIcon)) : null
     ),
-    (0, import_react40.createElement)(
-      "div",
-      { className: "bt-list" },
-      wide ? (0, import_react40.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react40.createElement)(
-        "button",
-        {
-          type: "button",
-          className: "bt-tile",
-          "aria-current": activity || roleActive ? void 0 : "page",
-          "data-role-card": "main",
-          "data-card-id": "main",
-          "aria-label": mainLabel2,
-          title: preview || roleName("main"),
-          onClick: actions2.openMain
-        },
-        (0, import_react40.createElement)(MainMark, { size: 60, state: markState2 }),
-        (0, import_react40.createElement)("span", { className: "bt-tile-name" }, roleName("main")),
-        (pending || unread) && (activity || roleActive) ? (0, import_react40.createElement)("span", { className: "bt-dot", "aria-hidden": true }) : null
-      )) : row2(
-        mainLabel2,
-        (0, import_react40.createElement)(MainMark, { size: 36, state: markState2 }),
-        actions2.openMain,
-        !activity && !roleActive,
-        { "data-role-card": "main", "data-card-id": "main" }
-      ),
-      RoleCards2 ? (0, import_react40.createElement)(RoleCards2, { wide }) : null,
-      ConversationNav ? (0, import_react40.createElement)(ConversationNav, { wide }) : null,
-      actions2.openActivity ? row2(t("Activity"), (0, import_react40.createElement)(GaugeIcon), actions2.openActivity, activity) : null,
-      actions2.openConnection && connectLabel ? row2(connectLabel, (0, import_react40.createElement)(GlobeIcon), actions2.openConnection) : null
-    ),
-    actions2.openSettings && settingsAvailable !== false ? (0, import_react40.createElement)(SuperagentAccountFooter, {
+    (0, import_react43.createElement)(
+      SidebarSections,
+      {
+        wide,
+        positions,
+        scope: notificationScope,
+        conversations: wide && ConversationNav ? (0, import_react43.createElement)(ConversationNav, { wide }) : null
+      },
+      wide ? (0, import_react43.createElement)("div", { className: "bt-tile-wrap" }, main) : main,
+      RoleCards2 ? (0, import_react43.createElement)(RoleCards2, { wide }) : null
+    )
+  );
+}
+function leaveSidebarDrawer(layout, trigger) {
+  const sidebar = trigger?.closest?.(".bt-product-footer, .bt-product-side");
+  if (!sidebar?.closest('[role="dialog"]') || !layout?.toggleSidebar) return;
+  layout.toggleSidebar();
+  return () => {
+    if (!trigger.isConnected || !trigger.closest("[inert]")) return false;
+    layout.toggleSidebar();
+    requestAnimationFrame(() => {
+      if (trigger.isConnected && !trigger.closest("[inert]")) trigger.focus({ preventScroll: true });
+    });
+    return true;
+  };
+}
+function installProductShell(ctx, { useShell, actions: actions2, Overlay, overlayChildren, WorkDirectory, RoleCards: RoleCards2, ConversationNav, collect, settingsInSidebar = true, nativeHeader = false }) {
+  const palette = createSource(false);
+  const toast = createSource(null);
+  let restoreDrawer;
+  const openPalette = (event) => {
+    restoreDrawer = leaveSidebarDrawer(ctx.layout, event?.currentTarget ?? document.activeElement);
+    palette.set(true);
+  };
+  const reportError = (error) => toast.set({ text: error instanceof Error ? error.message : String(error) });
+  const showNotice = (text) => toast.set({ text, tone: "notice" });
+  const positions = {};
+  const Sidebar = (props) => (0, import_react43.createElement)(ShellSidebar, {
+    ...props,
+    useShell,
+    actions: actions2,
+    openPalette,
+    reportError,
+    leaveDrawer: (trigger) => leaveSidebarDrawer(ctx.layout, trigger),
+    WorkDirectory,
+    RoleCards: RoleCards2,
+    ConversationNav,
+    positions
+  });
+  const Settings = ({ wide = true }) => {
+    const { settingsAvailable, modalOpen, signIn, classicAvailable } = useShell();
+    return settingsAvailable === false ? null : (0, import_react43.createElement)(SuperagentAccountFooter, {
       wide,
       modalOpen,
       signIn,
       openSettings: actions2.openSettings,
       openClassic: classicAvailable ? actions2.openClassic : void 0
-    }) : null
-  );
-}
-function installProductShell(ctx, { useShell, actions: actions2, Overlay, overlayChildren, WorkDirectory, RoleCards: RoleCards2, ConversationNav, collect, settingsInSidebar = true, nativeHeader = false }) {
-  const palette = createSource(false);
-  const toast = createSource(null);
-  const openPalette = () => palette.set(true);
-  const reportError = (error) => toast.set({ text: error instanceof Error ? error.message : String(error) });
-  const showNotice = (text) => toast.set({ text, tone: "notice" });
-  const shellActions = settingsInSidebar ? actions2 : { ...actions2, openSettings: void 0 };
-  const Sidebar = (props) => (0, import_react40.createElement)(ShellSidebar, { ...props, useShell, actions: shellActions, openPalette, WorkDirectory, RoleCards: RoleCards2, ConversationNav });
+    });
+  };
   const Header = (props) => {
     const state = useShell();
-    return (0, import_react40.createElement)(ProductShellHeader, {
-      activity: state.observing,
-      markState: state.markState,
-      onMain: actions2.openMain,
-      onActivity: actions2.openActivity,
-      ...props
-    });
+    const current = state.work ? "work" : state.observing || state.activity ? "activity" : "main";
+    return (0, import_react43.createElement)(WorkbenchNav, { current, modalOpen: state.modalOpen, actions: actions2, ...props });
   };
   const Overlays = ({ renderSlot }) => {
     const { connectLabel, modalOpen, settingsAvailable } = useShell();
-    const searchOpen = (0, import_react40.useSyncExternalStore)(palette.subscribe, palette.getSnapshot);
-    const currentToast = (0, import_react40.useSyncExternalStore)(toast.subscribe, toast.getSnapshot);
-    (0, import_react40.useEffect)(() => {
+    const searchOpen = (0, import_react43.useSyncExternalStore)(palette.subscribe, palette.getSnapshot);
+    const currentToast = (0, import_react43.useSyncExternalStore)(toast.subscribe, toast.getSnapshot);
+    (0, import_react43.useEffect)(() => {
       if (modalOpen) palette.set(false);
       const onKeyDown = (event) => {
-        if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
-        if (modalOpen || document.querySelector('[aria-modal="true"]') || event.target?.closest?.(".xterm")) return;
+        if (event.defaultPrevented || event.repeat || event.isComposing || event.shiftKey || event.altKey || !(event.ctrlKey || event.metaKey) || event.keyCode === 229) return;
+        const key = event.key.toLowerCase();
+        if (key !== "k" && key !== "l") return;
+        if (modalOpen || searchOpen || document.querySelector('[aria-modal="true"], [role=menu]:not([inert])') || event.target?.closest?.(".xterm, [role=dialog], [contenteditable=true], input, textarea")) return;
         event.preventDefault();
         event.stopPropagation();
-        openPalette();
+        if (key === "l") actions2.openMain();
+        else openPalette();
       };
-      document.addEventListener("keydown", onKeyDown, true);
-      return () => document.removeEventListener("keydown", onKeyDown, true);
-    }, [modalOpen]);
-    return (0, import_react40.createElement)(
-      import_react40.Fragment,
+      document.addEventListener("keydown", onKeyDown);
+      return () => document.removeEventListener("keydown", onKeyDown);
+    }, [modalOpen, searchOpen]);
+    return (0, import_react43.createElement)(
+      import_react43.Fragment,
       null,
-      (0, import_react40.createElement)(ShellNotificationWatcher, { useShell, onOpenMain: actions2.openMain, showNotice }),
-      Overlay ? (0, import_react_dom5.createPortal)((0, import_react40.createElement)(Overlay, { renderSlot }), document.body) : null,
-      searchOpen && !modalOpen ? (0, import_react_dom5.createPortal)((0, import_react40.createElement)(ShellPalette, {
+      (0, import_react43.createElement)(ShellNotificationWatcher, { useShell, onOpenMain: actions2.openMain, showNotice }),
+      Overlay ? (0, import_react_dom7.createPortal)((0, import_react43.createElement)(Overlay, { renderSlot }), document.body) : null,
+      searchOpen && !modalOpen ? (0, import_react_dom7.createPortal)((0, import_react43.createElement)(ShellPalette, {
         actions: actions2,
         connectLabel,
         settingsAvailable,
-        onClose: () => palette.set(false),
+        onClose: (selected) => {
+          palette.set(false);
+          if (!selected) restoreDrawer?.();
+          restoreDrawer = void 0;
+        },
         reportError
       }), document.body) : null,
-      currentToast ? (0, import_react_dom5.createPortal)((0, import_react40.createElement)(ShellToast, { toast: currentToast, onOpenMain: actions2.openMain, onDismiss: () => {
+      currentToast ? (0, import_react_dom7.createPortal)((0, import_react43.createElement)(ShellToast, { toast: currentToast, onOpenMain: actions2.openMain, onDismiss: () => {
         toast.set((value) => value === currentToast ? null : value);
       } }), document.body) : null
     );
@@ -17169,13 +17569,14 @@ function installProductShell(ctx, { useShell, actions: actions2, Overlay, overla
     const install = () => ctx.slots.inject(name2, () => ctx.slots.register({ name: name2, ...options2 }, component));
     return collect ? collect(install) : install();
   };
-  const installStyles2 = () => installCompiledStyles(PRODUCT_SHELL_CSS, "product-shell");
+  const installStyles2 = () => installCompiledStyles(PRODUCT_SHELL_CSS + SIDEBAR_CSS + WORKBENCH_CSS, "product-shell");
   if (collect) collect(installStyles2);
   else ctx.effect(installStyles2, "superagent: product shell styles");
   register("sidebar.workspaces", Sidebar);
+  if (settingsInSidebar && actions2.openSettings) register("sidebar.settings", Settings);
   register("sidebar.brand.mark", ProductBrandMark);
   register("sidebar.brand.name", ShellBrandName);
-  if (nativeHeader) register("conversation.session.header", ({ hideChrome }) => hideChrome ? null : (0, import_react40.createElement)(Header));
+  if (nativeHeader) register("conversation.session.header", ({ hideChrome }) => hideChrome ? null : (0, import_react43.createElement)(Header));
   register("shell.overlay", Overlays, { id: "superagent-shell", order: 50, ...overlayChildren ? { children: overlayChildren } : {} });
   return { Header, openPalette, reportError, closeOverlays() {
     palette.set(false);
@@ -17183,29 +17584,13 @@ function installProductShell(ctx, { useShell, actions: actions2, Overlay, overla
   } };
 }
 var PRODUCT_SHELL_CSS = `
-.bt-product-brand-name{font-weight:600;font-size:14px}
-.bt-product-side{height:100%;box-sizing:border-box;padding-inline:var(--dsh-sidebar-inline-padding,8px);padding-bottom:8px}
-.bt-product-side>.bt-side-top{justify-content:flex-end}
-.bt-sidebar-directory{position:relative;min-width:0}
-.bt-sidebar-directory+.bt-round{flex:none}
-.bt-sidebar-directory>.bt-main-error{position:absolute;top:100%;left:0;z-index:59;width:max-content;max-width:min(240px,calc(100vw - 24px));margin:4px 0 0;padding:6px 8px;border-radius:var(--bt-radius-input);background:var(--bt-card);box-shadow:var(--bt-glass-shadow)}
-.bt-product-side:not(.bt-rail)>.bt-list{margin:0;scrollbar-gutter:auto}
 .bt-conversation-nav{display:flex;flex-direction:column;gap:2px;margin:12px 0 4px;min-width:0}
 .bt-conversation-heading{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;color:var(--bt-ink-2);font-size:12px}
-.bt-conversation-heading button{width:24px;height:24px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:18px;cursor:pointer}
 .bt-conversation-row{min-height:34px;overflow:hidden;padding:6px 10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;text-align:left;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .bt-conversation-row:hover,.bt-conversation-row.is-selected{background:var(--bt-hover)}
-.bt-product-side .bt-tile{position:relative}
-.bt-product-side.bt-rail{width:auto;padding-inline:0}
-.bt-product-side.bt-rail .bt-row{width:100%}
-.bt-product-side .bt-leftcol-foot-rail{align-items:center}
-.bt-product-side .bt-row>svg{flex:none}
-.bt-product-head>.bt-pill:is(span){cursor:default;pointer-events:none}
-.bt-product-head{gap:8px}
-.bt-product-head>button,.bt-product-head>a{pointer-events:auto}
-.bt-product-side button:focus-visible,.bt-product-head button:focus-visible,.bt-product-palette button:focus-visible,.bt-toast button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-product-side button:focus-visible,.bt-product-palette button:focus-visible,.bt-toast button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-account-menu{min-width:0;overflow-y:auto}
-.bt-account-menu button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-account-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-product-palette-layer{max-width:none;max-height:none;width:auto;height:auto;margin:0;padding:0;border:0;background:transparent;color:inherit}
 .bt-product-palette-layer::backdrop{background:transparent}
 .bt-product-palette{max-height:calc(100% - 24px)}
@@ -17223,7 +17608,7 @@ body[data-bt-motion=quiet] :is(.bt-product-palette-layer,.bt-product-palette-lay
 `;
 
 // src/client/product-surface.js
-var import_react41 = require("react");
+var import_react44 = require("react");
 var groups = ["shell", "conversation"];
 function surfaceGroups(install, reportError) {
   const mounted = /* @__PURE__ */ new Map();
@@ -17265,12 +17650,12 @@ function surfaceGroups(install, reportError) {
   };
 }
 function ClassicReturn({ wide, onReturn, busy }) {
-  const trigger = (0, import_react41.useRef)(null);
-  (0, import_react41.useEffect)(() => {
+  const trigger = (0, import_react44.useRef)(null);
+  (0, import_react44.useEffect)(() => {
     trigger.current?.focus();
   }, []);
   const label = t("Back to DS SuperAgent");
-  return (0, import_react41.createElement)(
+  return (0, import_react44.createElement)(
     "button",
     {
       ref: trigger,
@@ -17281,9 +17666,9 @@ function ClassicReturn({ wide, onReturn, busy }) {
       "aria-busy": busy || void 0,
       onClick: onReturn
     },
-    (0, import_react41.createElement)(BotMark, { look: MAIN_LOOK, size: 20 }),
-    wide ? (0, import_react41.createElement)("span", { className: "bt-return-name" }, label) : null,
-    wide ? (0, import_react41.createElement)("span", { className: "bt-return-swap", "aria-hidden": true }, (0, import_react41.createElement)(SwitchIcon)) : null
+    (0, import_react44.createElement)(BotMark, { look: MAIN_LOOK, size: 20 }),
+    wide ? (0, import_react44.createElement)("span", { className: "bt-return-name" }, label) : null,
+    wide ? (0, import_react44.createElement)("span", { className: "bt-return-swap", "aria-hidden": true }, (0, import_react44.createElement)(SwitchIcon)) : null
   );
 }
 var RETURN_CSS = `
@@ -17298,7 +17683,7 @@ var RETURN_CSS = `
 `;
 
 // src/client/product-model-onboarding.js
-var import_react42 = require("react");
+var import_react45 = require("react");
 var DEEPSEEK_SIGN_IN_SLOT = "settings.models.sign-in";
 var hasModelCredential = (provider) => provider.id === "deepseek-account" || provider.key?.configured !== false || (provider.key.optional ?? provider.id !== "deepseek-official");
 function mainModelSetup({ roles: roles2, providers }) {
@@ -17312,27 +17697,27 @@ function mainModelSetup({ roles: roles2, providers }) {
   };
 }
 function SuperagentModelChoice({ setup: setup2, signIn, saveKey, refreshModels, focusMain, openModels, openCustomModels, openRoles }) {
-  const [expanded, setExpanded] = (0, import_react42.useState)(false);
-  const [editingKey, setEditingKey] = (0, import_react42.useState)(false);
-  const [visibleKey, setVisibleKey] = (0, import_react42.useState)(false);
-  const [progress, setProgress] = (0, import_react42.useState)("idle");
-  const [key, setKey] = (0, import_react42.useState)("");
-  const [error, setError] = (0, import_react42.useState)(null);
-  const keyTrigger = (0, import_react42.useRef)(null);
-  const keyInput = (0, import_react42.useRef)(null);
-  const retryButton = (0, import_react42.useRef)(null);
-  const restoreKeyTrigger = (0, import_react42.useRef)(false);
-  const editedProvider = (0, import_react42.useRef)(null);
-  const pending = (0, import_react42.useRef)(false);
-  const methodsId = (0, import_react42.useId)();
+  const [expanded, setExpanded] = (0, import_react45.useState)(false);
+  const [editingKey, setEditingKey] = (0, import_react45.useState)(false);
+  const [visibleKey, setVisibleKey] = (0, import_react45.useState)(false);
+  const [progress, setProgress] = (0, import_react45.useState)("idle");
+  const [key, setKey] = (0, import_react45.useState)("");
+  const [error, setError] = (0, import_react45.useState)(null);
+  const keyTrigger = (0, import_react45.useRef)(null);
+  const keyInput = (0, import_react45.useRef)(null);
+  const retryButton = (0, import_react45.useRef)(null);
+  const restoreKeyTrigger = (0, import_react45.useRef)(false);
+  const editedProvider = (0, import_react45.useRef)(null);
+  const pending = (0, import_react45.useRef)(false);
+  const methodsId = (0, import_react45.useId)();
   const busy = progress === "saving" || progress === "refreshing";
-  (0, import_react42.useEffect)(() => {
+  (0, import_react45.useEffect)(() => {
     if (!editingKey && restoreKeyTrigger.current) {
       restoreKeyTrigger.current = false;
       keyTrigger.current?.focus();
     }
   }, [editingKey]);
-  (0, import_react42.useEffect)(() => {
+  (0, import_react45.useEffect)(() => {
     if (!editingKey || setup2.keyProvider === editedProvider.current) return;
     setKey("");
     setVisibleKey(false);
@@ -17383,8 +17768,8 @@ function SuperagentModelChoice({ setup: setup2, signIn, saveKey, refreshModels, 
     setExpanded(false);
     await refresh();
   };
-  const choice = (label, action, ref) => (0, import_react42.createElement)("button", { className: "bt-model-chip", type: "button", disabled: busy, onClick: action, ref }, t(label));
-  const toggleMethods = (primary) => (0, import_react42.createElement)(
+  const choice = (label, action, ref) => (0, import_react45.createElement)("button", { className: "bt-model-chip", type: "button", disabled: busy, onClick: action, ref }, t(label));
+  const toggleMethods = (primary) => (0, import_react45.createElement)(
     "button",
     {
       className: primary ? "bt-model-chip bt-model-primary" : "bt-model-chip",
@@ -17396,26 +17781,26 @@ function SuperagentModelChoice({ setup: setup2, signIn, saveKey, refreshModels, 
     t(primary ? "Set up a model" : "Set up another model")
   );
   const showActions = !editingKey && progress !== "retry" && progress !== "refreshing";
-  return (0, import_react42.createElement)(
+  return (0, import_react45.createElement)(
     "div",
     { className: "bt-superagent-model-dock" },
-    (0, import_react42.createElement)("div", { className: "bt-astack", "data-lead": "" }, (0, import_react42.createElement)(
+    (0, import_react45.createElement)("div", { className: "bt-astack", "data-lead": "" }, (0, import_react45.createElement)(
       "div",
       { className: "bt-msg" },
-      (0, import_react42.createElement)(
+      (0, import_react45.createElement)(
         "div",
         { className: "bt-msg-line" },
-        (0, import_react42.createElement)(BotMark, { look: MAIN_LOOK, size: 22 }),
-        (0, import_react42.createElement)("div", { className: "bt-bubble" }, t("I need a model before I can reply."))
+        (0, import_react45.createElement)(BotMark, { look: MAIN_LOOK, size: 22 }),
+        (0, import_react45.createElement)("div", { className: "bt-bubble" }, t("I need a model before I can reply."))
       )
     )),
-    showActions ? (0, import_react42.createElement)(
+    showActions ? (0, import_react45.createElement)(
       "div",
       { className: "bt-model-chips" },
-      setup2.canChooseModel ? (0, import_react42.createElement)("button", { className: "bt-model-chip bt-model-primary", type: "button", onClick: openRoles }, t("Choose a model")) : null,
+      setup2.canChooseModel ? (0, import_react45.createElement)("button", { className: "bt-model-chip bt-model-primary", type: "button", onClick: openRoles }, t("Choose a model")) : null,
       toggleMethods(!setup2.canChooseModel)
     ) : null,
-    (0, import_react42.createElement)(
+    (0, import_react45.createElement)(
       "div",
       { id: methodsId, className: "bt-model-chips", role: "group", "aria-label": t("Model setup methods"), hidden: !showActions || !expanded },
       signIn ? choice("Sign in to DeepSeek", signIn) : null,
@@ -17426,7 +17811,7 @@ function SuperagentModelChoice({ setup: setup2, signIn, saveKey, refreshModels, 
       }, keyTrigger) : null,
       choice(openCustomModels ? "Open settings to set up a custom model" : "Open Models settings", openCustomModels ?? openModels)
     ),
-    editingKey && setup2.keyProvider ? (0, import_react42.createElement)(
+    editingKey && setup2.keyProvider ? (0, import_react45.createElement)(
       "form",
       {
         className: "bt-q bt-main-model-key",
@@ -17440,11 +17825,11 @@ function SuperagentModelChoice({ setup: setup2, signIn, saveKey, refreshModels, 
           if (!busy) cancelKey();
         }
       },
-      (0, import_react42.createElement)(
+      (0, import_react45.createElement)(
         "label",
         { className: "bt-q-field" },
         t("{provider} API key", { provider: "DeepSeek" }),
-        (0, import_react42.createElement)("input", {
+        (0, import_react45.createElement)("input", {
           ref: keyInput,
           type: visibleKey ? "text" : "password",
           autoComplete: "new-password",
@@ -17455,25 +17840,25 @@ function SuperagentModelChoice({ setup: setup2, signIn, saveKey, refreshModels, 
           onChange: (event) => setKey(event.target.value)
         })
       ),
-      error ? (0, import_react42.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
-      (0, import_react42.createElement)(
+      error ? (0, import_react45.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
+      (0, import_react45.createElement)(
         "div",
         { className: "bt-q-foot" },
-        (0, import_react42.createElement)(
+        (0, import_react45.createElement)(
           "button",
           { type: "button", className: "bt-q-btn", disabled: busy, onClick: () => setVisibleKey(!visibleKey) },
           t(visibleKey ? "Hide API key" : "Show API key")
         ),
-        (0, import_react42.createElement)("button", { type: "button", className: "bt-q-btn", disabled: busy, onClick: cancelKey }, t("Cancel")),
-        (0, import_react42.createElement)("button", { type: "submit", className: "bt-q-submit", disabled: busy || !key.trim() }, t(busy ? "Saving…" : "Save key"))
+        (0, import_react45.createElement)("button", { type: "button", className: "bt-q-btn", disabled: busy, onClick: cancelKey }, t("Cancel")),
+        (0, import_react45.createElement)("button", { type: "submit", className: "bt-q-submit", disabled: busy || !key.trim() }, t(busy ? "Saving…" : "Save key"))
       )
     ) : null,
-    progress === "refreshing" ? (0, import_react42.createElement)("p", { role: "status", className: "bt-main-status" }, t("Provider key saved. Checking model setup…")) : null,
-    progress === "saved" ? (0, import_react42.createElement)("p", { role: "status", className: "bt-main-status" }, t("Provider key saved.")) : null,
-    progress === "retry" ? (0, import_react42.createElement)(
+    progress === "refreshing" ? (0, import_react45.createElement)("p", { role: "status", className: "bt-main-status" }, t("Provider key saved. Checking model setup…")) : null,
+    progress === "saved" ? (0, import_react45.createElement)("p", { role: "status", className: "bt-main-status" }, t("Provider key saved.")) : null,
+    progress === "retry" ? (0, import_react45.createElement)(
       "div",
       { className: "bt-model-chips" },
-      (0, import_react42.createElement)("p", { role: "status", className: "bt-main-status" }, t("Provider key saved. Could not refresh model settings.")),
+      (0, import_react45.createElement)("p", { role: "status", className: "bt-main-status" }, t("Provider key saved. Could not refresh model settings.")),
       choice("Retry", retry, retryButton)
     ) : null
   );
@@ -17494,17 +17879,17 @@ body[data-bt-motion=quiet] :is(.bt-superagent-model-dock,.bt-main-model-key){ani
 `;
 
 // src/client/product-mcp-settings.js
-var import_react43 = require("react");
+var import_react46 = require("react");
 function ProductMcpSettings({ binding, call: call2 }) {
   const instanceId = binding.instanceId;
-  const [status, setStatus] = (0, import_react43.useState)(null);
-  const [resources, setResources] = (0, import_react43.useState)([]);
-  const [resourceId, setResourceId] = (0, import_react43.useState)("");
-  const [pending, setPending] = (0, import_react43.useState)(null);
-  const [busy, setBusy] = (0, import_react43.useState)(false);
-  const [error, setError] = (0, import_react43.useState)(null);
-  const [notice, setNotice] = (0, import_react43.useState)(null);
-  const inFlight = (0, import_react43.useRef)(null);
+  const [status, setStatus] = (0, import_react46.useState)(null);
+  const [resources, setResources] = (0, import_react46.useState)([]);
+  const [resourceId, setResourceId] = (0, import_react46.useState)("");
+  const [pending, setPending] = (0, import_react46.useState)(null);
+  const [busy, setBusy] = (0, import_react46.useState)(false);
+  const [error, setError] = (0, import_react46.useState)(null);
+  const [notice, setNotice] = (0, import_react46.useState)(null);
+  const inFlight = (0, import_react46.useRef)(null);
   const storageKey = `product-mcp-command:${instanceId}`;
   const refresh = async () => {
     const next = await call2("mcp-status", { instanceId });
@@ -17524,7 +17909,7 @@ function ProductMcpSettings({ binding, call: call2 }) {
     }
     throw new Error(t("The credential resource list exceeds its bounded limit."));
   };
-  (0, import_react43.useEffect)(() => {
+  (0, import_react46.useEffect)(() => {
     let live = true;
     try {
       const saved = JSON.parse(window.sessionStorage.getItem(storageKey));
@@ -17600,16 +17985,16 @@ function ProductMcpSettings({ binding, call: call2 }) {
       setBusy(false);
     }
   };
-  return (0, import_react43.createElement)(
+  return (0, import_react46.createElement)(
     SectionCard,
     { title: t("MCP tools") },
-    !status ? (0, import_react43.createElement)("p", { role: "status" }, t("Loading…")) : !status.configured ? (0, import_react43.createElement)("p", { className: "bt-product-resource-note" }, t("No trusted Host MCP tool is configured.")) : (0, import_react43.createElement)(
+    !status ? (0, import_react46.createElement)("p", { role: "status" }, t("Loading…")) : !status.configured ? (0, import_react46.createElement)("p", { className: "bt-product-resource-note" }, t("No trusted Host MCP tool is configured.")) : (0, import_react46.createElement)(
       "div",
       { className: "bt-product-resource-selected" },
-      (0, import_react43.createElement)("p", { className: "bt-product-resource-note" }, `${status.serverName} / ${status.toolName} · ${t("Host only; remote execution unsupported.")}`),
-      (0, import_react43.createElement)("p", { className: "bt-product-resource-note" }, t("Grant Worker/tool for the intended work item or Environment in Credential resources. The MCP endpoint is checked when work calls it.")),
-      (0, import_react43.createElement)("p", { role: "status" }, `${t("MCP state")}: ${t(status.state)}${status.error ? ` · ${status.error}` : ""} · v${status.revision}`),
-      (0, import_react43.createElement)(Row, { label: t("MCP credential resource") }, (0, import_react43.createElement)(
+      (0, import_react46.createElement)("p", { className: "bt-product-resource-note" }, `${status.serverName} / ${status.toolName} · ${t("Host only; remote execution unsupported.")}`),
+      (0, import_react46.createElement)("p", { className: "bt-product-resource-note" }, t("Grant Worker/tool for the intended work item or Environment in Credential resources. The MCP endpoint is checked when work calls it.")),
+      (0, import_react46.createElement)("p", { role: "status" }, `${t("MCP state")}: ${t(status.state)}${status.error ? ` · ${status.error}` : ""} · v${status.revision}`),
+      (0, import_react46.createElement)(Row, { label: t("MCP credential resource") }, (0, import_react46.createElement)(
         "select",
         {
           className: "bt-bs-input",
@@ -17617,19 +18002,19 @@ function ProductMcpSettings({ binding, call: call2 }) {
           disabled: busy || Boolean(pending),
           onChange: (event) => setResourceId(event.target.value)
         },
-        (0, import_react43.createElement)("option", { value: "" }, t("Choose a resource")),
-        resources.map((item) => (0, import_react43.createElement)("option", { key: item.id, value: item.id }, item.label))
+        (0, import_react46.createElement)("option", { value: "" }, t("Choose a resource")),
+        resources.map((item) => (0, import_react46.createElement)("option", { key: item.id, value: item.id }, item.label))
       )),
-      (0, import_react43.createElement)(
+      (0, import_react46.createElement)(
         "div",
         { className: "bt-product-resource-row" },
-        (0, import_react43.createElement)("button", {
+        (0, import_react46.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy || Boolean(pending) || !resourceId,
           onClick: () => void execute("mcp-save", { resourceId })
         }, t("Save MCP resource")),
-        (0, import_react43.createElement)(
+        (0, import_react46.createElement)(
           "button",
           {
             type: "button",
@@ -17639,47 +18024,47 @@ function ProductMcpSettings({ binding, call: call2 }) {
           },
           t(status.approved ? "Revoke tool approval" : "Approve tool")
         ),
-        status.connected ? (0, import_react43.createElement)("button", {
+        status.connected ? (0, import_react46.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy || Boolean(pending),
           onClick: () => void execute("mcp-disconnect")
-        }, t("Disconnect")) : (0, import_react43.createElement)("button", {
+        }, t("Disconnect")) : (0, import_react46.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy || Boolean(pending) || !status.approved || status.state === "error",
           onClick: () => void execute("mcp-connect")
         }, t("Connect")),
-        (0, import_react43.createElement)("button", {
+        (0, import_react46.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy || Boolean(pending) || !status.approved || status.state === "error",
           onClick: () => void execute("mcp-retry")
         }, t("Try again"))
       ),
-      pending ? (0, import_react43.createElement)(
+      pending ? (0, import_react46.createElement)(
         "div",
         { className: "bt-product-resource-row", role: "status" },
-        (0, import_react43.createElement)("span", null, t("MCP change pending confirmation. Retry the same command.")),
-        (0, import_react43.createElement)("button", {
+        (0, import_react46.createElement)("span", null, t("MCP change pending confirmation. Retry the same command.")),
+        (0, import_react46.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
           onClick: () => void execute(pending.endpoint, {}, true)
         }, t("Retry pending change"))
       ) : null,
-      error ? (0, import_react43.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
-      notice ? (0, import_react43.createElement)("p", { className: "bt-main-status", role: "status" }, notice) : null
+      error ? (0, import_react46.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
+      notice ? (0, import_react46.createElement)("p", { className: "bt-main-status", role: "status" }, notice) : null
     )
   );
 }
 
 // src/client/capability-settings.js
-var import_react44 = require("react");
+var import_react47 = require("react");
 var blank2 = { name: "", kind: "skill", instructions: "", serverName: "", toolName: "", url: "", resourceId: "", members: [] };
 var kindLabels = { skill: "Skill", mcp: "MCP tool", bundle: "Capability bundle" };
 var blankScope = { role: "worker", workItemId: "", environmentId: "" };
-var row = (label, control, layout) => (0, import_react44.createElement)(FieldRow, { label: t(label), control, layout });
+var row = (label, control, layout) => (0, import_react47.createElement)(FieldRow, { label: t(label), control, layout });
 var scopeLabel2 = (scope2) => [roleName(scope2.role), scope2.workItemId, scope2.environmentId].filter(Boolean).join(" · ");
 var modes3 = { auto: "Automatic", disabled: "Disabled", always: "Always load", manual: "Manual only", task: "Task only" };
 var levels2 = { global: "Global", workspace: "Workspace", project: "Project", role: "Role", work: "Work item" };
@@ -17706,19 +18091,19 @@ function policyLabel(policy, choices) {
   return [t(levels2[policy.level]), target, t(modes3[policy.mode]), work].filter(Boolean).join(" · ");
 }
 function LoadingPolicy({ current, call: call2, instanceId, scope: scope2, works, run: run2, action, busy }) {
-  const [registry2, setRegistry] = (0, import_react44.useState)({ workspaces: [], projects: [] });
-  const [level, setLevel] = (0, import_react44.useState)("global");
-  const [targetId, setTarget] = (0, import_react44.useState)("");
-  const [mode, setMode] = (0, import_react44.useState)("auto");
-  const [resolved, setResolved] = (0, import_react44.useState)(null);
-  const [error, setError] = (0, import_react44.useState)("");
-  const [refresh, setRefresh] = (0, import_react44.useState)(0);
+  const [registry2, setRegistry] = (0, import_react47.useState)({ workspaces: [], projects: [] });
+  const [level, setLevel] = (0, import_react47.useState)("global");
+  const [targetId, setTarget] = (0, import_react47.useState)("");
+  const [mode, setMode] = (0, import_react47.useState)("auto");
+  const [resolved, setResolved] = (0, import_react47.useState)(null);
+  const [error, setError] = (0, import_react47.useState)("");
+  const [refresh, setRefresh] = (0, import_react47.useState)(0);
   const { role, workItemId, environmentId } = scope2;
   const status = resolved?.statuses?.find((item) => item.id === current.id);
   const choices = { workspace: registry2.workspaces, project: registry2.projects, role: roleOptions, work: works };
   const address = { id: current.id, expectedRevision: current.revision };
   const selected = current.selectedWorkItemIds?.includes(workItemId);
-  (0, import_react44.useEffect)(() => {
+  (0, import_react47.useEffect)(() => {
     let live = true;
     void call2("workspace-list", { instanceId }).then(
       (result) => {
@@ -17732,7 +18117,7 @@ function LoadingPolicy({ current, call: call2, instanceId, scope: scope2, works,
       live = false;
     };
   }, [call2, instanceId, refresh]);
-  (0, import_react44.useEffect)(() => {
+  (0, import_react47.useEffect)(() => {
     let live = true;
     setError("");
     setResolved(null);
@@ -17746,7 +18131,7 @@ function LoadingPolicy({ current, call: call2, instanceId, scope: scope2, works,
       live = false;
     };
   }, [call2, instanceId, current.id, current.revision, role, workItemId, environmentId, refresh]);
-  const select = (label, value, update2, items, placeholder) => row(label, (0, import_react44.createElement)(
+  const select = (label, value, update2, items, placeholder) => row(label, (0, import_react47.createElement)(
     "select",
     {
       className: "bt-bs-input",
@@ -17755,8 +18140,8 @@ function LoadingPolicy({ current, call: call2, instanceId, scope: scope2, works,
       value,
       onChange: (event) => update2(event.target.value)
     },
-    placeholder ? (0, import_react44.createElement)("option", { value: "" }, t(placeholder)) : null,
-    items.map((item) => (0, import_react44.createElement)("option", { key: item.id, value: item.id }, item.name))
+    placeholder ? (0, import_react47.createElement)("option", { value: "" }, t(placeholder)) : null,
+    items.map((item) => (0, import_react47.createElement)("option", { key: item.id, value: item.id }, item.name))
   ));
   const target = level === "work" ? workItemId : targetId;
   const policy = { level, mode, ...level === "global" ? {} : { targetId: target }, ...mode === "task" ? { workItemId } : {} };
@@ -17779,10 +18164,10 @@ function LoadingPolicy({ current, call: call2, instanceId, scope: scope2, works,
     { label: t("Load source"), value: status.demand && t(demands[status.demand]) },
     { label: t("Reason"), value: status.reason && t(reasons[status.reason]) }
   ].filter((item) => item.value);
-  return (0, import_react44.createElement)(
+  return (0, import_react47.createElement)(
     SectionCard,
     { title: t("Loading policy") },
-    (current.policies ?? []).map((item) => (0, import_react44.createElement)(
+    (current.policies ?? []).map((item) => (0, import_react47.createElement)(
       "div",
       { key: JSON.stringify(item) },
       row(policyLabel(item, choices), action("Remove policy", () => update(item, false)))
@@ -17796,8 +18181,8 @@ function LoadingPolicy({ current, call: call2, instanceId, scope: scope2, works,
     row("Actions", action("Save policy", () => update(policy, true), level !== "global" && !target || mode === "task" && !workItemId)),
     row("Manual selection", action(selected ? "Clear selection" : "Select for this work", () => run2("capability-select", { ...address, workItemId, enabled: !selected }), !workItemId)),
     row("Execution scope", action("Refresh status", () => setRefresh((value) => value + 1))),
-    error ? (0, import_react44.createElement)(InlineNotice, { tone: "danger" }, hostText(error)) : null,
-    details ? (0, import_react44.createElement)(DetailList, { items: details }) : null
+    error ? (0, import_react47.createElement)(InlineNotice, { tone: "danger" }, hostText(error)) : null,
+    details ? (0, import_react47.createElement)(DetailList, { items: details }) : null
   );
 }
 function readDraft(item) {
@@ -17814,20 +18199,20 @@ function readDraft(item) {
 }
 function CapabilitySettings({ binding, call: call2, works, environments }) {
   const instanceId = binding.instanceId;
-  const [items, setItems] = (0, import_react44.useState)(null);
-  const [resources, setResources] = (0, import_react44.useState)([]);
-  const [draft, setDraft] = (0, import_react44.useState)(blank2);
-  const [selected, select] = (0, import_react44.useState)("");
-  const [scope2, setScope] = (0, import_react44.useState)(blankScope);
-  const [board, setBoard] = (0, import_react44.useState)([]);
-  const [busy, setBusy] = (0, import_react44.useState)(false);
-  const [confirmDelete, setConfirmDelete] = (0, import_react44.useState)(false);
-  const [error, setError] = (0, import_react44.useState)("");
-  const [notice, setNotice] = (0, import_react44.useState)("");
-  const pending = (0, import_react44.useRef)(null);
+  const [items, setItems] = (0, import_react47.useState)(null);
+  const [resources, setResources] = (0, import_react47.useState)([]);
+  const [draft, setDraft] = (0, import_react47.useState)(blank2);
+  const [selected, select] = (0, import_react47.useState)("");
+  const [scope2, setScope] = (0, import_react47.useState)(blankScope);
+  const [board, setBoard] = (0, import_react47.useState)([]);
+  const [busy, setBusy] = (0, import_react47.useState)(false);
+  const [confirmDelete, setConfirmDelete] = (0, import_react47.useState)(false);
+  const [error, setError] = (0, import_react47.useState)("");
+  const [notice, setNotice] = (0, import_react47.useState)("");
+  const pending = (0, import_react47.useRef)(null);
   const current = items?.find((item) => item.id === selected);
   const workOptions = (works ?? board).map((work) => ({ id: work.id, name: work.goal || work.id }));
-  (0, import_react44.useEffect)(() => {
+  (0, import_react47.useEffect)(() => {
     if (works || !current) return;
     let live = true;
     void (async () => {
@@ -17851,7 +18236,7 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
     setItems(catalog.items);
     return catalog.items;
   };
-  (0, import_react44.useEffect)(() => {
+  (0, import_react47.useEffect)(() => {
     let live = true;
     void call2("capability-list", { instanceId }).then((result) => {
       if (live) setItems(result.items);
@@ -17934,13 +18319,13 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
     });
   };
   const address = { id: current?.id, expectedRevision: current?.revision };
-  const field = (label, key, input = "input") => row(label, (0, import_react44.createElement)(input, {
+  const field = (label, key, input = "input") => row(label, (0, import_react47.createElement)(input, {
     className: "bt-bs-input",
     value: draft[key],
     disabled: busy,
     onChange: (event) => setDraft((value) => ({ ...value, [key]: event.target.value }))
   }), input === "textarea" ? "stack" : void 0);
-  const scopeField = (label, key, choices) => row(label, (0, import_react44.createElement)(
+  const scopeField = (label, key, choices) => row(label, (0, import_react47.createElement)(
     "select",
     {
       className: "bt-bs-input",
@@ -17949,30 +18334,30 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
       disabled: busy,
       onChange: (event) => setScope((value) => ({ ...value, [key]: event.target.value }))
     },
-    (0, import_react44.createElement)("option", { value: "" }, t("Any")),
-    choices.map(({ id, label: title, name: name2 }) => (0, import_react44.createElement)("option", { key: id, value: id }, title ?? name2 ?? id))
+    (0, import_react47.createElement)("option", { value: "" }, t("Any")),
+    choices.map(({ id, label: title, name: name2 }) => (0, import_react47.createElement)("option", { key: id, value: id }, title ?? name2 ?? id))
   ));
-  const action = (label, onClick, disabled = false) => (0, import_react44.createElement)("button", { className: "bt-soft", type: "button", onClick, disabled: busy || disabled }, t(label));
+  const action = (label, onClick, disabled = false) => (0, import_react47.createElement)("button", { className: "bt-soft", type: "button", onClick, disabled: busy || disabled }, t(label));
   const bind = () => run2("capability-bind", { ...address, enabled: true, scope: {
     role: scope2.role,
     ...scope2.role === "worker" && scope2.workItemId ? { workItemId: scope2.workItemId } : {},
     ...scope2.role === "worker" && scope2.environmentId ? { environmentId: scope2.environmentId } : {}
   } });
   if (items?.some((item) => !item.definition)) {
-    return (0, import_react44.createElement)(SectionCard, { title: t("Capability library") }, items.map((item) => (0, import_react44.createElement)("div", { key: item.id }, row(item.name, (0, import_react44.createElement)(StatusChip, null, t(item.approved ? "Approved" : "Needs approval"))))));
+    return (0, import_react47.createElement)(SectionCard, { title: t("Capability library") }, items.map((item) => (0, import_react47.createElement)("div", { key: item.id }, row(item.name, (0, import_react47.createElement)(StatusChip, null, t(item.approved ? "Approved" : "Needs approval"))))));
   }
-  return (0, import_react44.createElement)(
+  return (0, import_react47.createElement)(
     "div",
     { className: "bt-product-resource-selected" },
-    error ? (0, import_react44.createElement)(InlineNotice, { tone: "danger" }, hostText(error)) : null,
-    notice ? (0, import_react44.createElement)(InlineNotice, { tone: "success" }, notice) : null,
-    (0, import_react44.createElement)(
+    error ? (0, import_react47.createElement)(InlineNotice, { tone: "danger" }, hostText(error)) : null,
+    notice ? (0, import_react47.createElement)(InlineNotice, { tone: "success" }, notice) : null,
+    (0, import_react47.createElement)(
       SectionCard,
       { title: t("Capability library") },
-      !items ? (0, import_react44.createElement)(EmptyState, { title: t(error ? "Capabilities unavailable" : "Loading…"), action: error ? action("Retry", () => {
+      !items ? (0, import_react47.createElement)(EmptyState, { title: t(error ? "Capabilities unavailable" : "Loading…"), action: error ? action("Retry", () => {
         setError("");
         void refresh().catch((failure) => setError(failure.message));
-      }) : void 0 }) : row("Capability", (0, import_react44.createElement)(
+      }) : void 0 }) : row("Capability", (0, import_react47.createElement)(
         "select",
         {
           className: "bt-bs-input",
@@ -17981,25 +18366,25 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
           disabled: busy,
           onChange: (event) => choose(items.find((item) => item.id === event.target.value))
         },
-        (0, import_react44.createElement)("option", { value: "" }, t("New capability")),
-        items.toSorted((left, right) => left.name.localeCompare(right.name)).map((item) => (0, import_react44.createElement)("option", { key: item.id, value: item.id }, item.name))
+        (0, import_react47.createElement)("option", { value: "" }, t("New capability")),
+        items.toSorted((left, right) => left.name.localeCompare(right.name)).map((item) => (0, import_react47.createElement)("option", { key: item.id, value: item.id }, item.name))
       ))
     ),
-    items ? (0, import_react44.createElement)(
+    items ? (0, import_react47.createElement)(
       SectionCard,
       { title: current?.name ?? t("New capability") },
       field("Name", "name"),
-      row("Kind", (0, import_react44.createElement)("select", { className: "bt-bs-input", value: draft.kind, disabled: busy, onChange: (event) => {
+      row("Kind", (0, import_react47.createElement)("select", { className: "bt-bs-input", value: draft.kind, disabled: busy, onChange: (event) => {
         setDraft((value) => ({ ...value, kind: event.target.value }));
-      } }, Object.entries(kindLabels).map(([value, label]) => (0, import_react44.createElement)("option", { key: value, value }, t(label))))),
+      } }, Object.entries(kindLabels).map(([value, label]) => (0, import_react47.createElement)("option", { key: value, value }, t(label))))),
       draft.kind === "skill" ? field("Instructions", "instructions", "textarea") : null,
-      draft.kind === "mcp" ? (0, import_react44.createElement)(
+      draft.kind === "mcp" ? (0, import_react47.createElement)(
         "div",
         null,
         field("MCP server name", "serverName"),
         field("MCP tool name", "toolName"),
         field("MCP endpoint", "url"),
-        row("MCP credential resource", (0, import_react44.createElement)(
+        row("MCP credential resource", (0, import_react47.createElement)(
           "select",
           {
             className: "bt-bs-input",
@@ -18007,11 +18392,11 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
             disabled: busy,
             onChange: (event) => setDraft((value) => ({ ...value, resourceId: event.target.value }))
           },
-          (0, import_react44.createElement)("option", { value: "" }, t("Choose a resource")),
-          resources.map((item) => (0, import_react44.createElement)("option", { key: item.id, value: item.id }, item.label))
+          (0, import_react47.createElement)("option", { value: "" }, t("Choose a resource")),
+          resources.map((item) => (0, import_react47.createElement)("option", { key: item.id, value: item.id }, item.label))
         ))
       ) : null,
-      draft.kind === "bundle" ? row("Bundle members", (0, import_react44.createElement)(
+      draft.kind === "bundle" ? row("Bundle members", (0, import_react47.createElement)(
         "select",
         {
           className: "bt-bs-input",
@@ -18020,9 +18405,9 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
           disabled: busy,
           onChange: (event) => setDraft((value) => ({ ...value, members: Array.from(event.target.selectedOptions, (option) => option.value) }))
         },
-        items.filter((item) => item.id !== selected && item.definition.kind !== "bundle").map((item) => (0, import_react44.createElement)("option", { key: item.id, value: item.id }, item.name))
+        items.filter((item) => item.id !== selected && item.definition.kind !== "bundle").map((item) => (0, import_react47.createElement)("option", { key: item.id, value: item.id }, item.name))
       ), "stack") : null,
-      row("Actions", (0, import_react44.createElement)(
+      row("Actions", (0, import_react47.createElement)(
         "div",
         { className: "bt-product-resource-row" },
         action("Save capability", save, !draft.name.trim() || draft.kind === "mcp" && !draft.resourceId),
@@ -18036,25 +18421,25 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
         }) : null
       ))
     ) : null,
-    current ? (0, import_react44.createElement)(
+    current ? (0, import_react47.createElement)(
       SectionCard,
       { title: t("Execution bindings") },
-      row("Approval", (0, import_react44.createElement)(
+      row("Approval", (0, import_react47.createElement)(
         "div",
         { className: "bt-product-resource-row" },
-        (0, import_react44.createElement)(
+        (0, import_react47.createElement)(
           StatusChip,
           { tone: current.approved ? "success" : "neutral" },
           t(current.approved ? "Approved" : "Needs approval")
         ),
         action(current.approved ? "Revoke approval" : "Approve", () => run2("capability-approve", { ...address, approved: !current.approved }))
       )),
-      current.bindings.map((bindingScope) => (0, import_react44.createElement)(
+      current.bindings.map((bindingScope) => (0, import_react47.createElement)(
         "div",
         { key: JSON.stringify(bindingScope) },
         row(scopeLabel2(bindingScope), action("Unbind", () => run2("capability-bind", { ...address, enabled: false, scope: bindingScope })))
       )),
-      row("Role", (0, import_react44.createElement)(
+      row("Role", (0, import_react47.createElement)(
         "select",
         {
           className: "bt-bs-input",
@@ -18062,18 +18447,18 @@ function CapabilitySettings({ binding, call: call2, works, environments }) {
           disabled: busy,
           onChange: (event) => setScope({ ...blankScope, role: event.target.value })
         },
-        ROLE_IDS.map((role) => (0, import_react44.createElement)("option", { value: role, key: role }, roleName(role)))
+        ROLE_IDS.map((role) => (0, import_react47.createElement)("option", { value: role, key: role }, roleName(role)))
       )),
       scopeField("Work item", "workItemId", workOptions),
       scope2.role === "worker" ? scopeField("Execution environment", "environmentId", environments ?? []) : null,
       row("Binding", action("Bind capability", bind, scope2.role !== "worker" && Boolean(scope2.workItemId) || current.definition.kind === "mcp" && (scope2.role !== "worker" || !(scope2.environmentId || scope2.workItemId))))
     ) : null,
-    current ? (0, import_react44.createElement)(LoadingPolicy, { key: current.id, current, instanceId, call: call2, scope: scope2, works: workOptions, run: run2, action, busy }) : null
+    current ? (0, import_react47.createElement)(LoadingPolicy, { key: current.id, current, instanceId, call: call2, scope: scope2, works: workOptions, run: run2, action, busy }) : null
   );
 }
 
 // src/client/auxiliary-models.js
-var import_react45 = require("react");
+var import_react48 = require("react");
 var purposes2 = [
   { id: "classification", title: "Event classification", detail: "Classify ambiguous events from the sources you allow. Clear requests and follow-ups go directly to Main." },
   { id: "summary", title: "Summary and compression", detail: "Shorten authorized progress notes when a conversation approaches its context limit." }
@@ -18127,17 +18512,17 @@ function statusOf(draft, model) {
   return ["success", "Ready for authorized data"];
 }
 function AuxiliaryModelSettings({ binding, call: call2, readOnly }) {
-  if (readOnly) return (0, import_react45.createElement)(InlineNotice, null, t("Read-only"));
-  return (0, import_react45.createElement)(ModelSettings, { key: binding.instanceId, instanceId: binding.instanceId, call: call2 });
+  if (readOnly) return (0, import_react48.createElement)(InlineNotice, null, t("Read-only"));
+  return (0, import_react48.createElement)(ModelSettings, { key: binding.instanceId, instanceId: binding.instanceId, call: call2 });
 }
 function ModelSettings({ instanceId, call: call2 }) {
-  const [view, setView] = (0, import_react45.useState)(null);
-  const [drafts, setDrafts] = (0, import_react45.useState)({});
-  const [busy, setBusy] = (0, import_react45.useState)("");
-  const [error, setError] = (0, import_react45.useState)("");
-  const [notice, setNotice] = (0, import_react45.useState)("");
-  const [version2, setVersion] = (0, import_react45.useState)(0);
-  (0, import_react45.useEffect)(() => {
+  const [view, setView] = (0, import_react48.useState)(null);
+  const [drafts, setDrafts] = (0, import_react48.useState)({});
+  const [busy, setBusy] = (0, import_react48.useState)("");
+  const [error, setError] = (0, import_react48.useState)("");
+  const [notice, setNotice] = (0, import_react48.useState)("");
+  const [version2, setVersion] = (0, import_react48.useState)(0);
+  (0, import_react48.useEffect)(() => {
     let live = true;
     setView(null);
     setError("");
@@ -18157,7 +18542,7 @@ function ModelSettings({ instanceId, call: call2 }) {
     };
   }, [instanceId, call2, version2]);
   const providers = view?.providers ?? [];
-  const providerNames = (0, import_react45.useMemo)(() => new Map(providers.map((provider) => [provider.id, provider.name ?? provider.id])), [providers]);
+  const providerNames = (0, import_react48.useMemo)(() => new Map(providers.map((provider) => [provider.id, provider.name ?? provider.id])), [providers]);
   const update = (purpose, values) => {
     setNotice("");
     setError("");
@@ -18190,19 +18575,19 @@ function ModelSettings({ instanceId, call: call2 }) {
       setBusy("");
     }
   };
-  const problem = error && (0, import_react45.createElement)(InlineNotice, { tone: "danger", action: (0, import_react45.createElement)("button", {
+  const problem = error && (0, import_react48.createElement)(InlineNotice, { tone: "danger", action: (0, import_react48.createElement)("button", {
     type: "button",
     className: "bt-soft",
     disabled: !!busy,
     onClick: () => setVersion((current) => current + 1)
   }, t("Reload")) }, error);
-  if (!view) return problem || (0, import_react45.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Loading settings…"));
-  return (0, import_react45.createElement)(
+  if (!view) return problem || (0, import_react48.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Loading settings…"));
+  return (0, import_react48.createElement)(
     "div",
     { className: "bt-ps-content bt-auxiliary-model-settings" },
     problem,
-    notice ? (0, import_react45.createElement)(InlineNotice, { tone: "accent" }, notice) : null,
-    (0, import_react45.createElement)(
+    notice ? (0, import_react48.createElement)(InlineNotice, { tone: "accent" }, notice) : null,
+    (0, import_react48.createElement)(
       InlineNotice,
       { tone: "accent" },
       t("Both tasks are off by default. Choose which data each model can receive, then save and check it with a sample.")
@@ -18218,11 +18603,11 @@ function ModelSettings({ instanceId, call: call2 }) {
       const saveDisabled = disabled || !draft.dirty || invalid;
       const checkDisabled = disabled || draft.dirty || !draft.enabled || !draft.revision || invalid;
       const label = (name2) => `${t(purpose.title)} · ${t(name2)}`;
-      return (0, import_react45.createElement)(
+      return (0, import_react48.createElement)(
         SectionCard,
         { key: purpose.id, title: t(purpose.title), description: t(purpose.detail) },
-        (0, import_react45.createElement)(FieldRow, { label: t("Status"), hint: `${t("Configuration version")} v${draft.revision}`, control: (0, import_react45.createElement)(StatusChip, { tone: tone2 }, t(status)) }),
-        (0, import_react45.createElement)(FieldRow, { label: t("Enabled"), hint: t("Off never borrows another provider."), control: (0, import_react45.createElement)("button", {
+        (0, import_react48.createElement)(FieldRow, { label: t("Status"), hint: `${t("Configuration version")} v${draft.revision}`, control: (0, import_react48.createElement)(StatusChip, { tone: tone2 }, t(status)) }),
+        (0, import_react48.createElement)(FieldRow, { label: t("Enabled"), hint: t("Off never borrows another provider."), control: (0, import_react48.createElement)("button", {
           type: "button",
           role: "switch",
           className: "bt-switch",
@@ -18230,8 +18615,8 @@ function ModelSettings({ instanceId, call: call2 }) {
           "aria-label": t(`Enable ${purpose.title}`),
           disabled,
           onClick: () => update(purpose.id, { enabled: !draft.enabled })
-        }, (0, import_react45.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true })) }),
-        (0, import_react45.createElement)(FieldRow, { label: t("Model source"), control: (0, import_react45.createElement)(
+        }, (0, import_react48.createElement)("span", { className: "bt-switch-knob", "aria-hidden": true })) }),
+        (0, import_react48.createElement)(FieldRow, { label: t("Model source"), control: (0, import_react48.createElement)(
           "select",
           {
             className: "bt-select",
@@ -18240,15 +18625,15 @@ function ModelSettings({ instanceId, call: call2 }) {
             disabled,
             onChange: (event) => update(purpose.id, { source: event.target.value })
           },
-          (0, import_react45.createElement)("option", { value: "main" }, t("Follow Main")),
-          (0, import_react45.createElement)("option", { value: "custom" }, t("Custom model"))
+          (0, import_react48.createElement)("option", { value: "main" }, t("Follow Main")),
+          (0, import_react48.createElement)("option", { value: "custom" }, t("Custom model"))
         ) }),
-        !custom && (0, import_react45.createElement)(FieldRow, { label: t("Main model"), control: (0, import_react45.createElement)(
+        !custom && (0, import_react48.createElement)(FieldRow, { label: t("Main model"), control: (0, import_react48.createElement)(
           "span",
           { className: "bt-set-hint" },
           model || t("Main model is not configured.")
         ) }),
-        custom && (0, import_react45.createElement)(FieldRow, { label: t("Provider"), control: (0, import_react45.createElement)(
+        custom && (0, import_react48.createElement)(FieldRow, { label: t("Provider"), control: (0, import_react48.createElement)(
           "select",
           {
             className: "bt-select",
@@ -18257,11 +18642,11 @@ function ModelSettings({ instanceId, call: call2 }) {
             disabled,
             onChange: (event) => update(purpose.id, { provider: event.target.value, model: "" })
           },
-          (0, import_react45.createElement)("option", { value: "" }, t("Select a provider")),
-          draft.provider && !providerNames.has(draft.provider) && (0, import_react45.createElement)("option", { value: draft.provider, disabled: true }, `${draft.provider} · ${t("Unavailable")}`),
-          providers.map((provider) => (0, import_react45.createElement)("option", { key: provider.id, value: provider.id }, providerNames.get(provider.id)))
+          (0, import_react48.createElement)("option", { value: "" }, t("Select a provider")),
+          draft.provider && !providerNames.has(draft.provider) && (0, import_react48.createElement)("option", { value: draft.provider, disabled: true }, `${draft.provider} · ${t("Unavailable")}`),
+          providers.map((provider) => (0, import_react48.createElement)("option", { key: provider.id, value: provider.id }, providerNames.get(provider.id)))
         ) }),
-        custom && (0, import_react45.createElement)(FieldRow, { label: t("Model"), control: (0, import_react45.createElement)(
+        custom && (0, import_react48.createElement)(FieldRow, { label: t("Model"), control: (0, import_react48.createElement)(
           "select",
           {
             className: "bt-select",
@@ -18270,36 +18655,36 @@ function ModelSettings({ instanceId, call: call2 }) {
             disabled: disabled || !draft.provider,
             onChange: (event) => update(purpose.id, { model: event.target.value })
           },
-          (0, import_react45.createElement)("option", { value: "" }, t("Select a model")),
-          draft.model && !models.some((item) => item.id === draft.model) && (0, import_react45.createElement)("option", { value: draft.model, disabled: true }, `${draft.model} · ${t("Unavailable")}`),
-          models.map((model2) => (0, import_react45.createElement)("option", { key: model2.id, value: model2.id }, model2.name && model2.name !== model2.id ? `${model2.name} · ${model2.id}` : model2.id))
+          (0, import_react48.createElement)("option", { value: "" }, t("Select a model")),
+          draft.model && !models.some((item) => item.id === draft.model) && (0, import_react48.createElement)("option", { value: draft.model, disabled: true }, `${draft.model} · ${t("Unavailable")}`),
+          models.map((model2) => (0, import_react48.createElement)("option", { key: model2.id, value: model2.id }, model2.name && model2.name !== model2.id ? `${model2.name} · ${model2.id}` : model2.id))
         ) }),
-        (0, import_react45.createElement)(FieldRow, { label: t("Allowed data"), layout: "stack", control: (0, import_react45.createElement)(
+        (0, import_react48.createElement)(FieldRow, { label: t("Allowed data"), layout: "stack", control: (0, import_react48.createElement)(
           "div",
           { className: "bt-ps-actions", role: "group", "aria-label": label("Allowed data") },
-          draft.availableScopes.map((scope2) => (0, import_react45.createElement)(
+          draft.availableScopes.map((scope2) => (0, import_react48.createElement)(
             "label",
             { key: scope2, className: "bt-check" },
-            (0, import_react45.createElement)("input", {
+            (0, import_react48.createElement)("input", {
               type: "checkbox",
               checked: draft.scopes.includes(scope2),
               disabled,
               onChange: (event) => update(purpose.id, { scopes: event.target.checked ? [...draft.scopes, scope2] : draft.scopes.filter((value) => value !== scope2) })
             }),
-            (0, import_react45.createElement)("span", null, purpose.id === "summary" ? roleName(scope2) : t(scopeLabels[scope2]))
+            (0, import_react48.createElement)("span", null, purpose.id === "summary" ? roleName(scope2) : t(scopeLabels[scope2]))
           ))
         ) }),
-        draft.supported && (0, import_react45.createElement)("p", { className: "bt-set-hint" }, t("The sample check and subsequent requests may incur charges. Check again after changing the model or endpoint.")),
-        (0, import_react45.createElement)(
+        draft.supported && (0, import_react48.createElement)("p", { className: "bt-set-hint" }, t("The sample check and subsequent requests may incur charges. Check again after changing the model or endpoint.")),
+        (0, import_react48.createElement)(
           "div",
           { className: "bt-ps-actions", role: "group", "aria-label": t(purpose.title) },
-          (0, import_react45.createElement)("button", {
+          (0, import_react48.createElement)("button", {
             type: "button",
             className: "bt-soft",
             disabled: saveDisabled,
             onClick: () => void run2(purpose.id, "save")
           }, t("Save settings")),
-          (0, import_react45.createElement)("button", {
+          (0, import_react48.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
             disabled: checkDisabled,
@@ -18312,7 +18697,7 @@ function ModelSettings({ instanceId, call: call2 }) {
 }
 
 // src/client/operation-policy.js
-var import_react46 = require("react");
+var import_react49 = require("react");
 var levels3 = ["global", "workspace", "project", "work", "operation"];
 var names = {
   global: "Global",
@@ -18357,7 +18742,7 @@ var blank3 = {
   reusable: false
 };
 function RuleEditor({ rule, busy, cancel, save }) {
-  const [draft, setDraft] = (0, import_react46.useState)({ ...blank3, ...rule });
+  const [draft, setDraft] = (0, import_react49.useState)({ ...blank3, ...rule });
   const canReuse = draft.level === "project" && draft.decision !== "deny" && draft.risk !== "high" && draft.capability.trim() !== "*" && draft.resource.trim() !== "*" && ["comment", "push"].includes(draft.action.trim());
   const valid = [draft.capability, draft.resource, draft.action, ...draft.level === "global" ? [] : [draft.targetId]].every((value) => value.trim());
   const field = (key, label, options2) => {
@@ -18368,14 +18753,14 @@ function RuleEditor({ rule, busy, cancel, save }) {
       required: key !== "description",
       onChange: (event) => setDraft({ ...draft, [key]: event.currentTarget.value })
     };
-    const control = options2 ? (0, import_react46.createElement)(
+    const control = options2 ? (0, import_react49.createElement)(
       "select",
       { ...props, className: "bt-select" },
-      options2.map((value) => (0, import_react46.createElement)("option", { key: value, value }, name(value)))
-    ) : (0, import_react46.createElement)("input", { ...props, className: "bt-bs-input", maxLength: 512 });
-    return (0, import_react46.createElement)(FieldRow, { label, control });
+      options2.map((value) => (0, import_react49.createElement)("option", { key: value, value }, name(value)))
+    ) : (0, import_react49.createElement)("input", { ...props, className: "bt-bs-input", maxLength: 512 });
+    return (0, import_react49.createElement)(FieldRow, { label, control });
   };
-  const toggle = (key, label, hint) => (0, import_react46.createElement)(FieldRow, { label, hint, control: (0, import_react46.createElement)("input", {
+  const toggle = (key, label, hint) => (0, import_react49.createElement)(FieldRow, { label, hint, control: (0, import_react49.createElement)("input", {
     type: "checkbox",
     "aria-label": label,
     checked: draft[key],
@@ -18400,7 +18785,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
       description: draft.description.trim()
     });
   };
-  return (0, import_react46.createElement)(
+  return (0, import_react49.createElement)(
     "form",
     { onSubmit: submit, onKeyDown: (event) => {
       if (event.key === "Escape" && !busy) {
@@ -18418,17 +18803,17 @@ function RuleEditor({ rule, busy, cancel, save }) {
     canReuse ? toggle("reusable", t("Allow project reuse"), t("Reuse requires the same resource, parameters, work, generation and device.")) : null,
     field("description", t("Description")),
     toggle("enabled", t("Rule active")),
-    (0, import_react46.createElement)(
+    (0, import_react49.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react46.createElement)("button", { type: "submit", className: "bt-send bt-soft bt-soft-sm", disabled: busy || !valid }, t("Save policy")),
-      (0, import_react46.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: cancel, disabled: busy }, t("Cancel"))
+      (0, import_react49.createElement)("button", { type: "submit", className: "bt-send bt-soft bt-soft-sm", disabled: busy || !valid }, t("Save policy")),
+      (0, import_react49.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: cancel, disabled: busy }, t("Cancel"))
     )
   );
 }
 function Confirmation({ label, confirm: confirm2, busy, submit }) {
-  const [pending, setPending] = (0, import_react46.useState)(false);
-  return (0, import_react46.createElement)("button", {
+  const [pending, setPending] = (0, import_react49.useState)(false);
+  return (0, import_react49.createElement)("button", {
     type: "button",
     className: `bt-soft bt-soft-sm${pending ? " bt-danger" : ""}`,
     disabled: busy,
@@ -18438,13 +18823,13 @@ function Confirmation({ label, confirm: confirm2, busy, submit }) {
 }
 function RuleRow({ rule, edit, busy, save }) {
   const hint = [scope(rule), rule.id, rule.description, rule.reusable ? t("Allow project reuse") : null].filter(Boolean).join(" · ");
-  return (0, import_react46.createElement)(FieldRow, { label: summary(rule), hint, control: (0, import_react46.createElement)(
+  return (0, import_react49.createElement)(FieldRow, { label: summary(rule), hint, control: (0, import_react49.createElement)(
     "div",
     { className: "bt-ps-actions" },
-    (0, import_react46.createElement)(StatusChip, { tone: rule.enabled ? tone(rule.decision) : "neutral" }, rule.enabled ? name(rule.decision) : t("Off")),
-    (0, import_react46.createElement)("span", { className: "bt-ps-hint" }, name(rule.risk)),
-    (0, import_react46.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: edit }, t("Edit")),
-    (0, import_react46.createElement)(Confirmation, {
+    (0, import_react49.createElement)(StatusChip, { tone: rule.enabled ? tone(rule.decision) : "neutral" }, rule.enabled ? name(rule.decision) : t("Off")),
+    (0, import_react49.createElement)("span", { className: "bt-ps-hint" }, name(rule.risk)),
+    (0, import_react49.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: edit }, t("Edit")),
+    (0, import_react49.createElement)(Confirmation, {
       label: t("Remove"),
       confirm: t("Confirm removal"),
       busy,
@@ -18465,38 +18850,38 @@ function ApprovalRow({ approval, busy, save }) {
     { label: t("Generation"), value: request.generation },
     { label: t("Parameter digest"), value: approval.parameterDigest, mono: true }
   ].filter((item) => item.value);
-  return (0, import_react46.createElement)(
+  return (0, import_react49.createElement)(
     "div",
     null,
-    (0, import_react46.createElement)(
+    (0, import_react49.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react46.createElement)("strong", null, summary(request)),
-      (0, import_react46.createElement)(StatusChip, { tone: stale ? "neutral" : tone(approval.decision ?? "confirm") }, stale ? t("Out of date") : name(status)),
-      approval.reusable ? (0, import_react46.createElement)(StatusChip, null, t("Project reuse")) : null
+      (0, import_react49.createElement)("strong", null, summary(request)),
+      (0, import_react49.createElement)(StatusChip, { tone: stale ? "neutral" : tone(approval.decision ?? "confirm") }, stale ? t("Out of date") : name(status)),
+      approval.reusable ? (0, import_react49.createElement)(StatusChip, null, t("Project reuse")) : null
     ),
-    (0, import_react46.createElement)(DetailList, { items }),
-    approval.reason === "high-risk-confirmation" ? (0, import_react46.createElement)("p", { className: "bt-ps-description" }, t("High-risk actions require approval every time.")) : null,
-    approval.reason === "mode-confirmation" ? (0, import_react46.createElement)("p", { className: "bt-ps-description" }, t("The current mode requires confirmation.")) : null,
-    approval.reason === "no-policy" ? (0, import_react46.createElement)("p", { className: "bt-ps-description" }, t("No rule grants this operation.")) : null,
-    rules.map((rule) => (0, import_react46.createElement)(
+    (0, import_react49.createElement)(DetailList, { items }),
+    approval.reason === "high-risk-confirmation" ? (0, import_react49.createElement)("p", { className: "bt-ps-description" }, t("High-risk actions require approval every time.")) : null,
+    approval.reason === "mode-confirmation" ? (0, import_react49.createElement)("p", { className: "bt-ps-description" }, t("The current mode requires confirmation.")) : null,
+    approval.reason === "no-policy" ? (0, import_react49.createElement)("p", { className: "bt-ps-description" }, t("No rule grants this operation.")) : null,
+    rules.map((rule) => (0, import_react49.createElement)(
       "div",
       { className: "bt-ps-hint", key: rule.id },
       [scope(rule), rule.id, summary(rule), rule.matched === false ? t("Outside allowed scope") : name(rule.decision)].join(" · ")
     )),
-    pending ? (0, import_react46.createElement)(
+    pending ? (0, import_react49.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react46.createElement)("button", { type: "button", className: "bt-send bt-soft bt-soft-sm", disabled: busy, onClick: () => decide(true) }, t("Approve once")),
-      approval.canReuse ? (0, import_react46.createElement)("button", {
+      (0, import_react49.createElement)("button", { type: "button", className: "bt-send bt-soft bt-soft-sm", disabled: busy, onClick: () => decide(true) }, t("Approve once")),
+      approval.canReuse ? (0, import_react49.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: busy,
         onClick: () => decide(true, true)
       }, t("Approve for this project")) : null,
-      (0, import_react46.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => decide(false) }, t("Decline"))
+      (0, import_react49.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => decide(false) }, t("Decline"))
     ) : null,
-    status === "approved" ? (0, import_react46.createElement)(Confirmation, {
+    status === "approved" ? (0, import_react49.createElement)(Confirmation, {
       label: t("Revoke approval"),
       confirm: t("Confirm revoke"),
       busy,
@@ -18522,37 +18907,37 @@ function ReceiptRow({ receipt, busy, save }) {
     { label: t("Job ID"), value: receipt.jobId },
     { label: t("Receipt digest"), value: externalReceipt?.digest, mono: true }
   ].filter((item) => item.value);
-  return (0, import_react46.createElement)(
+  return (0, import_react49.createElement)(
     "div",
     null,
-    (0, import_react46.createElement)(
+    (0, import_react49.createElement)(
       "details",
       { open: unresolved },
-      (0, import_react46.createElement)(
+      (0, import_react49.createElement)(
         "summary",
         null,
-        (0, import_react46.createElement)("strong", null, summary(request)),
+        (0, import_react49.createElement)("strong", null, summary(request)),
         receipt.targetId ? ` · ${receipt.targetId} ` : " ",
-        (0, import_react46.createElement)(
+        (0, import_react49.createElement)(
           StatusChip,
           { tone: unresolved ? "warn" : state === "applied" ? "success" : "neutral" },
           externalReceipt?.outcome === "cancelled" ? t("Cancelled") : name(state)
         ),
-        decision && (unresolved || decision === "stop") ? (0, import_react46.createElement)(StatusChip, { tone: decision === "stop" ? "danger" : "neutral" }, name(decision)) : null
+        decision && (unresolved || decision === "stop") ? (0, import_react49.createElement)(StatusChip, { tone: decision === "stop" ? "danger" : "neutral" }, name(decision)) : null
       ),
-      (0, import_react46.createElement)(DetailList, { items })
+      (0, import_react49.createElement)(DetailList, { items })
     ),
-    unresolved && decision !== "stop" ? (0, import_react46.createElement)(
+    unresolved && decision !== "stop" ? (0, import_react49.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react46.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => decide("recheck") }, t("Check again")),
-      decision !== "hold" ? (0, import_react46.createElement)("button", {
+      (0, import_react49.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => decide("recheck") }, t("Check again")),
+      decision !== "hold" ? (0, import_react49.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: busy,
         onClick: () => decide("hold")
       }, t("Keep paused")) : null,
-      (0, import_react46.createElement)(Confirmation, {
+      (0, import_react49.createElement)(Confirmation, {
         label: receipt.ticketId ? t("Stop work") : t("Stop"),
         confirm: t("Confirm stop"),
         busy,
@@ -18562,13 +18947,13 @@ function ReceiptRow({ receipt, busy, save }) {
   );
 }
 function PolicySettings({ instanceId, call: call2 }) {
-  const [data, setData] = (0, import_react46.useState)(null);
-  const [editor, setEditor] = (0, import_react46.useState)(null);
-  const [busy, setBusy] = (0, import_react46.useState)(false);
-  const [error, setError] = (0, import_react46.useState)(null);
-  const [refresh, setRefresh] = (0, import_react46.useState)(0);
-  const command = (0, import_react46.useRef)(null);
-  (0, import_react46.useEffect)(() => {
+  const [data, setData] = (0, import_react49.useState)(null);
+  const [editor, setEditor] = (0, import_react49.useState)(null);
+  const [busy, setBusy] = (0, import_react49.useState)(false);
+  const [error, setError] = (0, import_react49.useState)(null);
+  const [refresh, setRefresh] = (0, import_react49.useState)(0);
+  const command = (0, import_react49.useRef)(null);
+  (0, import_react49.useEffect)(() => {
     let active = true;
     setData(null);
     setError(null);
@@ -18601,55 +18986,55 @@ function PolicySettings({ instanceId, call: call2 }) {
       setBusy(false);
     }
   };
-  const retry = (0, import_react46.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: reload }, t("Reload"));
-  const notice = error ? (0, import_react46.createElement)(InlineNotice, { tone: "danger", action: retry }, hostText(error.message ?? String(error))) : null;
-  if (!data) return notice ?? (0, import_react46.createElement)(InlineNotice, { tone: "neutral" }, t("Loading…"));
+  const retry = (0, import_react49.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: reload }, t("Reload"));
+  const notice = error ? (0, import_react49.createElement)(InlineNotice, { tone: "danger", action: retry }, hostText(error.message ?? String(error))) : null;
+  if (!data) return notice ?? (0, import_react49.createElement)(InlineNotice, { tone: "neutral" }, t("Loading…"));
   const approvals = data.approvals ?? [];
   const receipts = data.receipts ?? [];
-  return (0, import_react46.createElement)(
+  return (0, import_react49.createElement)(
     "div",
     { className: "bt-ps-content bt-operation-policy" },
     notice,
-    receipts.length ? (0, import_react46.createElement)(
+    receipts.length ? (0, import_react49.createElement)(
       SectionCard,
       { title: t("Operation receipts") },
-      receipts.map((receipt) => (0, import_react46.createElement)(ReceiptRow, { key: receipt.operationId, receipt, busy: busy || !!editor, save }))
+      receipts.map((receipt) => (0, import_react49.createElement)(ReceiptRow, { key: receipt.operationId, receipt, busy: busy || !!editor, save }))
     ) : null,
-    (0, import_react46.createElement)(
+    (0, import_react49.createElement)(
       SectionCard,
       { title: t("Operation requests"), description: t("Review the operation and its rules. After approval, retry the same operation to apply the decision.") },
-      approvals.length ? approvals.map((approval) => (0, import_react46.createElement)(ApprovalRow, { key: approval.id, approval, busy: busy || !!editor, save })) : (0, import_react46.createElement)(EmptyState, { title: t("No operation requests.") }),
+      approvals.length ? approvals.map((approval) => (0, import_react49.createElement)(ApprovalRow, { key: approval.id, approval, busy: busy || !!editor, save })) : (0, import_react49.createElement)(EmptyState, { title: t("No operation requests.") }),
       !editor && !error ? retry : null
     ),
-    (0, import_react46.createElement)(
+    (0, import_react49.createElement)(
       SectionCard,
       {
         title: t("Operation policies"),
         description: t("Global, Workspace, Project, Work and Operation rules apply together. Each level can narrow access. A denial takes priority over confirmation and permission.")
       },
-      (0, import_react46.createElement)("p", { className: "bt-ps-description" }, t("For Worker tools, use environment as the capability, the environment ID as the resource and read, write, test, command, shell, push or commit as the action.")),
-      (0, import_react46.createElement)("p", { className: "bt-ps-description" }, t("For GitHub comments, use github as the capability, owner/repo as the resource and comment as the action.")),
-      (0, import_react46.createElement)("p", { className: "bt-ps-description" }, t("Comments and pushes require a first confirmation. Only an exact project rule can allow reuse. High-risk actions require approval every time.")),
-      levels3.flatMap((level) => data.policies.filter((rule) => rule.level === level).map((rule) => (0, import_react46.createElement)(RuleRow, {
+      (0, import_react49.createElement)("p", { className: "bt-ps-description" }, t("For Worker tools, use environment as the capability, the environment ID as the resource and read, write, test, command, shell, push or commit as the action.")),
+      (0, import_react49.createElement)("p", { className: "bt-ps-description" }, t("For GitHub comments, use github as the capability, owner/repo as the resource and comment as the action.")),
+      (0, import_react49.createElement)("p", { className: "bt-ps-description" }, t("Comments and pushes require a first confirmation. Only an exact project rule can allow reuse. High-risk actions require approval every time.")),
+      levels3.flatMap((level) => data.policies.filter((rule) => rule.level === level).map((rule) => (0, import_react49.createElement)(RuleRow, {
         key: rule.id,
         rule,
         busy: busy || !!editor,
         edit: () => setEditor(rule),
         save
       }))),
-      editor ? (0, import_react46.createElement)(RuleEditor, { rule: editor, busy, save, cancel: () => {
+      editor ? (0, import_react49.createElement)(RuleEditor, { rule: editor, busy, save, cancel: () => {
         setEditor(null);
         setError(null);
-      } }) : (0, import_react46.createElement)("button", { type: "button", className: "bt-send bt-soft bt-soft-sm", disabled: busy, onClick: () => setEditor(blank3) }, t("Add policy"))
+      } }) : (0, import_react49.createElement)("button", { type: "button", className: "bt-send bt-soft bt-soft-sm", disabled: busy, onClick: () => setEditor(blank3) }, t("Add policy"))
     )
   );
 }
 function OperationPolicySettings({ binding, call: call2 }) {
-  return (0, import_react46.createElement)(PolicySettings, { key: binding.instanceId, instanceId: binding.instanceId, call: call2 });
+  return (0, import_react49.createElement)(PolicySettings, { key: binding.instanceId, instanceId: binding.instanceId, call: call2 });
 }
 
 // src/client/connector-settings.js
-var import_react47 = require("react");
+var import_react50 = require("react");
 var connectorNames = { github: "GitHub", feishu: "Feishu" };
 var connectorStates = {
   "not-configured": "Not configured",
@@ -18687,7 +19072,7 @@ function failureMessage(failure) {
   return t(oauthStates[failure?.code] ?? "Could not finish the request. Check the Host connection and try again.");
 }
 function Action({ label, action, disabled, submit = false, danger = false }) {
-  return (0, import_react47.createElement)("button", {
+  return (0, import_react50.createElement)("button", {
     type: submit ? "submit" : "button",
     className: `bt-soft${danger ? " bt-bs-danger" : ""}`,
     disabled,
@@ -18697,10 +19082,10 @@ function Action({ label, action, disabled, submit = false, danger = false }) {
   }, t(label));
 }
 function Field({ label, hint, value, update, type = "text", required, disabled, maxLength, autoComplete, min, max }) {
-  return (0, import_react47.createElement)(FieldRow, {
+  return (0, import_react50.createElement)(FieldRow, {
     label: t(label),
     hint: hint ? t(hint) : void 0,
-    control: (0, import_react47.createElement)("input", {
+    control: (0, import_react50.createElement)("input", {
       className: "bt-bs-input",
       type,
       value,
@@ -18715,16 +19100,16 @@ function Field({ label, hint, value, update, type = "text", required, disabled, 
   });
 }
 function selectControl(value, onChange, options2, disabled) {
-  return (0, import_react47.createElement)(
+  return (0, import_react50.createElement)(
     "select",
     { className: "bt-bs-input", value, disabled, onChange: (event) => onChange(event.target.value) },
-    options2.map(([id, label]) => (0, import_react47.createElement)("option", { key: id, value: id }, label))
+    options2.map(([id, label]) => (0, import_react50.createElement)("option", { key: id, value: id }, label))
   );
 }
 function SourceConnectionControl({ provider, instanceId, call: call2, run: run2, locked }) {
-  const [status, setStatus] = (0, import_react47.useState)(null);
-  const [readFailed, setReadFailed] = (0, import_react47.useState)(false);
-  (0, import_react47.useEffect)(() => {
+  const [status, setStatus] = (0, import_react50.useState)(null);
+  const [readFailed, setReadFailed] = (0, import_react50.useState)(false);
+  (0, import_react50.useEffect)(() => {
     const controller = new AbortController();
     const refresh = async () => {
       try {
@@ -18746,29 +19131,29 @@ function SourceConnectionControl({ provider, instanceId, call: call2, run: run2,
       clearInterval(timer);
     };
   }, [provider, instanceId, call2]);
-  if (readFailed) return (0, import_react47.createElement)(InlineNotice, { tone: "danger" }, t("Could not read source status."));
+  if (readFailed) return (0, import_react50.createElement)(InlineNotice, { tone: "danger" }, t("Could not read source status."));
   if (!status?.configured) return null;
   const running = status.state === "polling" || status.state === "setup";
   const label = { polling: "Receiving messages", setup: "Connecting", stopped: "Stopped", failed: "Needs attention" }[status.state] ?? "Idle";
   const toggle = () => run2(async () => setStatus(await call2(`${provider}-${running ? "stop" : "start"}`, { instanceId })));
-  return (0, import_react47.createElement)(FieldRow, {
+  return (0, import_react50.createElement)(FieldRow, {
     label: t("Source status"),
     hint: status.lastError ? failureMessage({ code: status.lastError }) : null,
-    control: (0, import_react47.createElement)(
+    control: (0, import_react50.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react47.createElement)(StatusChip, { tone: running ? "success" : status.lastError ? "warn" : "neutral" }, t(label)),
-      (0, import_react47.createElement)(Action, { label: running ? "Stop source" : "Start source", disabled: locked, action: toggle })
+      (0, import_react50.createElement)(StatusChip, { tone: running ? "success" : status.lastError ? "warn" : "neutral" }, t(label)),
+      (0, import_react50.createElement)(Action, { label: running ? "Stop source" : "Start source", disabled: locked, action: toggle })
     )
   });
 }
 function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login, run: run2, invoke, reload, setLogin, credentialImportBridge, call: call2, instanceId }) {
-  const [editing, setEditing] = (0, import_react47.useState)(false);
-  const [clientId, setClientId] = (0, import_react47.useState)("");
-  const [clientSecret, setClientSecret] = (0, import_react47.useState)("");
-  const [repositoryAccess, setRepositoryAccess] = (0, import_react47.useState)("public");
-  const [batch, setBatch] = (0, import_react47.useState)(null);
-  const [selected, setSelected] = (0, import_react47.useState)("");
+  const [editing, setEditing] = (0, import_react50.useState)(false);
+  const [clientId, setClientId] = (0, import_react50.useState)("");
+  const [clientSecret, setClientSecret] = (0, import_react50.useState)("");
+  const [repositoryAccess, setRepositoryAccess] = (0, import_react50.useState)("public");
+  const [batch, setBatch] = (0, import_react50.useState)(null);
+  const [selected, setSelected] = (0, import_react50.useState)("");
   const trustedLink = login?.provider === provider && login.openUrl && /^http:\/\/127\.0\.0\.1:\d{1,5}\/superagent\/oauth\/open\/[\da-f-]{36}$/u.test(login.openUrl) ? login.openUrl : null;
   const start = () => run2(async () => setLogin(await invoke("connector-auth", { action: "start", provider })));
   const cancel = () => run2(async () => setLogin(await invoke("connector-auth", { action: "cancel", provider, loginId: login.loginId })));
@@ -18826,46 +19211,46 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
   });
   const authorizing = login?.state === "pending";
   const disabled = locked || authorizing;
-  return (0, import_react47.createElement)(
+  return (0, import_react50.createElement)(
     SectionCard,
     { title: connectorNames[provider] },
-    (0, import_react47.createElement)(FieldRow, { label: t("Connection status"), control: (0, import_react47.createElement)(
+    (0, import_react50.createElement)(FieldRow, { label: t("Connection status"), control: (0, import_react50.createElement)(
       StatusChip,
       { tone: item.state === "authorized" ? "success" : item.state === "expired" ? "warn" : "neutral" },
       t(connectorStates[item.state] ?? "Unavailable")
     ) }),
-    item.repository ? (0, import_react47.createElement)(FieldRow, {
+    item.repository ? (0, import_react50.createElement)(FieldRow, {
       label: t("GitHub source repository"),
       hint: item.repository,
-      control: (0, import_react47.createElement)(StatusChip, null, t(item.repositoryAccess === "private" ? "Private repository access" : "Public repository access"))
+      control: (0, import_react50.createElement)(StatusChip, null, t(item.repositoryAccess === "private" ? "Private repository access" : "Public repository access"))
     }) : null,
-    item.sourceConfigured && !readOnly ? (0, import_react47.createElement)(SourceConnectionControl, { provider, instanceId, call: call2, run: run2, locked }) : null,
-    item.redirectUri ? (0, import_react47.createElement)(FieldRow, {
+    item.sourceConfigured && !readOnly ? (0, import_react50.createElement)(SourceConnectionControl, { provider, instanceId, call: call2, run: run2, locked }) : null,
+    item.redirectUri ? (0, import_react50.createElement)(FieldRow, {
       label: t("OAuth callback URL"),
       hint: t("Register this URL with your OAuth app."),
-      control: (0, import_react47.createElement)("code", null, item.redirectUri)
+      control: (0, import_react50.createElement)("code", null, item.redirectUri)
     }) : null,
-    (0, import_react47.createElement)(FieldRow, {
+    (0, import_react50.createElement)(FieldRow, {
       label: t("OAuth app"),
       hint: item.clientId || t("Set up a provider OAuth app to authorize this connection."),
-      control: (0, import_react47.createElement)(
+      control: (0, import_react50.createElement)(
         "div",
         { className: "bt-ps-actions" },
-        (0, import_react47.createElement)(Action, { label: editing ? "Close" : "Configure OAuth", disabled: disabled || !canStore, action: () => {
+        (0, import_react50.createElement)(Action, { label: editing ? "Close" : "Configure OAuth", disabled: disabled || !canStore, action: () => {
           setClientId(item.clientId ?? "");
           setClientSecret("");
           setRepositoryAccess(item.repositoryAccess ?? "public");
           setEditing(!editing);
         } }),
-        (0, import_react47.createElement)(Action, { label: "Authorize", action: start, disabled: disabled || !canStore || !item.hasClientSecret }),
-        item.authorization ? (0, import_react47.createElement)(Action, { label: "Disconnect", action: disconnect, disabled: disabled || !canStore, danger: true }) : null
+        (0, import_react50.createElement)(Action, { label: "Authorize", action: start, disabled: disabled || !canStore || !item.hasClientSecret }),
+        item.authorization ? (0, import_react50.createElement)(Action, { label: "Disconnect", action: disconnect, disabled: disabled || !canStore, danger: true }) : null
       )
     }),
-    editing ? (0, import_react47.createElement)(
+    editing ? (0, import_react50.createElement)(
       "form",
       { onSubmit: save, "aria-label": t("{provider} OAuth app", { provider: connectorNames[provider] }) },
-      (0, import_react47.createElement)(Field, { label: "OAuth client ID", value: clientId, update: setClientId, required: true, maxLength: 160, disabled }),
-      (0, import_react47.createElement)(Field, {
+      (0, import_react50.createElement)(Field, { label: "OAuth client ID", value: clientId, update: setClientId, required: true, maxLength: 160, disabled }),
+      (0, import_react50.createElement)(Field, {
         label: "OAuth client secret",
         value: clientSecret,
         update: setClientSecret,
@@ -18876,37 +19261,37 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
         maxLength: 4096,
         disabled
       }),
-      item.repository ? (0, import_react47.createElement)(FieldRow, {
+      item.repository ? (0, import_react50.createElement)(FieldRow, {
         label: t("GitHub repository permissions"),
         hint: repositoryAccess === "private" ? t("GitHub grants the OAuth app access to your private repositories. This Host uses the configured repository.") : null,
         control: selectControl(repositoryAccess, setRepositoryAccess, [["public", t("Public repositories")], ["private", t("Private repositories")]], disabled)
       }) : null,
-      (0, import_react47.createElement)(FieldRow, { label: t("Save OAuth settings"), control: (0, import_react47.createElement)(Action, { label: "Save", submit: true, disabled }) })
+      (0, import_react50.createElement)(FieldRow, { label: t("Save OAuth settings"), control: (0, import_react50.createElement)(Action, { label: "Save", submit: true, disabled }) })
     ) : null,
-    authorizing && login.provider === provider ? (0, import_react47.createElement)(InlineNotice, { title: t("Authorization pending"), action: [
-      trustedLink ? (0, import_react47.createElement)(
+    authorizing && login.provider === provider ? (0, import_react50.createElement)(InlineNotice, { title: t("Authorization pending"), action: [
+      trustedLink ? (0, import_react50.createElement)(
         "a",
         { href: trustedLink, target: "_blank", rel: "noreferrer", className: "bt-soft", key: "open" },
         t("Open provider authorization")
       ) : null,
-      (0, import_react47.createElement)(Action, { key: "cancel", label: "Cancel", action: cancel, disabled: locked })
+      (0, import_react50.createElement)(Action, { key: "cancel", label: "Cancel", action: cancel, disabled: locked })
     ] }, t("Complete authorization in the browser on this Host.")) : null,
-    (0, import_react47.createElement)(FieldRow, {
+    (0, import_react50.createElement)(FieldRow, {
       label: t("Import a credential"),
       hint: t(canImport && credentialImportBridge ? "Choose a token from a credential export." : "Import is available in the desktop app."),
-      control: (0, import_react47.createElement)(Action, { label: "Choose export", action: pick, disabled: disabled || !canImport || !credentialImportBridge })
+      control: (0, import_react50.createElement)(Action, { label: "Choose export", action: pick, disabled: disabled || !canImport || !credentialImportBridge })
     }),
-    batch ? (0, import_react47.createElement)(FieldRow, { label: t("Exported token"), control: (0, import_react47.createElement)(
+    batch ? (0, import_react50.createElement)(FieldRow, { label: t("Exported token"), control: (0, import_react50.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react47.createElement)(
+      (0, import_react50.createElement)(
         "label",
         null,
-        (0, import_react47.createElement)("span", { className: "bt-ps-description" }, t("Exported token")),
+        (0, import_react50.createElement)("span", { className: "bt-ps-description" }, t("Exported token")),
         selectControl(selected, setSelected, batch.entries.map((entry) => [entry.id, entry.label]), disabled)
       ),
-      (0, import_react47.createElement)(Action, { label: "Verify and import", action: importSelected, disabled }),
-      (0, import_react47.createElement)(Action, { label: "Cancel", action: closeImport, disabled })
+      (0, import_react50.createElement)(Action, { label: "Verify and import", action: importSelected, disabled }),
+      (0, import_react50.createElement)(Action, { label: "Cancel", action: closeImport, disabled })
     ) }) : null
   );
 }
@@ -18924,10 +19309,10 @@ function draftAccount(account) {
   };
 }
 function AccountForm({ account, run: run2, invoke, reload, close, disabled }) {
-  const [draft, setDraft] = (0, import_react47.useState)(() => draftAccount(account));
-  const [confirm2, setConfirm] = (0, import_react47.useState)(false);
+  const [draft, setDraft] = (0, import_react50.useState)(() => draftAccount(account));
+  const [confirm2, setConfirm] = (0, import_react50.useState)(false);
   const change = (name2, value) => setDraft((current) => ({ ...current, [name2]: value }));
-  const field = (name2, label, extras = {}) => (0, import_react47.createElement)(Field, {
+  const field = (name2, label, extras = {}) => (0, import_react50.createElement)(Field, {
     key: name2,
     label,
     value: draft[name2],
@@ -18964,10 +19349,10 @@ function AccountForm({ account, run: run2, invoke, reload, close, disabled }) {
     close();
     await reload();
   }, "Mailbox removed.");
-  return (0, import_react47.createElement)(
+  return (0, import_react50.createElement)(
     SectionCard,
     { title: t(account ? "Edit mailbox" : "Add mailbox") },
-    (0, import_react47.createElement)(
+    (0, import_react50.createElement)(
       "form",
       { onSubmit: save, "aria-label": t(account ? "Edit mailbox" : "Add mailbox") },
       field("label", "Mailbox name", { maxLength: 100 }),
@@ -18977,7 +19362,7 @@ function AccountForm({ account, run: run2, invoke, reload, close, disabled }) {
       field("incomingPort", "IMAP over TLS port", { type: "number", min: 1, max: 65535 }),
       field("outgoingHost", "SMTP hostname", { maxLength: 253 }),
       field("outgoingPort", "SMTP port", { type: "number", min: 1, max: 65535 }),
-      (0, import_react47.createElement)(FieldRow, { label: t("SMTP security"), control: selectControl(draft.security, (value) => {
+      (0, import_react50.createElement)(FieldRow, { label: t("SMTP security"), control: selectControl(draft.security, (value) => {
         change("security", value);
         if (draft.outgoingPort === "465" || draft.outgoingPort === "587") change("outgoingPort", value === "tls" ? "465" : "587");
       }, [["tls", "TLS"], ["starttls", "STARTTLS"]], disabled) }),
@@ -18988,12 +19373,12 @@ function AccountForm({ account, run: run2, invoke, reload, close, disabled }) {
         required: !account,
         hint: account ? "Enter the password again when changing server settings." : void 0
       }),
-      (0, import_react47.createElement)(FieldRow, { label: t("Mailbox settings"), control: (0, import_react47.createElement)(
+      (0, import_react50.createElement)(FieldRow, { label: t("Mailbox settings"), control: (0, import_react50.createElement)(
         "div",
         { className: "bt-ps-actions" },
-        (0, import_react47.createElement)(Action, { label: "Save", submit: true, disabled }),
-        (0, import_react47.createElement)(Action, { label: "Cancel", action: close, disabled }),
-        account ? (0, import_react47.createElement)(Action, {
+        (0, import_react50.createElement)(Action, { label: "Save", submit: true, disabled }),
+        (0, import_react50.createElement)(Action, { label: "Cancel", action: close, disabled }),
+        account ? (0, import_react50.createElement)(Action, {
           label: confirm2 ? "Confirm mailbox removal" : "Remove mailbox",
           action: confirm2 ? remove : () => setConfirm(true),
           danger: true,
@@ -19004,32 +19389,32 @@ function AccountForm({ account, run: run2, invoke, reload, close, disabled }) {
   );
 }
 function RuleForm({ rule, accountId, save, remove, editing, disabled, close }) {
-  const [label, setLabel] = (0, import_react47.useState)(rule?.label ?? "");
-  const [sender, setSender] = (0, import_react47.useState)(rule?.sender ?? "");
-  const [subjectContains, setSubject] = (0, import_react47.useState)(rule?.subjectContains ?? "");
-  const [enabled, setEnabled] = (0, import_react47.useState)(rule?.enabled ?? true);
-  const [confirmRemoval, setConfirmRemoval] = (0, import_react47.useState)(false);
-  return (0, import_react47.createElement)(
+  const [label, setLabel] = (0, import_react50.useState)(rule?.label ?? "");
+  const [sender, setSender] = (0, import_react50.useState)(rule?.sender ?? "");
+  const [subjectContains, setSubject] = (0, import_react50.useState)(rule?.subjectContains ?? "");
+  const [enabled, setEnabled] = (0, import_react50.useState)(rule?.enabled ?? true);
+  const [confirmRemoval, setConfirmRemoval] = (0, import_react50.useState)(false);
+  return (0, import_react50.createElement)(
     "form",
     { "aria-label": t(editing ? "Edit mailbox rule" : "Add mailbox rule"), onSubmit: (event) => {
       event.preventDefault();
       void save(accountId, rule, { label, sender, subjectContains, enabled });
     } },
-    (0, import_react47.createElement)(Field, { label: "Rule name", value: label, update: setLabel, required: true, maxLength: 100, disabled }),
-    (0, import_react47.createElement)(Field, { label: "Sender address", value: sender, update: setSender, type: "email", maxLength: 254, disabled }),
-    (0, import_react47.createElement)(Field, { label: "Subject contains", value: subjectContains, update: setSubject, maxLength: 200, disabled }),
-    (0, import_react47.createElement)(FieldRow, { label: t("Rule active"), control: (0, import_react47.createElement)("input", {
+    (0, import_react50.createElement)(Field, { label: "Rule name", value: label, update: setLabel, required: true, maxLength: 100, disabled }),
+    (0, import_react50.createElement)(Field, { label: "Sender address", value: sender, update: setSender, type: "email", maxLength: 254, disabled }),
+    (0, import_react50.createElement)(Field, { label: "Subject contains", value: subjectContains, update: setSubject, maxLength: 200, disabled }),
+    (0, import_react50.createElement)(FieldRow, { label: t("Rule active"), control: (0, import_react50.createElement)("input", {
       type: "checkbox",
       checked: enabled,
       disabled,
       onChange: (event) => setEnabled(event.target.checked)
     }) }),
-    (0, import_react47.createElement)(FieldRow, { label: t("Rule settings"), control: (0, import_react47.createElement)(
+    (0, import_react50.createElement)(FieldRow, { label: t("Rule settings"), control: (0, import_react50.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react47.createElement)(Action, { label: "Save rule", submit: true, disabled: disabled || !(sender.trim() || subjectContains.trim()) }),
-      (0, import_react47.createElement)(Action, { label: "Cancel", action: close, disabled }),
-      editing ? (0, import_react47.createElement)(Action, {
+      (0, import_react50.createElement)(Action, { label: "Save rule", submit: true, disabled: disabled || !(sender.trim() || subjectContains.trim()) }),
+      (0, import_react50.createElement)(Action, { label: "Cancel", action: close, disabled }),
+      editing ? (0, import_react50.createElement)(Action, {
         label: confirmRemoval ? "Confirm rule removal" : "Remove rule",
         action: confirmRemoval ? () => remove(accountId, rule) : () => setConfirmRemoval(true),
         disabled,
@@ -19039,17 +19424,17 @@ function RuleForm({ rule, accountId, save, remove, editing, disabled, close }) {
   );
 }
 function ReplyForm({ item, send, close, disabled }) {
-  const [text, setText] = (0, import_react47.useState)("");
-  const [confirm2, setConfirm] = (0, import_react47.useState)(false);
-  return (0, import_react47.createElement)(
+  const [text, setText] = (0, import_react50.useState)("");
+  const [confirm2, setConfirm] = (0, import_react50.useState)(false);
+  return (0, import_react50.createElement)(
     "form",
     { "aria-label": t("Reply to message"), onSubmit: (event) => {
       event.preventDefault();
       if (confirm2) void send(text);
       else setConfirm(true);
     } },
-    (0, import_react47.createElement)(FieldRow, { label: t("Reply recipient"), control: (0, import_react47.createElement)("strong", null, item.replyTo) }),
-    (0, import_react47.createElement)(FieldRow, { label: t("Reply text"), layout: "stack", control: (0, import_react47.createElement)("textarea", {
+    (0, import_react50.createElement)(FieldRow, { label: t("Reply recipient"), control: (0, import_react50.createElement)("strong", null, item.replyTo) }),
+    (0, import_react50.createElement)(FieldRow, { label: t("Reply text"), layout: "stack", control: (0, import_react50.createElement)("textarea", {
       className: "bt-bs-input",
       rows: 4,
       required: true,
@@ -19061,25 +19446,25 @@ function ReplyForm({ item, send, close, disabled }) {
         setConfirm(false);
       }
     }) }),
-    (0, import_react47.createElement)(FieldRow, { label: t("Mail reply"), control: (0, import_react47.createElement)(
+    (0, import_react50.createElement)(FieldRow, { label: t("Mail reply"), control: (0, import_react50.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react47.createElement)(Action, { label: confirm2 ? "Confirm send reply" : "Review reply", submit: true, disabled: disabled || !text.trim() }),
-      (0, import_react47.createElement)(Action, { label: "Cancel", action: close, disabled })
+      (0, import_react50.createElement)(Action, { label: confirm2 ? "Confirm send reply" : "Review reply", submit: true, disabled: disabled || !text.trim() }),
+      (0, import_react50.createElement)(Action, { label: "Cancel", action: close, disabled })
     ) })
   );
 }
 function MailboxSettings({ state, invoke, run: run2, locked, reload }) {
-  const [selected, setSelected] = (0, import_react47.useState)(null);
-  const [editor, setEditor] = (0, import_react47.useState)(null);
-  const [rules, setRules] = (0, import_react47.useState)(null);
-  const [ruleEditor, setRuleEditor] = (0, import_react47.useState)(null);
-  const [messages, setMessages] = (0, import_react47.useState)(null);
-  const [reply, setReply] = (0, import_react47.useState)(null);
+  const [selected, setSelected] = (0, import_react50.useState)(null);
+  const [editor, setEditor] = (0, import_react50.useState)(null);
+  const [rules, setRules] = (0, import_react50.useState)(null);
+  const [ruleEditor, setRuleEditor] = (0, import_react50.useState)(null);
+  const [messages, setMessages] = (0, import_react50.useState)(null);
+  const [reply, setReply] = (0, import_react50.useState)(null);
   const account = state.items.find((item) => item.id === selected) ?? state.items[0] ?? null;
   const readOnly = Boolean(state.readOnly);
   const refreshRules = async (accountId) => setRules((await invoke("mailbox-rule", { action: "list", accountId })).items);
-  (0, import_react47.useEffect)(() => {
+  (0, import_react50.useEffect)(() => {
     const controller = new AbortController();
     setRules(null);
     setMessages(null);
@@ -19130,25 +19515,25 @@ function MailboxSettings({ state, invoke, run: run2, locked, reload }) {
     setMessages((current) => current.map((item) => item.key === reply.key ? { ...item, canReply: false } : item));
     setReply(null);
   }, "Reply sent.");
-  return (0, import_react47.createElement)(
+  return (0, import_react50.createElement)(
     "div",
     { className: "bt-ps-content" },
-    (0, import_react47.createElement)(
+    (0, import_react50.createElement)(
       SectionCard,
       { title: t("Mailbox accounts") },
-      account ? (0, import_react47.createElement)(FieldRow, {
+      account ? (0, import_react50.createElement)(FieldRow, {
         label: t("Mailbox account"),
         control: selectControl(account.id, setSelected, state.items.map((item) => [item.id, item.email ? `${item.label} · ${item.email}` : item.label]), locked)
-      }) : (0, import_react47.createElement)(EmptyState, { title: t("No mailbox accounts"), detail: t("Add an account with TLS-enabled IMAP and SMTP servers.") }),
-      (0, import_react47.createElement)(FieldRow, { label: t("Manage mailboxes"), control: (0, import_react47.createElement)(
+      }) : (0, import_react50.createElement)(EmptyState, { title: t("No mailbox accounts"), detail: t("Add an account with TLS-enabled IMAP and SMTP servers.") }),
+      (0, import_react50.createElement)(FieldRow, { label: t("Manage mailboxes"), control: (0, import_react50.createElement)(
         "div",
         { className: "bt-ps-actions" },
-        (0, import_react47.createElement)(Action, { label: "Add mailbox", action: () => setEditor("new"), disabled: locked || !state.canStoreCredentials }),
-        account ? (0, import_react47.createElement)(Action, { label: "Edit mailbox", action: () => setEditor(account.id), disabled: locked || !state.canStoreCredentials }) : null,
-        account ? (0, import_react47.createElement)(Action, { label: "Check connection", action: check, disabled: locked || !state.canStoreCredentials }) : null
+        (0, import_react50.createElement)(Action, { label: "Add mailbox", action: () => setEditor("new"), disabled: locked || !state.canStoreCredentials }),
+        account ? (0, import_react50.createElement)(Action, { label: "Edit mailbox", action: () => setEditor(account.id), disabled: locked || !state.canStoreCredentials }) : null,
+        account ? (0, import_react50.createElement)(Action, { label: "Check connection", action: check, disabled: locked || !state.canStoreCredentials }) : null
       ) })
     ),
-    editor ? (0, import_react47.createElement)(AccountForm, {
+    editor ? (0, import_react50.createElement)(AccountForm, {
       key: editor,
       account: state.items.find((item) => item.id === editor),
       run: run2,
@@ -19158,24 +19543,24 @@ function MailboxSettings({ state, invoke, run: run2, locked, reload }) {
       close: () => setEditor(null),
       disabled: locked
     }) : null,
-    account ? (0, import_react47.createElement)(
+    account ? (0, import_react50.createElement)(
       SectionCard,
       { title: t("Mailbox rules"), description: t("Rules label incoming messages by sender or subject.") },
-      rules === false ? (0, import_react47.createElement)(
+      rules === false ? (0, import_react50.createElement)(
         InlineNotice,
-        { tone: "danger", action: (0, import_react47.createElement)(Action, { label: "Retry", action: () => run2(() => refreshRules(account.id)), disabled: locked }) },
+        { tone: "danger", action: (0, import_react50.createElement)(Action, { label: "Retry", action: () => run2(() => refreshRules(account.id)), disabled: locked }) },
         t("Could not read mailbox rules.")
-      ) : rules === null ? (0, import_react47.createElement)("p", { role: "status" }, t("Loading mailbox rules…")) : rules.length ? rules.map((rule) => (0, import_react47.createElement)(FieldRow, {
+      ) : rules === null ? (0, import_react50.createElement)("p", { role: "status" }, t("Loading mailbox rules…")) : rules.length ? rules.map((rule) => (0, import_react50.createElement)(FieldRow, {
         key: rule.id,
         label: rule.label,
         hint: [rule.sender, rule.subjectContains].filter(Boolean).join(" · "),
-        control: (0, import_react47.createElement)("div", { className: "bt-ps-actions" }, (0, import_react47.createElement)(
+        control: (0, import_react50.createElement)("div", { className: "bt-ps-actions" }, (0, import_react50.createElement)(
           StatusChip,
           { tone: rule.enabled ? "success" : "neutral" },
           t(rule.enabled ? "Enabled" : "Disabled")
-        ), !readOnly ? (0, import_react47.createElement)(Action, { label: "Edit rule", action: () => setRuleEditor(rule.id), disabled: locked }) : null)
-      })) : (0, import_react47.createElement)(EmptyState, { title: t("No mailbox rules") }),
-      ruleEditor ? (0, import_react47.createElement)(RuleForm, {
+        ), !readOnly ? (0, import_react50.createElement)(Action, { label: "Edit rule", action: () => setRuleEditor(rule.id), disabled: locked }) : null)
+      })) : (0, import_react50.createElement)(EmptyState, { title: t("No mailbox rules") }),
+      ruleEditor ? (0, import_react50.createElement)(RuleForm, {
         key: ruleEditor,
         rule: (rules || []).find((rule) => rule.id === ruleEditor),
         editing: ruleEditor !== "new",
@@ -19184,40 +19569,40 @@ function MailboxSettings({ state, invoke, run: run2, locked, reload }) {
         remove: removeRule,
         disabled: locked,
         close: () => setRuleEditor(null)
-      }) : !readOnly ? (0, import_react47.createElement)(Action, { label: "Add mailbox rule", action: () => setRuleEditor("new"), disabled: locked }) : null
+      }) : !readOnly ? (0, import_react50.createElement)(Action, { label: "Add mailbox rule", action: () => setRuleEditor("new"), disabled: locked }) : null
     ) : null,
-    account && !readOnly ? (0, import_react47.createElement)(
+    account && !readOnly ? (0, import_react50.createElement)(
       SectionCard,
       { title: t("Inbox") },
-      (0, import_react47.createElement)(FieldRow, { label: t("Latest messages"), control: (0, import_react47.createElement)(Action, { label: "Refresh inbox", action: read, disabled: locked }) }),
-      messages === null ? null : messages.length ? messages.map((item) => (0, import_react47.createElement)(
+      (0, import_react50.createElement)(FieldRow, { label: t("Latest messages"), control: (0, import_react50.createElement)(Action, { label: "Refresh inbox", action: read, disabled: locked }) }),
+      messages === null ? null : messages.length ? messages.map((item) => (0, import_react50.createElement)(
         "div",
         { key: item.key },
-        (0, import_react47.createElement)(FieldRow, {
+        (0, import_react50.createElement)(FieldRow, {
           label: item.subject || t("No subject"),
           hint: [item.from, item.receivedAt ? new Date(item.receivedAt).toLocaleString() : null].filter(Boolean).join(" · "),
-          control: (0, import_react47.createElement)(
+          control: (0, import_react50.createElement)(
             "div",
             { className: "bt-ps-actions" },
-            ...item.rules.map((rule, index) => (0, import_react47.createElement)(StatusChip, { key: `${index}:${rule}` }, rule)),
-            item.canReply ? (0, import_react47.createElement)(Action, { label: "Reply", action: () => setReply(item), disabled: locked }) : null
+            ...item.rules.map((rule, index) => (0, import_react50.createElement)(StatusChip, { key: `${index}:${rule}` }, rule)),
+            item.canReply ? (0, import_react50.createElement)(Action, { label: "Reply", action: () => setReply(item), disabled: locked }) : null
           )
         }),
-        item.preview ? (0, import_react47.createElement)("p", { className: "bt-ps-description" }, item.preview) : null,
-        reply?.key === item.key ? (0, import_react47.createElement)(ReplyForm, { item, send, disabled: locked, close: () => setReply(null) }) : null
-      )) : (0, import_react47.createElement)(EmptyState, { title: t("No messages in the inbox") })
+        item.preview ? (0, import_react50.createElement)("p", { className: "bt-ps-description" }, item.preview) : null,
+        reply?.key === item.key ? (0, import_react50.createElement)(ReplyForm, { item, send, disabled: locked, close: () => setReply(null) }) : null
+      )) : (0, import_react50.createElement)(EmptyState, { title: t("No messages in the inbox") })
     ) : null
   );
 }
 function ConnectorSettings({ binding, call: call2, credentialImportBridge = globalThis.dsSuperagentApp?.browser?.credentialImport }) {
-  const [section, setSection] = (0, import_react47.useState)("connectors");
-  const [registry2, setRegistry] = (0, import_react47.useState)(null);
-  const [mailboxes, setMailboxes] = (0, import_react47.useState)(null);
-  const [error, setError] = (0, import_react47.useState)(null);
-  const [notice, setNotice] = (0, import_react47.useState)(null);
-  const [locked, setLocked] = (0, import_react47.useState)(false);
-  const [login, setLogin] = (0, import_react47.useState)(null);
-  const pending = (0, import_react47.useRef)(false);
+  const [section, setSection] = (0, import_react50.useState)("connectors");
+  const [registry2, setRegistry] = (0, import_react50.useState)(null);
+  const [mailboxes, setMailboxes] = (0, import_react50.useState)(null);
+  const [error, setError] = (0, import_react50.useState)(null);
+  const [notice, setNotice] = (0, import_react50.useState)(null);
+  const [locked, setLocked] = (0, import_react50.useState)(false);
+  const [login, setLogin] = (0, import_react50.useState)(null);
+  const pending = (0, import_react50.useRef)(false);
   const instanceId = binding?.instanceId;
   const invoke = (endpoint, fields2, signal) => call2(endpoint, { instanceId, scope: { role: "main" }, ...fields2 }, signal);
   const loadRegistry = async (signal) => {
@@ -19227,7 +19612,7 @@ function ConnectorSettings({ binding, call: call2, credentialImportBridge = glob
     if (value.login?.provider) setLogin(value.login);
   };
   const loadMailboxes = async (signal) => setMailboxes(await invoke("mailbox-account", { action: "list" }, signal));
-  (0, import_react47.useEffect)(() => {
+  (0, import_react50.useEffect)(() => {
     if (!instanceId) return void 0;
     const controller = new AbortController();
     const load = section === "connectors" ? loadRegistry : loadMailboxes;
@@ -19236,7 +19621,7 @@ function ConnectorSettings({ binding, call: call2, credentialImportBridge = glob
     });
     return () => controller.abort();
   }, [instanceId, call2, section]);
-  (0, import_react47.useEffect)(() => {
+  (0, import_react50.useEffect)(() => {
     if (login?.state !== "pending") return void 0;
     const controller = new AbortController();
     const check = async () => {
@@ -19290,20 +19675,20 @@ function ConnectorSettings({ binding, call: call2, credentialImportBridge = glob
     setSection(next);
   };
   const current = section === "connectors" ? registry2 : mailboxes;
-  return (0, import_react47.createElement)(
+  return (0, import_react50.createElement)(
     "div",
     { className: "bt-ps-content" },
-    (0, import_react47.createElement)(
+    (0, import_react50.createElement)(
       "div",
       { className: "bt-ps-actions", "aria-label": t("Connection settings") },
-      (0, import_react47.createElement)("button", {
+      (0, import_react50.createElement)("button", {
         type: "button",
         className: "bt-soft",
         "aria-pressed": section === "connectors",
         disabled: locked,
         onClick: () => switchTo("connectors")
       }, t("Connectors")),
-      (0, import_react47.createElement)("button", {
+      (0, import_react50.createElement)("button", {
         type: "button",
         className: "bt-soft",
         "aria-pressed": section === "mailboxes",
@@ -19311,15 +19696,15 @@ function ConnectorSettings({ binding, call: call2, credentialImportBridge = glob
         onClick: () => switchTo("mailboxes")
       }, t("Mailbox"))
     ),
-    error ? (0, import_react47.createElement)(InlineNotice, { tone: "danger", action: !current ? (0, import_react47.createElement)(Action, {
+    error ? (0, import_react50.createElement)(InlineNotice, { tone: "danger", action: !current ? (0, import_react50.createElement)(Action, {
       label: "Retry",
       disabled: locked,
       action: () => run2(section === "connectors" ? loadRegistry : loadMailboxes)
     }) : null }, error) : null,
-    notice ? (0, import_react47.createElement)(InlineNotice, { tone: "success" }, notice) : null,
-    !error && !current ? (0, import_react47.createElement)("p", { role: "status" }, t("Loading connection settings…")) : null,
-    current && !current.canStoreCredentials ? (0, import_react47.createElement)(InlineNotice, { tone: "warn" }, t(current.readOnly ? "Open these settings on the Host to continue." : "This Host has no secure credential store.")) : null,
-    section === "connectors" && registry2 ? registry2.items.map((item) => (0, import_react47.createElement)(OAuthApp, {
+    notice ? (0, import_react50.createElement)(InlineNotice, { tone: "success" }, notice) : null,
+    !error && !current ? (0, import_react50.createElement)("p", { role: "status" }, t("Loading connection settings…")) : null,
+    current && !current.canStoreCredentials ? (0, import_react50.createElement)(InlineNotice, { tone: "warn" }, t(current.readOnly ? "Open these settings on the Host to continue." : "This Host has no secure credential store.")) : null,
+    section === "connectors" && registry2 ? registry2.items.map((item) => (0, import_react50.createElement)(OAuthApp, {
       key: item.provider,
       provider: item.provider,
       item,
@@ -19336,12 +19721,12 @@ function ConnectorSettings({ binding, call: call2, credentialImportBridge = glob
       setLogin,
       credentialImportBridge
     })) : null,
-    section === "mailboxes" && mailboxes ? (0, import_react47.createElement)(MailboxSettings, { state: mailboxes, invoke, run: run2, locked, reload: loadMailboxes }) : null
+    section === "mailboxes" && mailboxes ? (0, import_react50.createElement)(MailboxSettings, { state: mailboxes, invoke, run: run2, locked, reload: loadMailboxes }) : null
   );
 }
 
 // src/client/im-settings.js
-var import_react48 = require("react");
+var import_react51 = require("react");
 var names2 = {
   feishu: "Feishu",
   dingtalk: "DingTalk",
@@ -19378,22 +19763,22 @@ var errors2 = {
   UNAVAILABLE: "Messaging accounts are unavailable on this Host.",
   SOURCE_NOT_AUTHORIZED: "Messaging accounts can only be managed on the Host."
 };
-var button = (label, props = {}) => (0, import_react48.createElement)("button", { type: "button", className: "bt-soft", ...props }, t(label));
+var button = (label, props = {}) => (0, import_react51.createElement)("button", { type: "button", className: "bt-soft", ...props }, t(label));
 var expiresAt = (value) => t("Expires at {time}", { time: new Date(value).toLocaleTimeString(dateLocale()) });
 function ProductImSettings({ binding, call: call2 }) {
-  return (0, import_react48.createElement)(ImSettings, { key: binding.instanceId, instanceId: binding.instanceId, call: call2 });
+  return (0, import_react51.createElement)(ImSettings, { key: binding.instanceId, instanceId: binding.instanceId, call: call2 });
 }
 function ImSettings({ instanceId, call: call2 }) {
-  const [accounts, setAccounts] = (0, import_react48.useState)(null);
-  const [platform, setPlatform] = (0, import_react48.useState)("feishu");
-  const [busy, setBusy] = (0, import_react48.useState)(false);
-  const [error, setError] = (0, import_react48.useState)(null);
-  const [readError, setReadError] = (0, import_react48.useState)(null);
-  const [clock2, setClock] = (0, import_react48.useState)(() => Date.now());
-  const mounted = (0, import_react48.useRef)(false);
-  const working = (0, import_react48.useRef)(false);
-  const reading = (0, import_react48.useRef)(false);
-  const revision = (0, import_react48.useRef)(0);
+  const [accounts, setAccounts] = (0, import_react51.useState)(null);
+  const [platform, setPlatform] = (0, import_react51.useState)("feishu");
+  const [busy, setBusy] = (0, import_react51.useState)(false);
+  const [error, setError] = (0, import_react51.useState)(null);
+  const [readError, setReadError] = (0, import_react51.useState)(null);
+  const [clock2, setClock] = (0, import_react51.useState)(() => Date.now());
+  const mounted = (0, import_react51.useRef)(false);
+  const working = (0, import_react51.useRef)(false);
+  const reading = (0, import_react51.useRef)(false);
+  const revision = (0, import_react51.useRef)(0);
   const invoke = (operation, extra = {}) => call2("im-accounts", { instanceId, operation, ...extra });
   const load = async () => {
     if (reading.current || working.current) return;
@@ -19413,7 +19798,7 @@ function ImSettings({ instanceId, call: call2 }) {
       reading.current = false;
     }
   };
-  (0, import_react48.useEffect)(() => {
+  (0, import_react51.useEffect)(() => {
     mounted.current = true;
     void load();
     const timer = window.setInterval(() => {
@@ -19451,14 +19836,14 @@ function ImSettings({ instanceId, call: call2 }) {
     }
   };
   const account = accounts?.find((candidate) => candidate.platform === platform);
-  return (0, import_react48.createElement)(
+  return (0, import_react51.createElement)(
     "div",
     { className: "bt-ps-content" },
-    readError || error ? (0, import_react48.createElement)(InlineNotice, { tone: "danger" }, error ?? readError) : null,
-    accounts ? (0, import_react48.createElement)(
+    readError || error ? (0, import_react51.createElement)(InlineNotice, { tone: "danger" }, error ?? readError) : null,
+    accounts ? (0, import_react51.createElement)(
       SectionCard,
       { title: t("Messaging accounts") },
-      (0, import_react48.createElement)(FieldRow, { label: t("Platform"), control: (0, import_react48.createElement)(
+      (0, import_react51.createElement)(FieldRow, { label: t("Platform"), control: (0, import_react51.createElement)(
         "select",
         {
           className: "bt-bs-input",
@@ -19469,16 +19854,16 @@ function ImSettings({ instanceId, call: call2 }) {
             setError(null);
           }
         },
-        accounts.map((candidate) => (0, import_react48.createElement)("option", { value: candidate.platform, key: candidate.platform }, t(names2[candidate.platform])))
+        accounts.map((candidate) => (0, import_react51.createElement)("option", { value: candidate.platform, key: candidate.platform }, t(names2[candidate.platform])))
       ) }),
-      account ? (0, import_react48.createElement)(AccountSettings, { key: platform, account, busy, clock: clock2, run: run2 }) : null
-    ) : readError ? (0, import_react48.createElement)(EmptyState, { title: t("Messaging accounts are unavailable."), action: button("Retry", { onClick: () => void load() }) }) : (0, import_react48.createElement)("p", { role: "status" }, t("Loading…"))
+      account ? (0, import_react51.createElement)(AccountSettings, { key: platform, account, busy, clock: clock2, run: run2 }) : null
+    ) : readError ? (0, import_react51.createElement)(EmptyState, { title: t("Messaging accounts are unavailable."), action: button("Retry", { onClick: () => void load() }) }) : (0, import_react51.createElement)("p", { role: "status" }, t("Loading…"))
   );
 }
 function AccountSettings({ account, busy, clock: clock2, run: run2 }) {
-  const [qr, setQr] = (0, import_react48.useState)(null);
-  const [pairCode, setPairCode] = (0, import_react48.useState)(null);
-  const [confirmation, setConfirmation] = (0, import_react48.useState)(null);
+  const [qr, setQr] = (0, import_react51.useState)(null);
+  const [pairCode, setPairCode] = (0, import_react51.useState)(null);
+  const [confirmation, setConfirmation] = (0, import_react51.useState)(null);
   const status = account.state;
   const wechat = account.platform === "wechat";
   const candidate = account.pairing?.proposalId;
@@ -19513,39 +19898,39 @@ function AccountSettings({ account, busy, clock: clock2, run: run2 }) {
   };
   const qrActive = qr?.expiresAt > clock2 && account.qrState !== "expired" && account.qrState !== "failed";
   const pairActive = account.pairing?.expiresAt > clock2;
-  return (0, import_react48.createElement)(
+  return (0, import_react51.createElement)(
     "div",
     null,
-    (0, import_react48.createElement)(FieldRow, {
+    (0, import_react51.createElement)(FieldRow, {
       label: t("Connection status"),
       hint: account.loginExpiresAt > clock2 ? expiresAt(account.loginExpiresAt) : null,
-      control: (0, import_react48.createElement)(StatusChip, { tone: status === "connected" ? "accent" : "neutral" }, t(statuses[status] ?? "Unavailable"))
+      control: (0, import_react51.createElement)(StatusChip, { tone: status === "connected" ? "accent" : "neutral" }, t(statuses[status] ?? "Unavailable"))
     }),
-    account.configured ? (0, import_react48.createElement)(
+    account.configured ? (0, import_react51.createElement)(
       "div",
       { className: "bt-ps-content" },
-      (0, import_react48.createElement)(FieldRow, { label: t("Pairing status"), control: (0, import_react48.createElement)(
+      (0, import_react51.createElement)(FieldRow, { label: t("Pairing status"), control: (0, import_react51.createElement)(
         StatusChip,
         { tone: account.paired ? "accent" : "neutral" },
         t(account.paired ? "Paired" : "Not paired")
       ) }),
-      account.error ? (0, import_react48.createElement)(InlineNotice, { tone: "danger" }, t(errors2[account.error] ?? "The messaging provider is unavailable.")) : null,
-      pairActive && pairCode?.expiresAt === account.pairing.expiresAt && !candidate ? (0, import_react48.createElement)(
+      account.error ? (0, import_react51.createElement)(InlineNotice, { tone: "danger" }, t(errors2[account.error] ?? "The messaging provider is unavailable.")) : null,
+      pairActive && pairCode?.expiresAt === account.pairing.expiresAt && !candidate ? (0, import_react51.createElement)(
         InlineNotice,
         { title: t("Send this in a direct message to the bot") },
-        (0, import_react48.createElement)("p", null, (0, import_react48.createElement)("code", null, `pair ${pairCode.code}`)),
-        (0, import_react48.createElement)("p", null, expiresAt(pairCode.expiresAt))
+        (0, import_react51.createElement)("p", null, (0, import_react51.createElement)("code", null, `pair ${pairCode.code}`)),
+        (0, import_react51.createElement)("p", null, expiresAt(pairCode.expiresAt))
       ) : null,
-      pairActive && candidate ? (0, import_react48.createElement)(
+      pairActive && candidate ? (0, import_react51.createElement)(
         InlineNotice,
         { title: t("Approve this direct chat?") },
-        (0, import_react48.createElement)("p", null, t("Sender ID {id}", { id: account.pairing.senderId })),
+        (0, import_react51.createElement)("p", null, t("Sender ID {id}", { id: account.pairing.senderId })),
         button("Approve pairing", { disabled: busy, onClick: () => {
           setPairCode(null);
           void run2("pair-approve", { proposalId: candidate });
         } })
       ) : null,
-      (0, import_react48.createElement)(
+      (0, import_react51.createElement)(
         "div",
         { className: "bt-ps-actions" },
         status === "connected" && !account.paired && !pairActive ? button("Start pairing", {
@@ -19573,25 +19958,25 @@ function AccountSettings({ account, busy, clock: clock2, run: run2 }) {
         confirm2("disconnect", "Disconnect", "Confirm disconnect"),
         confirmation ? button("Cancel", { disabled: busy, onClick: () => setConfirmation(null) }) : null
       )
-    ) : wechat ? (0, import_react48.createElement)(
+    ) : wechat ? (0, import_react51.createElement)(
       "div",
       { className: "bt-ps-content" },
-      qrActive && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/u.test(qr.qrImage) ? (0, import_react48.createElement)(
+      qrActive && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/u.test(qr.qrImage) ? (0, import_react51.createElement)(
         InlineNotice,
         { title: t("Scan with WeChat") },
-        (0, import_react48.createElement)("img", { src: qr.qrImage, alt: t("WeChat sign-in QR code"), width: 256, height: 256 }),
-        (0, import_react48.createElement)("p", null, expiresAt(qr.expiresAt))
+        (0, import_react51.createElement)("img", { src: qr.qrImage, alt: t("WeChat sign-in QR code"), width: 256, height: 256 }),
+        (0, import_react51.createElement)("p", null, expiresAt(qr.expiresAt))
       ) : null,
-      account.qrState === "scanned" ? (0, import_react48.createElement)(InlineNotice, null, t("Confirm the sign-in on your phone.")) : null,
-      account.qrState === "expired" || qr && qr.expiresAt <= clock2 ? (0, import_react48.createElement)(InlineNotice, null, t("Sign-in expired")) : null,
-      account.qrState === "failed" ? (0, import_react48.createElement)(InlineNotice, { tone: "danger" }, t("The messaging provider rejected the login.")) : null,
-      account.qrState === "verify" && account.qrExpiresAt > clock2 ? (0, import_react48.createElement)(
+      account.qrState === "scanned" ? (0, import_react51.createElement)(InlineNotice, null, t("Confirm the sign-in on your phone.")) : null,
+      account.qrState === "expired" || qr && qr.expiresAt <= clock2 ? (0, import_react51.createElement)(InlineNotice, null, t("Sign-in expired")) : null,
+      account.qrState === "failed" ? (0, import_react51.createElement)(InlineNotice, { tone: "danger" }, t("The messaging provider rejected the login.")) : null,
+      account.qrState === "verify" && account.qrExpiresAt > clock2 ? (0, import_react51.createElement)(
         "form",
         { autoComplete: "off", onSubmit: verifyForm },
-        (0, import_react48.createElement)(FieldRow, {
+        (0, import_react51.createElement)(FieldRow, {
           label: t("Verification code"),
           hint: t("Enter the code shown by WeChat."),
-          control: (0, import_react48.createElement)("input", {
+          control: (0, import_react51.createElement)("input", {
             className: "bt-bs-input",
             name: "code",
             type: "password",
@@ -19604,7 +19989,7 @@ function AccountSettings({ account, busy, clock: clock2, run: run2 }) {
         }),
         button("Verify", { type: "submit", disabled: busy })
       ) : null,
-      (0, import_react48.createElement)(
+      (0, import_react51.createElement)(
         "div",
         { className: "bt-ps-actions" },
         button("Start WeChat sign-in", { disabled: busy, onClick: async () => {
@@ -19619,15 +20004,15 @@ function AccountSettings({ account, busy, clock: clock2, run: run2 }) {
           }
         }) : null
       )
-    ) : (0, import_react48.createElement)(
+    ) : (0, import_react51.createElement)(
       "form",
       { autoComplete: "off", onSubmit: credentialForm, className: "bt-ps-content" },
-      (0, import_react48.createElement)("p", { className: "bt-ps-description" }, t(setup[account.platform])),
-      account.fields.map((field) => (0, import_react48.createElement)(FieldRow, {
+      (0, import_react51.createElement)("p", { className: "bt-ps-description" }, t(setup[account.platform])),
+      account.fields.map((field) => (0, import_react51.createElement)(FieldRow, {
         key: field.name,
         label: t(field.label),
         layout: "stack",
-        control: (0, import_react48.createElement)("input", {
+        control: (0, import_react51.createElement)("input", {
           name: field.name,
           type: field.secret ? "password" : "text",
           className: "bt-bs-input",
@@ -19638,26 +20023,26 @@ function AccountSettings({ account, busy, clock: clock2, run: run2 }) {
           spellCheck: false
         })
       })),
-      (0, import_react48.createElement)("div", { className: "bt-ps-actions" }, button("Connect", { type: "submit", disabled: busy }))
+      (0, import_react51.createElement)("div", { className: "bt-ps-actions" }, button("Connect", { type: "submit", disabled: busy }))
     )
   );
 }
 
 // src/client/product-phone-settings.js
-var import_react49 = require("react");
+var import_react52 = require("react");
 function ProductPhoneSettings({ binding, call: call2 }) {
-  const [phone, setPhone] = (0, import_react49.useState)(null);
-  const [server, setServer] = (0, import_react49.useState)("");
-  const [command, setCommand] = (0, import_react49.useState)(false);
-  const [busy, setBusy] = (0, import_react49.useState)(false);
-  const [error, setError] = (0, import_react49.useState)("");
-  const [statusError, setStatusError] = (0, import_react49.useState)("");
-  const [removing, setRemoving] = (0, import_react49.useState)("");
-  const [copied, setCopied] = (0, import_react49.useState)(false);
-  const running = (0, import_react49.useRef)(false);
-  const revision = (0, import_react49.useRef)(0);
+  const [phone, setPhone] = (0, import_react52.useState)(null);
+  const [server, setServer] = (0, import_react52.useState)("");
+  const [command, setCommand] = (0, import_react52.useState)(false);
+  const [busy, setBusy] = (0, import_react52.useState)(false);
+  const [error, setError] = (0, import_react52.useState)("");
+  const [statusError, setStatusError] = (0, import_react52.useState)("");
+  const [removing, setRemoving] = (0, import_react52.useState)("");
+  const [copied, setCopied] = (0, import_react52.useState)(false);
+  const running = (0, import_react52.useRef)(false);
+  const revision = (0, import_react52.useRef)(0);
   const invoke = (endpoint, payload = {}) => call2(endpoint, { instanceId: binding.instanceId, ...payload });
-  (0, import_react49.useEffect)(() => {
+  (0, import_react52.useEffect)(() => {
     let live = true;
     let timer;
     let first = true;
@@ -19706,7 +20091,7 @@ function ProductPhoneSettings({ binding, call: call2 }) {
       setBusy(false);
     }
   };
-  const button2 = (label, onClick, disabled) => (0, import_react49.createElement)("button", { className: "bt-soft bt-soft-sm", type: "button", onClick, disabled: busy || disabled }, t(label));
+  const button2 = (label, onClick, disabled) => (0, import_react52.createElement)("button", { className: "bt-soft bt-soft-sm", type: "button", onClick, disabled: busy || disabled }, t(label));
   const online = phone?.status === "online";
   const pair = phone?.pairing?.expiresAt > Date.now() ? phone.pairing : null;
   const copy = async () => {
@@ -19718,23 +20103,23 @@ function ProductPhoneSettings({ binding, call: call2 }) {
       setError(t("Could not copy the pairing link."));
     }
   };
-  return (0, import_react49.createElement)(
+  return (0, import_react52.createElement)(
     "div",
     { className: "bt-ps-content bt-phone" },
-    error || statusError ? (0, import_react49.createElement)(InlineNotice, { tone: "danger" }, t(error || statusError)) : null,
-    (0, import_react49.createElement)(
+    error || statusError ? (0, import_react52.createElement)(InlineNotice, { tone: "danger" }, t(error || statusError)) : null,
+    (0, import_react52.createElement)(
       SectionCard,
       { title: t("Connection") },
-      (0, import_react49.createElement)(SwitchRow, {
+      (0, import_react52.createElement)(SwitchRow, {
         label: t("Phone access"),
         on: phone?.on ?? false,
         disabled: busy || !phone || !phone.server,
         onChange: (on) => void run2("phone-set", { on })
       }),
-      (0, import_react49.createElement)(
+      (0, import_react52.createElement)(
         Row,
         { label: t("Relay server") },
-        (0, import_react49.createElement)("input", {
+        (0, import_react52.createElement)("input", {
           className: "bt-bs-input",
           "aria-label": t("Relay server"),
           value: server,
@@ -19745,59 +20130,59 @@ function ProductPhoneSettings({ binding, call: call2 }) {
         }),
         button2("Save", () => run2("phone-set", { server: server.trim() }), !phone || server.trim() === phone.server)
       ),
-      (0, import_react49.createElement)(Row, { label: t("Status") }, t(!phone ? statusError ? "Unavailable" : "Loading…" : online ? "Connected" : !phone.on ? "Off" : phone.status === "connecting" ? "Connecting…" : "Relay not connected"))
+      (0, import_react52.createElement)(Row, { label: t("Status") }, t(!phone ? statusError ? "Unavailable" : "Loading…" : online ? "Connected" : !phone.on ? "Off" : phone.status === "connecting" ? "Connecting…" : "Relay not connected"))
     ),
-    (0, import_react49.createElement)(
+    (0, import_react52.createElement)(
       SectionCard,
       { title: t("Pair a phone") },
-      (0, import_react49.createElement)(Row, { label: t("Phone app") }, (0, import_react49.createElement)("a", {
+      (0, import_react52.createElement)(Row, { label: t("Phone app") }, (0, import_react52.createElement)("a", {
         href: "https://github.com/IceFireIcer/DS-SuperAgent/tree/dev/mobile",
         target: "_blank",
         rel: "noopener noreferrer"
       }, t("Mobile build instructions"))),
-      pair ? (0, import_react49.createElement)(Row, { label: t("Pairing QR code") }, (0, import_react49.createElement)(
+      pair ? (0, import_react52.createElement)(Row, { label: t("Pairing QR code") }, (0, import_react52.createElement)(
         "div",
         null,
-        (0, import_react49.createElement)("img", { src: pair.qrImage, alt: t("Pairing QR code"), width: 192, height: 192 }),
-        (0, import_react49.createElement)("p", { className: "bt-set-hint" }, t("The code works once. It stops working in {count} min.", { count: Math.ceil((pair.expiresAt - Date.now()) / 6e4) })),
+        (0, import_react52.createElement)("img", { src: pair.qrImage, alt: t("Pairing QR code"), width: 192, height: 192 }),
+        (0, import_react52.createElement)("p", { className: "bt-set-hint" }, t("The code works once. It stops working in {count} min.", { count: Math.ceil((pair.expiresAt - Date.now()) / 6e4) })),
         button2(copied ? "Pairing link copied" : "Copy pairing link", () => void copy(), !navigator.clipboard?.writeText),
         button2("Cancel", () => run2("phone-pair-cancel"))
-      )) : (0, import_react49.createElement)(
+      )) : (0, import_react52.createElement)(
         "div",
         null,
-        (0, import_react49.createElement)(SwitchRow, { label: t("Allow this phone to send messages"), on: command, disabled: busy, onChange: setCommand }),
-        (0, import_react49.createElement)(Row, { label: t("Pairing QR code") }, button2("Show", () => run2("phone-pair", { command }), !online))
+        (0, import_react52.createElement)(SwitchRow, { label: t("Allow this phone to send messages"), on: command, disabled: busy, onChange: setCommand }),
+        (0, import_react52.createElement)(Row, { label: t("Pairing QR code") }, button2("Show", () => run2("phone-pair", { command }), !online))
       )
     ),
-    (0, import_react49.createElement)(SectionCard, { title: t("Phones") }, phone?.phones.length ? phone.phones.map((device) => (0, import_react49.createElement)(Row, {
+    (0, import_react52.createElement)(SectionCard, { title: t("Phones") }, phone?.phones.length ? phone.phones.map((device) => (0, import_react52.createElement)(Row, {
       key: device.id,
       label: device.name || t("Phone"),
       hint: [
         t(device.connected ? "Connected" : "Disconnected"),
         t(device.command ? "Read and command" : "Read only")
       ].join(" · ")
-    }, button2(removing === device.id ? "Confirm removal" : "Remove", () => removing === device.id ? run2("phone-remove", { id: device.id }) : setRemoving(device.id)))) : (0, import_react49.createElement)(Row, { label: t("No phones yet") }))
+    }, button2(removing === device.id ? "Confirm removal" : "Remove", () => removing === device.id ? run2("phone-remove", { id: device.id }) : setRemoving(device.id)))) : (0, import_react52.createElement)(Row, { label: t("No phones yet") }))
   );
 }
 
 // src/client/product-computer-settings.js
-var import_react50 = require("react");
+var import_react53 = require("react");
 var states = { off: "Off", ready: "Ready", unavailable: "Unavailable", "permission-required": "Desktop permission required" };
 var levels4 = { view: "View only", background: "Background control", foreground: "Foreground control" };
 var leaseStates = { approving: "Waiting for local approval", active: "Worker control", human: "Human control" };
 var actions = { click: "Click", type: "Type text", activate: "Bring to front" };
 function ProductComputerSettings({ binding, call: call2 }) {
-  const [model, setModel] = (0, import_react50.useState)(null);
-  const [error, setError] = (0, import_react50.useState)("");
-  const [busy, setBusy] = (0, import_react50.useState)(false);
-  const [apps, setApps] = (0, import_react50.useState)([]);
-  const [selection, setSelection] = (0, import_react50.useState)("");
-  const [level, setLevel] = (0, import_react50.useState)("view");
-  const [preview, setPreview] = (0, import_react50.useState)(false);
-  const command = (0, import_react50.useRef)(false);
-  const revision = (0, import_react50.useRef)(0);
+  const [model, setModel] = (0, import_react53.useState)(null);
+  const [error, setError] = (0, import_react53.useState)("");
+  const [busy, setBusy] = (0, import_react53.useState)(false);
+  const [apps, setApps] = (0, import_react53.useState)([]);
+  const [selection, setSelection] = (0, import_react53.useState)("");
+  const [level, setLevel] = (0, import_react53.useState)("view");
+  const [preview, setPreview] = (0, import_react53.useState)(false);
+  const command = (0, import_react53.useRef)(false);
+  const revision = (0, import_react53.useRef)(0);
   const invoke = (endpoint, payload = {}) => call2(endpoint, { instanceId: binding.instanceId, ...payload });
-  (0, import_react50.useEffect)(() => {
+  (0, import_react53.useEffect)(() => {
     let active = true;
     let timer;
     const poll = async () => {
@@ -19843,7 +20228,7 @@ function ProductComputerSettings({ binding, call: call2 }) {
   };
   const policy = (operation, payload) => run2("computer-policy", { ...payload, operation });
   const control = (operation) => run2("computer-control", { operation, leaseId: model.lease.id });
-  const button2 = (label, action, disabled = false) => (0, import_react50.createElement)("button", {
+  const button2 = (label, action, disabled = false) => (0, import_react53.createElement)("button", {
     type: "button",
     className: "bt-soft bt-soft-sm",
     onClick: action,
@@ -19851,23 +20236,23 @@ function ProductComputerSettings({ binding, call: call2 }) {
   }, t(label));
   const lease = model?.lease;
   const shot = preview && lease?.screenshot;
-  return (0, import_react50.createElement)(
+  return (0, import_react53.createElement)(
     "div",
     { className: "bt-ps-content" },
-    error ? (0, import_react50.createElement)(InlineNotice, { tone: "danger" }, error) : null,
-    (0, import_react50.createElement)(
+    error ? (0, import_react53.createElement)(InlineNotice, { tone: "danger" }, error) : null,
+    (0, import_react53.createElement)(
       SectionCard,
       { title: t("Computer control") },
-      (0, import_react50.createElement)(SwitchRow, {
+      (0, import_react53.createElement)(SwitchRow, {
         label: t("Enable computer control"),
         on: model?.enabled === true,
         disabled: busy || !model?.available,
         onChange: (enabled) => void policy("enable", { enabled })
       }),
-      (0, import_react50.createElement)(
+      (0, import_react53.createElement)(
         Row,
         { label: t("Native driver") },
-        (0, import_react50.createElement)(
+        (0, import_react53.createElement)(
           StatusChip,
           { tone: model?.provider === "ready" ? "success" : "neutral" },
           t(model ? states[model.provider] ?? "Unavailable" : "Loading…")
@@ -19875,13 +20260,13 @@ function ProductComputerSettings({ binding, call: call2 }) {
         button2("Check permissions", () => policy("probe"), !model?.enabled)
       )
     ),
-    (0, import_react50.createElement)(
+    (0, import_react53.createElement)(
       SectionCard,
       { title: t("Allowed applications") },
-      (0, import_react50.createElement)(
+      (0, import_react53.createElement)(
         Row,
         { label: t("Running application") },
-        (0, import_react50.createElement)(
+        (0, import_react53.createElement)(
           "select",
           {
             className: "bt-select",
@@ -19890,33 +20275,33 @@ function ProductComputerSettings({ binding, call: call2 }) {
             disabled: busy || !model?.enabled,
             onChange: (event) => setSelection(event.target.value)
           },
-          (0, import_react50.createElement)("option", { value: "" }, t("Select an application")),
-          apps.map((app) => (0, import_react50.createElement)("option", { key: app.id, value: app.id }, app.name))
+          (0, import_react53.createElement)("option", { value: "" }, t("Select an application")),
+          apps.map((app) => (0, import_react53.createElement)("option", { key: app.id, value: app.id }, app.name))
         ),
         button2("Refresh applications", () => policy("apps"), !model?.enabled)
       ),
-      (0, import_react50.createElement)(
+      (0, import_react53.createElement)(
         Row,
         { label: t("Access level") },
-        (0, import_react50.createElement)("select", {
+        (0, import_react53.createElement)("select", {
           className: "bt-select",
           "aria-label": t("Access level"),
           value: level,
           disabled: busy || !selection,
           onChange: (event) => setLevel(event.target.value)
-        }, Object.entries(levels4).map(([id, label]) => (0, import_react50.createElement)("option", { key: id, value: id }, t(label)))),
+        }, Object.entries(levels4).map(([id, label]) => (0, import_react53.createElement)("option", { key: id, value: id }, t(label)))),
         button2("Allow application", () => policy("allow", { appId: selection, level }), !model?.enabled || !selection)
       ),
-      ...(model?.apps ?? []).map((app) => (0, import_react50.createElement)(
+      ...(model?.apps ?? []).map((app) => (0, import_react53.createElement)(
         Row,
         { key: app.id, label: app.name, hint: t(levels4[app.level]) },
         button2("Revoke", () => policy("revoke", { appId: app.id }))
       ))
     ),
-    model?.pending?.length ? (0, import_react50.createElement)(
+    model?.pending?.length ? (0, import_react53.createElement)(
       SectionCard,
       { title: t("Pending computer actions") },
-      model.pending.map((entry) => (0, import_react50.createElement)(Row, {
+      model.pending.map((entry) => (0, import_react53.createElement)(Row, {
         key: entry.operationId,
         label: entry.appName,
         hint: `${t(actions[entry.action])} · ${new Date(entry.recordedAt).toLocaleString()}`
@@ -19926,18 +20311,18 @@ function ProductComputerSettings({ binding, call: call2 }) {
         operationId: entry.operationId
       }))))
     ) : null,
-    (0, import_react50.createElement)(SectionCard, { title: t("Current computer session") }, lease ? (0, import_react50.createElement)(
+    (0, import_react53.createElement)(SectionCard, { title: t("Current computer session") }, lease ? (0, import_react53.createElement)(
       "div",
       null,
-      (0, import_react50.createElement)(
+      (0, import_react53.createElement)(
         Row,
         { label: lease.app.name, hint: t(leaseStates[lease.state]) },
         button2(lease.state === "human" ? "Release control" : "Take over", () => control(lease.state === "human" ? "return" : "takeover")),
         button2("Stop", () => control("stop"))
       ),
-      lease.screenshot ? (0, import_react50.createElement)(Row, { label: t("Last window snapshot") }, button2(preview ? "Hide" : "Show", () => setPreview(!preview))) : null,
-      shot ? (0, import_react50.createElement)("img", { src: `data:${shot.mimeType};base64,${shot.data}`, alt: t("Last window snapshot"), className: "bt-computer-shot" }) : null
-    ) : (0, import_react50.createElement)(Row, { label: t("No current computer session") }))
+      lease.screenshot ? (0, import_react53.createElement)(Row, { label: t("Last window snapshot") }, button2(preview ? "Hide" : "Show", () => setPreview(!preview))) : null,
+      shot ? (0, import_react53.createElement)("img", { src: `data:${shot.mimeType};base64,${shot.data}`, alt: t("Last window snapshot"), className: "bt-computer-shot" }) : null
+    ) : (0, import_react53.createElement)(Row, { label: t("No current computer session") }))
   );
 }
 var PRODUCT_COMPUTER_CSS = `.bt-computer-shot{display:block;max-inline-size:100%;block-size:auto;object-fit:contain}`;
@@ -19970,7 +20355,7 @@ function workStatusMark(status) {
 }
 
 // src/client/work-board.js
-var import_react51 = require("react");
+var import_react54 = require("react");
 var groups2 = [
   ["running", "Running"],
   ["waiting-delivery", "Waiting for delivery"],
@@ -19979,16 +20364,16 @@ var groups2 = [
   ["stopped", "Stopped"]
 ];
 function StopWork({ item, execute }) {
-  const [confirming, setConfirming] = (0, import_react51.useState)(false);
-  const [busy, setBusy] = (0, import_react51.useState)(false);
-  const [error, setError] = (0, import_react51.useState)("");
-  const identity = (0, import_react51.useRef)(null);
+  const [confirming, setConfirming] = (0, import_react54.useState)(false);
+  const [busy, setBusy] = (0, import_react54.useState)(false);
+  const [error, setError] = (0, import_react54.useState)("");
+  const identity = (0, import_react54.useRef)(null);
   const version2 = `${item.stop?.expectedTicketVersion}:${item.stop?.expectedGeneration}`;
-  (0, import_react51.useEffect)(() => {
+  (0, import_react54.useEffect)(() => {
     setConfirming(false);
     identity.current = null;
   }, [version2]);
-  (0, import_react51.useEffect)(() => {
+  (0, import_react54.useEffect)(() => {
     if (!confirming) return;
     const timer = setTimeout(() => setConfirming(false), 5e3);
     return () => clearTimeout(timer);
@@ -20017,10 +20402,10 @@ function StopWork({ item, execute }) {
       setBusy(false);
     }
   }
-  return (0, import_react51.createElement)(
+  return (0, import_react54.createElement)(
     "div",
     { className: "bt-work-stop" },
-    (0, import_react51.createElement)(
+    (0, import_react54.createElement)(
       "button",
       {
         type: "button",
@@ -20034,119 +20419,108 @@ function StopWork({ item, execute }) {
       },
       busy ? t("Stopping…") : t(confirming ? "Confirm stop" : "Stop work")
     ),
-    error ? (0, import_react51.createElement)("span", { className: "bt-main-error", role: "alert" }, error) : null
+    error ? (0, import_react54.createElement)("span", { className: "bt-main-error", role: "alert" }, error) : null
   );
 }
-function MemberState({ role, identity, goal, label, mark, children, onOpen, selected }) {
-  return (0, import_react51.createElement)(
-    "div",
-    { className: "bt-work-member", "data-active": mark !== "idle" },
-    (0, import_react51.createElement)(
-      "button",
-      {
-        type: "button",
-        className: "bt-member-target",
-        "data-role-target": role,
-        disabled: !onOpen,
-        "aria-current": selected ? "page" : void 0,
-        "aria-label": [roleName(role), goal, label].filter(Boolean).join(", "),
-        title: goal,
-        onClick: onOpen
-      },
-      (0, import_react51.createElement)(BotMark, { bot: { id: identity }, look: role === "main" ? MAIN_LOOK : void 0, size: 20, state: mark }),
-      (0, import_react51.createElement)("span", { "data-role-name": "" }, roleName(role)),
-      (0, import_react51.createElement)("span", { "data-role-status": "" }, label)
-    ),
-    children
-  );
-}
-function WorkMemberDock({ workers, routing, activeTurn, mainHealth, execute, onOpen, selectedId }) {
-  const mainStatus = activeTurn?.status;
-  const [mainLabel2, mainMark] = mainStatus === "running" ? ["Replying", "thinking"] : mainStatus === "stopping" ? ["Stopping…", "waiting"] : mainHealth?.state === "degraded" ? ["Main degraded", "alert"] : mainHealth?.queuedInputs ? ["Queued", "waiting"] : ["Ready", "idle"];
-  return (0, import_react51.createElement)(
-    "div",
-    { className: "bt-work-members", role: "group", "aria-label": t("Work members") },
-    (0, import_react51.createElement)(MemberState, { role: "main", identity: "main", mark: mainMark, label: t(mainLabel2), selected: selectedId === "main", onOpen: () => onOpen("main") }),
-    (0, import_react51.createElement)(MemberState, { role: "router", identity: "router", mark: routing ? "orbit" : "idle", label: t(routing ? "Routing work" : "Ready"), selected: selectedId === "router", onOpen: () => onOpen("router") }),
-    workers.map(({ sessionId, item, state }) => (0, import_react51.createElement)(
-      MemberState,
-      {
-        key: sessionId,
-        role: "worker",
-        identity: item?.ticketId ? `worker:${item.ticketId}` : sessionId,
-        goal: item?.goal,
-        mark: workStatusMark(state),
-        label: workStatusCopy(state),
-        selected: selectedId === `worker:${item?.ticketId}`,
-        onOpen: () => onOpen("worker", item, sessionId)
-      },
-      execute && item?.stop ? (0, import_react51.createElement)(StopWork, { item, execute }) : null
-    ))
-  );
+function createBoardPosition() {
+  return { drafts: createSource({}), requests: /* @__PURE__ */ new Map(), filter: "", scrollTop: 0 };
 }
 var deliveryDetails = { dropped: "Delivery failed", unknown: "Delivery needs reconciliation" };
-function WorkBoard({ items, error, execute, members, renderQuestion }) {
-  const [drafts, setDrafts] = (0, import_react51.useState)({});
-  const [filter, setFilter] = (0, import_react51.useState)("");
-  const requests = (0, import_react51.useRef)(/* @__PURE__ */ new Map());
-  const setDraft = (id, change) => setDrafts((current) => ({ ...current, [id]: { ...current[id], ...change } }));
+function WorkBoard({ items, error, execute, renderQuestion, position, onRetry }) {
+  const [initial] = (0, import_react54.useState)(() => position ?? createBoardPosition());
+  const { requests, drafts: notes } = initial;
+  const drafts = (0, import_react54.useSyncExternalStore)(notes.subscribe, notes.getSnapshot, notes.getSnapshot);
+  const [filter, setFilter] = (0, import_react54.useState)(initial.filter);
+  const list = (0, import_react54.useRef)(null);
+  const select = (0, import_react54.useRef)(null);
+  const setDraft = (id, change) => notes.set((current) => ({ ...current, [id]: { ...current[id], ...change } }));
+  const changeFilter = (value) => {
+    initial.filter = value;
+    initial.scrollTop = list.current.scrollTop = 0;
+    setFilter(value);
+    select.current.focus({ preventScroll: true });
+  };
+  (0, import_react54.useLayoutEffect)(() => {
+    list.current.scrollTop = initial.scrollTop;
+    select.current.focus({ preventScroll: true });
+  }, [initial]);
   async function saveNote(item) {
     const text = drafts[item.id]?.text?.trim();
-    if (!text || requests.current.get(item.id)?.running) return;
-    const previous = requests.current.get(item.id);
+    if (!text || requests.get(item.id)?.running) return;
+    const previous = requests.get(item.id);
     const commandId = previous?.text === text ? previous.commandId : crypto.randomUUID();
-    requests.current.set(item.id, { text, commandId, running: true });
+    requests.set(item.id, { text, commandId, running: true });
     setDraft(item.id, { busy: true, error: "", saved: false });
     try {
       await execute("work-follow-up", { commandId, workItemId: item.id, ticketId: item.ticketId, text });
-      requests.current.delete(item.id);
+      requests.delete(item.id);
       setDraft(item.id, { text: "", open: false, busy: false, saved: true });
     } catch (failure) {
-      requests.current.set(item.id, { text, commandId, running: false });
+      requests.set(item.id, { text, commandId, running: false });
       setDraft(item.id, { busy: false, error: failure.message });
     }
   }
   const sorted = (items ?? []).toSorted((first, second) => second.createdAt - first.createdAt || first.id.localeCompare(second.id));
-  return (0, import_react51.createElement)(
+  const matchingGroups = groups2.filter(([state]) => !filter || filter === state).map(([state, label]) => ({ state, label, matching: sorted.filter((item) => item.state === state) })).filter((group) => group.matching.length);
+  return (0, import_react54.createElement)(
     "div",
     { className: "bt-work-board", "aria-label": t("Work") },
-    members,
-    (0, import_react51.createElement)(
-      "label",
-      { className: "bt-field bt-work-filter" },
-      t("Filter work"),
-      (0, import_react51.createElement)(
+    (0, import_react54.createElement)(
+      "div",
+      { className: "bt-work-toolbar" },
+      (0, import_react54.createElement)("h1", null, t("Work")),
+      (0, import_react54.createElement)(
         "select",
-        { className: "bt-select", value: filter, onChange: (event) => setFilter(event.target.value) },
-        (0, import_react51.createElement)("option", { value: "" }, t("All work")),
-        groups2.map(([state, label]) => (0, import_react51.createElement)("option", { value: state, key: state }, t(label)))
+        {
+          className: "bt-select bt-work-filter",
+          ref: select,
+          "aria-label": t("Filter work"),
+          value: filter,
+          onChange: (event) => changeFilter(event.target.value)
+        },
+        (0, import_react54.createElement)("option", { value: "" }, t("All work")),
+        groups2.map(([state, label]) => (0, import_react54.createElement)("option", { value: state, key: state }, t(label)))
       )
     ),
-    error ? (0, import_react51.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
-    !items && !error ? (0, import_react51.createElement)("p", { role: "status", className: "bt-empty" }, t("Loading…")) : null,
-    items ? groups2.filter(([state]) => !filter || filter === state).map(([state, label]) => {
-      const matching = sorted.filter((item) => item.state === state);
-      return (0, import_react51.createElement)(
+    (0, import_react54.createElement)(
+      "div",
+      { className: "bt-work-results", ref: list, onScroll: (event) => {
+        initial.scrollTop = event.currentTarget.scrollTop;
+      } },
+      error ? (0, import_react54.createElement)(
+        "div",
+        { role: "alert", className: "bt-main-error" },
+        error,
+        onRetry ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: onRetry }, t("Retry")) : null
+      ) : null,
+      !items && !error ? (0, import_react54.createElement)("p", { role: "status", className: "bt-empty" }, t("Loading…")) : null,
+      items && !error && !matchingGroups.length ? (0, import_react54.createElement)(
+        "div",
+        { className: "bt-work-empty", role: "status" },
+        (0, import_react54.createElement)("p", null, t(filter ? "No work matches this filter." : "No work in this conversation yet.")),
+        filter ? (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: () => changeFilter("") }, t("Clear filter")) : null
+      ) : null,
+      matchingGroups.map(({ state, label, matching }) => (0, import_react54.createElement)(
         "section",
         { className: "bt-work-group", key: state, "aria-label": t(label) },
-        (0, import_react51.createElement)("h3", null, `${t(label)} · ${matching.length}`),
-        matching.length ? matching.map((item) => {
+        (0, import_react54.createElement)("h2", null, t(label), (0, import_react54.createElement)("span", null, matching.length)),
+        matching.map((item) => {
           const draft = drafts[item.id] ?? {};
           const deliveryDetail = item.status === "success" ? deliveryDetails[item.detail] : void 0;
-          return (0, import_react51.createElement)(
+          return (0, import_react54.createElement)(
             "article",
             { key: item.id, className: "bt-work-board-item", "data-ticket-id": item.ticketId },
-            (0, import_react51.createElement)("h4", null, item.goal),
-            (0, import_react51.createElement)("p", { role: "status" }, workStatusCopy(item.status ?? item.detail)),
-            deliveryDetail ? (0, import_react51.createElement)("p", null, t(deliveryDetail)) : null,
-            (0, import_react51.createElement)("p", null, item.summary),
+            (0, import_react54.createElement)("h3", null, item.goal),
+            (0, import_react54.createElement)("p", { role: "status" }, workStatusCopy(item.status ?? item.detail)),
+            deliveryDetail ? (0, import_react54.createElement)("p", null, t(deliveryDetail)) : null,
+            item.summary ? (0, import_react54.createElement)("p", null, item.summary) : null,
             renderQuestion?.(item),
-            item.notes?.length ? (0, import_react51.createElement)("ul", null, item.notes.map((note) => (0, import_react51.createElement)("li", { key: note.id }, note.text))) : null,
-            execute && item.ticketId && state !== "stopped" ? (0, import_react51.createElement)(
+            item.notes?.length ? (0, import_react54.createElement)("ul", null, item.notes.map((note) => (0, import_react54.createElement)("li", { key: note.id }, note.text))) : null,
+            execute && item.ticketId && state !== "stopped" ? (0, import_react54.createElement)(
               "div",
               { className: "bt-work-actions" },
-              item.stop ? (0, import_react51.createElement)(StopWork, { item, execute }) : null,
-              (0, import_react51.createElement)(
+              item.stop ? (0, import_react54.createElement)(StopWork, { item, execute }) : null,
+              (0, import_react54.createElement)(
                 "button",
                 {
                   type: "button",
@@ -20158,17 +20532,17 @@ function WorkBoard({ items, error, execute, members, renderQuestion }) {
                 t(draft.open ? "Close note" : "Add note")
               )
             ) : null,
-            draft.open && execute ? (0, import_react51.createElement)(
+            draft.open && execute ? (0, import_react54.createElement)(
               "form",
               { onSubmit: (event) => {
                 event.preventDefault();
                 void saveNote(item);
               } },
-              (0, import_react51.createElement)(
+              (0, import_react54.createElement)(
                 "label",
                 { className: "bt-field" },
                 t("Work follow-up"),
-                (0, import_react51.createElement)("textarea", {
+                (0, import_react54.createElement)("textarea", {
                   className: "bt-input",
                   value: draft.text ?? "",
                   maxLength: 32768,
@@ -20176,42 +20550,44 @@ function WorkBoard({ items, error, execute, members, renderQuestion }) {
                   onChange: (event) => setDraft(item.id, { text: event.target.value })
                 })
               ),
-              (0, import_react51.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: draft.busy || !draft.text?.trim() }, t("Send follow-up"))
+              (0, import_react54.createElement)("button", { type: "submit", className: "bt-soft bt-soft-sm", disabled: draft.busy || !draft.text?.trim() }, t("Send follow-up"))
             ) : null,
-            draft.error ? (0, import_react51.createElement)("p", { role: "alert", className: "bt-main-error" }, draft.error) : null,
-            draft.saved ? (0, import_react51.createElement)("p", { role: "status" }, t("Follow-up saved.")) : null
+            draft.error ? (0, import_react54.createElement)("p", { role: "alert", className: "bt-main-error" }, draft.error) : null,
+            draft.saved ? (0, import_react54.createElement)("p", { role: "status" }, t("Follow-up saved.")) : null
           );
-        }) : (0, import_react51.createElement)("p", { className: "bt-empty" }, t("No work in this group."))
-      );
-    }) : null
+        })
+      ))
+    )
   );
 }
 var WORK_BOARD_CSS = `
-.bt-work-members,.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.bt-work-members{padding:4px 12px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
-.bt-work-member{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-pill)}
-.bt-work-member[data-active="true"]{color:var(--bt-ink)}
-.bt-member-target{display:inline-flex;align-items:center;gap:6px;padding:2px;border:0;border-radius:var(--bt-radius-pill);background:transparent;color:inherit;font:inherit;cursor:pointer}
-.bt-member-target[aria-current=page]{font-weight:600;color:var(--bt-ink)}
-.bt-work-member:has(.bt-member-target:hover){background:var(--bt-hover)}
-.bt-work-member:has(.bt-member-target[aria-current=page]){border-color:var(--bt-accent);background:var(--bt-active)}
-.bt-work-member [data-role-status]{color:var(--bt-ink-2)}
+.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .bt-work-board-item .bt-q-dock{margin:0;width:100%;max-width:none}
-body[data-bt-motion=quiet] .bt-work-member .bt-mark *{animation:none}
-.bt-work-board{overflow:auto;padding:16px;display:grid;gap:16px;align-content:start;min-width:0;color:var(--bt-ink)}
-.bt-work-filter{max-width:240px}
-.bt-work-group{display:grid;gap:8px;min-width:0}
-.bt-work-group h3,.bt-work-board-item h4{font-size:var(--bt-font-body);font-weight:600;margin:0}
-.bt-work-board-item{display:grid;gap:8px;padding:12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-card);overflow-wrap:anywhere}
-.bt-work-board-item p,.bt-work-board-item ul{margin:0;font-size:var(--bt-font-small);color:var(--bt-ink-2)}
+.bt-work-board{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;--bt-board-gutter:clamp(12px,2.4vw,32px);color:var(--bt-ink)}
+.bt-work-toolbar{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:16px var(--bt-board-gutter);flex:none}
+.bt-work-toolbar h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0}
+.bt-work-toolbar .bt-work-filter{width:auto;min-width:0;max-width:100%;font-size:var(--bt-font-body);padding-right:8px}
+.bt-work-results{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scroll-padding-block:12px;padding:0 var(--bt-board-gutter) max(32px,env(safe-area-inset-bottom,0px))}
+.bt-work-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding-block:12vh;text-align:center;color:var(--bt-ink-2)}
+.bt-work-empty p{margin:0}
+.bt-work-group+.bt-work-group{margin-top:24px}
+.bt-work-group h2,.bt-work-board-item h3{margin:0;font-size:var(--bt-font-body);font-weight:600}
+.bt-work-group h2{display:flex;align-items:center;gap:8px;font-size:var(--bt-font-large);padding-bottom:8px;border-bottom:1px solid var(--bt-line-2)}
+.bt-work-group h2 span{color:var(--bt-ink-2);font-size:var(--bt-font-body);font-variant-numeric:tabular-nums}
+.bt-work-board-item{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:16px 0;overflow-wrap:anywhere}
+.bt-work-board-item+.bt-work-board-item{border-top:1px solid var(--bt-line)}
+.bt-work-board-item p,.bt-work-board-item ul{margin:0;color:var(--bt-ink-2)}
+.bt-work-board-item p[role=status]{font-size:var(--bt-font-small);font-weight:500;color:var(--bt-accent-text)}
 .bt-work-board-item form{display:grid;gap:8px;justify-items:start}
 .bt-work-board-item form label{width:100%}
 .bt-work-board-item textarea{min-height:80px;resize:vertical}
-.bt-work-board :focus-visible,.bt-work-members :focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-work-board :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+@media(max-height:540px){.bt-work-toolbar{padding-block:8px}.bt-work-toolbar h1{font-size:var(--bt-font-large)}}
+@media(max-height:360px){.bt-work-empty{padding-block:8px}.bt-work-results{padding-bottom:12px}}
 `;
 
 // src/client/product-browser-import.js
-var import_react52 = require("react");
+var import_react55 = require("react");
 var IMPORT_STATES = {
   pending: "Import pending",
   unknown: "Import needs retry",
@@ -20223,16 +20599,16 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
   const instanceId = binding.instanceId;
   const storageKey = `product-browser-import:${instanceId}`;
   const directories = directoryOptions?.directories ?? [];
-  const [pending, setPending] = (0, import_react52.useState)(null);
-  const [batches, setBatches] = (0, import_react52.useState)([]);
-  const [sources, setSources] = (0, import_react52.useState)([]);
-  const [sourceId, setSourceId] = (0, import_react52.useState)("");
-  const [environmentId, setEnvironmentId] = (0, import_react52.useState)("");
-  const [label, setLabel] = (0, import_react52.useState)("");
-  const [busy, setBusy] = (0, import_react52.useState)(false);
-  const [error, setError] = (0, import_react52.useState)(null);
-  const [notice, setNotice] = (0, import_react52.useState)(null);
-  const generation = (0, import_react52.useRef)(0);
+  const [pending, setPending] = (0, import_react55.useState)(null);
+  const [batches, setBatches] = (0, import_react55.useState)([]);
+  const [sources, setSources] = (0, import_react55.useState)([]);
+  const [sourceId, setSourceId] = (0, import_react55.useState)("");
+  const [environmentId, setEnvironmentId] = (0, import_react55.useState)("");
+  const [label, setLabel] = (0, import_react55.useState)("");
+  const [busy, setBusy] = (0, import_react55.useState)(false);
+  const [error, setError] = (0, import_react55.useState)(null);
+  const [notice, setNotice] = (0, import_react55.useState)(null);
+  const generation = (0, import_react55.useRef)(0);
   const persist = (value) => {
     setPending(value);
     try {
@@ -20256,7 +20632,7 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
       if (current === generation.current) setError(failure.message);
     }
   };
-  (0, import_react52.useEffect)(() => {
+  (0, import_react55.useEffect)(() => {
     try {
       const saved = JSON.parse(window.sessionStorage.getItem(storageKey));
       if (saved && typeof saved.id === "string" && typeof saved.sourceRef === "string" && saved.preview && typeof saved.commandId === "string") {
@@ -20271,7 +20647,7 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
       generation.current += 1;
     };
   }, [call2, instanceId]);
-  (0, import_react52.useEffect)(() => {
+  (0, import_react55.useEffect)(() => {
     if (!pending?.targetLocked && !directories.some((directory) => directory.id === environmentId)) {
       setEnvironmentId("");
     }
@@ -20407,28 +20783,28 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
       setBusy(false);
     }
   };
-  return (0, import_react52.createElement)(
+  return (0, import_react55.createElement)(
     "section",
     { className: "bt-product-browser-import", "aria-label": t("Import browser data") },
-    (0, import_react52.createElement)("h3", null, t("Import browser data")),
-    (0, import_react52.createElement)(
+    (0, import_react55.createElement)("h3", null, t("Import browser data")),
+    (0, import_react55.createElement)(
       "p",
       { className: "bt-product-resource-note" },
       t("Preview a cookie export or installed browser profile before creating a new isolated browser.")
     ),
-    browserBridge?.importPick ? (0, import_react52.createElement)(
+    browserBridge?.importPick ? (0, import_react55.createElement)(
       "div",
       { className: "bt-product-resource-row" },
-      (0, import_react52.createElement)(
+      (0, import_react55.createElement)(
         "button",
         { type: "button", className: "bt-soft", disabled: busy, onClick: () => void chooseFile() },
         t("Choose cookie export")
       )
     ) : null,
-    sources.length ? (0, import_react52.createElement)(
+    sources.length ? (0, import_react55.createElement)(
       "div",
       { className: "bt-product-resource-row" },
-      (0, import_react52.createElement)(
+      (0, import_react55.createElement)(
         "select",
         {
           className: "bt-bs-input",
@@ -20437,25 +20813,25 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
           disabled: busy,
           onChange: (event) => setSourceId(event.target.value)
         },
-        sources.map((source) => (0, import_react52.createElement)("option", { key: source.id, value: source.id }, source.label))
+        sources.map((source) => (0, import_react55.createElement)("option", { key: source.id, value: source.id }, source.label))
       ),
-      (0, import_react52.createElement)("button", {
+      (0, import_react55.createElement)("button", {
         type: "button",
         className: "bt-soft",
         disabled: busy || !sourceId,
         onClick: () => void chooseLive()
       }, t("Preview installed profile"))
     ) : null,
-    pending ? (0, import_react52.createElement)(
+    pending ? (0, import_react55.createElement)(
       "div",
       { className: "bt-product-browser-import-preview" },
-      (0, import_react52.createElement)("strong", null, pending.preview.source.label),
-      (0, import_react52.createElement)("p", null, previewText(pending.preview)),
-      (0, import_react52.createElement)("p", null, `${t("Source ownership")}: ${pending.preview.source.kind} · ${t("Privacy scope")}: ${t("Isolated browser profile")}`),
-      (0, import_react52.createElement)("p", null, `${t("Target instance")}: ${instanceId} · ${t("Target role")}: ${t("Local browser")}`),
-      (0, import_react52.createElement)("p", null, t("After import, choose which tasks can use this browser. Each task needs separate approval.")),
-      pending.preview.sites?.length ? (0, import_react52.createElement)("ul", null, pending.preview.sites.slice(0, 20).map((site) => (0, import_react52.createElement)("li", { key: site.site }, `${site.site} · ${site.cookies} cookies · ${site.httpOnly} HTTP-only`))) : null,
-      (0, import_react52.createElement)(Row, { label: t("Browser Environment") }, (0, import_react52.createElement)("select", {
+      (0, import_react55.createElement)("strong", null, pending.preview.source.label),
+      (0, import_react55.createElement)("p", null, previewText(pending.preview)),
+      (0, import_react55.createElement)("p", null, `${t("Source ownership")}: ${pending.preview.source.kind} · ${t("Privacy scope")}: ${t("Isolated browser profile")}`),
+      (0, import_react55.createElement)("p", null, `${t("Target instance")}: ${instanceId} · ${t("Target role")}: ${t("Local browser")}`),
+      (0, import_react55.createElement)("p", null, t("After import, choose which tasks can use this browser. Each task needs separate approval.")),
+      pending.preview.sites?.length ? (0, import_react55.createElement)("ul", null, pending.preview.sites.slice(0, 20).map((site) => (0, import_react55.createElement)("li", { key: site.site }, `${site.site} · ${site.cookies} cookies · ${site.httpOnly} HTTP-only`))) : null,
+      (0, import_react55.createElement)(Row, { label: t("Browser Environment") }, (0, import_react55.createElement)("select", {
         className: "bt-bs-input",
         value: environmentId,
         disabled: busy || pending.targetLocked || directories.length === 0,
@@ -20464,12 +20840,12 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
           setEnvironmentId(value);
           persist({ ...pending, environmentId: value, label: label.trim() || pending.label });
         }
-      }, (0, import_react52.createElement)("option", { value: "" }, t("Choose Environment")), directories.map((directory) => (0, import_react52.createElement)(
+      }, (0, import_react55.createElement)("option", { value: "" }, t("Choose Environment")), directories.map((directory) => (0, import_react55.createElement)(
         "option",
         { key: directory.id, value: directory.id },
         directory.title ?? directory.id
       )))),
-      (0, import_react52.createElement)(Row, { label: t("Browser name") }, (0, import_react52.createElement)("input", {
+      (0, import_react55.createElement)(Row, { label: t("Browser name") }, (0, import_react55.createElement)("input", {
         className: "bt-bs-input",
         value: label,
         maxLength: 128,
@@ -20479,16 +20855,16 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
           persist({ ...pending, environmentId, label: event.target.value });
         }
       })),
-      (0, import_react52.createElement)(
+      (0, import_react55.createElement)(
         "div",
         { className: "bt-product-resource-row" },
-        (0, import_react52.createElement)("button", {
+        (0, import_react55.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy || !environmentId || !label.trim(),
           onClick: () => void commit()
         }, busy ? t("Importing…") : t("Import into new browser")),
-        (0, import_react52.createElement)("button", {
+        (0, import_react55.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
@@ -20496,35 +20872,35 @@ function ProductBrowserImport({ binding, call: call2, browserBridge, directoryOp
         }, t("Cancel preview"))
       )
     ) : null,
-    error ? (0, import_react52.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
-    notice ? (0, import_react52.createElement)("p", { className: "bt-main-status", role: "status" }, notice) : null,
-    batches.length ? (0, import_react52.createElement)(
+    error ? (0, import_react55.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
+    notice ? (0, import_react55.createElement)("p", { className: "bt-main-status", role: "status" }, notice) : null,
+    batches.length ? (0, import_react55.createElement)(
       "div",
       { className: "bt-product-browser-import-history" },
-      (0, import_react52.createElement)("h4", null, t("Recent browser imports")),
-      batches.map((batch) => (0, import_react52.createElement)(
+      (0, import_react55.createElement)("h4", null, t("Recent browser imports")),
+      batches.map((batch) => (0, import_react55.createElement)(
         "div",
         { key: batch.id, className: "bt-product-browser-import-row" },
-        (0, import_react52.createElement)(
+        (0, import_react55.createElement)(
           "div",
           null,
-          (0, import_react52.createElement)("strong", null, batch.label),
-          (0, import_react52.createElement)("p", null, `${previewText(batch.preview)} · ${t(IMPORT_STATES[batch.status] ?? batch.status)}`),
-          batch.report ? (0, import_react52.createElement)("p", null, `${t("Stored cookies")}: ${batch.report.stored} · ${t("Dropped")}: ${batch.report.droppedCount} · ${t("Failed")}: ${batch.report.failedCount}`) : null
+          (0, import_react55.createElement)("strong", null, batch.label),
+          (0, import_react55.createElement)("p", null, `${previewText(batch.preview)} · ${t(IMPORT_STATES[batch.status] ?? batch.status)}`),
+          batch.report ? (0, import_react55.createElement)("p", null, `${t("Stored cookies")}: ${batch.report.stored} · ${t("Dropped")}: ${batch.report.droppedCount} · ${t("Failed")}: ${batch.report.failedCount}`) : null
         ),
-        (0, import_react52.createElement)(
+        (0, import_react55.createElement)(
           "div",
           { className: "bt-product-resource-row" },
-          batch.status === "pending" || batch.status === "unknown" ? (0, import_react52.createElement)(
-            import_react52.Fragment,
+          batch.status === "pending" || batch.status === "unknown" ? (0, import_react55.createElement)(
+            import_react55.Fragment,
             null,
-            pending ? (0, import_react52.createElement)("button", {
+            pending ? (0, import_react55.createElement)("button", {
               type: "button",
               className: "bt-soft",
               disabled: busy,
               onClick: () => retryBatch(batch)
             }, t("Use preview to retry")) : null,
-            (0, import_react52.createElement)("button", {
+            (0, import_react55.createElement)("button", {
               type: "button",
               className: "bt-soft",
               disabled: busy,
@@ -20549,7 +20925,7 @@ var PRODUCT_BROWSER_IMPORT_CSS = `
 `;
 
 // src/client/product-browser-settings.js
-var import_react53 = require("react");
+var import_react56 = require("react");
 var BROWSER_STATES = {
   available: "Available",
   busy: "In use",
@@ -20587,12 +20963,12 @@ var DETERMINISTIC = /* @__PURE__ */ new Set([
 var BROWSER_MODES = { off: "Basic browsing", refs: "Link references", script: "Step script", task: "Task plan" };
 function ProductBrowserPluginSettings({ binding, call: call2 }) {
   const instanceId = binding.instanceId;
-  const [setting, setSetting] = (0, import_react53.useState)(null);
-  const [mode, setMode] = (0, import_react53.useState)("off");
-  const [busy, setBusy] = (0, import_react53.useState)(false);
-  const [error, setError] = (0, import_react53.useState)(null);
-  const [notice, setNotice] = (0, import_react53.useState)(null);
-  const pending = (0, import_react53.useRef)(null);
+  const [setting, setSetting] = (0, import_react56.useState)(null);
+  const [mode, setMode] = (0, import_react56.useState)("off");
+  const [busy, setBusy] = (0, import_react56.useState)(false);
+  const [error, setError] = (0, import_react56.useState)(null);
+  const [notice, setNotice] = (0, import_react56.useState)(null);
+  const pending = (0, import_react56.useRef)(null);
   const unavailableText = "The local Host has no CDP browser bridge. Browser work remains unavailable.";
   const read = async (signal) => {
     const value = await call2("browser-plugin", { instanceId, scope: { role: "main" } }, signal);
@@ -20603,7 +20979,7 @@ function ProductBrowserPluginSettings({ binding, call: call2 }) {
     }
   };
   const problem = (failure) => failure.code === "UNAVAILABLE" ? t(unavailableText) : failure.message;
-  (0, import_react53.useEffect)(() => {
+  (0, import_react56.useEffect)(() => {
     const controller = new AbortController();
     pending.current = null;
     void read(controller.signal).catch((failure) => {
@@ -20634,14 +21010,14 @@ function ProductBrowserPluginSettings({ binding, call: call2 }) {
     }
   };
   const interactive = setting && setting.modes.some((value) => value !== "off");
-  return (0, import_react53.createElement)(
+  return (0, import_react56.createElement)(
     SectionCard,
     { title: t("Browser plugin") },
-    error ? (0, import_react53.createElement)(InlineNotice, { tone: "danger" }, error) : null,
-    notice ? (0, import_react53.createElement)(InlineNotice, { tone: "success" }, notice) : null,
-    !setting && !error ? (0, import_react53.createElement)("p", { role: "status" }, t("Loading…")) : null,
-    setting && !interactive ? (0, import_react53.createElement)(InlineNotice, { tone: "warn" }, t("This Host bridge supports only basic browsing.")) : null,
-    setting ? (0, import_react53.createElement)(FieldRow, { label: t("Worker browser mode"), control: (0, import_react53.createElement)(
+    error ? (0, import_react56.createElement)(InlineNotice, { tone: "danger" }, error) : null,
+    notice ? (0, import_react56.createElement)(InlineNotice, { tone: "success" }, notice) : null,
+    !setting && !error ? (0, import_react56.createElement)("p", { role: "status" }, t("Loading…")) : null,
+    setting && !interactive ? (0, import_react56.createElement)(InlineNotice, { tone: "warn" }, t("This Host bridge supports only basic browsing.")) : null,
+    setting ? (0, import_react56.createElement)(FieldRow, { label: t("Worker browser mode"), control: (0, import_react56.createElement)(
       "select",
       {
         className: "bt-bs-input",
@@ -20649,17 +21025,17 @@ function ProductBrowserPluginSettings({ binding, call: call2 }) {
         disabled: busy || Boolean(pending.current) || !interactive,
         onChange: (event) => setMode(event.target.value)
       },
-      Object.entries(BROWSER_MODES).map(([value, label]) => (0, import_react53.createElement)("option", {
+      Object.entries(BROWSER_MODES).map(([value, label]) => (0, import_react56.createElement)("option", {
         key: value,
         value,
         disabled: !setting.modes.includes(value)
       }, t(label)))
     ) }) : null,
-    setting ? (0, import_react53.createElement)(FieldRow, { label: t("Active mode"), control: (0, import_react53.createElement)(
+    setting ? (0, import_react56.createElement)(FieldRow, { label: t("Active mode"), control: (0, import_react56.createElement)(
       "div",
       { className: "bt-ps-actions" },
-      (0, import_react53.createElement)(StatusChip, null, t(BROWSER_MODES[setting.mode] ?? "Unavailable")),
-      (0, import_react53.createElement)("button", {
+      (0, import_react56.createElement)(StatusChip, null, t(BROWSER_MODES[setting.mode] ?? "Unavailable")),
+      (0, import_react56.createElement)("button", {
         className: "bt-soft",
         type: "button",
         disabled: busy || !setting.modes.includes(mode) || setting.mode === mode && !pending.current,
@@ -20673,20 +21049,20 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
   const storageKey = `product-browser-command:${instanceId}`;
   const acceptedWorks = works.filter((work) => work.receipt?.status === "accepted" && work.brief?.workItemId);
   const directories = directoryOptions?.directories ?? [];
-  const [resources, setResources] = (0, import_react53.useState)(null);
-  const [selectedId, setSelectedId] = (0, import_react53.useState)("");
-  const [workItemId, setWorkItemId] = (0, import_react53.useState)("");
-  const [environmentId, setEnvironmentId] = (0, import_react53.useState)(directories[0]?.id ?? "");
-  const [label, setLabel] = (0, import_react53.useState)("");
-  const [reasons2, setReasons] = (0, import_react53.useState)({});
-  const [pending, setPending] = (0, import_react53.useState)({});
-  const [busy, setBusy] = (0, import_react53.useState)(false);
-  const [unavailable3, setUnavailable] = (0, import_react53.useState)(false);
-  const [error, setError] = (0, import_react53.useState)(null);
-  const [notice, setNotice] = (0, import_react53.useState)(null);
-  const [manual, setManual] = (0, import_react53.useState)(null);
-  const inFlight = (0, import_react53.useRef)({});
-  const refreshGeneration = (0, import_react53.useRef)(0);
+  const [resources, setResources] = (0, import_react56.useState)(null);
+  const [selectedId, setSelectedId] = (0, import_react56.useState)("");
+  const [workItemId, setWorkItemId] = (0, import_react56.useState)("");
+  const [environmentId, setEnvironmentId] = (0, import_react56.useState)(directories[0]?.id ?? "");
+  const [label, setLabel] = (0, import_react56.useState)("");
+  const [reasons2, setReasons] = (0, import_react56.useState)({});
+  const [pending, setPending] = (0, import_react56.useState)({});
+  const [busy, setBusy] = (0, import_react56.useState)(false);
+  const [unavailable3, setUnavailable] = (0, import_react56.useState)(false);
+  const [error, setError] = (0, import_react56.useState)(null);
+  const [notice, setNotice] = (0, import_react56.useState)(null);
+  const [manual, setManual] = (0, import_react56.useState)(null);
+  const inFlight = (0, import_react56.useRef)({});
+  const refreshGeneration = (0, import_react56.useRef)(0);
   const selected = resources?.find((resource) => resource.id === selectedId);
   const selectedWorks = acceptedWorks.filter((work) => !selected?.environmentId || !work.brief.environmentId || work.brief.environmentId === selected.environmentId);
   const activeGrant = selected?.grants?.find((grant) => grant.workItemId === workItemId && grant.active);
@@ -20724,7 +21100,7 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
       return [];
     }
   };
-  (0, import_react53.useEffect)(() => {
+  (0, import_react56.useEffect)(() => {
     let live = true;
     try {
       const saved = JSON.parse(window.sessionStorage.getItem(storageKey));
@@ -20747,13 +21123,13 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
       window.clearInterval(timer);
     };
   }, [call2, instanceId]);
-  (0, import_react53.useEffect)(() => {
+  (0, import_react56.useEffect)(() => {
     if (!directories.some((directory) => directory.id === environmentId)) setEnvironmentId(directories[0]?.id ?? "");
   }, [directoryOptions]);
-  (0, import_react53.useEffect)(() => {
+  (0, import_react56.useEffect)(() => {
     if (!selectedWorks.some((work) => work.brief.workItemId === workItemId)) setWorkItemId(selectedWorks[0]?.brief?.workItemId ?? "");
   }, [selectedId, resources, workItemId]);
-  (0, import_react53.useEffect)(() => {
+  (0, import_react56.useEffect)(() => {
     let live = true;
     const control = selected?.control;
     if (control?.state === "held" && browserBridge) {
@@ -20867,23 +21243,23 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
       reason: "Stopped by the user during browser control."
     }, "Work stop requested.");
   };
-  if (unavailable3) return (0, import_react53.createElement)(
+  if (unavailable3) return (0, import_react56.createElement)(
     SectionCard,
     { title: t("Browser resources") },
-    (0, import_react53.createElement)(InlineNotice, { tone: "warn" }, t("The local Host has no CDP browser bridge. Browser work remains unavailable."))
+    (0, import_react56.createElement)(InlineNotice, { tone: "warn" }, t("The local Host has no CDP browser bridge. Browser work remains unavailable."))
   );
-  return (0, import_react53.createElement)(
-    import_react53.Fragment,
+  return (0, import_react56.createElement)(
+    import_react56.Fragment,
     null,
-    (0, import_react53.createElement)(
+    (0, import_react56.createElement)(
       SectionCard,
       { title: t("Browser resources") },
-      (0, import_react53.createElement)(
+      (0, import_react56.createElement)(
         "p",
         { className: "bt-product-resource-note" },
         t("Each browser has a separate profile. Approve each local task before it can open pages or read snapshots.")
       ),
-      browserBridge ? (0, import_react53.createElement)(ProductBrowserImport, {
+      browserBridge ? (0, import_react56.createElement)(ProductBrowserImport, {
         binding,
         call: call2,
         browserBridge,
@@ -20892,7 +21268,7 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
           void refresh();
         }
       }) : null,
-      (0, import_react53.createElement)("button", {
+      (0, import_react56.createElement)("button", {
         type: "button",
         className: "bt-product-browser-refresh bt-soft bt-soft-sm",
         disabled: Boolean(busy),
@@ -20900,32 +21276,32 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
           void refresh();
         }
       }, t("Refresh browser resources")),
-      !resources ? (0, import_react53.createElement)("p", { role: "status" }, t("Loading…")) : resources.length === 0 ? (0, import_react53.createElement)(EmptyState, { title: t("No browser resources yet.") }) : (0, import_react53.createElement)("div", { className: "bt-product-resource-list" }, resources.map((resource) => (0, import_react53.createElement)(
+      !resources ? (0, import_react56.createElement)("p", { role: "status" }, t("Loading…")) : resources.length === 0 ? (0, import_react56.createElement)(EmptyState, { title: t("No browser resources yet.") }) : (0, import_react56.createElement)("div", { className: "bt-product-resource-list" }, resources.map((resource) => (0, import_react56.createElement)(
         "div",
         {
           key: resource.id,
           className: "bt-product-browser-resource"
         },
-        (0, import_react53.createElement)("button", {
+        (0, import_react56.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: Boolean(busy),
           "aria-pressed": selectedId === resource.id,
           onClick: () => setSelectedId(resource.id)
         }, resource.label),
-        (0, import_react53.createElement)(
+        (0, import_react56.createElement)(
           StatusChip,
           { tone: BROWSER_STATES[resource.state] ? "neutral" : "warn" },
           `${t(BROWSER_STATES[resource.state] ?? "Unavailable")} · v${resource.revision} · ${resource.environmentId}`
         )
       ))),
-      error ? (0, import_react53.createElement)(InlineNotice, { tone: "danger" }, error) : null,
-      notice ? (0, import_react53.createElement)(InlineNotice, { tone: "success" }, notice) : null,
-      Object.values(pending).map((attempt) => (0, import_react53.createElement)(
+      error ? (0, import_react56.createElement)(InlineNotice, { tone: "danger" }, error) : null,
+      notice ? (0, import_react56.createElement)(InlineNotice, { tone: "success" }, notice) : null,
+      Object.values(pending).map((attempt) => (0, import_react56.createElement)(
         "div",
         { key: attempt.commandId, className: "bt-product-resource-row", role: "status" },
-        (0, import_react53.createElement)("span", null, `${actionLabel(attempt)} · ${t("pending confirmation. Retry the same command.")}`),
-        (0, import_react53.createElement)(
+        (0, import_react56.createElement)("span", null, `${actionLabel(attempt)} · ${t("pending confirmation. Retry the same command.")}`),
+        (0, import_react56.createElement)(
           "button",
           {
             className: "bt-soft",
@@ -20937,10 +21313,10 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
           t("Retry pending browser change")
         )
       )),
-      (0, import_react53.createElement)(
+      (0, import_react56.createElement)(
         "form",
         { className: "bt-product-browser-create", onSubmit: create },
-        (0, import_react53.createElement)(Row, { label: t("Browser name") }, (0, import_react53.createElement)("input", {
+        (0, import_react56.createElement)(Row, { label: t("Browser name") }, (0, import_react56.createElement)("input", {
           className: "bt-bs-input",
           value: label,
           maxLength: 128,
@@ -20948,7 +21324,7 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
           placeholder: t("Research browser"),
           onChange: (event) => setLabel(event.target.value)
         })),
-        (0, import_react53.createElement)(Row, { label: t("Browser Environment") }, (0, import_react53.createElement)(
+        (0, import_react56.createElement)(Row, { label: t("Browser Environment") }, (0, import_react56.createElement)(
           "select",
           {
             className: "bt-bs-input",
@@ -20956,65 +21332,65 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
             disabled: Boolean(busy) || directories.length === 0,
             onChange: (event) => setEnvironmentId(event.target.value)
           },
-          directories.length === 0 ? (0, import_react53.createElement)("option", { value: "" }, t("No local Environment")) : null,
-          directories.map((directory) => (0, import_react53.createElement)(
+          directories.length === 0 ? (0, import_react56.createElement)("option", { value: "" }, t("No local Environment")) : null,
+          directories.map((directory) => (0, import_react56.createElement)(
             "option",
             { key: directory.id, value: directory.id },
             directory.title ?? directory.id
           ))
         )),
-        (0, import_react53.createElement)(
+        (0, import_react56.createElement)(
           "button",
           { className: "bt-soft", type: "submit", disabled: Boolean(busy) || Boolean(pending[actionKey("browser-create", { environmentId })]) || !label.trim() || !environmentId },
           busy ? t("Saving…") : t("Create browser resource")
         )
       )
     ),
-    selected ? (0, import_react53.createElement)(
+    selected ? (0, import_react56.createElement)(
       SectionCard,
       { title: t("Browser work access") },
-      (0, import_react53.createElement)(
+      (0, import_react56.createElement)(
         "div",
         { className: "bt-product-resource-selected" },
-        (0, import_react53.createElement)("h3", null, selected.label),
-        (0, import_react53.createElement)("p", { role: "status" }, `${t(BROWSER_STATES[selected.state] ?? "Unavailable")} · v${selected.revision}`),
-        selected.owner ? (0, import_react53.createElement)(
+        (0, import_react56.createElement)("h3", null, selected.label),
+        (0, import_react56.createElement)("p", { role: "status" }, `${t(BROWSER_STATES[selected.state] ?? "Unavailable")} · v${selected.revision}`),
+        selected.owner ? (0, import_react56.createElement)(
           "p",
           { className: "bt-product-resource-note" },
           `${t("Browser owner")}: ${selected.owner.ticketId} · ${selected.owner.generation}`
         ) : null,
-        selected.control ? (0, import_react53.createElement)(
+        selected.control ? (0, import_react56.createElement)(
           "div",
           { className: "bt-product-browser-control", role: "status" },
-          (0, import_react53.createElement)("p", null, t("A person controls this browser. Worker browser calls wait for explicit return.")),
-          selected.control.state === "held" && manual?.controlId === selected.control.id && manual.profile && browserBridge ? (0, import_react53.createElement)(ManualBrowserView, { browserBridge, profile: manual.profile, label: selected.label }) : null,
-          selected.control.state === "held" || selected.control.state === "returning" ? (0, import_react53.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy) || Boolean(pending[actionKey("browser-return", { resourceId: selected.id })]), onClick: giveBack }, t("Give browser back")) : null,
-          selected.control.state === "taking" ? (0, import_react53.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy), onClick: reconcileTake }, t("Reconnect browser control")) : null
-        ) : selectedWorks.length > 0 && browserBridge ? (0, import_react53.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy) || selected.state === "revoked" || !workItemId || !activeGrant || Boolean(pending[actionKey("browser-take", { resourceId: selected.id })]), onClick: take }, t("Take over browser")) : null,
-        selected.control && works.some((item) => item.brief?.workItemId === selected.control.workItemId && item.control?.assignment && item.control.stop?.state !== "stopped") ? (0, import_react53.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy), onClick: stop }, t("Stop browser work")) : null,
-        (0, import_react53.createElement)(
+          (0, import_react56.createElement)("p", null, t("A person controls this browser. Worker browser calls wait for explicit return.")),
+          selected.control.state === "held" && manual?.controlId === selected.control.id && manual.profile && browserBridge ? (0, import_react56.createElement)(ManualBrowserView, { browserBridge, profile: manual.profile, label: selected.label }) : null,
+          selected.control.state === "held" || selected.control.state === "returning" ? (0, import_react56.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy) || Boolean(pending[actionKey("browser-return", { resourceId: selected.id })]), onClick: giveBack }, t("Give browser back")) : null,
+          selected.control.state === "taking" ? (0, import_react56.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy), onClick: reconcileTake }, t("Reconnect browser control")) : null
+        ) : selectedWorks.length > 0 && browserBridge ? (0, import_react56.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy) || selected.state === "revoked" || !workItemId || !activeGrant || Boolean(pending[actionKey("browser-take", { resourceId: selected.id })]), onClick: take }, t("Take over browser")) : null,
+        selected.control && works.some((item) => item.brief?.workItemId === selected.control.workItemId && item.control?.assignment && item.control.stop?.state !== "stopped") ? (0, import_react56.createElement)("button", { className: "bt-soft", type: "button", disabled: Boolean(busy), onClick: stop }, t("Stop browser work")) : null,
+        (0, import_react56.createElement)(
           "div",
           { className: "bt-product-resource-row" },
-          (0, import_react53.createElement)("button", {
+          (0, import_react56.createElement)("button", {
             className: "bt-soft",
             type: "button",
             disabled: Boolean(busy) || Boolean(pending[actionKey("browser-revoke", { resourceId: selected.id })]) || selected.state === "importing" || selected.state === "revoked",
             onClick: revoke
           }, t("Revoke browser resource"))
         ),
-        selected.grantsTruncated ? (0, import_react53.createElement)(
+        selected.grantsTruncated ? (0, import_react56.createElement)(
           "p",
           { className: "bt-product-resource-note", role: "status" },
           t("This resource has more than 100 grants. No new grant can be added until stored grants are cleaned up.")
         ) : null,
-        selectedWorks.length === 0 ? (0, import_react53.createElement)(
+        selectedWorks.length === 0 ? (0, import_react56.createElement)(
           "p",
           { className: "bt-main-status" },
           t("No accepted work item is available in this Environment.")
-        ) : (0, import_react53.createElement)(
-          import_react53.Fragment,
+        ) : (0, import_react56.createElement)(
+          import_react56.Fragment,
           null,
-          (0, import_react53.createElement)(Row, { label: t("Browser work item") }, (0, import_react53.createElement)(
+          (0, import_react56.createElement)(Row, { label: t("Browser work item") }, (0, import_react56.createElement)(
             "select",
             {
               className: "bt-bs-input",
@@ -21022,49 +21398,49 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
               disabled: Boolean(busy) || selected.state === "revoked",
               onChange: (event) => setWorkItemId(event.target.value)
             },
-            selectedWorks.map((work) => (0, import_react53.createElement)("option", { key: work.brief.workItemId, value: work.brief.workItemId }, work.brief.goal))
+            selectedWorks.map((work) => (0, import_react56.createElement)("option", { key: work.brief.workItemId, value: work.brief.workItemId }, work.brief.goal))
           )),
-          (0, import_react53.createElement)(
+          (0, import_react56.createElement)(
             "div",
             { className: "bt-product-resource-row" },
-            (0, import_react53.createElement)(
+            (0, import_react56.createElement)(
               "button",
               { className: "bt-soft", type: "button", disabled: Boolean(busy) || Boolean(selected && pending[actionKey("browser-grant", { resourceId: selected.id, workItemId })]) || selected.state === "revoked" || !workItemId, onClick: () => setGrant(!activeGrant) },
               t(activeGrant ? "Revoke browser from this work" : "Grant browser to this work")
             )
           )
         ),
-        selected.grants?.length ? (0, import_react53.createElement)(
+        selected.grants?.length ? (0, import_react56.createElement)(
           "div",
           { className: "bt-product-resource-list" },
-          selected.grants.map((grant) => (0, import_react53.createElement)(
+          selected.grants.map((grant) => (0, import_react56.createElement)(
             "div",
             { key: grant.workItemId, className: "bt-product-resource-row" },
-            (0, import_react53.createElement)("span", null, `${grant.workItemId} · ${t(grant.active ? "Allowed" : "Revoked")}`)
+            (0, import_react56.createElement)("span", null, `${grant.workItemId} · ${t(grant.active ? "Allowed" : "Revoked")}`)
           ))
         ) : null,
-        (0, import_react53.createElement)(
+        (0, import_react56.createElement)(
           "details",
           { className: "bt-product-browser-operations", open: selected.state === "unknown" || void 0 },
-          (0, import_react53.createElement)("summary", null, t("Recent browser operations")),
-          selected.operations?.length ? selected.operations.slice().reverse().map((operation) => (0, import_react53.createElement)(
+          (0, import_react56.createElement)("summary", null, t("Recent browser operations")),
+          selected.operations?.length ? selected.operations.slice().reverse().map((operation) => (0, import_react56.createElement)(
             "div",
             {
               key: operation.id,
               className: "bt-product-browser-operation"
             },
-            (0, import_react53.createElement)("p", null, `${operation.action} · ${t(OPERATION_STATES[operation.state] ?? operation.state)} · ${new Date(operation.createdAt).toLocaleString()}`),
-            (0, import_react53.createElement)("span", { className: "bt-set-hint" }, operation.id),
-            operation.code ? (0, import_react53.createElement)("p", { className: "bt-main-error" }, operation.code) : null,
-            operation.resolution ? (0, import_react53.createElement)(
+            (0, import_react56.createElement)("p", null, `${operation.action} · ${t(OPERATION_STATES[operation.state] ?? operation.state)} · ${new Date(operation.createdAt).toLocaleString()}`),
+            (0, import_react56.createElement)("span", { className: "bt-set-hint" }, operation.id),
+            operation.code ? (0, import_react56.createElement)("p", { className: "bt-main-error" }, operation.code) : null,
+            operation.resolution ? (0, import_react56.createElement)(
               "p",
               { className: "bt-set-hint" },
               t(OBSERVATIONS[operation.resolution] ?? "Browser operation checked")
             ) : null,
-            operation.state === "unknown" || selected.state === "unknown" && operation.state === "pending" ? (0, import_react53.createElement)(
+            operation.state === "unknown" || selected.state === "unknown" && operation.state === "pending" ? (0, import_react56.createElement)(
               "div",
               { className: "bt-product-browser-resolve" },
-              (0, import_react53.createElement)(
+              (0, import_react56.createElement)(
                 "select",
                 {
                   className: "bt-bs-input",
@@ -21073,28 +21449,28 @@ function ProductBrowserSettings({ binding, works = [], directoryOptions, call: c
                   disabled: Boolean(busy),
                   onChange: (event) => setReasons((current) => ({ ...current, [operation.id]: event.target.value }))
                 },
-                (0, import_react53.createElement)("option", { value: "" }, t("Choose the observed browser state")),
-                Object.entries(OBSERVATIONS).map(([value, label2]) => (0, import_react53.createElement)("option", { key: value, value }, t(label2)))
+                (0, import_react56.createElement)("option", { value: "" }, t("Choose the observed browser state")),
+                Object.entries(OBSERVATIONS).map(([value, label2]) => (0, import_react56.createElement)("option", { key: value, value }, t(label2)))
               ),
-              (0, import_react53.createElement)(
+              (0, import_react56.createElement)(
                 "button",
                 { className: "bt-soft", type: "button", disabled: Boolean(busy) || Boolean(pending[actionKey("browser-resolve", { resourceId: selected.id, operationId: operation.id })]) || !(reasons2[operation.id] ?? "").trim(), onClick: () => resolve2(operation) },
                 t("Record browser check")
               )
             ) : null
-          )) : (0, import_react53.createElement)("p", { className: "bt-set-hint" }, t("No browser operations yet."))
+          )) : (0, import_react56.createElement)("p", { className: "bt-set-hint" }, t("No browser operations yet."))
         )
       )
     ) : null
   );
 }
 function ManualBrowserView({ browserBridge, profile, label }) {
-  const frame = (0, import_react53.useRef)(null);
-  const tabId = (0, import_react53.useRef)(null);
+  const frame = (0, import_react56.useRef)(null);
+  const tabId = (0, import_react56.useRef)(null);
   if (!tabId.current) tabId.current = crypto.randomUUID();
-  const [address, setAddress] = (0, import_react53.useState)("");
-  const [error, setError] = (0, import_react53.useState)(null);
-  (0, import_react53.useEffect)(() => {
+  const [address, setAddress] = (0, import_react56.useState)("");
+  const [error, setError] = (0, import_react56.useState)(null);
+  (0, import_react56.useEffect)(() => {
     let live = true;
     const tab = tabId.current;
     const place = () => {
@@ -21132,23 +21508,23 @@ function ManualBrowserView({ browserBridge, profile, label }) {
     setError(null);
     void browserBridge.views.navigate(profile, tabId.current, url).catch((failure) => setError(failure.message));
   };
-  return (0, import_react53.createElement)(
+  return (0, import_react56.createElement)(
     "div",
     { className: "bt-product-manual-browser" },
-    (0, import_react53.createElement)("p", { className: "bt-product-resource-note" }, t("Manual browser control: {label}", { label })),
-    (0, import_react53.createElement)(
+    (0, import_react56.createElement)("p", { className: "bt-product-resource-note" }, t("Manual browser control: {label}", { label })),
+    (0, import_react56.createElement)(
       "form",
       { onSubmit: open, className: "bt-product-manual-browser-form" },
-      (0, import_react53.createElement)("input", {
+      (0, import_react56.createElement)("input", {
         className: "bt-bs-input",
         value: address,
         "aria-label": t("Browser address"),
         onChange: (event) => setAddress(event.target.value)
       }),
-      (0, import_react53.createElement)("button", { className: "bt-soft", type: "submit" }, t("Open"))
+      (0, import_react56.createElement)("button", { className: "bt-soft", type: "submit" }, t("Open"))
     ),
-    error ? (0, import_react53.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
-    (0, import_react53.createElement)("div", { ref: frame, className: "bt-product-manual-browser-frame", role: "region", "aria-label": t("Manual browser") })
+    error ? (0, import_react56.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
+    (0, import_react56.createElement)("div", { ref: frame, className: "bt-product-manual-browser-frame", role: "region", "aria-label": t("Manual browser") })
   );
 }
 var PRODUCT_BROWSER_CSS = PRODUCT_BROWSER_IMPORT_CSS + `
@@ -21172,7 +21548,7 @@ var PRODUCT_BROWSER_CSS = PRODUCT_BROWSER_IMPORT_CSS + `
 `;
 
 // src/client/product-execution.js
-var import_react54 = require("react");
+var import_react57 = require("react");
 var targets = [["local", "Local"], ["remote-only", "Remote only"], ["auto", "Auto"]];
 var permissions = ["read", "write", "search", "command"];
 var permissionLabels = {
@@ -21231,23 +21607,23 @@ function pairingStatusCopy(status) {
   }[status] ?? t("Unknown");
 }
 function ProductExecutionSettings({ binding, call: call2, onChanged }) {
-  const [snapshot, setSnapshot] = (0, import_react54.useState)(null);
-  const [draft, setDraft] = (0, import_react54.useState)(null);
-  const [pairing, setPairing] = (0, import_react54.useState)(null);
-  const [pairIssue, setPairIssue] = (0, import_react54.useState)(null);
-  const [confirmPairAbandon, setConfirmPairAbandon] = (0, import_react54.useState)(false);
-  const [revocation, setRevocation] = (0, import_react54.useState)(null);
-  const [cleanup, setCleanup] = (0, import_react54.useState)(null);
-  const [busy, setBusy] = (0, import_react54.useState)(false);
-  const [error, setError] = (0, import_react54.useState)("");
-  const [notice, setNotice] = (0, import_react54.useState)("");
+  const [snapshot, setSnapshot] = (0, import_react57.useState)(null);
+  const [draft, setDraft] = (0, import_react57.useState)(null);
+  const [pairing, setPairing] = (0, import_react57.useState)(null);
+  const [pairIssue, setPairIssue] = (0, import_react57.useState)(null);
+  const [confirmPairAbandon, setConfirmPairAbandon] = (0, import_react57.useState)(false);
+  const [revocation, setRevocation] = (0, import_react57.useState)(null);
+  const [cleanup, setCleanup] = (0, import_react57.useState)(null);
+  const [busy, setBusy] = (0, import_react57.useState)(false);
+  const [error, setError] = (0, import_react57.useState)("");
+  const [notice, setNotice] = (0, import_react57.useState)("");
   const load = async () => {
     const value = await call2("execution-options", { instanceId: binding.instanceId });
     setSnapshot(value);
     setDraft((current) => current ?? { ...value.policy, requiredPermissions: [...value.policy.requiredPermissions] });
     return value;
   };
-  (0, import_react54.useEffect)(() => {
+  (0, import_react57.useEffect)(() => {
     let live = true;
     setSnapshot(null);
     setDraft(null);
@@ -21401,57 +21777,57 @@ function ProductExecutionSettings({ binding, call: call2, onChanged }) {
     target[path.at(-1)] = value;
     return next;
   });
-  if (!snapshot || !draft) return (0, import_react54.createElement)(InlineNotice, { tone: error ? "danger" : "neutral" }, error || t("Loading…"));
-  return (0, import_react54.createElement)(
+  if (!snapshot || !draft) return (0, import_react57.createElement)(InlineNotice, { tone: error ? "danger" : "neutral" }, error || t("Loading…"));
+  return (0, import_react57.createElement)(
     "section",
     { className: "bt-ps-content bt-product-execution", "aria-label": t("Execution targets") },
-    error ? (0, import_react54.createElement)(InlineNotice, { tone: "danger" }, error) : null,
-    notice ? (0, import_react54.createElement)(InlineNotice, { tone: "success" }, notice) : null,
-    cleanup ? (0, import_react54.createElement)(
+    error ? (0, import_react57.createElement)(InlineNotice, { tone: "danger" }, error) : null,
+    notice ? (0, import_react57.createElement)(InlineNotice, { tone: "success" }, notice) : null,
+    cleanup ? (0, import_react57.createElement)(
       "div",
       { className: "bt-product-execution-cleanup" },
-      (0, import_react54.createElement)("p", { className: "bt-main-error" }, t("Credential cleanup is pending for a device operation.")),
-      (0, import_react54.createElement)(
+      (0, import_react57.createElement)("p", { className: "bt-main-error" }, t("Credential cleanup is pending for a device operation.")),
+      (0, import_react57.createElement)(
         "button",
         { type: "button", className: "bt-soft bt-danger", disabled: busy, onClick: retryCleanup },
         t("Retry credential cleanup")
       )
     ) : null,
-    snapshot.remoteLoadErrors?.length ? (0, import_react54.createElement)(
+    snapshot.remoteLoadErrors?.length ? (0, import_react57.createElement)(
       SectionCard,
       { title: t("Unavailable remote devices") },
-      snapshot.remoteLoadErrors.map((item) => (0, import_react54.createElement)(
+      snapshot.remoteLoadErrors.map((item) => (0, import_react57.createElement)(
         "p",
         { key: item.id, className: "bt-main-error" },
         `${item.id}: ${capabilityReadErrorCopy(item.reason)}`
       ))
     ) : null,
-    (0, import_react54.createElement)(
+    (0, import_react57.createElement)(
       SectionCard,
       { title: t("Execution policy"), description: t("This policy chooses a target for new work. Active assignments keep their original Environment.") },
-      (0, import_react54.createElement)(FieldRow, { label: t("Default target"), control: (0, import_react54.createElement)("select", {
+      (0, import_react57.createElement)(FieldRow, { label: t("Default target"), control: (0, import_react57.createElement)("select", {
         className: "bt-select",
         value: draft.defaultTarget,
         onChange: (event) => update(["defaultTarget"], event.target.value)
-      }, targets.map(([value, label]) => (0, import_react54.createElement)("option", { key: value, value }, t(label)))) }),
-      (0, import_react54.createElement)(FieldRow, { label: t("Preferred Environment"), control: (0, import_react54.createElement)(
+      }, targets.map(([value, label]) => (0, import_react57.createElement)("option", { key: value, value }, t(label)))) }),
+      (0, import_react57.createElement)(FieldRow, { label: t("Preferred Environment"), control: (0, import_react57.createElement)(
         "select",
         {
           className: "bt-select",
           value: draft.preferredEnvironmentId ?? "",
           onChange: (event) => update(["preferredEnvironmentId"], event.target.value || void 0)
         },
-        (0, import_react54.createElement)("option", { value: "" }, t("No preference")),
-        snapshot.environments.map((environment) => (0, import_react54.createElement)("option", { key: environment.id, value: environment.id }, environmentLabel(environment)))
+        (0, import_react57.createElement)("option", { value: "" }, t("No preference")),
+        snapshot.environments.map((environment) => (0, import_react57.createElement)("option", { key: environment.id, value: environment.id }, environmentLabel(environment)))
       ) }),
-      (0, import_react54.createElement)(
+      (0, import_react57.createElement)(
         "fieldset",
         null,
-        (0, import_react54.createElement)("legend", null, t("Required capabilities")),
-        permissions.map((permission) => (0, import_react54.createElement)(
+        (0, import_react57.createElement)("legend", null, t("Required capabilities")),
+        permissions.map((permission) => (0, import_react57.createElement)(
           "label",
           { key: permission },
-          (0, import_react54.createElement)("input", {
+          (0, import_react57.createElement)("input", {
             type: "checkbox",
             checked: draft.requiredPermissions.includes(permission),
             onChange: (event) => update(["requiredPermissions"], event.target.checked ? [...draft.requiredPermissions, permission] : draft.requiredPermissions.filter((item) => item !== permission))
@@ -21459,64 +21835,64 @@ function ProductExecutionSettings({ binding, call: call2, onChanged }) {
           permissionLabel(permission)
         ))
       ),
-      (0, import_react54.createElement)("button", {
+      (0, import_react57.createElement)("button", {
         type: "button",
         className: "bt-soft",
         disabled: busy || !draft.requiredPermissions.length,
         onClick: savePolicy
       }, t("Save execution policy"))
     ),
-    (0, import_react54.createElement)(
+    (0, import_react57.createElement)(
       SectionCard,
       { title: t("Devices and Environments") },
-      snapshot.environments.map((environment) => (0, import_react54.createElement)(
+      snapshot.environments.map((environment) => (0, import_react57.createElement)(
         "article",
         { key: environment.id, className: "bt-product-execution-row" },
-        (0, import_react54.createElement)("strong", { title: environment.id }, environmentName(environment)),
-        (0, import_react54.createElement)(StatusChip, { tone: environment.online === false ? "warn" : "neutral" }, environment.kind === "remote" ? t(environment.online === false ? "Offline" : "Configured") : t("Local")),
-        (0, import_react54.createElement)(DetailList, { items: [
+        (0, import_react57.createElement)("strong", { title: environment.id }, environmentName(environment)),
+        (0, import_react57.createElement)(StatusChip, { tone: environment.online === false ? "warn" : "neutral" }, environment.kind === "remote" ? t(environment.online === false ? "Offline" : "Configured") : t("Local")),
+        (0, import_react57.createElement)(DetailList, { items: [
           { label: t("Environment ID"), value: environment.id, mono: true },
           { label: t("Permissions"), value: permissionCopy(environment.permissions) },
           { label: t("Device"), value: environment.deviceId ?? t("This Host") },
           { label: t("Directory"), value: environment.root, mono: true }
         ] }),
-        environment.reasons?.length ? (0, import_react54.createElement)(
+        environment.reasons?.length ? (0, import_react57.createElement)(
           "p",
           { className: "bt-main-work-detail" },
           `${t("Selection issues")}: ${environment.reasons.map(candidateReasonCopy).join("; ")}`
         ) : null,
-        environment.capabilities?.unavailable ? (0, import_react54.createElement)(
+        environment.capabilities?.unavailable ? (0, import_react57.createElement)(
           "p",
           { className: "bt-main-error" },
           `${t("Capabilities unavailable")}: ${capabilityReadErrorCopy(environment.capabilities.reason)}`
-        ) : (0, import_react54.createElement)(
+        ) : (0, import_react57.createElement)(
           "p",
           null,
           `${t("Attachments")}: ${environment.capabilities?.attachments?.supported ? t("Available") : t("Unavailable")} · ${t("Skills")}: ${environment.capabilities?.skills?.supported ? t("Available") : t("Unavailable")}`
         ),
-        environment.kind === "remote" ? (0, import_react54.createElement)("button", {
+        environment.kind === "remote" ? (0, import_react57.createElement)("button", {
           type: "button",
           className: `bt-soft bt-soft-sm${revocation?.environmentId === environment.id ? " bt-danger" : ""}`,
           disabled: busy,
           onClick: () => revoke(environment.id)
         }, t(revocation?.environmentId === environment.id ? "Confirm revoke device" : "Revoke device")) : null
       )),
-      pairing ? (0, import_react54.createElement)(
+      pairing ? (0, import_react57.createElement)(
         "form",
         { className: "bt-product-execution-form", onSubmit: pair },
-        pairIssue ? (0, import_react54.createElement)(
+        pairIssue ? (0, import_react57.createElement)(
           "section",
           { className: "bt-product-execution-pair-issue" },
-          (0, import_react54.createElement)("p", { role: "status" }, `${t("Pairing status")}: ${pairingStatusCopy(pairIssue.status)}${pairIssue.active ? ` · ${t("Command running")}` : ""}${pairIssue.recoverable ? ` · ${t("Saved device can be restored after Host restart")}` : ""}`),
-          (0, import_react54.createElement)(
+          (0, import_react57.createElement)("p", { role: "status" }, `${t("Pairing status")}: ${pairingStatusCopy(pairIssue.status)}${pairIssue.active ? ` · ${t("Command running")}` : ""}${pairIssue.recoverable ? ` · ${t("Saved device can be restored after Host restart")}` : ""}`),
+          (0, import_react57.createElement)(
             "div",
             { className: "bt-actions" },
-            (0, import_react54.createElement)(
+            (0, import_react57.createElement)(
               "button",
               { type: "button", className: "bt-soft", disabled: busy, onClick: () => void run2(checkPairing) },
               t("Check pairing status")
             ),
-            pairIssue.canAbandon ? (0, import_react54.createElement)("button", {
+            pairIssue.canAbandon ? (0, import_react57.createElement)("button", {
               type: "button",
               className: "bt-soft bt-danger",
               disabled: busy,
@@ -21524,20 +21900,20 @@ function ProductExecutionSettings({ binding, call: call2, onChanged }) {
             }, t(confirmPairAbandon ? "Confirm abandon pairing" : "Abandon uncertain pairing")) : null
           )
         ) : null,
-        (0, import_react54.createElement)("label", null, t("Device name"), (0, import_react54.createElement)("input", {
+        (0, import_react57.createElement)("label", null, t("Device name"), (0, import_react57.createElement)("input", {
           className: "bt-bs-input",
           required: true,
           maxLength: 128,
           value: pairing.label,
           onChange: (event) => setPairing((current) => ({ ...current, label: event.target.value }))
         })),
-        (0, import_react54.createElement)("label", null, t("Environment ID"), (0, import_react54.createElement)("input", {
+        (0, import_react57.createElement)("label", null, t("Environment ID"), (0, import_react57.createElement)("input", {
           className: "bt-bs-input",
           required: true,
           value: pairing.environmentId,
           onChange: (event) => setPairing((current) => ({ ...current, environmentId: event.target.value }))
         })),
-        (0, import_react54.createElement)("label", null, t("Device endpoint"), (0, import_react54.createElement)("input", {
+        (0, import_react57.createElement)("label", null, t("Device endpoint"), (0, import_react57.createElement)("input", {
           className: "bt-bs-input",
           required: true,
           inputMode: "url",
@@ -21545,20 +21921,20 @@ function ProductExecutionSettings({ binding, call: call2, onChanged }) {
           value: pairing.endpoint,
           onChange: (event) => setPairing((current) => ({ ...current, endpoint: event.target.value }))
         })),
-        (0, import_react54.createElement)("label", null, t("Device ID"), (0, import_react54.createElement)("input", {
+        (0, import_react57.createElement)("label", null, t("Device ID"), (0, import_react57.createElement)("input", {
           className: "bt-bs-input",
           required: true,
           value: pairing.deviceId,
           onChange: (event) => setPairing((current) => ({ ...current, deviceId: event.target.value }))
         })),
-        (0, import_react54.createElement)("label", null, t("Device key fingerprint"), (0, import_react54.createElement)("input", {
+        (0, import_react57.createElement)("label", null, t("Device key fingerprint"), (0, import_react57.createElement)("input", {
           className: "bt-bs-input",
           required: true,
           pattern: "[a-f0-9]{64}",
           value: pairing.deviceKey,
           onChange: (event) => setPairing((current) => ({ ...current, deviceKey: event.target.value }))
         })),
-        (0, import_react54.createElement)("label", null, t("Pairing code"), (0, import_react54.createElement)("input", {
+        (0, import_react57.createElement)("label", null, t("Pairing code"), (0, import_react57.createElement)("input", {
           className: "bt-bs-input",
           required: true,
           type: "password",
@@ -21566,14 +21942,14 @@ function ProductExecutionSettings({ binding, call: call2, onChanged }) {
           value: pairing.pairingCode,
           onChange: (event) => setPairing((current) => ({ ...current, pairingCode: event.target.value }))
         })),
-        (0, import_react54.createElement)(
+        (0, import_react57.createElement)(
           "fieldset",
           null,
-          (0, import_react54.createElement)("legend", null, t("Device permissions")),
-          permissions.map((permission) => (0, import_react54.createElement)(
+          (0, import_react57.createElement)("legend", null, t("Device permissions")),
+          permissions.map((permission) => (0, import_react57.createElement)(
             "label",
             { key: permission },
-            (0, import_react54.createElement)("input", {
+            (0, import_react57.createElement)("input", {
               type: "checkbox",
               checked: pairing.permissions.includes(permission),
               onChange: (event) => setPairing((current) => ({ ...current, permissions: event.target.checked ? [...current.permissions, permission] : current.permissions.filter((item) => item !== permission) }))
@@ -21581,13 +21957,13 @@ function ProductExecutionSettings({ binding, call: call2, onChanged }) {
             permissionLabel(permission)
           ))
         ),
-        (0, import_react54.createElement)(
+        (0, import_react57.createElement)(
           "div",
           { className: "bt-actions" },
-          (0, import_react54.createElement)("button", { type: "submit", className: "bt-soft", disabled: busy || !pairing.permissions.length }, t("Pair device")),
-          (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: () => setPairing(null) }, t("Cancel"))
+          (0, import_react57.createElement)("button", { type: "submit", className: "bt-soft", disabled: busy || !pairing.permissions.length }, t("Pair device")),
+          (0, import_react57.createElement)("button", { type: "button", className: "bt-soft", onClick: () => setPairing(null) }, t("Cancel"))
         )
-      ) : (0, import_react54.createElement)("button", { type: "button", className: "bt-soft", onClick: openPairing }, t("Pair a device"))
+      ) : (0, import_react57.createElement)("button", { type: "button", className: "bt-soft", onClick: openPairing }, t("Pair a device"))
     )
   );
 }
@@ -21604,15 +21980,15 @@ var PRODUCT_EXECUTION_CSS = `
 `;
 
 // node_modules/deep-view/src/react/ui.js
-var import_react55 = require("react");
-var FallbackMarkdown = ({ text }) => (0, import_react55.createElement)("span", null, String(text ?? ""));
-var ViewUi = (0, import_react55.createContext)({ t: (key) => key, Markdown: FallbackMarkdown });
-var useViewUi = () => (0, import_react55.useContext)(ViewUi);
+var import_react58 = require("react");
+var FallbackMarkdown = ({ text }) => (0, import_react58.createElement)("span", null, String(text ?? ""));
+var ViewUi = (0, import_react58.createContext)({ t: (key) => key, Markdown: FallbackMarkdown });
+var useViewUi = () => (0, import_react58.useContext)(ViewUi);
 var lineIcon2 = (paths) => function LineIcon() {
-  return (0, import_react55.createElement)(
+  return (0, import_react58.createElement)(
     "svg",
     { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-    paths.map((d, index) => (0, import_react55.createElement)("path", { key: index, d }))
+    paths.map((d, index) => (0, import_react58.createElement)("path", { key: index, d }))
   );
 };
 var DotsIcon2 = lineIcon2(["M5 10h.01M10 10h.01M15 10h.01"]);
@@ -21621,10 +21997,10 @@ var DownloadIcon2 = lineIcon2(["M10 3.5v9", "M6.5 9.5L10 13l3.5-3.5", "M4 16h12"
 var CopyIcon2 = lineIcon2(["M8.5 7h6A1.5 1.5 0 0 1 16 8.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 7 14.5v-6A1.5 1.5 0 0 1 8.5 7z", "M4 12.5V5.5A1.5 1.5 0 0 1 5.5 4H13"]);
 var InfoIcon2 = lineIcon2(["M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", "M10 9.25v4", "M10 6.6h.01"]);
 function CloseIcon2() {
-  return (0, import_react55.createElement)("svg", { width: 16, height: 16, viewBox: "0 0 20 20", "aria-hidden": true }, (0, import_react55.createElement)("path", { d: "M5 5l10 10M15 5L5 15", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" }));
+  return (0, import_react58.createElement)("svg", { width: 16, height: 16, viewBox: "0 0 20 20", "aria-hidden": true }, (0, import_react58.createElement)("path", { d: "M5 5l10 10M15 5L5 15", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" }));
 }
 function Segmented2({ label, value, className, children }) {
-  return (0, import_react55.createElement)("div", { className: className ? `dv-seg ${className}` : "dv-seg", role: "group", "aria-label": label, "data-active": value }, children);
+  return (0, import_react58.createElement)("div", { className: className ? `dv-seg ${className}` : "dv-seg", role: "group", "aria-label": label, "data-active": value }, children);
 }
 var keyLetter = (index) => String.fromCharCode(65 + index);
 var isTypingTarget = (node) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement || node instanceof HTMLElement && node.isContentEditable;
@@ -21641,10 +22017,10 @@ var keyCards = /* @__PURE__ */ (() => {
   };
 })();
 function useOptionKeys(count, onPick, ownRef) {
-  const pick = (0, import_react55.useRef)(onPick);
+  const pick = (0, import_react58.useRef)(onPick);
   pick.current = onPick;
-  const listening = (0, import_react55.useSyncExternalStore)(keyCards.subscribe, keyCards.getSnapshot);
-  (0, import_react55.useEffect)(() => {
+  const listening = (0, import_react58.useSyncExternalStore)(keyCards.subscribe, keyCards.getSnapshot);
+  (0, import_react58.useEffect)(() => {
     if (count === 0) return void 0;
     keyCards.set((value) => value + 1);
     const onKey = (event) => {
@@ -22572,7 +22948,7 @@ function validateForm(node, values) {
 }
 
 // node_modules/deep-view/src/react/chart.js
-var import_react56 = require("react");
+var import_react59 = require("react");
 var PALETTE = ["var(--dv-accent)", "var(--dv-ink-tangerine)", "var(--dv-ink-green)", "var(--dv-ink-violet)", "var(--dv-ink-sky)", "var(--dv-ink-rose)", "var(--dv-ink-yellow)", "var(--dv-ink-cyan)", "var(--dv-ink-magenta)"];
 var colorAt = (index) => PALETTE[index % PALETTE.length];
 var TICK = 10;
@@ -22651,13 +23027,13 @@ function columns({ categories, series, unit, kind }, width, active, shown) {
   const band = plot.w / categories.length;
   const parts = [];
   for (const tick of ticks) {
-    parts.push((0, import_react56.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push((0, import_react56.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: plot.x - 8, y: y(tick) + 3, textAnchor: "end" }, withUnit(tick, unit)));
+    parts.push((0, import_react59.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
+    parts.push((0, import_react59.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: plot.x - 8, y: y(tick) + 3, textAnchor: "end" }, withUnit(tick, unit)));
   }
   const points = [];
   categories.forEach((label, at) => {
     const cx = plot.x + band * at + band / 2;
-    parts.push((0, import_react56.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: cx, y: height - 7, textAnchor: "middle" }, fit(label, band - 4, LABEL)));
+    parts.push((0, import_react59.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: cx, y: height - 7, textAnchor: "middle" }, fit(label, band - 4, LABEL)));
     points.push({ x: cx, y: y(Math.max(...visible.map((item) => item.values[at]), lo)) });
   });
   if (kind === "bar") {
@@ -22674,7 +23050,7 @@ function columns({ categories, series, unit, kind }, width, active, shown) {
         const r = Math.min(4, barW / 2, tall);
         const up = value >= 0;
         const d = up ? `M${x},${top2 + tall}V${top2 + r}q0,-${r} ${r},-${r}h${barW - 2 * r}q${r},0 ${r},${r}V${top2 + tall}z` : `M${x},${top2}V${top2 + tall - r}q0,${r} ${r},${r}h${barW - 2 * r}q${r},0 ${r},-${r}V${top2}z`;
-        parts.push((0, import_react56.createElement)("path", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active !== null && active !== at ? "" : void 0, d, style: { fill: item.color } }));
+        parts.push((0, import_react59.createElement)("path", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active !== null && active !== at ? "" : void 0, d, style: { fill: item.color } }));
       });
     });
   } else {
@@ -22683,14 +23059,14 @@ function columns({ categories, series, unit, kind }, width, active, shown) {
       const line = item.values.map((value, at) => `${at === 0 ? "M" : "L"}${xs[at]},${y(value)}`).join("");
       if (kind === "area") {
         const base = y(Math.max(lo, Math.min(0, hi)));
-        parts.push((0, import_react56.createElement)("path", { key: `a${row2}`, className: "dv-chart-area", d: `${line}L${xs.at(-1)},${base}L${xs[0]},${base}z`, style: { fill: item.color } }));
+        parts.push((0, import_react59.createElement)("path", { key: `a${row2}`, className: "dv-chart-area", d: `${line}L${xs.at(-1)},${base}L${xs[0]},${base}z`, style: { fill: item.color } }));
       }
-      parts.push((0, import_react56.createElement)("path", { key: `l${row2}`, className: "dv-chart-line", d: line, style: { stroke: item.color } }));
+      parts.push((0, import_react59.createElement)("path", { key: `l${row2}`, className: "dv-chart-line", d: line, style: { stroke: item.color } }));
       item.values.forEach((value, at) => {
-        parts.push((0, import_react56.createElement)("circle", { key: `p${row2}-${at}`, className: "dv-chart-dot", cx: xs[at], cy: y(value), r: active === at ? 4 : 2.5, style: { fill: item.color } }));
+        parts.push((0, import_react59.createElement)("circle", { key: `p${row2}-${at}`, className: "dv-chart-dot", cx: xs[at], cy: y(value), r: active === at ? 4 : 2.5, style: { fill: item.color } }));
       });
     });
-    if (active !== null) parts.unshift((0, import_react56.createElement)("line", { key: "guide", className: "dv-chart-guide", x1: xs[active], x2: xs[active], y1: plot.y, y2: plot.y + plot.h }));
+    if (active !== null) parts.unshift((0, import_react59.createElement)("line", { key: "guide", className: "dv-chart-guide", x1: xs[active], x2: xs[active], y1: plot.y, y2: plot.y + plot.h }));
   }
   const hits = categories.map((_, at) => ({ x: plot.x + band * at, y: plot.y, w: band, h: plot.h }));
   return { parts, height, points, hits };
@@ -22710,21 +23086,21 @@ function rows({ categories, series, unit }, width, active, shown) {
   const x = (value) => plot.x + (value - lo) / (hi - lo) * plot.w;
   const parts = [];
   for (const tick of ticks) {
-    parts.push((0, import_react56.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: x(tick), x2: x(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push((0, import_react56.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: x(tick), y: height - 6, textAnchor: "middle" }, withUnit(tick, unit)));
+    parts.push((0, import_react59.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: x(tick), x2: x(tick), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push((0, import_react59.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: x(tick), y: height - 6, textAnchor: "middle" }, withUnit(tick, unit)));
   }
   const points = [];
   const zero = x(Math.max(lo, Math.min(0, hi)));
   categories.forEach((label, at) => {
     const rowY = plot.y + rowH * at + 5;
-    parts.push((0, import_react56.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: labelW - 10, y: rowY + (rowH - 10) / 2 + 4, textAnchor: "end" }, fit(label, labelW - 12, LABEL)));
+    parts.push((0, import_react59.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: labelW - 10, y: rowY + (rowH - 10) / 2 + 4, textAnchor: "end" }, fit(label, labelW - 12, LABEL)));
     visible.forEach((item, row2) => {
       const value = item.values[at];
       const by = rowY + row2 * (barH + 2);
       const left = Math.min(x(value), zero);
       const long = Math.max(1, Math.abs(x(value) - zero));
-      parts.push((0, import_react56.createElement)("rect", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active !== null && active !== at ? "" : void 0, x: left, y: by, width: long, height: barH, rx: Math.min(4, long / 2), style: { fill: item.color } }));
-      parts.push((0, import_react56.createElement)("text", { key: `v${at}-${row2}`, className: "dv-chart-value", x: left + long + 6, y: by + barH - 3 }, withUnit(value, unit)));
+      parts.push((0, import_react59.createElement)("rect", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active !== null && active !== at ? "" : void 0, x: left, y: by, width: long, height: barH, rx: Math.min(4, long / 2), style: { fill: item.color } }));
+      parts.push((0, import_react59.createElement)("text", { key: `v${at}-${row2}`, className: "dv-chart-value", x: left + long + 6, y: by + barH - 3 }, withUnit(value, unit)));
     });
     points.push({ x: Math.max(...visible.map((item) => x(item.values[at])), zero), y: rowY });
   });
@@ -22752,15 +23128,15 @@ function donut({ categories, series }, width, active, hover) {
       const full2 = sweep >= Math.PI * 2 - 1e-6;
       const p = (radius, theta) => `${cx + Math.cos(theta) * radius},${cy + Math.sin(theta) * radius}`;
       const d = full2 ? `M${p(r, angle)}A${r},${r} 0 1 1 ${p(r, angle + Math.PI)}A${r},${r} 0 1 1 ${p(r, angle)}M${p(inner, angle)}A${inner},${inner} 0 1 0 ${p(inner, angle + Math.PI)}A${inner},${inner} 0 1 0 ${p(inner, angle)}z` : `M${p(r, angle)}A${r},${r} 0 ${large} 1 ${p(r, end)}L${p(inner, end)}A${inner},${inner} 0 ${large} 0 ${p(inner, angle)}z`;
-      parts.push((0, import_react56.createElement)("path", { key: `s${at}`, className: "dv-chart-mark", "data-dim": active !== null && active !== at ? "" : void 0, d, fillRule: "evenodd", style: { fill: colorAt(at) }, onPointerEnter: () => hover(at) }));
+      parts.push((0, import_react59.createElement)("path", { key: `s${at}`, className: "dv-chart-mark", "data-dim": active !== null && active !== at ? "" : void 0, d, fillRule: "evenodd", style: { fill: colorAt(at) }, onPointerEnter: () => hover(at) }));
     }
     angle = end;
   });
   return { parts, height: size, size, points, total, values, categories };
 }
 function useWidth(box, initial) {
-  const [width, setWidth] = (0, import_react56.useState)(initial);
-  (0, import_react56.useLayoutEffect)(() => {
+  const [width, setWidth] = (0, import_react59.useState)(initial);
+  (0, import_react59.useLayoutEffect)(() => {
     const node = box.current;
     if (!node || typeof ResizeObserver !== "function") return void 0;
     const measure = () => {
@@ -22814,28 +23190,28 @@ function saveImage(svg, name2) {
   image.onerror = () => URL.revokeObjectURL(url);
   image.src = url;
 }
-var TableIcon = () => (0, import_react56.createElement)(
+var TableIcon = () => (0, import_react59.createElement)(
   "svg",
   { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-  (0, import_react56.createElement)("path", { d: "M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4z" }),
-  (0, import_react56.createElement)("path", { d: "M3 8.5h14M8 8.5V16" })
+  (0, import_react59.createElement)("path", { d: "M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4z" }),
+  (0, import_react59.createElement)("path", { d: "M3 8.5h14M8 8.5V16" })
 );
 function ChartTable({ data }) {
   const ui = useViewUi();
   const { categories, series, unit } = data;
   const heads = series.map((item, index) => item.name || (series.length === 1 ? unit || ui.t("Value") : `${ui.t("Series")} ${index + 1}`));
-  return (0, import_react56.createElement)(
+  return (0, import_react59.createElement)(
     "div",
     { className: "dv-widget-table" },
-    (0, import_react56.createElement)(
+    (0, import_react59.createElement)(
       "table",
       null,
-      (0, import_react56.createElement)("thead", null, (0, import_react56.createElement)("tr", null, (0, import_react56.createElement)("th", { scope: "col" }), heads.map((head, index) => (0, import_react56.createElement)("th", { key: index, scope: "col", className: "dv-num" }, head)))),
-      (0, import_react56.createElement)("tbody", null, categories.map((label, at) => (0, import_react56.createElement)(
+      (0, import_react59.createElement)("thead", null, (0, import_react59.createElement)("tr", null, (0, import_react59.createElement)("th", { scope: "col" }), heads.map((head, index) => (0, import_react59.createElement)("th", { key: index, scope: "col", className: "dv-num" }, head)))),
+      (0, import_react59.createElement)("tbody", null, categories.map((label, at) => (0, import_react59.createElement)(
         "tr",
         { key: at },
-        (0, import_react56.createElement)("th", { scope: "row" }, label),
-        series.map((item, index) => (0, import_react56.createElement)("td", { key: index, className: "dv-num" }, withUnit(item.values[at], series.length === 1 && !item.name ? "" : unit)))
+        (0, import_react59.createElement)("th", { scope: "row" }, label),
+        series.map((item, index) => (0, import_react59.createElement)("td", { key: index, className: "dv-num" }, withUnit(item.values[at], series.length === 1 && !item.name ? "" : unit)))
       )))
     )
   );
@@ -22844,16 +23220,16 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
   const ui = useViewUi();
   const data = chartData(node, lookup);
   const { kind, categories, series, unit } = data;
-  const box = (0, import_react56.useRef)(null);
-  const svg = (0, import_react56.useRef)(null);
+  const box = (0, import_react59.useRef)(null);
+  const svg = (0, import_react59.useRef)(null);
   const width = useWidth(box, 520);
-  const [active, setActive] = (0, import_react56.useState)(null);
-  const [hidden, setHidden] = (0, import_react56.useState)([]);
-  const [asTable, setAsTable] = (0, import_react56.useState)(false);
-  const [copied, setCopied] = (0, import_react56.useState)(false);
-  const labelId = (0, import_react56.useId)();
-  const menuKey = (0, import_react56.useId)();
-  const table = (0, import_react56.useRef)(asTable);
+  const [active, setActive] = (0, import_react59.useState)(null);
+  const [hidden, setHidden] = (0, import_react59.useState)([]);
+  const [asTable, setAsTable] = (0, import_react59.useState)(false);
+  const [copied, setCopied] = (0, import_react59.useState)(false);
+  const labelId = (0, import_react59.useId)();
+  const menuKey = (0, import_react59.useId)();
+  const table = (0, import_react59.useRef)(asTable);
   table.current = asTable;
   const shown = series.map((_, index) => !hidden.includes(index));
   const toggle = (index) => {
@@ -22889,11 +23265,11 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
     setAsTable(table.current);
   };
   const menuLabel = typeof node.caption === "string" && node.caption !== "" ? node.caption : null;
-  const action = (0, import_react56.useRef)(null);
+  const action = (0, import_react59.useRef)(null);
   action.current = { label: menuLabel, copy, save: () => {
     if (svg.current) saveImage(svg.current, "chart.png");
   }, toggleTable };
-  (0, import_react56.useEffect)(() => registerChart?.(menuKey, {
+  (0, import_react59.useEffect)(() => registerChart?.(menuKey, {
     get label() {
       return action.current.label;
     },
@@ -22904,8 +23280,8 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
     copy: () => action.current.copy(),
     save: () => action.current.save()
   }), [registerChart, menuKey]);
-  (0, import_react56.useEffect)(() => refreshCharts?.(), [refreshCharts, asTable, menuLabel]);
-  const legend = isDonut ? (0, import_react56.createElement)("div", { className: "dv-chart-legend dv-chart-legend-list" }, categories.map((name2, at) => (0, import_react56.createElement)(
+  (0, import_react59.useEffect)(() => refreshCharts?.(), [refreshCharts, asTable, menuLabel]);
+  const legend = isDonut ? (0, import_react59.createElement)("div", { className: "dv-chart-legend dv-chart-legend-list" }, categories.map((name2, at) => (0, import_react59.createElement)(
     "div",
     {
       key: at,
@@ -22914,20 +23290,20 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
       onPointerEnter: () => setActive(at),
       onPointerLeave: () => setActive(null)
     },
-    (0, import_react56.createElement)("i", { style: { background: colorAt(at) } }),
-    (0, import_react56.createElement)("span", { className: "dv-chart-key-name" }, name2),
-    (0, import_react56.createElement)("span", { className: "dv-chart-key-value" }, share(at))
-  ))) : series.length > 1 ? (0, import_react56.createElement)("div", { className: "dv-chart-legend" }, series.map((item, index) => (0, import_react56.createElement)("button", {
+    (0, import_react59.createElement)("i", { style: { background: colorAt(at) } }),
+    (0, import_react59.createElement)("span", { className: "dv-chart-key-name" }, name2),
+    (0, import_react59.createElement)("span", { className: "dv-chart-key-value" }, share(at))
+  ))) : series.length > 1 ? (0, import_react59.createElement)("div", { className: "dv-chart-legend" }, series.map((item, index) => (0, import_react59.createElement)("button", {
     key: index,
     type: "button",
     className: "dv-chart-key",
     "aria-pressed": shown[index],
     onClick: () => toggle(index)
-  }, (0, import_react56.createElement)("i", { style: { background: item.color } }), item.name || `${ui.t("Series")} ${index + 1}`))) : null;
-  const plot = (0, import_react56.createElement)(
+  }, (0, import_react59.createElement)("i", { style: { background: item.color } }), item.name || `${ui.t("Series")} ${index + 1}`))) : null;
+  const plot = (0, import_react59.createElement)(
     "div",
     { className: "dv-chart-plot", style: isDonut ? { width: svgWidth } : void 0 },
-    (0, import_react56.createElement)(
+    (0, import_react59.createElement)(
       "svg",
       {
         ref: svg,
@@ -22943,30 +23319,30 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
         onPointerLeave: () => setActive(null)
       },
       drawn.parts,
-      isDonut ? active === null ? (0, import_react56.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 5, textAnchor: "middle" }, unit === "%" ? "" : withUnit(drawn.total, unit)) : (0, import_react56.createElement)(
-        import_react56.Fragment,
+      isDonut ? active === null ? (0, import_react59.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 5, textAnchor: "middle" }, unit === "%" ? "" : withUnit(drawn.total, unit)) : (0, import_react59.createElement)(
+        import_react59.Fragment,
         null,
-        (0, import_react56.createElement)("text", { className: "dv-chart-center-name", x: svgWidth / 2, y: drawn.height / 2 - 4, textAnchor: "middle" }, fit(categories[active], drawn.size * 0.56, LABEL)),
-        (0, import_react56.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 14, textAnchor: "middle" }, share(active))
-      ) : drawn.hits.map((hit, at) => (0, import_react56.createElement)("rect", { key: `h${at}`, className: "dv-chart-hit", x: hit.x, y: hit.y, width: hit.w, height: hit.h, onPointerEnter: () => setActive(at) }))
+        (0, import_react59.createElement)("text", { className: "dv-chart-center-name", x: svgWidth / 2, y: drawn.height / 2 - 4, textAnchor: "middle" }, fit(categories[active], drawn.size * 0.56, LABEL)),
+        (0, import_react59.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 14, textAnchor: "middle" }, share(active))
+      ) : drawn.hits.map((hit, at) => (0, import_react59.createElement)("rect", { key: `h${at}`, className: "dv-chart-hit", x: hit.x, y: hit.y, width: hit.w, height: hit.h, onPointerEnter: () => setActive(at) }))
     ),
-    point && !asTable && !isDonut ? (0, import_react56.createElement)(
+    point && !asTable && !isDonut ? (0, import_react59.createElement)(
       "div",
       { className: "dv-chart-tip", role: "status", style: { left: point.x, top: point.y } },
-      (0, import_react56.createElement)("b", null, categories[active]),
-      tipRows.map((row2, index) => (0, import_react56.createElement)("span", { key: index }, (0, import_react56.createElement)("i", { style: { background: row2.color } }), row2.name ? `${row2.name}  ` : "", row2.value))
+      (0, import_react59.createElement)("b", null, categories[active]),
+      tipRows.map((row2, index) => (0, import_react59.createElement)("span", { key: index }, (0, import_react59.createElement)("i", { style: { background: row2.color } }), row2.name ? `${row2.name}  ` : "", row2.value))
     ) : null
   );
-  const body = asTable ? (0, import_react56.createElement)(ChartTable, { data }) : isDonut ? (0, import_react56.createElement)("div", { className: legendBeside ? "dv-chart-donut dv-chart-donut-beside" : "dv-chart-donut", onPointerLeave: () => setActive(null) }, plot, legend) : (0, import_react56.createElement)(import_react56.Fragment, null, legend, plot);
-  return (0, import_react56.createElement)(
+  const body = asTable ? (0, import_react59.createElement)(ChartTable, { data }) : isDonut ? (0, import_react59.createElement)("div", { className: legendBeside ? "dv-chart-donut dv-chart-donut-beside" : "dv-chart-donut", onPointerLeave: () => setActive(null) }, plot, legend) : (0, import_react59.createElement)(import_react59.Fragment, null, legend, plot);
+  return (0, import_react59.createElement)(
     "figure",
     { ref: box, className: "dv-chart", "data-kind": kind },
-    (0, import_react56.createElement)("span", { id: labelId, hidden: true }, label),
+    (0, import_react59.createElement)("span", { id: labelId, hidden: true }, label),
     body,
     // The SVG stays mounted under the table, so the image can still be saved from it.
-    asTable ? (0, import_react56.createElement)("div", { hidden: true }, plot) : null,
-    copied ? (0, import_react56.createElement)("span", { className: "dv-chart-copied", role: "status" }, ui.t("Copied")) : null,
-    typeof node.caption === "string" && node.caption !== "" ? (0, import_react56.createElement)("figcaption", { className: "dv-view-caption" }, node.caption) : null
+    asTable ? (0, import_react59.createElement)("div", { hidden: true }, plot) : null,
+    copied ? (0, import_react59.createElement)("span", { className: "dv-chart-copied", role: "status" }, ui.t("Copied")) : null,
+    typeof node.caption === "string" && node.caption !== "" ? (0, import_react59.createElement)("figcaption", { className: "dv-view-caption" }, node.caption) : null
   );
 }
 var CHART_CSS = `
@@ -23011,7 +23387,7 @@ var CHART_CSS = `
 `;
 
 // node_modules/deep-view/src/react/frame.js
-var import_react57 = require("react");
+var import_react60 = require("react");
 var THEME_VARS = [
   ["--view-ink", "--bt-ink", "--dv-ink"],
   ["--view-ink-2", "--bt-ink-2", "--dv-ink-2"],
@@ -23052,12 +23428,12 @@ function frameDocument(html, vars = {}) {
 }
 function HtmlFrame({ node }) {
   const ui = useViewUi();
-  const frame = (0, import_react57.useRef)(null);
-  const loads = (0, import_react57.useRef)(0);
-  const [height, setHeight] = (0, import_react57.useState)(Number.isFinite(node.height) ? node.height : 120);
-  const [stopped, setStopped] = (0, import_react57.useState)(false);
-  const doc = (0, import_react57.useMemo)(() => frameDocument(String(node.html ?? ""), themeVars2()), [node.html]);
-  (0, import_react57.useEffect)(() => {
+  const frame = (0, import_react60.useRef)(null);
+  const loads = (0, import_react60.useRef)(0);
+  const [height, setHeight] = (0, import_react60.useState)(Number.isFinite(node.height) ? node.height : 120);
+  const [stopped, setStopped] = (0, import_react60.useState)(false);
+  const doc = (0, import_react60.useMemo)(() => frameDocument(String(node.html ?? ""), themeVars2()), [node.html]);
+  (0, import_react60.useEffect)(() => {
     const onMessage = (event) => {
       if (event.source !== frame.current?.contentWindow || event.data?.type !== HEIGHT) return;
       const next = Number(event.data.height);
@@ -23072,8 +23448,8 @@ function HtmlFrame({ node }) {
       observer?.disconnect();
     };
   }, []);
-  if (stopped) return (0, import_react57.createElement)("p", { className: "dv-view-frame-stopped" }, ui.t("This view tried to open a page and was stopped."));
-  return (0, import_react57.createElement)("iframe", {
+  if (stopped) return (0, import_react60.createElement)("p", { className: "dv-view-frame-stopped" }, ui.t("This view tried to open a page and was stopped."));
+  return (0, import_react60.createElement)("iframe", {
     ref: frame,
     className: "dv-view-frame",
     title: String(node.summary ?? ""),
@@ -23093,7 +23469,7 @@ var HTML_CSS = `
 `;
 
 // node_modules/deep-view/src/react/card.js
-var import_react58 = require("react");
+var import_react61 = require("react");
 var mdLabels = (ui) => ({ code: { copyLabel: ui.t("Copy"), copiedLabel: ui.t("Copied") }, footnotes: ui.t("Footnotes") });
 var TONES2 = ["good", "warn", "bad"];
 var CALLOUT_TONES2 = ["info", "good", "warn", "bad"];
@@ -23115,7 +23491,7 @@ var hasControls = (node) => {
 var answerValues = (answer, node) => answer?.action === node.id ? answer.values : void 0;
 function OptionsInput({ node, onSubmit, keys, busy = false }) {
   const ui = useViewUi();
-  const [picked, setPicked] = (0, import_react58.useState)([]);
+  const [picked, setPicked] = (0, import_react61.useState)([]);
   const options2 = optionsOf(node);
   const multi = node.multi === true;
   const choose = (label) => {
@@ -23129,14 +23505,14 @@ function OptionsInput({ node, onSubmit, keys, busy = false }) {
   const submit = () => {
     if (!busy && picked.length > 0) onSubmit?.(node.id, { selected: picked });
   };
-  const ownRef = (0, import_react58.useRef)(null);
+  const ownRef = (0, import_react61.useRef)(null);
   const hints2 = useOptionKeys(busy || !keys ? 0 : options2.length, (index) => choose(options2[index].label), ownRef);
-  return (0, import_react58.createElement)(
-    import_react58.Fragment,
+  return (0, import_react61.createElement)(
+    import_react61.Fragment,
     null,
-    (0, import_react58.createElement)("div", { className: "dv-q-list", role: "group" }, options2.map((option, index) => {
+    (0, import_react61.createElement)("div", { className: "dv-q-list", role: "group" }, options2.map((option, index) => {
       const selected = multi && picked.includes(option.label);
-      return (0, import_react58.createElement)(
+      return (0, import_react61.createElement)(
         "button",
         {
           key: option.label,
@@ -23147,20 +23523,20 @@ function OptionsInput({ node, onSubmit, keys, busy = false }) {
           "aria-keyshortcuts": hints2 ? keyLetter(index).toLowerCase() : void 0,
           onClick: () => choose(option.label)
         },
-        hints2 ? (0, import_react58.createElement)("span", { className: "dv-key", "aria-hidden": true }, keyLetter(index)) : null,
-        (0, import_react58.createElement)(
+        hints2 ? (0, import_react61.createElement)("span", { className: "dv-key", "aria-hidden": true }, keyLetter(index)) : null,
+        (0, import_react61.createElement)(
           "span",
           { className: "dv-q-body" },
-          (0, import_react58.createElement)("span", { className: "dv-q-label" }, option.label),
-          option.description ? (0, import_react58.createElement)("span", { className: "dv-q-desc" }, option.description) : null
+          (0, import_react61.createElement)("span", { className: "dv-q-label" }, option.label),
+          option.description ? (0, import_react61.createElement)("span", { className: "dv-q-desc" }, option.description) : null
         ),
-        selected ? (0, import_react58.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react58.createElement)(CheckIcon2)) : null
+        selected ? (0, import_react61.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react61.createElement)(CheckIcon2)) : null
       );
     })),
-    multi ? (0, import_react58.createElement)(
+    multi ? (0, import_react61.createElement)(
       "div",
       { className: "dv-q-foot" },
-      (0, import_react58.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy || picked.length === 0, onClick: submit }, ui.t("Submit"))
+      (0, import_react61.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy || picked.length === 0, onClick: submit }, ui.t("Submit"))
     ) : null
   );
 }
@@ -23168,53 +23544,53 @@ function SettledOptions({ node, answer }) {
   const ui = useViewUi();
   const selected = answerValues(answer, node)?.selected;
   const chosen = Array.isArray(selected) ? selected : [];
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-q-list", role: "group", "aria-label": ui.t("Your answer") },
-    optionsOf(node).map((option) => (0, import_react58.createElement)(
+    optionsOf(node).map((option) => (0, import_react61.createElement)(
       "div",
       { key: option.label, className: "dv-q-opt" },
-      (0, import_react58.createElement)(
+      (0, import_react61.createElement)(
         "span",
         { className: "dv-q-body" },
-        (0, import_react58.createElement)("span", { className: "dv-q-label" }, option.label),
-        option.description ? (0, import_react58.createElement)("span", { className: "dv-q-desc" }, option.description) : null
+        (0, import_react61.createElement)("span", { className: "dv-q-label" }, option.label),
+        option.description ? (0, import_react61.createElement)("span", { className: "dv-q-desc" }, option.description) : null
       ),
-      chosen.includes(option.label) ? (0, import_react58.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react58.createElement)(CheckIcon2)) : null
+      chosen.includes(option.label) ? (0, import_react61.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react61.createElement)(CheckIcon2)) : null
     ))
   );
 }
 function ConfirmInput({ node, onSubmit, busy = false }) {
   const ui = useViewUi();
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-q-foot" },
-    (0, import_react58.createElement)("button", { type: "button", className: "dv-q-btn", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: false }) }, node.cancelLabel ?? ui.t("Cancel")),
-    (0, import_react58.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: true }) }, node.confirmLabel ?? ui.t("Confirm"))
+    (0, import_react61.createElement)("button", { type: "button", className: "dv-q-btn", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: false }) }, node.cancelLabel ?? ui.t("Cancel")),
+    (0, import_react61.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: true }) }, node.confirmLabel ?? ui.t("Confirm"))
   );
 }
 function SettledConfirm({ node, answer }) {
   const ui = useViewUi();
   const confirmed = answerValues(answer, node)?.confirmed;
   if (confirmed !== true && confirmed !== false) {
-    return (0, import_react58.createElement)(
+    return (0, import_react61.createElement)(
       "div",
       { className: "dv-q-foot" },
-      (0, import_react58.createElement)("button", { type: "button", className: "dv-q-btn", disabled: true }, node.cancelLabel ?? ui.t("Cancel")),
-      (0, import_react58.createElement)("button", { type: "button", className: "dv-q-submit", disabled: true }, node.confirmLabel ?? ui.t("Confirm"))
+      (0, import_react61.createElement)("button", { type: "button", className: "dv-q-btn", disabled: true }, node.cancelLabel ?? ui.t("Cancel")),
+      (0, import_react61.createElement)("button", { type: "button", className: "dv-q-submit", disabled: true }, node.confirmLabel ?? ui.t("Confirm"))
     );
   }
   const label = confirmed ? node.confirmLabel ?? ui.t("Confirm") : node.cancelLabel ?? ui.t("Cancel");
-  return (0, import_react58.createElement)("span", { className: "dv-q-badge" }, label);
+  return (0, import_react61.createElement)("span", { className: "dv-q-badge" }, label);
 }
 function FormInput({ node, onSubmit, busy = false }) {
   const ui = useViewUi();
   const fields2 = fieldsOf(node);
-  const [draft, setDraft] = (0, import_react58.useState)({});
+  const [draft, setDraft] = (0, import_react61.useState)({});
   const submit = () => {
     if (!busy) onSubmit?.(node.id, { fields: Object.fromEntries(fields2.map((field) => [field.id, draft[field.id] ?? ""])) });
   };
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "form",
     {
       className: "dv-widget-form",
@@ -23223,14 +23599,14 @@ function FormInput({ node, onSubmit, busy = false }) {
         submit();
       }
     },
-    fields2.map((field) => (0, import_react58.createElement)(
+    fields2.map((field) => (0, import_react61.createElement)(
       "label",
       { key: field.id, className: "dv-widget-field" },
-      (0, import_react58.createElement)("span", { className: "dv-widget-field-label" }, field.label),
-      (0, import_react58.createElement)(
+      (0, import_react61.createElement)("span", { className: "dv-widget-field-label" }, field.label),
+      (0, import_react61.createElement)(
         "span",
         { className: "dv-q-field" },
-        (0, import_react58.createElement)("input", {
+        (0, import_react61.createElement)("input", {
           className: "dv-q-input",
           type: "text",
           value: draft[field.id] ?? "",
@@ -23250,23 +23626,23 @@ function FormInput({ node, onSubmit, busy = false }) {
         })
       )
     )),
-    (0, import_react58.createElement)("div", { className: "dv-q-foot" }, (0, import_react58.createElement)("button", { type: "submit", className: "dv-q-submit", disabled: busy }, node.submitLabel ?? ui.t("Submit")))
+    (0, import_react61.createElement)("div", { className: "dv-q-foot" }, (0, import_react61.createElement)("button", { type: "submit", className: "dv-q-submit", disabled: busy }, node.submitLabel ?? ui.t("Submit")))
   );
 }
 function SettledForm({ node, answer }) {
   const fields2 = answerValues(answer, node)?.fields;
   const values = fields2 !== null && typeof fields2 === "object" ? fields2 : {};
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-widget-form" },
-    fieldsOf(node).map((field) => (0, import_react58.createElement)(
+    fieldsOf(node).map((field) => (0, import_react61.createElement)(
       "label",
       { key: field.id, className: "dv-widget-field" },
-      (0, import_react58.createElement)("span", { className: "dv-widget-field-label" }, field.label),
-      (0, import_react58.createElement)(
+      (0, import_react61.createElement)("span", { className: "dv-widget-field-label" }, field.label),
+      (0, import_react61.createElement)(
         "span",
         { className: "dv-q-field" },
-        (0, import_react58.createElement)("input", { className: "dv-q-input", type: "text", value: values[field.id] ?? "", disabled: true, readOnly: true, "aria-label": field.label })
+        (0, import_react61.createElement)("input", { className: "dv-q-input", type: "text", value: values[field.id] ?? "", disabled: true, readOnly: true, "aria-label": field.label })
       )
     ))
   );
@@ -23274,10 +23650,10 @@ function SettledForm({ node, answer }) {
 function SubmitInput({ node, ctx }) {
   const ui = useViewUi();
   if (ctx.settled) return null;
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-q-foot" },
-    (0, import_react58.createElement)("button", { type: "button", className: "dv-q-submit", disabled: ctx.busy, onClick: () => ctx.onSubmit?.(node.id, {}) }, node.label || ui.t("Send"))
+    (0, import_react61.createElement)("button", { type: "button", className: "dv-q-submit", disabled: ctx.busy, onClick: () => ctx.onSubmit?.(node.id, {}) }, node.label || ui.t("Send"))
   );
 }
 function WidgetTable({ node, lookup }) {
@@ -23287,17 +23663,17 @@ function WidgetTable({ node, lookup }) {
     const cells = rows3.map((row2) => row2[index]).filter((cell) => cell !== void 0 && cell !== "");
     return cells.length > 0 && cells.every((cell) => typeof cell === "number" || typeof cell === "string" && NUMERIC_CELL.test(cell.trim()));
   });
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-widget-table" },
-    (0, import_react58.createElement)(
+    (0, import_react61.createElement)(
       "table",
       null,
-      (0, import_react58.createElement)("thead", null, (0, import_react58.createElement)("tr", null, columns2.map((column, index) => (0, import_react58.createElement)("th", { key: column.key ?? index, scope: "col", className: numeric2[index] ? "dv-num" : void 0 }, column.label)))),
-      (0, import_react58.createElement)("tbody", null, rows3.map((row2, rowIndex) => (0, import_react58.createElement)(
+      (0, import_react61.createElement)("thead", null, (0, import_react61.createElement)("tr", null, columns2.map((column, index) => (0, import_react61.createElement)("th", { key: column.key ?? index, scope: "col", className: numeric2[index] ? "dv-num" : void 0 }, column.label)))),
+      (0, import_react61.createElement)("tbody", null, rows3.map((row2, rowIndex) => (0, import_react61.createElement)(
         "tr",
         { key: rowIndex },
-        columns2.map((column, columnIndex) => (0, import_react58.createElement)("td", { key: column.key ?? columnIndex, className: numeric2[columnIndex] ? "dv-num" : void 0 }, cellText2(row2[columnIndex])))
+        columns2.map((column, columnIndex) => (0, import_react61.createElement)("td", { key: column.key ?? columnIndex, className: numeric2[columnIndex] ? "dv-num" : void 0 }, cellText2(row2[columnIndex])))
       )))
     )
   );
@@ -23313,11 +23689,11 @@ function WidgetProgress({ node, lookup }) {
   percent = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
   const tone2 = resolve(node.tone, lookup);
   const right = node.valueLabel !== void 0 ? asText(resolve(node.valueLabel, lookup, "")) : `${Math.round(percent)}%`;
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-widget-progress", "data-tone": TONES2.includes(tone2) ? tone2 : void 0 },
-    (0, import_react58.createElement)("span", { className: "dv-widget-progress-label" }, (0, import_react58.createElement)("span", { className: "dv-widget-progress-name" }, node.label), (0, import_react58.createElement)("span", null, right)),
-    (0, import_react58.createElement)("div", {
+    (0, import_react61.createElement)("span", { className: "dv-widget-progress-label" }, (0, import_react61.createElement)("span", { className: "dv-widget-progress-name" }, node.label), (0, import_react61.createElement)("span", null, right)),
+    (0, import_react61.createElement)("div", {
       className: "dv-widget-progress-track",
       role: "progressbar",
       "aria-valuenow": Math.round(percent),
@@ -23325,65 +23701,65 @@ function WidgetProgress({ node, lookup }) {
       "aria-valuemax": 100,
       "aria-label": node.label ?? ui.t("Progress"),
       "aria-valuetext": right
-    }, (0, import_react58.createElement)("div", { className: "dv-widget-progress-fill", style: { width: `${percent}%` } }))
+    }, (0, import_react61.createElement)("div", { className: "dv-widget-progress-fill", style: { width: `${percent}%` } }))
   );
 }
 function WidgetMetric({ node, lookup }) {
   const tone2 = resolve(node.tone, lookup);
   const caption = node.caption === void 0 ? "" : asText(resolve(node.caption, lookup, ""));
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-widget-metric", "data-tone": TONES2.includes(tone2) ? tone2 : void 0 },
-    (0, import_react58.createElement)("span", { className: "dv-widget-metric-label" }, node.label),
-    (0, import_react58.createElement)("span", { className: "dv-widget-metric-value" }, asText(resolve(node.value, lookup, "—"))),
-    caption !== "" ? (0, import_react58.createElement)("span", { className: "dv-view-caption" }, caption) : null
+    (0, import_react61.createElement)("span", { className: "dv-widget-metric-label" }, node.label),
+    (0, import_react61.createElement)("span", { className: "dv-widget-metric-value" }, asText(resolve(node.value, lookup, "—"))),
+    caption !== "" ? (0, import_react61.createElement)("span", { className: "dv-view-caption" }, caption) : null
   );
 }
 function WidgetCallout({ node, lookup }) {
   const ui = useViewUi();
   const tone2 = resolve(node.tone, lookup);
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-view-callout", "data-tone": CALLOUT_TONES2.includes(tone2) ? tone2 : "info" },
-    (0, import_react58.createElement)("span", { className: "dv-view-callout-icon", "aria-hidden": true }, (0, import_react58.createElement)(InfoIcon2)),
-    (0, import_react58.createElement)("div", { className: "dv-view-callout-text" }, (0, import_react58.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" }))
+    (0, import_react61.createElement)("span", { className: "dv-view-callout-icon", "aria-hidden": true }, (0, import_react61.createElement)(InfoIcon2)),
+    (0, import_react61.createElement)("div", { className: "dv-view-callout-text" }, (0, import_react61.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" }))
   );
 }
-var LinkIcon = () => (0, import_react58.createElement)(
+var LinkIcon = () => (0, import_react61.createElement)(
   "svg",
   { width: 12, height: 12, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-  (0, import_react58.createElement)("path", { d: "M8.5 11.5l3-3" }),
-  (0, import_react58.createElement)("path", { d: "M7 9.5L5.5 11a2.5 2.5 0 0 0 3.5 3.5L10.5 13" }),
-  (0, import_react58.createElement)("path", { d: "M13 10.5l1.5-1.5A2.5 2.5 0 0 0 11 5.5L9.5 7" })
+  (0, import_react61.createElement)("path", { d: "M8.5 11.5l3-3" }),
+  (0, import_react61.createElement)("path", { d: "M7 9.5L5.5 11a2.5 2.5 0 0 0 3.5 3.5L10.5 13" }),
+  (0, import_react61.createElement)("path", { d: "M13 10.5l1.5-1.5A2.5 2.5 0 0 0 11 5.5L9.5 7" })
 );
 function WidgetSources({ node }) {
   const ui = useViewUi();
   const items = (Array.isArray(node.items) ? node.items : []).filter((item) => typeof item?.url === "string" && /^https?:\/\//i.test(item.url));
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-view-sources", role: "list", "aria-label": ui.t("Sources") },
-    items.map((item, index) => (0, import_react58.createElement)("a", { key: index, role: "listitem", className: "dv-view-source", href: item.url, target: "_blank", rel: "noopener noreferrer", title: item.url }, (0, import_react58.createElement)(LinkIcon), item.label))
+    items.map((item, index) => (0, import_react61.createElement)("a", { key: index, role: "listitem", className: "dv-view-source", href: item.url, target: "_blank", rel: "noopener noreferrer", title: item.url }, (0, import_react61.createElement)(LinkIcon), item.label))
   );
 }
 function InputHead({ id, label, value }) {
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-view-input-head" },
-    (0, import_react58.createElement)("label", { htmlFor: id, className: "dv-view-input-label" }, label),
-    value !== void 0 ? (0, import_react58.createElement)("output", { htmlFor: id, className: "dv-view-input-value" }, value) : null
+    (0, import_react61.createElement)("label", { htmlFor: id, className: "dv-view-input-label" }, label),
+    value !== void 0 ? (0, import_react61.createElement)("output", { htmlFor: id, className: "dv-view-input-value" }, value) : null
   );
 }
 var withUnit2 = (value, unit) => `${asText(value)}${unit ? ` ${unit}` : ""}`;
 var grouped2 = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US", { maximumFractionDigits: 6 }) : asText(value);
 function SliderInput({ node, ctx }) {
-  const id = (0, import_react58.useId)();
+  const id = (0, import_react61.useId)();
   const value = Number(ctx.values[node.id]);
   const percent = node.max > node.min ? (value - node.min) / (node.max - node.min) * 100 : 0;
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-view-input" },
-    (0, import_react58.createElement)(InputHead, { id, label: node.label, value: withUnit2(grouped2(value), node.unit) }),
-    (0, import_react58.createElement)("input", {
+    (0, import_react61.createElement)(InputHead, { id, label: node.label, value: withUnit2(grouped2(value), node.unit) }),
+    (0, import_react61.createElement)("input", {
       id,
       type: "range",
       className: "dv-view-range",
@@ -23398,8 +23774,8 @@ function SliderInput({ node, ctx }) {
   );
 }
 function NumberInput({ node, ctx }) {
-  const id = (0, import_react58.useId)();
-  const [draft, setDraft] = (0, import_react58.useState)(null);
+  const id = (0, import_react61.useId)();
+  const [draft, setDraft] = (0, import_react61.useState)(null);
   const value = ctx.values[node.id];
   const accept = (raw) => {
     setDraft(raw);
@@ -23408,14 +23784,14 @@ function NumberInput({ node, ctx }) {
     if (node.min !== void 0 && next < node.min || node.max !== void 0 && next > node.max) return;
     ctx.setInput(node.id, next);
   };
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-view-input" },
-    (0, import_react58.createElement)(InputHead, { id, label: node.label }),
-    (0, import_react58.createElement)(
+    (0, import_react61.createElement)(InputHead, { id, label: node.label }),
+    (0, import_react61.createElement)(
       "span",
       { className: "dv-q-field dv-view-number" },
-      (0, import_react58.createElement)("input", {
+      (0, import_react61.createElement)("input", {
         id,
         className: "dv-q-input",
         type: "number",
@@ -23428,30 +23804,30 @@ function NumberInput({ node, ctx }) {
         onChange: (event) => accept(event.target.value),
         onBlur: () => setDraft(null)
       }),
-      node.unit ? (0, import_react58.createElement)("span", { className: "dv-view-unit" }, node.unit) : null
+      node.unit ? (0, import_react61.createElement)("span", { className: "dv-view-unit" }, node.unit) : null
     )
   );
 }
 function ChoiceInput({ node, ctx }) {
-  const labelId = (0, import_react58.useId)();
+  const labelId = (0, import_react61.useId)();
   const options2 = optionsOf(node);
   const current = ctx.values[node.id];
   const side = options2.length <= 4 && options2.every((option) => [...option.label].length <= 14);
   const pick = (option) => () => {
     if (!ctx.locked) ctx.setInput(node.id, choiceValue(option));
   };
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-view-input" },
-    (0, import_react58.createElement)("span", { className: "dv-view-input-label", id: labelId }, node.label),
-    side ? (0, import_react58.createElement)(
+    (0, import_react61.createElement)("span", { className: "dv-view-input-label", id: labelId }, node.label),
+    side ? (0, import_react61.createElement)(
       Segmented2,
       { label: node.label, value: options2.findIndex((option) => choiceValue(option) === current), className: "dv-view-seg" },
-      options2.map((option) => (0, import_react58.createElement)("button", { key: option.label, type: "button", "aria-pressed": choiceValue(option) === current, disabled: ctx.locked, onClick: pick(option) }, option.label))
-    ) : (0, import_react58.createElement)(
+      options2.map((option) => (0, import_react61.createElement)("button", { key: option.label, type: "button", "aria-pressed": choiceValue(option) === current, disabled: ctx.locked, onClick: pick(option) }, option.label))
+    ) : (0, import_react61.createElement)(
       "div",
       { className: "dv-view-radios", role: "radiogroup", "aria-labelledby": labelId },
-      options2.map((option) => (0, import_react58.createElement)("button", {
+      options2.map((option) => (0, import_react61.createElement)("button", {
         key: option.label,
         type: "button",
         role: "radio",
@@ -23459,20 +23835,20 @@ function ChoiceInput({ node, ctx }) {
         "aria-checked": choiceValue(option) === current,
         disabled: ctx.locked,
         onClick: pick(option)
-      }, (0, import_react58.createElement)("span", { className: "dv-view-radio-dot", "aria-hidden": true }), option.label))
+      }, (0, import_react61.createElement)("span", { className: "dv-view-radio-dot", "aria-hidden": true }), option.label))
     )
   );
 }
 function ToggleInput({ node, ctx }) {
   const on = ctx.values[node.id] === true;
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-view-toggle" },
-    (0, import_react58.createElement)("span", { className: "dv-view-input-label" }, node.label),
-    (0, import_react58.createElement)(
+    (0, import_react61.createElement)("span", { className: "dv-view-input-label" }, node.label),
+    (0, import_react61.createElement)(
       "button",
       { type: "button", role: "switch", className: "dv-switch", "aria-checked": on, "aria-label": node.label, disabled: ctx.locked, onClick: () => ctx.setInput(node.id, !on) },
-      (0, import_react58.createElement)("span", { className: "dv-switch-knob", "aria-hidden": true })
+      (0, import_react61.createElement)("span", { className: "dv-switch-knob", "aria-hidden": true })
     )
   );
 }
@@ -23484,53 +23860,53 @@ function WidgetNode({ node, ctx }) {
     case "stack":
     case "row": {
       const children = Array.isArray(node.children) ? node.children : [];
-      return (0, import_react58.createElement)(
+      return (0, import_react61.createElement)(
         "div",
         { className: node.type === "row" ? "dv-view-row" : "dv-widget-stack" },
-        children.map((child, index) => (0, import_react58.createElement)(WidgetNode, { key: child?.id ?? index, node: child, ctx }))
+        children.map((child, index) => (0, import_react61.createElement)(WidgetNode, { key: child?.id ?? index, node: child, ctx }))
       );
     }
     case "text": {
-      const text = (0, import_react58.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" });
-      return node.tone === "muted" ? (0, import_react58.createElement)("div", { className: "dv-view-muted" }, text) : text;
+      const text = (0, import_react61.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" });
+      return node.tone === "muted" ? (0, import_react61.createElement)("div", { className: "dv-view-muted" }, text) : text;
     }
     case "metric":
-      return (0, import_react58.createElement)(WidgetMetric, { node, lookup });
+      return (0, import_react61.createElement)(WidgetMetric, { node, lookup });
     case "table":
-      return (0, import_react58.createElement)(WidgetTable, { node, lookup });
+      return (0, import_react61.createElement)(WidgetTable, { node, lookup });
     case "chart":
-      return (0, import_react58.createElement)(WidgetChart, { node, lookup, registerChart: ctx.registerChart, refreshCharts: ctx.refreshCharts });
+      return (0, import_react61.createElement)(WidgetChart, { node, lookup, registerChart: ctx.registerChart, refreshCharts: ctx.refreshCharts });
     case "progress":
-      return (0, import_react58.createElement)(WidgetProgress, { node, lookup });
+      return (0, import_react61.createElement)(WidgetProgress, { node, lookup });
     case "callout":
-      return (0, import_react58.createElement)(WidgetCallout, { node, lookup });
+      return (0, import_react61.createElement)(WidgetCallout, { node, lookup });
     case "sources":
-      return (0, import_react58.createElement)(WidgetSources, { node });
+      return (0, import_react61.createElement)(WidgetSources, { node });
     case "html":
-      return (0, import_react58.createElement)(HtmlFrame, { node });
+      return (0, import_react61.createElement)(HtmlFrame, { node });
     case "slider":
-      return (0, import_react58.createElement)(SliderInput, { node, ctx });
+      return (0, import_react61.createElement)(SliderInput, { node, ctx });
     case "number":
-      return (0, import_react58.createElement)(NumberInput, { node, ctx });
+      return (0, import_react61.createElement)(NumberInput, { node, ctx });
     case "choice":
-      return (0, import_react58.createElement)(ChoiceInput, { node, ctx });
+      return (0, import_react61.createElement)(ChoiceInput, { node, ctx });
     case "toggle":
-      return (0, import_react58.createElement)(ToggleInput, { node, ctx });
+      return (0, import_react61.createElement)(ToggleInput, { node, ctx });
     case "submit":
-      return (0, import_react58.createElement)(SubmitInput, { node, ctx });
+      return (0, import_react61.createElement)(SubmitInput, { node, ctx });
     case "options":
-      return ctx.settled ? (0, import_react58.createElement)(SettledOptions, { node, answer: ctx.answer }) : (0, import_react58.createElement)(OptionsInput, { node, onSubmit: ctx.onSubmit, keys: ctx.keys, busy: ctx.busy });
+      return ctx.settled ? (0, import_react61.createElement)(SettledOptions, { node, answer: ctx.answer }) : (0, import_react61.createElement)(OptionsInput, { node, onSubmit: ctx.onSubmit, keys: ctx.keys, busy: ctx.busy });
     case "confirm":
-      return ctx.settled ? (0, import_react58.createElement)(SettledConfirm, { node, answer: ctx.answer }) : (0, import_react58.createElement)(ConfirmInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
+      return ctx.settled ? (0, import_react61.createElement)(SettledConfirm, { node, answer: ctx.answer }) : (0, import_react61.createElement)(ConfirmInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
     case "form":
-      return ctx.settled ? (0, import_react58.createElement)(SettledForm, { node, answer: ctx.answer }) : (0, import_react58.createElement)(FormInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
+      return ctx.settled ? (0, import_react61.createElement)(SettledForm, { node, answer: ctx.answer }) : (0, import_react61.createElement)(FormInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
     default:
       return null;
   }
 }
 function WidgetView({ view, onSubmit, settled = false, answer = null, busy = false, registerChart, refreshCharts }) {
   const inputs = viewInputs(view);
-  const [values, setValues] = (0, import_react58.useState)(() => Object.fromEntries(inputs.map((node) => [node.id, inputDefault(node)])));
+  const [values, setValues] = (0, import_react61.useState)(() => Object.fromEntries(inputs.map((node) => [node.id, inputDefault(node)])));
   const sent = answer?.values?.inputs;
   const current = settled && sent !== null && typeof sent === "object" ? { ...values, ...sent } : values;
   const submit = (action, extra) => onSubmit?.(action, inputs.length > 0 ? { ...extra, inputs: current } : extra);
@@ -23547,12 +23923,12 @@ function WidgetView({ view, onSubmit, settled = false, answer = null, busy = fal
     registerChart,
     refreshCharts
   };
-  return (0, import_react58.createElement)(WidgetNode, { node: view, ctx });
+  return (0, import_react61.createElement)(WidgetNode, { node: view, ctx });
 }
 function useChartHandles() {
-  const [, bump] = (0, import_react58.useState)(0);
-  const charts = (0, import_react58.useRef)(/* @__PURE__ */ new Map());
-  const fns = (0, import_react58.useRef)(null);
+  const [, bump] = (0, import_react61.useState)(0);
+  const charts = (0, import_react61.useRef)(/* @__PURE__ */ new Map());
+  const fns = (0, import_react61.useRef)(null);
   if (fns.current === null) {
     const refresh = () => bump((value) => value + 1);
     fns.current = {
@@ -23571,29 +23947,29 @@ function useChartHandles() {
 }
 function ViewMenuList({ charts, pick }) {
   const ui = useViewUi();
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { className: "dv-menu dv-view-menu", role: "menu" },
-    charts.map((chart, index) => (0, import_react58.createElement)(
-      import_react58.Fragment,
+    charts.map((chart, index) => (0, import_react61.createElement)(
+      import_react61.Fragment,
       { key: index },
-      charts.length > 1 ? (0, import_react58.createElement)(
-        import_react58.Fragment,
+      charts.length > 1 ? (0, import_react61.createElement)(
+        import_react61.Fragment,
         null,
-        index > 0 ? (0, import_react58.createElement)("div", { className: "dv-menu-sep", role: "separator" }) : null,
-        (0, import_react58.createElement)("div", { className: "dv-view-menu-label" }, chart.label ?? ui.t("Chart {n}", { n: index + 1 }))
+        index > 0 ? (0, import_react61.createElement)("div", { className: "dv-menu-sep", role: "separator" }) : null,
+        (0, import_react61.createElement)("div", { className: "dv-view-menu-label" }, chart.label ?? ui.t("Chart {n}", { n: index + 1 }))
       ) : null,
-      (0, import_react58.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.toggleTable) }, (0, import_react58.createElement)(TableIcon), chart.asTable ? ui.t("View as chart") : ui.t("View as table")),
-      (0, import_react58.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.copy) }, (0, import_react58.createElement)(CopyIcon2), ui.t("Copy data")),
-      (0, import_react58.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.save) }, (0, import_react58.createElement)(DownloadIcon2), ui.t("Download image"))
+      (0, import_react61.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.toggleTable) }, (0, import_react61.createElement)(TableIcon), chart.asTable ? ui.t("View as chart") : ui.t("View as table")),
+      (0, import_react61.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.copy) }, (0, import_react61.createElement)(CopyIcon2), ui.t("Copy data")),
+      (0, import_react61.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.save) }, (0, import_react61.createElement)(DownloadIcon2), ui.t("Download image"))
     ))
   );
 }
 function ViewMenu({ charts }) {
   const ui = useViewUi();
-  const [open, setOpen] = (0, import_react58.useState)(false);
-  const root = (0, import_react58.useRef)(null);
-  (0, import_react58.useEffect)(() => {
+  const [open, setOpen] = (0, import_react61.useState)(false);
+  const root = (0, import_react61.useRef)(null);
+  (0, import_react61.useEffect)(() => {
     if (!open) return void 0;
     const away = (event) => {
       if (!root.current?.contains(event.target)) setOpen(false);
@@ -23612,27 +23988,27 @@ function ViewMenu({ charts }) {
     setOpen(false);
     run2();
   };
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     { ref: root, className: "dv-view-tools", "data-open": open ? "" : void 0 },
-    (0, import_react58.createElement)("button", { type: "button", className: "dv-view-more", "aria-label": ui.t("Chart options"), "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen((value) => !value) }, (0, import_react58.createElement)(DotsIcon2)),
-    open ? (0, import_react58.createElement)(ViewMenuList, { charts, pick }) : null
+    (0, import_react61.createElement)("button", { type: "button", className: "dv-view-more", "aria-label": ui.t("Chart options"), "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen((value) => !value) }, (0, import_react61.createElement)(DotsIcon2)),
+    open ? (0, import_react61.createElement)(ViewMenuList, { charts, pick }) : null
   );
 }
 function WidgetCard({ title, view, onSubmit, onDismiss, busy = false, raised = false, settled = false, answer = null }) {
   const ui = useViewUi();
-  const titleId = (0, import_react58.useId)();
+  const titleId = (0, import_react61.useId)();
   const { charts, registerChart, refreshCharts } = useChartHandles();
   const framed = raised || hasControls(view);
   const className = ["dv-view", framed ? "dv-q" : "dv-view-bare", settled ? "dv-q-settled" : "", raised ? "dv-q-raised" : ""].filter(Boolean).join(" ");
-  const head = title || onDismiss || countType(view, "chart") > 0 ? (0, import_react58.createElement)(
+  const head = title || onDismiss || countType(view, "chart") > 0 ? (0, import_react61.createElement)(
     "div",
     { className: "dv-view-head" },
-    title ? (0, import_react58.createElement)("p", { className: "dv-view-title", id: titleId }, title) : (0, import_react58.createElement)("span", { className: "dv-view-title" }),
-    countType(view, "chart") > 0 ? (0, import_react58.createElement)(ViewMenu, { charts }) : null,
-    onDismiss ? (0, import_react58.createElement)("button", { type: "button", className: "dv-q-x", "aria-label": ui.t("Dismiss view"), title: ui.t("Dismiss"), onClick: onDismiss, disabled: busy }, (0, import_react58.createElement)(CloseIcon2)) : null
+    title ? (0, import_react61.createElement)("p", { className: "dv-view-title", id: titleId }, title) : (0, import_react61.createElement)("span", { className: "dv-view-title" }),
+    countType(view, "chart") > 0 ? (0, import_react61.createElement)(ViewMenu, { charts }) : null,
+    onDismiss ? (0, import_react61.createElement)("button", { type: "button", className: "dv-q-x", "aria-label": ui.t("Dismiss view"), title: ui.t("Dismiss"), onClick: onDismiss, disabled: busy }, (0, import_react61.createElement)(CloseIcon2)) : null
   ) : null;
-  return (0, import_react58.createElement)(
+  return (0, import_react61.createElement)(
     "div",
     {
       className,
@@ -23642,7 +24018,7 @@ function WidgetCard({ title, view, onSubmit, onDismiss, busy = false, raised = f
       "aria-busy": busy || void 0
     },
     head,
-    (0, import_react58.createElement)("div", { className: "dv-view-body" }, (0, import_react58.createElement)(WidgetView, { view, onSubmit, settled, answer, busy, registerChart, refreshCharts }))
+    (0, import_react61.createElement)("div", { className: "dv-view-body" }, (0, import_react61.createElement)(WidgetView, { view, onSubmit, settled, answer, busy, registerChart, refreshCharts }))
   );
 }
 function AnsweredView({ node }) {
@@ -23661,7 +24037,7 @@ function AnsweredView({ node }) {
   if (view === null || typeof view !== "object" || view.view === void 0) return null;
   const answers = Array.isArray(payload.answers) ? payload.answers : [];
   const answer = answers.find((entry) => entry?.id === view.id) ?? answers[0] ?? null;
-  return (0, import_react58.createElement)("div", { className: "dv-q-inline" }, (0, import_react58.createElement)(WidgetCard, { title: view.title ?? "", view: view.view, settled: true, answer }));
+  return (0, import_react61.createElement)("div", { className: "dv-q-inline" }, (0, import_react61.createElement)(WidgetCard, { title: view.title ?? "", view: view.view, settled: true, answer }));
 }
 var WIDGET_CSS = `
 .dv-view{min-width:0}
@@ -23862,20 +24238,20 @@ button.dv-q-opt:active{background:var(--dv-active)}
 var DEEP_VIEW_CSS = THEME_CSS + QUESTION_CSS + WIDGET_CSS;
 
 // src/client/product-work-view.js
-var import_react59 = require("react");
+var import_react62 = require("react");
 var viewT = (key, params) => key === "Send" ? t("Send to Main") : t(key, params);
 var VIEW_UI = { t: viewT, Markdown: import_dsh_client_ui_primitives.MarkdownText };
-var Card = (props) => (0, import_react59.createElement)(ViewUi.Provider, { value: VIEW_UI }, (0, import_react59.createElement)(WidgetCard, props));
+var Card = (props) => (0, import_react62.createElement)(ViewUi.Provider, { value: VIEW_UI }, (0, import_react62.createElement)(WidgetCard, props));
 function ProductWorkView({ title, view, answer, onSubmit, busy = false }) {
-  return (0, import_react59.createElement)(
+  return (0, import_react62.createElement)(
     "div",
     { className: "bt-main-work-view" },
-    (0, import_react59.createElement)(Card, { title, view, ...onSubmit ? { onSubmit, busy } : { settled: true, answer } })
+    (0, import_react62.createElement)(Card, { title, view, ...onSubmit ? { onSubmit, busy } : { settled: true, answer } })
   );
 }
 
 // src/client/context-observations.js
-var import_react61 = require("react");
+var import_react64 = require("react");
 var categoryLabels = {
   system: "System instructions",
   history: "History",
@@ -23905,7 +24281,7 @@ function capabilityNames(items) {
   ].filter(Boolean).join(" ")));
 }
 function rows2(entries) {
-  return (0, import_react61.createElement)("dl", { className: "bt-context-fields" }, entries.map(([label, value]) => (0, import_react61.createElement)("div", { key: label }, (0, import_react61.createElement)("dt", null, label), (0, import_react61.createElement)("dd", null, value))));
+  return (0, import_react64.createElement)("dl", { className: "bt-context-fields" }, entries.map(([label, value]) => (0, import_react64.createElement)("div", { key: label }, (0, import_react64.createElement)("dt", null, label), (0, import_react64.createElement)("dd", null, value))));
 }
 function turnName(turn) {
   const generation = turn.current ? t("Current generation") : t("Historical generation");
@@ -23916,9 +24292,9 @@ function turnName(turn) {
   ].filter(Boolean).join(" · ");
 }
 function Evidence({ turn, call: call2, address }) {
-  const [result, setResult] = (0, import_react61.useState)(null);
-  const sequence = (0, import_react61.useRef)(0);
-  (0, import_react61.useEffect)(() => () => {
+  const [result, setResult] = (0, import_react64.useState)(null);
+  const sequence = (0, import_react64.useRef)(0);
+  (0, import_react64.useEffect)(() => () => {
     sequence.current++;
   }, []);
   const load = async (evidenceId, after) => {
@@ -23940,27 +24316,27 @@ function Evidence({ turn, call: call2, address }) {
     }
   };
   if (!turn.evidence?.length) return null;
-  return (0, import_react61.createElement)(
+  return (0, import_react64.createElement)(
     "section",
     { className: "bt-context-evidence" },
-    (0, import_react61.createElement)("h4", null, t("Original evidence")),
-    (0, import_react61.createElement)("p", null, t("Large tool results were stored outside the window.")),
-    turn.evidence.map((item, index) => (0, import_react61.createElement)(
+    (0, import_react64.createElement)("h4", null, t("Original evidence")),
+    (0, import_react64.createElement)("p", null, t("Large tool results were stored outside the window.")),
+    turn.evidence.map((item, index) => (0, import_react64.createElement)(
       "div",
       { key: item.id ?? index },
-      (0, import_react61.createElement)("span", null, [item.source, `${number(item.totalBytes)} B`].filter(Boolean).join(" · ")),
-      item.available && item.id ? (0, import_react61.createElement)("button", {
+      (0, import_react64.createElement)("span", null, [item.source, `${number(item.totalBytes)} B`].filter(Boolean).join(" · ")),
+      item.available && item.id ? (0, import_react64.createElement)("button", {
         className: "bt-soft",
         type: "button",
         onClick: () => load(item.id),
         disabled: result?.loading,
         "aria-pressed": item.id === result?.evidenceId
-      }, t("View evidence")) : (0, import_react61.createElement)("span", null, unavailable())
+      }, t("View evidence")) : (0, import_react64.createElement)("span", null, unavailable())
     )),
-    result?.loading ? (0, import_react61.createElement)("p", { role: "status" }, t("Loading…")) : null,
-    result?.error ? (0, import_react61.createElement)("p", { role: "alert" }, t("Evidence is no longer available.")) : null,
-    result?.text !== void 0 ? (0, import_react61.createElement)("pre", { tabIndex: 0 }, result.text) : null,
-    result?.cursor ? (0, import_react61.createElement)("button", {
+    result?.loading ? (0, import_react64.createElement)("p", { role: "status" }, t("Loading…")) : null,
+    result?.error ? (0, import_react64.createElement)("p", { role: "alert" }, t("Evidence is no longer available.")) : null,
+    result?.text !== void 0 ? (0, import_react64.createElement)("pre", { tabIndex: 0 }, result.text) : null,
+    result?.cursor ? (0, import_react64.createElement)("button", {
       className: "bt-soft",
       type: "button",
       onClick: () => load(result.evidenceId, result.cursor)
@@ -23983,10 +24359,10 @@ function Turn({ turn, currentCapabilities, call: call2, address }) {
       turn.handoff.generation
     ].filter(Boolean).join(" → ")
   ].filter(Boolean);
-  return (0, import_react61.createElement)(
+  return (0, import_react64.createElement)(
     "article",
     { className: "bt-context-turn" },
-    (0, import_react61.createElement)("h4", null, t("Last model request")),
+    (0, import_react64.createElement)("h4", null, t("Last model request")),
     rows2([
       [t("Model"), [turn.provider, turn.model].filter(Boolean).join(" / ") || unavailable()],
       [t("Context window"), number(turn.windowTokens)],
@@ -23995,9 +24371,9 @@ function Turn({ turn, currentCapabilities, call: call2, address }) {
       [t("Output reserve"), number(turn.reserveTokens)],
       [t("Remaining tokens"), metric(turn.remaining)]
     ]),
-    (0, import_react61.createElement)("h4", null, t("Estimated input by category")),
+    (0, import_react64.createElement)("h4", null, t("Estimated input by category")),
     rows2(Object.entries(categoryLabels).map(([key, label]) => [t(label), number(turn.estimates?.[key])])),
-    (0, import_react61.createElement)("h4", null, t("Turn context")),
+    (0, import_react64.createElement)("h4", null, t("Turn context")),
     rows2([
       [t("Context pressure"), pressureLabels[turn.pressure] ? t(pressureLabels[turn.pressure]) : unavailable()],
       [t("Window actions"), names3(actions2)],
@@ -24007,15 +24383,15 @@ function Turn({ turn, currentCapabilities, call: call2, address }) {
       [t("Tools called"), names3(turn.called)],
       [t("Available now"), capabilityNames(currentCapabilities)]
     ]),
-    (0, import_react61.createElement)(Evidence, { turn, call: call2, address })
+    (0, import_react64.createElement)(Evidence, { turn, call: call2, address })
   );
 }
 function ContextDialog({ role, address, call: call2, onClose }) {
-  const dialog = (0, import_react61.useRef)(null);
-  const sequence = (0, import_react61.useRef)(0);
-  const [page, setPage] = (0, import_react61.useState)(null);
-  const [selection, setSelection] = (0, import_react61.useState)("");
-  const [failed, setFailed] = (0, import_react61.useState)(false);
+  const dialog = (0, import_react64.useRef)(null);
+  const sequence = (0, import_react64.useRef)(0);
+  const [page, setPage] = (0, import_react64.useState)(null);
+  const [selection, setSelection] = (0, import_react64.useState)("");
+  const [failed, setFailed] = (0, import_react64.useState)(false);
   const load = async (after) => {
     const request = ++sequence.current;
     setPage(null);
@@ -24030,7 +24406,7 @@ function ContextDialog({ role, address, call: call2, onClose }) {
       if (request === sequence.current) setFailed(true);
     }
   };
-  (0, import_react61.useLayoutEffect)(() => {
+  (0, import_react64.useLayoutEffect)(() => {
     const node = dialog.current;
     if (node.showModal) node.showModal();
     else node.setAttribute("open", "");
@@ -24042,42 +24418,42 @@ function ContextDialog({ role, address, call: call2, onClose }) {
   }, []);
   const turn = page?.items.find((item) => item.id === selection);
   const title = `${roleName(role)} · ${t("Turn context")}`;
-  return (0, import_react61.createElement)(
+  return (0, import_react64.createElement)(
     "dialog",
     { ref: dialog, className: "bt-context-dialog", "aria-label": title, onCancel: onClose },
-    (0, import_react61.createElement)(
+    (0, import_react64.createElement)(
       "header",
       null,
-      (0, import_react61.createElement)("strong", null, title),
-      (0, import_react61.createElement)("span", null, t("Read-only")),
-      (0, import_react61.createElement)("button", { className: "bt-soft", type: "button", onClick: onClose }, t("Close"))
+      (0, import_react64.createElement)("strong", null, title),
+      (0, import_react64.createElement)("span", null, t("Read-only")),
+      (0, import_react64.createElement)("button", { className: "bt-soft", type: "button", onClick: onClose }, t("Close"))
     ),
-    failed ? (0, import_react61.createElement)("p", { role: "alert" }, t("Turn context is unavailable.")) : !page ? (0, import_react61.createElement)("p", { role: "status" }, t("Loading…")) : !turn ? (0, import_react61.createElement)("p", { role: "status" }, t("No turn context recorded.")) : null,
-    page || failed ? (0, import_react61.createElement)(
+    failed ? (0, import_react64.createElement)("p", { role: "alert" }, t("Turn context is unavailable.")) : !page ? (0, import_react64.createElement)("p", { role: "status" }, t("Loading…")) : !turn ? (0, import_react64.createElement)("p", { role: "status" }, t("No turn context recorded.")) : null,
+    page || failed ? (0, import_react64.createElement)(
       "div",
       { className: "bt-context-controls" },
-      turn ? (0, import_react61.createElement)(
+      turn ? (0, import_react64.createElement)(
         "select",
         { "aria-label": t("Select turn"), value: selection, onChange: (event) => setSelection(event.target.value) },
-        page.items.map((item) => (0, import_react61.createElement)("option", { key: item.id, value: item.id }, turnName(item)))
+        page.items.map((item) => (0, import_react64.createElement)("option", { key: item.id, value: item.id }, turnName(item)))
       ) : null,
-      page?.cursor ? (0, import_react61.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(page.cursor) }, t("Earlier turns")) : null,
-      (0, import_react61.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load() }, t("Latest turns"))
+      page?.cursor ? (0, import_react64.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load(page.cursor) }, t("Earlier turns")) : null,
+      (0, import_react64.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load() }, t("Latest turns"))
     ) : null,
-    turn ? (0, import_react61.createElement)(Turn, { key: turn.id, turn, currentCapabilities: page.currentCapabilities, call: call2, address }) : null
+    turn ? (0, import_react64.createElement)(Turn, { key: turn.id, turn, currentCapabilities: page.currentCapabilities, call: call2, address }) : null
   );
 }
 function ContextObserver({ call: call2, instanceId, conversationId = "main", role = "main", observationId, generation, wide = true }) {
-  const [open, setOpen] = (0, import_react61.useState)(null);
+  const [open, setOpen] = (0, import_react64.useState)(null);
   const address = { instanceId, conversationId, ...observationId ? { observationId } : {}, ...generation ? { generation } : {} };
   const key = JSON.stringify([role, address]);
-  (0, import_react61.useEffect)(() => setOpen(null), [key]);
+  (0, import_react64.useEffect)(() => setOpen(null), [key]);
   if (!call2 || !instanceId || role !== "main" && !observationId || role === "worker" && !generation) return null;
   const label = `${roleName(role)} · ${t("Turn context")}`;
-  return (0, import_react61.createElement)(
+  return (0, import_react64.createElement)(
     "div",
     { className: "bt-context-observer" },
-    (0, import_react61.createElement)(
+    (0, import_react64.createElement)(
       "button",
       {
         type: "button",
@@ -24089,9 +24465,9 @@ function ContextObserver({ call: call2, instanceId, conversationId = "main", rol
         title: label,
         onClick: () => setOpen(key)
       },
-      wide ? role === "main" ? label : t("Turn context") : (0, import_react61.createElement)("span", { "aria-hidden": true }, "◫")
+      wide ? role === "main" ? label : t("Turn context") : (0, import_react64.createElement)("span", { "aria-hidden": true }, "◫")
     ),
-    open === key ? (0, import_react61.createElement)(ContextDialog, { key, role, address, call: call2, onClose: () => setOpen(null) }) : null
+    open === key ? (0, import_react64.createElement)(ContextDialog, { key, role, address, call: call2, onClose: () => setOpen(null) }) : null
   );
 }
 var CONTEXT_OBSERVER_CSS = `
@@ -24114,16 +24490,16 @@ var CONTEXT_OBSERVER_CSS = `
 `;
 
 // src/client/role-cards.js
-var import_react62 = require("react");
+var import_react65 = require("react");
 var markState = (card) => card.role === "router" ? card.status === "routing" ? "orbit" : "idle" : workStatusMark(card.status);
 function RoleCards({ active = [], history = [], selectedId = null, wide = true, onOpen, call: call2, instanceId, conversationId }) {
   const cards = [...active, ...history];
-  const readCardIds = (0, import_react62.useRef)(null);
+  const readCardIds = (0, import_react65.useRef)(null);
   if (readCardIds.current === null) readCardIds.current = new Set(cards.map((card) => card.id));
-  const [, setReadVersion] = (0, import_react62.useState)(0);
+  const [, setReadVersion] = (0, import_react65.useState)(0);
   const historySelected = Boolean(history.find((card) => card.id === selectedId));
-  const [historyOpen, setHistoryOpen] = (0, import_react62.useState)(historySelected);
-  (0, import_react62.useEffect)(() => {
+  const [historyOpen, setHistoryOpen] = (0, import_react65.useState)(historySelected);
+  (0, import_react65.useEffect)(() => {
     if (historySelected) setHistoryOpen(true);
   }, [historySelected]);
   if (!cards.length && (!call2 || !instanceId)) return null;
@@ -24140,7 +24516,7 @@ function RoleCards({ active = [], history = [], selectedId = null, wide = true, 
     const status = workStatusCopy(card.status);
     const unread = !readCardIds.current.has(card.id);
     const label = `${roleName(card.role)}, ${card.title}, ${status}`;
-    return (0, import_react62.createElement)(
+    return (0, import_react65.createElement)(
       "button",
       {
         key: card.id,
@@ -24153,33 +24529,33 @@ function RoleCards({ active = [], history = [], selectedId = null, wide = true, 
         title: wide ? void 0 : label,
         onClick: () => open(card)
       },
-      (0, import_react62.createElement)(
+      (0, import_react65.createElement)(
         "span",
         { className: "bt-role-card-mark" },
-        (0, import_react62.createElement)(BotMark, { bot: { id: card.id }, size: wide ? 28 : 24, state: markState(card) })
+        (0, import_react65.createElement)(BotMark, { bot: { id: card.id }, size: wide ? 28 : 24, state: markState(card) })
       ),
-      wide ? (0, import_react62.createElement)(
+      wide ? (0, import_react65.createElement)(
         "span",
         { className: "bt-role-card-copy" },
-        (0, import_react62.createElement)(
+        (0, import_react65.createElement)(
           "span",
           { className: "bt-role-card-head" },
-          (0, import_react62.createElement)("span", { className: "bt-role-card-role" }, roleName(card.role)),
-          (0, import_react62.createElement)("strong", { className: "bt-role-card-title" }, card.title)
+          (0, import_react65.createElement)("span", { className: "bt-role-card-role" }, roleName(card.role)),
+          (0, import_react65.createElement)("strong", { className: "bt-role-card-title" }, card.title)
         ),
-        (0, import_react62.createElement)("span", { className: "bt-role-card-status" }, status)
+        (0, import_react65.createElement)("span", { className: "bt-role-card-status" }, status)
       ) : null,
-      unread ? (0, import_react62.createElement)("span", { className: "bt-role-card-unread", "data-role-card-unread": "", "aria-label": t("Unread activity") }) : null
+      unread ? (0, import_react65.createElement)("span", { className: "bt-role-card-unread", "data-role-card-unread": "", "aria-label": t("Unread activity") }) : null
     );
   };
   const historyUnread = history.some((card) => !readCardIds.current.has(card.id));
-  return (0, import_react62.createElement)(
+  return (0, import_react65.createElement)(
     "section",
     { className: "bt-role-cards", "aria-label": t("Execution process") },
-    (0, import_react62.createElement)("div", { className: "bt-role-cards-head" }, t("Execution process")),
-    (0, import_react62.createElement)(ContextObserver, { call: call2, instanceId, conversationId, wide }),
+    (0, import_react65.createElement)("div", { className: "bt-role-cards-head" }, t("Execution process")),
+    (0, import_react65.createElement)(ContextObserver, { call: call2, instanceId, conversationId, wide }),
     active.map(renderCard),
-    history.length ? (0, import_react62.createElement)(
+    history.length ? (0, import_react65.createElement)(
       "details",
       {
         className: "bt-role-card-history",
@@ -24189,13 +24565,13 @@ function RoleCards({ active = [], history = [], selectedId = null, wide = true, 
           if (event.currentTarget.open) markRead(history.map((card) => card.id));
         }
       },
-      (0, import_react62.createElement)(
+      (0, import_react65.createElement)(
         "summary",
         { className: "bt-role-card-history-summary", "aria-label": `${t("Ended")} (${history.length})` },
-        (0, import_react62.createElement)("span", null, wide ? `${t("Ended")} · ${history.length}` : String(history.length)),
-        historyUnread ? (0, import_react62.createElement)("span", { className: "bt-role-card-history-unread", "aria-label": t("Unread activity") }) : null
+        (0, import_react65.createElement)("span", null, wide ? `${t("Ended")} · ${history.length}` : String(history.length)),
+        historyUnread ? (0, import_react65.createElement)("span", { className: "bt-role-card-history-unread", "aria-label": t("Unread activity") }) : null
       ),
-      (0, import_react62.createElement)("div", { className: "bt-role-card-history-list" }, history.map(renderCard))
+      (0, import_react65.createElement)("div", { className: "bt-role-card-history-list" }, history.map(renderCard))
     ) : null
   );
 }
@@ -24228,7 +24604,7 @@ ${CONTEXT_OBSERVER_CSS}
 `;
 
 // src/client/router-overview.js
-var import_react63 = require("react");
+var import_react66 = require("react");
 function roleMessages(card, observation) {
   if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time);
   const rows3 = [];
@@ -24246,48 +24622,45 @@ function RoleConversation({
   error,
   onBrief,
   onGeneration,
-  onBack,
   onDetails,
-  dock,
   call: call2,
   instanceId,
   conversationId
 }) {
   const role = card.role;
   const rows3 = roleMessages(card, observation);
-  const scroll = (0, import_react63.useRef)(null);
-  const following = (0, import_react63.useRef)(true);
+  const scroll = (0, import_react66.useRef)(null);
+  const following = (0, import_react66.useRef)(true);
   const last = rows3.at(-1)?.id;
-  (0, import_react63.useLayoutEffect)(() => {
+  (0, import_react66.useLayoutEffect)(() => {
     if (following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [last]);
-  return (0, import_react63.createElement)(
+  return (0, import_react66.createElement)(
     "section",
     { className: `bt-main-conversation bt-observation bt-role-conversation${overview ? " bt-router-overview" : ""}`, "aria-label": roleName(role) },
-    (0, import_react63.createElement)(
+    (0, import_react66.createElement)(
       "header",
       { className: "bt-main-header" },
-      (0, import_react63.createElement)("button", { type: "button", className: "bt-soft", onClick: onBack }, t("Back to Main")),
-      (0, import_react63.createElement)("strong", { className: "bt-observation-role" }, roleName(role)),
-      (0, import_react63.createElement)(
+      (0, import_react66.createElement)("strong", { className: "bt-observation-role" }, roleName(role)),
+      (0, import_react66.createElement)(
         "span",
         { className: "bt-observation-status", role: "status" },
         observation ? workStatusCopy(observation.status) : card.status ? workStatusCopy(card.status) : t("Ready"),
         observation?.current === false ? ` · ${t("Historical generation")}` : null
       ),
-      (0, import_react63.createElement)("span", { className: "bt-observation-readonly" }, t("Read-only")),
-      observation?.role === role && (!card.workBriefId || card.workBriefId === observation.workBriefId) && (!card.ticketId || card.ticketId === observation.ticketId) ? (0, import_react63.createElement)(ContextObserver, { call: call2, instanceId, conversationId, role, observationId: observation.id, generation: observation.generation }) : null,
-      observation ? (0, import_react63.createElement)("button", { type: "button", className: "bt-soft", onClick: onDetails }, t("Activity")) : null
+      (0, import_react66.createElement)("span", { className: "bt-observation-readonly" }, t("Read-only")),
+      observation?.role === role && (!card.workBriefId || card.workBriefId === observation.workBriefId) && (!card.ticketId || card.ticketId === observation.ticketId) ? (0, import_react66.createElement)(ContextObserver, { call: call2, instanceId, conversationId, role, observationId: observation.id, generation: observation.generation }) : null,
+      observation ? (0, import_react66.createElement)("button", { type: "button", className: "bt-soft", onClick: onDetails }, t("Activity")) : null
     ),
-    overview?.items.length ? (0, import_react63.createElement)(
+    overview?.items.length ? (0, import_react66.createElement)(
       "details",
       { className: "bt-role-choices" },
-      (0, import_react63.createElement)("summary", null, card.title || t("WorkBriefs")),
-      (0, import_react63.createElement)("div", { className: "bt-observation-summary" }, t(
+      (0, import_react66.createElement)("summary", null, card.title || t("WorkBriefs")),
+      (0, import_react66.createElement)("div", { className: "bt-observation-summary" }, t(
         "{routing} routing · {accepted} accepted · {total} WorkBriefs",
         { routing: overview.routingCount, accepted: overview.acceptedCount, total: overview.total }
       )),
-      overview.items.map((item) => (0, import_react63.createElement)("button", {
+      overview.items.map((item) => (0, import_react66.createElement)("button", {
         type: "button",
         key: item.id,
         className: "bt-soft",
@@ -24296,11 +24669,11 @@ function RoleConversation({
         onClick: () => onBrief(item)
       }, item.title))
     ) : null,
-    observation?.generations?.length > 1 ? (0, import_react63.createElement)(
+    observation?.generations?.length > 1 ? (0, import_react66.createElement)(
       "details",
       { className: "bt-role-choices" },
-      (0, import_react63.createElement)("summary", null, t("Assignment generations")),
-      observation.generations.map((g) => (0, import_react63.createElement)("button", {
+      (0, import_react66.createElement)("summary", null, t("Assignment generations")),
+      observation.generations.map((g) => (0, import_react66.createElement)("button", {
         type: "button",
         key: g.assignmentId,
         className: "bt-soft bt-observation-generation",
@@ -24310,23 +24683,22 @@ function RoleConversation({
         onClick: () => onGeneration(g.generation)
       }, g.generation))
     ) : null,
-    (0, import_react63.createElement)("div", { className: "bt-main-history", ref: scroll, onScroll: (event) => {
+    (0, import_react66.createElement)("div", { className: "bt-main-history", ref: scroll, onScroll: (event) => {
       const node = event.currentTarget;
       following.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
-    } }, (0, import_react63.createElement)(
+    } }, (0, import_react66.createElement)(
       "div",
       { className: "bt-main-messages" },
-      error ? (0, import_react63.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
-      rows3.map((row2) => (0, import_react63.createElement)(
+      error ? (0, import_react66.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
+      rows3.map((row2) => (0, import_react66.createElement)(
         "article",
         { key: row2.id, "data-speaker": roleName(row2.from), className: `bt-role-row${row2.from === role ? "" : " bt-role-incoming"}` },
-        (0, import_react63.createElement)("div", { className: "bt-role-address" }, roleName(row2.from), " → ", roleName(row2.to)),
-        (0, import_react63.createElement)(ProductChatRow, { kind: row2.from === role ? "bot" : "user", text: row2.text })
+        (0, import_react66.createElement)("div", { className: "bt-role-address" }, roleName(row2.from), " → ", roleName(row2.to)),
+        (0, import_react66.createElement)(ProductChatRow, { kind: row2.from === role ? "bot" : "user", text: row2.text })
       )),
-      !rows3.length && !error ? (0, import_react63.createElement)("p", { className: "bt-main-empty" }, t(loading ? "Loading history…" : "No messages yet")) : null,
-      observation?.historyStatus === "missing" ? (0, import_react63.createElement)("p", { className: "bt-main-status" }, t("The Session history is missing. Durable work facts remain available.")) : null
-    )),
-    dock
+      !rows3.length && !error ? (0, import_react66.createElement)("p", { className: "bt-main-empty" }, t(loading ? "Loading history…" : "No messages yet")) : null,
+      observation?.historyStatus === "missing" ? (0, import_react66.createElement)("p", { className: "bt-main-status" }, t("The Session history is missing. Durable work facts remain available.")) : null
+    ))
   );
 }
 var ROLE_CONVERSATION_CSS = `
@@ -24339,7 +24711,7 @@ var ROLE_CONVERSATION_CSS = `
 `;
 
 // src/client/usage-heatmap.js
-var import_react64 = require("react");
+var import_react67 = require("react");
 var DAY_MS = 864e5;
 var mondayOf = (ms) => ms - (new Date(ms).getUTCDay() + 6) % 7 * DAY_MS;
 var dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -24349,8 +24721,8 @@ var full = (total) => Number(total).toLocaleString(dateLocale());
 var soften = (paint2, opacity) => `color-mix(in srgb,${paint2} ${Math.round(opacity * 100)}%,transparent)`;
 var paint = "var(--bt-accent)";
 function UsageHeatmap({ now, rows: rows3 }) {
-  const [hover, setHover] = (0, import_react64.useState)(null);
-  const [selectedDay, setSelectedDay] = (0, import_react64.useState)("");
+  const [hover, setHover] = (0, import_react67.useState)(null);
+  const [selectedDay, setSelectedDay] = (0, import_react67.useState)("");
   const today = Math.floor(now / DAY_MS) * DAY_MS;
   const first = mondayOf(today) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
   const daily = /* @__PURE__ */ new Map();
@@ -24365,20 +24737,20 @@ function UsageHeatmap({ now, rows: rows3 }) {
   for (let week = 0; week < HEAT_WEEKS; week += 1) {
     const monday = first + week * 7 * DAY_MS;
     if (week > 0 && new Date(monday).getUTCMonth() !== new Date(monday - 7 * DAY_MS).getUTCMonth()) {
-      months.push((0, import_react64.createElement)("span", { key: week, style: { gridColumn: week + 1 } }, dates({ month: "short" }).format(monday)));
+      months.push((0, import_react67.createElement)("span", { key: week, style: { gridColumn: week + 1 } }, dates({ month: "short" }).format(monday)));
     }
     for (let day = 0; day < 7; day += 1) {
       const ms = monday + day * DAY_MS;
       const value = daily.get(ms) ?? 0;
       const level = value > 0 ? Math.max(1, Math.ceil(4 * Math.sqrt(value / most))) : 0;
-      cells.push((0, import_react64.createElement)("span", {
+      cells.push((0, import_react67.createElement)("span", {
         key: ms,
         className: "bt-us-cell",
         "data-on": hover?.ms === ms ? "" : void 0,
         "data-future": ms > today ? "" : void 0,
         "data-today": ms === today ? "" : void 0,
         onMouseEnter: ms > today ? void 0 : () => setHover({ ms, week, day })
-      }, level > 0 ? (0, import_react64.createElement)("i", { style: { background: soften(paint, levels5[level - 1]) } }) : null));
+      }, level > 0 ? (0, import_react67.createElement)("i", { style: { background: soften(paint, levels5[level - 1]) } }) : null));
     }
   }
   const tipSide = hover ? {
@@ -24387,38 +24759,38 @@ function UsageHeatmap({ now, rows: rows3 }) {
   } : null;
   const active = [...daily.values()].filter((value) => value > 0).length;
   const summary2 = active === 1 ? t("Active on 1 day in the last year") : t("Active on {count} days in the last year", { count: active });
-  return (0, import_react64.createElement)(
+  return (0, import_react67.createElement)(
     "section",
     { className: "bt-us-card bt-us-heat" },
-    (0, import_react64.createElement)("div", { className: "bt-us-card-head" }, (0, import_react64.createElement)("h3", null, t("Activity (UTC)")), (0, import_react64.createElement)("span", { className: "bt-us-head-note" }, summary2)),
-    (0, import_react64.createElement)(
+    (0, import_react67.createElement)("div", { className: "bt-us-card-head" }, (0, import_react67.createElement)("h3", null, t("Activity (UTC)")), (0, import_react67.createElement)("span", { className: "bt-us-head-note" }, summary2)),
+    (0, import_react67.createElement)(
       "div",
       { className: "bt-us-heat-scroll", role: "region", "aria-label": t("Activity (UTC)"), tabIndex: 0 },
-      (0, import_react64.createElement)("div", { className: "bt-us-heat-months", "aria-hidden": true }, months),
-      (0, import_react64.createElement)(
+      (0, import_react67.createElement)("div", { className: "bt-us-heat-months", "aria-hidden": true }, months),
+      (0, import_react67.createElement)(
         "div",
         { className: "bt-us-heat-plot", onMouseLeave: () => setHover(null) },
-        (0, import_react64.createElement)("div", { className: "bt-us-heat-grid", role: "img", "aria-label": summary2 }, cells),
-        hover ? (0, import_react64.createElement)(
+        (0, import_react67.createElement)("div", { className: "bt-us-heat-grid", role: "img", "aria-label": summary2 }, cells),
+        hover ? (0, import_react67.createElement)(
           "div",
           { className: "bt-us-tip bt-us-heat-tip", style: tipSide },
-          (0, import_react64.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
-          (0, import_react64.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(hover.ms) ?? 0) }))
+          (0, import_react67.createElement)("div", { className: "bt-us-tip-title" }, dates({ month: "long", day: "numeric", weekday: "short" }).format(hover.ms)),
+          (0, import_react67.createElement)("div", { className: "bt-us-tip-total" }, t("{count} tokens", { count: full(daily.get(hover.ms) ?? 0) }))
         ) : null
       )
     ),
-    (0, import_react64.createElement)(
+    (0, import_react67.createElement)(
       "div",
       { className: "bt-us-heat-scale", "aria-hidden": true },
       t("Light"),
-      levels5.map((level) => (0, import_react64.createElement)("span", { key: level, className: "bt-us-cell" }, (0, import_react64.createElement)("i", { style: { background: soften(paint, level) } }))),
+      levels5.map((level) => (0, import_react67.createElement)("span", { key: level, className: "bt-us-cell" }, (0, import_react67.createElement)("i", { style: { background: soften(paint, level) } }))),
       t("Heavy")
     ),
-    (0, import_react64.createElement)(
+    (0, import_react67.createElement)(
       "label",
       { className: "bt-product-operations-actions" },
       t("Daily usage (UTC)"),
-      (0, import_react64.createElement)("input", {
+      (0, import_react67.createElement)("input", {
         className: "bt-select",
         type: "date",
         value: selectedDay,
@@ -24426,7 +24798,7 @@ function UsageHeatmap({ now, rows: rows3 }) {
         max: dayKey(today),
         onChange: (event) => setSelectedDay(event.target.value)
       }),
-      selectedDay ? (0, import_react64.createElement)("output", null, t("{count} tokens", { count: full(daily.get(Date.parse(selectedDay)) ?? 0) })) : null
+      selectedDay ? (0, import_react67.createElement)("output", null, t("{count} tokens", { count: full(daily.get(Date.parse(selectedDay)) ?? 0) })) : null
     )
   );
 }
@@ -24455,7 +24827,7 @@ var USAGE_HEATMAP_CSS = `
 `;
 
 // src/client/product-operations.js
-var import_react65 = require("react");
+var import_react68 = require("react");
 var number2 = (value) => Number(value ?? 0).toLocaleString();
 var byteCount = (value) => {
   const bytes = Number(value ?? 0);
@@ -24519,7 +24891,7 @@ function usageDetail(value) {
   return value?.calls && value.cost ? `${usageLine2(value)} · ${costLine(value.cost)}` : usageLine2(value);
 }
 function UsageRows({ items, label }) {
-  return Object.entries(items ?? {}).map(([key, value]) => (0, import_react65.createElement)(Row, { key, label: label(key) }, usageDetail(value)));
+  return Object.entries(items ?? {}).map(([key, value]) => (0, import_react68.createElement)(Row, { key, label: label(key) }, usageDetail(value)));
 }
 function workUsage(item) {
   if (!item.unavailableSessions) return usageDetail(item.total);
@@ -24527,15 +24899,15 @@ function workUsage(item) {
   return `${usage} · ${t("{count} Session reads unavailable", { count: number2(item.unavailableSessions) })}`;
 }
 function UsageItems({ title, items, workItems = [] }) {
-  return (0, import_react65.createElement)(SectionCard, { title }, items?.length ? items.map((item) => (0, import_react65.createElement)(
+  return (0, import_react68.createElement)(SectionCard, { title }, items?.length ? items.map((item) => (0, import_react68.createElement)(
     "details",
     { className: "bt-usage-work", key: item.id },
-    (0, import_react65.createElement)("summary", null, (0, import_react65.createElement)("strong", null, item.title), (0, import_react65.createElement)("span", { className: "bt-product-operations-note" }, workUsage(item))),
-    workItems.filter((child) => child.workId === item.id).map((child) => (0, import_react65.createElement)(Row, { key: child.id, label: child.title }, workUsage(child))),
-    (0, import_react65.createElement)(UsageRows, { items: item.roles, label: ownerName }),
-    (0, import_react65.createElement)(UsageRows, { items: item.purposes, label: purposeName }),
-    item.total.cost ? (0, import_react65.createElement)(Row, { label: t("Price basis"), stack: true }, costLine(item.total.cost, true)) : null
-  )) : (0, import_react65.createElement)(EmptyState, { title: t("No attributed work usage.") }));
+    (0, import_react68.createElement)("summary", null, (0, import_react68.createElement)("strong", null, item.title), (0, import_react68.createElement)("span", { className: "bt-product-operations-note" }, workUsage(item))),
+    workItems.filter((child) => child.workId === item.id).map((child) => (0, import_react68.createElement)(Row, { key: child.id, label: child.title }, workUsage(child))),
+    (0, import_react68.createElement)(UsageRows, { items: item.roles, label: ownerName }),
+    (0, import_react68.createElement)(UsageRows, { items: item.purposes, label: purposeName }),
+    item.total.cost ? (0, import_react68.createElement)(Row, { label: t("Price basis"), stack: true }, costLine(item.total.cost, true)) : null
+  )) : (0, import_react68.createElement)(EmptyState, { title: t("No attributed work usage.") }));
 }
 function sumUsage(rows3) {
   const cost = { amounts: [], actualCalls: 0, estimatedCalls: 0, unknownCalls: 0, missingUsageCalls: 0, missingPriceCalls: 0 };
@@ -24592,7 +24964,7 @@ function filteredUsage(report, rows3) {
   };
 }
 function UsageBreakdown({ report }) {
-  const [filters, setFilters] = (0, import_react65.useState)({});
+  const [filters, setFilters] = (0, import_react68.useState)({});
   const { owner, model, kind, work, lane, from, to } = filters;
   const rows3 = report.hourly ?? [];
   const models = [...new Set(rows3.map(modelName))].sort();
@@ -24606,30 +24978,30 @@ function UsageBreakdown({ report }) {
   const { cost, total } = usage;
   const coverage = report.coverage;
   const change = (key) => (event) => setFilters({ ...filters, [key]: event.target.value });
-  const select = (label, key, entries) => (0, import_react65.createElement)(
+  const select = (label, key, entries) => (0, import_react68.createElement)(
     "label",
     { className: "bt-set-copy" },
     t(label),
-    (0, import_react65.createElement)(
+    (0, import_react68.createElement)(
       "select",
       { className: "bt-select", "aria-label": t(label), value: filters[key] ?? "", onChange: change(key) },
-      (0, import_react65.createElement)("option", { value: "" }, t("Any")),
-      entries.map(([id, text]) => (0, import_react65.createElement)("option", { value: id, key: id }, text))
+      (0, import_react68.createElement)("option", { value: "" }, t("Any")),
+      entries.map(([id, text]) => (0, import_react68.createElement)("option", { value: id, key: id }, text))
     )
   );
-  const date = (label, key, bounds) => (0, import_react65.createElement)(
+  const date = (label, key, bounds) => (0, import_react68.createElement)(
     "label",
     { className: "bt-set-copy" },
     t(label),
-    (0, import_react65.createElement)("input", { className: "bt-select", type: "date", "aria-label": t(label), value: filters[key] ?? "", onChange: change(key), ...bounds })
+    (0, import_react68.createElement)("input", { className: "bt-select", type: "date", "aria-label": t(label), value: filters[key] ?? "", onChange: change(key), ...bounds })
   );
-  return (0, import_react65.createElement)(
-    import_react65.Fragment,
+  return (0, import_react68.createElement)(
+    import_react68.Fragment,
     null,
-    (0, import_react65.createElement)(
+    (0, import_react68.createElement)(
       "div",
       { className: "bt-us bt-product-usage-heatmap" },
-      (0, import_react65.createElement)(
+      (0, import_react68.createElement)(
         "div",
         { className: "bt-product-operations-actions", role: "group", "aria-label": t("Activity filters") },
         select("Work", "work", [...(report.byWork ?? []).map((item) => [item.id, item.title]), ["unattributed", t("Unattributed usage")]]),
@@ -24639,57 +25011,57 @@ function UsageBreakdown({ report }) {
         select("Activity", "lane", Object.entries(lanes).map(([key, label]) => [key, t(label)])),
         date("From (UTC)", "from", { max: to }),
         date("Through (UTC)", "to", { min: from }),
-        filtered ? (0, import_react65.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setFilters({}) }, t("Clear filters")) : null
+        filtered ? (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setFilters({}) }, t("Clear filters")) : null
       ),
-      start >= end ? (0, import_react65.createElement)(InlineNotice, { tone: "danger" }, t("Choose an end date on or after the start date.")) : null,
-      coverage?.missingTimeCalls ? (0, import_react65.createElement)(
+      start >= end ? (0, import_react68.createElement)(InlineNotice, { tone: "danger" }, t("Choose an end date on or after the start date.")) : null,
+      coverage?.missingTimeCalls ? (0, import_react68.createElement)(
         "p",
         { className: "bt-product-operations-note" },
         t("{count} calls without timestamps are excluded from filters.", { count: number2(coverage.missingTimeCalls) })
       ) : null,
-      coverage?.hourlyTruncated ? (0, import_react65.createElement)(InlineNotice, { tone: "neutral" }, t("Some hourly records were outside the read limit.")) : null,
-      (0, import_react65.createElement)(UsageHeatmap, { now: report.createdAt, rows: selected })
+      coverage?.hourlyTruncated ? (0, import_react68.createElement)(InlineNotice, { tone: "neutral" }, t("Some hourly records were outside the read limit.")) : null,
+      (0, import_react68.createElement)(UsageHeatmap, { now: report.createdAt, rows: selected })
     ),
-    (0, import_react65.createElement)(SectionCard, { title: t("Cost") }, total?.calls ? (0, import_react65.createElement)(
-      import_react65.Fragment,
+    (0, import_react68.createElement)(SectionCard, { title: t("Cost") }, total?.calls ? (0, import_react68.createElement)(
+      import_react68.Fragment,
       null,
-      (0, import_react65.createElement)(Row, { label: t("Price basis"), stack: true }, costLine(cost, true)),
-      (0, import_react65.createElement)(Row, { label: t("Calls with a known price") }, fraction(cost.actualCalls + cost.estimatedCalls, total.calls)),
-      (0, import_react65.createElement)(Row, { label: t("Calls with reported usage") }, fraction(total.reportedCalls, total.calls)),
-      cost.missingUsageCalls ? (0, import_react65.createElement)(Row, { label: t("Missing usage") }, number2(cost.missingUsageCalls)) : null,
-      cost.missingPriceCalls ? (0, import_react65.createElement)(Row, { label: t("Missing prices") }, number2(cost.missingPriceCalls)) : null,
-      (0, import_react65.createElement)(UsageRows, { items: usage.lanes, label: (key) => t(lanes[key]) })
-    ) : (0, import_react65.createElement)(EmptyState, { title: filtered ? t("Nothing in this range.") : costLine(cost) })),
-    (0, import_react65.createElement)(
+      (0, import_react68.createElement)(Row, { label: t("Price basis"), stack: true }, costLine(cost, true)),
+      (0, import_react68.createElement)(Row, { label: t("Calls with a known price") }, fraction(cost.actualCalls + cost.estimatedCalls, total.calls)),
+      (0, import_react68.createElement)(Row, { label: t("Calls with reported usage") }, fraction(total.reportedCalls, total.calls)),
+      cost.missingUsageCalls ? (0, import_react68.createElement)(Row, { label: t("Missing usage") }, number2(cost.missingUsageCalls)) : null,
+      cost.missingPriceCalls ? (0, import_react68.createElement)(Row, { label: t("Missing prices") }, number2(cost.missingPriceCalls)) : null,
+      (0, import_react68.createElement)(UsageRows, { items: usage.lanes, label: (key) => t(lanes[key]) })
+    ) : (0, import_react68.createElement)(EmptyState, { title: filtered ? t("Nothing in this range.") : costLine(cost) })),
+    (0, import_react68.createElement)(
       "section",
       { className: "bt-set-section bt-ps-section" },
-      (0, import_react65.createElement)("h3", null, t("Token usage by role")),
-      (0, import_react65.createElement)(StatGrid, { columns: 3, items: Object.entries(usage.roles ?? {}).map(([id, value]) => ({
+      (0, import_react68.createElement)("h3", null, t("Token usage by role")),
+      (0, import_react68.createElement)(StatGrid, { columns: 3, items: Object.entries(usage.roles ?? {}).map(([id, value]) => ({
         label: ownerName(id),
         value: value.reportedCalls || value.estimatedCalls ? number2(value.totalTokens) : "—",
         detail: usageDetail(value)
       })) })
     ),
-    Object.keys(usage.purposes ?? {}).length ? (0, import_react65.createElement)(SectionCard, { title: t("What for") }, (0, import_react65.createElement)(UsageRows, { items: usage.purposes, label: purposeName })) : null,
-    (0, import_react65.createElement)(UsageItems, { title: t("Work usage"), items: usage.byWork ?? usage.works, workItems: usage.byWork ? usage.works : [] }),
-    !usage.byWork ? (0, import_react65.createElement)(UsageItems, { title: t("Planning usage"), items: usage.planning }) : null,
-    usage.unattributed?.calls ? (0, import_react65.createElement)(SectionCard, { title: t("Unattributed usage") }, usageDetail(usage.unattributed)) : null
+    Object.keys(usage.purposes ?? {}).length ? (0, import_react68.createElement)(SectionCard, { title: t("What for") }, (0, import_react68.createElement)(UsageRows, { items: usage.purposes, label: purposeName })) : null,
+    (0, import_react68.createElement)(UsageItems, { title: t("Work usage"), items: usage.byWork ?? usage.works, workItems: usage.byWork ? usage.works : [] }),
+    !usage.byWork ? (0, import_react68.createElement)(UsageItems, { title: t("Planning usage"), items: usage.planning }) : null,
+    usage.unattributed?.calls ? (0, import_react68.createElement)(SectionCard, { title: t("Unattributed usage") }, usageDetail(usage.unattributed)) : null
   );
 }
 function ProductOperationsSettings({ binding, call: call2, onNavigate, section = "combined", app = globalThis.window?.dsSuperagentApp }) {
   const showStatus = section !== "usage";
   const showUsage = section !== "status";
-  const [status, setStatus] = (0, import_react65.useState)(null);
-  const [usage, setUsage] = (0, import_react65.useState)(null);
-  const [updates, setUpdates] = (0, import_react65.useState)(null);
-  const [backups, setBackups] = (0, import_react65.useState)([]);
-  const [diagnostics, setDiagnostics] = (0, import_react65.useState)(null);
-  const [error, setError] = (0, import_react65.useState)(null);
-  const [busy, setBusy] = (0, import_react65.useState)(false);
-  const [checkedAt, setCheckedAt] = (0, import_react65.useState)(null);
-  const [confirm2, setConfirm] = (0, import_react65.useState)(null);
-  const request = (0, import_react65.useRef)(0);
-  const working = (0, import_react65.useRef)(false);
+  const [status, setStatus] = (0, import_react68.useState)(null);
+  const [usage, setUsage] = (0, import_react68.useState)(null);
+  const [updates, setUpdates] = (0, import_react68.useState)(null);
+  const [backups, setBackups] = (0, import_react68.useState)([]);
+  const [diagnostics, setDiagnostics] = (0, import_react68.useState)(null);
+  const [error, setError] = (0, import_react68.useState)(null);
+  const [busy, setBusy] = (0, import_react68.useState)(false);
+  const [checkedAt, setCheckedAt] = (0, import_react68.useState)(null);
+  const [confirm2, setConfirm] = (0, import_react68.useState)(null);
+  const request = (0, import_react68.useRef)(0);
+  const working = (0, import_react68.useRef)(false);
   const refresh = async () => {
     const current = ++request.current;
     const results = await Promise.allSettled([
@@ -24714,7 +25086,7 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
       setCheckedAt(Date.now());
     }
   };
-  (0, import_react65.useEffect)(() => {
+  (0, import_react68.useEffect)(() => {
     setError(null);
     setCheckedAt(null);
     setConfirm(null);
@@ -24724,7 +25096,7 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
       request.current++;
     };
   }, [binding.instanceId, showStatus, showUsage]);
-  (0, import_react65.useEffect)(() => {
+  (0, import_react68.useEffect)(() => {
     if (!showStatus) return;
     let current = true;
     let changed2 = false;
@@ -24780,14 +25152,14 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
   ] : [];
   const coverage = usage?.coverage;
   const updateError = updates?.failure === "install_failed" ? "Update installation failed" : updates?.failure === "download_failed" ? "Update download failed" : null;
-  return (0, import_react65.createElement)(
+  return (0, import_react68.createElement)(
     "section",
     { className: "bt-ps-content bt-product-operations", "aria-label": t(showStatus && showUsage ? "Status and usage" : showStatus ? "Status" : "Usage") },
-    (0, import_react65.createElement)(
+    (0, import_react68.createElement)(
       "div",
       { className: "bt-product-operations-toolbar" },
-      (0, import_react65.createElement)("span", { role: "status" }, busy ? t("Working…") : checkedAt ? t("Last checked {time}", { time: new Date(checkedAt).toLocaleTimeString() }) : ""),
-      (0, import_react65.createElement)("button", {
+      (0, import_react68.createElement)("span", { role: "status" }, busy ? t("Working…") : checkedAt ? t("Last checked {time}", { time: new Date(checkedAt).toLocaleTimeString() }) : ""),
+      (0, import_react68.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: busy,
@@ -24796,57 +25168,57 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
         }
       }, t("Refresh status and usage"))
     ),
-    error ? (0, import_react65.createElement)(InlineNotice, { tone: "danger" }, error) : null,
-    showStatus ? (0, import_react65.createElement)(
+    error ? (0, import_react68.createElement)(InlineNotice, { tone: "danger" }, error) : null,
+    showStatus ? (0, import_react68.createElement)(
       SectionCard,
       { title: t("Product health") },
-      statusRows.length ? (0, import_react65.createElement)(DetailList, { items: statusRows.map(([label, value]) => ({ label, value })) }) : (0, import_react65.createElement)(EmptyState, { title: error ? t("Status unavailable") : t("Loading…") }),
-      (0, import_react65.createElement)(
+      statusRows.length ? (0, import_react68.createElement)(DetailList, { items: statusRows.map(([label, value]) => ({ label, value })) }) : (0, import_react68.createElement)(EmptyState, { title: error ? t("Status unavailable") : t("Loading…") }),
+      (0, import_react68.createElement)(
         "div",
         { className: "bt-product-operations-actions" },
-        (0, import_react65.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onNavigate("supervision") }, t("Open supervision")),
-        (0, import_react65.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onNavigate("roles") }, t("Open role settings"))
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onNavigate("supervision") }, t("Open supervision")),
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onNavigate("roles") }, t("Open role settings"))
       )
     ) : null,
-    showUsage && !usage && !showStatus ? (0, import_react65.createElement)(InlineNotice, { tone: "neutral" }, t(error ? "Usage unavailable." : "Loading…")) : null,
-    showUsage && usage ? (0, import_react65.createElement)(UsageBreakdown, { report: usage, key: binding.instanceId }) : null,
-    showUsage && coverage ? (0, import_react65.createElement)(
+    showUsage && !usage && !showStatus ? (0, import_react68.createElement)(InlineNotice, { tone: "neutral" }, t(error ? "Usage unavailable." : "Loading…")) : null,
+    showUsage && usage ? (0, import_react68.createElement)(UsageBreakdown, { report: usage, key: binding.instanceId }) : null,
+    showUsage && coverage ? (0, import_react68.createElement)(
       SectionCard,
       { title: t("Usage coverage") },
-      (0, import_react65.createElement)(Row, { label: t("Coverage") }, t(coverageCopy(coverage.status))),
-      (0, import_react65.createElement)("p", { className: "bt-product-operations-note" }, t("Coverage includes recent Main, Router and Worker Sessions, subagents and recorded auxiliary calls.")),
-      (0, import_react65.createElement)(Row, { label: t("Sessions included") }, t("{included} of {known}", {
+      (0, import_react68.createElement)(Row, { label: t("Coverage") }, t(coverageCopy(coverage.status))),
+      (0, import_react68.createElement)("p", { className: "bt-product-operations-note" }, t("Coverage includes recent Main, Router and Worker Sessions, subagents and recorded auxiliary calls.")),
+      (0, import_react68.createElement)(Row, { label: t("Sessions included") }, t("{included} of {known}", {
         included: number2(coverage.includedSessions),
         known: number2(coverage.knownSessions)
       })),
-      (0, import_react65.createElement)(Row, { label: t("Omitted") }, t("{uses} role uses · {sessions} Sessions · at least {events} events", {
+      (0, import_react68.createElement)(Row, { label: t("Omitted") }, t("{uses} role uses · {sessions} Sessions · at least {events} events", {
         uses: number2(coverage.omittedRoleUses),
         sessions: number2(coverage.omittedSessions),
         events: number2(coverage.omittedEvents)
       })),
-      coverage.missingSessions ? (0, import_react65.createElement)(Row, { label: t("Unreadable Sessions") }, number2(coverage.missingSessions)) : null,
-      coverage.overBudgetSessions ? (0, import_react65.createElement)(Row, { label: t("Sessions over the read limit") }, number2(coverage.overBudgetSessions)) : null,
-      coverage.conflictingSessions ? (0, import_react65.createElement)(Row, { label: t("Sessions with conflicting roles") }, number2(coverage.conflictingSessions)) : null,
-      coverage.workRecordsTruncated ? (0, import_react65.createElement)("p", null, t("Some work records were outside the attribution limits.")) : null,
-      coverage.duplicateReports ? (0, import_react65.createElement)(Row, { label: t("Duplicate reports excluded") }, number2(coverage.duplicateReports)) : null,
-      (0, import_react65.createElement)("p", { className: "bt-product-operations-note" }, t("Limits: {roles} role uses · {sessions} Sessions · {events} events per Session", {
+      coverage.missingSessions ? (0, import_react68.createElement)(Row, { label: t("Unreadable Sessions") }, number2(coverage.missingSessions)) : null,
+      coverage.overBudgetSessions ? (0, import_react68.createElement)(Row, { label: t("Sessions over the read limit") }, number2(coverage.overBudgetSessions)) : null,
+      coverage.conflictingSessions ? (0, import_react68.createElement)(Row, { label: t("Sessions with conflicting roles") }, number2(coverage.conflictingSessions)) : null,
+      coverage.workRecordsTruncated ? (0, import_react68.createElement)("p", null, t("Some work records were outside the attribution limits.")) : null,
+      coverage.duplicateReports ? (0, import_react68.createElement)(Row, { label: t("Duplicate reports excluded") }, number2(coverage.duplicateReports)) : null,
+      (0, import_react68.createElement)("p", { className: "bt-product-operations-note" }, t("Limits: {roles} role uses · {sessions} Sessions · {events} events per Session", {
         roles: number2(coverage.limits.roleUses),
         sessions: number2(coverage.limits.sessions),
         events: number2(coverage.limits.eventsPerSession)
       }))
     ) : null,
-    showStatus ? (0, import_react65.createElement)(
-      import_react65.Fragment,
+    showStatus ? (0, import_react68.createElement)(
+      import_react68.Fragment,
       null,
-      (0, import_react65.createElement)(
+      (0, import_react68.createElement)(
         SectionCard,
         { title: t("Updates") },
-        (0, import_react65.createElement)(Row, { label: t("DS SuperAgent") }, t(updateCopy(updates?.phase))),
-        diagnostics?.appVersion ? (0, import_react65.createElement)(Row, { label: t("Installed version") }, diagnostics.appVersion) : null,
-        diagnostics?.dshVersion ? (0, import_react65.createElement)(Row, { label: "DSH" }, diagnostics.dshVersion) : null,
-        updates?.version ? (0, import_react65.createElement)(Row, { label: t("Version") }, updates.version) : null,
-        updateError ? (0, import_react65.createElement)(InlineNotice, { tone: "danger" }, t(updateError)) : null,
-        updates?.phase === "downloaded" ? (0, import_react65.createElement)("button", {
+        (0, import_react68.createElement)(Row, { label: t("DS SuperAgent") }, t(updateCopy(updates?.phase))),
+        diagnostics?.appVersion ? (0, import_react68.createElement)(Row, { label: t("Installed version") }, diagnostics.appVersion) : null,
+        diagnostics?.dshVersion ? (0, import_react68.createElement)(Row, { label: "DSH" }, diagnostics.dshVersion) : null,
+        updates?.version ? (0, import_react68.createElement)(Row, { label: t("Version") }, updates.version) : null,
+        updateError ? (0, import_react68.createElement)(InlineNotice, { tone: "danger" }, t(updateError)) : null,
+        updates?.phase === "downloaded" ? (0, import_react68.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
@@ -24854,7 +25226,7 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
             void run2(() => app?.updates?.install?.());
           }
         }, t("Install and restart")) : null,
-        ["failed", "current", "available"].includes(updates?.phase) ? (0, import_react65.createElement)("button", {
+        ["failed", "current", "available"].includes(updates?.phase) ? (0, import_react68.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
@@ -24862,7 +25234,7 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
             void run2(() => app.updates.check());
           }
         }, t("Check for updates")) : null,
-        updates?.phase === "available" ? (0, import_react65.createElement)("button", {
+        updates?.phase === "available" ? (0, import_react68.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
@@ -24870,16 +25242,16 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
             void run2(() => app.updates.open());
           }
         }, t("Open download page")) : null,
-        updates === null ? (0, import_react65.createElement)("p", { className: "bt-product-operations-note" }, t("Updates come with the DS SuperAgent app.")) : null
+        updates === null ? (0, import_react68.createElement)("p", { className: "bt-product-operations-note" }, t("Updates come with the DS SuperAgent app.")) : null
       ),
-      diagnostics?.backupsAvailable ? (0, import_react65.createElement)(
+      diagnostics?.backupsAvailable ? (0, import_react68.createElement)(
         SectionCard,
         { title: t("Backups") },
-        (0, import_react65.createElement)("p", { className: "bt-product-operations-note" }, t("Business state and DSH Sessions are backed up separately. Restores refuse changed authority or unresolved external effects.")),
-        (0, import_react65.createElement)(
+        (0, import_react68.createElement)("p", { className: "bt-product-operations-note" }, t("Business state and DSH Sessions are backed up separately. Restores refuse changed authority or unresolved external effects.")),
+        (0, import_react68.createElement)(
           "div",
           { className: "bt-product-operations-actions" },
-          (0, import_react65.createElement)("button", {
+          (0, import_react68.createElement)("button", {
             type: "button",
             className: "bt-soft",
             disabled: busy,
@@ -24888,53 +25260,53 @@ function ProductOperationsSettings({ binding, call: call2, onNavigate, section =
             }
           }, t("Create backup"))
         ),
-        confirm2 ? (0, import_react65.createElement)(
+        confirm2 ? (0, import_react68.createElement)(
           "div",
           { className: "bt-product-operations-actions", role: "group", "aria-label": t("Restore this backup") },
-          (0, import_react65.createElement)("p", null, t("Restore the business and Session snapshot from {time}? The Host will restart.", { time: new Date(confirm2.createdAt).toLocaleString() })),
-          (0, import_react65.createElement)("button", { type: "button", className: "bt-soft bt-danger", disabled: busy, onClick: () => {
+          (0, import_react68.createElement)("p", null, t("Restore the business and Session snapshot from {time}? The Host will restart.", { time: new Date(confirm2.createdAt).toLocaleString() })),
+          (0, import_react68.createElement)("button", { type: "button", className: "bt-soft bt-danger", disabled: busy, onClick: () => {
             void run2(() => app.backups.restore(confirm2.id));
             setConfirm(null);
           } }, t("Confirm restore")),
-          (0, import_react65.createElement)("button", { type: "button", className: "bt-soft", onClick: () => setConfirm(null) }, t("Cancel"))
+          (0, import_react68.createElement)("button", { type: "button", className: "bt-soft", onClick: () => setConfirm(null) }, t("Cancel"))
         ) : null,
-        backups.length ? (0, import_react65.createElement)("ul", { className: "bt-product-operations-list" }, backups.slice(0, 10).map((backup) => (0, import_react65.createElement)(
+        backups.length ? (0, import_react68.createElement)("ul", { className: "bt-product-operations-list" }, backups.slice(0, 10).map((backup) => (0, import_react68.createElement)(
           "li",
           { key: backup.id },
-          (0, import_react65.createElement)(
+          (0, import_react68.createElement)(
             "div",
             null,
-            (0, import_react65.createElement)("strong", null, new Date(backup.createdAt).toLocaleString()),
-            (0, import_react65.createElement)("span", null, t("{records} records · {sessions} Sessions · {size}", {
+            (0, import_react68.createElement)("strong", null, new Date(backup.createdAt).toLocaleString()),
+            (0, import_react68.createElement)("span", null, t("{records} records · {sessions} Sessions · {size}", {
               records: number2(backup.business.recordCount),
               sessions: number2(backup.sessions.sessionCount ?? backup.sessions.fileCount),
               size: byteCount(backup.business.sizeBytes + backup.sessions.totalBytes)
             }))
           ),
-          (0, import_react65.createElement)("button", {
+          (0, import_react68.createElement)("button", {
             type: "button",
             className: "bt-soft bt-soft-sm",
             disabled: busy || !backup.restorable,
             title: backup.restorable ? t("Restore this backup") : t("Unresolved external effects prevent restoring this backup."),
             onClick: () => setConfirm(backup)
           }, t("Restore"))
-        ))) : (0, import_react65.createElement)(EmptyState, { title: t("No backups yet.") })
+        ))) : (0, import_react68.createElement)(EmptyState, { title: t("No backups yet.") })
       ) : null,
-      (0, import_react65.createElement)(
+      (0, import_react68.createElement)(
         SectionCard,
         { title: t("Diagnostics") },
-        diagnostics?.events?.length ? (0, import_react65.createElement)(
+        diagnostics?.events?.length ? (0, import_react68.createElement)(
           "details",
           null,
-          (0, import_react65.createElement)("summary", null, t("Recent operational events")),
-          (0, import_react65.createElement)("ul", { className: "bt-product-operations-list" }, diagnostics.events.map((event, index) => (0, import_react65.createElement)(
+          (0, import_react68.createElement)("summary", null, t("Recent operational events")),
+          (0, import_react68.createElement)("ul", { className: "bt-product-operations-list" }, diagnostics.events.map((event, index) => (0, import_react68.createElement)(
             "li",
             { key: index },
-            (0, import_react65.createElement)("time", { dateTime: new Date(event.at).toISOString() }, new Date(event.at).toLocaleString()),
-            (0, import_react65.createElement)("span", null, `${event.code}${event.version ? ` · ${event.version}` : ""}`)
+            (0, import_react68.createElement)("time", { dateTime: new Date(event.at).toISOString() }, new Date(event.at).toLocaleString()),
+            (0, import_react68.createElement)("span", null, `${event.code}${event.version ? ` · ${event.version}` : ""}`)
           )))
         ) : null,
-        (0, import_react65.createElement)("button", { type: "button", className: "bt-soft", onClick: () => {
+        (0, import_react68.createElement)("button", { type: "button", className: "bt-soft", onClick: () => {
           void downloadDiagnostics();
         } }, t("Download diagnostic summary"))
       )
@@ -25108,7 +25480,7 @@ var PRODUCT_SETTINGS_CSS = `
 `;
 
 // src/client/provider-settings.js
-var import_react66 = require("react");
+var import_react69 = require("react");
 var PROTOCOL_NAMES = {
   "openai-completions": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
@@ -25132,16 +25504,16 @@ function providerMessage(error) {
   return hostText(error?.message ?? String(error));
 }
 function ProviderSection({ title, action, children }) {
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "section",
     { className: "bt-set-section bt-ps-section bt-provider-section" },
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-section-head" },
-      (0, import_react66.createElement)("h3", null, title),
+      (0, import_react69.createElement)("h3", null, title),
       action
     ),
-    (0, import_react66.createElement)("div", { className: "bt-set-card bt-ps-card" }, children)
+    (0, import_react69.createElement)("div", { className: "bt-set-card bt-ps-card" }, children)
   );
 }
 var translated = (promise) => Promise.resolve(promise).catch((failure) => {
@@ -25187,17 +25559,17 @@ function keyState(key) {
 }
 function UsedBy({ roles: roles2 }) {
   if (roles2.length === 0) return null;
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "span",
     { className: "bt-provider-roles", role: "img", "aria-label": roles2.map((role) => roleName(role.id)).join(", ") },
-    roles2.map((role) => (0, import_react66.createElement)("span", { key: role.id, className: "bt-provider-role" }, roleName(role.id)))
+    roles2.map((role) => (0, import_react69.createElement)("span", { key: role.id, className: "bt-provider-role" }, roleName(role.id)))
   );
 }
 function ProviderSettingsPage({ instanceId, call: call2, roles: roles2 = [], roleRevision, onChanged }) {
-  const [view, setView] = (0, import_react66.useState)(null);
-  const [open, setOpen] = (0, import_react66.useState)(null);
-  const [adding, setAdding] = (0, import_react66.useState)(false);
-  const [error, setError] = (0, import_react66.useState)("");
+  const [view, setView] = (0, import_react69.useState)(null);
+  const [open, setOpen] = (0, import_react69.useState)(null);
+  const [adding, setAdding] = (0, import_react69.useState)(false);
+  const [error, setError] = (0, import_react69.useState)("");
   const actions2 = {
     providers: () => call2("providers", { instanceId }),
     providerModels: (body) => call2("provider-models", { instanceId, ...body }),
@@ -25221,29 +25593,29 @@ function ProviderSettingsPage({ instanceId, call: call2, roles: roles2 = [], rol
       return false;
     });
   };
-  (0, import_react66.useEffect)(() => {
+  (0, import_react69.useEffect)(() => {
     void apply2(actions2.providers());
   }, []);
-  (0, import_react66.useEffect)(() => {
+  (0, import_react69.useEffect)(() => {
     if (!view || open !== null) return;
     const missing = view.providers.find((provider) => provider.key?.writable && !provider.key.optional && provider.key.configured === false);
     if (missing) setOpen(missing.id);
   }, [view]);
-  if (view === null) return error ? (0, import_react66.createElement)(InlineNotice, { tone: "danger" }, error) : (0, import_react66.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Loading settings…"));
-  const addBtn = adding ? null : (0, import_react66.createElement)("button", {
+  if (view === null) return error ? (0, import_react69.createElement)(InlineNotice, { tone: "danger" }, error) : (0, import_react69.createElement)("p", { className: "bt-set-hint", role: "status" }, t("Loading settings…"));
+  const addBtn = adding ? null : (0, import_react69.createElement)("button", {
     type: "button",
     className: "bt-soft bt-soft-sm bt-with-icon",
     onClick: () => setAdding(true)
-  }, (0, import_react66.createElement)(PlusIcon), t("Add a provider"));
-  return (0, import_react66.createElement)(
+  }, (0, import_react69.createElement)(PlusIcon), t("Add a provider"));
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-ps-content bt-provider-settings" },
-    error ? (0, import_react66.createElement)(InlineNotice, { tone: "danger" }, error) : null,
-    view.available === false ? (0, import_react66.createElement)(InlineNotice, { tone: "warn" }, t("This DSH cannot set up model providers.")) : [
-      (0, import_react66.createElement)(
+    error ? (0, import_react69.createElement)(InlineNotice, { tone: "danger" }, error) : null,
+    view.available === false ? (0, import_react69.createElement)(InlineNotice, { tone: "warn" }, t("This DSH cannot set up model providers.")) : [
+      (0, import_react69.createElement)(
         ProviderSection,
         { key: "providers", title: t("Model providers · {count}", { count: view.providers.length }), action: addBtn },
-        view.providers.length ? view.providers.map((provider) => (0, import_react66.createElement)(ProviderRow, {
+        view.providers.length ? view.providers.map((provider) => (0, import_react69.createElement)(ProviderRow, {
           key: provider.id,
           provider,
           actions: actions2,
@@ -25253,8 +25625,8 @@ function ProviderSettingsPage({ instanceId, call: call2, roles: roles2 = [], rol
           revision: view.revision,
           open: open === provider.id,
           onToggle: () => setOpen(open === provider.id ? null : provider.id)
-        })) : (0, import_react66.createElement)("p", { className: "bt-ps-empty" }, t("No providers yet")),
-        adding ? (0, import_react66.createElement)(AddProvider, { key: "add", view, apply: apply2, actions: actions2, onDone: (provider) => {
+        })) : (0, import_react69.createElement)("p", { className: "bt-ps-empty" }, t("No providers yet")),
+        adding ? (0, import_react69.createElement)(AddProvider, { key: "add", view, apply: apply2, actions: actions2, onDone: (provider) => {
           setAdding(false);
           if (provider) setOpen(provider);
         } }) : null
@@ -25264,12 +25636,12 @@ function ProviderSettingsPage({ instanceId, call: call2, roles: roles2 = [], rol
 }
 function ModelCheck({ provider, revision, actions: actions2, users }) {
   const models = provider.checkableModels ?? provider.models;
-  const [model, setModel] = (0, import_react66.useState)(() => {
+  const [model, setModel] = (0, import_react69.useState)(() => {
     const saved = users.find((role) => models.some((candidate) => candidate.id === role.model.model));
     return saved?.model.model ?? models[0].id;
   });
-  const [checking, setChecking] = (0, import_react66.useState)(false);
-  const [result, setResult] = (0, import_react66.useState)(null);
+  const [checking, setChecking] = (0, import_react69.useState)(false);
+  const [result, setResult] = (0, import_react69.useState)(null);
   const check = async () => {
     setChecking(true);
     setResult(null);
@@ -25282,13 +25654,13 @@ function ModelCheck({ provider, revision, actions: actions2, users }) {
       setChecking(false);
     }
   };
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-secret-edit-block" },
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-check" },
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)(
         "select",
         {
           className: "bt-select",
@@ -25300,9 +25672,9 @@ function ModelCheck({ provider, revision, actions: actions2, users }) {
             setResult(null);
           }
         },
-        models.map((option) => (0, import_react66.createElement)("option", { key: option.id, value: option.id }, modelLabel(option)))
+        models.map((option) => (0, import_react69.createElement)("option", { key: option.id, value: option.id }, modelLabel(option)))
       ),
-      (0, import_react66.createElement)("button", {
+      (0, import_react69.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: checking,
@@ -25310,8 +25682,8 @@ function ModelCheck({ provider, revision, actions: actions2, users }) {
         onClick: check
       }, checking ? t("Checking…") : t("Check connection"))
     ),
-    (0, import_react66.createElement)("div", { className: "bt-set-hint" }, t("The check sends a short sample to this model and may incur a charge.")),
-    result ? (0, import_react66.createElement)(
+    (0, import_react69.createElement)("div", { className: "bt-set-hint" }, t("The check sends a short sample to this model and may incur a charge.")),
+    result ? (0, import_react69.createElement)(
       "div",
       { className: "bt-set-hint", "data-error": result.ok ? void 0 : "", role: result.ok ? "status" : "alert" },
       result.ok ? t("Model responded.") : result.message
@@ -25319,12 +25691,12 @@ function ModelCheck({ provider, revision, actions: actions2, users }) {
   );
 }
 function ProviderRow({ provider, actions: actions2, roles: roles2, roleRevision, apply: apply2, revision, open, onToggle }) {
-  const [confirm2, setConfirm] = (0, import_react66.useState)(false);
-  const [refreshing, setRefreshing] = (0, import_react66.useState)(false);
-  const [refreshError, setRefreshError] = (0, import_react66.useState)("");
-  const [draft, setDraft] = (0, import_react66.useState)(null);
-  const [confirmAffected, setConfirmAffected] = (0, import_react66.useState)(false);
-  (0, import_react66.useEffect)(() => {
+  const [confirm2, setConfirm] = (0, import_react69.useState)(false);
+  const [refreshing, setRefreshing] = (0, import_react69.useState)(false);
+  const [refreshError, setRefreshError] = (0, import_react69.useState)("");
+  const [draft, setDraft] = (0, import_react69.useState)(null);
+  const [confirmAffected, setConfirmAffected] = (0, import_react69.useState)(false);
+  (0, import_react69.useEffect)(() => {
     if (open) return;
     setConfirm(false);
     setDraft(null);
@@ -25373,14 +25745,14 @@ function ProviderRow({ provider, actions: actions2, roles: roles2, roleRevision,
       setConfirmAffected(false);
     });
   };
-  const modelsBlock = provider.models.length > 0 || canRefresh ? (0, import_react66.createElement)(
+  const modelsBlock = provider.models.length > 0 || canRefresh ? (0, import_react69.createElement)(
     "div",
     { className: "bt-secret-edit-block" },
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-models-head" },
-      (0, import_react66.createElement)("span", { className: "bt-secret-edit-label" }, t("Models")),
-      canRefresh ? (0, import_react66.createElement)("button", {
+      (0, import_react69.createElement)("span", { className: "bt-secret-edit-label" }, t("Models")),
+      canRefresh ? (0, import_react69.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: refreshing,
@@ -25388,7 +25760,7 @@ function ProviderRow({ provider, actions: actions2, roles: roles2, roleRevision,
         onClick: refresh
       }, refreshing ? t("Refreshing…") : t("Refresh models")) : null
     ),
-    draft !== null ? (0, import_react66.createElement)(ModelDraft, {
+    draft !== null ? (0, import_react69.createElement)(ModelDraft, {
       provider,
       draft,
       roles: roles2,
@@ -25400,87 +25772,87 @@ function ProviderRow({ provider, actions: actions2, roles: roles2, roleRevision,
       },
       confirmAffected
     }) : [
-      provider.models.length > 0 ? (0, import_react66.createElement)(
+      provider.models.length > 0 ? (0, import_react69.createElement)(
         "div",
         { key: "models", className: "bt-provider-models" },
-        shown.map((model) => (0, import_react66.createElement)("span", { key: model.ref, className: "bt-tag", title: model.ref }, modelLabel(model))),
-        provider.models.length > shown.length ? (0, import_react66.createElement)("span", { className: "bt-set-hint" }, t("and {count} more", { count: provider.models.length - shown.length })) : null
-      ) : (0, import_react66.createElement)("div", { key: "models", className: "bt-set-hint" }, t("No models")),
-      refreshError ? (0, import_react66.createElement)("div", { key: "error", className: "bt-set-hint", "data-error": "", role: "alert" }, refreshError) : null
+        shown.map((model) => (0, import_react69.createElement)("span", { key: model.ref, className: "bt-tag", title: model.ref }, modelLabel(model))),
+        provider.models.length > shown.length ? (0, import_react69.createElement)("span", { className: "bt-set-hint" }, t("and {count} more", { count: provider.models.length - shown.length })) : null
+      ) : (0, import_react69.createElement)("div", { key: "models", className: "bt-set-hint" }, t("No models")),
+      refreshError ? (0, import_react69.createElement)("div", { key: "error", className: "bt-set-hint", "data-error": "", role: "alert" }, refreshError) : null
     ]
   ) : null;
   const users = rolesUsing(provider, roles2);
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-provider", "data-open": open ? "" : void 0 },
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "button",
       { type: "button", className: "bt-set-row bt-provider-summary", "aria-expanded": open, onClick: onToggle },
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react66.createElement)(
+        (0, import_react69.createElement)(
           "span",
           { className: "bt-provider-title" },
           provider.name,
-          provider.name !== provider.id ? (0, import_react66.createElement)("span", { className: "bt-provider-id" }, provider.id) : null
+          provider.name !== provider.id ? (0, import_react69.createElement)("span", { className: "bt-provider-id" }, provider.id) : null
         ),
-        (0, import_react66.createElement)("span", { className: "bt-set-hint", "data-error": provider.error ? "" : void 0 }, hint)
+        (0, import_react69.createElement)("span", { className: "bt-set-hint", "data-error": provider.error ? "" : void 0 }, hint)
       ),
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)(
         "span",
         { className: "bt-set-control" },
-        (0, import_react66.createElement)(UsedBy, { roles: users }),
-        state ? (0, import_react66.createElement)("span", { className: "bt-provider-state", "data-state": state[0] }, state[1]) : null
+        (0, import_react69.createElement)(UsedBy, { roles: users }),
+        state ? (0, import_react69.createElement)("span", { className: "bt-provider-state", "data-state": state[0] }, state[1]) : null
       )
     ),
-    open ? (0, import_react66.createElement)(
+    open ? (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-edit" },
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)(
         "div",
         { className: "bt-provider-route" },
-        (0, import_react66.createElement)("div", null, t("Protocol"), " · ", PROTOCOL_NAMES[provider.api] ?? provider.api ?? t("Provider default")),
-        (0, import_react66.createElement)("div", null, t("Endpoint"), " · ", provider.endpoint ?? t("Provider default")),
-        users.map((role) => (0, import_react66.createElement)(
+        (0, import_react69.createElement)("div", null, t("Protocol"), " · ", PROTOCOL_NAMES[provider.api] ?? provider.api ?? t("Provider default")),
+        (0, import_react69.createElement)("div", null, t("Endpoint"), " · ", provider.endpoint ?? t("Provider default")),
+        users.map((role) => (0, import_react69.createElement)(
           "div",
           { key: role.id },
           roleName(role.id),
           " · ",
-          (0, import_react66.createElement)("code", null, roleRef(role)),
+          (0, import_react69.createElement)("code", null, roleRef(role)),
           role.model.effort ? ` · ${role.model.effort}` : null
         )),
-        users.length ? (0, import_react66.createElement)(
+        users.length ? (0, import_react69.createElement)(
           "div",
           { className: "bt-set-hint" },
           roleRevision !== void 0 ? `${t("Configuration")} v${roleRevision} · ` : null,
           t("Configuration versions apply at request boundaries. A turn already running keeps the version it started with.")
         ) : null
       ),
-      key?.writable ? (0, import_react66.createElement)(KeyEditor, { provider, apply: apply2, actions: actions2 }) : null,
-      key && !key.writable ? (0, import_react66.createElement)(
+      key?.writable ? (0, import_react69.createElement)(KeyEditor, { provider, apply: apply2, actions: actions2 }) : null,
+      key && !key.writable ? (0, import_react69.createElement)(
         "div",
         { className: "bt-set-hint" },
         t("This key comes from outside this product, such as an environment variable, and cannot be changed here.")
       ) : null,
       modelsBlock,
-      provider.checkable && provider.models.length > 0 && !draft && (key?.optional || key?.configured !== false) ? (0, import_react66.createElement)(ModelCheck, { key: revision, provider, revision, actions: actions2, users }) : null,
-      provider.removable ? (0, import_react66.createElement)(
+      provider.checkable && provider.models.length > 0 && !draft && (key?.optional || key?.configured !== false) ? (0, import_react69.createElement)(ModelCheck, { key: revision, provider, revision, actions: actions2, users }) : null,
+      provider.removable ? (0, import_react69.createElement)(
         "div",
         { className: "bt-provider-actions" },
         confirm2 ? [
-          (0, import_react66.createElement)("span", { key: "q", className: "bt-set-hint" }, t("Remove {name}? Roles using its models need another model.", { name: provider.name })),
-          (0, import_react66.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm(false) }, t("Keep")),
-          (0, import_react66.createElement)("button", {
+          (0, import_react69.createElement)("span", { key: "q", className: "bt-set-hint" }, t("Remove {name}? Roles using its models need another model.", { name: provider.name })),
+          (0, import_react69.createElement)("button", { key: "no", type: "button", className: "bt-soft bt-soft-sm", onClick: () => setConfirm(false) }, t("Keep")),
+          (0, import_react69.createElement)("button", {
             key: "yes",
             type: "button",
             className: "bt-soft bt-soft-sm bt-danger",
             onClick: () => void apply2(actions2.removeProvider(provider.id))
           }, t("Remove"))
-        ] : (0, import_react66.createElement)(
+        ] : (0, import_react69.createElement)(
           "button",
           { type: "button", className: "bt-soft bt-soft-sm bt-danger", onClick: () => setConfirm(true) },
-          (0, import_react66.createElement)(TrashIcon),
+          (0, import_react69.createElement)(TrashIcon),
           t("Remove provider")
         )
       ) : null
@@ -25492,42 +25864,42 @@ function ModelDraft({ provider, draft, roles: roles2, onToggle, onSave, onCancel
   const affected = affectedRoles(provider, draft, roles2);
   const returned = draft.rows.filter((row2) => row2.returned);
   const unreturned = draft.rows.filter((row2) => !row2.returned);
-  const modelButton = (row2) => (0, import_react66.createElement)("button", {
+  const modelButton = (row2) => (0, import_react69.createElement)("button", {
     key: row2.id,
     type: "button",
     className: "bt-provider-model-choice",
     "aria-pressed": row2.selected,
     title: row2.model.name && row2.model.name !== row2.id ? row2.model.name : void 0,
     onClick: () => onToggle(row2.id)
-  }, (0, import_react66.createElement)("code", null, row2.id), row2.selected ? (0, import_react66.createElement)(CheckIcon) : null);
-  return (0, import_react66.createElement)(
+  }, (0, import_react69.createElement)("code", null, row2.id), row2.selected ? (0, import_react69.createElement)(CheckIcon) : null);
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-provider-draft" },
-    (0, import_react66.createElement)("span", { className: "bt-set-hint" }, t("{added} added · {removed} removed · {count} selected", { added, removed, count: selected.length })),
-    returned.length > 0 ? (0, import_react66.createElement)(
+    (0, import_react69.createElement)("span", { className: "bt-set-hint" }, t("{added} added · {removed} removed · {count} selected", { added, removed, count: selected.length })),
+    returned.length > 0 ? (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-draft-group" },
-      (0, import_react66.createElement)("div", { className: "bt-secret-edit-label" }, t("Models from the endpoint")),
-      (0, import_react66.createElement)("div", { className: "bt-provider-found" }, returned.map(modelButton))
-    ) : (0, import_react66.createElement)("div", { className: "bt-set-hint" }, t("The endpoint lists no models.")),
-    unreturned.length > 0 ? (0, import_react66.createElement)(
+      (0, import_react69.createElement)("div", { className: "bt-secret-edit-label" }, t("Models from the endpoint")),
+      (0, import_react69.createElement)("div", { className: "bt-provider-found" }, returned.map(modelButton))
+    ) : (0, import_react69.createElement)("div", { className: "bt-set-hint" }, t("The endpoint lists no models.")),
+    unreturned.length > 0 ? (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-draft-group" },
-      (0, import_react66.createElement)("div", { className: "bt-secret-edit-label" }, t("Upstream didn't return")),
-      (0, import_react66.createElement)("div", { className: "bt-set-hint" }, t("Keep the ids you still want by hand.")),
-      (0, import_react66.createElement)("div", { className: "bt-provider-found" }, unreturned.map(modelButton))
+      (0, import_react69.createElement)("div", { className: "bt-secret-edit-label" }, t("Upstream didn't return")),
+      (0, import_react69.createElement)("div", { className: "bt-set-hint" }, t("Keep the ids you still want by hand.")),
+      (0, import_react69.createElement)("div", { className: "bt-provider-found" }, unreturned.map(modelButton))
     ) : null,
-    selected.length === 0 ? (0, import_react66.createElement)("div", { className: "bt-set-hint", "data-error": "", role: "status" }, t("Select at least one model")) : null,
-    affected.map((role) => (0, import_react66.createElement)(
+    selected.length === 0 ? (0, import_react69.createElement)("div", { className: "bt-set-hint", "data-error": "", role: "status" }, t("Select at least one model")) : null,
+    affected.map((role) => (0, import_react69.createElement)(
       "div",
       { key: role.id, className: "bt-set-hint", "data-error": "", role: "status" },
       t("{name} uses a model that will be removed. Update the role after saving.", { name: roleName(role.id) })
     )),
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-actions" },
-      (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onCancel }, t("Cancel")),
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onCancel }, t("Cancel")),
+      (0, import_react69.createElement)(
         "button",
         { type: "button", className: "bt-send bt-soft-sm", disabled: selected.length === 0, onClick: onSave },
         confirmAffected && affected.length > 0 ? t("Save anyway") : t("Save")
@@ -25536,8 +25908,8 @@ function ModelDraft({ provider, draft, roles: roles2, onToggle, onSave, onCancel
   );
 }
 function KeyEditor({ provider, apply: apply2, actions: actions2 }) {
-  const [value, setValue] = (0, import_react66.useState)("");
-  const [saved, setSaved] = (0, import_react66.useState)(false);
+  const [value, setValue] = (0, import_react69.useState)("");
+  const [saved, setSaved] = (0, import_react69.useState)(false);
   const ready = value.trim() !== "";
   const save = () => {
     if (!ready) return;
@@ -25549,41 +25921,41 @@ function KeyEditor({ provider, apply: apply2, actions: actions2 }) {
     });
   };
   const label = t("{provider} API key", { provider: provider.name });
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-secret-edit-block" },
-    (0, import_react66.createElement)("div", { className: "bt-secret-edit-label" }, provider.key.configured ? t("Replace the API key") : t("API key")),
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)("div", { className: "bt-secret-edit-label" }, provider.key.configured ? t("Replace the API key") : t("API key")),
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-key-row" },
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)(
         "label",
         { className: "bt-secret-field" },
-        (0, import_react66.createElement)(KeyIcon),
-        (0, import_react66.createElement)(MaskedInput, { value, onChange: (next) => {
+        (0, import_react69.createElement)(KeyIcon),
+        (0, import_react69.createElement)(MaskedInput, { value, onChange: (next) => {
           setValue(next);
           setSaved(false);
         }, onEnter: save, label })
       ),
-      (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !ready, onClick: save }, t("Save key")),
-      provider.key.configured ? (0, import_react66.createElement)("button", {
+      (0, import_react69.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: !ready, onClick: save }, t("Save key")),
+      provider.key.configured ? (0, import_react69.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm bt-danger",
         onClick: () => void apply2(actions2.setProviderKey(provider.id, null))
       }, t("Remove key")) : null
     ),
-    saved ? (0, import_react66.createElement)("div", { className: "bt-set-hint bt-provider-ok", role: "status" }, (0, import_react66.createElement)(CheckIcon), t("Saved.")) : null
+    saved ? (0, import_react69.createElement)("div", { className: "bt-set-hint bt-provider-ok", role: "status" }, (0, import_react69.createElement)(CheckIcon), t("Saved.")) : null
   );
 }
 function AddProvider({ view, apply: apply2, actions: actions2, onDone }) {
-  const [mode, setMode] = (0, import_react66.useState)(view.addable.length > 0 ? "known" : "custom");
-  return (0, import_react66.createElement)(
+  const [mode, setMode] = (0, import_react69.useState)(view.addable.length > 0 ? "known" : "custom");
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-provider-add" },
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       Segmented,
       { label: t("Kind of provider"), value: mode },
-      [["known", t("Known provider")], ["custom", t("Custom API")]].map(([id, label]) => (0, import_react66.createElement)("button", {
+      [["known", t("Known provider")], ["custom", t("Custom API")]].map(([id, label]) => (0, import_react69.createElement)("button", {
         key: id,
         type: "button",
         "aria-pressed": mode === id,
@@ -25591,13 +25963,13 @@ function AddProvider({ view, apply: apply2, actions: actions2, onDone }) {
         onClick: () => setMode(id)
       }, label))
     ),
-    (0, import_react66.createElement)("div", { hidden: mode !== "known" }, (0, import_react66.createElement)(KnownForm, { view, apply: apply2, actions: actions2, onDone })),
-    (0, import_react66.createElement)("div", { hidden: mode !== "custom" }, (0, import_react66.createElement)(CustomForm, { view, apply: apply2, actions: actions2, onDone }))
+    (0, import_react69.createElement)("div", { hidden: mode !== "known" }, (0, import_react69.createElement)(KnownForm, { view, apply: apply2, actions: actions2, onDone })),
+    (0, import_react69.createElement)("div", { hidden: mode !== "custom" }, (0, import_react69.createElement)(CustomForm, { view, apply: apply2, actions: actions2, onDone }))
   );
 }
 function KnownForm({ view, apply: apply2, actions: actions2, onDone }) {
-  const [provider, setProvider] = (0, import_react66.useState)("");
-  const [key, setKey] = (0, import_react66.useState)("");
+  const [provider, setProvider] = (0, import_react69.useState)("");
+  const [key, setKey] = (0, import_react69.useState)("");
   const acceptsKey = view.addable.find((option) => option.id === provider)?.acceptsKey !== false;
   const options2 = [...view.addable].sort((a, b) => a.name.localeCompare(b.name));
   const add = () => {
@@ -25606,35 +25978,35 @@ function KnownForm({ view, apply: apply2, actions: actions2, onDone }) {
       if (ok) onDone(provider);
     });
   };
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-provider-form" },
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "select",
       { className: "bt-select", "aria-label": t("Provider"), value: provider, onChange: (event) => {
         setKey("");
         setProvider(event.target.value);
       } },
-      (0, import_react66.createElement)("option", { value: "", disabled: true }, t("Choose a provider")),
-      options2.map((option) => (0, import_react66.createElement)("option", { key: option.id, value: option.id }, option.name))
+      (0, import_react69.createElement)("option", { value: "", disabled: true }, t("Choose a provider")),
+      options2.map((option) => (0, import_react69.createElement)("option", { key: option.id, value: option.id }, option.name))
     ),
-    acceptsKey ? (0, import_react66.createElement)(
+    acceptsKey ? (0, import_react69.createElement)(
       "label",
       { className: "bt-secret-field" },
-      (0, import_react66.createElement)(KeyIcon),
-      (0, import_react66.createElement)(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t("API key") })
+      (0, import_react69.createElement)(KeyIcon),
+      (0, import_react69.createElement)(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t("API key") })
     ) : null,
-    (0, import_react66.createElement)(FormActions, { onCancel: onDone, onAdd: add, ready: provider !== "" })
+    (0, import_react69.createElement)(FormActions, { onCancel: onDone, onAdd: add, ready: provider !== "" })
   );
 }
 function CustomForm({ view, apply: apply2, actions: actions2, onDone }) {
   const protocols = view.protocols?.length ? view.protocols : ["openai-completions"];
-  const [draft, setDraft] = (0, import_react66.useState)({ provider: "", name: "", baseURL: "", api: protocols[0], key: "", typed: "" });
-  const [found, setFound] = (0, import_react66.useState)(null);
-  const [picked, setPicked] = (0, import_react66.useState)([]);
-  const [asking, setAsking] = (0, import_react66.useState)(false);
-  const [discoveryError, setDiscoveryError] = (0, import_react66.useState)("");
-  const discovery = (0, import_react66.useRef)(0);
+  const [draft, setDraft] = (0, import_react69.useState)({ provider: "", name: "", baseURL: "", api: protocols[0], key: "", typed: "" });
+  const [found, setFound] = (0, import_react69.useState)(null);
+  const [picked, setPicked] = (0, import_react69.useState)([]);
+  const [asking, setAsking] = (0, import_react69.useState)(false);
+  const [discoveryError, setDiscoveryError] = (0, import_react69.useState)("");
+  const discovery = (0, import_react69.useRef)(0);
   const set = (field, value) => {
     if (["baseURL", "api", "key"].includes(field)) {
       discovery.current += 1;
@@ -25684,7 +26056,7 @@ function CustomForm({ view, apply: apply2, actions: actions2, onDone }) {
       if (ok) onDone(draft.provider.trim());
     });
   };
-  const input = (field, label, placeholder) => (0, import_react66.createElement)("input", {
+  const input = (field, label, placeholder) => (0, import_react69.createElement)("input", {
     className: "bt-input",
     "aria-label": label,
     placeholder,
@@ -25693,70 +26065,70 @@ function CustomForm({ view, apply: apply2, actions: actions2, onDone }) {
     autoComplete: "off",
     onChange: (event) => set(field, event.target.value)
   });
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-provider-form" },
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-pair" },
       input("provider", t("Provider ID"), t("Provider ID, e.g. my-gateway")),
       input("name", t("Name"), t("Name (optional)"))
     ),
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-provider-pair" },
       input("baseURL", t("Endpoint"), ENDPOINT_HINTS[draft.api] ?? "https://gateway.example/v1"),
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)(
         "select",
         { className: "bt-select", "aria-label": t("Protocol"), value: draft.api, onChange: (event) => set("api", event.target.value) },
-        protocols.map((api) => (0, import_react66.createElement)("option", { key: api, value: api }, PROTOCOL_NAMES[api] ?? api))
+        protocols.map((api) => (0, import_react69.createElement)("option", { key: api, value: api }, PROTOCOL_NAMES[api] ?? api))
       )
     ),
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "label",
       { className: "bt-secret-field" },
-      (0, import_react66.createElement)(KeyIcon),
-      (0, import_react66.createElement)(MaskedInput, { value: draft.key, onChange: (value) => set("key", value), label: t("API key") })
+      (0, import_react69.createElement)(KeyIcon),
+      (0, import_react69.createElement)(MaskedInput, { value: draft.key, onChange: (value) => set("key", value), label: t("API key") })
     ),
-    (0, import_react66.createElement)(
+    (0, import_react69.createElement)(
       "div",
       { className: "bt-secret-edit-block" },
-      (0, import_react66.createElement)(
+      (0, import_react69.createElement)(
         "div",
         { className: "bt-provider-models-head" },
-        (0, import_react66.createElement)("span", { className: "bt-secret-edit-label" }, t("Models")),
-        (0, import_react66.createElement)(
+        (0, import_react69.createElement)("span", { className: "bt-secret-edit-label" }, t("Models")),
+        (0, import_react69.createElement)(
           "button",
           { type: "button", className: "bt-soft bt-soft-sm", disabled: asking || needsKey || !draft.baseURL.trim(), onClick: fetchModels },
           asking ? t("Asking…") : t("Fetch models")
         )
       ),
-      discoveryError ? (0, import_react66.createElement)("div", { role: "alert", className: "bt-set-hint bt-provider-missing" }, discoveryError) : null,
-      found !== null && found.length === 0 ? (0, import_react66.createElement)("div", { className: "bt-set-hint" }, t("The endpoint lists no models. Enter their ids below.")) : null,
-      found !== null && found.length > 0 ? (0, import_react66.createElement)("div", { className: "bt-provider-found" }, found.map((model) => (0, import_react66.createElement)("button", {
+      discoveryError ? (0, import_react69.createElement)("div", { role: "alert", className: "bt-set-hint bt-provider-missing" }, discoveryError) : null,
+      found !== null && found.length === 0 ? (0, import_react69.createElement)("div", { className: "bt-set-hint" }, t("The endpoint lists no models. Enter their ids below.")) : null,
+      found !== null && found.length > 0 ? (0, import_react69.createElement)("div", { className: "bt-provider-found" }, found.map((model) => (0, import_react69.createElement)("button", {
         key: model.id,
         type: "button",
         className: "bt-provider-model-choice",
         "aria-pressed": picked.includes(model.id),
         title: model.name && model.name !== model.id ? model.name : void 0,
         onClick: () => toggle(model.id)
-      }, (0, import_react66.createElement)("code", null, model.id), picked.includes(model.id) ? (0, import_react66.createElement)(CheckIcon) : null))) : null,
+      }, (0, import_react69.createElement)("code", null, model.id), picked.includes(model.id) ? (0, import_react69.createElement)(CheckIcon) : null))) : null,
       input("typed", t("Model ids"), t("Model ids, separated by commas"))
     ),
-    ready ? null : (0, import_react66.createElement)(
+    ready ? null : (0, import_react69.createElement)(
       "div",
       { className: "bt-set-hint bt-provider-missing", role: "status" },
       t("Still needed: {fields}", { fields: missing.join(t(", ")) })
     ),
-    (0, import_react66.createElement)(FormActions, { onCancel: onDone, onAdd: add, ready })
+    (0, import_react69.createElement)(FormActions, { onCancel: onDone, onAdd: add, ready })
   );
 }
 function FormActions({ onCancel, onAdd, ready }) {
-  return (0, import_react66.createElement)(
+  return (0, import_react69.createElement)(
     "div",
     { className: "bt-provider-actions" },
-    (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onCancel() }, t("Cancel")),
-    (0, import_react66.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: !ready, onClick: onAdd }, t("Add"))
+    (0, import_react69.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => onCancel() }, t("Cancel")),
+    (0, import_react69.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: !ready, onClick: onAdd }, t("Add"))
   );
 }
 var PROVIDER_SETTINGS_CSS = `
@@ -26381,12 +26753,10 @@ function createProductApi({
 var { productCall, call } = createProductApi({ appearance: { read: getAppearance, write: setAppearance } });
 
 // src/client/product.js
-var import_react67 = require("react");
+var import_react70 = require("react");
 var clientBridge = () => window.dsSuperagentApp?.productClient;
 var classicBridge = () => window.dsSuperagentApp?.classicAgent;
 var focusMainInput = () => document.getElementById("main-message")?.focus();
-var rememberedMainScrollTop = 0;
-var rememberedMainFollow = true;
 var focusAvailable = (element) => {
   if (!element?.isConnected || element.matches(":disabled") || element.closest("[hidden], [inert]")) return false;
   element.focus();
@@ -26478,8 +26848,9 @@ function applyProduct(ctx) {
     directoryBusy: false,
     directoryError: null
   });
-  const useView = () => (0, import_react67.useSyncExternalStore)(view.subscribe, view.getSnapshot);
+  const useView = () => (0, import_react70.useSyncExternalStore)(view.subscribe, view.getSnapshot);
   let settingsTrigger;
+  let restoreSettingsDrawer;
   const settingsLeaveRequest = { current: null };
   let signInTrigger;
   let stopped = false;
@@ -26496,6 +26867,9 @@ function applyProduct(ctx) {
   let nextRoleObservationPoll = 0;
   let memberRequest = 0;
   let conversationEpoch = 0;
+  let rememberedMainScrollTop = 0;
+  let rememberedMainFollow = true;
+  let boardPosition = createBoardPosition();
   const noObservationState = () => ({
     selectedObservation: null,
     roleTarget: null,
@@ -26510,6 +26884,9 @@ function applyProduct(ctx) {
   });
   function resetConversation() {
     conversationEpoch++;
+    rememberedMainScrollTop = 0;
+    rememberedMainFollow = true;
+    boardPosition = createBoardPosition();
     observationListRequest++;
     roleObservationListRequest++;
     observationRequest++;
@@ -26552,7 +26929,7 @@ function applyProduct(ctx) {
       "HTTP_401",
       "HTTP_403"
     ].includes(error.code)) return false;
-    view.set((state) => ({ ...state, ...resetConversation(), conversations: [], conversationsLoaded: false, error: error.message }));
+    navigate({ ...resetConversation(), conversations: [], conversationsLoaded: false, error: error.message });
     return true;
   }
   async function refreshMembers(binding) {
@@ -26603,76 +26980,38 @@ function applyProduct(ctx) {
     })();
     return boardFlight;
   }
-  function BoardSurface({ dock = false, readOnly = false }) {
+  function BoardSurface() {
     const state = useView();
     const instanceId = state.binding?.instanceId;
-    (0, import_react67.useEffect)(() => {
-      if (dock || !instanceId) return;
-      view.set((current) => ({ ...current, route: "work" }));
-      void refreshBoard({ instanceId });
-      return () => view.set((current) => current.route === "work" ? { ...current, route: "main" } : current);
-    }, [dock, instanceId]);
+    (0, import_react70.useEffect)(() => {
+      if (instanceId) void refreshBoard({ instanceId });
+    }, [instanceId, state.conversationId]);
     const allowed2 = !state.connection?.connected || state.connection.capabilities.includes("command");
     const execute = state.binding && allowed2 ? async (endpoint, input) => {
       const result = await productCall(endpoint, { ...input, instanceId: state.binding.instanceId });
-      if (dock) await refreshMembers(state.binding);
-      else {
-        if (boardFlight) await boardFlight;
+      if (boardFlight) await boardFlight;
+      if (view.getSnapshot().binding?.instanceId === instanceId && view.getSnapshot().conversationId === state.conversationId) {
         await Promise.all([refreshMain(state.binding), refreshBoard(state.binding), refreshMembers(state.binding)]);
       }
       return result;
     } : void 0;
-    const workers = new Map(state.workerMembers.map((worker) => [worker.sessionId, worker]));
-    const questions = dock ? state.works.map((work) => ({ goal: work.brief.goal, ticketId: work.control?.ticketId, question: work.control })) : state.boardItems ?? [];
-    for (const { goal, ticketId, question } of questions) {
-      const attention = question?.attention;
-      if (attention?.status === "waiting" && attention.sessionId && !workers.get(attention.sessionId)?.item?.stop) {
-        workers.set(attention.sessionId, { sessionId: attention.sessionId, state: "waiting", item: { goal, ticketId } });
-      }
-    }
-    const cards = projectRoleCards({ observations: state.roleObservations, works: state.works, workerMembers: state.workerMembers });
-    const workerCards = [...cards.active, ...cards.history].filter((card) => card.role === "worker");
-    const membersByTicket = /* @__PURE__ */ new Map();
-    for (const member of workers.values()) {
-      const ticketId = member.item?.ticketId ?? workerCards.find((card) => card.observation?.sessionId === member.sessionId)?.ticketId;
-      if (ticketId) membersByTicket.set(ticketId, { ...member, item: { ...member.item, ticketId } });
-      else membersByTicket.set(member.sessionId, member);
-    }
-    for (const card of workerCards) {
-      const member = membersByTicket.get(card.ticketId);
-      if (member) {
-        membersByTicket.set(card.ticketId, { ...member, state: card.status, item: {
-          ...member.item,
-          goal: card.title,
-          stop: card.status === "running" ? member.item.stop : void 0
-        } });
-      } else if (cards.active.includes(card) || card.id === state.roleTarget?.id) {
-        membersByTicket.set(card.ticketId, { sessionId: card.id, state: card.status, item: { ticketId: card.ticketId, goal: card.title } });
-      }
-    }
-    const members = (0, import_react67.createElement)(WorkMemberDock, {
-      workers: [...membersByTicket.values()],
-      mainHealth: state.health,
-      selectedId: state.roleTarget?.id ?? (state.route === "main" ? "main" : null),
-      onOpen: (role, item, sessionId) => {
-        if (role === "main") shellActions.openMain();
-        else if (role === "router") openRouterOverview();
-        else shellActions.openRoleCard(workerCards.find((card) => item?.ticketId ? card.ticketId === item.ticketId : card.observation?.sessionId === sessionId) ?? { id: `worker:${item?.ticketId ?? sessionId}`, role, ticketId: item?.ticketId, sessionId, title: item?.goal });
-      },
-      routing: state.works.some((work) => work.receipt?.status === "routing"),
-      activeTurn: state.activeTurn,
-      execute: dock && !readOnly ? execute : void 0
+    return (0, import_react70.createElement)(WorkBoard, {
+      key: conversationEpoch,
+      position: boardPosition,
+      items: state.boardItems,
+      error: state.boardError,
+      execute,
+      onRetry: () => refreshBoard(state.binding),
+      renderQuestion: (item) => item.question && (0, import_react70.createElement)(MainWorkCard, {
+        key: `${item.question.attention.id}:${item.question.attention.version}`,
+        questionOnly: true,
+        work: { brief: { goal: item.goal }, control: item.question },
+        onQuestionSettled: async () => {
+          if (boardFlight) await boardFlight;
+          await Promise.all([refreshBoard(state.binding), refreshMembers(state.binding)]);
+        }
+      })
     });
-    if (dock) return members;
-    return (0, import_react67.createElement)(WorkBoard, { items: state.boardItems, error: state.boardError, execute, members, renderQuestion: (item) => item.question && (0, import_react67.createElement)(MainWorkCard, {
-      key: `${item.question.attention.id}:${item.question.attention.version}`,
-      questionOnly: true,
-      work: { brief: { goal: item.goal }, control: item.question },
-      onQuestionSettled: async () => {
-        if (boardFlight) await boardFlight;
-        await Promise.all([refreshBoard(state.binding), refreshMembers(state.binding)]);
-      }
-    }) });
   }
   const refreshMain = async (binding) => {
     const epoch = conversationEpoch;
@@ -26788,16 +27127,60 @@ function applyProduct(ctx) {
       view.set((current) => ({ ...current, directoryBusy: false }));
     }
   };
+  function ExecutionLocation({ target, environment, warning, oneTime, children }) {
+    const [expanded, setExpanded] = (0, import_react70.useState)(false);
+    const trigger = (0, import_react70.useRef)(null);
+    const box = (0, import_react70.useRef)(null);
+    const label = t({ "local-only": "Local", "remote-only": "Remote only", auto: "Auto" }[target] ?? "Auto");
+    const path = environment?.root;
+    const folder = path?.split(/[\\/]/u).filter(Boolean).at(-1) || environment?.title || environment?.label;
+    const summary2 = [label, folder, oneTime && t("Next message only")].filter(Boolean).join(" · ");
+    (0, import_react70.useEffect)(() => {
+      if (!expanded) return;
+      const outside = (event) => {
+        if (box.current?.contains(event.target) || event.target.closest?.("[role=menu], [role=dialog], [role=listbox]")) return;
+        setExpanded(false);
+      };
+      document.addEventListener("pointerdown", outside);
+      document.addEventListener("focusin", outside);
+      return () => {
+        document.removeEventListener("pointerdown", outside);
+        document.removeEventListener("focusin", outside);
+      };
+    }, [expanded]);
+    return (0, import_react70.createElement)(
+      "div",
+      { className: "bt-main-context", ref: box, onKeyDown: (event) => {
+        if (!expanded || event.defaultPrevented || event.nativeEvent.isComposing || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        setExpanded(false);
+        trigger.current.focus({ preventScroll: true });
+      } },
+      (0, import_react70.createElement)("button", {
+        type: "button",
+        className: "bt-model-trigger bt-location",
+        ref: trigger,
+        title: path || summary2,
+        "aria-label": t("Execution location") + ": " + summary2,
+        "aria-expanded": expanded,
+        "aria-description": oneTime ? t("Next message only") : void 0,
+        onClick: () => setExpanded(!expanded)
+      }, (0, import_react70.createElement)(FolderIcon), (0, import_react70.createElement)("span", { className: "bt-model-name" }, summary2), (0, import_react70.createElement)(ChevronDownIcon)),
+      warning ? (0, import_react70.createElement)("span", { className: "bt-main-directory-note bt-main-directory-warning", role: "status" }, warning) : null,
+      expanded ? (0, import_react70.createElement)("div", { className: "bt-location-options", role: "group", "aria-label": t("Execution location") }, children) : null
+    );
+  }
   function MainWorkDirectory({ sidebar = false, wide = true }) {
     const state = useView();
     if (!state.binding || !state.directoryOptions || state.workspaceTarget || state.connection?.connected || effectiveTarget(state) !== "local-only") return null;
     const actions2 = directoryActions(state.binding);
     const fallback = workDirectoryRoot(state.directoryOptions.default);
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "div",
       { className: sidebar ? "bt-sidebar-directory" : "bt-main-directory" },
-      sidebar ? null : (0, import_react67.createElement)("span", { className: "bt-main-label" }, t("Work directory")),
-      (0, import_react67.createElement)(FolderMenu, {
+      sidebar ? null : (0, import_react70.createElement)("span", { className: "bt-main-label" }, t("Work directory")),
+      (0, import_react70.createElement)(FolderMenu, {
         oneTime: true,
         value: state.directoryOverride?.root,
         defaultPath: fallback,
@@ -26810,7 +27193,7 @@ function applyProduct(ctx) {
         dismiss: state.settingsOpen || state.connectOpen || state.signInOpen,
         disabled: mainBusy(state) || state.directoryBusy || state.mainUploading
       }),
-      state.directoryError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, state.directoryError) : null
+      state.directoryError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, state.directoryError) : null
     );
   }
   const loadEarlierMessages = async (binding) => {
@@ -27099,11 +27482,8 @@ function applyProduct(ctx) {
       if (selected && (!poll || current.route === "observe" || current.route === "router")) await loadObservation(binding, selected);
     } catch (error) {
       if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return;
-      view.set((state) => ({
-        ...state,
-        ...checkingAccess ? { ...resetConversation(), conversations: [], conversationsLoaded: false } : {},
-        error: error.message
-      }));
+      if (checkingAccess) navigate({ ...resetConversation(), conversations: [], conversationsLoaded: false, error: error.message });
+      else view.set((state) => ({ ...state, error: error.message }));
     }
   };
   ctx.effect(() => {
@@ -27139,7 +27519,6 @@ function applyProduct(ctx) {
     expired: t("Follow-up delivery expired")
   })[status] ?? status;
   const receiptCopy = (status) => ({ routing: t("Router is routing"), accepted: t("Accepted by Router"), rejected: t("Not accepted") })[status] ?? status;
-  const mainHealthCopy = (health) => health?.state === "running" ? t("Main running") : health?.state === "degraded" ? t("Main degraded") : t("Main ready");
   const healthFailureDetail = (health) => [health?.errorMessage, health?.errorCode].filter(Boolean).join(" · ");
   const sourceStatusCopy = (status) => ({
     pending: t("Waiting for Main"),
@@ -27289,51 +27668,51 @@ function applyProduct(ctx) {
     return messages[blocker.code] ?? t("This handoff step is blocked.");
   };
   function MainWorkHandoffPanel({ handoff, busy, canHandoff, onRun }) {
-    const [targetId, setTargetId] = (0, import_react67.useState)("");
+    const [targetId, setTargetId] = (0, import_react70.useState)("");
     const targets2 = handoff.targets ?? [];
     const copy = handoff.copy;
     const record = handoff.record;
     const selectedTarget = targets2.find((target) => target.id === targetId) ?? targets2[0];
     const active = ["requested", "flushing", "switching"].includes(handoff.status);
     const completed = record?.state === "completed";
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "section",
       {
         className: "bt-main-work-handoff",
         "aria-label": t("Execution Environment handoff")
       },
-      (0, import_react67.createElement)("h3", null, t("Execution Environment handoff")),
-      (0, import_react67.createElement)("p", { role: "status" }, `${t("Handoff status")}: ${handoffStatusCopy(handoff.status)}`),
-      (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Responsible")}: ${handoffOwnerCopy(handoff.owner)}`),
-      (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${handoffNextStepCopy(handoff.nextStep)}`),
-      handoff.blockers?.length ? (0, import_react67.createElement)("ul", { className: "bt-main-work-handoff-blockers" }, handoff.blockers.map((blocker) => (0, import_react67.createElement)(
+      (0, import_react70.createElement)("h3", null, t("Execution Environment handoff")),
+      (0, import_react70.createElement)("p", { role: "status" }, `${t("Handoff status")}: ${handoffStatusCopy(handoff.status)}`),
+      (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Responsible")}: ${handoffOwnerCopy(handoff.owner)}`),
+      (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${handoffNextStepCopy(handoff.nextStep)}`),
+      handoff.blockers?.length ? (0, import_react70.createElement)("ul", { className: "bt-main-work-handoff-blockers" }, handoff.blockers.map((blocker) => (0, import_react70.createElement)(
         "li",
         { key: `${blocker.code}:${blocker.message}` },
         `${handoffBlockerCopy(blocker)} · ${t("Responsible")}: ${handoffOwnerCopy(blocker.nextOwner)}`
       ))) : null,
-      copy ? (0, import_react67.createElement)(
+      copy ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-handoff-copy" },
-        (0, import_react67.createElement)("p", null, `${t("Source")}: ${copy.source.id} · ${copy.source.root}`),
-        (0, import_react67.createElement)("p", null, `${t("Target")}: ${copy.target.id} · ${copy.target.root}`),
-        (0, import_react67.createElement)("p", null, `${t("Base version")}: ${copy.baseCommit.slice(0, 12)} · ${t("Changed files")}: ${copy.files.length} · ${copy.totalBytes} ${t("bytes")}`),
-        (0, import_react67.createElement)("ul", { "aria-label": t("Prepared work-copy files") }, copy.files.map((file) => (0, import_react67.createElement)("li", { key: file.path }, (0, import_react67.createElement)("code", null, file.path), ` · ${t(file.state)} · ${file.bytes} ${t("bytes")}`)))
+        (0, import_react70.createElement)("p", null, `${t("Source")}: ${copy.source.id} · ${copy.source.root}`),
+        (0, import_react70.createElement)("p", null, `${t("Target")}: ${copy.target.id} · ${copy.target.root}`),
+        (0, import_react70.createElement)("p", null, `${t("Base version")}: ${copy.baseCommit.slice(0, 12)} · ${t("Changed files")}: ${copy.files.length} · ${copy.totalBytes} ${t("bytes")}`),
+        (0, import_react70.createElement)("ul", { "aria-label": t("Prepared work-copy files") }, copy.files.map((file) => (0, import_react70.createElement)("li", { key: file.path }, (0, import_react70.createElement)("code", null, file.path), ` · ${t(file.state)} · ${file.bytes} ${t("bytes")}`)))
       ) : null,
-      canHandoff ? (0, import_react67.createElement)(
+      canHandoff ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-handoff-actions" },
-        targets2.length ? (0, import_react67.createElement)("label", null, t("Handoff target"), (0, import_react67.createElement)("select", {
+        targets2.length ? (0, import_react70.createElement)("label", null, t("Handoff target"), (0, import_react70.createElement)("select", {
           className: "bt-select",
           "aria-label": t("Handoff target"),
           value: selectedTarget?.id ?? "",
           disabled: busy,
           onChange: (event) => setTargetId(event.target.value)
-        }, targets2.map((target) => (0, import_react67.createElement)(
+        }, targets2.map((target) => (0, import_react70.createElement)(
           "option",
           { key: target.id, value: target.id },
           `${target.id} · ${target.kind === "remote" ? t("Remote") : t("Local")}${target.deviceId ? ` · ${t("Device")}: ${target.deviceId}` : ""}`
         )))) : null,
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           "button",
           {
             type: "button",
@@ -27343,7 +27722,7 @@ function applyProduct(ctx) {
           },
           busy === "work-handoff-prepare" ? t("Preparing handoff…") : t("Prepare handoff")
         ),
-        copy && !active && !completed ? (0, import_react67.createElement)(
+        copy && !active && !completed ? (0, import_react70.createElement)(
           "button",
           {
             type: "button",
@@ -27353,13 +27732,13 @@ function applyProduct(ctx) {
           },
           busy === "work-handoff-verify" ? t("Verifying handoff copy…") : t("Verify handoff copy")
         ) : null,
-        copy?.status === "verified" && !active && !completed ? (0, import_react67.createElement)("button", {
+        copy?.status === "verified" && !active && !completed ? (0, import_react70.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
           onClick: () => void onRun("work-handoff", selectedTarget.id)
         }, busy === "work-handoff" ? t("Handing off…") : t("Hand off work")) : null,
-        !targets2.length ? (0, import_react67.createElement)(
+        !targets2.length ? (0, import_react70.createElement)(
           "p",
           { className: "bt-main-work-detail" },
           t("No other Environment is available for handoff.")
@@ -27370,15 +27749,15 @@ function applyProduct(ctx) {
   function MainWorkCard({ work, onEvidence, questionOnly = false, questionInComposer = false, showEvidence = false, onQuestionSettled }) {
     const state = useView();
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes("command");
-    const [controlBusy, setControlBusy] = (0, import_react67.useState)(null);
-    const [controlError, setControlError] = (0, import_react67.useState)(null);
-    const [toolFactsBusy, setToolFactsBusy] = (0, import_react67.useState)(false);
-    const [toolFactsError, setToolFactsError] = (0, import_react67.useState)(null);
-    const [attentionDraft, setAttentionDraft] = (0, import_react67.useState)("");
+    const [controlBusy, setControlBusy] = (0, import_react70.useState)(null);
+    const [controlError, setControlError] = (0, import_react70.useState)(null);
+    const [toolFactsBusy, setToolFactsBusy] = (0, import_react70.useState)(false);
+    const [toolFactsError, setToolFactsError] = (0, import_react70.useState)(null);
+    const [attentionDraft, setAttentionDraft] = (0, import_react70.useState)("");
     const control = work.control;
-    const [artifactBusy, setArtifactBusy] = (0, import_react67.useState)(null);
-    const [artifactError, setArtifactError] = (0, import_react67.useState)(null);
-    const [viewError, setViewError] = (0, import_react67.useState)(null);
+    const [artifactBusy, setArtifactBusy] = (0, import_react70.useState)(null);
+    const [artifactError, setArtifactError] = (0, import_react70.useState)(null);
+    const [viewError, setViewError] = (0, import_react70.useState)(null);
     const downloadArtifact = async (artifact) => {
       if (!state.binding) return;
       setArtifactBusy(artifact.path);
@@ -27519,26 +27898,26 @@ function applyProduct(ctx) {
         setControlBusy(null);
       }
     };
-    const questionView = attention ? (0, import_react67.createElement)(
+    const questionView = attention ? (0, import_react70.createElement)(
       "div",
       { className: "bt-main-work-attention" },
-      (0, import_react67.createElement)("p", { className: "bt-main-work-id" }, `${t(attention.view ? "View version" : "Question version")} ${attention.version} · ${attention.status}`),
-      attention.view ? (0, import_react67.createElement)(ProductWorkView, {
+      (0, import_react70.createElement)("p", { className: "bt-main-work-id" }, `${t(attention.view ? "View version" : "Question version")} ${attention.version} · ${attention.status}`),
+      attention.view ? (0, import_react70.createElement)(ProductWorkView, {
         title: attention.view.title,
         view: attention.view.view,
         answer: attention.answerView ?? null,
         busy: controlBusy === "work-answer-view",
         ...canAnswer && !questionInComposer ? { onSubmit: answerView } : {}
-      }) : (0, import_react67.createElement)("p", null, attention.question),
-      !attention.view && canAnswer && !questionInComposer ? (0, import_react67.createElement)(
+      }) : (0, import_react70.createElement)("p", null, attention.question),
+      !attention.view && canAnswer && !questionInComposer ? (0, import_react70.createElement)(
         "form",
         { className: "bt-main-work-answer", onSubmit: (event) => {
           event.preventDefault();
           void answer(attentionDraft.trim());
         } },
-        attention.options.length ? (0, import_react67.createElement)("div", { className: "bt-main-work-options" }, attention.options.map((option) => (0, import_react67.createElement)("button", { key: option, type: "button", className: "bt-soft", onClick: () => setAttentionDraft(option) }, option))) : null,
-        (0, import_react67.createElement)("label", { htmlFor: `work-answer-${attention.id}` }, t("Answer this work question")),
-        (0, import_react67.createElement)("textarea", {
+        attention.options.length ? (0, import_react70.createElement)("div", { className: "bt-main-work-options" }, attention.options.map((option) => (0, import_react70.createElement)("button", { key: option, type: "button", className: "bt-soft", onClick: () => setAttentionDraft(option) }, option))) : null,
+        (0, import_react70.createElement)("label", { htmlFor: `work-answer-${attention.id}` }, t("Answer this work question")),
+        (0, import_react70.createElement)("textarea", {
           id: `work-answer-${attention.id}`,
           value: attentionDraft,
           maxLength: 65536,
@@ -27546,18 +27925,18 @@ function applyProduct(ctx) {
           placeholder: t("Type an answer…"),
           onChange: (event) => setAttentionDraft(event.currentTarget.value)
         }),
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           "button",
           { type: "submit", className: "bt-soft", disabled: Boolean(controlBusy) || !attentionDraft.trim() },
           controlBusy === "work-answer" ? t("Sending answer…") : t("Send answer")
         )
-      ) : attention.status === "answered" ? (0, import_react67.createElement)(
+      ) : attention.status === "answered" ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-work-detail" },
         `${t("Answered by")} ${attention.answeredBy ?? control.permissions.actorId}${attention.answerText ? `: ${attention.answerText}` : ""}`
-      ) : attention.status === "waiting" && attention.view ? (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, t("Answer this view to continue the same work.")) : attention.status !== "waiting" ? (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, t("This question is no longer active.")) : null
+      ) : attention.status === "waiting" && attention.view ? (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, t("Answer this view to continue the same work.")) : attention.status !== "waiting" ? (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, t("This question is no longer active.")) : null
     ) : null;
-    if (questionOnly) return canAnswer && !attention.view ? (0, import_react67.createElement)(MainQuestion, {
+    if (questionOnly) return canAnswer && !attention.view ? (0, import_react70.createElement)(MainQuestion, {
       attention,
       goal: work.brief.goal,
       draft: attentionDraft,
@@ -27565,13 +27944,13 @@ function applyProduct(ctx) {
       onSubmit: answer,
       busy: Boolean(controlBusy),
       error: controlError
-    }) : (0, import_react67.createElement)(
+    }) : (0, import_react70.createElement)(
       "section",
       { className: "bt-main-composer", "data-main-question": "", "aria-label": t("Question") },
       questionView,
-      viewError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, viewError) : null
+      viewError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, viewError) : null
     );
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "article",
       {
         className: "bt-main-work",
@@ -27580,57 +27959,57 @@ function applyProduct(ctx) {
         "data-work-brief-id": work.brief.id,
         tabIndex: -1
       },
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-head" },
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           "div",
           { className: "bt-main-work-title" },
-          (0, import_react67.createElement)("span", { className: "bt-main-work-source" }, t("System work fact")),
-          (0, import_react67.createElement)("strong", null, work.brief.goal)
+          (0, import_react70.createElement)("span", { className: "bt-main-work-source" }, t("System work fact")),
+          (0, import_react70.createElement)("strong", null, work.brief.goal)
         ),
-        (0, import_react67.createElement)("span", { className: "bt-main-work-status", role: "status" }, workStatusCopy(work.status))
+        (0, import_react70.createElement)("span", { className: "bt-main-work-status", role: "status" }, workStatusCopy(work.status))
       ),
-      (0, import_react67.createElement)("p", { className: "bt-main-work-id" }, `${t("Work brief")} ${work.brief.id}`),
-      work.brief.configurationRevision ? (0, import_react67.createElement)(
+      (0, import_react70.createElement)("p", { className: "bt-main-work-id" }, `${t("Work brief")} ${work.brief.id}`),
+      work.brief.configurationRevision ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-work-id" },
         `${t("Configuration version")} v${work.brief.configurationRevision}`
       ) : null,
-      work.brief.target ? (0, import_react67.createElement)(
+      work.brief.target ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-work-id" },
         `${t("Execution target")}: ${executionTargetCopy(work.brief.target)}`
       ) : null,
-      work.brief.capabilities?.length ? (0, import_react67.createElement)(
+      work.brief.capabilities?.length ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-work-id" },
         `${t("Required capabilities")}: ${permissionCopy2(work.brief.capabilities)}`
       ) : null,
-      work.brief.directory ? (0, import_react67.createElement)("p", { className: "bt-main-work-id" }, `${t("Work directory")}: ${work.brief.directory}`) : null,
-      work.executionLocation ? (0, import_react67.createElement)(
+      work.brief.directory ? (0, import_react70.createElement)("p", { className: "bt-main-work-id" }, `${t("Work directory")}: ${work.brief.directory}`) : null,
+      work.executionLocation ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-work-id" },
         `${t("Bound Environment")}: ${work.executionLocation.kind === "remote" ? t("Remote") : t("Local")}${work.executionLocation.deviceId ? ` · ${t("Device")}: ${work.executionLocation.deviceId}` : ""} · ${t("Directory")}: ${work.executionLocation.root}${work.executionLocation.version ? ` · ${t("Version")}: ${work.executionLocation.version}` : ""}`
       ) : null,
-      work.executionSelection ? (0, import_react67.createElement)(
+      work.executionSelection ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-detail" },
-        (0, import_react67.createElement)("p", null, `${t("Selection basis")}: ${executionSourceCopy(work.executionSelection.source)} · ${executionStatusCopy(work.executionSelection.status)}${work.executionSelection.reason ? ` · ${capabilityReasonCopy(work.executionSelection.reason)}` : ""}`),
-        work.executionSelection.candidates?.length ? (0, import_react67.createElement)("ul", null, work.executionSelection.candidates.slice(0, 8).map((candidate) => (0, import_react67.createElement)("li", { key: candidate.id }, `${candidate.kind === "remote" ? t("Remote") : t("Local")} · ${candidate.id}${candidate.deviceId ? ` · ${t("Device")}: ${candidate.deviceId}` : ""} · ${candidate.eligible ? t("Eligible") : t("Not eligible")}${candidate.permissions?.length ? ` · ${t("Capabilities")}: ${permissionCopy2(candidate.permissions)}` : ""}${candidate.reasons?.length ? ` · ${candidate.reasons.map(capabilityReasonCopy).join("; ")}` : ""}`))) : null
+        (0, import_react70.createElement)("p", null, `${t("Selection basis")}: ${executionSourceCopy(work.executionSelection.source)} · ${executionStatusCopy(work.executionSelection.status)}${work.executionSelection.reason ? ` · ${capabilityReasonCopy(work.executionSelection.reason)}` : ""}`),
+        work.executionSelection.candidates?.length ? (0, import_react70.createElement)("ul", null, work.executionSelection.candidates.slice(0, 8).map((candidate) => (0, import_react70.createElement)("li", { key: candidate.id }, `${candidate.kind === "remote" ? t("Remote") : t("Local")} · ${candidate.id}${candidate.deviceId ? ` · ${t("Device")}: ${candidate.deviceId}` : ""} · ${candidate.eligible ? t("Eligible") : t("Not eligible")}${candidate.permissions?.length ? ` · ${t("Capabilities")}: ${permissionCopy2(candidate.permissions)}` : ""}${candidate.reasons?.length ? ` · ${candidate.reasons.map(capabilityReasonCopy).join("; ")}` : ""}`))) : null
       ) : null,
-      (0, import_react67.createElement)("p", { className: "bt-main-work-id" }, `${t("Receipt")}: ${receiptCopy(work.receipt.status)}`),
-      work.receipt.ticketId ? (0, import_react67.createElement)("p", { className: "bt-main-work-id" }, `${t("Ticket")} ${work.receipt.ticketId}`) : null,
-      control ? (0, import_react67.createElement)("p", { className: "bt-main-work-id" }, `${t("Ticket version")}: ${control.ticketVersion}`) : null,
-      assignment ? (0, import_react67.createElement)("p", { className: "bt-main-work-id" }, `${t("Execution version")}: ${assignment.generation}`) : null,
-      control && canCommand && handoff ? (0, import_react67.createElement)(MainWorkHandoffPanel, {
+      (0, import_react70.createElement)("p", { className: "bt-main-work-id" }, `${t("Receipt")}: ${receiptCopy(work.receipt.status)}`),
+      work.receipt.ticketId ? (0, import_react70.createElement)("p", { className: "bt-main-work-id" }, `${t("Ticket")} ${work.receipt.ticketId}`) : null,
+      control ? (0, import_react70.createElement)("p", { className: "bt-main-work-id" }, `${t("Ticket version")}: ${control.ticketVersion}`) : null,
+      assignment ? (0, import_react70.createElement)("p", { className: "bt-main-work-id" }, `${t("Execution version")}: ${assignment.generation}`) : null,
+      control && canCommand && handoff ? (0, import_react70.createElement)(MainWorkHandoffPanel, {
         handoff,
         busy: controlBusy,
         canHandoff: control.permissions.canHandoff,
         onRun: runHandoff
       }) : null,
-      stop ? (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, stop.pendingDeviceConfirmation ? t("Stopping · waiting for device cancellation confirmation.") : stop.state === "stopping" ? t("Stopping · waiting for the current execution to become quiet.") : stop.cancellationConfirmedAt ? t("Stopped · execution cancellation confirmed.") : t("Stopped · cancellation confirmation is unavailable.")) : null,
-      stop?.pendingDeviceConfirmation && canCommand ? (0, import_react67.createElement)(
+      stop ? (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, stop.pendingDeviceConfirmation ? t("Stopping · waiting for device cancellation confirmation.") : stop.state === "stopping" ? t("Stopping · waiting for the current execution to become quiet.") : stop.cancellationConfirmedAt ? t("Stopped · execution cancellation confirmed.") : t("Stopped · cancellation confirmation is unavailable.")) : null,
+      stop?.pendingDeviceConfirmation && canCommand ? (0, import_react70.createElement)(
         "button",
         {
           type: "button",
@@ -27641,42 +28020,42 @@ function applyProduct(ctx) {
         controlBusy === "work-reconcile-stop" ? t("Checking device stop…") : t("Check device stop")
       ) : null,
       questionView,
-      controlError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, controlError) : null,
-      viewError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, viewError) : null,
-      work.receipt.reason ? (0, import_react67.createElement)("p", { className: "bt-main-error" }, `${t("Work receipt")}: ${work.receipt.reason}`) : null,
-      work.receipt.status === "routing" ? (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${work.receipt.nextStep}`) : null,
-      (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Constraints")}: ${work.brief.constraints}`),
-      (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Acceptance criteria")}: ${work.brief.acceptanceCriteria}`),
-      work.followUps?.length ? (0, import_react67.createElement)(
+      controlError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, controlError) : null,
+      viewError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, viewError) : null,
+      work.receipt.reason ? (0, import_react70.createElement)("p", { className: "bt-main-error" }, `${t("Work receipt")}: ${work.receipt.reason}`) : null,
+      work.receipt.status === "routing" ? (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${work.receipt.nextStep}`) : null,
+      (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Constraints")}: ${work.brief.constraints}`),
+      (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Acceptance criteria")}: ${work.brief.acceptanceCriteria}`),
+      work.followUps?.length ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-followups", "aria-label": t("Follow-up history") },
-        work.followUps.map((followUp) => (0, import_react67.createElement)(
+        work.followUps.map((followUp) => (0, import_react70.createElement)(
           "div",
           { key: followUp.id, className: "bt-main-work-followup" },
-          (0, import_react67.createElement)("p", null, `${t("Direction v{version}", { version: followUp.directionVersion })}: ${followUpCopy(followUp.status)}`),
-          (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, followUp.text),
-          (0, import_react67.createElement)(
+          (0, import_react70.createElement)("p", null, `${t("Direction v{version}", { version: followUp.directionVersion })}: ${followUpCopy(followUp.status)}`),
+          (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, followUp.text),
+          (0, import_react70.createElement)(
             "p",
             { className: "bt-main-work-detail" },
             `${followUp.persisted ? t("Input persisted") : t("Input not yet persisted")} · ${followUp.adopted ? t("Direction adopted by Worker") : t("Direction not yet adopted")}`
           ),
-          followUp.displayReason ? (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Reason")}: ${followUp.displayReason}`) : null
+          followUp.displayReason ? (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Reason")}: ${followUp.displayReason}`) : null
         ))
       ) : null,
-      work.outcome ? (0, import_react67.createElement)(
+      work.outcome ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-result" },
-        (0, import_react67.createElement)("p", null, work.outcome.summary),
-        (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Verification")}: ${work.outcome.evidence}`),
-        (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${work.outcome.nextStep}`),
-        work.outcome.view ? (0, import_react67.createElement)(ProductWorkView, { title: work.outcome.view.title, view: work.outcome.view.view }) : null,
-        work.outcome.artifacts.map((artifact) => (0, import_react67.createElement)(
+        (0, import_react70.createElement)("p", null, work.outcome.summary),
+        (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Verification")}: ${work.outcome.evidence}`),
+        (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${work.outcome.nextStep}`),
+        work.outcome.view ? (0, import_react70.createElement)(ProductWorkView, { title: work.outcome.view.title, view: work.outcome.view.view }) : null,
+        work.outcome.artifacts.map((artifact) => (0, import_react70.createElement)(
           "p",
           { key: artifact.path, className: "bt-main-work-artifact" },
-          (0, import_react67.createElement)("code", null, artifact.path),
+          (0, import_react70.createElement)("code", null, artifact.path),
           " ",
-          (0, import_react67.createElement)("span", null, `${artifact.bytes} ${t("bytes")} · ${artifact.sha256.slice(0, 12)}`),
-          artifact.reference && !state.connection?.connected ? (0, import_react67.createElement)(
+          (0, import_react70.createElement)("span", null, `${artifact.bytes} ${t("bytes")} · ${artifact.sha256.slice(0, 12)}`),
+          artifact.reference && !state.connection?.connected ? (0, import_react70.createElement)(
             "button",
             {
               type: "button",
@@ -27688,12 +28067,12 @@ function applyProduct(ctx) {
           ) : null
         ))
       ) : null,
-      artifactError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, artifactError) : null,
-      toolFactsError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, toolFactsError) : null,
-      control && canCommand ? (0, import_react67.createElement)(
+      artifactError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, artifactError) : null,
+      toolFactsError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, toolFactsError) : null,
+      control && canCommand ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-controls" },
-        control.permissions.canStop ? (0, import_react67.createElement)(
+        control.permissions.canStop ? (0, import_react70.createElement)(
           "button",
           {
             type: "button",
@@ -27703,7 +28082,7 @@ function applyProduct(ctx) {
           },
           controlBusy === "work-stop" ? t("Stopping…") : t("Stop work")
         ) : null,
-        assignment && control.permissions.canResume ? (0, import_react67.createElement)(
+        assignment && control.permissions.canResume ? (0, import_react70.createElement)(
           "button",
           {
             type: "button",
@@ -27713,7 +28092,7 @@ function applyProduct(ctx) {
           },
           controlBusy === "work-resume" ? t("Resuming…") : t("Resume work")
         ) : null,
-        assignment && control.permissions.canRetry ? (0, import_react67.createElement)(
+        assignment && control.permissions.canRetry ? (0, import_react70.createElement)(
           "button",
           {
             type: "button",
@@ -27724,40 +28103,40 @@ function applyProduct(ctx) {
           controlBusy === "work-retry" ? t("Retrying…") : t("Retry work")
         ) : null
       ) : null,
-      work.receipt.status === "accepted" ? (0, import_react67.createElement)(
+      work.receipt.status === "accepted" ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-evidence-actions" },
-        (0, import_react67.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onEvidence(work) }, t("View original request")),
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onEvidence(work) }, t("View original request")),
+        (0, import_react70.createElement)(
           "button",
           { type: "button", className: "bt-soft", disabled: toolFactsBusy, onClick: () => void openToolFacts() },
           toolFactsBusy ? t("Loading…") : t("View tool facts")
         )
       ) : null,
-      showEvidence && state.mainEvidenceWorkItemId === work.brief.workItemId ? (0, import_react67.createElement)(MainEvidence) : null
+      showEvidence && state.mainEvidenceWorkItemId === work.brief.workItemId ? (0, import_react70.createElement)(MainEvidence) : null
     );
   }
   function MainEvidence() {
     const state = useView();
     const evidence = state.mainEvidence;
-    if (!evidence) return state.mainEvidenceError ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, state.mainEvidenceError) : state.mainEvidenceLoading ? (0, import_react67.createElement)("p", { role: "status" }, t("Loading…")) : null;
-    return (0, import_react67.createElement)(
+    if (!evidence) return state.mainEvidenceError ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, state.mainEvidenceError) : state.mainEvidenceLoading ? (0, import_react70.createElement)("p", { role: "status" }, t("Loading…")) : null;
+    return (0, import_react70.createElement)(
       "section",
       { className: "bt-main-evidence", "aria-label": t("Original request evidence") },
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-main-evidence-head" },
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           "div",
           null,
-          (0, import_react67.createElement)("strong", null, t("Original request evidence")),
-          (0, import_react67.createElement)("p", null, t(evidence.goal))
+          (0, import_react70.createElement)("strong", null, t("Original request evidence")),
+          (0, import_react70.createElement)("p", null, t(evidence.goal))
         ),
-        (0, import_react67.createElement)("span", null, t(evidence.pagination.truncated ? "Partial evidence" : "Complete evidence"))
+        (0, import_react70.createElement)("span", null, t(evidence.pagination.truncated ? "Partial evidence" : "Complete evidence"))
       ),
-      (0, import_react67.createElement)("pre", null, redactObservationText(evidence.text)),
-      state.mainEvidenceError ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, state.mainEvidenceError) : null,
-      evidence.pagination.truncated ? (0, import_react67.createElement)(
+      (0, import_react70.createElement)("pre", null, redactObservationText(evidence.text)),
+      state.mainEvidenceError ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, state.mainEvidenceError) : null,
+      evidence.pagination.truncated ? (0, import_react70.createElement)(
         "button",
         {
           type: "button",
@@ -27771,7 +28150,7 @@ function applyProduct(ctx) {
   }
   function MainAttachmentLinks({ attachments }) {
     const state = useView();
-    const [error, setError] = (0, import_react67.useState)(null);
+    const [error, setError] = (0, import_react70.useState)(null);
     const download2 = async (attachment) => {
       setError(null);
       try {
@@ -27781,10 +28160,10 @@ function applyProduct(ctx) {
         setError(failure.message);
       }
     };
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "div",
       { className: "bt-main-message-attachments", "aria-label": t("Attached files") },
-      attachments.map((attachment) => (0, import_react67.createElement)(
+      attachments.map((attachment) => (0, import_react70.createElement)(
         "button",
         {
           key: attachment.id,
@@ -27795,29 +28174,29 @@ function applyProduct(ctx) {
         },
         `${t("Download")} ${attachment.name} · ${attachment.bytes} ${t("bytes")}`
       )),
-      error ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null
+      error ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null
     );
   }
   function MainPreparationCard({ preparation }) {
     const state = useView();
-    const [expanded, setExpanded] = (0, import_react67.useState)(false);
-    return (0, import_react67.createElement)(
+    const [expanded, setExpanded] = (0, import_react70.useState)(false);
+    return (0, import_react70.createElement)(
       "article",
       { className: "bt-main-work", "aria-label": t("Prepared review") },
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-head" },
-        (0, import_react67.createElement)("strong", null, t("Prepared review")),
-        (0, import_react67.createElement)("span", { className: "bt-main-work-status" }, preparation.ruleId)
+        (0, import_react70.createElement)("strong", null, t("Prepared review")),
+        (0, import_react70.createElement)("span", { className: "bt-main-work-status" }, preparation.ruleId)
       ),
-      (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, preparation.summary),
-      (0, import_react67.createElement)("button", {
+      (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, preparation.summary),
+      (0, import_react70.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         "aria-expanded": expanded,
         onClick: () => setExpanded((value) => !value)
       }, t(expanded ? "Hide review" : "Review")),
-      expanded ? (0, import_react67.createElement)(ProactiveReview, {
+      expanded ? (0, import_react70.createElement)(ProactiveReview, {
         runId: preparation.id,
         instanceId: state.binding.instanceId,
         call: productCall,
@@ -27830,13 +28209,13 @@ function applyProduct(ctx) {
     );
   }
   function MainSourceCard({ source, instanceId, onRefresh, canCommand }) {
-    const [receipts, setReceipts] = (0, import_react67.useState)(source.deliveries ?? []);
-    const [receiptCursor, setReceiptCursor] = (0, import_react67.useState)(source.deliveryCursor ?? null);
-    const [receiptsBusy, setReceiptsBusy] = (0, import_react67.useState)(false);
-    const [receiptsError, setReceiptsError] = (0, import_react67.useState)(null);
-    const [reconciling, setReconciling] = (0, import_react67.useState)(null);
-    const receiptPagesLoaded = (0, import_react67.useRef)(false);
-    (0, import_react67.useEffect)(() => {
+    const [receipts, setReceipts] = (0, import_react70.useState)(source.deliveries ?? []);
+    const [receiptCursor, setReceiptCursor] = (0, import_react70.useState)(source.deliveryCursor ?? null);
+    const [receiptsBusy, setReceiptsBusy] = (0, import_react70.useState)(false);
+    const [receiptsError, setReceiptsError] = (0, import_react70.useState)(null);
+    const [reconciling, setReconciling] = (0, import_react70.useState)(null);
+    const receiptPagesLoaded = (0, import_react70.useRef)(false);
+    (0, import_react70.useEffect)(() => {
       setReceipts((current) => {
         const merged = new Map(current.map((receipt) => [`${receipt.ticketId}:${receipt.id}:${receipt.sequence}`, receipt]));
         for (const receipt of source.deliveries ?? []) merged.set(`${receipt.ticketId}:${receipt.id}:${receipt.sequence}`, receipt);
@@ -27884,31 +28263,31 @@ function applyProduct(ctx) {
     const scheduled = source.sourceInstanceId.startsWith("schedule:");
     const feishu = source.sourceInstanceId.startsWith("feishu:");
     const im = source.sourceInstanceId.startsWith("im:");
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "article",
       { className: "bt-main-source", "aria-label": t(im ? "Paired IM message" : scheduled ? "Scheduled occurrence" : feishu ? "Feishu source request" : "GitHub source request") },
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-main-work-head" },
-        (0, import_react67.createElement)("strong", null, t(im ? "Paired IM message" : scheduled ? "Scheduled occurrence" : feishu ? "Feishu request" : "GitHub request")),
-        (0, import_react67.createElement)("span", { className: "bt-main-work-status", role: "status" }, sourceStatusCopy(source.state))
+        (0, import_react70.createElement)("strong", null, t(im ? "Paired IM message" : scheduled ? "Scheduled occurrence" : feishu ? "Feishu request" : "GitHub request")),
+        (0, import_react70.createElement)("span", { className: "bt-main-work-status", role: "status" }, sourceStatusCopy(source.state))
       ),
-      (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${source.objectId} · @${source.authorId}`),
-      (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, source.text),
-      (0, import_react67.createElement)("code", { className: "bt-main-source-reference" }, source.reference),
-      source.lastError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "status" }, `${t("Main source failed")}: ${source.lastError}`) : null,
-      receipts.length ? (0, import_react67.createElement)(
+      (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${source.objectId} · @${source.authorId}`),
+      (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, source.text),
+      (0, import_react70.createElement)("code", { className: "bt-main-source-reference" }, source.reference),
+      source.lastError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "status" }, `${t("Main source failed")}: ${source.lastError}`) : null,
+      receipts.length ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-source-deliveries", "aria-label": t("Delivery receipts") },
-        receipts.map((delivery) => (0, import_react67.createElement)(
+        receipts.map((delivery) => (0, import_react70.createElement)(
           "div",
           {
             key: `${delivery.ticketId}:${delivery.id}:${delivery.sequence}`,
             className: delivery.state === "unknown" ? "bt-main-error" : "bt-main-work-detail"
           },
-          (0, import_react67.createElement)("p", null, `${deliveryPurposeCopy(delivery.purpose)}: ${deliveryCopy(delivery.state)}${delivery.reason ? ` · ${delivery.reason}` : ""}`),
-          (0, import_react67.createElement)("p", null, `${delivery.destination.sourceInstanceId} · ${delivery.destination.eventId}${delivery.destination.threadId ? ` · ${delivery.destination.threadId}` : ""} · @${delivery.destination.actorId}`),
-          canCommand && (delivery.state === "unknown" || delivery.state === "pending" && delivery.attempts > 0) ? (0, import_react67.createElement)(
+          (0, import_react70.createElement)("p", null, `${deliveryPurposeCopy(delivery.purpose)}: ${deliveryCopy(delivery.state)}${delivery.reason ? ` · ${delivery.reason}` : ""}`),
+          (0, import_react70.createElement)("p", null, `${delivery.destination.sourceInstanceId} · ${delivery.destination.eventId}${delivery.destination.threadId ? ` · ${delivery.destination.threadId}` : ""} · @${delivery.destination.actorId}`),
+          canCommand && (delivery.state === "unknown" || delivery.state === "pending" && delivery.attempts > 0) ? (0, import_react70.createElement)(
             "button",
             {
               type: "button",
@@ -27919,18 +28298,18 @@ function applyProduct(ctx) {
             reconciling === delivery.id ? t("Reconciling…") : t("Reconcile delivery")
           ) : null
         )),
-        receiptCursor ? (0, import_react67.createElement)("button", {
+        receiptCursor ? (0, import_react70.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: receiptsBusy,
           onClick: () => void loadEarlierReceipts()
         }, receiptsBusy ? t("Loading…") : t("Load earlier receipts")) : null,
-        receiptsError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "status" }, receiptsError) : null
+        receiptsError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "status" }, receiptsError) : null
       ) : null,
-      !feishu && source.conditions.length ? (0, import_react67.createElement)(
+      !feishu && source.conditions.length ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-source-deliveries", "aria-label": t("Pull request conditions") },
-        source.conditions.map((condition) => (0, import_react67.createElement)(
+        source.conditions.map((condition) => (0, import_react70.createElement)(
           "p",
           { key: `${condition.ticketId}:${condition.number}`, className: "bt-main-work-detail" },
           `#${condition.number}: ${conditionCopy(condition.state)}${condition.reason ? ` · ${condition.reason}` : ""}`
@@ -27943,21 +28322,25 @@ function applyProduct(ctx) {
     const state = useView();
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes("command");
     const question = canCommand && pendingQuestion(state);
-    const voiceState = (0, import_react67.useSyncExternalStore)(mainVoice.subscribe, mainVoice.getSnapshot);
-    (0, import_react67.useEffect)(() => {
+    const voiceState = (0, import_react70.useSyncExternalStore)(mainVoice.subscribe, mainVoice.getSnapshot);
+    (0, import_react70.useEffect)(() => {
       if (!state.restoreMainFocus) return;
       const input = document.getElementById("main-message") ?? document.querySelector(".bt-q-dock :is(textarea, button):enabled, [data-main-question] button:enabled");
       if (!input) return;
       input.focus({ preventScroll: true, focusVisible: true });
+      if (composerOnly && !rememberedMainFollow) {
+        const history = document.querySelector("[data-conversation-scroll]");
+        if (history) history.scrollTop = rememberedMainScrollTop;
+      }
       view.set((current) => ({ ...current, restoreMainFocus: false }));
     }, [state.restoreMainFocus, question]);
     const turnCards = projectTurnCards(state);
-    const renderCards = (cards) => cards ? (0, import_react67.createElement)(
-      import_react67.Fragment,
+    const renderCards = (cards) => cards ? (0, import_react70.createElement)(
+      import_react70.Fragment,
       null,
-      cards.sources.map((source) => (0, import_react67.createElement)(MainSourceCard, { key: source.id, source, instanceId: state.binding?.instanceId, onRefresh: refresh, canCommand })),
-      cards.preparations.map((preparation) => (0, import_react67.createElement)(MainPreparationCard, { key: preparation.id, preparation })),
-      cards.works.map((work) => (0, import_react67.createElement)(MainWorkCard, {
+      cards.sources.map((source) => (0, import_react70.createElement)(MainSourceCard, { key: source.id, source, instanceId: state.binding?.instanceId, onRefresh: refresh, canCommand })),
+      cards.preparations.map((preparation) => (0, import_react70.createElement)(MainPreparationCard, { key: preparation.id, preparation })),
+      cards.works.map((work) => (0, import_react70.createElement)(MainWorkCard, {
         key: work.brief.workItemId ?? work.brief.id,
         work,
         questionInComposer: work === question,
@@ -27966,21 +28349,21 @@ function applyProduct(ctx) {
         }
       }))
     ) : null;
-    const [sendError, setSendError] = (0, import_react67.useState)(null);
-    const [sendErrorCode, setSendErrorCode] = (0, import_react67.useState)(null);
+    const [sendError, setSendError] = (0, import_react70.useState)(null);
+    const [sendErrorCode, setSendErrorCode] = (0, import_react70.useState)(null);
     const { mainAttachments: attachments, mainUploading: uploading } = state;
     const setAttachments = (update) => view.set((current) => ({
       ...current,
       mainAttachments: typeof update === "function" ? update(current.mainAttachments) : update
     }));
     const setUploading = (mainUploading) => view.set((current) => ({ ...current, mainUploading }));
-    const [speakingId, setSpeakingId] = (0, import_react67.useState)(null);
-    (0, import_react67.useEffect)(() => () => {
+    const [speakingId, setSpeakingId] = (0, import_react70.useState)(null);
+    (0, import_react70.useEffect)(() => () => {
       if (composerOnly && nativeQuestion(view.getSnapshot())) mainVoice.pause();
       else mainVoice.close();
       window.speechSynthesis?.cancel();
     }, [composerOnly, state.binding?.mainSessionId]);
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       const acknowledge = () => {
         if (!document.hasFocus() || document.visibilityState === "hidden") return;
         view.set((current) => {
@@ -27996,13 +28379,13 @@ function applyProduct(ctx) {
         document.removeEventListener("visibilitychange", acknowledge);
       };
     }, []);
-    const bottom = (0, import_react67.useRef)(null);
-    const pending = (0, import_react67.useRef)(null);
-    const scroll = (0, import_react67.useRef)(null);
-    const restoreScroll = (0, import_react67.useRef)(rememberedMainScrollTop);
-    const follow = (0, import_react67.useRef)(rememberedMainFollow);
-    const restoreHeight = (0, import_react67.useRef)(null);
-    (0, import_react67.useEffect)(() => {
+    const bottom = (0, import_react70.useRef)(null);
+    const pending = (0, import_react70.useRef)(null);
+    const scroll = (0, import_react70.useRef)(null);
+    const restoreScroll = (0, import_react70.useRef)(rememberedMainScrollTop);
+    const follow = (0, import_react70.useRef)(rememberedMainFollow);
+    const restoreHeight = (0, import_react70.useRef)(null);
+    (0, import_react70.useEffect)(() => {
       const node = scroll.current;
       if (!node || restoreScroll.current === null) return;
       node.scrollTop = restoreScroll.current;
@@ -28017,7 +28400,7 @@ function applyProduct(ctx) {
     const selectedLocalEnvironmentId = state.directoryOverride?.id ?? state.directoryOptions?.default?.environmentId ?? state.localEnvironmentOverride ?? (state.connection?.connected ? localEnvironments[0]?.id : void 0);
     const selectedEnvironmentId = workspaceTarget ? workspaceTarget.environmentId : executionTarget === "remote-only" ? selectedRemoteEnvironment?.id : executionTarget === "local-only" ? selectedLocalEnvironmentId : void 0;
     const selectedEnvironment = execution?.environments?.find((environment) => environment.id === selectedEnvironmentId);
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       if (restoreHeight.current !== null && scroll.current) {
         scroll.current.scrollTop += scroll.current.scrollHeight - restoreHeight.current;
         restoreHeight.current = null;
@@ -28165,7 +28548,7 @@ function applyProduct(ctx) {
       const text = pending.current?.text;
       if (typeof text === "string" && text) void sendText(text);
     };
-    const latestSend = (0, import_react67.useRef)(send);
+    const latestSend = (0, import_react70.useRef)(send);
     latestSend.current = send;
     const startVoice = () => {
       setSendError(null);
@@ -28213,10 +28596,10 @@ function applyProduct(ctx) {
       title: environmentTitle(environment)
     }));
     const contextWarning = selectedEnvironment && !selectedEnvironment.eligible ? [t("Not eligible"), ...(selectedEnvironment.reasons ?? []).map(capabilityReasonCopy)].join(" · ") : executionTarget === "remote-only" && !selectedEnvironmentId ? t("No remote Environment is available. This work will wait for an eligible device.") : null;
-    const targetControl = execution ? (0, import_react67.createElement)(
+    const targetControl = execution ? (0, import_react70.createElement)(
       "div",
       { className: "bt-main-directory" },
-      !state.connection?.connected && state.binding ? (0, import_react67.createElement)(WorkspaceTargetPicker, {
+      !state.connection?.connected && state.binding ? (0, import_react70.createElement)(WorkspaceTargetPicker, {
         api: productCall,
         instanceId: state.binding.instanceId,
         value: workspaceTarget,
@@ -28224,7 +28607,7 @@ function applyProduct(ctx) {
         onChange: (workspaceTarget2) => view.set((current) => ({ ...current, workspaceTarget: workspaceTarget2, directoryOverride: null })),
         dismiss: state.settingsOpen || state.connectOpen || state.signInOpen
       }) : null,
-      !workspaceTarget ? (0, import_react67.createElement)(MenuSelect, {
+      !workspaceTarget ? (0, import_react70.createElement)(MenuSelect, {
         className: "bt-choice-target",
         label: t("Execution target"),
         value: executionTarget,
@@ -28237,7 +28620,7 @@ function applyProduct(ctx) {
         disabled: busy || state.directoryBusy,
         dismiss: state.settingsOpen || state.connectOpen || state.signInOpen
       }) : null,
-      !workspaceTarget && executionTarget === "remote-only" ? (0, import_react67.createElement)(MenuSelect, {
+      !workspaceTarget && executionTarget === "remote-only" ? (0, import_react70.createElement)(MenuSelect, {
         className: "bt-choice-environment",
         label: t("Remote Environment"),
         value: selectedRemoteEnvironment?.id ?? "",
@@ -28255,7 +28638,7 @@ function applyProduct(ctx) {
         disabled: busy,
         dismiss: state.settingsOpen || state.connectOpen || state.signInOpen
       }) : null,
-      state.connection?.connected && executionTarget === "local-only" ? (0, import_react67.createElement)(MenuSelect, {
+      state.connection?.connected && executionTarget === "local-only" ? (0, import_react70.createElement)(MenuSelect, {
         className: "bt-choice-environment",
         label: t("Local Environment"),
         value: selectedLocalEnvironmentId ?? "",
@@ -28265,14 +28648,9 @@ function applyProduct(ctx) {
         ],
         onChange: (value) => view.set((current) => ({ ...current, localEnvironmentOverride: value || null })),
         dismiss: state.settingsOpen || state.connectOpen || state.signInOpen
-      }) : null,
-      contextWarning ? (0, import_react67.createElement)(
-        "span",
-        { className: "bt-main-directory-note bt-main-directory-warning", role: "status" },
-        contextWarning
-      ) : null
+      }) : null
     ) : null;
-    const composer = question ? (0, import_react67.createElement)(MainWorkCard, { work: question, questionOnly: true, key: question.control.attention.id }) : (0, import_react67.createElement)(MainComposer, {
+    const composer = question ? (0, import_react70.createElement)(MainWorkCard, { work: question, questionOnly: true, key: question.control.attention.id }) : (0, import_react70.createElement)(MainComposer, {
       onSend: sendText,
       onStop: canCommand && state.activeTurn ? stop : void 0,
       busy,
@@ -28294,17 +28672,22 @@ function applyProduct(ctx) {
       onRemoveAttachment: removeAttachment,
       speechRemote: () => ctx.get("remote.speech") ?? void 0,
       onFiles: !state.connection?.connected && executionTarget !== "auto" && selectedEnvironmentId ? (files) => void uploadFiles(files) : void 0,
-      directoryControl: execution ? (0, import_react67.createElement)(
-        "div",
-        { className: "bt-main-context" },
+      directoryControl: execution ? (0, import_react70.createElement)(
+        ExecutionLocation,
+        {
+          target: executionTarget,
+          warning: contextWarning,
+          oneTime: executionTarget === "local-only" && Boolean(state.directoryOverride),
+          environment: selectedEnvironment ?? (executionTarget === "local-only" ? state.directoryOverride ?? state.directoryOptions?.default : null)
+        },
         targetControl,
-        !workspaceTarget ? (0, import_react67.createElement)(MainWorkDirectory) : null
+        !workspaceTarget ? (0, import_react70.createElement)(MainWorkDirectory) : null
       ) : null
     });
     const showModelSetup = !question && state.binding && !state.connection?.connected;
     let modelChoice;
     if (showModelSetup && state.mainModelSetup) {
-      modelChoice = (0, import_react67.createElement)(SuperagentModelChoice, {
+      modelChoice = (0, import_react70.createElement)(SuperagentModelChoice, {
         setup: state.mainModelSetup,
         saveKey: saveSetupKey,
         refreshModels: refreshModelSettings,
@@ -28315,21 +28698,21 @@ function applyProduct(ctx) {
         openRoles: (event) => shellActions.openSettings("roles", { trigger: event.currentTarget, modelGuide: true })
       });
     } else if (showModelSetup && state.modelSettingsError) {
-      modelChoice = (0, import_react67.createElement)(
+      modelChoice = (0, import_react70.createElement)(
         "div",
         { className: "bt-superagent-model-dock" },
-        (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, t("Could not check which models are available.")),
-        (0, import_react67.createElement)("button", { className: "bt-model-chip", type: "button", onClick: () => {
+        (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, t("Could not check which models are available.")),
+        (0, import_react70.createElement)("button", { className: "bt-model-chip", type: "button", onClick: () => {
           focusMainInput();
           view.set((current) => ({ ...current, modelSettingsError: false }));
           void refreshModelSettings();
         } }, t("Retry"))
       );
     } else if (showModelSetup && state.modelsNeedSetup === null) {
-      modelChoice = (0, import_react67.createElement)(
+      modelChoice = (0, import_react70.createElement)(
         "div",
         { className: "bt-superagent-model-dock" },
-        (0, import_react67.createElement)("p", { className: "bt-main-status", role: "status" }, t("Checking model setup…"))
+        (0, import_react70.createElement)("p", { className: "bt-main-status", role: "status" }, t("Checking model setup…"))
       );
     }
     if (composerOnly) {
@@ -28339,76 +28722,56 @@ function applyProduct(ctx) {
       const cutoff = sessionEvents?.hasMore ? entries[0]?.event.time : 0;
       const pending2 = cutoff === void 0 ? [] : state.messages.filter((message) => message.role === "user" && message.status !== "completed" && message.createdAt >= cutoff && !visible.has(message.id));
       const unplaced = projectNativeTurnCards(state, visible, true);
-      return (0, import_react67.createElement)(
+      return (0, import_react70.createElement)(
         "div",
         { className: "bt-native-main-input" },
-        (0, import_react67.createElement)(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }),
-        state.binding && !state.connection?.connected ? (0, import_react67.createElement)(ChatSecrets, { binding: state.binding, call: productCall }) : null,
-        pending2.map((message) => (0, import_react67.createElement)(
+        (0, import_react70.createElement)(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }),
+        state.binding && !state.connection?.connected ? (0, import_react70.createElement)(ChatSecrets, { binding: state.binding, call: productCall }) : null,
+        pending2.map((message) => (0, import_react70.createElement)(
           "details",
           { key: message.id, className: "bt-main-status" },
-          (0, import_react67.createElement)("summary", null, `${t("Input")} · ${mainInputStatus(message.status)}`),
-          (0, import_react67.createElement)("p", null, message.text),
-          message.attachments?.length ? (0, import_react67.createElement)(MainAttachmentLinks, { attachments: message.attachments }) : null
+          (0, import_react70.createElement)("summary", null, `${t("Input")} · ${mainInputStatus(message.status)}`),
+          (0, import_react70.createElement)("p", null, message.text),
+          message.attachments?.length ? (0, import_react70.createElement)(MainAttachmentLinks, { attachments: message.attachments }) : null
         )),
-        unplaced.works.length || unplaced.sources.length || unplaced.preparations.length ? (0, import_react67.createElement)(
+        unplaced.works.length || unplaced.sources.length || unplaced.preparations.length ? (0, import_react70.createElement)(
           "details",
           { className: "bt-native-turn-cards" },
-          (0, import_react67.createElement)("summary", null, t("Work, sources and preparations")),
+          (0, import_react70.createElement)("summary", null, t("Work, sources and preparations")),
           renderCards(unplaced)
         ) : null,
-        (0, import_react67.createElement)(BoardSurface, { dock: true }),
         modelChoice,
         composer
       );
     }
-    return (0, import_react67.createElement)(
+    const title = state.conversations.find((item) => item.conversationId === state.conversationId)?.title;
+    return (0, import_react70.createElement)(
       "section",
-      { className: "bt-main-conversation", "aria-label": roleName("main") },
-      (0, import_react67.createElement)(
-        "header",
-        { className: "bt-main-header" },
-        (0, import_react67.createElement)(Header),
-        (0, import_react67.createElement)(
-          "span",
-          { className: `bt-main-health bt-main-health-${state.health?.state ?? "ready"}`, role: "status" },
-          state.modelsNeedSetup && state.health?.state !== "running" ? t("Models need setup") : mainHealthCopy(state.health)
-        ),
-        state.health?.queuedInputs ? (0, import_react67.createElement)(
-          "span",
-          { className: "bt-main-health-detail" },
-          t("{count} inputs queued", { count: state.health.queuedInputs })
-        ) : null,
-        state.connection?.connected ? (0, import_react67.createElement)(
+      { className: "bt-main-conversation bt-workbench-panel", "aria-label": roleName("main") },
+      (0, import_react70.createElement)(
+        Header,
+        { title },
+        state.connection?.connected ? (0, import_react70.createElement)(
           "span",
           { className: "bt-main-remote", title: state.connection.address },
-          `${t("Remote Host")} · ${state.connection.client.label}`
+          t("Remote Host") + " · " + state.connection.client.label
         ) : null,
-        (0, import_react67.createElement)("button", { type: "button", className: "bt-soft", onClick: () => view.set((current) => ({ ...current, route: "work" })) }, t("Work")),
-        clientBridge() ? (0, import_react67.createElement)(
-          "button",
-          { type: "button", className: "bt-soft", onClick: () => view.set((current) => ({ ...current, connectOpen: true })) },
-          state.connection?.connected ? t("Connection") : t("Connect to Host")
-        ) : null,
-        !state.connection?.connected ? (0, import_react67.createElement)("button", {
-          type: "button",
-          className: "bt-icon-btn bt-main-settings",
-          title: t("Settings"),
-          "aria-label": t("Settings"),
-          "data-superagent-settings-trigger": "",
-          onClick: (event) => shellActions.openSettings("overview", { trigger: event.currentTarget })
-        }, (0, import_react67.createElement)(SlidersIcon)) : null
+        state.health?.queuedInputs ? (0, import_react70.createElement)(
+          "span",
+          { className: "bt-main-health-detail", role: "status" },
+          t("{count} inputs queued", { count: state.health.queuedInputs })
+        ) : null
       ),
-      state.modelsNeedSetup ? (0, import_react67.createElement)(
+      state.modelsNeedSetup ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-health-warning", role: "alert" },
         t("Open Settings to select models for Main, Router and Worker.")
-      ) : state.health?.state === "degraded" ? (0, import_react67.createElement)(
+      ) : state.health?.state === "degraded" ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-health-warning", role: "alert" },
         `${t(state.connection?.connected ? "Main model failed. Ask the Host operator to check the model and provider configuration." : "Main model failed. Check the model and provider credentials in Settings.")}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ""}`
       ) : null,
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-main-history", ref: scroll, onScroll: () => {
           const node = scroll.current;
@@ -28416,10 +28779,10 @@ function applyProduct(ctx) {
           rememberedMainFollow = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
           follow.current = rememberedMainFollow;
         } },
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           "div",
           { className: "bt-main-messages" },
-          !state.messagesComplete && state.messageBefore ? (0, import_react67.createElement)("button", {
+          !state.messagesComplete && state.messageBefore ? (0, import_react70.createElement)("button", {
             type: "button",
             className: "bt-soft bt-main-history-more",
             disabled: state.messagesLoading,
@@ -28429,31 +28792,31 @@ function applyProduct(ctx) {
               await loadEarlierMessages(state.binding);
             }
           }, state.messagesLoading ? t("Loading…") : t("Load earlier messages")) : null,
-          state.messages.length === 0 ? (0, import_react67.createElement)("p", { className: "bt-main-empty" }, t("What would you like to discuss?")) : null,
-          state.messages.filter((message) => !(message.role === "system" && message.id.startsWith("main-session-rollover:"))).map((message) => (0, import_react67.createElement)(
+          state.messages.length === 0 ? (0, import_react70.createElement)("p", { className: "bt-main-empty" }, t("What would you like to discuss?")) : null,
+          state.messages.filter((message) => !(message.role === "system" && message.id.startsWith("main-session-rollover:"))).map((message) => (0, import_react70.createElement)(
             "div",
             { key: message.id },
-            message.role === "system" ? (0, import_react67.createElement)(
+            message.role === "system" ? (0, import_react70.createElement)(
               "div",
               { className: "bt-main-system-fact", role: "status" },
-              (0, import_react67.createElement)("span", null, t("System fact")),
-              (0, import_react67.createElement)("p", null, message.text)
-            ) : (0, import_react67.createElement)(
+              (0, import_react70.createElement)("span", null, t("System fact")),
+              (0, import_react70.createElement)("p", null, message.text)
+            ) : (0, import_react70.createElement)(
               "div",
               null,
-              message.source ? (0, import_react67.createElement)(
+              message.source ? (0, import_react70.createElement)(
                 "p",
                 { className: "bt-main-source-label" },
                 message.source.kind === "client" ? `${t("Client")} · ${message.source.clientId}` : message.source.kind === "schedule" ? `${t("Scheduled occurrence")} · ${message.source.objectId}` : `${t(message.source.kind === "im" ? "IM" : message.source.kind === "feishu" ? "Feishu" : "GitHub")} · @${message.source.authorId} · ${message.source.objectId}`
               ) : null,
-              (0, import_react67.createElement)(ProductChatRow, { kind: message.role === "main" ? "bot" : "user", text: message.text }),
-              voiceState.phase === "off" && message.role === "main" && message.text && window.speechSynthesis ? (0, import_react67.createElement)("button", {
+              (0, import_react70.createElement)(ProductChatRow, { kind: message.role === "main" ? "bot" : "user", text: message.text }),
+              voiceState.phase === "off" && message.role === "main" && message.text && window.speechSynthesis ? (0, import_react70.createElement)("button", {
                 type: "button",
                 className: "bt-soft bt-main-read-aloud",
                 onClick: () => speakReply(message)
               }, t(speakingId === message.id ? "Stop reading" : "Read aloud")) : null,
-              message.attachments?.length ? (0, import_react67.createElement)(MainAttachmentLinks, { attachments: message.attachments }) : null,
-              message.status === "failed" ? (0, import_react67.createElement)(
+              message.attachments?.length ? (0, import_react70.createElement)(MainAttachmentLinks, { attachments: message.attachments }) : null,
+              message.status === "failed" ? (0, import_react70.createElement)(
                 "p",
                 { className: "bt-main-error", role: "status" },
                 `${t("Main could not finish this reply. Your message is saved.")}${message.errorMessage ? ` ${message.errorMessage}` : ""}`
@@ -28461,25 +28824,24 @@ function applyProduct(ctx) {
             ),
             renderCards(turnCards.byMessage.get(message.id))
           )),
-          !state.connection?.connected ? (0, import_react67.createElement)(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }) : null,
-          state.binding && !state.connection?.connected ? (0, import_react67.createElement)(ChatSecrets, { binding: state.binding, call: productCall }) : null,
+          !state.connection?.connected ? (0, import_react70.createElement)(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }) : null,
+          state.binding && !state.connection?.connected ? (0, import_react70.createElement)(ChatSecrets, { binding: state.binding, call: productCall }) : null,
           renderCards(turnCards.unplaced),
-          (0, import_react67.createElement)(MainEvidence),
-          stopping ? (0, import_react67.createElement)("p", { className: "bt-main-status", role: "status" }, t("Stopping this Main reply…")) : busy ? (0, import_react67.createElement)("p", { className: "bt-main-status", role: "status" }, t("Main is replying…")) : null,
-          (0, import_react67.createElement)("div", { ref: bottom })
+          (0, import_react70.createElement)(MainEvidence),
+          stopping ? (0, import_react70.createElement)("p", { className: "bt-main-status", role: "status" }, t("Stopping this Main reply…")) : busy ? (0, import_react70.createElement)("p", { className: "bt-main-status", role: "status" }, t("Main is replying…")) : null,
+          (0, import_react70.createElement)("div", { ref: bottom })
         )
       ),
-      (0, import_react67.createElement)(BoardSurface, { dock: true }),
       modelChoice,
       composer
     );
   }
-  function ObservationConversation({ onBack } = {}) {
+  function ObservationConversation() {
     const state = useView();
-    const [copyState, setCopyState] = (0, import_react67.useState)("idle");
-    const [detailCopyState, setDetailCopyState] = (0, import_react67.useState)("idle");
+    const [copyState, setCopyState] = (0, import_react70.useState)("idle");
+    const [detailCopyState, setDetailCopyState] = (0, import_react70.useState)("idle");
     const observation = state.observation;
-    const back = state.observationReturn === "router" && state.selectedObservation?.role === "router" ? { action: openRouterOverview, label: t("Back to Router") } : onBack ? { action: onBack, label: t("Back to Main") } : null;
+    const back = state.observationReturn === "router" && state.selectedObservation?.role === "router" ? { action: openRouterOverview, label: t("Back to Router") } : null;
     const openDetail = (detailId, append = false) => {
       if (state.binding && state.selectedObservation) {
         void loadObservationDetail(state.binding, state.selectedObservation, detailId, { append });
@@ -28505,81 +28867,73 @@ function applyProduct(ctx) {
         setDetailCopyState("failed");
       }
     };
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "section",
       { className: "bt-observation", "aria-label": t("Read-only work activity") },
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "header",
         { className: "bt-observation-header" },
-        back ? (0, import_react67.createElement)("button", { type: "button", className: "bt-soft", onClick: back.action }, back.label) : (0, import_react67.createElement)(Header),
-        (0, import_react67.createElement)(
+        back ? (0, import_react70.createElement)("button", { type: "button", className: "bt-soft", onClick: back.action }, back.label) : null,
+        state.selectedObservation ? (0, import_react70.createElement)(
           "div",
           { className: "bt-observation-heading" },
-          (0, import_react67.createElement)("span", { className: "bt-observation-role" }, roleName(observation?.role === "router" ? "router" : "worker")),
-          (0, import_react67.createElement)("strong", null, observation?.title ?? state.selectedObservation?.title ?? "")
-        ),
-        (0, import_react67.createElement)("span", { className: "bt-observation-readonly" }, t("Read-only")),
-        !state.connection?.connected ? (0, import_react67.createElement)("button", {
-          type: "button",
-          className: "bt-icon-btn",
-          title: t("Settings"),
-          "aria-label": t("Settings"),
-          "data-superagent-settings-trigger": "",
-          onClick: (event) => shellActions.openSettings("overview", { trigger: event.currentTarget })
-        }, (0, import_react67.createElement)(SlidersIcon)) : null
+          (0, import_react70.createElement)("span", { className: "bt-observation-role" }, roleName(observation?.role === "router" ? "router" : "worker")),
+          (0, import_react70.createElement)("strong", null, observation?.title ?? state.selectedObservation.title)
+        ) : (0, import_react70.createElement)("strong", null, t("Work activity")),
+        (0, import_react70.createElement)("span", { className: "bt-observation-readonly" }, t("Read-only"))
       ),
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-observation-body" },
-        (0, import_react67.createElement)(ActivityNavigation),
-        state.observationLoading && !observation ? (0, import_react67.createElement)("p", { role: "status", className: "bt-main-status" }, t("Loading history…")) : null,
-        state.observationError ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, state.observationError) : null,
-        observation ? (0, import_react67.createElement)(
+        (0, import_react70.createElement)(ActivityNavigation),
+        state.observationLoading && !observation ? (0, import_react70.createElement)("p", { role: "status", className: "bt-main-status" }, t("Loading history…")) : null,
+        state.observationError ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, state.observationError) : null,
+        observation ? (0, import_react70.createElement)(
           "div",
           { className: "bt-observation-content" },
-          (0, import_react67.createElement)(
+          (0, import_react70.createElement)(
             "div",
             { className: "bt-observation-summary" },
-            (0, import_react67.createElement)(
+            (0, import_react70.createElement)(
               "div",
               null,
-              (0, import_react67.createElement)(
+              (0, import_react70.createElement)(
                 "p",
                 { className: "bt-observation-status", role: "status" },
                 `${workStatusCopy(observation.status)}${observation.generation && !observation.current ? ` · ${t("Historical generation")}` : ""}`
               ),
-              (0, import_react67.createElement)("p", null, t(observation.summary)),
-              (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${t(observation.nextStep)}`)
+              (0, import_react70.createElement)("p", null, t(observation.summary)),
+              (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Next step")}: ${t(observation.nextStep)}`)
             ),
-            observation.historyStatus === "missing" ? (0, import_react67.createElement)(
+            observation.historyStatus === "missing" ? (0, import_react70.createElement)(
               "p",
               { className: "bt-main-error", role: "alert" },
               t("The Session history is missing. Durable work facts remain available.")
             ) : null,
-            observation.historyStatus === "not-started" ? (0, import_react67.createElement)(
+            observation.historyStatus === "not-started" ? (0, import_react70.createElement)(
               "p",
               { className: "bt-main-status", role: "status" },
               t("The assigned Session has not started.")
             ) : null,
-            (0, import_react67.createElement)(
+            (0, import_react70.createElement)(
               "div",
               { className: "bt-observation-actions" },
-              (0, import_react67.createElement)(
+              (0, import_react70.createElement)(
                 "button",
                 { type: "button", className: "bt-soft", onClick: copy },
                 copyState === "copied" ? t("Copied") : copyState === "failed" ? t("Copy failed") : t("Copy details")
               )
             )
           ),
-          (0, import_react67.createElement)("dl", { className: "bt-observation-facts" }, observation.facts.map((fact, index) => (0, import_react67.createElement)(
+          (0, import_react70.createElement)("dl", { className: "bt-observation-facts" }, observation.facts.map((fact, index) => (0, import_react70.createElement)(
             "div",
             { key: `${fact.label}:${index}` },
-            (0, import_react67.createElement)("dt", null, t(fact.label)),
-            (0, import_react67.createElement)(
+            (0, import_react70.createElement)("dt", null, t(fact.label)),
+            (0, import_react70.createElement)(
               "dd",
               null,
-              (0, import_react67.createElement)("span", null, t(fact.value)),
-              fact.detailId ? (0, import_react67.createElement)(
+              (0, import_react70.createElement)("span", null, t(fact.value)),
+              fact.detailId ? (0, import_react70.createElement)(
                 "button",
                 {
                   type: "button",
@@ -28590,20 +28944,20 @@ function applyProduct(ctx) {
               ) : null
             )
           ))),
-          state.observationDetail ? (0, import_react67.createElement)(
+          state.observationDetail ? (0, import_react70.createElement)(
             "section",
             { className: "bt-observation-detail", "aria-label": t("Full detail") },
-            (0, import_react67.createElement)(
+            (0, import_react70.createElement)(
               "div",
               { className: "bt-observation-detail-head" },
-              (0, import_react67.createElement)("h2", null, t(state.observationDetail.label)),
-              (0, import_react67.createElement)("span", null, `${state.observationDetail.bytes} ${t("bytes")}`)
+              (0, import_react70.createElement)("h2", null, t(state.observationDetail.label)),
+              (0, import_react70.createElement)("span", null, `${state.observationDetail.bytes} ${t("bytes")}`)
             ),
-            (0, import_react67.createElement)("pre", null, redactObservationText(state.observationDetail.text)),
-            (0, import_react67.createElement)(
+            (0, import_react70.createElement)("pre", null, redactObservationText(state.observationDetail.text)),
+            (0, import_react70.createElement)(
               "div",
               { className: "bt-observation-detail-actions" },
-              state.observationDetail.hasMore ? (0, import_react67.createElement)(
+              state.observationDetail.hasMore ? (0, import_react70.createElement)(
                 "button",
                 {
                   type: "button",
@@ -28613,19 +28967,19 @@ function applyProduct(ctx) {
                 },
                 state.observationDetailLoading ? t("Loading…") : t("Load more detail")
               ) : null,
-              (0, import_react67.createElement)(
+              (0, import_react70.createElement)(
                 "button",
                 { type: "button", className: "bt-soft", onClick: copyDetail },
                 detailCopyState === "copied" ? t("Copied") : detailCopyState === "failed" ? t("Copy failed") : t("Copy loaded detail")
               )
             ),
-            state.observationDetailError ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, state.observationDetailError) : null
+            state.observationDetailError ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, state.observationDetailError) : null
           ) : null,
-          observation.generations.length > 1 ? (0, import_react67.createElement)(
+          observation.generations.length > 1 ? (0, import_react70.createElement)(
             "section",
             { className: "bt-observation-generations", "aria-label": t("Assignment generations") },
-            (0, import_react67.createElement)("h2", null, t("Assignment generations")),
-            observation.generations.map((generation) => (0, import_react67.createElement)(
+            (0, import_react70.createElement)("h2", null, t("Assignment generations")),
+            observation.generations.map((generation) => (0, import_react70.createElement)(
               "button",
               {
                 key: generation.assignmentId,
@@ -28645,36 +28999,36 @@ function applyProduct(ctx) {
                   void loadObservation(state.binding, state.selectedObservation, { reset: true });
                 }
               },
-              (0, import_react67.createElement)("span", null, generation.generation),
-              (0, import_react67.createElement)(
+              (0, import_react70.createElement)("span", null, generation.generation),
+              (0, import_react70.createElement)(
                 "span",
                 null,
                 `${generation.configurationRevision ? `${t("Configuration")} v${generation.configurationRevision} · ` : ""}${generation.current ? t("Current generation") : t("Historical generation")}`
               ),
-              (0, import_react67.createElement)("span", null, workStatusCopy(generation.state))
+              (0, import_react70.createElement)("span", null, workStatusCopy(generation.state))
             ))
           ) : null,
-          (0, import_react67.createElement)(
+          (0, import_react70.createElement)(
             "section",
             { className: "bt-observation-history", "aria-label": t("Observation history") },
-            (0, import_react67.createElement)("h2", null, t("Observation history")),
-            observation.events.length ? observation.events.map((event) => (0, import_react67.createElement)(
+            (0, import_react70.createElement)("h2", null, t("Observation history")),
+            observation.events.length ? observation.events.map((event) => (0, import_react70.createElement)(
               "article",
               { key: event.seq, className: "bt-observation-event" },
-              (0, import_react67.createElement)(
+              (0, import_react70.createElement)(
                 "div",
                 { className: "bt-observation-event-head" },
-                (0, import_react67.createElement)("span", null, event.kind === "user-message" ? t("Input") : event.kind === "assistant-message" ? t("Response") : event.kind === "tool-call" ? t("Tool call") : event.kind === "tool-result" ? t("Tool result") : t("Turn")),
-                (0, import_react67.createElement)("time", null, event.time ? new Date(event.time).toLocaleTimeString() : "")
+                (0, import_react70.createElement)("span", null, event.kind === "user-message" ? t("Input") : event.kind === "assistant-message" ? t("Response") : event.kind === "tool-call" ? t("Tool call") : event.kind === "tool-result" ? t("Tool result") : t("Turn")),
+                (0, import_react70.createElement)("time", null, event.time ? new Date(event.time).toLocaleTimeString() : "")
               ),
-              (0, import_react67.createElement)("p", null, event.kind === "tool-call" ? t("Called {tool}.", { tool: event.tool ?? "tool" }) : event.kind === "tool-result" ? t(event.isError ? "Tool call failed." : "Tool call completed.") : event.kind === "turn" && event.reason ? t("Turn ended: {reason}.", { reason: event.reason }) : redactObservationText(event.text)),
-              event.detail ? (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, redactObservationText(event.detail)) : null,
-              event.thinking ? (0, import_react67.createElement)(
+              (0, import_react70.createElement)("p", null, event.kind === "tool-call" ? t("Called {tool}.", { tool: event.tool ?? "tool" }) : event.kind === "tool-result" ? t(event.isError ? "Tool call failed." : "Tool call completed.") : event.kind === "turn" && event.reason ? t("Turn ended: {reason}.", { reason: event.reason }) : redactObservationText(event.text)),
+              event.detail ? (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, redactObservationText(event.detail)) : null,
+              event.thinking ? (0, import_react70.createElement)(
                 "details",
                 { className: "bt-observation-thinking" },
-                (0, import_react67.createElement)("summary", null, t("Thinking process")),
-                (0, import_react67.createElement)("div", { className: "bt-think-text" }, redactObservationText(event.thinking)),
-                event.thinkingDetailId ? (0, import_react67.createElement)(
+                (0, import_react70.createElement)("summary", null, t("Thinking process")),
+                (0, import_react70.createElement)("div", { className: "bt-think-text" }, redactObservationText(event.thinking)),
+                event.thinkingDetailId ? (0, import_react70.createElement)(
                   "button",
                   {
                     type: "button",
@@ -28684,7 +29038,7 @@ function applyProduct(ctx) {
                   `${t("View full detail")} · ${event.thinkingBytes} ${t("bytes")}`
                 ) : null
               ) : null,
-              event.detailId ? (0, import_react67.createElement)(
+              event.detailId ? (0, import_react70.createElement)(
                 "button",
                 {
                   type: "button",
@@ -28693,9 +29047,9 @@ function applyProduct(ctx) {
                 },
                 `${t("View full detail")}${event.detailBytes ? ` · ${event.detailBytes} ${t("bytes")}` : ""}`
               ) : null,
-              event.argumentKeys?.length ? (0, import_react67.createElement)("p", { className: "bt-main-work-detail" }, `${t("Arguments")}: ${event.argumentKeys.join(", ")}`) : null
-            )) : (0, import_react67.createElement)("p", { className: "bt-main-status" }, observation.historyStatus === "missing" ? t("The Session history is missing. Durable work facts remain available.") : observation.historyStatus === "not-started" ? t("The assigned Session has not started.") : t("No execution history has been recorded yet.")),
-            observation.hasMore ? (0, import_react67.createElement)("button", { type: "button", className: "bt-soft bt-observation-more", onClick: () => {
+              event.argumentKeys?.length ? (0, import_react70.createElement)("p", { className: "bt-main-work-detail" }, `${t("Arguments")}: ${event.argumentKeys.join(", ")}`) : null
+            )) : (0, import_react70.createElement)("p", { className: "bt-main-status" }, observation.historyStatus === "missing" ? t("The Session history is missing. Durable work facts remain available.") : observation.historyStatus === "not-started" ? t("The assigned Session has not started.") : t("No execution history has been recorded yet.")),
+            observation.hasMore ? (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-observation-more", onClick: () => {
               if (state.binding && state.selectedObservation) void loadObservation(state.binding, state.selectedObservation, { older: true });
             } }, t("Load more history")) : null
           )
@@ -28705,9 +29059,9 @@ function applyProduct(ctx) {
   }
   function ActivityNavigation() {
     const state = useView();
-    const [search, setSearch] = (0, import_react67.useState)(state.observationQuery);
-    const timer = (0, import_react67.useRef)(null);
-    (0, import_react67.useEffect)(() => () => clearTimeout(timer.current), []);
+    const [search, setSearch] = (0, import_react70.useState)(state.observationQuery);
+    const timer = (0, import_react70.useRef)(null);
+    (0, import_react70.useEffect)(() => () => clearTimeout(timer.current), []);
     const changeSearch = (value) => {
       setSearch(value);
       clearTimeout(timer.current);
@@ -28717,14 +29071,14 @@ function applyProduct(ctx) {
         void loadObservations(state.binding, { reset: true });
       }, 180);
     };
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "nav",
       { className: "bt-main-nav", "aria-label": t("Work activity") },
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-observation-search" },
-        (0, import_react67.createElement)("label", { htmlFor: "work-observation-search" }, t("Find activity")),
-        (0, import_react67.createElement)("input", {
+        (0, import_react70.createElement)("label", { htmlFor: "work-observation-search" }, t("Find activity")),
+        (0, import_react70.createElement)("input", {
           id: "work-observation-search",
           type: "search",
           value: search,
@@ -28732,13 +29086,13 @@ function applyProduct(ctx) {
           onChange: (event) => changeSearch(event.currentTarget.value)
         })
       ),
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-observation-nav-head" },
-        (0, import_react67.createElement)("span", null, t("Work activity")),
-        (0, import_react67.createElement)("span", null, t("Read-only"))
+        (0, import_react70.createElement)("span", null, t("Work activity")),
+        (0, import_react70.createElement)("span", null, t("Read-only"))
       ),
-      state.observations.length ? state.observations.map((item) => (0, import_react67.createElement)(
+      state.observations.length ? state.observations.map((item) => (0, import_react70.createElement)(
         "button",
         {
           key: item.id,
@@ -28747,11 +29101,11 @@ function applyProduct(ctx) {
           "aria-current": state.route === "observe" && state.selectedObservation?.id === item.id ? "page" : void 0,
           onClick: () => openObservation(item)
         },
-        (0, import_react67.createElement)("span", { className: "bt-observation-role" }, roleName(item.role === "router" ? "router" : "worker")),
-        (0, import_react67.createElement)("span", { className: "bt-observation-nav-copy" }, (0, import_react67.createElement)("strong", null, item.title), (0, import_react67.createElement)("span", null, workStatusCopy(item.status)))
-      )) : (0, import_react67.createElement)("p", { className: "bt-observation-empty" }, t("No Router or Worker activity yet.")),
-      state.activityError ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, state.activityError) : null,
-      state.observationCursor ? (0, import_react67.createElement)(
+        (0, import_react70.createElement)("span", { className: "bt-observation-role" }, roleName(item.role === "router" ? "router" : "worker")),
+        (0, import_react70.createElement)("span", { className: "bt-observation-nav-copy" }, (0, import_react70.createElement)("strong", null, item.title), (0, import_react70.createElement)("span", null, workStatusCopy(item.status)))
+      )) : (0, import_react70.createElement)("p", { className: "bt-observation-empty" }, t("No Router or Worker activity yet.")),
+      state.activityError ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, state.activityError) : null,
+      state.observationCursor ? (0, import_react70.createElement)(
         "button",
         {
           type: "button",
@@ -28766,15 +29120,15 @@ function applyProduct(ctx) {
     );
   }
   function ClientSettings({ binding }) {
-    const [clients, setClients] = (0, import_react67.useState)([]);
-    const [label, setLabel] = (0, import_react67.useState)("");
-    const [readOnly, setReadOnly] = (0, import_react67.useState)(false);
-    const [issued, setIssued] = (0, import_react67.useState)(null);
-    const [busy, setBusy] = (0, import_react67.useState)(false);
-    const [error, setError] = (0, import_react67.useState)(null);
-    const pending = (0, import_react67.useRef)(null);
+    const [clients, setClients] = (0, import_react70.useState)([]);
+    const [label, setLabel] = (0, import_react70.useState)("");
+    const [readOnly, setReadOnly] = (0, import_react70.useState)(false);
+    const [issued, setIssued] = (0, import_react70.useState)(null);
+    const [busy, setBusy] = (0, import_react70.useState)(false);
+    const [error, setError] = (0, import_react70.useState)(null);
+    const pending = (0, import_react70.useRef)(null);
     const load = async () => setClients(await productCall("clients-list", { instanceId: binding.instanceId }));
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       void load().catch((failure) => setError(failure.message));
     }, [binding.instanceId]);
     const enroll = async (event) => {
@@ -28824,16 +29178,16 @@ function applyProduct(ctx) {
         setBusy(false);
       }
     };
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       SectionCard,
       { title: t("Authorized clients") },
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "form",
         { className: "bt-main-client-form", onSubmit: (event) => {
           void enroll(event);
         } },
-        (0, import_react67.createElement)("label", { htmlFor: "client-label" }, t("Client name")),
-        (0, import_react67.createElement)("input", {
+        (0, import_react70.createElement)("label", { htmlFor: "client-label" }, t("Client name")),
+        (0, import_react70.createElement)("input", {
           id: "client-label",
           className: "bt-bs-input",
           value: label,
@@ -28841,8 +29195,8 @@ function applyProduct(ctx) {
           required: true,
           onChange: (event) => setLabel(event.currentTarget.value)
         }),
-        (0, import_react67.createElement)("label", { htmlFor: "client-scope" }, t("Client access")),
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)("label", { htmlFor: "client-scope" }, t("Client access")),
+        (0, import_react70.createElement)(
           "select",
           {
             id: "client-scope",
@@ -28850,32 +29204,32 @@ function applyProduct(ctx) {
             value: readOnly ? "read" : "command",
             onChange: (event) => setReadOnly(event.currentTarget.value === "read")
           },
-          (0, import_react67.createElement)("option", { value: "command" }, t("Read and command")),
-          (0, import_react67.createElement)("option", { value: "read" }, t("Read-only"))
+          (0, import_react70.createElement)("option", { value: "command" }, t("Read and command")),
+          (0, import_react70.createElement)("option", { value: "read" }, t("Read-only"))
         ),
-        (0, import_react67.createElement)("button", { type: "submit", className: "bt-soft", disabled: busy || !label.trim() }, t("Issue credential"))
+        (0, import_react70.createElement)("button", { type: "submit", className: "bt-soft", disabled: busy || !label.trim() }, t("Issue credential"))
       ),
-      issued ? (0, import_react67.createElement)(
+      issued ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-client-issued", role: "status" },
-        (0, import_react67.createElement)("p", null, t("This credential is shown once. Transfer it to the desktop client securely.")),
-        (0, import_react67.createElement)("input", { type: "password", readOnly: true, value: issued, "aria-label": t("Issued client credential") }),
-        (0, import_react67.createElement)("button", { type: "button", className: "bt-soft", onClick: () => {
+        (0, import_react70.createElement)("p", null, t("This credential is shown once. Transfer it to the desktop client securely.")),
+        (0, import_react70.createElement)("input", { type: "password", readOnly: true, value: issued, "aria-label": t("Issued client credential") }),
+        (0, import_react70.createElement)("button", { type: "button", className: "bt-soft", onClick: () => {
           void navigator.clipboard.writeText(issued).catch(() => setError(t("Could not copy the credential.")));
         } }, t("Copy credential"))
       ) : null,
-      error ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
-      clients.map((client) => (0, import_react67.createElement)(
+      error ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
+      clients.map((client) => (0, import_react70.createElement)(
         "div",
         { key: client.id, className: "bt-main-client-row" },
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           "div",
           null,
-          (0, import_react67.createElement)("strong", null, client.label),
-          (0, import_react67.createElement)("span", null, client.id),
-          (0, import_react67.createElement)("span", null, client.revokedAt ? t("Revoked") : client.grants[0]?.capabilities.includes("command") ? t("Read and command") : t("Read-only"))
+          (0, import_react70.createElement)("strong", null, client.label),
+          (0, import_react70.createElement)("span", null, client.id),
+          (0, import_react70.createElement)("span", null, client.revokedAt ? t("Revoked") : client.grants[0]?.capabilities.includes("command") ? t("Read and command") : t("Read-only"))
         ),
-        client.revokedAt ? null : (0, import_react67.createElement)("button", {
+        client.revokedAt ? null : (0, import_react70.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
@@ -28888,26 +29242,26 @@ function applyProduct(ctx) {
   }
   function SettingsDialog2({ binding, onClose, onModelReady, open, initialPage, renderSlot, returnFocus }) {
     const viewState = useView();
-    const [snapshot, setSnapshot] = (0, import_react67.useState)(null);
-    const [draft, setDraft] = (0, import_react67.useState)(null);
-    const [base, setBase] = (0, import_react67.useState)(null);
-    const [baseRevision, setBaseRevision] = (0, import_react67.useState)(null);
-    const [efforts, setEfforts] = (0, import_react67.useState)({});
-    const [error, setError] = (0, import_react67.useState)(null);
-    const [notice, setNotice] = (0, import_react67.useState)(null);
-    const [conflict, setConflict] = (0, import_react67.useState)(false);
-    const [loading, setLoading] = (0, import_react67.useState)(true);
-    const [saving, setSaving] = (0, import_react67.useState)(false);
-    const [refreshFailed, setRefreshFailed] = (0, import_react67.useState)(false);
-    const mainModelField = (0, import_react67.useRef)(null);
-    const rebaseFocus = (0, import_react67.useRef)(false);
-    const rolesRetry = (0, import_react67.useRef)(null);
-    const guideLanding = (0, import_react67.useRef)(Boolean(onModelReady));
-    const guideRoles = (0, import_react67.useRef)(Boolean(onModelReady));
-    const draftRef = (0, import_react67.useRef)(draft);
-    const draftVersion = (0, import_react67.useRef)(0);
-    const savingRef = (0, import_react67.useRef)(false);
-    const loadRequest = (0, import_react67.useRef)(0);
+    const [snapshot, setSnapshot] = (0, import_react70.useState)(null);
+    const [draft, setDraft] = (0, import_react70.useState)(null);
+    const [base, setBase] = (0, import_react70.useState)(null);
+    const [baseRevision, setBaseRevision] = (0, import_react70.useState)(null);
+    const [efforts, setEfforts] = (0, import_react70.useState)({});
+    const [error, setError] = (0, import_react70.useState)(null);
+    const [notice, setNotice] = (0, import_react70.useState)(null);
+    const [conflict, setConflict] = (0, import_react70.useState)(false);
+    const [loading, setLoading] = (0, import_react70.useState)(true);
+    const [saving, setSaving] = (0, import_react70.useState)(false);
+    const [refreshFailed, setRefreshFailed] = (0, import_react70.useState)(false);
+    const mainModelField = (0, import_react70.useRef)(null);
+    const rebaseFocus = (0, import_react70.useRef)(false);
+    const rolesRetry = (0, import_react70.useRef)(null);
+    const guideLanding = (0, import_react70.useRef)(Boolean(onModelReady));
+    const guideRoles = (0, import_react70.useRef)(Boolean(onModelReady));
+    const draftRef = (0, import_react70.useRef)(draft);
+    const draftVersion = (0, import_react70.useRef)(0);
+    const savingRef = (0, import_react70.useRef)(false);
+    const loadRequest = (0, import_react70.useRef)(0);
     const clone = (value) => JSON.parse(JSON.stringify(value));
     const roleRows = ROLE_IDS.map((id) => [id, roleName(id)]);
     const refOf2 = (model) => `${model.provider}/${model.model}`;
@@ -28949,16 +29303,16 @@ function applyProduct(ctx) {
         if (request === loadRequest.current) setLoading(false);
       }
     };
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       void load();
     }, [binding.instanceId]);
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       if (open && guideLanding.current && mainModelField.current) {
         guideLanding.current = false;
         mainModelField.current.focus();
       }
     }, [open, loading, draft]);
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       if (!saving && rebaseFocus.current) {
         rebaseFocus.current = false;
         if (open) mainModelField.current?.focus();
@@ -29113,7 +29467,7 @@ function applyProduct(ctx) {
     const models = snapshot?.providers.flatMap((provider) => provider.models) ?? [];
     const viewWork = ({ ticketIds = [], workBriefId } = {}) => {
       onClose();
-      view.set((current) => ({ ...current, route: "main" }));
+      shellActions.openMain();
       void refreshMain(binding).then(() => {
         requestAnimationFrame(() => {
           const cards = [...document.querySelectorAll("[data-ticket-id], [data-work-brief-id]")];
@@ -29124,11 +29478,11 @@ function applyProduct(ctx) {
         });
       });
     };
-    const loadingSettings = loading ? (0, import_react67.createElement)(SettingsSectionState, { status: "loading" }) : (0, import_react67.createElement)(
-      import_react67.Fragment,
+    const loadingSettings = loading ? (0, import_react70.createElement)(SettingsSectionState, { status: "loading" }) : (0, import_react70.createElement)(
+      import_react70.Fragment,
       null,
-      (0, import_react67.createElement)(SettingsSectionState, { status: "error", message: error }),
-      (0, import_react67.createElement)("button", { type: "button", className: "bt-soft", onClick: () => {
+      (0, import_react70.createElement)(SettingsSectionState, { status: "error", message: error }),
+      (0, import_react70.createElement)("button", { type: "button", className: "bt-soft", onClick: () => {
         void load();
       } }, t("Retry"))
     );
@@ -29147,16 +29501,16 @@ function applyProduct(ctx) {
       setNotice(null);
       setRefreshFailed(false);
     };
-    const roles2 = (close) => draft && !loading ? (0, import_react67.createElement)(
-      import_react67.Fragment,
+    const roles2 = (close) => draft && !loading ? (0, import_react70.createElement)(
+      import_react70.Fragment,
       null,
-      error ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
-      viewState.directoryError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, viewState.directoryError) : null,
-      conflict ? (0, import_react67.createElement)(
+      error ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
+      viewState.directoryError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, viewState.directoryError) : null,
+      conflict ? (0, import_react70.createElement)(
         "div",
         { className: "bt-main-settings-conflict", role: "status" },
-        (0, import_react67.createElement)("p", null, t("Settings changed elsewhere. Merge your edits into the latest version, then review and save.")),
-        (0, import_react67.createElement)("button", {
+        (0, import_react70.createElement)("p", null, t("Settings changed elsewhere. Merge your edits into the latest version, then review and save.")),
+        (0, import_react70.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm",
           "aria-disabled": saving,
@@ -29165,12 +29519,12 @@ function applyProduct(ctx) {
           }
         }, t("Merge my edits"))
       ) : null,
-      notice ? (0, import_react67.createElement)("p", { className: "bt-main-status", role: "status" }, notice) : null,
-      refreshFailed ? (0, import_react67.createElement)(
+      notice ? (0, import_react70.createElement)("p", { className: "bt-main-status", role: "status" }, notice) : null,
+      refreshFailed ? (0, import_react70.createElement)(
         "div",
         null,
-        (0, import_react67.createElement)("p", { className: "bt-main-status", role: "status" }, t("Configuration saved. Could not refresh model settings.")),
-        (0, import_react67.createElement)("button", {
+        (0, import_react70.createElement)("p", { className: "bt-main-status", role: "status" }, t("Configuration saved. Could not refresh model settings.")),
+        (0, import_react70.createElement)("button", {
           type: "button",
           className: "bt-soft",
           ref: rolesRetry,
@@ -29180,11 +29534,11 @@ function applyProduct(ctx) {
           }
         }, t("Retry"))
       ) : null,
-      models.length === 0 ? (0, import_react67.createElement)(
+      models.length === 0 ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-health-warning", role: "alert" },
         t("No models are available. Configure a provider in DSH settings, then reopen this panel to select the role models.")
-      ) : rolesNeedingModels({ roles: draft, providers: snapshot.providers }).length ? (0, import_react67.createElement)(
+      ) : rolesNeedingModels({ roles: draft, providers: snapshot.providers }).length ? (0, import_react70.createElement)(
         "p",
         { className: "bt-main-health-warning", role: "alert" },
         t("Select an available model for each role before saving.")
@@ -29194,13 +29548,13 @@ function applyProduct(ctx) {
         if (!profile) return null;
         const ref = refOf2(profile.model);
         const reasoning = efforts[ref];
-        return (0, import_react67.createElement)(
+        return (0, import_react70.createElement)(
           SectionCard,
           { key: role, title: label },
-          (0, import_react67.createElement)(
+          (0, import_react70.createElement)(
             Row,
             { label: t("Model"), hint: t("The provider and model this role uses. New turns use the saved version.") },
-            (0, import_react67.createElement)(
+            (0, import_react70.createElement)(
               "select",
               {
                 className: "bt-select bt-main-settings-select",
@@ -29212,18 +29566,18 @@ function applyProduct(ctx) {
                   void updateModel(role, event.target.value);
                 }
               },
-              !models.some((model) => model.ref === ref) ? (0, import_react67.createElement)("option", { value: ref }, ref) : null,
-              snapshot.providers.map((provider) => (0, import_react67.createElement)(
+              !models.some((model) => model.ref === ref) ? (0, import_react70.createElement)("option", { value: ref }, ref) : null,
+              snapshot.providers.map((provider) => (0, import_react70.createElement)(
                 "optgroup",
                 { key: provider.id, label: provider.name },
-                provider.models.map((model) => (0, import_react67.createElement)("option", { key: model.ref, value: model.ref }, model.name))
+                provider.models.map((model) => (0, import_react70.createElement)("option", { key: model.ref, value: model.ref }, model.name))
               ))
             )
           ),
-          reasoning?.efforts?.length ? (0, import_react67.createElement)(
+          reasoning?.efforts?.length ? (0, import_react70.createElement)(
             Row,
             { label: t("Thinking effort"), hint: t("Adjust how much effort this role spends on reasoning.") },
-            (0, import_react67.createElement)(
+            (0, import_react70.createElement)(
               "select",
               {
                 className: "bt-select bt-main-settings-select",
@@ -29232,11 +29586,11 @@ function applyProduct(ctx) {
                 disabled: saving,
                 onChange: (event) => updateEffort(role, event.target.value)
               },
-              (0, import_react67.createElement)("option", { value: "" }, t("Provider default")),
-              reasoning.efforts.map((effort) => (0, import_react67.createElement)("option", { key: effort.id, value: effort.id }, effort.name))
+              (0, import_react70.createElement)("option", { value: "" }, t("Provider default")),
+              reasoning.efforts.map((effort) => (0, import_react70.createElement)("option", { key: effort.id, value: effort.id }, effort.name))
             )
           ) : null,
-          (0, import_react67.createElement)(RoleInstructions, {
+          (0, import_react70.createElement)(RoleInstructions, {
             role,
             label,
             value: profile.instructions,
@@ -29245,19 +29599,19 @@ function applyProduct(ctx) {
             disabled: saving,
             onChange: (instructions) => updateRole(role, { instructions })
           }),
-          (0, import_react67.createElement)(
+          (0, import_react70.createElement)(
             Row,
             { label: t("Profile"), hint: `${profile.name} · ${profile.skills.length ? t("Skills: {skills}", { skills: profile.skills.join(", ") }) : t("No reserved skills")}` },
-            (0, import_react67.createElement)("span", { className: "bt-main-settings-route" }, ref)
+            (0, import_react70.createElement)("span", { className: "bt-main-settings-route" }, ref)
           )
         );
       }),
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         "div",
         { className: "bt-actions bt-main-settings-save" },
-        rolesDirty ? (0, import_react67.createElement)("span", { role: "status" }, t("Unsaved role changes")) : null,
-        (0, import_react67.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: close }, t("Cancel")),
-        (0, import_react67.createElement)(
+        rolesDirty ? (0, import_react70.createElement)("span", { role: "status" }, t("Unsaved role changes")) : null,
+        (0, import_react70.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: close }, t("Cancel")),
+        (0, import_react70.createElement)(
           "button",
           { type: "button", className: "bt-send bt-soft bt-soft-sm", disabled: saving, onClick: () => {
             void save();
@@ -29265,21 +29619,21 @@ function applyProduct(ctx) {
           saving ? t("Saving…") : t("Save configuration")
         )
       ),
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)(
         SectionCard,
         { title: t("Recent configuration uses") },
-        snapshot.uses.length ? snapshot.uses.slice(0, 20).map((use) => (0, import_react67.createElement)(
+        snapshot.uses.length ? snapshot.uses.slice(0, 20).map((use) => (0, import_react70.createElement)(
           "div",
           { key: use.id, className: "bt-main-settings-use" },
-          (0, import_react67.createElement)("span", { className: "bt-observation-role" }, roleName(use.role)),
-          (0, import_react67.createElement)("span", null, `${t("Configuration")} v${use.revision}`),
-          (0, import_react67.createElement)("span", null, refOf2(use[use.role] ?? use.worker ?? use.router)),
-          (0, import_react67.createElement)("span", { className: "bt-main-settings-use-session", title: use.sessionId }, use.sessionId),
-          (0, import_react67.createElement)("time", null, new Date(use.createdAt).toLocaleString())
-        )) : (0, import_react67.createElement)("p", { className: "bt-main-status" }, t("No role turn has recorded a configuration version yet."))
+          (0, import_react70.createElement)("span", { className: "bt-observation-role" }, roleName(use.role)),
+          (0, import_react70.createElement)("span", null, `${t("Configuration")} v${use.revision}`),
+          (0, import_react70.createElement)("span", null, refOf2(use[use.role] ?? use.worker ?? use.router)),
+          (0, import_react70.createElement)("span", { className: "bt-main-settings-use-session", title: use.sessionId }, use.sessionId),
+          (0, import_react70.createElement)("time", null, new Date(use.createdAt).toLocaleString())
+        )) : (0, import_react70.createElement)("p", { className: "bt-main-status" }, t("No role turn has recorded a configuration version yet."))
       )
     ) : loadingSettings;
-    const providers = (0, import_react67.createElement)(ProviderSettingsPage, {
+    const providers = (0, import_react70.createElement)(ProviderSettingsPage, {
       instanceId: binding.instanceId,
       roleRevision: snapshot?.revision,
       call: productCall,
@@ -29298,22 +29652,22 @@ function applyProduct(ctx) {
         view.set((current) => ({ ...current, directoryBusy: false }));
       }
     };
-    const directorySettings = (0, import_react67.createElement)(
-      import_react67.Fragment,
+    const directorySettings = (0, import_react70.createElement)(
+      import_react70.Fragment,
       null,
-      viewState.directoryError ? (0, import_react67.createElement)("p", { className: "bt-main-error", role: "alert" }, viewState.directoryError) : null,
-      viewState.directoryOptions ? (0, import_react67.createElement)(
+      viewState.directoryError ? (0, import_react70.createElement)("p", { className: "bt-main-error", role: "alert" }, viewState.directoryError) : null,
+      viewState.directoryOptions ? (0, import_react70.createElement)(
         SectionCard,
         { title: t("Work directories") },
-        viewState.directoryOptions.default?.unavailable ? (0, import_react67.createElement)(
+        viewState.directoryOptions.default?.unavailable ? (0, import_react70.createElement)(
           "p",
           { role: "alert", className: "bt-main-error" },
           t("The saved work directory is unavailable. Choose another directory.")
         ) : null,
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           Row,
           { label: t("Default work folder"), hint: t("Choose a folder for new work. You can override it for one request.") },
-          (0, import_react67.createElement)(FolderMenu, {
+          (0, import_react70.createElement)(FolderMenu, {
             value: workDirectoryRoot(viewState.directoryOptions.default),
             team: true,
             label: t("Default work folder"),
@@ -29323,13 +29677,13 @@ function applyProduct(ctx) {
             disabled: viewState.directoryBusy
           })
         )
-      ) : viewState.directoryError ? (0, import_react67.createElement)("button", {
+      ) : viewState.directoryError ? (0, import_react70.createElement)("button", {
         type: "button",
         className: "bt-soft",
         disabled: viewState.directoryBusy,
         onClick: retryDirectories
-      }, t("Retry")) : (0, import_react67.createElement)(SettingsSectionState, { status: "loading" }),
-      !viewState.connection?.connected && viewState.directoryOptions ? (0, import_react67.createElement)(ProductWorkspacesSettings, {
+      }, t("Retry")) : (0, import_react70.createElement)(SettingsSectionState, { status: "loading" }),
+      !viewState.connection?.connected && viewState.directoryOptions ? (0, import_react70.createElement)(ProductWorkspacesSettings, {
         ...pageProps,
         directories: viewState.directoryOptions.directories,
         defaultDirectory: viewState.directoryOptions.default
@@ -29337,67 +29691,67 @@ function applyProduct(ctx) {
     );
     const pages2 = {
       general: directorySettings,
-      appearance: (0, import_react67.createElement)(AppearanceSettings, { ctx }),
+      appearance: (0, import_react70.createElement)(AppearanceSettings, { ctx }),
       providers,
-      "built-in-plugins": (0, import_react67.createElement)(BuiltinPluginSettings, pageProps),
-      execution: (0, import_react67.createElement)(ProductExecutionSettings, { ...pageProps, onChanged: () => {
+      "built-in-plugins": (0, import_react70.createElement)(BuiltinPluginSettings, pageProps),
+      execution: (0, import_react70.createElement)(ProductExecutionSettings, { ...pageProps, onChanged: () => {
         void loadDirectories(binding);
       } }),
-      calendar: (0, import_react67.createElement)(ProductScheduleSettings, { ...pageProps, works: viewState.works, onViewWork: viewWork }),
-      "scheduled-tasks": (0, import_react67.createElement)(ProductScheduleSettings, { ...pageProps, onViewWork: viewWork, taskMode: true }),
-      preparations: (0, import_react67.createElement)(ProductProactiveSettings, pageProps),
-      presets: snapshot ? (0, import_react67.createElement)(ProductPresetSettings, {
+      calendar: (0, import_react70.createElement)(ProductScheduleSettings, { ...pageProps, works: viewState.works, onViewWork: viewWork }),
+      "scheduled-tasks": (0, import_react70.createElement)(ProductScheduleSettings, { ...pageProps, onViewWork: viewWork, taskMode: true }),
+      preparations: (0, import_react70.createElement)(ProductProactiveSettings, pageProps),
+      presets: snapshot ? (0, import_react70.createElement)(ProductPresetSettings, {
         ...pageProps,
         settingsRevision: snapshot.revision,
         roleSettings: snapshot,
         onApplied: refreshAfterPreset,
         onReload: refreshAfterPreset
       }) : loadingSettings,
-      memory: (0, import_react67.createElement)(ProductMemorySettings, {
+      memory: (0, import_react70.createElement)(ProductMemorySettings, {
         ...pageProps,
         key: binding.instanceId,
         works: viewState.works,
         conversations: viewState.conversations,
         readOnly: Boolean(viewState.connection?.connected)
       }),
-      "browser-resources": (0, import_react67.createElement)(ProductBrowserSettings, {
+      "browser-resources": (0, import_react70.createElement)(ProductBrowserSettings, {
         ...pageProps,
         works: viewState.works,
         directoryOptions: viewState.directoryOptions,
         browserBridge: globalThis.dsSuperagentApp?.browser
       }),
-      "browser-plugin": (0, import_react67.createElement)(ProductBrowserPluginSettings, pageProps),
-      supervision: (0, import_react67.createElement)(ProductSupervisionSettings, pageProps),
-      "credential-resources": (0, import_react67.createElement)(ProductCredentialSettings, { ...pageProps, credentialImportBridge: globalThis.dsSuperagentApp?.browser?.credentialImport }),
-      "chat-secrets": (0, import_react67.createElement)(ChatSecrets, { ...pageProps, settings: true }),
-      connectors: (0, import_react67.createElement)(ConnectorSettings, pageProps),
-      im: (0, import_react67.createElement)(ProductImSettings, pageProps),
-      phone: (0, import_react67.createElement)(ProductPhoneSettings, pageProps),
-      computer: (0, import_react67.createElement)(ProductComputerSettings, pageProps),
-      capabilities: (0, import_react67.createElement)(import_react67.Fragment, null, (0, import_react67.createElement)(CapabilitySettings, {
+      "browser-plugin": (0, import_react70.createElement)(ProductBrowserPluginSettings, pageProps),
+      supervision: (0, import_react70.createElement)(ProductSupervisionSettings, pageProps),
+      "credential-resources": (0, import_react70.createElement)(ProductCredentialSettings, { ...pageProps, credentialImportBridge: globalThis.dsSuperagentApp?.browser?.credentialImport }),
+      "chat-secrets": (0, import_react70.createElement)(ChatSecrets, { ...pageProps, settings: true }),
+      connectors: (0, import_react70.createElement)(ConnectorSettings, pageProps),
+      im: (0, import_react70.createElement)(ProductImSettings, pageProps),
+      phone: (0, import_react70.createElement)(ProductPhoneSettings, pageProps),
+      computer: (0, import_react70.createElement)(ProductComputerSettings, pageProps),
+      capabilities: (0, import_react70.createElement)(import_react70.Fragment, null, (0, import_react70.createElement)(CapabilitySettings, {
         ...pageProps,
         works: viewState.boardItems,
         environments: viewState.directoryOptions?.execution?.environments
-      }), (0, import_react67.createElement)(ProductMcpSettings, pageProps)),
-      "remote-clients": (0, import_react67.createElement)(ClientSettings, { binding })
+      }), (0, import_react70.createElement)(ProductMcpSettings, pageProps)),
+      "remote-clients": (0, import_react70.createElement)(ClientSettings, { binding })
     };
     if (!viewState.connection?.connected) {
-      pages2["auxiliary-models"] = (0, import_react67.createElement)(AuxiliaryModelSettings, pageProps);
+      pages2["auxiliary-models"] = (0, import_react70.createElement)(AuxiliaryModelSettings, pageProps);
       pages2.workspaces = directorySettings;
-      pages2["operation-policy"] = (0, import_react67.createElement)(OperationPolicySettings, pageProps);
-      pages2["usage-budgets"] = (0, import_react67.createElement)(UsageBudgetSettings, pageProps);
-      pages2["execution-pauses"] = (0, import_react67.createElement)(ExecutionPauseSettings, pageProps);
-      pages2["source-classification"] = (0, import_react67.createElement)(SourceClassificationSettings, pageProps);
+      pages2["operation-policy"] = (0, import_react70.createElement)(OperationPolicySettings, pageProps);
+      pages2["usage-budgets"] = (0, import_react70.createElement)(UsageBudgetSettings, pageProps);
+      pages2["execution-pauses"] = (0, import_react70.createElement)(ExecutionPauseSettings, pageProps);
+      pages2["source-classification"] = (0, import_react70.createElement)(SourceClassificationSettings, pageProps);
     }
     const sections = Object.fromEntries(Object.entries(pages2).map(([id, content]) => [id, { render: () => content }]));
     sections.roles = { render: ({ close }) => roles2(close) };
     const useNativeModels = viewState.nativeModelsOpen && renderSlot && hasNativeSettings("models");
     if (useNativeModels) sections.providers = { render: ({ close }) => renderSlot("settings.section", { close }, { only: "models", fallback: providers }) };
-    sections["usage-overview"] = { render: ({ navigate }) => (0, import_react67.createElement)(ProductOperationsSettings, { ...pageProps, section: "usage", onNavigate: navigate }) };
-    sections.status = { render: ({ navigate }) => (0, import_react67.createElement)(ProductOperationsSettings, { ...pageProps, section: "status", onNavigate: navigate }) };
-    sections.feedback = { render: ({ navigate }) => (0, import_react67.createElement)(FeedbackSettings, {
+    sections["usage-overview"] = { render: ({ navigate: navigate2 }) => (0, import_react70.createElement)(ProductOperationsSettings, { ...pageProps, section: "usage", onNavigate: navigate2 }) };
+    sections.status = { render: ({ navigate: navigate2 }) => (0, import_react70.createElement)(ProductOperationsSettings, { ...pageProps, section: "status", onNavigate: navigate2 }) };
+    sections.feedback = { render: ({ navigate: navigate2 }) => (0, import_react70.createElement)(FeedbackSettings, {
       ...pageProps,
-      onNavigate: navigate,
+      onNavigate: navigate2,
       ...viewState.connection?.connected ? { app: null } : {}
     }) };
     const overviewModels = snapshot?.providers.flatMap((provider) => provider.models) ?? [];
@@ -29412,7 +29766,7 @@ function applyProduct(ctx) {
         model: snapshot.roles[role]?.model ? refOf2(snapshot.roles[role].model) : ""
       })) : []
     };
-    return (0, import_react67.createElement)(SettingsShell, {
+    return (0, import_react70.createElement)(SettingsShell, {
       open,
       onClose,
       returnFocus,
@@ -29433,12 +29787,12 @@ function applyProduct(ctx) {
     });
   }
   function ConnectionDialog({ connection, onClose }) {
-    const [address, setAddress] = (0, import_react67.useState)("");
-    const [instanceId, setInstanceId] = (0, import_react67.useState)("personal");
-    const [credential, setCredential] = (0, import_react67.useState)("");
-    const [busy, setBusy] = (0, import_react67.useState)(false);
-    const [error, setError] = (0, import_react67.useState)(null);
-    (0, import_react67.useEffect)(() => {
+    const [address, setAddress] = (0, import_react70.useState)("");
+    const [instanceId, setInstanceId] = (0, import_react70.useState)("personal");
+    const [credential, setCredential] = (0, import_react70.useState)("");
+    const [busy, setBusy] = (0, import_react70.useState)(false);
+    const [error, setError] = (0, import_react70.useState)(null);
+    (0, import_react70.useEffect)(() => {
       document.getElementById("product-host-address")?.focus();
     }, []);
     const connect = async (event) => {
@@ -29467,11 +29821,11 @@ function applyProduct(ctx) {
         setBusy(false);
       }
     };
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "div",
       { className: "bt-settings-layer" },
-      (0, import_react67.createElement)("div", { className: "bt-scrim", onMouseDown: onClose }),
-      (0, import_react67.createElement)(
+      (0, import_react70.createElement)("div", { className: "bt-scrim", onMouseDown: onClose }),
+      (0, import_react70.createElement)(
         "div",
         {
           className: "bt-settings bt-main-connect-dialog",
@@ -29482,24 +29836,24 @@ function applyProduct(ctx) {
             if (event.key === "Escape") onClose();
           }
         },
-        (0, import_react67.createElement)(
+        (0, import_react70.createElement)(
           "div",
           { className: "bt-settings-main" },
-          (0, import_react67.createElement)("div", { className: "bt-settings-head" }, (0, import_react67.createElement)("h2", null, t("Host connection"))),
-          connection?.connected ? (0, import_react67.createElement)(
+          (0, import_react70.createElement)("div", { className: "bt-settings-head" }, (0, import_react70.createElement)("h2", null, t("Host connection"))),
+          connection?.connected ? (0, import_react70.createElement)(
             "div",
             { className: "bt-main-connect-body" },
-            (0, import_react67.createElement)("p", { role: "status" }, `${t("Remote Host")} · ${connection.address} · ${connection.instanceId}`),
-            (0, import_react67.createElement)("p", null, `${t("Client")} · ${connection.client.label} · ${connection.capabilities.includes("command") ? t("Read and command") : t("Read-only")}`),
-            error ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
-            (0, import_react67.createElement)("button", { type: "button", className: "bt-soft", disabled: busy, onClick: () => void disconnect() }, t("Disconnect"))
-          ) : (0, import_react67.createElement)(
+            (0, import_react70.createElement)("p", { role: "status" }, `${t("Remote Host")} · ${connection.address} · ${connection.instanceId}`),
+            (0, import_react70.createElement)("p", null, `${t("Client")} · ${connection.client.label} · ${connection.capabilities.includes("command") ? t("Read and command") : t("Read-only")}`),
+            error ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
+            (0, import_react70.createElement)("button", { type: "button", className: "bt-soft", disabled: busy, onClick: () => void disconnect() }, t("Disconnect"))
+          ) : (0, import_react70.createElement)(
             "form",
             { className: "bt-main-connect-body", onSubmit: (event) => {
               void connect(event);
             } },
-            (0, import_react67.createElement)("label", { htmlFor: "product-host-address" }, t("Host address")),
-            (0, import_react67.createElement)("input", {
+            (0, import_react70.createElement)("label", { htmlFor: "product-host-address" }, t("Host address")),
+            (0, import_react70.createElement)("input", {
               id: "product-host-address",
               type: "url",
               required: true,
@@ -29507,15 +29861,15 @@ function applyProduct(ctx) {
               placeholder: "https://host.example:8443",
               onChange: (event) => setAddress(event.currentTarget.value)
             }),
-            (0, import_react67.createElement)("label", { htmlFor: "product-host-instance" }, t("Instance")),
-            (0, import_react67.createElement)("input", {
+            (0, import_react70.createElement)("label", { htmlFor: "product-host-instance" }, t("Instance")),
+            (0, import_react70.createElement)("input", {
               id: "product-host-instance",
               required: true,
               value: instanceId,
               onChange: (event) => setInstanceId(event.currentTarget.value)
             }),
-            (0, import_react67.createElement)("label", { htmlFor: "product-host-credential" }, t("Client credential")),
-            (0, import_react67.createElement)("input", {
+            (0, import_react70.createElement)("label", { htmlFor: "product-host-credential" }, t("Client credential")),
+            (0, import_react70.createElement)("input", {
               id: "product-host-credential",
               type: "password",
               required: true,
@@ -29523,30 +29877,34 @@ function applyProduct(ctx) {
               value: credential,
               onChange: (event) => setCredential(event.currentTarget.value)
             }),
-            (0, import_react67.createElement)("p", { className: "bt-main-status" }, t("Use HTTPS or an authorized local SSH tunnel. The credential stays in this app process until disconnect or quit.")),
-            error ? (0, import_react67.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
-            (0, import_react67.createElement)("button", { type: "submit", className: "bt-soft", disabled: busy }, busy ? t("Connecting…") : t("Connect"))
+            (0, import_react70.createElement)("p", { className: "bt-main-status" }, t("Use HTTPS or an authorized local SSH tunnel. The credential stays in this app process until disconnect or quit.")),
+            error ? (0, import_react70.createElement)("p", { role: "alert", className: "bt-main-error" }, error) : null,
+            (0, import_react70.createElement)("button", { type: "submit", className: "bt-soft", disabled: busy }, busy ? t("Connecting…") : t("Connect"))
           )
         ),
-        (0, import_react67.createElement)("button", { type: "button", className: "bt-settings-close", "aria-label": t("Close connection"), onClick: onClose }, (0, import_react67.createElement)(CloseIcon))
+        (0, import_react70.createElement)("button", { type: "button", className: "bt-settings-close", "aria-label": t("Close connection"), onClick: onClose }, (0, import_react70.createElement)(CloseIcon))
       )
+    );
+  }
+  function WorkPage() {
+    return (0, import_react70.createElement)("section", { className: "bt-workbench-panel", "aria-label": t("Work") }, (0, import_react70.createElement)(Header), (0, import_react70.createElement)(BoardSurface));
+  }
+  function ActivityPage() {
+    const state = useView();
+    return (0, import_react70.createElement)(
+      "section",
+      { className: "bt-workbench-panel" },
+      (0, import_react70.createElement)(Header),
+      state.roleTarget ? (0, import_react70.createElement)(RoleConversationView) : (0, import_react70.createElement)(ObservationConversation)
     );
   }
   function ProductSurface() {
     const state = useView();
-    if (state.route === "work") return (0, import_react67.createElement)(
-      "section",
-      { className: "bt-main-conversation" },
-      (0, import_react67.createElement)(
-        "header",
-        { className: "bt-main-header" },
-        (0, import_react67.createElement)(Header),
-        (0, import_react67.createElement)("button", { type: "button", className: "bt-soft", onClick: shellActions.openMain }, roleName("main"))
-      ),
-      (0, import_react67.createElement)(BoardSurface)
-    );
-    if (state.roleTarget) return (0, import_react67.createElement)(RoleConversationView);
-    return state.route === "observe" ? (0, import_react67.createElement)(ObservationConversation) : (0, import_react67.createElement)(MainConversation);
+    if (!ctx.layout?.selectPanel) {
+      if (state.route === "work") return (0, import_react70.createElement)(WorkPage);
+      if (state.route !== "main") return (0, import_react70.createElement)(ActivityPage);
+    }
+    return (0, import_react70.createElement)(MainConversation);
   }
   const usesProductHistory = (state) => state.connection?.connected || state.binding?.mainSessionMode === "product-history";
   const openNativeMain = (sessionId) => {
@@ -29556,11 +29914,11 @@ function applyProduct(ctx) {
   function NativeComposer({ pendingInteraction }) {
     const state = useView();
     const sessionEvents = useNativeSessionEvents(state.binding?.mainSessionId);
-    return pendingInteraction ? null : (0, import_react67.createElement)(MainConversation, { composerOnly: true, sessionEvents });
+    return pendingInteraction ? null : (0, import_react70.createElement)(MainConversation, { composerOnly: true, sessionEvents });
   }
   function useNativeSessionEvents(sessionId) {
     const source = sessionId && ctx.sessions.binding(sessionId)?.eventSource;
-    return (0, import_react67.useSyncExternalStore)(
+    return (0, import_react70.useSyncExternalStore)(
       source ? (listener) => source.subscribe(listener) : noopSubscribe,
       source ? () => source.getSnapshot() : noEvents
     );
@@ -29576,7 +29934,7 @@ function applyProduct(ctx) {
   function NativeTurnCards({ turn, seq }) {
     const state = useView();
     const events = useNativeSessionEvents(state.binding?.mainSessionId);
-    const status = (0, import_react67.useSyncExternalStore)(ctx.uiSession.sessionStatus.subscribe, ctx.uiSession.sessionStatus.getSnapshot);
+    const status = (0, import_react70.useSyncExternalStore)(ctx.uiSession.sessionStatus.subscribe, ctx.uiSession.sessionStatus.getSnapshot);
     if (!events || state.connection?.connected) return null;
     const ids = new Set(events.entries.flatMap(({ event }) => event.type === "user/message" && event.seq > (turn.start?.seq ?? -1) && event.seq <= seq ? [event.data.id] : []));
     const { works, sources, preparations } = projectNativeTurnCards(state, ids);
@@ -29584,59 +29942,19 @@ function applyProduct(ctx) {
     if (!works.length && !sources.length && !preparations.length && !attachments.length) return null;
     const pending = status.get(state.binding.mainSessionId)?.pendingInteraction;
     const question = pendingQuestion(state);
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "div",
       { className: "bt-native-turn-cards" },
-      sources.map((source) => (0, import_react67.createElement)(MainSourceCard, { key: source.id, source, instanceId: state.binding.instanceId, onRefresh: refresh, canCommand: true })),
-      preparations.map((preparation) => (0, import_react67.createElement)(MainPreparationCard, { key: preparation.id, preparation })),
-      attachments.length ? (0, import_react67.createElement)(MainAttachmentLinks, { attachments }) : null,
-      works.map((work) => (0, import_react67.createElement)(MainWorkCard, {
+      sources.map((source) => (0, import_react70.createElement)(MainSourceCard, { key: source.id, source, instanceId: state.binding.instanceId, onRefresh: refresh, canCommand: true })),
+      preparations.map((preparation) => (0, import_react70.createElement)(MainPreparationCard, { key: preparation.id, preparation })),
+      attachments.length ? (0, import_react70.createElement)(MainAttachmentLinks, { attachments }) : null,
+      works.map((work) => (0, import_react70.createElement)(MainWorkCard, {
         key: work.brief.workItemId ?? work.brief.id,
         work,
         questionInComposer: !pending && work === question,
         showEvidence: true,
         onEvidence: (selected) => void loadMainEvidence(state.binding, selected)
       }))
-    );
-  }
-  function NativeActivity() {
-    const state = useView();
-    const instanceId = state.binding?.instanceId;
-    (0, import_react67.useEffect)(() => {
-      if (!instanceId) return;
-      if (!view.getSnapshot().roleTarget) view.set((current) => ({ ...current, route: "observe" }));
-      return () => {
-        if (ctx.layout.panelInfo.getSnapshot().activePanelId !== "superagent-activity") {
-          view.set((current) => ({ ...current, ...noObservationState(), route: "main" }));
-        }
-      };
-    }, [instanceId]);
-    if (!instanceId) return null;
-    return state.roleTarget ? (0, import_react67.createElement)(RoleConversationView) : (0, import_react67.createElement)(ObservationConversation, { onBack: shellActions.openMain });
-  }
-  function NativeMainActions() {
-    const state = useView();
-    const sessionState = (0, import_react67.useSyncExternalStore)(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents);
-    const failure = state.health?.state === "degraded" ? healthFailureDetail(state.health) : "";
-    return (0, import_react67.createElement)(
-      "div",
-      {
-        className: "bt-native-main-actions",
-        "data-native-main-question": sessionState?.get(state.binding?.mainSessionId)?.pendingInteraction ? "" : void 0
-      },
-      (0, import_react67.createElement)(
-        "span",
-        { role: "status", title: failure || void 0 },
-        state.modelsNeedSetup ? t("Models need setup") : mainHealthCopy(state.health),
-        failure ? ` · ${failure}` : null
-      ),
-      (0, import_react67.createElement)("button", {
-        type: "button",
-        className: "bt-icon-btn bt-main-settings",
-        "aria-label": t("Settings"),
-        "data-superagent-settings-trigger": "",
-        onClick: (event) => shellActions.openSettings("overview", { trigger: event.currentTarget })
-      }, (0, import_react67.createElement)(SlidersIcon))
     );
   }
   const slotEntries = (name2) => ctx.slots.entries?.(name2) ?? [];
@@ -29648,7 +29966,7 @@ function applyProduct(ctx) {
     };
   };
   const modelSlotVersion = () => modelSlots.map((name2) => ctx.slots.getVersion?.(name2) ?? 0).join(":");
-  const useModelSlots = () => (0, import_react67.useSyncExternalStore)(subscribeModelSlots, modelSlotVersion);
+  const useModelSlots = () => (0, import_react70.useSyncExternalStore)(subscribeModelSlots, modelSlotVersion);
   const hasNativeSettings = (id) => slotEntries("settings.section").some((entry) => entry.options?.id === id);
   const canSignIn = () => slotEntries(DEEPSEEK_SIGN_IN_SLOT).length > 0 && !hasNativeSettings("account");
   const openSignIn = () => {
@@ -29663,7 +29981,7 @@ function applyProduct(ctx) {
   };
   const openCustomModels = (event) => shellActions.openSettings("models", { nativeModels: true, trigger: event.currentTarget });
   function SignInDialog({ renderSlot }) {
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       const trigger = signInTrigger;
       return () => {
         if (!view.getSnapshot().settingsOpen) returnTo(trigger);
@@ -29681,14 +29999,15 @@ function applyProduct(ctx) {
     useModelSlots();
     const state = useView();
     const signInAvailable = slotEntries(DEEPSEEK_SIGN_IN_SLOT).length > 0;
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       if (state.signInOpen && (!signInAvailable || state.connection?.connected)) closeSignIn();
     }, [state.signInOpen, signInAvailable, state.connection?.connected]);
     const trigger = settingsTrigger;
-    return (0, import_react67.createElement)(
-      import_react67.Fragment,
+    const restoreDrawer = restoreSettingsDrawer;
+    return (0, import_react70.createElement)(
+      import_react70.Fragment,
       null,
-      state.binding && !state.connection?.connected && state.settingsPage ? (0, import_react67.createElement)(SettingsDialog2, {
+      state.binding && !state.connection?.connected && state.settingsPage ? (0, import_react70.createElement)(SettingsDialog2, {
         binding: state.binding,
         key: state.settingsVisit,
         open: state.settingsOpen,
@@ -29701,15 +30020,15 @@ function applyProduct(ctx) {
           }
         } : void 0,
         returnFocus: () => {
-          if (!view.getSnapshot().settingsOpen) returnTo(trigger);
+          if (!stopped && !view.getSnapshot().settingsOpen && !restoreDrawer?.()) returnTo(trigger);
         },
         onClose: () => {
           view.set((current) => ({ ...current, settingsOpen: false }));
           void refreshModelSettings();
         }
       }) : null,
-      state.signInOpen && signInAvailable && !state.connection?.connected && renderSlot ? (0, import_react67.createElement)(SignInDialog, { renderSlot }) : null,
-      state.connectOpen && clientBridge() ? (0, import_react67.createElement)(ConnectionDialog, {
+      state.signInOpen && signInAvailable && !state.connection?.connected && renderSlot ? (0, import_react70.createElement)(SignInDialog, { renderSlot }) : null,
+      state.connectOpen && clientBridge() ? (0, import_react70.createElement)(ConnectionDialog, {
         connection: state.connection,
         onClose: () => view.set((current) => ({ ...current, connectOpen: false }))
       }) : null
@@ -29830,7 +30149,21 @@ function applyProduct(ctx) {
   function ReturnToProduct({ wide }) {
     const state = useView();
     if (state.surface !== "classic") return null;
-    return (0, import_react67.createElement)(ClassicReturn, { wide, onReturn: () => void setSurface("product"), busy: state.surfaceChanging });
+    return (0, import_react70.createElement)(ClassicReturn, { wide, onReturn: () => void setSurface("product"), busy: state.surfaceChanging });
+  }
+  const panelIds = { work: "superagent-work", observe: "superagent-activity", router: "superagent-activity" };
+  function navigate(change) {
+    const state = view.getSnapshot();
+    if (state.route === "main" && change.route !== "main") {
+      const history = document.querySelector("[data-conversation-scroll]");
+      if (history) {
+        rememberedMainScrollTop = history.scrollTop;
+        rememberedMainFollow = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
+      }
+    }
+    const panel = panelIds[change.route] ?? null;
+    ctx.layout?.selectPanel?.(panel);
+    view.set((current) => ({ ...current, ...change, restoreMainFocus: !panel }));
   }
   const observationView = (item, returnTo2 = null) => ({
     ...noObservationState(),
@@ -29841,8 +30174,7 @@ function applyProduct(ctx) {
   });
   const openObservation = (item, { returnTo: returnTo2 = null } = {}) => {
     const state = view.getSnapshot();
-    view.set((current) => ({ ...current, ...observationView(item, returnTo2) }));
-    if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel("superagent-activity");
+    navigate(observationView(item, returnTo2));
     if (state.binding) void loadObservation(state.binding, item, { reset: true });
   };
   const openRouterOverview = () => {
@@ -29853,43 +30185,41 @@ function applyProduct(ctx) {
   };
   const openActivity = () => {
     const state = view.getSnapshot();
-    view.set((current) => ({ ...current, ...observationView(null) }));
-    if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel("superagent-activity");
+    navigate(observationView(null));
     if (state.binding) void loadObservations(state.binding, { reset: true });
   };
   const selectConversation = (conversationId) => {
     const state = view.getSnapshot();
-    if (!conversationId || conversationId === state.conversationId) return;
+    if (!conversationId) return;
+    if (conversationId === state.conversationId) {
+      shellActions.openMain();
+      return;
+    }
     localStorage.setItem(`ds-superagent-main-conversation:${state.binding?.instanceId}`, conversationId);
-    view.set((current) => ({ ...current, ...resetConversation(), conversationId }));
+    navigate({ ...resetConversation(), conversationId });
     void refresh();
   };
   const createConversation = async () => {
     const state = view.getSnapshot();
     if (!state.binding) return;
     const created = await productCall("main-conversation-create", { instanceId: state.binding.instanceId });
-    view.set((current) => ({
-      ...current,
+    if (stopped || view.getSnapshot().binding?.instanceId !== state.binding.instanceId) return;
+    navigate({
       ...resetConversation(),
-      conversations: [created, ...current.conversations],
+      conversations: [created, ...view.getSnapshot().conversations],
       conversationId: created.conversationId
-    }));
+    });
     localStorage.setItem(`ds-superagent-main-conversation:${state.binding.instanceId}`, created.conversationId);
     void refresh();
   };
   const ConversationNav = ({ wide }) => {
     const state = useView();
     if (!wide) return null;
-    return (0, import_react67.createElement)(
+    return (0, import_react70.createElement)(
       "section",
       { className: "bt-conversation-nav", "aria-label": t("Conversations") },
-      (0, import_react67.createElement)("div", { className: "bt-conversation-heading" }, t("Conversations"), (0, import_react67.createElement)("button", {
-        type: "button",
-        onClick: () => void createConversation().catch((error) => view.set((current) => ({ ...current, error: error.message }))),
-        "aria-label": t("New conversation"),
-        title: t("New conversation")
-      }, "+")),
-      state.conversations.map((item) => (0, import_react67.createElement)("button", {
+      (0, import_react70.createElement)("div", { className: "bt-conversation-heading" }, t("Conversations")),
+      state.conversations.map((item) => (0, import_react70.createElement)("button", {
         type: "button",
         key: item.conversationId,
         className: `bt-conversation-row${state.conversationId === item.conversationId ? " is-selected" : ""}`,
@@ -29904,11 +30234,13 @@ function applyProduct(ctx) {
         void setSurface("product");
         return;
       }
-      view.set((current) => ({ ...current, ...noObservationState(), route: "main", restoreMainFocus: true }));
+      navigate({ ...noObservationState(), route: "main" });
       void refresh();
-      const state = view.getSnapshot();
-      if (nativeSession && !usesProductHistory(state) && state.binding?.mainSessionId) openNativeMain(state.binding.mainSessionId);
     },
+    openWork() {
+      navigate({ ...noObservationState(), route: "work" });
+    },
+    createConversation,
     openClassic() {
       void setSurface("classic");
     },
@@ -29916,8 +30248,7 @@ function applyProduct(ctx) {
     openRoleCard(card) {
       const state = view.getSnapshot();
       const item = card.observation;
-      view.set((current) => ({ ...current, ...observationView(item), roleTarget: card, route: card.role === "router" ? "router" : "observe" }));
-      if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel("superagent-activity");
+      navigate({ ...observationView(item), roleTarget: card, route: card.role === "router" ? "router" : "observe" });
       if (!state.binding) return;
       if (item) {
         void loadObservation(state.binding, item, { reset: true });
@@ -29952,7 +30283,10 @@ function applyProduct(ctx) {
       const open = () => {
         const current = view.getSnapshot();
         if (current.binding?.instanceId !== state.binding.instanceId || current.connection?.connected) return;
-        settingsTrigger = trigger;
+        if (!current.settingsOpen) {
+          settingsTrigger = trigger;
+          restoreSettingsDrawer = leaveSidebarDrawer(ctx.layout, trigger);
+        }
         view.set({
           ...current,
           settingsOpen: true,
@@ -29977,7 +30311,7 @@ function applyProduct(ctx) {
       workerMembers: state.workerMembers
     });
     const selectedId = state.roleTarget?.id ?? roleCardIdForObservation(state.selectedObservation);
-    return (0, import_react67.createElement)(RoleCards, {
+    return (0, import_react70.createElement)(RoleCards, {
       ...roleCards,
       key: conversationEpoch,
       wide,
@@ -29993,11 +30327,11 @@ function applyProduct(ctx) {
     const card = state.roleTarget;
     const overview = card?.role === "router" ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null;
     const first = overview?.items[0];
-    (0, import_react67.useEffect)(() => {
+    (0, import_react70.useEffect)(() => {
       if (card && !card.workBriefId && card.role === "router" && first) shellActions.openRoleCard({ ...first, role: "router", id: "router" });
     }, [card, first?.workBriefId]);
     if (!card) return null;
-    return (0, import_react67.createElement)(RoleConversation, {
+    return (0, import_react70.createElement)(RoleConversation, {
       key: `${card.id}:${card.workBriefId ?? ""}:${state.observationGeneration ?? ""}`,
       card,
       call: productCall,
@@ -30012,9 +30346,7 @@ function applyProduct(ctx) {
         view.set((current) => ({ ...current, observationGeneration: generation, observation: null }));
         void loadObservation(state.binding, state.selectedObservation, { reset: true });
       },
-      onDetails: () => openObservation(state.selectedObservation, { returnTo: card.role === "router" ? "router" : null }),
-      onBack: shellActions.openMain,
-      dock: (0, import_react67.createElement)(BoardSurface, { dock: true, readOnly: true })
+      onDetails: () => openObservation(state.selectedObservation, { returnTo: card.role === "router" ? "router" : null })
     });
   }
   const shellSteps = [];
@@ -30022,7 +30354,7 @@ function applyProduct(ctx) {
     actions: shellActions,
     Overlay,
     collect: (step) => shellSteps.push(step),
-    WorkDirectory: ({ wide }) => (0, import_react67.createElement)(MainWorkDirectory, { sidebar: true, wide }),
+    WorkDirectory: ({ wide }) => (0, import_react70.createElement)(MainWorkDirectory, { sidebar: true, wide }),
     ConversationNav,
     RoleCards: RoleCardList,
     overlayChildren: { ...SETTINGS_CHILDREN, [DEEPSEEK_SIGN_IN_SLOT]: { kind: "single", scope: "root" } },
@@ -30033,6 +30365,8 @@ function applyProduct(ctx) {
       const question = state.works.find((work) => work.control?.attention?.status === "waiting");
       const roleActive = Boolean(state.roleTarget) || state.route === "observe" && Boolean(roleCardIdForObservation(state.selectedObservation));
       return {
+        work: state.route === "work",
+        canCreateConversation: Boolean(state.binding && (!state.connection?.connected || state.connection.capabilities.includes("command"))),
         observing: state.route === "observe" || state.route === "router",
         activity: state.route === "observe" && !roleActive,
         roleActive,
@@ -30052,25 +30386,43 @@ function applyProduct(ctx) {
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get("theme")));
   const register = (name2, component, options2 = {}) => ctx.slots.inject(name2, () => ctx.slots.register({ name: name2, priority: -200, ...options2 }, component));
   const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, "main")];
+  if (ctx.layout?.selectPanel) conversationSteps.push(
+    () => register("main", WorkPage, { key: panelIds.work }),
+    () => register("main", ActivityPage, { key: panelIds.observe }),
+    () => {
+      const info = ctx.layout.panelInfo;
+      const active = () => info?.getSnapshot().activePanelId;
+      const sync = () => {
+        if (active() !== null && active() !== "conversation") return;
+        const state = view.getSnapshot();
+        if (state.surface === "product" && state.route !== "main") {
+          view.set({ ...state, ...noObservationState(), route: "main", restoreMainFocus: true });
+        }
+      };
+      const unsubscribe = info?.subscribe(sync);
+      return () => {
+        unsubscribe?.();
+        if (Object.values(panelIds).includes(active())) ctx.layout.selectPanel(null);
+      };
+    }
+  );
   if (!nativeSession) conversationSteps.push(() => register("main.conversation", ProductSurface));
   else {
-    conversationSteps.push(() => installMainCells(ctx), () => register("conversation.header.leading", NativeMainActions));
+    conversationSteps.push(() => installMainCells(ctx), () => register("conversation.header.leading", Header));
+    conversationSteps.push(() => register("conversation.session.panel.environment.row", () => null, { id: "project", order: 0 }));
     conversationSteps.push(
       () => register("conversation.composer", NativeComposer, { select: (owner) => {
         const state = view.getSnapshot();
         return !usesProductHistory(state) && state.binding?.mainSessionId === owner.sessionId && !owner.pendingInteraction ? true : null;
       } }),
-      () => register("conversation.chat.turnTail", NativeTurnCards, { id: "superagent-cards", order: 900 }),
-      () => register("conversation.view", NativeActivity, { id: "superagent-activity", order: 30, label: t("Activity") }),
-      () => register("conversation.view", BoardSurface, { id: "superagent-work", order: 31, label: t("Work") }),
-      () => register("main", () => useView().roleTarget ? (0, import_react67.createElement)(RoleConversationView) : (0, import_react67.createElement)(ObservationConversation, { onBack: shellActions.openMain }), { key: "superagent-activity" })
+      () => register("conversation.chat.turnTail", NativeTurnCards, { id: "superagent-cards", order: 900 })
     );
     conversationSteps.push(() => {
       let sessionId;
       let fallback;
       const sync = () => {
         const state = view.getSnapshot();
-        if (state.surface !== "product") return;
+        if (state.surface !== "product" || state.route !== "main") return;
         if (usesProductHistory(state)) {
           fallback ??= register("main.conversation", ProductSurface);
           sessionId = void 0;
@@ -30085,7 +30437,7 @@ function applyProduct(ctx) {
             if (sessionId !== nextSessionId || stopped) return;
             const latest = view.getSnapshot();
             const latestCatalog = ctx.sessions.list.getSnapshot();
-            if (latest.surface !== "product" || usesProductHistory(latest) || latest.binding?.mainSessionId !== nextSessionId || latestCatalog.phase !== "ready" || !latestCatalog.byId?.[nextSessionId]) {
+            if (latest.surface !== "product" || latest.route !== "main" || usesProductHistory(latest) || latest.binding?.mainSessionId !== nextSessionId || latestCatalog.phase !== "ready" || !latestCatalog.byId?.[nextSessionId]) {
               sessionId = void 0;
               return;
             }
@@ -30138,15 +30490,12 @@ function redactObservationText(value) {
   return String(value).replace(/\b(Bearer\s+)[A-Za-z0-9._~+\x2f-]+=*/giu, "$1[redacted]").replace(/\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s,;]+/giu, "$1$2[redacted]");
 }
 var PRODUCT_CSS = `
-.bt-native-main-input{width:100%}.bt-native-turn-cards{display:flex;flex-direction:column;gap:var(--bt-font-small);width:100%}.bt-native-main-actions{display:flex;align-items:center;gap:8px}
+.bt-native-main-input{width:100%}.bt-native-turn-cards{display:flex;flex-direction:column;gap:var(--bt-font-small);width:100%}
 .bt-product-message{display:flex;margin:10px 0}.bt-product-message-bot{justify-content:flex-start}.bt-product-message-user{justify-content:flex-end}.bt-product-message .bt-bubble{max-width:min(720px,88%);box-sizing:border-box;padding:12px 14px;border-radius:16px;background:var(--bt-bubble);color:var(--bt-ink)}.bt-product-message-user .bt-bubble{background:var(--bt-user);color:var(--bt-user-ink)}
 .bt-main-settings-nav-item{display:flex;width:100%;border:0;text-align:left;cursor:pointer;font:inherit}
 .bt-main-settings-nav-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-main-conversation{height:100%;min-height:0;display:flex;flex-direction:column;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font)}
 .bt-main-header{height:56px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 24px;border-bottom:.5px solid var(--bt-line-2);font-size:15px;font-weight:600}
-.bt-main-health{margin-left:auto;padding:2px 8px;border:1px solid var(--bt-line);border-radius:999px;color:var(--bt-ink-2);font-size:11px;line-height:16px;font-weight:500}
-.bt-main-health-running{border-color:var(--bt-accent);color:var(--bt-ink)}
-.bt-main-health-degraded{border-color:var(--bt-danger);color:var(--bt-danger)}
 .bt-main-health-detail{color:var(--bt-ink-2);font-size:11px;font-weight:400}
 .bt-main-remote{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-size:11px;font-weight:400}
 .bt-main-connect-dialog{--bt-set-w:min(480px,calc(100vw - 32px));--bt-set-h:auto;width:var(--bt-set-w);height:auto;max-height:calc(100vh - 32px);overflow:auto}
@@ -30167,14 +30516,18 @@ var PRODUCT_CSS = `
 .bt-main-health-warning{margin:0;padding:8px 24px;border-bottom:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-danger);font-size:12px;line-height:18px}
 .bt-main-settings{margin-left:2px}
 .bt-main-history{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px}
-.bt-main-messages{max-width:800px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-.bt-main-composer{width:min(800px,100% - 32px);margin:16px auto 20px;padding:12px;border:1px solid var(--bt-line);border-radius:16px;background:var(--bt-card)}
+.bt-main-messages{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.bt-main-composer{box-sizing:border-box;min-width:0;width:min(880px,100% - 32px);margin:16px auto 20px;padding:12px;border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-popover);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-main-composer textarea{display:block;width:100%;resize:vertical;min-height:80px;max-height:200px;padding:4px;border:0;background:transparent;color:var(--bt-ink);font:inherit;font-size:14px;line-height:22px;box-sizing:border-box}
-.bt-main-composer textarea:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
-.bt-main-composer-form{display:flex;flex-direction:column;gap:8px;padding:8px 12px;margin:12px auto 16px;border-radius:18px}
+.bt-main-composer:focus-within{outline:2px solid var(--bt-focus);outline-offset:1px}.bt-main-composer textarea:focus-visible{outline:none}
+.bt-main-composer-form{display:flex;flex-direction:column;gap:8px;padding:8px 12px;margin:8px auto 16px;max-height:min(44vh,360px);overflow:auto;overscroll-behavior:contain}
 .bt-main-composer-form .bt-main-input-label,.bt-main-context .bt-main-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .bt-main-composer-form textarea{min-height:32px;max-height:144px;resize:none;overflow-y:hidden;padding:5px 6px}
 .bt-main-context{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.bt-main-context .bt-location{background:transparent;max-width:100%;padding-inline:6px;color:var(--bt-ink-2)}
+.bt-location svg{flex:none;width:16px;height:16px}
+.bt-location-options{flex:1 0 100%;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.bt-location-options .bt-main-directory{min-width:0;max-width:100%;margin:0}
 .bt-main-context>.bt-main-directory{min-width:0;margin:0;gap:6px}
 .bt-main-context .bt-model-trigger{min-height:32px;max-width:min(260px,52vw);padding:4px 8px}
 .bt-main-context .bt-model-provider{display:none}
@@ -30188,7 +30541,13 @@ var PRODUCT_CSS = `
 .bt-main-directory{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}.bt-main-directory .bt-main-label{margin:0}.bt-main-directory-note{color:var(--bt-ink-2);font-size:12px;line-height:18px}.bt-main-directory-warning{color:var(--bt-warn)}.bt-main-directory .bt-main-error{width:100%;margin:0}
 .bt-main-send{display:flex;align-items:center;gap:8px;margin-top:2px}
 .bt-main-tools{display:flex;align-items:center;flex:1 1 auto;flex-wrap:wrap;gap:6px;min-width:0}
-.bt-main-tools>.bt-main-context{flex:1 1 280px;gap:6px}
+.bt-main-tools>.bt-main-context{flex:1 1 130px;gap:6px}
+.bt-main-tools>.bt-main-context:has(.bt-location-options){flex-basis:100%}
+@media(max-width:360px){
+  .bt-main-tools>.bt-main-context{flex-basis:48px}
+  .bt-main-send .bt-main-context .bt-location{min-width:40px;padding-inline:4px;gap:4px}
+  .bt-main-context .bt-location .bt-model-name{display:none}
+}
 .bt-main-send button{height:36px;min-width:64px}
 .bt-main-send .bt-main-icon-btn,.bt-main-send .bt-main-submit{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;min-width:36px;padding:0;border:0;border-radius:50%;cursor:pointer}
 .bt-main-send .bt-main-icon-btn{background:var(--bt-hover);color:var(--bt-ink-2)}
@@ -30311,7 +30670,7 @@ var PRODUCT_CSS = `
 .bt-main-settings-use{display:grid;grid-template-columns:auto auto minmax(0,1fr) minmax(80px,1.5fr) auto;align-items:center;gap:8px;padding:8px 12px;font-size:var(--bt-font-caption);line-height:16px;color:var(--bt-ink-2)}
 .bt-main-settings-use+.bt-main-settings-use{border-top:.5px solid var(--bt-line)}
 .bt-main-settings-use-session{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(max-width:640px){.bt-main-history,.bt-observation-body{padding:16px}.bt-main-header,.bt-observation-header{padding-left:16px;padding-right:16px}.bt-main-header{flex-wrap:wrap;height:auto;min-height:56px}.bt-main-health-detail{width:100%;margin-left:38px}.bt-main-health-warning{padding-left:16px;padding-right:16px}.bt-main-context{gap:4px}.bt-main-context .bt-model-trigger{max-width:56vw}.bt-main-context .bt-main-directory-note{flex:1 0 100%}.bt-main-composer-form{width:calc(100% - 24px);padding:8px 10px;margin:8px auto 10px}.bt-main-send{gap:6px}.bt-main-send .bt-main-icon-btn,.bt-main-send .bt-main-submit{width:34px;height:34px;min-width:34px}.bt-main-tools>.bt-main-context{flex-basis:100%}.bt-observation-header{align-items:flex-start;flex-wrap:wrap}.bt-observation-heading{order:3;width:100%}.bt-observation-summary{flex-direction:column}.bt-observation-facts{grid-template-columns:1fr}.bt-observation-generation{grid-template-columns:1fr}.bt-main-settings-dialog .bt-settings-nav{height:auto}.bt-main-settings-revision{padding:4px 8px}.bt-main-provider{align-items:stretch;flex-direction:column}.bt-main-provider-key{justify-content:flex-start}.bt-main-settings-use{grid-template-columns:auto auto minmax(0,1fr)}.bt-main-settings-use-session,.bt-main-settings-use time{grid-column:1/-1}.bt-main-settings-route{max-width:100%}}
+@media(max-width:640px){.bt-main-history,.bt-observation-body{padding:16px}.bt-main-header,.bt-observation-header{padding-left:16px;padding-right:16px}.bt-main-header{flex-wrap:wrap;height:auto;min-height:56px}.bt-main-health-detail{width:100%;margin-left:38px}.bt-main-health-warning{padding-left:16px;padding-right:16px}.bt-main-context{gap:4px}.bt-main-context .bt-model-trigger{max-width:56vw}.bt-main-context .bt-main-directory-note{flex:1 0 100%}.bt-main-composer-form{width:calc(100% - 24px);padding:8px 10px;margin:8px auto 10px}.bt-main-send{gap:6px}.bt-main-send .bt-main-icon-btn,.bt-main-send .bt-main-submit{width:34px;height:34px;min-width:34px}.bt-observation-header{align-items:flex-start;flex-wrap:wrap}.bt-observation-heading{order:3;width:100%}.bt-observation-summary{flex-direction:column}.bt-observation-facts{grid-template-columns:1fr}.bt-observation-generation{grid-template-columns:1fr}.bt-main-settings-dialog .bt-settings-nav{height:auto}.bt-main-settings-revision{padding:4px 8px}.bt-main-provider{align-items:stretch;flex-direction:column}.bt-main-provider-key{justify-content:flex-start}.bt-main-settings-use{grid-template-columns:auto auto minmax(0,1fr)}.bt-main-settings-use-session,.bt-main-settings-use time{grid-column:1/-1}.bt-main-settings-route{max-width:100%}}
 `;
 
 // src/client/index.js

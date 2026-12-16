@@ -928,7 +928,7 @@ async function checkPreviewAcceptance(cdp, executable) {
   const readOnlyRole = role => `document.querySelector('${roleView} .bt-observation-role')?.textContent === '${role}' &&
     !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit') &&
     ![...document.querySelectorAll('#main-message, .bt-q-submit')].some(node => node.getClientRects().length)`
-  await clickRole('[data-role-target="router"]')
+  await clickRole('[data-role-card="router"]')
   await waitFor(() => evaluate(`Boolean(${readOnlyRole('Router')} && document.querySelector('${roleView} [data-speaker="Router"]') &&
     document.querySelector('[data-role-card="router"][aria-current=page]'))`), 'the read-only Router chat and its selected sidebar card')
   const captureRole = async role => {
@@ -941,11 +941,11 @@ async function checkPreviewAcceptance(cdp, executable) {
   await captureRole('router')
   await clickRole(`[data-card-id="worker:${betaFirst.alpha.control.ticketId}"]`)
   await waitFor(() => evaluate(`Boolean(${readOnlyRole('Worker')} && document.querySelector('${roleView}')?.innerText.includes(${JSON.stringify(previewAlphaQuestion)}) &&
-    document.querySelector('${roleView} [data-role-target="worker"][aria-current=page]'))`), 'the selected Worker question in its read-only chat')
+    document.querySelector('[data-role-card="worker"][aria-current=page]'))`), 'the selected Worker question in its read-only chat')
   const workerMessages = () => evaluate(`Array.from(document.querySelectorAll('${roleView} .bt-product-message'), row => row.textContent.trim())`)
   assert.deepEqual(await workerMessages(), [previewAlphaGoal, previewAlphaQuestion], 'the waiting Worker shows only its assignment and question')
   await captureRole('worker')
-  await clickRole(`${roleView} [data-role-target="main"]`)
+  await clickRole(`.bt-pages [data-page="main"]`)
   await waitFor(() => evaluate(`!document.querySelector('${roleView}') && Boolean(document.querySelector('.bt-q-dock .bt-q-opt'))`), 'the original question back in Main')
   assert.equal(await evaluate(`document.body.innerText.includes('[Work update]')`), false, 'internal relay inputs stay out of Main chat')
   await clickOption('Approve A')
@@ -1109,13 +1109,15 @@ async function checkClassicRoundTrip(cdp) {
     const page = await history()
     return page.messages.find(message => message.text === t55SlowReply && message.status === 'running')
   }, 'the active Main reply')
-  const account = '.bt-product-side .bt-account[aria-haspopup=menu]'
+  const account = '[data-superagent-settings-trigger]'
   const activeMenu = '.bt-account-menu:not([data-leaving])'
-  await clickByKeyboard(account, 'the product account button')
+  await wait(() => evaluate(`Boolean(document.querySelector('${account}'))`), 'the product settings button')
+  await evaluate(`document.querySelector('${account}').focus()`)
+  await key('ArrowDown', 40)
   await wait(() => evaluate(`document.activeElement?.matches('${activeMenu} [role=menuitem]')`), 'keyboard focus in the product account menu')
   await key('Escape', 27)
-  await wait(() => evaluate(`document.activeElement?.matches('${account}') && !document.querySelector('${activeMenu}')`), 'Escape to restore Account focus')
-  await key('Enter', 13, '\r')
+  await wait(() => evaluate(`document.activeElement?.matches('${account}') && !document.querySelector('${activeMenu}')`), 'Escape to restore Settings focus')
+  await key('ArrowDown', 40)
   await wait(() => evaluate(`document.activeElement?.matches('${activeMenu} [role=menuitem]')`), 'the reopened product account menu')
   for (let index = 0; index < 7; index += 1) {
     if (await evaluate('/^(Classic Agent mode|经典 Agent 模式)$/u.test(document.activeElement?.textContent.trim())')) break

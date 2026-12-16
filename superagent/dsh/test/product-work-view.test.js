@@ -107,7 +107,7 @@ test('Main work cards keep an answerable view separate from a read-only result v
     assert.match(readOnly?.querySelector('.bt-main-work-view')?.innerHTML ?? '', /dv-q-settled/u)
     assert.equal(readOnly?.querySelectorAll('.bt-main-work-view button').length, 0,
       'a waiting view without answer permission is read-only')
-    const findButton = label => [...dom.window.document.querySelectorAll('.bt-main-header > button')].find(button => button.textContent === label)
+    const findButton = label => dom.window.document.querySelector(`.bt-pages [data-page="${label.toLowerCase()}"]`)
     const mainStatus = dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]').textContent
     await React.act(async () => findButton('Work').click())
     const boardTicket = dom.window.document.querySelector('.bt-work-board-item[data-ticket-id="ticket-view"]')

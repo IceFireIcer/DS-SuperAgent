@@ -34,12 +34,12 @@ test('settings shortcuts select their destination and return focus to their laun
   }
   const settings = findButton('Settings')
   await openAndClose(settings, settings, 'Overview')
-  const account = findButton('Account')
+  const account = findButton('Settings', document.querySelector('.bt-product-footer'))
   for (const [label, group, part] of [
     ['Automation tasks', 'Automation', 'scheduled-tasks'], ['Usage', 'Usage and budgets', 'usage-overview'],
     ['Models and API keys', 'Models', 'providers'], ['Connectors', 'Connect', 'connectors'],
   ]) {
-    await click(account)
+    await key(account, 'ContextMenu')
     const menu = document.querySelector('[role=menu]')
     await openAndClose(findButton(label, menu), account, group, part)
   }
@@ -220,11 +220,15 @@ test('credential settings offer manual entry when the desktop file picker is una
 test('a read-only paired client cannot open local workspace or import settings', async context => {
   const connection = { connected: true, address: 'https://fixture.invalid', instanceId: 'fixture',
     client: { id: 'viewer', label: 'Viewer' }, capabilities: ['read'] }
-  const { click, document, findButton, requests } = await mountProduct(context, { connection })
+  const { act, click, document, findButton, requests, window } = await mountProduct(context, { connection })
   assert.ok(findButton('Settings') === undefined)
-  assert.ok(findButton('Account') === undefined)
+  assert.ok(document.querySelector('.bt-product-footer') === null)
   assert.ok(document.querySelector('[aria-label^="Workspace target:"]') === null)
-  await click(findButton('Connection'))
+  window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  window.HTMLDialogElement.prototype.close ??= function () { this.open = false }
+  await click(findButton('Search', document.querySelector('.bt-product-side')))
+  await click(findButton('Connection', document.querySelector('.bt-product-palette')))
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)))
   assert.match(document.querySelector('[role="dialog"]').textContent, /Read-only/u)
   assert.ok(document.querySelector('.bt-superagent-settings') === null)
   const localSettings = ['settings', 'directory-options', 'workspace-list', 'browser-import-list', 'credential-import-list']
@@ -263,8 +267,8 @@ test('reopening settings during its exit starts a new visit and restores the new
   const { act, click, document, findButton, key } = await mountProduct(context, {
     remotes, extensions: window => { window.matchMedia = () => ({ matches: false }) },
   })
-  const settings = findButton('Settings')
-  const account = findButton('Account')
+  const settings = findButton('Connectors', document.querySelector('.bt-product-footer'))
+  const account = findButton('Settings', document.querySelector('.bt-product-footer'))
   await click(settings)
   const dialog = () => document.querySelector('[role=dialog]')
   const roles = [...dialog().querySelectorAll('.bt-settings-item')]
@@ -272,7 +276,7 @@ test('reopening settings during its exit starts a new visit and restores the new
   await click(roles)
   await key(dialog(), 'Escape')
   assert.ok(dialog()?.closest('[data-leaving]'), 'the exit animation is still active')
-  await click(account)
+  await key(account, 'ContextMenu')
   await click(findButton('Settings', document.querySelector('[role=menu]')))
   const selected = dialog().querySelector('[aria-current=page]')
   assert.equal(selected.querySelector('.bt-settings-label').textContent, 'Overview')

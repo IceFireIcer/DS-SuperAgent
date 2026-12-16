@@ -22,7 +22,7 @@ function defaultItem(purpose) {
 
 async function openAuxiliarySettings(context, responses) {
   const mounted = await mountProduct(context, { responses })
-  await mounted.click(mounted.findButton('Account'))
+  await mounted.key(mounted.findButton('Settings', mounted.document.querySelector('.bt-product-footer')), 'ContextMenu')
   await mounted.click(mounted.findButton('Models and API keys', mounted.document.querySelector('[role=menu]')))
   await mounted.click(mounted.findButton('Auxiliary models', mounted.document.querySelector('.bt-settings-anchors')))
   return { ...mounted, page: mounted.document.querySelector('.bt-auxiliary-model-settings') }
