@@ -183,15 +183,24 @@ test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verifi
   }
   t.after(close)
 
+  async function waitForWork(ready) {
+    for (let attempt = 0; attempt < 500; attempt++) {
+      try {
+        const history = await engine.getMainConversation({ instanceId: 'postgres-work' })
+        if (ready(history.works)) return history
+      } catch (error) {
+        // Reading cards competes with live Worker writes for the same Instance lock.
+        if (error.code !== 'LOCK_TIMEOUT') throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.fail('PostgreSQL did not persist the expected work state.')
+  }
+
   await open()
   const command = { instanceId: 'postgres-work', commandId: 'postgres-delegate', text: 'Create two checked files independently.' }
   await engine.sendMainMessage(command)
-  let history
-  for (let attempt = 0; attempt < 500; attempt++) {
-    history = await engine.getMainConversation({ instanceId: 'postgres-work' })
-    if (history.works.length === 2 && history.works.every(work => work.status === 'success')) break
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
+  const history = await waitForWork(works => works.length === 2 && works.every(work => work.status === 'success'))
   assert.equal(history.works.length, 2)
   assert.equal(history.works.every(work => work.receipt.status === 'accepted'), true)
   assert.deepEqual(history.works.map(work => work.outcome.summary).sort(), ['Created postgres-alpha.txt.', 'Created postgres-beta.txt.'])
@@ -224,13 +233,10 @@ test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verifi
   assert.ok(alpha?.receipt.ticketId)
   const alphaSession = (await engine.conversation(alpha.receipt.ticketId)).assignments[0].sessionId
   await engine.sendMainMessage({ instanceId: 'postgres-work', commandId: 'postgres-followup', text: 'Revise the PostgreSQL alpha result.' })
-  let followed
-  for (let attempt = 0; attempt < 500; attempt++) {
-    followed = await engine.getMainConversation({ instanceId: 'postgres-work' })
-    const followUp = followed.works.find(work => work.brief.workItemId === alpha.brief.workItemId)?.followUps?.at(-1)
-    if (followUp?.status === 'ready' && followUp.persisted) break
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
+  const followed = await waitForWork(works => {
+    const followUp = works.find(work => work.brief.workItemId === alpha.brief.workItemId)?.followUps?.at(-1)
+    return followUp?.status === 'ready' && followUp.persisted
+  })
   const followedAlpha = followed.works.find(work => work.brief.workItemId === alpha.brief.workItemId)
   assert.equal(followedAlpha?.followUps?.at(-1)?.status, 'ready')
   assert.equal(followedAlpha?.followUps?.at(-1)?.persisted, true)

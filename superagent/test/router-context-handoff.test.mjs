@@ -221,6 +221,8 @@ test('Router context pressure and output exhaustion change only its physical gen
   assert.equal(recoveredHandoff.phase, 'active')
   assert.equal((await engine.conversation(firstTicketId)).assignmentHistory.at(-1).id, originalAssignment.id)
 
+  // Simulate a stopped Host. A live dispatch could otherwise write a newer pending turn during recovery.
+  await engine.effects.stop()
   const durableTurnId = `${JSON.stringify(['work-router-turn', latestTurn.workBriefId])}:${randomUUID()}`
   const durableHandoffTurn = { ...latestTurn, id: durableTurnId, messageId: `work-router-turn:${durableTurnId}`,
     routerSessionId: address.routerSessionId, sessionId: recoveredRouter.sessionId, generation: recoveredRouter.generation,
