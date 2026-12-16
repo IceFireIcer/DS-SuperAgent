@@ -64,9 +64,10 @@ jobs:
           esac
           last_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
           node scripts/release-version.mjs --from "$last_tag" --bump "$BUMP" > release-decision.json
+          cat release-decision.json
           release="$(node -p "require('./release-decision.json').release")"
           if [ "$release" != true ]; then
-            echo "No commits since ${last_tag:-the first release}; nothing to prepare."
+            echo "No commits since the selected version baseline."
             exit 0
           fi
           echo "base_tag=$last_tag" >> "$GITHUB_OUTPUT"
@@ -109,6 +110,7 @@ jobs:
             echo "## Issue"
             echo
             echo "Release candidate v$VERSION."
+            echo "<!-- release-prepare-run: $GITHUB_RUN_ID -->"
             echo
             echo "## What changed / 改了什么"
             echo

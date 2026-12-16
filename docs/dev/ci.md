@@ -2,7 +2,7 @@
 
 [中文操作说明](ci.zh.md)
 
-The repository has six workflows covering daily checks, release preparation, release validation, release promotion, non-release branch synchronization and Docker.
+The repository workflows cover daily checks, release preparation, release validation, release promotion, non-release branch synchronization and Docker.
 
 ## 1. Daily checks on `dev`
 
@@ -16,11 +16,11 @@ Daily CI does not build installers. The stable **Dev CI status** check waits for
 
 ## 2. Prepare and validate a release candidate
 
-Run **Prepare release PR** to create a release branch from `dev` and open a `release/v<version> -> main` pull request. Select the version bump and source branch. The generated PR description lists commits since the latest published release.
+Run **Prepare release PR** and select the source branch and version policy. The workflow uses the highest version among the published release, `main` and the prepared checkout. If `main` has already accepted `1.4.0` while the published release is `v1.3.6`, a patch produces `1.4.1`. Automatic sizing counts changes since `1.4.0` landed. The `release/v<version> -> main` PR still lists commits since the latest published release.
 
-The `main` pull request starts **DS-SuperAgent release validation**. That workflow runs the full Server matrix, PTY lifecycle, desktop profile, mobile typecheck, Windows/macOS/Linux package checks, Docker checks, and npm packaging. It uploads artifacts and a validation record tied to the exact PR head SHA. If GitHub holds a workflow created by `GITHUB_TOKEN` for approval, approve it once in the PR. If the generated PR has no check runs because GitHub suppresses the `pull_request` event for a `GITHUB_TOKEN`-created PR, run **DS-SuperAgent release validation** manually on the release branch, or recreate/reopen the PR from an interactive account.
+**Release PR validation** and the preparation completion event both start **DS-SuperAgent release validation**. They share a concurrency group keyed by the preparation run ID. Validation checks the PR head, version and tree against the preparation artifact. It runs the full Server matrix, PTY lifecycle, desktop profile, mobile typecheck, Windows/macOS/Linux package checks and npm packaging. A second run can reuse complete results for that candidate and links to them in its summary.
 
-To manually run the full package validation without preparing a new PR, use **DS-SuperAgent release validation → Run workflow** and select the candidate branch. This creates validation artifacts but does not publish a release.
+To recover a missing or failed validation, select **DS-SuperAgent release validation → Run workflow** on `main`. Enter the number after `/actions/runs/` in the original **Prepare release PR** URL as `prepare_run_id`. Verify that **Release validation record** succeeds on the candidate commit before merging.
 
 ## 3. Sync `dev` into `main` without a release
 

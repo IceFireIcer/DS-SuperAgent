@@ -70,9 +70,37 @@ test('ordinary PR and sync completion only identify eligibility', async () => {
   }))
   assert.equal(sync.kind, 'sync')
   assert.equal(sync.run, false)
-  const formal = await resolveCandidateHandoff(candidateMocks({ event: { pull_request: { number: 12 } }, get: () => pr }))
-  assert.equal(formal.kind, 'candidate')
-  assert.equal(formal.run, false)
+})
+
+test('a release PR starts validation even when the default branch never received the completion event', async () => {
+  const event = { pull_request: { ...pr, body: `Release candidate\n<!-- release-prepare-run: 50 -->` } }
+  let preparing = true
+  const options = candidateMocks({ event,
+    get: path => path.endsWith('/actions/runs/50') && preparing
+      ? { ...prepareRun, status: 'in_progress', conclusion: null } : candidateMocks().get(path),
+    wait: async () => { preparing = false },
+  })
+  const formal = await resolveCandidateHandoff(options)
+  assert.equal(formal.run, true)
+  assert.deepEqual(JSON.parse(formal.candidate), candidate)
+  const duplicate = await resolveCandidateHandoff({ ...options, prepareRunId: '50', find: async () => ({ run: validationRun }) })
+  assert.equal(duplicate.run, false)
+  assert.equal(duplicate.reused, true)
+  assert.equal(duplicate.validation_run, 60)
+})
+
+test('a PR from an older preparation can recover its exact handoff and cannot silently skip', async () => {
+  const event = { pull_request: { ...pr, created_at: '2026-12-16T00:51:43Z' } }
+  const preparation = { ...prepareRun, run_started_at: '2026-12-16T00:50:46Z', updated_at: '2026-12-16T00:51:49Z' }
+  const options = candidateMocks({ event, list: (path, field) => field === 'workflow_runs'
+    ? [{ ...preparation, id: 49, updated_at: '2026-12-16T00:51:42Z' }, preparation] : candidateMocks().list(path, field) })
+  assert.equal((await resolveCandidateHandoff(options)).run, true)
+  await assert.rejects(resolveCandidateHandoff({ ...options, list: () => [] }), /preparation run/u)
+  await assert.rejects(resolveCandidateHandoff({ ...options, list: () => [preparation, { ...preparation, id: 51 }] }), /unique/u)
+  await assert.rejects(resolveCandidateHandoff({ ...options, prepareRunId: 50, list: () => [] }), /handoff/u)
+  await assert.rejects(resolveCandidateHandoff({ ...options, event: { pull_request: { ...pr, number: 13 } }, prepareRunId: 50 }), /PR/u)
+  await assert.rejects(resolveCandidateHandoff({ ...options, event: { pull_request: { ...pr,
+    head: { ...pr.head, sha: 'e'.repeat(40) } } }, prepareRunId: 50 }), /head/u)
 })
 
 test('manual recovery can locate a fixed candidate from preparation output predating handoff files', () => {
@@ -98,6 +126,9 @@ test('validation lookup rejects failed runs, missing assets and expired evidence
       : [{ context: 'Release validation record', state: 'success', target_url: `https://github.com/${repository}/actions/runs/60` }],
   }
   assert.equal((await findValidation(repository, candidate, options)).run.id, 60)
+  const prRun = { ...validationRun, path: '.github/workflows/release-pr.yml', event: 'pull_request', head_sha: candidate.commitSha }
+  assert.equal((await findValidation(repository, candidate, { ...options, get: () => prRun })).run.id, 60)
+  assert.equal(await findValidation(repository, candidate, { ...options, get: () => ({ ...prRun, head_sha: 'e'.repeat(40) }) }), undefined)
   assert.equal(await findValidation(repository, candidate, { ...options, get: () => ({ ...validationRun, conclusion: 'failure' }) }), undefined)
   for (const assets of [validationArtifacts().slice(1), validationArtifacts().map(item => ({ ...item, expired: true }))]) {
     assert.equal(await findValidation(repository, candidate, { ...options, list: (path, field) => field === 'artifacts' ? assets : options.list(path, field) }), undefined)

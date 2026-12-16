@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { api, downloadArtifact, git, output, pages } from './ci-github.mjs'
 import { artifactName, candidateKind, checkHandoff, createValidationRecord, reusableValidation } from './ci-release.mjs'
@@ -23,7 +24,9 @@ export async function findValidation(repository, candidate, { get = api, list = 
   }
   for (const runId of runIds) {
     const run = get(`repos/${repository}/actions/runs/${runId}`)
-    if (run.path !== '.github/workflows/release-validation.yml' || run.repository?.full_name !== repository || run.conclusion !== 'success') continue
+    if (run.repository?.full_name !== repository || run.conclusion !== 'success') continue
+    const releasePr = run.path === '.github/workflows/release-pr.yml' && run.event === 'pull_request' && run.head_sha === candidate.commitSha
+    if (run.path !== '.github/workflows/release-validation.yml' && !releasePr) continue
     const artifacts = list(`repos/${repository}/actions/runs/${runId}/artifacts`, 'artifacts')
     const evidence = artifacts.find(item => !item.expired && item.name === artifactName('test-evidence', candidate.commitSha, run.run_attempt)) ??
       artifacts.find(item => !item.expired && item.name === artifactName('test-evidence', candidate.commitSha))
@@ -41,7 +44,7 @@ export async function findValidation(repository, candidate, { get = api, list = 
     const expected = candidate.prepareRunId ? candidate : { ...candidate, prepareRunId: record.prepareRunId, prepareRunAttempt: record.prepareRunAttempt }
     if (reusableValidation(record, expected, run, artifacts)) return { run, record, artifacts, candidate: expected }
     // Legacy records are checked against their complete downloaded asset set at promotion.
-    if (!candidate.prepareRunId && !record.schemaVersion && record.validated === true && record.commitSha === candidate.commitSha &&
+    if (!releasePr && !candidate.prepareRunId && !record.schemaVersion && record.validated === true && record.commitSha === candidate.commitSha &&
         record.runId === run.id && run.head_sha === candidate.commitSha && ['pull_request', 'workflow_dispatch'].includes(run.event)) {
       return { run, record, artifacts }
     }
@@ -73,21 +76,41 @@ export function legacyPreparation(repository, run, log) {
   return { repository, prNumber, commitSha, prepareRunId: run.id, prepareRunAttempt: run.run_attempt }
 }
 
+function preparationForPr(repository, pr, list) {
+  if (candidateKind(pr, repository) === 'sync') return ''
+  const marker = /<!-- release-prepare-run: ([1-9]\d*) -->/u.exec(pr.body ?? '')
+  if (marker) return marker[1]
+
+  // Older PRs have no marker. Preparation is serialized, and the handoff must still match the PR and SHA.
+  const runs = list(`repos/${repository}/actions/workflows/release-prepare.yml/runs?event=workflow_dispatch`, 'workflow_runs')
+  const matches = runs.filter(run => run.run_started_at <= pr.created_at &&
+    (run.status === 'in_progress' || run.updated_at >= pr.created_at))
+  if (matches.length !== 1) throw new Error(`Cannot identify a unique preparation run for PR #${pr.number}. Run release validation with its preparation run ID.`)
+  return String(matches[0].id)
+}
+
 export async function resolveCandidateHandoff({ repository, event, prepareRunId, get = api, list = pages,
   download = downloadArtifact, read = readJson, find = findValidation, status = setStatus,
-  directory = process.env.RUNNER_TEMP ?? '.' }) {
-  if (event.pull_request) {
-    const pr = get(`repos/${repository}/pulls/${event.pull_request.number}`)
-    const kind = candidateKind(pr, repository)
-    if (kind === 'sync') status(repository, pr.head.sha, 'success', 'Ordinary dev synchronization is eligible')
-    else if (!list(`repos/${repository}/commits/${pr.head.sha}/statuses`).some(item => item.context === context)) {
-      status(repository, pr.head.sha, 'pending', 'Waiting for preparation handoff validation')
+  wait = sleep, directory = process.env.RUNNER_TEMP ?? '.' }) {
+  let trigger = event.pull_request
+  if (trigger) {
+    if (!trigger.head) trigger = get(`repos/${repository}/pulls/${trigger.number}`)
+    const kind = candidateKind(trigger, repository)
+    if (kind === 'sync') {
+      status(repository, trigger.head.sha, 'success', 'Ordinary dev synchronization is eligible')
+      return { kind, commit: trigger.head.sha, pr: trigger.number, run: false, reused: false }
     }
-    return { kind, commit: pr.head.sha, pr: pr.number, run: false, reused: false }
+    prepareRunId ||= preparationForPr(repository, trigger, list)
   }
   prepareRunId = Number(event.workflow_run?.id ?? prepareRunId)
   if (!Number.isSafeInteger(prepareRunId) || prepareRunId <= 0) throw new Error('A preparation run ID is required')
-  const run = get(`repos/${repository}/actions/runs/${prepareRunId}`)
+  const runPath = `repos/${repository}/actions/runs/${prepareRunId}`
+  let run = get(runPath)
+  // Opening the PR precedes uploading its handoff and completing the preparation run.
+  for (let attempt = 0; trigger && run.status === 'in_progress' && attempt < 20; attempt++) {
+    await wait(3000)
+    run = get(runPath)
+  }
   if (run.repository?.full_name === repository && run.path === '.github/workflows/sync-dev-main.yml' &&
     run.event === 'workflow_dispatch' && run.conclusion === 'success' && event.workflow_run) {
     const prs = list(`repos/${repository}/pulls?state=open&base=main&head=${repository.split('/')[0]}:dev`)
@@ -102,6 +125,7 @@ export async function resolveCandidateHandoff({ repository, event, prepareRunId,
   const name = `release-candidate-handoff-attempt-${run.run_attempt}`
   let candidate
   if (!artifacts.length) {
+    if (trigger) throw new Error('Preparation handoff is missing for this release PR')
     if (event.workflow_run) return { kind: 'empty', run: false, reused: false }
     const log = execFileSync('gh', ['run', 'view', String(run.id), '--repo', repository, '--attempt', String(run.run_attempt), '--log'],
       { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
@@ -111,6 +135,9 @@ export async function resolveCandidateHandoff({ repository, event, prepareRunId,
     const folder = join(directory, 'preparation-handoff')
     await download(repository, prepareRunId, name, folder)
     candidate = await read(join(folder, 'candidate-handoff.json'))
+  }
+  if (trigger && (candidate.prNumber !== trigger.number || candidate.commitSha !== trigger.head.sha)) {
+    throw new Error('Preparation handoff does not match the triggering PR head')
   }
   const pr = get(`repos/${repository}/pulls/${candidate.prNumber}`)
   const commit = get(`repos/${repository}/git/commits/${candidate.commitSha}`)
@@ -142,6 +169,11 @@ async function finalize() {
 async function main() {
   const command = process.argv[2]
   if (command === 'prepare') return prepare()
+  if (command === 'identify') {
+    const event = await readJson(process.env.GITHUB_EVENT_PATH)
+    output({ prepare_run_id: preparationForPr(process.env.GITHUB_REPOSITORY, event.pull_request, pages) })
+    return
+  }
   if (command === 'resolve') {
     output(await resolveCandidateHandoff({ repository: process.env.GITHUB_REPOSITORY,
       event: await readJson(process.env.GITHUB_EVENT_PATH), prepareRunId: process.env.PREPARE_RUN_ID }))

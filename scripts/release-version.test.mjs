@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import {
   INITIAL_VERSION, SCALE, bumpVersion, classifyScale, nextVersion, parseVersion,
@@ -13,9 +17,41 @@ test('semantic versions bump without carrying prerelease text', () => {
   assert.throws(() => bumpVersion('1.0', 'patch'), /Invalid semantic version/u)
 })
 
-test('the latest release tag defines the version being bumped', () => {
+test('the version being bumped follows the higher package or published version', () => {
   assert.equal(resolveCurrentVersion('v1.2.3', '1.0.0'), '1.2.3')
+  assert.equal(resolveCurrentVersion('v1.3.6', '1.4.0'), '1.4.0')
+  assert.equal(resolveCurrentVersion('v1.9.12', '1.10.0'), '1.10.0')
+  assert.equal(resolveCurrentVersion('v1.10.10', '1.10.9'), '1.10.10')
   assert.equal(resolveCurrentVersion(undefined, '1.0.0'), '1.0.0')
+})
+
+test('preparation counts changes since a merged manual bump even if dev retained the old package version', t => {
+  const root = mkdtempSync(join(tmpdir(), 'release-baseline-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture User', '-c', 'user.email=fixture@example.com',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, stdio: 'pipe' })
+  const decide = bump => JSON.parse(execFileSync(process.execPath, ['scripts/release-version.mjs',
+    '--from', 'v1.3.6', '--bump', bump], { cwd: root, encoding: 'utf8' }))
+  mkdirSync(join(root, 'scripts'))
+  copyFileSync(new URL('./release-version.mjs', import.meta.url), join(root, 'scripts/release-version.mjs'))
+  mkdirSync(join(root, 'superagent'))
+  const manifest = join(root, 'superagent/package.json')
+  git('init', '--initial-branch=main')
+  writeFileSync(manifest, '{"version":"1.3.6"}\n')
+  git('add', 'superagent')
+  git('commit', '-m', 'Published version')
+  git('tag', 'v1.3.6')
+  writeFileSync(manifest, '{"version":"1.4.0"}\n')
+  git('commit', '-am', 'feat!: included in the manual minor release')
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  assert.equal(decide('auto').release, false)
+  writeFileSync(manifest, '{"version":"1.3.6"}\n')
+  git('commit', '-am', 'Small fix on the merged checkout')
+  assert.equal(decide('auto').version, '1.4.1')
+  assert.equal(decide('patch').version, '1.4.1')
+  assert.equal(decide('minor').version, '1.5.0')
+  git('commit', '--allow-empty', '-m', 'feat: next feature')
+  assert.equal(decide('auto').version, '1.5.0')
 })
 
 test('the first release starts at 1.0.0', () => {
