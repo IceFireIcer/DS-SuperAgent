@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { JSDOM } from 'jsdom'
 import { createElement as h, act } from 'react'
 import { createPortal } from 'react-dom'
@@ -8,6 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { DICTIONARY, installLocale } from '../src/client/i18n.js'
 import { installSettingsSections, SETTINGS_CHILDREN, SettingsShell } from '../src/client/settings-shell.js'
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS, searchSettings, settingsTarget } from '../src/client/settings-navigation.js'
+import { openSettingsPart } from '../../../app/scripts/packed-settings.mjs'
 
 const readySections = () => Object.fromEntries(SETTINGS_SECTIONS.map(({ id }) => [id, {
   render: () => h('p', { 'data-section': id }, `Section ${id}`),
@@ -166,6 +168,32 @@ test('deep links select their group and part', async () => withShell(async ({ do
   assert.match(dialog.querySelector('[data-part=roles]').textContent, /Section roles/u)
   assert.ok(dialog.querySelector('[data-part=presets]'))
   assert.equal(dialog.querySelector('[data-part=memory]'), null)
+}))
+
+test('packed checks reach visible settings sections through the rail and compact chooser', async () => withShell(async ({ document, window, render, resize }) => {
+  // JSDOM has no layout. Model visibility while keeping the real SettingsShell click handlers.
+  window.HTMLElement.prototype.getClientRects = function () { return this.closest('[hidden]') ? [] : [{}] }
+  await render({ sections: readySections() })
+  const clicks = []
+  document.addEventListener('click', event => clicks.push(event.target))
+  const visit = async part => {
+    let attempts = 0
+    const selector = await openSettingsPart(async expression => {
+      assert.ok(++attempts <= 6, `Navigation stalled at ${part}`)
+      let result
+      await act(async () => { result = runInNewContext(expression, { document }) })
+      return result
+    }, part, `[data-section="${part}"]`)
+    assert.equal(document.querySelector(selector).closest('[hidden]'), null)
+  }
+  for (const part of ['memory', 'presets', 'preparations', 'supervision', 'feedback', 'about']) await visit(part)
+  await resize(580)
+  for (const part of ['status', 'usage-overview', 'appearance']) await visit(part)
+  assert.ok(clicks.some(button => button.matches('.bt-settings-chooser')))
+  assert.equal(document.querySelector('.bt-settings-nav').hidden, true)
+  await act(async () => document.querySelector('[data-part="appearance"] .bt-set-disclosure').click())
+  assert.ok(document.querySelector('[data-section="appearance"]').closest('[hidden]'))
+  await visit('appearance')
 }))
 
 test('search is a command palette and opens a group part directly', async () => withShell(async ({ document, clickLabel, keyDown, render, search }) => {

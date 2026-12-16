@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
+import { openSettingsPart } from './packed-settings.mjs'
 
 const themes = {
   deepseek: { light: '#fcfcfc', dark: '#141414' },
@@ -45,7 +47,7 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
     return result.result.value
   }
   const wait = async (expression, label) => {
-    const deadline = Date.now() + 10_000
+    const deadline = Date.now() + integrationBudget(10_000)
     while (Date.now() < deadline) {
       if (await evaluate(expression)) return
       await sleep(100)
@@ -118,7 +120,7 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
     }
   }
 
-  await evaluate(`document.querySelector(${JSON.stringify(settings)})?.click()`)
+  await evaluate(`Array.from(document.querySelectorAll('${settings}:enabled')).find(button => button.getClientRects().length)?.click()`)
   await wait(`Boolean(document.querySelector(${JSON.stringify(dialog)}))`, 'the settings dialog')
   const pages = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-nav .bt-settings-item`)}), button => ({
     label: button.querySelector('.bt-settings-label')?.textContent.trim() ?? button.textContent.trim(),
@@ -128,6 +130,8 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
     visualScale: visualViewport?.scale ?? 1 })`)
   for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
     const page = pages[pageIndex]
+    await evaluate(`document.querySelector('${dialog} .bt-settings-chooser[aria-expanded="false"]')?.click()`)
+    await wait(`Boolean(document.querySelector('${dialog} .bt-settings-nav:not([hidden])'))`, 'the settings navigation')
     await evaluate(`document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-nav .bt-settings-item`)})[${pageIndex}]?.click()`)
     await wait(`document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-nav .bt-settings-item`)})[${pageIndex}]?.getAttribute('aria-current') === 'page' &&
       Boolean(document.querySelector('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page'))`, page.label)
@@ -161,7 +165,7 @@ export async function checkPackedVisuals(cdp, output) {
     return result.result.value
   }
   const wait = async (expression, label) => {
-    const end = Date.now() + 10_000
+    const end = Date.now() + integrationBudget(10_000)
     while (Date.now() < end) {
       const result = await evaluate(expression)
       if (result) return result
@@ -199,7 +203,7 @@ export async function checkPackedVisuals(cdp, output) {
   const openModels = async name => {
     assert.match(await evaluate('document.activeElement.textContent.trim()'), /^(Models and API keys|模型与 API Key)$/u)
     await key('Enter', 13)
-    const deadline = Date.now() + 10_000
+    const deadline = Date.now() + integrationBudget(10_000)
     let state
     while (Date.now() < deadline) {
       state = await evaluate(`(() => {
@@ -207,7 +211,7 @@ export async function checkPackedVisuals(cdp, output) {
         return dialog ? {
           selected: dialog.querySelector('[aria-current=page] .bt-settings-label')?.textContent ?? null,
           heading: dialog.querySelector('.bt-settings-head h2')?.textContent ?? null,
-          providers: Boolean(dialog.querySelector('.bt-provider-settings')),
+          providers: Boolean(dialog.querySelector('[data-part="providers"] .bt-provider-settings')?.getClientRects().length),
           content: dialog.querySelector('.bt-settings-scroll')?.innerText.slice(0, 500) ?? null,
         } : null;
       })()`)
@@ -246,10 +250,10 @@ export async function checkPackedVisuals(cdp, output) {
   }
   const checkRoles = async name => {
     const statuses = '.bt-work-members [data-role-status]'
-    await wait(`document.querySelectorAll(${JSON.stringify(statuses)}).length >= 2`, 'Main and Router role status')
-    const labels = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(statuses)}), node => node.textContent.trim())`)
-    assert.match(labels[0], /^(Ready|就绪)$/u)
-    assert.match(labels[1], /^(Ready|就绪)$/u)
+    await wait(`(() => {
+      const labels = Array.from(document.querySelectorAll(${JSON.stringify(statuses)}), node => node.textContent.trim())
+      return labels.length >= 2 && labels.slice(0, 2).every(label => /^(Ready|就绪)$/u.test(label))
+    })()`, 'Main and Router to be ready')
     await layout('.bt-work-members')
     await screenshot(`${name}-roles`)
   }
@@ -272,12 +276,7 @@ export async function checkPackedVisuals(cdp, output) {
     await wait(`Boolean(${query('#main-message')})`, 'the Main input after closing Work')
   }
 
-  const selectSettingsGroup = label => evaluate(`[...document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-item`)})]
-    .find(button => ${label}.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
-  const openAppearance = async () => {
-    await selectSettingsGroup(/^(Look and feel|外观|外觀)$/u)
-    await wait(`Boolean(${query(`${dialog} .bt-appearance select`)})`, 'Appearance settings')
-  }
+  const openAppearance = () => openSettingsPart(evaluate, 'appearance', '.bt-appearance select')
 
   const checkSettingsMotion = async reducedMotion => {
     await focus(settings)
@@ -387,9 +386,7 @@ export async function checkPackedVisuals(cdp, output) {
     await focus(settings)
     await click(settings)
     await wait(`Boolean(${query(dialog)})`, 'the settings dialog')
-    await selectSettingsGroup(/^(General|通用)$/u)
-    const defaultDirectory = `${dialog} .bt-folder-trigger`
-    await wait(`Boolean(${query(defaultDirectory)})`, 'the default directory setting')
+    const defaultDirectory = await openSettingsPart(evaluate, 'general', '.bt-folder-trigger')
     await focus(defaultDirectory)
     await key('ArrowDown', 40)
     await wait(`Boolean(${query(activeMenu)})`, 'the nested Settings directory menu')
@@ -409,31 +406,40 @@ export async function checkPackedVisuals(cdp, output) {
 async function settingsMotionCases() {
   const dialog = document.querySelector('.bt-superagent-settings')
   const scroll = dialog.querySelector('.bt-settings-scroll')
-  const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   const results = []
-  async function select(button, kind) {
-    if (button.getAttribute('aria-current') === 'page' || button.getAttribute('aria-selected') === 'true') return
-    const text = button.querySelector('.bt-settings-label')?.textContent.trim() ?? button.textContent.trim()
+  // Observe the selection before the first paint so a delayed frame cannot
+  // consume the entire animation before its starting position is measured.
+  const clickUntil = (button, attribute, expected) => new Promise(resolve => {
+    const observer = new MutationObserver(() => {
+      if (button.getAttribute(attribute) !== expected) return
+      observer.disconnect()
+      resolve()
+    })
+    observer.observe(button, { attributeFilter: [attribute] })
     button.click()
-    await frames()
-    const pane = [...scroll.children].find(node => !node.hidden)
+  })
+  const pages = dialog.querySelectorAll('.bt-settings-nav .bt-settings-item')
+  for (const button of pages) {
+    if (button.getAttribute('aria-current') === 'page') continue
+    const text = button.querySelector('.bt-settings-label')?.textContent.trim() ?? button.textContent.trim()
+    const chooser = dialog.querySelector('.bt-settings-chooser[aria-expanded="false"]')
+    if (chooser) await clickUntil(chooser, 'aria-expanded', 'true')
+    await clickUntil(button, 'aria-current', 'page')
+    const pane = scroll.querySelector(':scope > .bt-set-part, :scope > .bt-ov-page')
     if (!pane) throw new Error(`${text} did not select a settings content pane`)
     const box = pane.getBoundingClientRect()
     const movement = pane.getAnimations().find(animation => /^bt-page-(up|in|out)$/.test(animation.animationName))
-    const start = pane.getBoundingClientRect()
     const startTime = movement?.currentTime
-    await new Promise(resolve => setTimeout(resolve, 100))
+    // On a busy runner the next frame may arrive after the whole animation.
+    if (movement) await movement.finished
     const end = pane.getBoundingClientRect()
     const endTime = movement?.currentTime
-    const delta = Math.abs(start.top - end.top)
-    const label = `${kind}:${text}`
-    results.push({ label, animation: movement?.animationName ?? null,
-      active: movement?.playState === 'running' && typeof startTime === 'number' && typeof endTime === 'number' && endTime > startTime,
+    const delta = Math.abs(box.top - end.top)
+    results.push({ label: `page:${text}`, animation: movement?.animationName ?? null,
+      active: movement?.playState === 'finished' && typeof startTime === 'number' && typeof endTime === 'number' && endTime > startTime,
       delta, display: getComputedStyle(pane).display,
       box: { width: box.width, height: box.height } })
   }
-  const pages = [...dialog.querySelectorAll('.bt-settings-nav .bt-settings-item')]
-  for (const page of pages) await select(page, 'page')
   return results
 }
 
