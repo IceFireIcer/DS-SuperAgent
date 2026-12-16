@@ -154,6 +154,7 @@ test('a Ticket question owns the input and interrupts speech until the user resu
   assert.equal(recognitions.length, 1)
   await click(findButton('Resume voice chat'))
   assert.equal(recognitions.length, 2)
+  await click(document.querySelector('.bt-pages [aria-haspopup=menu]'))
   await click(findButton('Activity'))
   assert.equal(recognitions[1].aborted, true)
   await act(async () => recognitions[1].speak('Discarded after leaving Main'))
@@ -163,7 +164,10 @@ test('a Ticket question owns the input and interrupts speech until the user resu
 test('stopping a background Ticket leaves voice waiting, while stopping Main pauses it', async context => {
   const { recognitions, spoken, extensions } = voiceFixture()
   const messages = []
-  const works = []
+  const works = [{ brief: { id: 'brief', workItemId: 'item', goal: 'Write a note' },
+    receipt: { status: 'accepted', ticketId: 'ticket' }, status: 'running',
+    control: { workItemId: 'item', ticketId: 'ticket', ticketVersion: 1, permissions: { canStop: true },
+      assignment: { generation: 'generation', state: 'running' } } }]
   let activeTurn
   let refuseStop = true
   let workers = [{ sessionId: 'worker', state: 'running', item: { id: 'item', ticketId: 'ticket', goal: 'Write a note',
@@ -176,7 +180,7 @@ test('stopping a background Ticket leaves voice waiting, while stopping Main pau
       'work-members': () => ({ workers }),
       'work-stop': () => {
         workers = []
-        works.push({ brief: { id: 'brief', workItemId: 'item', goal: 'Write a note' },
+        works.splice(0, 1, { brief: { id: 'brief', workItemId: 'item', goal: 'Write a note' },
           receipt: { status: 'accepted', ticketId: 'ticket' }, status: 'stopped',
           control: { workItemId: 'item', ticketId: 'ticket', permissions: { canResume: false, canRetry: false },
             stop: { state: 'stopped', pendingDeviceConfirmation: true } } })
@@ -192,10 +196,12 @@ test('stopping a background Ticket leaves voice waiting, while stopping Main pau
   })
   await click(findButton('Start voice chat'))
   await act(async () => recognitions[0].speak('Check the note'))
-  await click(findButton('Stop work: Write a note'))
-  await click(findButton('Confirm stop for Write a note'))
+  await click(findButton('Stop work', document.querySelector('[data-ticket-id="ticket"]')))
+  const stopped = requests.find(request => request.endpoint === 'work-stop').payload
+  assert.equal(stopped.expectedGeneration, 'generation')
+  assert.equal(stopped.expectedTicketVersion, 1)
   const ticket = () => document.querySelector('[data-ticket-id="ticket"]')
-  await waitForRefresh(act, ticket)
+  await waitForRefresh(act, () => ticket()?.textContent.includes('waiting for device cancellation confirmation'))
   assert.match(document.querySelector('.bt-voice-status').textContent, /Waiting for Main/u)
   assert.match(ticket().textContent, /Receipt: Accepted by Router/u)
   assert.match(ticket().textContent, /waiting for device cancellation confirmation/u)
