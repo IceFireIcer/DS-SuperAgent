@@ -50,9 +50,19 @@ async function inspectVerificationJobs(jobsPath) {
 }
 
 test('the product pairs a device and binds remote-only work to its own filesystem across Host restart', { timeout: integrationBudget(120_000) }, async t => {
+  const canRetry = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
+  if (await checkRemoteWorkspace(canRetry) === 'retry') {
+    t.diagnostic('Verification exited with code 0 but Windows process settlement exceeded 10 seconds. Retrying once with a fresh device.')
+    await checkRemoteWorkspace(false)
+  }
+})
+
+async function checkRemoteWorkspace(canRetry) {
   const verificationDeadlineMs = process.platform === 'win32' ? 10_000 : 5_000
   const reportDeadlineMs = process.platform === 'win32' ? verificationDeadlineMs + 10_000 : 8_000
+  await using cleanup = new AsyncDisposableStack()
   const directory = await mkdtemp(join(tmpdir(), 'r5-product-execution-'))
+  cleanup.defer(() => rm(directory, { recursive: true, force: true }))
   const workspace = join(directory, 'workspace')
   const deviceRootPath = join(directory, 'device-work')
   await mkdir(join(directory, 'data'))
@@ -72,6 +82,7 @@ test('the product pairs a device and binds remote-only work to its own filesyste
     commands: { verify: { argv: [process.execPath, '-e',
       "const fs=require('node:fs');if(fs.readFileSync('remote-result.txt','utf8')!=='remote execution\\n')process.exit(1)"],
     timeoutMs: verificationDeadlineMs } } })
+  cleanup.defer(() => device.close())
   const endpoint = await device.start()
   const mainToolResults = []
   const workerToolNames = []
@@ -103,18 +114,13 @@ test('the product pairs a device and binds remote-only work to its own filesyste
       evidence: 'The Worker read the file from the selected remote Environment.', artifacts: 'remote-result.txt' })
     else yield* textResponse('Remote work recorded.')
   })
+  cleanup.defer(() => native.fiber.dispose())
   await native.plugin(LocalCredentials, { path: join(directory, 'credentials.yaml'), watch: false })
   const config = { databasePath: join(directory, 'data', 'state.sqlite'), workspaceRoot: workspace,
     instanceId: 'private', actorId: 'owner', main: { provider: 'mock', model: 'main' },
     router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
-  let host
-  t.after(async () => {
-    await host?.close().catch(() => {})
-    await device.close().catch(() => {})
-    await native.fiber.dispose().catch(() => {})
-    await rm(directory, { recursive: true, force: true })
-  })
-  host = await core.createProductHost(native, config)
+  let host = await core.createProductHost(native, config)
+  cleanup.defer(() => host.close())
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId: 'private', ...payload })
 
   const initial = await call('execution-options')
@@ -162,6 +168,10 @@ test('the product pairs a device and binds remote-only work to its own filesyste
     }, 'a successful remote work report and settled verification', reportDeadlineMs)
   } catch (error) {
     const lastVerificationJobs = await inspectVerificationJobs(jobsPath).catch(failure => ({ error: failure.message }))
+    // The device protocol caps foreground commands at 10 s, including Windows process-tree settlement.
+    const job = lastVerificationJobs.length === 1 && lastVerificationJobs[0]
+    if (canRetry && work?.status === 'failed' && job && job.state === 'cancelled' && job.reason === 'deadline'
+      && job.settled && job.cancelled && job.exitCode === 0) return 'retry'
     const observations = work?.receipt?.ticketId
       ? await call('observe-list', { query: work.receipt.ticketId, limit: 100 }).catch(failure => ({ error: failure.message }))
       : undefined
@@ -312,7 +322,7 @@ test('the product pairs a device and binds remote-only work to its own filesyste
   assert.equal((await call('remote-environment-pair-read', { commandId: 'uncertain-pair' })).status, 'abandoned')
   assert.equal((await native.credentials.listRecords()).some(item =>
     String(item.key).startsWith('ds-superagent-profile/remote-environment-')), false)
-})
+}
 
 test('an offline remote stop survives Host restart, keeps unrelated local work available, and confirms only the original range', {
   timeout: integrationBudget(120_000),
