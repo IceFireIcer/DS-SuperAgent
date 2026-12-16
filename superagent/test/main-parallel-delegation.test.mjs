@@ -119,6 +119,11 @@ test('one Main request creates two independent work items and lets the fast one 
   const slow = early.works.find(work => work.brief.goal.includes('beta'))
   assert.equal(fast?.outcome?.status, 'success')
   assert.notEqual(slow?.outcome?.status, 'success')
+  assert.equal(fast.progress.running, false)
+  assert.equal(slow.progress.running, true)
+  assert.equal(slow.progress.reason, 'worker-running')
+  assert.equal(slow.control.assignment.state, 'running')
+  assert.equal(slow.progress.report, undefined)
   assert.equal(early.messages.filter(message => message.role === 'user').length, 1)
 
   releaseBeta()

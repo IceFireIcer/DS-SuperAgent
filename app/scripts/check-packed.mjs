@@ -696,7 +696,14 @@ async function checkWorkControls(cdp) {
   assert.equal(card(stoppedReply, 'beta').control.stop, undefined)
   console.log('check-packed: stopping the Main reply preserved the other Work')
   const betaId = card(stoppedReply, 'beta').control.ticketId
-  const betaButtons = `.bt-main-work[data-ticket-id="${betaId}"] .bt-main-work-controls button`
+  const betaItem = `.bt-brief-item[data-ticket-id="${betaId}"]`
+  await wait(() => evaluate(`(() => {
+    const item = document.querySelector(${JSON.stringify(betaItem)})
+    if (!item) return false
+    if (!item.open) item.querySelector('summary').click()
+    return item.open
+  })()`), 'the beta work item to expand')
+  const betaButtons = `${betaItem} .bt-main-work-controls button`
   await wait(() => click(betaButtons, '/^(Stop work|停止工作)$/u'), 'the beta work stop control')
   await wait(async () => {
     const beta = card(await read(), 'beta')

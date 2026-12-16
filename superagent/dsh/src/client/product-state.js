@@ -1,3 +1,5 @@
+import { currentAssignment, workPhase } from './delegation-state.js'
+
 export function mergeObservationItems(existing, incoming) {
   const byId = new Map(existing.map(item => [item.id, item]))
   for (const item of incoming) byId.set(item.id, item)
@@ -106,6 +108,12 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
   for (const work of works) {
     const ticketId = workTicketId(work)
     if (!ticketId) continue
+    if (work.progress) {
+      const assignment = currentAssignment(work)
+      if (assignment && (assignment.state !== 'ended' || work.control.attention?.status === 'waiting')) activeTickets.add(ticketId)
+      else activeTickets.delete(ticketId)
+      continue
+    }
     const assignmentState = work?.control?.assignment?.state
     if (work?.control?.stage === 'ended' && assignmentState === 'ended'
       && work?.control?.attention?.status !== 'waiting') continue
@@ -153,6 +161,7 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
   for (const [ticketId, { item, createdAt, updatedAt }] of workerByTicket) {
     const member = membersByTicket.get(ticketId)
     const work = worksByTicket.get(ticketId)
+    if (work?.progress && !currentAssignment(work)) continue
     const fallbackStatus = work?.control?.attention?.status === 'waiting' ? 'waiting'
       : member?.state ?? work?.status ?? work?.control?.assignment?.state ?? 'pending'
     const endedAt = work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? updatedAt
@@ -161,8 +170,8 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
       role: 'worker',
       ticketId,
       title: item?.title || member?.item?.goal || work?.brief?.goal || ticketId,
-      status: member?.state === 'stopping' ? 'stopping' : item?.status ?? fallbackStatus,
-      observation: item ?? null,
+      status: work?.progress ? workPhase(work) : member?.state === 'stopping' ? 'stopping' : item?.status ?? fallbackStatus,
+      observation: work?.progress && item?.generation !== work.control.assignment.generation ? null : item ?? null,
       createdAt,
       updatedAt: endedAt,
     }
@@ -205,8 +214,8 @@ export function projectTurnCards({ messages, works, sources, preparations }) {
   }
   for (const work of works) {
     const original = work.brief.mainMessageId
-    const reply = `reply:${original}`
-    place('works', work, sourcesByMessage.get(original) ?? (visible.has(reply) ? reply : original))
+    const reply = work.brief.sourceHandoffId ? `source-reply:${work.brief.sourceHandoffId}` : `reply:${original}`
+    place('works', work, visible.has(original) ? original : sourcesByMessage.get(original) ?? reply)
   }
   for (const preparation of preparations) {
     const target = sourceMessages.get(JSON.stringify([preparation.sourceInstanceId, preparation.eventId]))

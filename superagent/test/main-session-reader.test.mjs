@@ -239,11 +239,13 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   const input = (id, seq) => ({ type: 'event', event: { type: 'user/message', seq, time: seq, surfaceOp: 'append',
     data: { id, content: [{ type: 'text', text: '[Work update]\nprivate relay payload' }], source: { kind: 'user' } } } })
   const human = input('main-input-example', 1)
-  const relay = input('main-update:example:0', 2)
+  const updateId = `main-update:${'a'.repeat(64)}:0`
+  const relay = input(updateId, 2)
+  relay.event.data.source = { kind: 'superagent-relay', form: 'relay', sender: 'router' }
   const reply = { type: 'event', event: { type: 'assistant/message', seq: 3, time: 3, data: { message: { content: [{ type: 'text', text: 'The report is ready.' }] } } } }
   const handoff = input('main-source-message:example', 4)
   handoff.event.data.content = [{ type: 'text', text: 'Internal handoff instructions\n{"sourceEventId":"source-one","text":"Please inspect this file."}' }]
-  const records = [human, relay, reply, handoff, input('main-continue:example:2', 5)]
+  const records = [human, relay, reply, handoff, input('main-continue:example:2', 5), input(updateId, 6)]
   const controller = {
     async list() { return { items: [{ sessionId: 'unrelated' }, { sessionId: mainSessionId }] } },
     async events(request) { requests.push(request); return { records, hasMore: true } },
@@ -282,8 +284,11 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   const page = await reader.events({ address }, signal)
   assert.deepEqual(page.records.filter(record => record.event.type === 'user/message').map(record => record.event.data.content[0].text),
     [human.event.data.content[0].text, 'Please inspect this file.'])
-  assert.deepEqual(page.records.map(record => record.event.seq), [1, 2, 3, 4, 5])
+  assert.deepEqual(page.records.map(record => record.event.seq), [1, 2, 3, 4, 5, 6])
   assert.equal(page.records[1].event.ignorable, true)
+  assert.deepEqual(page.records[1].event.data, { workReplyId: `reply:${updateId}` })
+  assert.deepEqual(page.records[4].event.data, {})
+  assert.deepEqual(page.records[5].event.data, {})
   assert.equal(page.records[4].event.ignorable, true)
   assert.equal(JSON.stringify(page.records[1]).includes('private relay payload'), false)
   assert.deepEqual(page.records[2], reply)

@@ -21,7 +21,7 @@ export type { MainSourceDeliveryPage, MainSourceDeliveryView, MainSourceHandoff,
 export { WorkDelegation } from './work-delegation.js'
 export type { MainEvidenceCard, MainEvidenceRequest, MainWorkBrief, MainWorkCard, MainWorkCardBrief, MainWorkHandoff, MainWorkIntent, MainWorkItem, MainWorkNotification, MainWorkOutcome,
   MainWorkFollowUp, MainWorkFollowUpRequest, MainWorkFollowUpStatus, MainWorkFollowUpView, MainWorkPlan, MainWorkPlanConflict,
-  MainWorkPlanItem, MainWorkReceipt, MainWorkRequest, MainWorkSplit, MainWorkStatus, MainWorkTicketSnapshot, MainWorkUpdate } from './work-delegation.js'
+  MainWorkPlanItem, MainWorkProgress, MainWorkReceipt, MainWorkRequest, MainWorkSplit, MainWorkStatus, MainWorkTicketSnapshot, MainWorkUpdate } from './work-delegation.js'
 export { LocalEnvironment, BoundLocalEnvironment, LocalSetupError } from './local-environment.js'
 export type { LocalEnvironmentConfig, LocalCommand, LocalPermission, LocalToolFact, Artifact, LocalJob, LocalJobResult, LocalJobOutput, RemoteJobObservation } from './local-environment.js'
 export type { EnvironmentConfig, EnvironmentKind, EnvironmentLocation, EnvironmentPrepareOptions, EnvironmentProbe, ExecutionEnvironment, PreparedEnvironment } from './environment.js'

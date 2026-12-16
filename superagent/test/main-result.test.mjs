@@ -40,6 +40,11 @@ function resultModel(reports, onMainResult) {
         return yield* textResponse(`Main checked ${outcome.summary}`)
       }
       if (calls) return yield* textResponse('Delegated.')
+      if (text === 'Check local.txt in three ways.') {
+        return yield* toolResponse('delegate_work', { items: ['contents', 'format', 'length'].map(aspect => ({
+          goal: `Check local.txt ${aspect}.`, constraints: 'Read only.', acceptanceCriteria: `Report its ${aspect}.`,
+        })) })
+      }
       const file = text.includes('[GitHub request]') ? 'issue.txt' : 'local.txt'
       return yield* toolResponse('delegate_work', { goal: `Read ${file}`, constraints: 'Read only.', acceptanceCriteria: 'Verify its contents.' })
     }
@@ -98,6 +103,81 @@ async function drainToResult(engine, address, state) {
   assert.fail(`No ${state} result for ${address.conversationId ?? 'main'}.`)
 }
 
+test('Main history follows one three-item delegation through routing, reports, paging, missing links and restart', { timeout: 30000 }, async context => {
+  const first = await resultHost(context)
+  const { engine, storage } = first
+  const { conversationId } = await engine.createMainConversation(home)
+  const address = { ...home, conversationId }
+  const command = { ...address, commandId: 'three-checks', text: 'Check local.txt in three ways.' }
+  const sent = await engine.sendMainMessage(command)
+  await engine.sendMainMessage(command)
+  const pending = await engine.getRecentMainConversation(address, true)
+  assert.equal(pending.works.length, 1)
+  const [initial] = pending.works
+  assert.equal(initial.brief.mainMessageId, sent.messageId)
+  assert.equal(initial.brief.planned, false)
+  assert.equal(initial.receipt.status, 'routing')
+  assert.equal(initial.receipt.ticketId, undefined)
+  assert.equal(initial.brief.requestedItems.length, 3)
+  assert.ok(pending.messages.some(message => message.details?.some(detail => detail.kind === 'tool' && detail.workBriefId === initial.brief.id)))
+  assert.ok((await engine.getRecentMainConversation(address)).messages.every(message => !message.details))
+  await engine.effects.resume()
+  const page = await engine.getRecentMainConversation(address)
+  assert.deepEqual(page.works.map(work => work.brief.position), [0, 1, 2])
+  assert.deepEqual(page.works.map(work => work.brief.goal), initial.brief.requestedItems.map(item => item.goal))
+  assert.equal(new Set(page.works.map(work => work.receipt.ticketId)).size, 3)
+  for (const work of page.works) {
+    assert.equal(work.brief.id, initial.brief.id)
+    assert.equal(work.brief.mainMessageId, sent.messageId)
+    assert.equal(work.brief.planned, true)
+    assert.equal(work.progress.running, false)
+    assert.equal(work.progress.verification, 'evidence')
+    assert.equal(work.progress.report.id, work.outcome.reportId)
+    assert.equal(work.progress.report.assignmentId, work.control.assignment.id)
+    assert.equal(work.progress.report.directionVersion, work.control.ticketVersion)
+    assert.deepEqual(work.progress.deliveries.map(item => item.state), ['sent'])
+    const reply = page.messages.find(message => message.workUpdate?.updateId === work.update.id)
+    assert.equal(reply?.workUpdate.workBriefId, work.brief.id)
+    assert.equal(reply.workUpdate.workItemId, work.brief.workItemId)
+    assert.equal(reply.text, 'Main checked local.txt')
+  }
+  assert.deepEqual((await engine.getRecentMainConversation(home)).works, [])
+  const [firstItem] = page.works
+  const evidence = { workItemId: firstItem.brief.workItemId, ref: { kind: 'trigger' } }
+  await assert.rejects(engine.readMainEvidence({ ...home, ...evidence }), { code: 'NOT_FOUND' })
+  assert.match((await engine.readMainEvidence({ ...address, ...evidence })).text, /Check local.txt/u)
+  await storage.transaction(home.instanceId, async tx => {
+    const stored = await tx.get('work-brief', initial.brief.id)
+    for (let index = 1; index <= 21; index++) {
+      const id = `later-${index}`
+      await tx.insert('work-brief', id, { ...stored, id, createdAt: stored.createdAt + index, mainMessageId: `later-message-${index}` })
+      await tx.insert('work-receipt', id, { ...initial.receipt, workBriefId: id, status: 'rejected', reason: 'Rejected test plan' })
+    }
+    const { ticketId: _ticket, ...receipt } = firstItem.receipt
+    await tx.replace('work-receipt', firstItem.brief.workItemId, receipt)
+  })
+  const { engine: resumed, storage: reopened } = await first.restart('second')
+  for (const read of [() => resumed.getMainConversation({ ...address, limit: 1 }),
+    () => resumed.getRecentMainConversation({ ...address, limit: 1 })]) {
+    const history = await read()
+    assert.equal(history.works.length, 23)
+    assert.deepEqual(history.works.slice(0, 3).map(work => work.progress.report.id), page.works.map(work => work.progress.report.id))
+    assert.ok(history.works.slice(3).every(work => work.status === 'rejected' && !work.control))
+  }
+  assert.match((await resumed.readMainEvidence({ ...address, ...evidence })).text, /Check local.txt/u)
+  await reopened.transaction(home.instanceId, async tx => {
+    await tx.remove('work-ticket', firstItem.receipt.ticketId)
+    await tx.remove('work-receipt', page.works[1].brief.workItemId)
+  })
+  const incomplete = (await resumed.getMainConversation(address)).works.slice(0, 3)
+  assert.deepEqual(incomplete.map(work => work.brief.position), [0, 1, 2])
+  assert.equal(incomplete[0].receipt.ticketId, undefined)
+  assert.equal(incomplete[1].receipt.status, 'missing')
+  assert.equal(incomplete[1].control, undefined)
+  assert.equal(incomplete[2].progress.report.id, page.works[2].progress.report.id)
+  await assert.rejects(resumed.readMainEvidence({ ...address, ...evidence }), { code: 'WORK_NOT_ACCEPTED' })
+})
+
 test('a delayed Main rollover and Host restart deliver only the original GitHub and desktop replies once', { timeout: 30000 }, async context => {
   const sent = []
   const reconciled = []
@@ -143,6 +223,8 @@ test('a delayed Main rollover and Host restart deliver only the original GitHub 
     assert.equal((await engine.getMainConversation(home)).mainRollover, undefined)
     await Promise.all([engine.effects.drain(), engine.effects.drain()])
     assert.equal(sent.length, 1)
+    assert.equal(page.works[0].progress.verification, 'evidence')
+    assert.deepEqual(page.works[0].progress.deliveries, [])
     assert.equal((await engine.getTicketDeliveries(page.works[0].receipt.ticketId)).some(item => item.purpose === 'result'), false)
   } finally { release.resolve(); await running }
   const completed = await engine.getMainConversation(address)
@@ -163,6 +245,7 @@ test('a delayed Main rollover and Host restart deliver only the original GitHub 
   assert.ok(second.lease.epoch > first.lease.epoch)
   const unknown = await drainToResult(second.engine, address, 'unknown')
   assert.equal(unknown.reconcileRequired, true)
+  assert.deepEqual((await second.engine.getRecentMainConversation(address)).works[0].progress.deliveries.map(item => item.state), ['unknown'])
   assert.deepEqual(reconciled, [])
   assert.equal(sent.length, 2)
   assert.deepEqual([sent[1].ticketId, sent[1].reportId, sent[1].directionVersion, sent[1].text, sent[1].destination],
@@ -327,6 +410,14 @@ for (const { name, rollover, external, invalidate } of invalidResults) {
     const queued = await drainToResult(engine, address, 'pending')
     const { ticketId } = queued
     await invalidate({ ...host, address, queued, ticketId })
+    if (name === 'old direction' || name === 'old Assignment') {
+      const [work] = (await engine.getRecentMainConversation(address)).works
+      assert.equal(work.progress.verification, 'stale')
+      assert.equal(work.progress.report, undefined)
+      assert.equal(work.update?.status === 'success', false)
+      assert.equal(work.outcome?.status === 'success', false)
+      assert.deepEqual(work.progress.deliveries, [])
+    }
     await engine.effects.resume()
     assert.deepEqual(sent, [])
     const history = await engine.getTicketDeliveries(ticketId)

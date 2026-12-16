@@ -438,8 +438,8 @@ export class Engine {
           && candidate.config.instanceId === instanceId && candidate.config.allowedActorIds.includes(source.actorId))?.kind,
         createTicket: (brief, item, binding) => this.createDelegatedWorkItem(brief, item, binding),
         readTicket: async ticketId => {
-          const conversation = await this.conversation(ticketId)
-          const report = conversation.reports[0]
+          const { conversation, ticket: currentTicket, deliveries } = await this.conversationSnapshot(ticketId)
+          const submitted = conversation.reports[0]
           const status = conversation.status
           if (status !== 'pending' && status !== 'running' && status !== 'ready' && status !== 'unknown' && status !== 'waiting-human' && status !== 'stopping' && status !== 'stopped') {
             throw new CoreError('INCOMPLETE_STATE', 'The work state is not recognized.')
@@ -447,9 +447,12 @@ export class Engine {
           const assignment = conversation.assignments[0]
           const attention = conversation.attention
           const stop = conversation.stop
-          const currentTicket = await storage.transaction(instanceId,
-            tx => tx.get<Work['ticket']>('ticket', ticketId))
           const ticketVersion = currentTicket?.directionVersion ?? 1
+          const report = status === 'ready' && conversation.reason === 'ready-report'
+            && submitted?.kind === 'ready' && submitted.ticketId === ticketId
+            && currentTicket?.id === ticketId && !currentTicket.constraint && submitted.directionVersion === currentTicket.directionVersion
+            && assignment?.ticketId === ticketId && submitted.assignmentId === assignment.id && submitted.sessionId === assignment.sessionId
+            ? submitted : undefined
           const handoffCopy = await storage.transaction(instanceId,
             tx => loadHandoffCopy(tx, ticketId))
           const handoffRecord = conversation.environmentHandoff?.state === 'completed' && handoffCopy
@@ -530,7 +533,8 @@ export class Engine {
               canHandoff,
             },
             ...(assignment ? { assignment: { id: assignment.id, generation: assignment.generation,
-              sessionId: assignment.sessionId, state: assignment.state,
+              sessionId: assignment.sessionId, state: assignment.state, createdAt: assignment.createdAt,
+              revision: conversation.assignmentHistory.length,
               ...(assignment.environment ? { environment: assignment.environment } : {}) } } : {}),
             ...(actorAllowed ? { handoff: handoffProjection } : {}),
             ...(attention ? { attention: { id: attention.id, version: attention.sequence, status: attention.status,
@@ -548,6 +552,19 @@ export class Engine {
               ...(stop.resumedAt === undefined ? {} : { resumedAt: stop.resumedAt }) } } : {}),
           }
           return { ticketId, status, reason: conversation.reason, lifecycle: conversation.lifecycle,
+            progress: {
+              running: currentTicket?.id === ticketId && currentTicket.state === 'open' && !currentTicket.constraint && status === 'running'
+                && assignment?.ticketId === ticketId && assignment.state === 'running'
+                && (conversation.reason === 'worker-running' || conversation.reason === 'worker-background'),
+              reason: conversation.reason,
+              verification: report?.evidence?.trim() ? 'evidence' : submitted && !report ? 'stale' : 'missing',
+              ...(report ? { report: { id: report.id, assignmentId: report.assignmentId,
+                directionVersion: report.directionVersion, createdAt: report.createdAt } } : {}),
+              deliveries: deliveries.filter(delivery => report && delivery.ticketId === ticketId && delivery.reportId === report.id
+                && delivery.directionVersion === ticketVersion && ['result', 'answer'].includes(delivery.purpose))
+                .map(({ id, state, sequence }) => ({ id, state, sequence })),
+              deliveryPending: conversation.deliveryPending,
+            },
             ...(conversation.setup?.state === 'failed' ? { setupCode: conversation.setup.code ?? 'SETUP_FAILED' } : {}),
             executionLocation: conversation.executionLocation,
             ...(conversation.executionSelection ? { executionSelection: conversation.executionSelection } : {}),
@@ -1026,17 +1043,21 @@ export class Engine {
   }
 
   async conversation(ticketId: string) {
+    return (await this.conversationSnapshot(ticketId)).conversation
+  }
+
+  private async conversationSnapshot(ticketId: string) {
     await this.ensurePolicy()
     await this.assertTicketReadable(ticketId)
     if (!this.execution) throw new CoreError('WORKER_NOT_ENABLED', 'No native Session adapter is configured.')
-    const conversation = await this.execution.conversation(ticketId)
+    const { conversation, ticket, deliveries } = await this.execution.conversationSnapshot(ticketId)
     const delivery = await this.storage.transaction(this.instanceId, async tx => ({
       conditions: await this.deliveryState.list(tx, ticketId),
       resultTarget: await this.deliveryState.target(tx, ticketId, 'result'),
     }))
-    return { ...conversation, globalPaused: this.processingPaused, policyRevision: this.policyRevision,
+    return { ticket, deliveries, conversation: { ...conversation, globalPaused: this.processingPaused, policyRevision: this.policyRevision,
       roleConfigRevision: this.roleConfigRevision, deliveryConditions: delivery.conditions,
-      resultDeliveryTarget: delivery.resultTarget, deliveryPending: delivery.conditions.some(condition => condition.state === 'open' || condition.state === 'draft') }
+      resultDeliveryTarget: delivery.resultTarget, deliveryPending: delivery.conditions.some(condition => condition.state === 'open' || condition.state === 'draft') } }
   }
 
   async retrySetup(command: { commandId: string; ticketId: string }) {
@@ -2874,15 +2895,15 @@ export class Engine {
     })
   }
 
-  async getMainConversation(request: MainAddress & { limit?: number; after?: number }) {
-    const page = await this.mainFor(request).page(request)
-    return { ...page, works: this.workDelegation ? await this.workDelegation.list(page.mainId) : [] as MainWorkCard[],
+  async getMainConversation(request: MainAddress & { limit?: number; after?: number }, localDetails = false) {
+    const page = await this.mainFor(request).page(request, localDetails)
+    return { ...page, works: this.workDelegation ? await this.workDelegation.list(page.mainId, page.messages) : [] as MainWorkCard[],
       sources: await this.mainSourceViews((await this.mainSources.list(page.mainId, { limit: 20 })).items) }
   }
 
-  async getRecentMainConversation(request: MainAddress & { limit?: number; before?: number }) {
-    const page = await this.mainFor(request).recentPage(request)
-    return { ...page, works: this.workDelegation ? await this.workDelegation.list(page.mainId) : [] as MainWorkCard[],
+  async getRecentMainConversation(request: MainAddress & { limit?: number; before?: number }, localDetails = false) {
+    const page = await this.mainFor(request).recentPage(request, localDetails)
+    return { ...page, works: this.workDelegation ? await this.workDelegation.list(page.mainId, page.messages) : [] as MainWorkCard[],
       sources: await this.mainSourceViews((await this.mainSources.list(page.mainId, { limit: 20 })).items) }
   }
 
@@ -3007,7 +3028,7 @@ export class Engine {
 
   async readMainEvidence(request: MainAddress & { workItemId: string; ref: Omit<ContextRef, 'ticketId'>;
     after?: string; maxBytes?: number }): Promise<MainEvidenceCard> {
-    if (!request || Object.keys(request).some(key => !['instanceId', 'workItemId', 'ref', 'after', 'maxBytes'].includes(key))) {
+    if (!request || Object.keys(request).some(key => !['instanceId', 'conversationId', 'workItemId', 'ref', 'after', 'maxBytes'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Main evidence accepts one authorized work item and a bounded reference page.')
     }
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {

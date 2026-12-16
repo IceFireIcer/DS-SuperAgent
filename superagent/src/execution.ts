@@ -2619,9 +2619,13 @@ export class Execution {
   }
 
   async conversation(ticketId: string) {
+    return (await this.conversationSnapshot(ticketId)).conversation
+  }
+
+  async conversationSnapshot(ticketId: string) {
     identifier(ticketId, 'ticketId')
     let freed = false
-    const conversation = await this.storage.transaction(this.instanceId, async transaction => {
+    const snapshot = await this.storage.transaction(this.instanceId, async transaction => {
       freed = await this.reconcileJobHold(transaction, ticketId) !== undefined
       const trigger = await this.trigger(transaction, ticketId)
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
@@ -2674,12 +2678,13 @@ export class Execution {
       const jobs = this.jobs ? await this.jobs.listIn(transaction, ticketId) : []
       const previews = this.previews ? await this.previews.list(transaction, ticketId) : []
       const subagents = this.subagents ? await this.subagents.listIn(transaction, ticketId) : []
-      const ticketState = (await transaction.get<Work['ticket']>('ticket', ticketId))?.state ?? 'open'
+      const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
+      const ticketState = ticket?.state ?? 'open'
       const stage = stop ? stop.state : attention?.status === 'waiting' ? 'waiting-human'
         : intent.state === 'ready' || intent.reason === 'ready-report' ? 'ready'
           : ticketState === 'ended' ? 'ended' : intent.reason === 'worker-idle' ? 'idle'
               : intent.reason === 'worker-running' || intent.reason === 'worker-background' ? 'draft' : 'pending'
-      return { ticketId, request: trigger.text, status: stop?.state ?? (attention?.status === 'waiting' ? 'waiting-human' : mcpUnknown ? 'unknown' : intent.state), reason: stop?.state ?? intent.reason,
+      const conversation = { ticketId, request: trigger.text, status: stop?.state ?? (attention?.status === 'waiting' ? 'waiting-human' : mcpUnknown ? 'unknown' : intent.state), reason: stop?.state ?? intent.reason,
         executionLocation: assignment?.environment ?? null,
         ...(executionSelection ? { executionSelection } : {}),
         ...(environmentHandoff ? { environmentHandoff } : {}),
@@ -2703,9 +2708,11 @@ export class Execution {
         ...(sessionRollovers.at(-1) ? { handoff: sessionRollovers.at(-1) } : {}),
         ...(retryHistory.at(-1) ? { recovery: retryHistory.at(-1) } : {}), messages,
         messageHistory: visibleMessages, ...(setup ? { setup } : {}) }
+      // Only the internal work projection needs unsent deliveries and the exact Ticket read with this Assignment.
+      return { conversation, ticket, deliveries: messageHistory }
     })
     if (freed) this.wakeForFreedSlot()
-    return conversation
+    return snapshot
   }
 
   async getEnvironmentHandoff(ticketId: string) {

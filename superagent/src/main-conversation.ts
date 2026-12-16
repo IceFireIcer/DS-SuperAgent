@@ -22,6 +22,8 @@ import type { Effect, EffectRequest } from './effects.js'
 import type { ExecutionTarget } from './execution-target.js'
 import { validateRequiredCapabilities } from './capability-locations.js'
 import { sanitizeSecrets } from './sanitize.js'
+import { redactObservationText } from './context-observations.js'
+import { protectedResults } from './work-observations.js'
 
 export interface MainBinding { instanceId: string; conversationId: string; mainId: string; mainSessionId: string; routerSessionId: string; generation: number }
 interface MainState extends MainBinding { sequence: number; activeCommand?: string }
@@ -46,6 +48,8 @@ export interface MainMessage {
   error?: string
   errorMessage?: string
   source?: MainMessageSource
+  workUpdate?: { workBriefId: string; workItemId?: string; updateId: string }
+  details?: { kind: 'tool' | 'reasoning'; text: string; truncated: boolean; workBriefId?: string }[]
   attachments?: ProductAttachmentView[]
   nativeAttachments?: Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>[]
 }
@@ -195,7 +199,7 @@ interface QueuedMainRun {
   reject: (error: unknown) => void
 }
 interface MainEventBlock { type: string; text?: string; attachment?: FileAttachmentRef | ImageAttachmentRef }
-interface MainEvent { type: string; time?: number; data: { id?: string; title?: string; messageSeqs?: number[]; source?: { kind?: string }; content?: MainEventBlock[];
+interface MainEvent { type: string; seq?: number; time?: number; data: { id?: string; title?: string; messageSeqs?: number[]; source?: { kind?: string }; content?: MainEventBlock[];
   message?: { id?: string; content?: MainEventBlock[] };
   reason?: { kind?: string; error?: { code?: string; message?: string }; reason?: { kind?: string; reason?: string } } } }
 const eventText = (content: { type: string; text?: string }[] | undefined) =>
@@ -224,8 +228,45 @@ function adoptedTitle(sessionId: string, events: readonly MainEvent[]) {
   return undefined
 }
 
-function projectMainTurn(events: readonly MainEvent[], messageId: string): {
-  input?: string; inputAttachments?: MainMessage['nativeAttachments']; answer?: string; ended: boolean; terminalReason?: string
+function visibleTools(events: readonly MainEvent[]) {
+  const names = new Map<number, string>()
+  protectedResults(events, names)
+  return names
+}
+
+function delegatedBrief(text: string) {
+  try {
+    const result = JSON.parse(text)
+    if (typeof result?.brief?.id === 'string' && result.receipt?.workBriefId === result.brief.id) return result.brief.id as string
+  } catch { /* A failed tool call can return plain text. Keep it in the original turn. */ }
+  return undefined
+}
+
+function mainDetails(events: readonly MainEvent[], tools: Map<number, string>) {
+  const details: NonNullable<MainMessage['details']> = []
+  let remaining = 8192
+  for (const event of events) {
+    const tool = event.type === 'tool/result'
+    const name = tool && event.seq !== undefined ? tools.get(event.seq) : undefined
+    if (tool ? !name : event.type !== 'assistant/message') continue
+    const content = event.data.message?.content ?? []
+    const text = tool ? eventText(content) : content.filter(block => block.type === 'reasoning').map(block => block.text).join('\n')
+    if (!text.trim()) continue
+    const safe = redactObservationText(text)
+    if (remaining <= 0 || details.length === 16) {
+      details.at(-1)!.truncated = true
+      break
+    }
+    const workBriefId = name === 'delegate_work' ? delegatedBrief(text) : undefined
+    details.push({ kind: tool ? 'tool' : 'reasoning', text: safe.slice(0, remaining), truncated: safe.length > remaining,
+      ...(workBriefId ? { workBriefId } : {}) })
+    remaining -= safe.length
+  }
+  return details
+}
+
+function projectMainTurn(events: readonly MainEvent[], messageId: string, tools?: Map<number, string>): {
+  input?: string; inputAttachments?: MainMessage['nativeAttachments']; answer?: string; ended: boolean; terminalReason?: string; details?: MainMessage['details']
 } {
   const start = events.findIndex(event => event.type === 'user/message' && event.data.id === messageId)
   if (start < 0) return { ended: false }
@@ -238,7 +279,9 @@ function projectMainTurn(events: readonly MainEvent[], messageId: string): {
     if (event.type === 'turn/end') {
       const terminalReason = event.data.reason?.kind
       const answer = terminalReason === 'completed' ? eventText(text) : ''
+      const details = tools && mainDetails(events.slice(start + 1, index), tools)
       return { input, ...(inputAttachments.length ? { inputAttachments } : {}), ended: true,
+        ...(details?.length ? { details } : {}),
         ...(terminalReason ? { terminalReason } : {}), ...(answer.trim() ? { answer } : {}) }
     }
   }
@@ -687,14 +730,14 @@ export class MainConversation {
     }
   }
 
-  async page(request: MainAddress & { after?: number; limit?: number }): Promise<MainPage> {
+  async page(request: MainAddress & { after?: number; limit?: number }, localDetails = false): Promise<MainPage> {
     this.authorize(request)
     const limit = request.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || request.after !== undefined && (!Number.isSafeInteger(request.after) || request.after < 0)) {
       throw new CoreError('INVALID_INPUT', 'Main history needs a bounded page and non-negative cursor.')
     }
     const state = await this.reconcileHistory()
-    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId)
+    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
     const after = request.after ?? 0
     const prefix = adopted.slice(after, after + limit + 1)
     const offset = adopted.length
@@ -710,10 +753,10 @@ export class MainConversation {
       const cursor = last ? last.sequence + offset : prefix[limit - 1]?.sequence
       return this.historyPage(tx, current, messages, hasMore ? cursor : undefined)
     })
-    return this.withTranscript(page, prefix.slice(0, limit), offset)
+    return this.withTranscript(page, prefix.slice(0, limit), offset, localDetails)
   }
 
-  async recentPage(request: MainAddress & { before?: number; limit?: number }): Promise<MainPage> {
+  async recentPage(request: MainAddress & { before?: number; limit?: number }, localDetails = false): Promise<MainPage> {
     this.authorize(request)
     const limit = request.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || request.before !== undefined
@@ -721,7 +764,7 @@ export class MainConversation {
       throw new CoreError('INVALID_INPUT', 'Recent Main history needs a bounded page and a positive before cursor.')
     }
     const state = await this.reconcileHistory()
-    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId)
+    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
     const offset = adopted.length
     const snapshot = await commandTransaction(this.storage, this.instanceId, async tx => {
       const current = await this.state(tx)
@@ -736,7 +779,7 @@ export class MainConversation {
       const page = await this.historyPage(tx, current, messages, start > 1 ? start : undefined)
       return { page, prefix: adopted.slice(start - 1, end - 1) }
     })
-    return this.withTranscript(snapshot.page, snapshot.prefix, offset)
+    return this.withTranscript(snapshot.page, snapshot.prefix, offset, localDetails)
   }
 
   private async reconcileHistory() {
@@ -754,14 +797,25 @@ export class MainConversation {
       return message?.id === input.id ? { ...message, text: input.text ?? message.text }
         : { ...input, text: input.text ?? '', role: 'user' as const, status: 'queued' as const, createdAt: 0 }
     }))
-    return { ...this.binding(state), messages, unread, health: await this.health(tx, state),
+    const linked = await Promise.all(messages.map(async message => {
+      const match = message.role === 'main' && /^reply:main-update:([a-f0-9]{64}):\d+$/u.exec(message.id)
+      if (!match) return message
+      const updateId = match[1]!
+      const command = await tx.get<MainUpdateCommand>('main-update-command', updateId)
+      if (command?.state !== 'completed' || command.sequence !== message.sequence || `reply:${command.messageId}` !== message.id) return message
+      const notice = await tx.get<MainWorkNotification>('work-update', updateId)
+      if (notice?.mainId !== state.mainId || notice.update.id !== updateId) return message
+      const { workBriefId, workItemId } = notice.update
+      return { ...message, workUpdate: { workBriefId, updateId, ...(workItemId ? { workItemId } : {}) } }
+    }))
+    return { ...this.binding(state), messages: linked, unread, health: await this.health(tx, state),
       mainRollover, ...(cursor === undefined ? {} : { cursor }),
       ...(activeTurn ? { activeTurn } : {}) }
   }
 
   private async withTranscript({ messages, unread, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
-    prefix: MainMessage[], offset: number): Promise<MainPage> {
-    const { projected, unavailable } = await this.projectTranscript(page, [...messages, ...unread])
+    prefix: MainMessage[], offset: number, localDetails: boolean): Promise<MainPage> {
+    const { projected, unavailable } = await this.projectTranscript(page, [...messages, ...unread], localDetails)
     const visible = projected.slice(0, messages.length).map(message => ({ ...message, sequence: message.sequence + offset }))
     const unreadInputs = projected.slice(messages.length).map(({ id, sequence, text }) => ({ id, sequence: sequence + offset, text }))
     const health = unavailable ? { ...page.health, state: 'degraded' as const, errorCode: 'MAIN_SESSION_UNAVAILABLE',
@@ -769,7 +823,7 @@ export class MainConversation {
     return { ...page, health, messages: [...prefix, ...visible], ...(mainRollover ? { mainRollover: { ...mainRollover, unreadInputs } } : {}) }
   }
 
-  private async projectTranscript({ mainSessionId, generation }: MainBinding, messages: MainMessageRecord[]) {
+  private async projectTranscript({ mainSessionId, generation }: MainBinding, messages: MainMessageRecord[], localDetails = false) {
     if (!this.sessions) return { projected: messages, unavailable: false }
     const fallback = await this.transcriptFallbackTexts(messages)
     const sessionIds = new Set<string>()
@@ -786,24 +840,28 @@ export class MainConversation {
     }
     // Forks inherit their parent's events. Use that copy if the original log is offline.
     const current = sessions.get(mainSessionId) ?? []
+    const tools = new Map<readonly MainEvent[], Map<number, string>>()
+    if (localDetails) for (const events of sessions.values()) tools.set(events, visibleTools(events))
     const projected = messages.map(({ inputFrom, replyFrom, directionCommand, ...message }) => {
       if (message.role === 'system') return message
       if (directionCommand) return { ...message, text: fallback.get(message.id) ?? message.text }
       const turn = message.role === 'user'
         ? projectMainTurn(sessions.get(inputFrom ?? mainSessionId) ?? current, message.id) : undefined
       const input = turn?.input
-      const text = message.role === 'main'
-        ? replyFrom ? projectMainTurn(sessions.get(replyFrom.sessionId) ?? current, replyFrom.messageId).answer
-          : message.id.startsWith('reply:') ? projectMainTurn(current, message.id.slice('reply:'.length)).answer : undefined
+      const events = replyFrom ? sessions.get(replyFrom.sessionId) ?? current : current
+      const replyId = replyFrom?.messageId ?? (message.id.startsWith('reply:') ? message.id.slice('reply:'.length) : undefined)
+      const reply = message.role === 'main' && replyId ? projectMainTurn(events, replyId, tools.get(events)) : undefined
+      const text = message.role === 'main' ? reply?.answer
         : (input !== undefined && message.source && message.source.kind !== 'client' ? mainSourceText(input) : input)
           ?? fallback.get(message.id)
       return { ...message, text: text ?? message.text,
+        ...(reply?.details ? { details: reply.details } : {}),
         ...(turn?.inputAttachments?.length ? { nativeAttachments: turn.inputAttachments } : {}) }
     })
     return { projected, unavailable: generation > 0 && sessions.size < sessionIds.size }
   }
 
-  private async adoptedMessages(mainSessionId: string, mainId: string) {
+  private async adoptedMessages(mainSessionId: string, mainId: string, localDetails = false) {
     if (!this.sessions) return []
     const sourceSessionId = this.conversationId.startsWith('session:') ? this.conversationId.slice('session:'.length) : mainSessionId
     const link = await this.storage.transaction(this.instanceId, tx =>
@@ -815,7 +873,9 @@ export class MainConversation {
     const seen = new Set<string>()
     for (const events of [sourceEvents, currentEvents] as readonly (readonly MainEvent[])[]) {
       let visibleTurn = false
-      for (const event of events) {
+      const tools = localDetails ? visibleTools(events) : undefined
+      let start = 0
+      for (const [index, event] of events.entries()) {
         if (event.type !== 'user/message' && event.type !== 'assistant/message' && event.type !== 'turn/end') continue
         if (event.type === 'user/message' && event.data.id) {
           const seq = Number((event as MainEvent & { seq?: number }).seq)
@@ -823,6 +883,7 @@ export class MainConversation {
           if (event.data.source?.kind === 'user') {
             visibleTurn = !hidden && (link.adoptedThroughSeq === undefined || seq <= link.adoptedThroughSeq)
           } else continue
+          start = index + 1
           if (!visibleTurn || seen.has(event.data.id)) continue
           const content = eventText(event.data.content)
           const text = event.data.id.startsWith('main-source-message:') ? mainSourceText(content) ?? '' : content
@@ -835,9 +896,11 @@ export class MainConversation {
         } else if (event.type === 'assistant/message' && event.data.message?.id && visibleTurn && !seen.has(event.data.message.id)) {
           const text = eventText(event.data.message.content)
           if (text.trim()) {
+            const details = tools && mainDetails(events.slice(start, index + 1), tools)
+            start = index + 1
             seen.add(event.data.message.id)
             messages.push({ id: event.data.message.id, sequence: messages.length + 1, role: 'main',
-              text, createdAt: event.time ?? 0, status: 'completed' })
+              text, createdAt: event.time ?? 0, status: 'completed', ...(details?.length ? { details } : {}) })
           }
         } else if (event.type === 'turn/end') visibleTurn = false
       }

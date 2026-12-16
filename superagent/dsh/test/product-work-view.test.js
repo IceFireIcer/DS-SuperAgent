@@ -78,6 +78,8 @@ test('Main work cards keep an answerable view separate from a read-only result v
                 : endpoint === 'work-answer-view' ? (() => {
                   const work = history.works[0]
                   work.status = 'success'
+                  work.progress = { running: false, reason: 'ready-report', verification: 'evidence', deliveries: [],
+                    report: { id: 'report-view', assignmentId: work.control.assignment.id, directionVersion: work.control.ticketVersion } }
                   work.control.permissions.canAnswer = false
                   work.control.attention.status = 'answered'
                   work.control.attention.answerView = { action: payload.action, values: payload.values }
@@ -123,7 +125,7 @@ test('Main work cards keep an answerable view separate from a read-only result v
     assert.equal(dom.window.document.querySelector('.bt-work-board-item[data-ticket-id="ticket-view"] [role=status]')?.textContent,
       'Work complete')
     await React.act(async () => findButton('Main').click())
-    assert.equal(dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]')?.textContent, 'Work complete')
+    assert.equal(dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]')?.textContent, 'Report received')
     assert.equal([...dom.window.document.querySelectorAll('button')].some(button => button.textContent.includes('Detailed')), false,
       'an answered view is read-only in Main as well')
   } finally {

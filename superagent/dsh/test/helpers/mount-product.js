@@ -9,7 +9,7 @@ export const official = { id: 'deepseek-official', key: { configured: false, wri
 export const main = { model: { provider: official.id, model: 'chat' } }
 const require = createRequire(import.meta.url)
 
-export async function mountProduct(context, { connection = { connected: false }, settings, native, classicNavigationError, extensions,
+export async function mountProduct(context, { connection = { connected: false }, settings, native, nativeTurn, classicNavigationError, extensions,
   responses: overrides, remotes = {} } = {}) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
@@ -150,7 +150,9 @@ export async function mountProduct(context, { connection = { connected: false },
     useSyncExternalStore(subscribe, () => version)
     const center = panel.activePanelId ? renderSlot('main', {}, { key: panel.activePanelId })
       : renderSlot('main.conversation') ?? (selectedSession ? h('section', null,
-        renderSlot('conversation.header.leading'), renderSlot('conversation.composer', { sessionId: selectedSession }, {
+        renderSlot('conversation.header.leading'),
+        nativeTurn ? renderSlot('conversation.chat.turnTail', nativeTurn, { only: 'superagent-cards' }) : null,
+        renderSlot('conversation.composer', { sessionId: selectedSession }, {
           fallback: h('section', { 'aria-label': `Native session ${selectedSession}` }),
         })) : null)
     return h('div', null, renderSlot('sidebar.workspaces', { wide }), renderSlot('sidebar.footer.action', { wide }),
@@ -174,8 +176,9 @@ export async function mountProduct(context, { connection = { connected: false },
   const render = wide => root.render(h(Surface, { wide }))
   let listedSession = sessionId
   const sessionListeners = new Set()
+  const sessionBinding = nativeTurn ? { eventSource: { getSnapshot: () => nativeTurn.events, subscribe: () => () => {} } } : undefined
   const nativeContext = native ? {
-    sessions: { binding: () => undefined, list: { getSnapshot: () => ({ phase: 'ready', byId: { [listedSession]: {} } }),
+    sessions: { binding: () => sessionBinding, list: { getSnapshot: () => ({ phase: 'ready', byId: { [listedSession]: {} } }),
       subscribe(listener) { sessionListeners.add(listener); return () => sessionListeners.delete(listener) } },
       async refresh() {
         await Promise.resolve()

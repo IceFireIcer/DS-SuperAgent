@@ -9,7 +9,7 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { Effect, EffectHandler, EffectResult, Effects } from './effects.js'
 import type { InputDelivery, MainFollowUpAttachment, MainFollowUpAttachmentRequest, WorkInput, WorkOwnership } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
-import { completedMainUpdateReply } from './main-conversation.js'
+import { completedMainUpdateReply, type MainMessage } from './main-conversation.js'
 import type { Assignment, ReadyReport, StopState } from './execution.js'
 import type { Attention } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
@@ -156,6 +156,9 @@ export interface MainWorkCardBrief extends MainWorkIntent {
   sourceEventId: string
   position: number
   mainMessageId: string
+  sourceHandoffId?: string
+  planned?: boolean
+  requestedItems?: MainWorkIntent[]
   configurationRevision?: number
   workspace?: WorkspaceSnapshot
   environmentId?: string
@@ -167,7 +170,7 @@ export interface MainWorkCardBrief extends MainWorkIntent {
 }
 export interface MainWorkCard {
   brief: MainWorkCardBrief
-  receipt: MainWorkReceipt
+  receipt: MainWorkReceipt | { status: 'missing'; workBriefId: string; workItemId: string; ticketId?: never; nextStep: string }
   status: MainWorkStatus
   update?: MainWorkUpdate
   outcome?: MainWorkOutcome
@@ -175,6 +178,16 @@ export interface MainWorkCard {
   control?: MainWorkControl
   executionLocation?: EnvironmentLocation | null
   executionSelection?: ExecutionSelectionView
+  progress?: MainWorkProgress
+}
+
+export interface MainWorkProgress {
+  running: boolean
+  reason: Work['intent']['reason']
+  verification: 'evidence' | 'missing' | 'stale'
+  report?: { id: string; assignmentId: string; directionVersion: number; createdAt: number }
+  deliveries: { id: string; state: import('./deliveries.js').DeliveryState; sequence: number }[]
+  deliveryPending: boolean
 }
 
 export interface MainWorkHandoff {
@@ -417,6 +430,7 @@ export interface MainWorkTicketSnapshot {
   executionSelection?: ExecutionSelectionView
   report?: { id: string; result: string; evidence: string; artifacts: MainWorkOutcome['artifacts']; view?: ProductViewCard }
   control?: MainWorkControl
+  progress?: MainWorkProgress
 }
 
 export interface MainWorkControl {
@@ -425,6 +439,7 @@ export interface MainWorkControl {
   ticketVersion: number
   permissions: { actorId: string; canStop: boolean; canResume: boolean; canRetry: boolean; canAnswer: boolean; canHandoff: boolean }
   assignment?: { id: string; generation: string; sessionId: string; state: 'pending' | 'running' | 'stopping' | 'ended'
+    createdAt?: number; revision?: number
     environment?: EnvironmentLocation }
   handoff?: MainWorkHandoffProjection
   attention?: {
@@ -1762,27 +1777,32 @@ export class WorkDelegation {
     })
   }
 
-  async list(mainId: string): Promise<MainWorkCard[]> {
+  async list(mainId: string, messages: MainMessage[] = []): Promise<MainWorkCard[]> {
     identifier(mainId, 'mainId')
     const briefs: MainWorkBrief[] = []
     let cursor: string | undefined
     for (let pageCount = 0; pageCount < 10; pageCount++) {
       const page = await this.options.storage.transaction(this.options.instanceId,
         transaction => transaction.scan<MainWorkBrief>('work-brief', { limit: 100, ...(cursor === undefined ? {} : { after: cursor }) }))
-      briefs.push(...page.items.map(item => item.value).filter(brief => brief.mainId === mainId))
+      briefs.push(...page.items.map(item => item.value).filter(brief => brief.mainId === mainId && brief.instanceId === this.options.instanceId))
       if (page.cursor === undefined) break
       cursor = page.cursor
       if (pageCount === 9) throw new CoreError('WORK_LIST_BUDGET', 'The Main work list exceeds its 1000-record read budget.')
     }
-    const recent = briefs.sort((left, right) => right.createdAt - left.createdAt).slice(0, 20)
+    const visible = new Set(messages.map(message => message.id))
+    const updates = new Set(messages.map(message => message.workUpdate?.workBriefId))
+    // Page by whole delegations. A single split can straddle the old 20-item cutoff.
+    const recent = briefs.sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
+      .filter((brief, index) => index < 20 || visible.has(brief.mainMessageId) || visible.has(`reply:${brief.mainMessageId}`)
+        || updates.has(brief.id) || brief.sourceHandoffId && visible.has(`source-reply:${brief.sourceHandoffId}`))
     const sources = await Promise.all(recent.map(async brief => {
       const split = await this.readSplit(brief.id)
       return split?.items.map(item => ({ brief, item })) ?? [{ brief, item: this.legacyItem(brief) }]
     }))
     const cards = await Promise.all(sources.flat().map(({ brief, item }) => this.card(brief, item)))
     return cards.filter((card): card is MainWorkCard => !!card)
-      .sort((left, right) => left.brief.createdAt - right.brief.createdAt || left.brief.position - right.brief.position)
-      .slice(-20)
+      .sort((left, right) => left.brief.createdAt - right.brief.createdAt || left.brief.id.localeCompare(right.brief.id)
+        || left.brief.position - right.brief.position)
   }
 
   async boardPage(mainId: string, options: { after?: string; limit?: number }) {
@@ -1871,18 +1891,15 @@ export class WorkDelegation {
     }
     identifier(mainId, 'mainId')
     identifier(request.workItemId, 'workItemId')
-    const { item, brief, receipt } = await this.options.storage.transaction(this.options.instanceId, async tx => {
+    const receipt = await this.options.storage.transaction(this.options.instanceId, async tx => {
       const item = await tx.get<MainWorkItem>('work-item', request.workItemId)
-      return {
-        item,
-        brief: item ? await tx.get<MainWorkBrief>('work-brief', item.workBriefId) : undefined,
-        receipt: await tx.get<MainWorkReceipt>('work-receipt', request.workItemId),
+      const brief = await tx.get<MainWorkBrief>('work-brief', item?.workBriefId ?? request.workItemId)
+      if (!brief || brief.mainId !== mainId || brief.instanceId !== this.options.instanceId
+        || !item && await tx.get('work-split', brief.id)) {
+        throw new CoreError('NOT_FOUND', 'The requested Main work item is unavailable.')
       }
+      return this.cardReceipt(tx, brief, item ?? this.legacyItem(brief))
     })
-    if (!item) throw new CoreError('NOT_FOUND', 'The requested Main work item is unavailable.')
-    if (!brief || brief.mainId !== mainId || brief.instanceId !== this.options.instanceId) {
-      throw new CoreError('NOT_FOUND', 'The requested Main work item is unavailable.')
-    }
     if (!receipt || receipt.status !== 'accepted' || !receipt.ticketId) {
       throw new CoreError('WORK_NOT_ACCEPTED', 'Evidence is available only after the Router accepts this work item.')
     }
@@ -2205,12 +2222,27 @@ export class WorkDelegation {
     return records
   }
 
+  private async cardReceipt(tx: AsyncTx, brief: MainWorkBrief, item: MainWorkItem) {
+    const receipt = await tx.get<MainWorkReceipt>('work-receipt', item.id)
+    if (!receipt || receipt.workBriefId !== brief.id || receipt.workItemId && receipt.workItemId !== item.id) return undefined
+    if (receipt.ticketId || receipt.status === 'rejected') return receipt
+    // Ticket creation commits both indexes before the Router can finish the receipt.
+    type Link = { workBriefId: string; workItemId: string; ticketId: string }
+    const link = await tx.get<Link>('work-item-ticket', item.id)
+    if (link?.workBriefId !== brief.id || link.workItemId !== item.id || !link.ticketId) return receipt
+    const back = await tx.get<Link>('work-ticket', link.ticketId)
+    return back?.workBriefId === brief.id && back.workItemId === item.id && back.ticketId === link.ticketId
+      ? { ...receipt, ticketId: link.ticketId } : receipt
+  }
+
   private async card(brief: MainWorkBrief, item: MainWorkItem): Promise<MainWorkCard | undefined> {
-    const receipt = await this.itemReceipt(item.id)
-      ?? await this.options.storage.transaction(this.options.instanceId, tx => tx.get<MainWorkReceipt>('work-receipt', brief.id))
-    if (!receipt) return undefined
+    if (item.workBriefId !== brief.id) return undefined
     const cardBrief: MainWorkCardBrief = { id: brief.id, workItemId: item.id, sourceEventId: item.sourceEventId,
       position: item.position, mainMessageId: brief.mainMessageId, goal: item.goal, constraints: item.constraints, acceptanceCriteria: item.acceptanceCriteria,
+      planned: item.id !== brief.id,
+      ...(brief.sourceHandoffId ? { sourceHandoffId: brief.sourceHandoffId } : {}),
+      ...(item.position === 0 ? { requestedItems: brief.requestedItems ?? [{ goal: brief.goal, constraints: brief.constraints,
+        acceptanceCriteria: brief.acceptanceCriteria }] } : {}),
       ...(item.attachmentIds ? { attachmentIds: item.attachmentIds } : {}),
       configurationRevision: brief.configurationRevision, target: brief.target ?? 'local-only',
       ...(brief.capabilities ? { capabilities: [...brief.capabilities] } : {}),
@@ -2220,26 +2252,33 @@ export class WorkDelegation {
         : brief.environmentId && this.options.environmentRoot?.(brief.environmentId)
         ? { directory: this.options.environmentRoot(brief.environmentId)! } : {}),
       createdAt: brief.createdAt }
-    const projection = await this.options.storage.transaction(this.options.instanceId, async tx => ({
-      update: await tx.get<MainWorkUpdate>('work-update-head', item.id), outcome: await tx.get<MainWorkOutcome>('work-outcome', item.id),
-      followUps: await this.followUpsForItem(tx, item),
-    }))
+    const projection = await this.options.storage.transaction(this.options.instanceId, async tx => {
+      const receipt = await this.cardReceipt(tx, brief, item)
+      if (!receipt) return undefined
+      return { receipt, update: await tx.get<MainWorkUpdate>('work-update-head', item.id),
+        outcome: await tx.get<MainWorkOutcome>('work-outcome', item.id), followUps: await this.followUpsForItem(tx, item) }
+    })
+    if (!projection) return { brief: cardBrief, status: 'unknown',
+      receipt: { status: 'missing', workBriefId: brief.id, workItemId: item.id, nextStep: 'Work receipt unavailable.' } }
+    const { receipt } = projection
     const followUps = projection.followUps.length ? { followUps: projection.followUps } : {}
-    if (!receipt.ticketId) return { brief: cardBrief, receipt, status: receipt.status,
+    if (!receipt.ticketId || receipt.status !== 'accepted') return { brief: cardBrief, receipt, status: receipt.status,
       ...(projection.update ? { update: projection.update } : {}), ...followUps }
     const snapshot = await this.options.readTicket(receipt.ticketId)
     const latestFollowUp = projection.followUps.at(-1)
     const current = this.outcome(brief.id, item.id, snapshot, latestFollowUp)
     const persisted = !!current && projection.outcome?.status === current.status && projection.outcome.reportId === current.reportId
     const outcome = persisted ? projection.outcome : current
-    const update = !current ? projection.update : persisted ? projection.update : undefined
+    const update = persisted || !current && projection.update?.status !== 'success' ? projection.update : undefined
     const snapshotStatus = this.status(snapshot)
     const authoritative = ['stopped', 'waiting', 'blocked', 'unknown'].includes(snapshotStatus)
-    const status = authoritative ? snapshotStatus
+    const phase = authoritative ? snapshotStatus
       : latestFollowUp ? followUpCardStatus[latestFollowUp.status]
-        : outcome?.status ?? (snapshotStatus === 'success' ? 'running' : snapshotStatus)
+        : outcome?.status ?? (snapshotStatus === 'success' ? 'unknown' : snapshotStatus)
+    const status = phase === 'running' && snapshot.progress?.running === false ? 'pending' : phase
     return { brief: cardBrief, receipt, status,
       ...(update ? { update } : {}), ...(outcome ? { outcome } : {}), ...followUps,
+      ...(snapshot.progress ? { progress: snapshot.progress } : {}),
       ...(snapshot.executionLocation === undefined ? {} : { executionLocation: snapshot.executionLocation }),
       ...(snapshot.executionSelection ? { executionSelection: snapshot.executionSelection } : {}),
       ...(snapshot.control ? { control: { ...snapshot.control, workItemId: item.id } } : {}) }

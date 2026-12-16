@@ -5,7 +5,9 @@ import { SourceClassificationSettings } from './source-classification.js'
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ConversationNav as ConversationList, CONVERSATION_NAV_CSS, conversationTitle, updateConversation,
   mergeConversationPage, readConversationList, selectionKey } from './conversation-nav.js'
-import { ProductChatRow } from './product-chat.js'
+import { MainMessageActions, ProductChatRow } from './product-chat.js'
+import { DelegationCards, DELEGATION_CSS } from './delegation-card.js'
+import { nativeWorkReply, linkedMessages, mergeWorkHistory, readMainHistory } from './delegation-state.js'
 import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
 import { MainComposer } from './composer.js'
 import { installMainCells } from './main-cells.js'
@@ -30,7 +32,7 @@ import { MenuSelect, MENU_SELECT_CSS } from './menu-select.js'
 import { createSource } from './sources.js'
 import { mergeMessages, mergeObservationItems, projectNativeTurnCards, projectRoleCards, projectRouterOverview,
   projectTurnCards, rebaseRoleDraft, roleCardIdForObservation } from './product-state.js'
-import { installLocale, t } from './i18n.js'
+import { hostText, installLocale, t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { AppearanceSettings, installAppearance } from './appearance.js'
 import { SettingsShell, SETTINGS_CHILDREN, SETTINGS_SHELL_CSS, installSettingsSections } from './settings-shell.js'
@@ -185,6 +187,8 @@ export function applyProduct(ctx) {
   let rememberedMainFollow = true
   let boardPosition = createBoardPosition()
   let conversationRequest = 0
+  let historyRequest = 0
+  let appliedHistory = 0
 
   const noObservationState = () => ({ selectedObservation: null, roleTarget: null, observationReturn: null,
     observationGeneration: null, observation: null, observationError: null, observationLoading: false,
@@ -285,15 +289,23 @@ export function applyProduct(ctx) {
 
   const refreshMain = async binding => {
     const epoch = conversationEpoch
+    const request = ++historyRequest
+    const current = view.getSnapshot()
+    const conversationId = current.conversationId ?? 'main'
+    const isCurrent = () => !stopped && epoch === conversationEpoch && request > appliedHistory
+      && (view.getSnapshot().conversationId ?? 'main') === conversationId
     try {
-      const conversationId = view.getSnapshot().conversationId ?? 'main'
-      const page = await productCall('history', { instanceId: binding.instanceId, conversationId, limit: 100 })
+      const page = await readMainHistory(before => productCall('history', { instanceId: binding.instanceId,
+        conversationId, limit: 100, ...(before ? { before } : {}) }), current.messages.at(-1)?.sequence, isCurrent)
       const selected = view.getSnapshot().conversations.find(item => item.conversationId === conversationId)
       if (page.conversation && (page.conversation.conversationId !== conversationId
         || selected?.mainId && page.conversation.mainId !== selected.mainId)) return
-      if (!stopped && epoch === conversationEpoch && (view.getSnapshot().conversationId ?? 'main') === conversationId) {
+      if (isCurrent()) {
+        appliedHistory = request
         view.set(state => {
+          if (state.messages.length && page.generation < state.binding?.generation) return state
           const messages = mergeMessages(state.messages, page.messages)
+          const first = page.messages[0]?.sequence
           const lastReply = messages.findLast(message => message.role === 'main')
           const reading = state.surface === 'product' && state.route === 'main' && document.hasFocus() && document.visibilityState !== 'hidden'
           const nextBinding = page.mainSessionId ? { ...binding, conversationId, mainId: page.mainId ?? binding.mainId,
@@ -301,7 +313,7 @@ export function applyProduct(ctx) {
             mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode } : binding
           return { ...state, binding: nextBinding, messages, conversations: updateConversation(state.conversations, page.conversation),
             readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
-            works: page.works ?? state.works,
+            works: mergeWorkHistory(state.works, page.works, { retainedMessages: state.messages.filter(message => message.sequence < first) }),
             activeTurn: page.activeTurn ?? null,
             health: page.health ?? state.health,
             sources: page.sources ?? state.sources,
@@ -312,7 +324,7 @@ export function applyProduct(ctx) {
         nextMainPoll = Date.now() + (mainBusy(view.getSnapshot()) ? 750 : 1500)
       }
     } catch (error) {
-      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) {
+      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error) && isCurrent()) {
         view.set(state => ({ ...state, error: error.message }))
         nextMainPoll = Date.now() + 1500
       }
@@ -454,6 +466,7 @@ export function applyProduct(ctx) {
       if (stopped || epoch !== conversationEpoch) return
       view.set(state => {
         return { ...state, messages: mergeMessages(state.messages, page.messages),
+          works: mergeWorkHistory(state.works, page.works, { earlier: true }),
           messageBefore: page.cursor ?? null, messagesComplete: page.cursor === undefined, messagesLoading: false }
       })
     } catch (error) {
@@ -462,6 +475,7 @@ export function applyProduct(ctx) {
   }
 
   const loadMainEvidence = async (binding, work, { append = false } = {}) => {
+    const epoch = conversationEpoch
     const current = view.getSnapshot().mainEvidence
     const same = current?.workItemId === work.brief.workItemId
     if (append && (!same || !current.pagination?.truncated || !current.pagination?.cursor)) return
@@ -469,8 +483,9 @@ export function applyProduct(ctx) {
       view.set(state => ({ ...state, mainEvidenceWorkItemId: work.brief.workItemId,
         mainEvidenceLoading: true, mainEvidenceError: null, mainEvidence: same ? state.mainEvidence : null }))
       const page = await productCall('evidence', { instanceId: binding.instanceId, workItemId: work.brief.workItemId,
+        conversationId: view.getSnapshot().conversationId ?? 'main',
         ref: { kind: 'trigger' }, maxBytes: 4096, ...(append && same ? { after: current.pagination.cursor } : {}) })
-      if (stopped) return
+      if (stopped || epoch !== conversationEpoch) return
       view.set(state => state.mainEvidenceWorkItemId !== work.brief.workItemId ? state : ({ ...state,
         mainEvidence: { ...page, workItemId: work.brief.workItemId, goal: work.brief.goal,
           text: append && state.mainEvidence?.workItemId === work.brief.workItemId
@@ -478,7 +493,7 @@ export function applyProduct(ctx) {
         mainEvidenceLoading: false, mainEvidenceError: null,
       }))
     } catch (error) {
-      if (!stopped) view.set(state => state.mainEvidenceWorkItemId !== work.brief.workItemId ? state
+      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) view.set(state => state.mainEvidenceWorkItemId !== work.brief.workItemId ? state
         : { ...state, mainEvidenceLoading: false, mainEvidenceError: error.message })
     }
   }
@@ -713,7 +728,8 @@ export function applyProduct(ctx) {
     delivering: t('Follow-up delivery started'), ready: t('Direction completed'), waiting: t('Direction waiting'),
     'handed-back': t('Direction handed back'), stopped: t('Direction blocked by stop'),
     expired: t('Follow-up delivery expired') })[status] ?? status
-  const receiptCopy = status => ({ routing: t('Router is routing'), accepted: t('Accepted by Router'), rejected: t('Not accepted') })[status] ?? status
+  const receiptCopy = status => ({ routing: t('Router is routing'), accepted: t('Accepted by Router'), rejected: t('Not accepted'),
+    missing: t('Work receipt unavailable.') })[status] ?? status
   const healthFailureDetail = health => [health?.errorMessage, health?.errorCode].filter(Boolean).join(' · ')
   const sourceStatusCopy = status => ({ pending: t('Waiting for Main'), presented: t('Reviewed by Main'),
     delegated: t('Delegated by Main'), discarded: t('Dismissed by Main') })[status] ?? status
@@ -871,7 +887,7 @@ export function applyProduct(ctx) {
       if (!state.binding) return
       setArtifactBusy(artifact.path); setArtifactError(null)
       try {
-        const data = await readProductArtifact(productCall, state.binding.instanceId, work.brief.workItemId, artifact.path)
+        const data = await readProductArtifact(productCall, state.binding.instanceId, work.brief.workItemId, artifact.path, state.conversationId)
         offerDownload(data, artifact.path.split(/[\\/]/u).at(-1) || 'artifact')
       } catch (error) { setArtifactError(t(error.message)) }
       finally { setArtifactBusy(null) }
@@ -995,12 +1011,8 @@ export function applyProduct(ctx) {
         busy: Boolean(controlBusy), error: controlError })
       : h('section', { className: 'bt-main-composer', 'data-main-question': '', 'aria-label': t('Question') }, questionView,
         viewError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewError) : null)
-    return h('article', { className: 'bt-main-work', 'aria-label': t('Work item: {goal}', { goal: work.brief.goal }),
-      'data-ticket-id': control?.ticketId ?? work.receipt.ticketId, 'data-work-brief-id': work.brief.id, tabIndex: -1 },
-      h('div', { className: 'bt-main-work-head' }, h('div', { className: 'bt-main-work-title' },
-        h('span', { className: 'bt-main-work-source' }, t('System work fact')), h('strong', null, work.brief.goal)),
-        h('span', { className: 'bt-main-work-status', role: 'status' }, statusCopy(work.status))),
-      h('p', { className: 'bt-main-work-id' }, `${t('Work brief')} ${work.brief.id}`),
+    return h(Fragment, null,
+      h('details', { className: 'bt-main-work-detail' }, h('summary', null, t('Execution details and receipts')),
       work.brief.configurationRevision ? h('p', { className: 'bt-main-work-id' },
         `${t('Configuration version')} v${work.brief.configurationRevision}`) : null,
       work.brief.target ? h('p', { className: 'bt-main-work-id' },
@@ -1025,8 +1037,9 @@ export function applyProduct(ctx) {
       work.receipt.ticketId ? h('p', { className: 'bt-main-work-id' }, `${t('Ticket')} ${work.receipt.ticketId}`) : null,
       control ? h('p', { className: 'bt-main-work-id' }, `${t('Ticket version')}: ${control.ticketVersion}`) : null,
       assignment ? h('p', { className: 'bt-main-work-id' }, `${t('Execution version')}: ${assignment.generation}`) : null,
+      work.update?.summary && work.update.summary !== work.outcome?.summary ? h('p', null, hostText(work.update.summary)) : null,
       control && canCommand && handoff ? h(MainWorkHandoffPanel, { handoff, busy: controlBusy,
-        canHandoff: control.permissions.canHandoff, onRun: runHandoff }) : null,
+        canHandoff: control.permissions.canHandoff, onRun: runHandoff }) : null),
       stop ? h('p', { className: 'bt-main-work-detail' }, stop.pendingDeviceConfirmation
         ? t('Stopping · waiting for device cancellation confirmation.')
         : stop.state === 'stopping' ? t('Stopping · waiting for the current execution to become quiet.')
@@ -1038,10 +1051,8 @@ export function applyProduct(ctx) {
       questionView,
       controlError ? h('p', { className: 'bt-main-error', role: 'alert' }, controlError) : null,
       viewError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewError) : null,
-      work.receipt.reason ? h('p', { className: 'bt-main-error' }, `${t('Work receipt')}: ${work.receipt.reason}`) : null,
-      work.receipt.status === 'routing' ? h('p', { className: 'bt-main-work-detail' }, `${t('Next step')}: ${work.receipt.nextStep}`) : null,
-      h('p', { className: 'bt-main-work-detail' }, `${t('Constraints')}: ${work.brief.constraints}`),
-      h('p', { className: 'bt-main-work-detail' }, `${t('Acceptance criteria')}: ${work.brief.acceptanceCriteria}`),
+      h('p', { className: 'bt-main-work-detail' }, `${t('Constraints')}: ${work.brief.constraints || t('Not recorded')}`),
+      h('p', { className: 'bt-main-work-detail' }, `${t('Acceptance criteria')}: ${work.brief.acceptanceCriteria || t('Not recorded')}`),
       work.followUps?.length ? h('div', { className: 'bt-main-work-followups', 'aria-label': t('Follow-up history') },
         work.followUps.map(followUp => h('div', { key: followUp.id, className: 'bt-main-work-followup' },
           h('p', null, `${t('Direction v{version}', { version: followUp.directionVersion })}: ${followUpCopy(followUp.status)}`),
@@ -1052,8 +1063,9 @@ export function applyProduct(ctx) {
           followUp.displayReason
             ? h('p', { className: 'bt-main-work-detail' }, `${t('Reason')}: ${followUp.displayReason}`) : null))) : null,
       work.outcome ? h('div', { className: 'bt-main-work-result' },
-        h('p', null, work.outcome.summary), h('p', { className: 'bt-main-work-detail' }, `${t('Verification')}: ${work.outcome.evidence}`),
-        h('p', { className: 'bt-main-work-detail' }, `${t('Next step')}: ${work.outcome.nextStep}`),
+        h('p', null, work.outcome.reportId ? work.outcome.summary : hostText(work.outcome.summary)),
+        h('p', { className: 'bt-main-work-detail' }, `${t('Verification')}: ${work.outcome.reportId ? work.outcome.evidence : hostText(work.outcome.evidence)}`),
+        h('p', { className: 'bt-main-work-detail' }, `${t('Next step')}: ${hostText(work.outcome.nextStep)}`),
         work.outcome.view ? h(ProductWorkView, { title: work.outcome.view.title, view: work.outcome.view.view }) : null,
         work.outcome.artifacts.map(artifact => h('p', { key: artifact.path, className: 'bt-main-work-artifact' },
           h('code', null, artifact.path), ' ', h('span', null, `${artifact.bytes} ${t('bytes')} · ${artifact.sha256.slice(0, 12)}`),
@@ -1072,7 +1084,7 @@ export function applyProduct(ctx) {
         assignment && control.permissions.canRetry ? h('button', { type: 'button', className: 'bt-soft',
           disabled: Boolean(controlBusy), onClick: () => runControl('work-retry') },
         controlBusy === 'work-retry' ? t('Retrying…') : t('Retry work')) : null) : null,
-      work.receipt.status === 'accepted' ? h('div', { className: 'bt-main-work-evidence-actions' },
+      work.receipt.status === 'accepted' && work.receipt.ticketId ? h('div', { className: 'bt-main-work-evidence-actions' },
         h('button', { type: 'button', className: 'bt-soft', onClick: () => onEvidence(work) }, t('View original request')),
         h('button', { type: 'button', className: 'bt-soft', disabled: toolFactsBusy, onClick: () => void openToolFacts() },
           toolFactsBusy ? t('Loading…') : t('View tool facts'))) : null,
@@ -1196,6 +1208,23 @@ export function applyProduct(ctx) {
           `#${condition.number}: ${conditionCopy(condition.state)}${condition.reason ? ` · ${condition.reason}` : ''}`))) : null)
   }
 
+  function quoteMessage(text) {
+    const input = document.getElementById('main-message')
+    if (!input || input.disabled) return t('Main input is unavailable.')
+    const draft = view.getSnapshot().mainDraft
+    const next = `${draft.text}${draft.text ? '\n\n' : ''}${text.replace(/^/gmu, '> ')}\n\n`
+    if (next.length > input.maxLength) return t('The quote exceeds the input limit.')
+    view.set(state => ({ ...state, mainDraft: { ...draft, text: next } }))
+    input.focus({ preventScroll: true })
+  }
+
+  function MainDelegations({ works, history, question, onQuote, showEvidence = false }) {
+    const state = useView()
+    return h(DelegationCards, { works, history, onQuote, onRole: shellActions.openRoleCard,
+      renderItem: work => h(MainWorkCard, { work, questionInComposer: work === question, showEvidence,
+        onEvidence: selected => { if (state.binding) void loadMainEvidence(state.binding, selected) } }) })
+  }
+
   function MainConversation({ composerOnly = false, sessionEvents } = {}) {
     useModelSlots()
     const state = useView()
@@ -1214,13 +1243,13 @@ export function applyProduct(ctx) {
       }
       view.set(current => ({ ...current, restoreMainFocus: false }))
     }, [state.restoreMainFocus, question])
+    const history = linkedMessages(state.messages, state.works, state.sources)
+    const onQuote = canCommand && !question ? quoteMessage : undefined
     const turnCards = projectTurnCards(state)
     const renderCards = cards => cards ? h(Fragment, null,
       cards.sources.map(source => h(MainSourceCard, { key: source.id, source, instanceId: state.binding?.instanceId, onRefresh: refresh, canCommand })),
       cards.preparations.map(preparation => h(MainPreparationCard, { key: preparation.id, preparation })),
-      cards.works.map(work => h(MainWorkCard, { key: work.brief.workItemId ?? work.brief.id, work,
-        questionInComposer: work === question,
-        onEvidence: selected => { if (state.binding) void loadMainEvidence(state.binding, selected) } }))) : null
+      h(MainDelegations, { works: cards.works, history, question, onQuote, showEvidence: composerOnly })) : null
     const [sendError, setSendError] = useState(null)
     const [sendErrorCode, setSendErrorCode] = useState(null)
     const { mainAttachments: attachments, mainUploading: uploading } = state
@@ -1249,7 +1278,6 @@ export function applyProduct(ctx) {
         document.removeEventListener('visibilitychange', acknowledge)
       }
     }, [])
-    const bottom = useRef(null)
     const pending = useRef(null)
     const scroll = useRef(null)
     const restoreScroll = useRef(rememberedMainScrollTop)
@@ -1275,11 +1303,20 @@ export function applyProduct(ctx) {
       : executionTarget === 'local-only' ? selectedLocalEnvironmentId : undefined
     const selectedEnvironment = execution?.environments?.find(environment => environment.id === selectedEnvironmentId)
     useEffect(() => {
-      if (restoreHeight.current !== null && scroll.current) {
-        scroll.current.scrollTop += scroll.current.scrollHeight - restoreHeight.current
+      if (restoreHeight.current !== null && scroll.current && !state.messagesLoading) {
+        scroll.current.scrollTop = restoreHeight.current.top + scroll.current.scrollHeight - restoreHeight.current.height
         restoreHeight.current = null
-      } else if (follow.current) bottom.current?.scrollIntoView({ block: 'end', behavior: 'instant' })
-    }, [state.messages.length])
+      } else if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+    }, [state.messages.length, state.messagesLoading])
+    useEffect(() => {
+      const node = scroll.current
+      if (!node || !window.ResizeObserver) return
+      const observer = new window.ResizeObserver(() => {
+        if (follow.current && !node.contains(document.activeElement)) node.scrollTop = node.scrollHeight
+      })
+      observer.observe(node.firstElementChild)
+      return () => observer.disconnect()
+    }, [])
     const uploadFiles = async files => {
       if (view.getSnapshot().directoryBusy) return
       if (executionTarget === 'auto') { setSendError(t('Choose Local or Remote only before adding files.')); return }
@@ -1535,11 +1572,11 @@ export function applyProduct(ctx) {
           !state.messagesComplete && state.messageBefore ? h('button', { type: 'button', className: 'bt-soft bt-main-history-more',
             disabled: state.messagesLoading, onClick: async () => {
               follow.current = false
-              restoreHeight.current = scroll.current?.scrollHeight ?? null
+              restoreHeight.current = { height: scroll.current.scrollHeight, top: scroll.current.scrollTop }
               await loadEarlierMessages(state.binding)
             } }, state.messagesLoading ? t('Loading…') : t('Load earlier messages')) : null,
           state.messages.length === 0 ? h('p', { className: 'bt-main-empty' }, t('What would you like to discuss?')) : null,
-          state.messages.filter(message => !(message.role === 'system' && message.id.startsWith('main-session-rollover:'))).map(message => h('div', { key: message.id },
+          history.visible.filter(message => !(message.role === 'system' && message.id.startsWith('main-session-rollover:'))).map(message => h('div', { key: message.id, 'data-main-message-id': message.id },
             message.role === 'system'
               ? h('div', { className: 'bt-main-system-fact', role: 'status' },
                 h('span', null, t('System fact')), h('p', null, message.text))
@@ -1548,10 +1585,11 @@ export function applyProduct(ctx) {
                   message.source.kind === 'client' ? `${t('Client')} · ${message.source.clientId}`
                     : message.source.kind === 'schedule' ? `${t('Scheduled occurrence')} · ${message.source.objectId}`
                       : `${t(message.source.kind === 'im' ? 'IM' : message.source.kind === 'feishu' ? 'Feishu' : 'GitHub')} · @${message.source.authorId} · ${message.source.objectId}`) : null,
-                h(ProductChatRow, { kind: message.role === 'main' ? 'bot' : 'user', text: message.text }),
-                voiceState.phase === 'off' && message.role === 'main' && message.text && window.speechSynthesis
-                  ? h('button', { type: 'button', className: 'bt-soft bt-main-read-aloud',
-                    onClick: () => speakReply(message) }, t(speakingId === message.id ? 'Stop reading' : 'Read aloud')) : null,
+                h(ProductChatRow, { kind: message.role === 'main' ? 'bot' : 'user', text: message.text, message,
+                  workIds: history.byMessage.get(message.id), onQuote },
+                  voiceState.phase === 'off' && message.role === 'main' && message.text && window.speechSynthesis
+                    ? h('button', { type: 'button', className: 'bt-soft bt-main-read-aloud',
+                      onClick: () => speakReply(message) }, t(speakingId === message.id ? 'Stop reading' : 'Read aloud')) : null),
                 message.attachments?.length ? h(MainAttachmentLinks, { attachments: message.attachments }) : null,
                 message.status === 'failed' ? h('p', { className: 'bt-main-error', role: 'status' },
                   `${t('Main could not finish this reply. Your message is saved.')}${message.errorMessage ? ` ${message.errorMessage}` : ''}`) : null),
@@ -1561,8 +1599,7 @@ export function applyProduct(ctx) {
           renderCards(turnCards.unplaced),
           h(MainEvidence),
           stopping ? h('p', { className: 'bt-main-status', role: 'status' }, t('Stopping this Main reply…')) : busy
-            ? h('p', { className: 'bt-main-status', role: 'status' }, t('Main is replying…')) : null,
-          h('div', { ref: bottom }))),
+            ? h('p', { className: 'bt-main-status', role: 'status' }, t('Main is replying…')) : null)),
       modelChoice, composer)
   }
 
@@ -2258,22 +2295,30 @@ export function applyProduct(ctx) {
   function NativeTurnCards({ turn, seq }) {
     const state = useView()
     const events = useNativeSessionEvents(state.binding?.mainSessionId)
-    const status = useSyncExternalStore(ctx.uiSession.sessionStatus.subscribe, ctx.uiSession.sessionStatus.getSnapshot)
+    const status = useSyncExternalStore(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents)
     if (!events || state.connection?.connected) return null
-    const ids = new Set(events.entries.flatMap(({ event }) => event.type === 'user/message' && event.seq > (turn.start?.seq ?? -1)
-      && event.seq <= seq ? [event.data.id] : []))
+    const rows = events.entries.filter(({ event }) => event.seq > (turn.start?.seq ?? -1) && event.seq <= (turn.end?.seq ?? seq))
+    const reply = nativeWorkReply(turn, rows, state.messages)
+    if (reply) return h('span', { hidden: true, 'data-native-work-reply': reply.id })
+    const ids = new Set(rows.filter(({ event }) => event.type === 'user/message').map(({ event }) => event.data.id))
     const { works, sources, preparations } = projectNativeTurnCards(state, ids)
     const attachments = state.messages.filter(message => ids.has(message.id)).flatMap(message => message.attachments ?? [])
-    if (!works.length && !sources.length && !preparations.length && !attachments.length) return null
-    const pending = status.get(state.binding.mainSessionId)?.pendingInteraction
+    const messages = state.messages.filter(message => ids.has(message.id) || message.role === 'main'
+      && message.id.startsWith('reply:') && ids.has(message.id.slice('reply:'.length)))
+    if (!works.length && !sources.length && !preparations.length && !attachments.length && !messages.length) return null
+    const pending = status?.get(state.binding.mainSessionId)?.pendingInteraction
     const question = pendingQuestion(state)
+    const history = linkedMessages(state.messages, state.works, state.sources)
+    const onQuote = !pending && !question ? quoteMessage : undefined
     return h('div', { className: 'bt-native-turn-cards' },
+      messages.length ? h('div', { className: 'bt-native-message-actions' },
+        messages.map(message => h(MainMessageActions, { key: message.id, message, native: true,
+          workIds: message.role === 'main' ? history.byMessage.get(message.id) : undefined,
+          label: message.role === 'user' ? t('Input') : roleName('main'), onQuote }))) : null,
       sources.map(source => h(MainSourceCard, { key: source.id, source, instanceId: state.binding.instanceId, onRefresh: refresh, canCommand: true })),
       preparations.map(preparation => h(MainPreparationCard, { key: preparation.id, preparation })),
       attachments.length ? h(MainAttachmentLinks, { attachments }) : null,
-      works.map(work => h(MainWorkCard, { key: work.brief.workItemId ?? work.brief.id, work,
-        questionInComposer: !pending && work === question, showEvidence: true,
-        onEvidence: selected => void loadMainEvidence(state.binding, selected) })))
+      h(MainDelegations, { works, question: !pending && question, onQuote, showEvidence: true, history }))
   }
 
   const slotEntries = name => ctx.slots.entries?.(name) ?? []
@@ -2762,7 +2807,8 @@ function redactObservationText(value) {
 }
 
 const PRODUCT_CSS = `
-.bt-native-main-input{width:100%}.bt-native-turn-cards{display:flex;flex-direction:column;gap:var(--bt-font-small);width:100%}
+${DELEGATION_CSS}
+.bt-native-main-input{width:100%}.bt-native-turn-cards{display:flex;flex-direction:column;gap:var(--bt-font-small);width:100%}.bt-native-main-actions{display:flex;align-items:center;gap:8px}
 .bt-product-message{display:flex;margin:10px 0}.bt-product-message-bot{justify-content:flex-start}.bt-product-message-user{justify-content:flex-end}.bt-product-message .bt-bubble{max-width:min(720px,88%);box-sizing:border-box;padding:12px 14px;border-radius:16px;background:var(--bt-bubble);color:var(--bt-ink)}.bt-product-message-user .bt-bubble{background:var(--bt-user);color:var(--bt-user-ink)}
 .bt-main-settings-nav-item{display:flex;width:100%;border:0;text-align:left;cursor:pointer;font:inherit}
 .bt-main-settings-nav-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

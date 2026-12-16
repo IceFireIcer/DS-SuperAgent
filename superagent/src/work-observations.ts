@@ -343,7 +343,7 @@ function detailFact(label: string, value: string, locator: WorkObservationDetail
 }
 
 // Tool results can appear on another page than their call. Resolve the name from the original Session before projecting either page.
-function protectedResults(history: readonly unknown[]) {
+export function protectedResults(history: readonly unknown[], visibleNames?: Map<number, string>) {
   const names = new Map<string, string>()
   const hidden = new Set<number>()
   for (const raw of history) {
@@ -360,6 +360,7 @@ function protectedResults(history: readonly unknown[]) {
     if (type === 'tool/result' && seq !== undefined) {
       const name = (id && names.get(id)) || data.name || data.message?.name
       if (!name || protectedObservationTool(name) || messageText(data.message?.content).includes('read_context_evidence')) hidden.add(Number(seq))
+      else visibleNames?.set(Number(seq), name)
     }
   }
   return hidden

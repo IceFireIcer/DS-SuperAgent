@@ -829,7 +829,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                   : endpoint === 'attachment-upload' ? ['instanceId', 'commandId', 'environmentId', 'kind', 'name', 'mediaType', 'data']
                     : endpoint === 'attachment-read' ? ['instanceId', 'id', 'offset', 'maxBytes']
                       : endpoint === 'attachment-revoke' ? ['instanceId', 'id']
-                        : endpoint === 'artifact-read' ? ['instanceId', 'workItemId', 'path', 'offset', 'maxBytes']
+                        : endpoint === 'artifact-read' ? ['instanceId', 'conversationId', 'workItemId', 'path', 'offset', 'maxBytes']
           : endpoint === 'clients-list' ? ['instanceId']
             : endpoint === 'client-enroll' ? ['instanceId', 'commandId', 'label', 'capabilities']
               : endpoint === 'client-revoke' ? ['instanceId', 'commandId', 'clientId', 'reason']
@@ -881,7 +881,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                               : endpoint === 'observe-list' ? ['instanceId', 'conversationId', 'after', 'limit', 'query']
                                 : endpoint === 'observe-read' ? ['instanceId', 'conversationId', 'observationId', 'generation', 'after', 'limit']
                                   : endpoint === 'observe-detail' ? ['instanceId', 'conversationId', 'observationId', 'generation', 'detailId', 'offset', 'limit']
-                                    : endpoint === 'evidence' ? ['instanceId', 'workItemId', 'ref', 'after', 'maxBytes']
+                                    : endpoint === 'evidence' ? ['instanceId', 'conversationId', 'workItemId', 'ref', 'after', 'maxBytes']
                                       : endpoint === 'history' ? ['instanceId', 'conversationId', 'after', 'before', 'limit']
                                         : undefined)
         if (!fields) throw new CoreError('UNAVAILABLE', 'This product capability is not connected yet.')
@@ -1455,10 +1455,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
           const address = { instanceId, ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }
           const conversation = await engine!.mainConversationMetadata(address, client?.id)
           const page = payload.after !== undefined ? await engine!.getMainConversation({ ...address, after: payload.after as number,
-            ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+            ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, !client)
             : await engine!.getRecentMainConversation({ ...address,
             ...(payload.before === undefined ? {} : { before: payload.before as number }),
-            ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+            ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, !client)
           const rules = await engine!.getProactiveRules()
           const current = new Map(rules.rules.filter(rule => rule.enabled && rule.communication === 'notify').map(rule => [rule.id, rule]))
           const runs = current.size ? await engine!.getRecentProactiveNotices() : []
@@ -1763,7 +1763,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return attachments.revoke({ instanceId, actorId, id: payload.id as string })
         }
         if (endpoint === 'artifact-read') {
-          const work = await engine!.getMainWorkCard({ instanceId, workItemId: payload.workItemId as string })
+          const work = await engine!.getMainWorkCard({ instanceId, workItemId: payload.workItemId as string,
+            ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) })
           const artifact = work.outcome?.artifacts.find(item => item.path === payload.path)
           if (!artifact?.reference) throw new CoreError('NOT_FOUND', 'This work has no authorized artifact at that path.')
           const reference = artifact.reference
@@ -1899,6 +1900,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'provider-models-save') return productProviders.saveProviderModels(payload)
         if (endpoint === 'provider-remove') return productProviders.removeProvider(payload.provider as string)
         if (endpoint === 'evidence') return engine!.readMainEvidence({ instanceId, workItemId: payload.workItemId as string,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           ref: payload.ref as { kind: 'ticket' | 'trigger' | 'decision' | 'mandate' | 'report' | 'attention' | 'delivery' | 'source-event' | 'source-thread';
             id?: string; threadId?: string; objectId?: string },
           ...(payload.after === undefined ? {} : { after: payload.after as string }),

@@ -54,5 +54,5 @@ async function readPages(call, endpoint, request) {
 }
 
 export const readProductAttachment = (call, instanceId, id) => readPages(call, 'attachment-read', { instanceId, id })
-export const readProductArtifact = (call, instanceId, workItemId, path) =>
-  readPages(call, 'artifact-read', { instanceId, workItemId, path })
+export const readProductArtifact = (call, instanceId, workItemId, path, conversationId) =>
+  readPages(call, 'artifact-read', { instanceId, workItemId, path, ...(conversationId ? { conversationId } : {}) })

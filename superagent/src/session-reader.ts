@@ -53,7 +53,11 @@ function mainHistoryRecord(record: SessionHistoryRecord): SessionHistoryRecord {
     }
   } else if (!/^(?:main-update|main-continue|main-source-recovery):/u.test(id)) return record
   // Native clients resume by sequence. An ignorable event keeps that position without presenting the model's private input.
-  return { type: 'event', event: { type: 'superagent/internal-input', seq: event.seq, time: event.time, ignorable: true, data: {} } }
+  const source = event.data.source
+  const relay = source && typeof source === 'object' && !Array.isArray(source) && source.kind === 'superagent-relay'
+    && source.form === 'relay' && source.sender === 'router' && /^main-update:[a-f0-9]{64}:\d+$/u.test(id)
+  return { type: 'event', event: { type: 'superagent/internal-input', seq: event.seq, time: event.time, ignorable: true,
+    data: relay ? { workReplyId: `reply:${id}` } : {} } }
 }
 
 function receiveMainFrames(controller: SessionReads, request: SessionFollowRequest, signal: AbortSignal) {
