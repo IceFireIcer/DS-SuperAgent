@@ -1,0 +1,42 @@
+name: Release PR validation
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  preparation:
+    name: Identify release preparation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run_id: ${{ steps.source.outputs.prepare_run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-validation.mjs identify
+
+  # Join the same concurrency group as workflow_run and manual recovery.
+  validation:
+    needs: preparation
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    uses: ./.github/workflows/release-validation.yml
+    with:
+      prepare_run_id: ${{ needs.preparation.outputs.run_id }}
+    secrets:
+      SCAN_EXTRA_PATTERNS: ${{ secrets.SCAN_EXTRA_PATTERNS }}

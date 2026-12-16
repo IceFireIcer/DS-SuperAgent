@@ -1,8 +1,14 @@
 name: DS-SuperAgent release validation
 
 on:
-  pull_request:
-    branches: [main]
+  workflow_call:
+    inputs:
+      prepare_run_id:
+        type: string
+        required: true
+    secrets:
+      SCAN_EXTRA_PATTERNS:
+        required: false
   workflow_run:
     workflows: [Prepare release PR, Sync dev to main]
     types: [completed]
@@ -49,6 +55,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
         run: node scripts/ci-validation.mjs resolve
+      - name: Link the verified candidate artifacts
+        if: steps.candidate.outputs.reused == 'true'
+        env:
+          VALIDATION_RUN: ${{ steps.candidate.outputs.validation_run }}
+        run: echo "Reused [complete validation for this candidate]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$VALIDATION_RUN)." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
         if: steps.candidate.outputs.run == 'true'
         with:

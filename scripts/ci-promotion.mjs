@@ -8,20 +8,13 @@ import { artifactName, candidateKind, checkArtifactList, checkNpmIntegrity, chec
   releaseFiles, verifyValidationRecord } from './ci-release.mjs'
 import { findValidation } from './ci-validation.mjs'
 import { buildRecordFromFiles } from './desktop-build-record.mjs'
+import { newerVersion } from './release-version.mjs'
+
+export { newerVersion }
 
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'))
 const save = async (path, value) => writeFile(path, `${JSON.stringify(value, null, 2)}\n`)
 const gh = args => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
-
-export function newerVersion(candidate, current) {
-  const numbers = value => value.replace(/^v/u, '').split('.').map(Number)
-  const left = numbers(candidate)
-  const right = numbers(current)
-  for (let index = 0; index < 3; index++) {
-    if (left[index] !== right[index]) return left[index] > right[index]
-  }
-  return false
-}
 
 async function candidateFromPr(repository, pr, get, ancestor) {
   if (!pr.merged || !pr.merged_at || candidateKind(pr, repository) !== 'candidate') throw new Error('Promotion requires a merged formal release candidate')

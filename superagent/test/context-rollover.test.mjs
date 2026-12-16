@@ -183,63 +183,6 @@ test('a follow-up keeps its direction, evidence and delivery across rollover and
   assert.equal(prompts.length, 3)
 })
 
-test('a follow-up keeps its direction, evidence and delivery across rollover and rejects the old report tool', { timeout: 20000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-followup-rollover-'))
-  const prompts = []
-  const native = await nativeContext(directory, options => {
-    if (options.model === 'router') return routerResponse(options)
-    if (completedToolCount(options)) return textResponse('Recorded.')
-    const text = lastUserText(options)
-    prompts.push(text)
-    if (text === 'Revise the title.') return maxTokensResponse('Continue this change.')
-    return toolResponse('report_ready', { result: `Completed turn ${prompts.length}.`, evidence: 'Verified the requested title.' })
-  })
-  let previousReportTool
-  class RolloverSessions extends core.NativeSessions {
-    run(request) {
-      if (request.text === 'Revise the title.') previousReportTool = request.tools.find(tool => tool.name === 'report_ready')
-      return super.run(request)
-    }
-  }
-  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
-  const sessions = new RolloverSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
-  const engine = new core.Engine(storage, 'private', sourceConfig(), {}, sessions)
-  t.after(async () => {
-    await engine.effects.stop(); await sessions.close(); await native.fiber.dispose(); await storage.close()
-    await rm(directory, { recursive: true, force: true })
-  })
-  const send = (objectId, text) => engine.receiveSource({ objectId, commandId: objectId, threadId: 'room', type: 'created', version: '1',
-    text, authorId: 'alice', authorKind: 'human', addressing: 'direct' })
-  const initial = await send('initial', 'Draft a title.')
-  const accepted = await engine.assessSourceBatch({ commandId: 'eval', threadId: 'room', eventIds: [initial.eventId] })
-  const ticketId = accepted.receipts[0].ticketId
-  await until(async () => { await engine.effects.drain(); return (await engine.conversation(ticketId)).stage === 'ready' }, 'original report')
-  const original = await engine.conversation(ticketId)
-  await send('followup', 'Revise the title.')
-  await until(async () => {
-    await engine.effects.drain()
-    const current = await engine.conversation(ticketId)
-    return current.handoff && current.stage === 'ready'
-  }, 'report in the next Session')
-  const current = await engine.conversation(ticketId)
-  const [input] = (await engine.getTicketDirection(ticketId)).inputs
-  assert.equal(current.handoff.goal, original.request)
-  assert.equal(current.handoff.evidence.reportId, original.reports[0].id)
-  assert.deepEqual(current.handoff.pendingInputs, [{ id: input.id, text: input.text, directionVersion: 2 }])
-  assert.equal(current.reports[0].inputId, input.id)
-  assert.equal(current.reports[0].directionVersion, input.directionVersion)
-  assert.equal(input.delivery.outcome, 'ready')
-  assert.equal(input.delivery.assignmentId, current.assignments[0].id)
-  assert.equal(input.delivery.sessionId, current.handoff.sessionId)
-  assert.match(prompts[2], /context handoff/u)
-  assert.match(prompts[2], /Revise the title/u)
-  await assert.rejects(previousReportTool.execute({ result: 'Late result.', evidence: 'From the old Session.' }), { code: 'STALE_ASSIGNMENT' })
-  assert.deepEqual((await engine.conversation(ticketId)).reportHistory, current.reportHistory)
-  engine.effects.start()
-  await engine.effects.drain()
-  assert.equal(prompts.length, 3)
-})
-
 test('a context rollover cancels the previous generation background work', { timeout: 30000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-context-rollover-job-'))
   const root = join(directory, 'work')

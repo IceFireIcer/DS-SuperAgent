@@ -25,8 +25,18 @@ export function bumpVersion(value, kind) {
   throw new Error(`Unknown version bump: ${kind}`)
 }
 
+export function newerVersion(candidate, current) {
+  const left = parseVersion(candidate.replace(/^v/u, ''))
+  const right = parseVersion(current.replace(/^v/u, ''))
+  for (const part of ['major', 'minor', 'patch']) {
+    if (left[part] !== right[part]) return left[part] > right[part]
+  }
+  return false
+}
+
 export function resolveCurrentVersion(from, packageVersion) {
-  return from ? from.replace(/^v/u, '') : packageVersion
+  if (!from || newerVersion(packageVersion, from)) return packageVersion
+  return from.replace(/^v/u, '')
 }
 
 export function classifyScale({ breaking = false, feature = false, files = 0, lines = 0 }) {
@@ -47,6 +57,24 @@ export function nextVersion({ current, hasTag, bump = 'auto', commits = 0,
 
 function git(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trim()
+}
+
+function releaseBaseline(root, from) {
+  const file = 'superagent/package.json'
+  const checkout = JSON.parse(readFileSync(join(root, file), 'utf8')).version
+  // A release merge can keep dev's older manifest when resolving conflicts.
+  const mainRef = git(root, ['for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/main'])
+  const main = mainRef && JSON.parse(git(root, ['show', `${mainRef}:${file}`])).version
+  const packageVersion = resolveCurrentVersion(main, checkout)
+  const current = resolveCurrentVersion(from, packageVersion)
+  if (!newerVersion(current, from || INITIAL_VERSION)) return { current, baseline: from }
+
+  // Only count work since this version landed, including later changes on main.
+  const ref = current === main ? mainRef : 'HEAD'
+  const pattern = `"version"[[:space:]]*:[[:space:]]*"${current.replaceAll('.', '[.]')}"`
+  const baseline = git(root, ['log', '--first-parent', '-1', '--format=%H', '--pickaxe-regex', '-S', pattern, ref, '--', file])
+  if (!baseline) throw new Error(`Cannot locate the commit that introduced ${current} on ${ref}`)
+  return { current, baseline }
 }
 
 function changeFacts(root, from) {
@@ -78,13 +106,12 @@ function main() {
     return index >= 0 ? arguments_[index + 1] : undefined
   }
   const root = fileURLToPath(new URL('../', import.meta.url))
-  const current = JSON.parse(readFileSync(join(root, 'superagent', 'package.json'), 'utf8')).version
   const from = value('from') || undefined
   const bump = value('bump') ?? 'auto'
-  const facts = changeFacts(root, from)
-  const taggedVersion = resolveCurrentVersion(from, current)
-  const result = nextVersion({ current: taggedVersion, hasTag: Boolean(from), bump, ...facts })
-  console.log(JSON.stringify({ current, from: from ?? null, ...facts, ...result }, null, 2))
+  const { current, baseline } = releaseBaseline(root, from)
+  const facts = changeFacts(root, baseline)
+  const result = nextVersion({ current, hasTag: Boolean(baseline), bump, ...facts })
+  console.log(JSON.stringify({ current, from: from ?? null, baseline: baseline ?? null, ...facts, ...result }, null, 2))
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
