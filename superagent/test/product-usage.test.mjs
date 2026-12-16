@@ -9,6 +9,7 @@ import { createProductHost, NativeSessions } from '../dist/index.js'
 import { priceCall, ProductUsage, productUsageRate } from '../dist/product-usage.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 
 const usage = totalTokens => ({ calls: Number(totalTokens > 0), reportedCalls: Number(totalTokens > 0), inputTokens: totalTokens, outputTokens: 0,
   cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens })
@@ -256,7 +257,7 @@ test('denied work cannot be recovered from hourly buckets, subtotals, auxiliary 
   assert.equal(reads.some(id => id.startsWith('proactive-')), false)
 })
 
-test('the product Host meters a real delegated child once and denies usage outside the local owner', { timeout: 40_000 }, async t => {
+test('the product Host meters a real delegated child once and denies usage outside the local owner', { timeout: integrationBudget(40_000) }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-product-usage-'))
   const workspaceRoot = join(directory, 'workspace')
   let host, native
@@ -307,7 +308,7 @@ test('the product Host meters a real delegated child once and denies usage outsi
     level: 'purpose', targetId: 'delegation', period: 'lifetime', limits: { calls: 1, amount: 100 }, currency: 'USD' })
   await send()
   await send()
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + integrationBudget(20_000)
   let work
   while (Date.now() < deadline) {
     work = (await read('history')).works[0]

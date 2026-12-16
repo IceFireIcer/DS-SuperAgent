@@ -6,17 +6,18 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createProductHost } from '../dist/index.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
-async function until(check) {
-  const deadline = Date.now() + 20_000
+async function until(check, label) {
+  const deadline = Date.now() + integrationBudget(20_000)
   while (!(await check())) {
-    if (Date.now() > deadline) throw new Error('The product view work did not settle.')
+    if (Date.now() > deadline) throw new Error(`The product view did not reach ${label}.`)
     await sleep(25)
   }
 }
 
-test('an interactive Worker view waits on its exact work and resumes into a verified report view', { timeout: 30_000 }, async t => {
+test('an interactive Worker view waits on its exact work and resumes into a verified report view', { timeout: integrationBudget(30_000, 180_000) }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'r5-product-views-'))
   const work = join(root, 'work'), core = join(root, 'core')
   await Promise.all([mkdir(work), mkdir(core)])
@@ -63,7 +64,7 @@ test('an interactive Worker view waits on its exact work and resumes into a veri
   await until(async () => {
     card = (await host.dispatch('history', { instanceId: 'personal' })).works[0]
     return card?.status === 'waiting' && card.control?.attention?.view
-  })
+  }, 'the layout question')
   assert.equal(card.control.attention.view.title, 'Choose a note layout')
   assert.equal(card.control.attention.view.view.type, 'stack')
   assert.match(card.control.attention.view.view.children[0].text, /<workdir>.*token=\[redacted\]/u)
@@ -86,7 +87,7 @@ test('an interactive Worker view waits on its exact work and resumes into a veri
   await until(async () => {
     card = (await host.dispatch('history', { instanceId: 'personal' })).works[0]
     return card?.outcome?.status === 'success'
-  })
+  }, 'the verified report')
   assert.equal(card.outcome.view.title, 'Chosen layout')
   assert.equal(card.outcome.view.view.children[0].type, 'metric')
   assert.match(card.outcome.view.view.children[1].text, /<workdir>.*password=\[redacted\]/u)

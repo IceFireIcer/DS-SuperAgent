@@ -10,8 +10,9 @@ import { OperationPolicy } from '../dist/operation-policy.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 
-test('the product sends a Main result only with a current GitHub outbound grant and reconciles a lost receipt', { timeout: 45000 }, async t => {
+test('the product sends a Main result only with a current GitHub outbound grant and reconciles a lost receipt', { timeout: integrationBudget(45_000, 240_000) }, async t => {
   const temp = resolve(tmpdir())
   const directory = await mkdtemp(join(temp, 'r5-github-delivery-'))
   const workspaceRoot = join(directory, 'workspace')
@@ -81,7 +82,7 @@ test('the product sends a Main result only with a current GitHub outbound grant 
     issues.find(issue => issue.number === Number(number)).updated_at = at
     acknowledgementActivity = item
     const cursor = `${at}#issue#${number.padStart(12, '0')}`
-    for (let attempt = 0; attempt < 80; attempt++) {
+    for (let attempt = 0; attempt < integrationBudget(80); attempt++) {
       const health = await host.dispatch('github-status', { instanceId })
       if (health.cursor >= cursor) return item
       await sleep(25)
@@ -112,7 +113,7 @@ test('the product sends a Main result only with a current GitHub outbound grant 
     const at = timestamp()
     issues.push({ id: number, number, state: 'open', title: 'Verify the note.', body: 'Verify this fixture note.',
       user: { login: 'alice', type: 'User' }, created_at: at, updated_at: at })
-    for (let attempt = 0; attempt < 140; attempt++) {
+    for (let attempt = 0; attempt < integrationBudget(140); attempt++) {
       const history = await call('history')
       const source = history.sources.find(item => item.objectId === `issue:${number}`)
       const delivery = source?.deliveries.find(item => item.purpose === 'result' && ['sent', 'dropped'].includes(item.state))

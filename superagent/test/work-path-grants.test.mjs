@@ -7,10 +7,13 @@ import { test } from 'node:test'
 import { createProductHost, Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
+const timeout = integrationBudget(60_000)
+
 async function until(check, label) {
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + integrationBudget(20_000)
   while (!await check()) {
     if (Date.now() >= deadline) throw new Error(`Path-grant test did not reach ${label}.`)
     await sleep(20)
@@ -100,7 +103,7 @@ test('a missing or replaced extra directory stays unavailable while the original
   await assert.rejects(readFile(join(root, 'inside.txt')), { code: 'ENOENT' })
 })
 
-test('delegated path grants are Ticket-scoped, operation-specific and expire on follow-up', { timeout: 60_000 }, async t => {
+test('delegated path grants are Ticket-scoped, operation-specific and expire on follow-up', { timeout }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-path-grants-'))
   const root = join(directory, 'workspace')
   const external = join(directory, 'external')
@@ -429,10 +432,10 @@ async function queuedGrants(t, firstOutcome) {
 }
 
 for (const outcome of ['handback', 'ready']) {
-  test(`queued Main follow-ups use only their own path grants across ${outcome}`, { timeout: 60_000 }, t => queuedGrants(t, outcome))
+  test(`queued Main follow-ups use only their own path grants across ${outcome}`, { timeout }, t => queuedGrants(t, outcome))
 }
 
-test('a waiting Worker can obtain and use a path grant from the exact approval answer', { timeout: 60_000 }, async t => {
+test('a waiting Worker can obtain and use a path grant from the exact approval answer', { timeout }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-attention-path-grant-'))
   const root = join(directory, 'workspace')
   const external = join(directory, 'external')
@@ -573,7 +576,7 @@ test('a waiting Worker can obtain and use a path grant from the exact approval a
   ])
 })
 
-test('folder approvals stay operation-specific and command revocation takes effect during a turn', { timeout: 60_000 }, async t => {
+test('folder approvals stay operation-specific and command revocation takes effect during a turn', { timeout }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-path-questions-'))
   const root = join(directory, 'workspace')
   const external = join(directory, 'external')
@@ -672,7 +675,7 @@ test('folder approvals stay operation-specific and command revocation takes effe
   await assert.rejects(readFile(join(root, 'note.txt')), { code: 'ENOENT' })
 })
 
-test('a Host restart carries only the operation approved on the waiting question', { timeout: 60_000 }, async t => {
+test('a Host restart carries only the operation approved on the waiting question', { timeout }, async t => {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'ds-superagent-grant-restart-')))
   const root = join(base, 'workspace')
   const core = join(base, 'core')
@@ -746,7 +749,7 @@ test('a Host restart carries only the operation approved on the waiting question
   assert.deepEqual((await work()).brief.pathGrants, [{ path: note, operations: ['read'] }])
 })
 
-test('a Host restart and a new default keep a follow-up in its original folder', { timeout: 60_000 }, async t => {
+test('a Host restart and a new default keep a follow-up in its original folder', { timeout }, async t => {
   const base = await mkdtemp(join(tmpdir(), 'ds-superagent-folder-restart-'))
   const first = join(base, 'first')
   const second = join(base, 'second')

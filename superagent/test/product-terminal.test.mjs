@@ -7,17 +7,18 @@ import { test } from 'node:test'
 import { Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function until(check) {
-  const deadline = Date.now() + 25_000
+  const deadline = Date.now() + integrationBudget(25_000)
   while (!await check()) {
     if (Date.now() > deadline) throw new Error('The background terminal did not finish.')
     await sleep(20)
   }
 }
 
-test('a selected work directory owns a terminal job and wakes only its original Worker', { timeout: 50_000 }, async t => {
+test('a selected work directory owns a terminal job and wakes only its original Worker', { timeout: integrationBudget(50_000) }, async t => {
   const base = await mkdtemp(join(tmpdir(), 'r5-product-terminal-'))
   const root = join(base, 'work')
   await mkdir(root)

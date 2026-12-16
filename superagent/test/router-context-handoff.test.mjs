@@ -8,10 +8,11 @@ import { test } from 'node:test'
 import { Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function until(check, label) {
-  const deadline = Date.now() + 20_000
+  const deadline = Date.now() + integrationBudget(20_000)
   while (!await check()) {
     if (Date.now() >= deadline) throw new Error(`Router context handoff did not reach ${label}.`)
     await sleep(20)
@@ -26,7 +27,7 @@ function* maxTokensResponse(text, usage) {
   yield { type: 'finish', reason: { kind: 'max-tokens' } }
 }
 
-test('Router context pressure and output exhaustion change only its physical generation', { timeout: 90000 }, async t => {
+test('Router context pressure and output exhaustion change only its physical generation', { timeout: integrationBudget(90_000) }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-router-context-handoff-'))
   const root = join(directory, 'workspace')
   await mkdir(root)
