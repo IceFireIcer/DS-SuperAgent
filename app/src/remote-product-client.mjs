@@ -1,7 +1,7 @@
-const READS = new Set(['open', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
+const READS = new Set(['open', 'main-conversations', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
   'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members',
   'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
-const COMMANDS = new Set(['send', 'stop-main', 'work-stop', 'work-reconcile-stop',
+const COMMANDS = new Set(['send', 'main-conversation-rename', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-resume',
   'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up'])
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])

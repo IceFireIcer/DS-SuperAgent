@@ -23,10 +23,10 @@ const commandRoutes = new Map<string, (engine: Engine, body: Record<string, unkn
   ['retry', (engine, body) => engine.retryTicket(body as never)],
   ['status', (engine, body) => engine.requestStatus(body as never)],
 ])
-const productReads = new Set(['open', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
+const productReads = new Set(['open', 'main-conversations', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
   'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members',
   'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
-const productCommands = new Set(['send', 'stop-main', 'work-stop', 'work-reconcile-stop',
+const productCommands = new Set(['send', 'main-conversation-rename', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view',
   'work-resume', 'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up'])
 
@@ -127,10 +127,13 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
           const client = await authorize(request, capability)
           const body = await bodyOf(request)
           const result = await options.product.dispatch(endpoint, body, client)
-          if (capability === 'command') {
+          // Personal title receipts stay in the per-user command store, outside the shared event journal.
+          if (endpoint === 'main-conversation-rename') {
+            await authorize(request, 'read')
+          } else if (capability === 'command') {
             try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
-          } else if (endpoint.startsWith('observe-')) {
+          } else if (endpoint.startsWith('observe-') || endpoint === 'main-conversations' || endpoint === 'history') {
             await authorize(request, 'read')
           }
           response.end(JSON.stringify(result))

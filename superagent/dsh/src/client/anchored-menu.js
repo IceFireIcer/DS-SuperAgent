@@ -3,7 +3,7 @@ import { reducedMotion, SPRING_SHAPE, spring, useLinger, useViewport, viewBottom
 
 const MENU_EXIT_MS = 120
 
-export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 240, align = 'end' } = {}) {
+export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 240, align = 'end', point = null } = {}) {
   const [isOpen, setOpen] = useState(false)
   const [place, setPlace] = useState(null)
   const [kept, leaving] = useLinger(isOpen && place, MENU_EXIT_MS)
@@ -15,7 +15,7 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
   const close = () => { setOpen(false); button.current?.focus() }
   const anchor = () => {
     if (!button.current) return
-    const rect = button.current.getBoundingClientRect()
+    const rect = point ?? button.current.getBoundingClientRect()
     const viewport = window.visualViewport
     const viewLeft = viewport?.offsetLeft ?? 0
     const viewWidth = viewport?.width ?? window.innerWidth
@@ -29,7 +29,7 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
       ? { left, width, top: rect.bottom + 4, maxHeight: Math.max(0, below - 8), '--bt-origin': `top ${horizontalOrigin}` }
       : { left, width, bottom: window.innerHeight - rect.top + 4, maxHeight: Math.max(0, above - 8), '--bt-origin': `bottom ${horizontalOrigin}` })
   }
-  useLayoutEffect(() => { if (isOpen) anchor() }, [isOpen, compact, tick])
+  useLayoutEffect(() => { if (isOpen) anchor() }, [isOpen, compact, tick, point])
   useEffect(() => { if (dismiss) setOpen(false) }, [dismiss])
   useEffect(() => {
     if (!isOpen) return undefined
@@ -48,7 +48,7 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
       window.removeEventListener('resize', anchor)
       window.removeEventListener('scroll', scroll, true)
     }
-  }, [isOpen])
+  }, [isOpen, point])
   return { isOpen, shownPlace, leaving, button, menu, open, close }
 }
 

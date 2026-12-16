@@ -12,6 +12,7 @@ import type { ContextRef } from './context.js'
 import type { MainWorkCard, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainWorkFollowUpView } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
+import { automaticTitle, initialConversation, needsTitleUpgrade, recordMainInput, type MainConversationIndex } from './main-navigation.js'
 import { mainSourceText } from './main-source-text.js'
 import type { ProductAttachments, ProductAttachmentView } from './product-attachments.js'
 import { resolveProductAttachments } from './product-attachments.js'
@@ -194,7 +195,7 @@ interface QueuedMainRun {
   reject: (error: unknown) => void
 }
 interface MainEventBlock { type: string; text?: string; attachment?: FileAttachmentRef | ImageAttachmentRef }
-interface MainEvent { type: string; time?: number; data: { id?: string; source?: { kind?: string }; content?: MainEventBlock[];
+interface MainEvent { type: string; time?: number; data: { id?: string; title?: string; messageSeqs?: number[]; source?: { kind?: string }; content?: MainEventBlock[];
   message?: { id?: string; content?: MainEventBlock[] };
   reason?: { kind?: string; error?: { code?: string; message?: string }; reason?: { kind?: string; reason?: string } } } }
 const eventText = (content: { type: string; text?: string }[] | undefined) =>
@@ -203,6 +204,25 @@ const eventAttachments = (content: readonly MainEventBlock[] | undefined) =>
   (content ?? []).flatMap(block => (block.type === 'file' || block.type === 'image') && block.attachment
     ? [{ type: block.type, attachment: block.attachment } as Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>]
     : [])
+
+const internalInput = /^(?:main-input-|main-update:|main-continue:|main-source-message:|main-source-recovery:)/u
+
+function adoptedTitle(sessionId: string, events: readonly MainEvent[]) {
+  const named = events.findLast(event => event.type === 'session/title' && event.data.source?.kind === 'user')
+  const name = named?.data.title
+  // A product Session can survive a crash between native creation and registration. Only its initial marker is synthetic.
+  const initial = name === 'Main' && sessionId.startsWith('main-session-') && named?.data.messageSeqs?.length === 0
+    && named === events.find(event => event.type === 'session/title' || event.type === 'user/message')
+  if (name?.trim() && !initial) {
+    return { title: name, titleSource: 'manual' as const }
+  }
+  for (const { type, data } of events) {
+    if (type !== 'user/message' || data.source?.kind !== 'user' || !data.id || internalInput.test(data.id)) continue
+    const title = automaticTitle(eventText(data.content))
+    if (title) return { title, titleSource: 'automatic' as const }
+  }
+  return undefined
+}
 
 function projectMainTurn(events: readonly MainEvent[], messageId: string): {
   input?: string; inputAttachments?: MainMessage['nativeAttachments']; answer?: string; ended: boolean; terminalReason?: string
@@ -258,7 +278,7 @@ const delegationParameters: NativeTool['parameters'] = {
   },
 }
 const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
-const mainPrefix = (conversationId: string) => conversationId === 'main' ? '' : `main-conversation:${conversationId}:`
+export const mainPrefix = (conversationId: string) => conversationId === 'main' ? '' : `main-conversation:${conversationId}:`
 const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt: number) =>
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
 const activeCommandKey = (sequence: number, key: string) => JSON.stringify(['main-active-command', messageKey(sequence), key])
@@ -408,6 +428,7 @@ export class MainConversation {
       mainId: `main-${randomUUID()}`, mainSessionId: allocated,
       routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
     await tx.insert('main-state', 'main', initial)
+    await tx.insert('main-conversation', this.conversationId, initialConversation(initial))
     await tx.insert('main-session-link', allocated, { sessionId: allocated, conversationId: this.conversationId,
       mainId: initial.mainId, current: true, adopted: false, createdAt: Date.now() })
     return initial
@@ -581,11 +602,50 @@ export class MainConversation {
         mainId: `main-${randomUUID()}`, mainSessionId: request.sessionId,
         routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
       await tx.insert('main-state', 'main', initial)
+      await tx.insert('main-conversation', this.conversationId, { ...initialConversation(initial), ...adoptedTitle(request.sessionId, initialEvents as readonly MainEvent[]) })
       await tx.insert('main-session-link', request.sessionId, { sessionId: request.sessionId,
         conversationId: this.conversationId, mainId: initial.mainId, current: true, adopted: true,
         adoptedThroughSeq, createdAt: Date.now() })
       const { sequence: _sequence, activeCommand: _active, ...binding } = initial
       return binding
+    })
+  }
+
+  // Read only the original transcript and indexed inputs. Navigation must never resume a turn.
+  async upgradeTitle(binding: MainBinding, index: MainConversationIndex) {
+    if (!needsTitleUpgrade(index)) return index
+    const original = this.conversationId.startsWith('session:') ? this.conversationId.slice('session:'.length) : undefined
+    let inferred: ReturnType<typeof adoptedTitle>
+    if (original && this.sessions) {
+      const link = await this.storage.transaction(this.instanceId, tx => tx.get<MainSessionLink>('main-session-link', original))
+      if (!link?.adopted || link.mainId !== binding.mainId) return index
+      const events = await this.sessions.readSessionEvents(original, link.adoptedThroughSeq)
+        ?? await this.sessions.readSessionEvents(binding.mainSessionId, link.adoptedThroughSeq)
+      if (!events) return index
+      inferred = adoptedTitle(original, events as readonly MainEvent[])
+    }
+    let after = messageKey(0)
+    while (!inferred) {
+      const page = await this.storage.transaction(this.instanceId, tx => tx.scan<MainMessageRecord>('main-message', { after, limit: 32 }))
+      const inputs = page.items.filter(({ id, value }) => id === messageKey(value.sequence) && value.role === 'user'
+        && !value.directionCommand && (!value.source || value.source.kind === 'client')).map(({ value }) => value)
+      const { projected, unavailable } = await this.projectTranscript(binding, inputs)
+      for (const input of projected) {
+        const title = automaticTitle(input.text)
+        if (title) { inferred = { title, titleSource: 'automatic' as const }; break }
+        if (!input.text && !input.attachments?.length && !input.nativeAttachments?.length) return index
+      }
+      if (!inferred && unavailable) return index
+      if (!page.cursor || !page.items.every(item => item.id === messageKey(item.value.sequence))) break
+      after = page.cursor
+    }
+    return commandTransaction(this.storage, this.instanceId, async tx => {
+      const latest = await tx.get<MainConversationIndex>('main-conversation', this.conversationId)
+      if (!latest || latest.mainId !== binding.mainId || !needsTitleUpgrade(latest) || latest.updatedAt !== index.updatedAt) return latest ?? index
+      const next: MainConversationIndex = { ...latest, titleSource: 'placeholder', ...inferred,
+        revision: (latest.revision ?? 0) + (inferred ? 1 : 0) }
+      await tx.replace('main-conversation', this.conversationId, next)
+      return next
     })
   }
 
@@ -759,7 +819,7 @@ export class MainConversation {
         if (event.type !== 'user/message' && event.type !== 'assistant/message' && event.type !== 'turn/end') continue
         if (event.type === 'user/message' && event.data.id) {
           const seq = Number((event as MainEvent & { seq?: number }).seq)
-          const hidden = /^(?:main-input-|main-update:|main-continue:|main-source-message:|main-source-recovery:)/u.test(event.data.id)
+          const hidden = internalInput.test(event.data.id)
           if (event.data.source?.kind === 'user') {
             visibleTurn = !hidden && (link.adoptedThroughSeq === undefined || seq <= link.adoptedThroughSeq)
           } else continue
@@ -922,6 +982,7 @@ export class MainConversation {
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
+      await recordMainInput(tx, state, request.text, Date.now())
       await tx.insert<MainCommand>('main-command', key, command)
       await tx.insert('main-message-command', messageId, { commandKey: key })
       await this.activeCommand(tx, { ...command, key })

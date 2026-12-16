@@ -65,7 +65,9 @@ import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, ta
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
 import { compareWorkCopy, WorkCopyUnsupported, workCopyGaps,
   uniqueBlockers, type HandoffCopyView, type WorkCopyBlocker, type WorkCopyComparison, type WorkCopyFile, type WorkCopySnapshot } from './work-copy.js'
-import { MainConversation, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainSend, type MainSessionLink } from './main-conversation.js'
+import { conversationPage, conversationView, navigationScope, needsTitleUpgrade, renameConversationIn,
+  type ConversationQuery, type MainConversationIndex, type RenameConversation } from './main-navigation.js'
+import { MainConversation, mainPrefix, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainSend, type MainSessionLink } from './main-conversation.js'
 import { WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
@@ -83,7 +85,7 @@ const recoveryAnswers = {
 
 interface ProcessingState { paused: boolean; revision: number; updatedAt: number }
 interface StoredPolicyNotice { key: string; ticketId: string; revision: number; reason: string }
-interface MainConversationIndex { conversationId: string; mainId: string; title: string; createdAt: number; updatedAt: number }
+interface MainDirectory { root: string; visible(binding: MainBinding): PersistedSession | undefined }
 type PersistedSession = Awaited<ReturnType<NativeSessions['listPersistedSessions']>>[number]
 function inMainDirectory(session: PersistedSession, root: string) {
   return session.cwd === root && session.origin === undefined && (session.delegationDepth ?? 0) === 0
@@ -99,6 +101,7 @@ type LeasedBehaviorInstruction = BehaviorInstructionRecord & { leaseToken?: stri
 export class Engine {
   readonly effects: Effects
   private readonly main: MainConversation
+  private registryTail: Promise<unknown> = Promise.resolve()
   private readonly mainsByConversation = new Map<string, MainConversation>()
   private readonly mainsById = new Map<string, MainConversation>()
   private readonly mainsBySession = new Map<string, { main: MainConversation; conversationId: string }>()
@@ -1937,97 +1940,191 @@ export class Engine {
     return main
   }
 
-  private async saveMainConversationIndex(binding: import('./main-conversation.js').MainBinding, title: string, createdAt?: number) {
-    const updatedAt = Date.now()
+  private async ensureMainIndexIn(tx: AsyncTx, binding: MainBinding) {
+    const existing = await tx.get<MainConversationIndex>('main-conversation', binding.conversationId)
+    if (existing) return existing
+    // A pre-navigation state, or an upgrade interrupted after writing its Session link.
     const index: MainConversationIndex = { conversationId: binding.conversationId, mainId: binding.mainId,
-      title: title.trim().slice(0, 128) || 'New conversation', createdAt: createdAt ?? updatedAt, updatedAt }
-    await this.storage.transaction(this.instanceId, async tx => {
-      if (!await tx.replace('main-conversation', index.conversationId, index)) {
-        await tx.insert('main-conversation', index.conversationId, index)
-      }
-    })
+      title: 'Main conversation', createdAt: 0, updatedAt: 0 }
+    await tx.insert('main-conversation', binding.conversationId, index)
     return index
   }
 
-  async createMainConversation(request: { instanceId: string }) {
-    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+  private ensureMainIndex(binding: MainBinding) {
+    return commandTransaction(this.storage, this.instanceId, tx => this.ensureMainIndexIn(tx, binding))
+  }
+
+  private checkNavigation(instanceId: string) {
+    if (instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
     }
+  }
+
+  // Discovery must not adopt a new product Session between the native flush and its binding commit.
+  private withMainRegistry<T>(action: () => Promise<T>) {
+    const result = this.registryTail.then(action)
+    this.registryTail = result.then(() => undefined, () => undefined)
+    return result
+  }
+
+  async createMainConversation(request: { instanceId: string }) {
+    this.checkNavigation(request?.instanceId)
+    return this.withMainRegistry(() => this.createMain())
+  }
+
+  private async createMain() {
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     const conversationId = randomUUID()
     const main = this.mainFor({ instanceId: this.instanceId, conversationId })
     await main.prepareNativeSession()
     const binding = await main.open({ instanceId: this.instanceId, conversationId })
-    if (this.sessions) await main.initializeSession(binding)
+    await main.initializeSession(binding)
     this.mainsById.set(binding.mainId, main)
-    const conversation = await this.saveMainConversationIndex(binding, 'New conversation')
+    const conversation = await this.ensureMainIndex(binding)
     const mainSessionMode = await this.sessions.mainSessionMode(binding.mainSessionId)
     return { ...conversation, binding: { ...binding, mainSessionMode } }
   }
 
-  async listMainConversations(request: { instanceId: string }) {
-    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+  private async discoverMainSessions(root: string, adopt = true) {
+    const persisted = await this.sessions!.listPersistedSessions()
+    const linked = await this.scanAll<MainSessionLink>('main-session-link')
+    const known = new Map<string, Pick<MainSessionLink, 'adopted' | 'mainId' | 'conversationId'>>(
+      linked.map(({ value }) => [value.sessionId, value]))
+    const internalIds = await this.internalSessionIds()
+    for (const item of persisted) {
+      if (!adopt || known.has(item.sessionId) || item.parentSessionId !== undefined || !inMainDirectory(item, root)
+        || internalIds.has(item.sessionId)) continue
+      const binding = await this.adoptSessionAsMain(item.sessionId)
+      known.set(item.sessionId, { mainId: binding.mainId, conversationId: binding.conversationId, adopted: true })
     }
-    const binding = await this.main.open({ instanceId: this.instanceId })
-    this.mainsById.set(binding.mainId, this.main)
-    const defaultIndex = await this.storage.transaction(this.instanceId, tx => tx.get<MainConversationIndex>('main-conversation', 'main'))
-    if (!defaultIndex) await this.saveMainConversationIndex(binding, 'Main conversation', 0)
-    const conversations: MainConversationIndex[] = []
-    let after: string | undefined
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await this.storage.transaction(this.instanceId, tx => tx.scan<MainConversationIndex>('main-conversation',
-        { limit: 100, ...(after ? { after } : {}) }))
-      conversations.push(...page.items.map(item => item.value))
-      if (!page.cursor) break
-      after = page.cursor
-      if (pageCount === 9) throw new CoreError('MAIN_CONVERSATION_BUDGET', 'The Main conversation list exceeds its 1000-entry budget.')
+    const persistedById = new Map(persisted.map(item => [item.sessionId, item]))
+    const visible = (binding: MainBinding) => {
+      if (binding.conversationId.startsWith('session:')) {
+        const source = known.get(binding.conversationId.slice('session:'.length))
+        if (!source?.adopted || source.mainId !== binding.mainId || source.conversationId !== binding.conversationId) return undefined
+      }
+      const current = persistedById.get(binding.mainSessionId)
+      if (current) return inMainDirectory(current, root) && !internalIds.has(current.sessionId) ? current : undefined
+      if (!binding.generation) return undefined
+      return mainPredecessors(binding, linked).map(({ value }) => persistedById.get(value.sessionId))
+        .find(session => session && inMainDirectory(session, root) && !internalIds.has(session.sessionId))
     }
-    return { items: conversations.sort((left, right) => right.updatedAt - left.updatedAt || left.conversationId.localeCompare(right.conversationId)) }
+    return { root, visible }
   }
 
-  /**
-   * The product's native Main Session list. Eligible ordinary Sessions in the
-   * isolated profile are adopted in place; internal Router/Worker Sessions,
-   * Sessions outside the authorized directory and rollover predecessors stay
-   * out of the list.
-   */
-  async listMainSessions(request: { instanceId: string }) {
-    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
+  private async mainNavigation(directory: MainDirectory | undefined, clientId?: string, query?: ConversationQuery) {
+    const scope = await this.storage.transaction(this.instanceId, tx => navigationScope(tx, this.source.actorId, clientId))
+    const indexes = new Map((await this.scanAll<MainConversationIndex>('main-conversation')).map(row => [row.id, row.value]))
+    const states = await this.scanAll<MainBinding>('main-state')
+    const bindings = new Map<string, MainBinding>()
+    const candidates = []
+    for (const { id, value } of states) {
+      const conversationId = value.conversationId ?? 'main'
+      if (value.instanceId !== this.instanceId || id !== `${mainPrefix(conversationId)}main` || bindings.has(value.mainId)) continue
+      const binding = { ...value, conversationId }
+      if (conversationId.startsWith('session:') && !directory?.visible(binding)) continue
+      const index = indexes.get(conversationId) ?? await this.ensureMainIndex(binding)
+      if (index.mainId !== value.mainId || index.conversationId !== conversationId) continue
+      candidates.push(index)
+      bindings.set(binding.mainId, binding)
     }
+    candidates.sort((left, right) => right.updatedAt - left.updatedAt
+      || (left.conversationId === right.conversationId ? 0 : left.conversationId < right.conversationId ? -1 : 1))
+    const page = query ? conversationPage(candidates, scope, query) : { items: candidates }
+    for (const index of page.items) {
+      const binding = bindings.get(index.mainId)!
+      if (needsTitleUpgrade(index)) await this.mainFor(binding).upgradeTitle(binding, index)
+    }
+    const items = await this.storage.transaction(this.instanceId, async tx => {
+      const currentScope = await navigationScope(tx, this.source.actorId, clientId)
+      if (scope !== currentScope || directory && directory.root !== await this.authorizedWorkDirectoryIn(tx)) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
+      }
+      const visible = []
+      for (const item of page.items) {
+        const index = await tx.get<MainConversationIndex>('main-conversation', item.conversationId)
+        if (index?.mainId === item.mainId) visible.push(await conversationView(tx, index, scope))
+      }
+      return visible
+    })
+    return { ...page, scope, items, bindings }
+  }
+
+  async listMainConversations(request: ConversationQuery, clientId?: string) {
+    this.checkNavigation(request?.instanceId)
+    const binding = await this.main.open({ instanceId: this.instanceId })
+    this.mainsById.set(binding.mainId, this.main)
+    const root = await this.authorizedWorkDirectory()
+    const directory = root && this.sessions ? await this.withMainRegistry(() => this.discoverMainSessions(root, !clientId)) : undefined
+    const { bindings: _bindings, ...page } = await this.mainNavigation(directory, clientId, request)
+    return page
+  }
+
+  async renameMainConversation(request: RenameConversation, clientId?: string) {
+    this.checkNavigation(request?.instanceId)
+    return commandTransaction(this.storage, this.instanceId, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      const scope = await navigationScope(tx, this.source.actorId, clientId, true)
+      const { index } = await this.conversationIndexIn(tx, request.conversationId)
+      return renameConversationIn(tx, request, scope, index)
+    })
+  }
+
+  private async conversationIndexIn(tx: AsyncTx, conversationId: string, repair = false) {
+    identifier(conversationId, 'conversationId')
+    const state = await tx.get<MainBinding>('main-state', `${mainPrefix(conversationId)}main`)
+    if (!state || state.instanceId !== tx.instanceId || (state.conversationId ?? 'main') !== conversationId) {
+      throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
+    }
+    const binding = { ...state, conversationId }
+    if (conversationId.startsWith('session:')) {
+      const original = conversationId.slice('session:'.length)
+      const link = await tx.get<MainSessionLink>('main-session-link', original)
+      const root = await this.authorizedWorkDirectoryIn(tx)
+      const current = await this.sessions?.persistedSession(binding.mainSessionId)
+      const session = current ?? (binding.generation ? await this.sessions?.persistedSession(original) : undefined)
+      if (!link?.adopted || link.mainId !== binding.mainId || link.conversationId !== conversationId
+        || !root || !session || !inMainDirectory(session, root)) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
+      }
+    }
+    const index = repair ? await this.ensureMainIndexIn(tx, binding) : await tx.get<MainConversationIndex>('main-conversation', conversationId)
+    if (!index || index.conversationId !== conversationId || index.mainId !== binding.mainId) {
+      throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
+    }
+    return { binding, index }
+  }
+
+  async mainConversationMetadata(request: MainAddress, clientId?: string) {
+    this.checkNavigation(request?.instanceId)
+    const conversationId = request.conversationId ?? 'main'
+    const read = () => commandTransaction(this.storage, this.instanceId, async tx => {
+      const scope = await navigationScope(tx, this.source.actorId, clientId)
+      const { index, binding } = await this.conversationIndexIn(tx, conversationId, true)
+      return { index, binding, conversation: await conversationView(tx, index, scope) }
+    })
+    const { index, binding, conversation } = await read()
+    if (!needsTitleUpgrade(index)) return conversation
+    await this.mainFor(binding).upgradeTitle(binding, index)
+    return (await read()).conversation
+  }
+
+  async listMainSessions(request: { instanceId: string }) {
+    this.checkNavigation(request?.instanceId)
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     const root = await this.authorizedWorkDirectory()
     if (!root) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'No authorized work directory is available for a Main conversation.')
-    const linked = await this.scanAll<MainSessionLink>('main-session-link')
-    const known = new Map(linked.map(item => [item.value.sessionId, item.value.conversationId]))
-    const internalIds = await this.internalSessionIds()
-    const persisted = await this.sessions.listPersistedSessions()
-    const persistedById = new Map(persisted.map(item => [item.sessionId, item]))
-    const eligible = persisted.filter(item => inMainDirectory(item, root) && item.parentSessionId === undefined && !internalIds.has(item.sessionId))
-    for (const item of eligible) {
-      if (known.has(item.sessionId)) continue
-      await this.adoptSessionAsMain(item.sessionId)
-      known.set(item.sessionId, `session:${item.sessionId}`)
-    }
-    const indexes = await this.scanAll<MainConversationIndex>('main-conversation')
+    const directory = await this.withMainRegistry(() => this.discoverMainSessions(root))
+    const { items: indexes, bindings } = await this.mainNavigation(directory)
     const items = []
-    for (const { value: index } of indexes) {
-      const main = this.mainFor({ instanceId: this.instanceId, conversationId: index.conversationId })
-      const binding = await main.open({ instanceId: this.instanceId, conversationId: index.conversationId })
-      // A logical Main keeps one list entry across rollover: its current Session may be a fork
-      // child of the previous generation, which must stay visible even though it is a child.
-      let entry = persistedById.get(binding.mainSessionId)
-      const offline = !entry
-      if (offline && binding.generation > 0) {
-        entry = mainPredecessors(binding, linked).map(({ value }) => persistedById.get(value.sessionId))
-          .find(session => session && inMainDirectory(session, root) && !internalIds.has(session.sessionId))
-      }
-      if (!entry || !inMainDirectory(entry, root) || internalIds.has(entry.sessionId)) continue
-      items.push({ sessionId: entry.sessionId, conversationId: binding.conversationId, mainId: binding.mainId,
-        title: index.title, updatedAt: index.updatedAt, ...(offline ? { errorCode: 'MAIN_SESSION_UNAVAILABLE' } : {}) })
+    for (const index of indexes) {
+      const binding = bindings.get(index.mainId)!
+      const entry = directory.visible(binding)
+      if (!entry) continue
+      const offline = entry.sessionId !== binding.mainSessionId
+      items.push({ ...index, sessionId: entry.sessionId, ...(offline ? { errorCode: 'MAIN_SESSION_UNAVAILABLE' } : {}) })
     }
-    return { items: items.sort((left, right) => right.updatedAt - left.updatedAt) }
+    return { items }
   }
 
   private async internalSessionIds() {
@@ -2046,22 +2143,24 @@ export class Engine {
    * product profile, the current authorized directory and no internal role.
    */
   async adoptMainSession(request: { instanceId: string; sessionId: string }) {
-    if (request?.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
-      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
-    }
+    this.checkNavigation(request?.instanceId)
+    return this.withMainRegistry(() => this.resolveOrAdopt(request.sessionId))
+  }
+
+  private async resolveOrAdopt(sessionId: string) {
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
-    identifier(request.sessionId, 'sessionId')
-    const linked = await this.mainForSession(request.sessionId)
-    const target = linked?.mainSessionId ?? request.sessionId
+    identifier(sessionId, 'sessionId')
+    const linked = await this.mainForSession(sessionId)
+    const target = linked?.mainSessionId ?? sessionId
     const candidate = await this.sessions.persistedSession(target)
     const root = await this.authorizedWorkDirectory()
-    if (!candidate && linked && root && target !== request.sessionId) {
-      const predecessor = await this.sessions.persistedSession(request.sessionId)
+    if (!candidate && linked && root && target !== sessionId) {
+      const predecessor = await this.sessions.persistedSession(sessionId)
       if (predecessor && inMainDirectory(predecessor, root)) return { ...linked, mainSessionMode: 'product-history' as const }
     }
     if (!candidate || !root || !inMainDirectory(candidate, root) || !linked && candidate.parentSessionId !== undefined
       || (await this.internalSessionIds()).has(target)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
-    const binding = linked ?? await this.adoptSessionAsMain(request.sessionId)
+    const binding = linked ?? await this.adoptSessionAsMain(sessionId)
     return { ...binding, mainSessionMode: await this.sessions.mainSessionMode(binding.mainSessionId) }
   }
 
@@ -2072,9 +2171,7 @@ export class Engine {
     const binding = await main.adopt({ instanceId: this.instanceId, conversationId, sessionId })
     this.mainsById.set(binding.mainId, main)
     this.mainsBySession.set(sessionId, { main, conversationId })
-    const existing = await this.storage.transaction(this.instanceId,
-      tx => tx.get<MainConversationIndex>('main-conversation', conversationId))
-    if (!existing) await this.saveMainConversationIndex(binding, 'Main conversation')
+    await this.ensureMainIndex(binding)
     return binding
   }
 
@@ -2126,9 +2223,13 @@ export class Engine {
     return { ...binding, mainSessionMode: 'native' as const, ...(readableThroughSeq === undefined ? {} : { readableThroughSeq }) }
   }
 
-  private async authorizedWorkDirectory() {
+  private authorizedWorkDirectory() {
+    return this.storage.transaction(this.instanceId, tx => this.authorizedWorkDirectoryIn(tx))
+  }
+
+  private async authorizedWorkDirectoryIn(tx: AsyncTx) {
     if (!this.sessions) return undefined
-    const current = await this.storage.transaction(this.instanceId, tx => this.instanceDirectoryIn(tx))
+    const current = await this.instanceDirectoryIn(tx)
     if (!current) return this.sessions.defaultMainCwd
     try { return this.directoryEnvironment(current.environmentId).config.root }
     catch (error) {
@@ -2141,9 +2242,7 @@ export class Engine {
     const main = this.mainFor(request)
     const binding = await main.open(request)
     this.mainsById.set(binding.mainId, main)
-    const index = await this.storage.transaction(this.instanceId,
-      tx => tx.get<MainConversationIndex>('main-conversation', binding.conversationId))
-    if (!index) await this.saveMainConversationIndex(binding, binding.conversationId === 'main' ? 'Main conversation' : 'New conversation')
+    await this.ensureMainIndex(binding)
     return binding
   }
 
@@ -2672,16 +2771,7 @@ export class Engine {
     }
     const main = this.mainFor(request)
     const accepted = { ...request, ...(target === undefined ? {} : { target }) }
-    const result = queued ? main.queue(accepted, authorize) : main.send(accepted, authorize)
-    const title = request.text.trim().replace(/\s+/gu, ' ').slice(0, 128) || 'New conversation'
-    void result.then(async () => {
-      const binding = await main.open(request)
-      const existing = await this.storage.transaction(this.instanceId,
-        tx => tx.get<MainConversationIndex>('main-conversation', binding.conversationId))
-      await this.saveMainConversationIndex(binding, existing?.title === 'New conversation' ? title : existing?.title ?? title,
-        existing?.createdAt)
-    }).catch(() => {})
-    return result
+    return queued ? main.queue(accepted, authorize) : main.send(accepted, authorize)
   }
   stopMainTurn(request: MainAddress & { commandId: string; messageId: string }) { return this.mainFor(request).stop(request) }
   async stopMainSessionTurn(request: { instanceId: string; sessionId: string }) {

@@ -4,7 +4,7 @@ import { getAppearance, setAppearance } from './appearance.js'
 
 const productEndpoints = new Set(`
   open history send stop-main evidence observe-list observe-read observe-detail
-  main-conversations main-conversation-create
+  main-conversations main-conversation-create main-conversation-rename
   work-stop work-reconcile-stop work-handoff-prepare work-handoff-verify work-handoff work-retry work-resume
   work-answer work-answer-view work-board work-members work-follow-up supervision supervision-inspect supervision-decide
   settings settings-save settings-efforts providers provider-key provider-check provider-models provider-add provider-models-save

@@ -165,3 +165,31 @@ test('trusted local settings issue and revoke a credential while the remote gate
   await assert.rejects(client.call('send', { instanceId: 'personal', commandId: 'after-revocation', text: 'No.' }),
     error => error.code === 'CLIENT_REVOKED')
 })
+
+test('conversation titles and retry identities stay with their authorized remote client', async t => {
+  const { product, address } = await fixture(t)
+  const instanceId = 'personal'
+  const connect = async (label, capabilities) => {
+    const enrollment = await product.clients.enroll({ commandId: `enroll-${label}`, label, grants: [{ instanceId, capabilities }] })
+    const client = new RemoteProductClient()
+    await client.connect({ address, instanceId, credential: enrollment.token })
+    return { client, enrollment }
+  }
+  const { client, enrollment } = await connect('writer', ['read', 'command'])
+  const { client: reader, enrollment: readOnly } = await connect('reader', ['read'])
+  const { scope, items: [row] } = await client.call('main-conversations', { instanceId })
+  const edit = { instanceId, scope, conversationId: row.conversationId, mainId: row.mainId,
+    commandId: 'my-command', expectedRevision: row.revision, title: 'Private title' }
+  const saved = await client.call('main-conversation-rename', edit)
+  assert.equal(saved.status, 'saved')
+  assert.deepEqual(await client.call('main-conversation-rename', edit), saved)
+  assert.equal((await client.call('history', { instanceId })).conversation.title, edit.title)
+  const second = await reader.call('main-conversations', { instanceId })
+  assert.notEqual(second.scope, scope)
+  assert.notEqual(second.items[0].title, edit.title)
+  assert.notEqual((await product.dispatch('main-conversations', { instanceId })).items[0].title, edit.title)
+  assert.equal((await direct(address, readOnly.token, 'product/main-conversation-rename', { ...edit, scope: second.scope })).status, 403)
+  assert.equal(JSON.stringify(await product.clients.readProductEvents()).includes('Private title'), false)
+  await product.clients.revoke({ commandId: 'revoke-writer', clientId: enrollment.client.id, reason: 'Finished' })
+  await assert.rejects(product.dispatch('main-conversation-rename', edit, enrollment.client), { code: 'CLIENT_REVOKED' })
+})

@@ -153,10 +153,6 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
 }
 
 const PRODUCT_SHELL_CSS = `
-.bt-conversation-nav{display:flex;flex-direction:column;gap:2px;margin:12px 0 4px;min-width:0}
-.bt-conversation-heading{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;color:var(--bt-ink-2);font-size:12px}
-.bt-conversation-row{min-height:34px;overflow:hidden;padding:6px 10px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;text-align:left;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
-.bt-conversation-row:hover,.bt-conversation-row.is-selected{background:var(--bt-hover)}
 .bt-product-side button:focus-visible,.bt-product-palette button:focus-visible,.bt-toast button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-account-menu{min-width:0;overflow-y:auto}
 .bt-account-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}

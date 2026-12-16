@@ -99,10 +99,13 @@ test('an adopted DSH Session keeps its transcript through paging, new input and 
     await rm(directory, { recursive: true, force: true })
   })
 
-  await sessions.createMainSession(workspace, 'adopted-session')
-  await sessions.run({ role: 'main', sessionId: 'adopted-session', messageId: 'ordinary-input', text: 'Earlier DSH input.', tools: [] })
-  const binding = await engine.adoptMainSession({ instanceId: 'personal', sessionId: 'adopted-session' })
+  const sessionId = await sessions.createMainSession(workspace)
+  await sessions.run({ role: 'main', sessionId, messageId: 'ordinary-input', text: 'Earlier DSH input.', tools: [] })
+  const binding = await engine.adoptMainSession({ instanceId: 'personal', sessionId })
   const address = { instanceId: 'personal', conversationId: binding.conversationId }
+  const metadata = await engine.mainConversationMetadata(address)
+  assert.equal(metadata.title, 'Earlier DSH input.')
+  assert.equal(metadata.titleSource, 'automatic')
   const adopted = await engine.getMainConversation({ ...address, limit: 1 })
   assert.deepEqual(adopted.messages.map(message => [message.role, message.text]), [['user', 'Earlier DSH input.']])
   assert.equal(adopted.cursor, 1)
@@ -138,12 +141,13 @@ test('adopted attachment-only Session input remains in the Main transcript', asy
     await rm(directory, { recursive: true, force: true })
   })
 
-  await sessions.createMainSession(workspace, 'adopted-attachment-session')
+  const sessionId = await sessions.createMainSession(workspace)
   const nativeAttachment = await native.attachments.admitEncodedFile({ data: Buffer.from('attachment without a text block').toString('base64'),
     name: 'source.txt' })
-  await sessions.run({ role: 'main', sessionId: 'adopted-attachment-session', messageId: 'attachment-input',
+  await sessions.run({ role: 'main', sessionId, messageId: 'attachment-input',
     text: '', content: [{ type: 'file', attachment: nativeAttachment }], tools: [] })
-  const binding = await engine.adoptMainSession({ instanceId: 'personal', sessionId: 'adopted-attachment-session' })
+  const binding = await engine.adoptMainSession({ instanceId: 'personal', sessionId })
+  assert.equal((await engine.mainConversationMetadata(binding)).titleSource, 'placeholder')
   const history = await engine.getMainConversation({ instanceId: 'personal', conversationId: binding.conversationId })
   assert.equal(history.messages.length, 2)
   assert.deepEqual(history.messages[0].nativeAttachments, [{ type: 'file', attachment: nativeAttachment }])

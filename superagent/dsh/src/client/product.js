@@ -3,6 +3,8 @@ import { UsageBudgetSettings } from './usage-budgets.js'
 import { ExecutionPauseSettings } from './execution-pauses.js'
 import { SourceClassificationSettings } from './source-classification.js'
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ConversationNav as ConversationList, CONVERSATION_NAV_CSS, conversationTitle, updateConversation,
+  mergeConversationPage, readConversationList, selectionKey } from './conversation-nav.js'
 import { ProductChatRow } from './product-chat.js'
 import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
 import { MainComposer } from './composer.js'
@@ -97,6 +99,8 @@ export function applyProduct(ctx) {
     conversationId: null,
     conversations: [],
     conversationsLoaded: false,
+    conversationScope: null,
+    conversationCursor: null,
     messages: [],
     readReplyId: null,
     works: [],
@@ -180,6 +184,7 @@ export function applyProduct(ctx) {
   let rememberedMainScrollTop = 0
   let rememberedMainFollow = true
   let boardPosition = createBoardPosition()
+  let conversationRequest = 0
 
   const noObservationState = () => ({ selectedObservation: null, roleTarget: null, observationReturn: null,
     observationGeneration: null, observation: null, observationError: null, observationLoading: false,
@@ -208,7 +213,7 @@ export function applyProduct(ctx) {
   function clearRevokedRead(error) {
     if (stopped || !['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
       'HTTP_401', 'HTTP_403'].includes(error.code)) return false
-    navigate({ ...resetConversation(), conversations: [], conversationsLoaded: false, error: error.message })
+    navigate({ ...resetConversation(), conversations: [], conversationScope: null, conversationCursor: null, conversationsLoaded: false, error: error.message })
     return true
   }
 
@@ -283,14 +288,19 @@ export function applyProduct(ctx) {
     try {
       const conversationId = view.getSnapshot().conversationId ?? 'main'
       const page = await productCall('history', { instanceId: binding.instanceId, conversationId, limit: 100 })
+      const selected = view.getSnapshot().conversations.find(item => item.conversationId === conversationId)
+      if (page.conversation && (page.conversation.conversationId !== conversationId
+        || selected?.mainId && page.conversation.mainId !== selected.mainId)) return
       if (!stopped && epoch === conversationEpoch && (view.getSnapshot().conversationId ?? 'main') === conversationId) {
         view.set(state => {
           const messages = mergeMessages(state.messages, page.messages)
           const lastReply = messages.findLast(message => message.role === 'main')
           const reading = state.surface === 'product' && state.route === 'main' && document.hasFocus() && document.visibilityState !== 'hidden'
-          const nextBinding = page.mainSessionId ? { ...binding, mainSessionId: page.mainSessionId, generation: page.generation,
+          const nextBinding = page.mainSessionId ? { ...binding, conversationId, mainId: page.mainId ?? binding.mainId,
+            routerSessionId: page.routerSessionId ?? binding.routerSessionId, mainSessionId: page.mainSessionId, generation: page.generation,
             mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode } : binding
-          return { ...state, binding: nextBinding, messages, readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
+          return { ...state, binding: nextBinding, messages, conversations: updateConversation(state.conversations, page.conversation),
+            readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
             works: page.works ?? state.works,
             activeTurn: page.activeTurn ?? null,
             health: page.health ?? state.health,
@@ -625,15 +635,21 @@ export function applyProduct(ctx) {
       const current = view.getSnapshot()
       const binding = current.binding ?? await productCall('open')
       if (!current.conversationsLoaded) {
+        const request = ++conversationRequest
         try {
-          const result = await productCall('main-conversations', { instanceId: binding.instanceId })
-          const saved = localStorage.getItem(`ds-superagent-main-conversation:${binding.instanceId}`)
-          const conversationId = result.items.some(item => item.conversationId === saved) ? saved : 'main'
-          if (!stopped && epoch === conversationEpoch) view.set(state => ({ ...state, conversations: result.items, conversationId, conversationsLoaded: true }))
+          const result = await readConversationList(binding.instanceId, current,
+            () => !stopped && epoch === conversationEpoch && request === conversationRequest)
+          if (!result || stopped || epoch !== conversationEpoch || request !== conversationRequest) return
+          if (current.conversationId && (current.conversationId !== result.conversationId || current.conversationScope !== result.conversationScope)) {
+            view.set(state => ({ ...state, ...resetConversation(), ...result }))
+            void refresh()
+            return
+          }
+          view.set(state => ({ ...state, binding: state.binding ?? binding, ...result }))
         } catch (error) {
-          if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return
-          view.set(state => ({ ...state, conversations: [{ conversationId: 'main', title: 'Main conversation' }],
-            conversationId: state.conversationId ?? 'main', conversationsLoaded: true }))
+          if (stopped || epoch !== conversationEpoch || request !== conversationRequest || clearRevokedRead(error)) return
+          view.set(state => ({ ...state, conversations: state.conversations.length ? state.conversations : [{ conversationId: 'main' }],
+            conversationId: state.conversationId ?? 'main', conversationsLoaded: error.code === 'UNAVAILABLE' }))
         }
       }
       if (stopped || epoch !== conversationEpoch) return
@@ -665,7 +681,7 @@ export function applyProduct(ctx) {
     } catch (error) {
       if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return
       // Electron may drop a remote error's code. Hide the last snapshot until the Host confirms access again.
-      if (checkingAccess) navigate({ ...resetConversation(), conversations: [], conversationsLoaded: false, error: error.message })
+      if (checkingAccess) navigate({ ...resetConversation(), conversations: [], conversationScope: null, conversationCursor: null, conversationsLoaded: false, error: error.message })
       else view.set(state => ({ ...state, error: error.message }))
     }
   }
@@ -1339,8 +1355,7 @@ export function applyProduct(ctx) {
         pending.current = null
         try { sessionStorage.removeItem(storageKey) } catch { /* Draft storage is optional. */ }
         setAttachments([])
-        view.set(state => ({ ...state, conversations: state.conversations.map(item => item.conversationId === (current.conversationId ?? 'main')
-          && item.title === 'New conversation' ? { ...item, title: text.trim().replace(/\s+/gu, ' ').slice(0, 128) || item.title } : item),
+        view.set(state => ({ ...state,
           ...(executionTarget === 'local-only' ? { directoryOverride: null } : {}),
           localEnvironmentOverride: null, remoteEnvironmentOverride: null, directoryError: null }))
         await refreshMain(state.binding)
@@ -1498,7 +1513,7 @@ export function applyProduct(ctx) {
           h('summary', null, t('Work, sources and preparations')), renderCards(unplaced)) : null,
         modelChoice, composer)
     }
-    const title = state.conversations.find(item => item.conversationId === state.conversationId)?.title
+    const title = conversationTitle(state.conversations.find(item => item.conversationId === state.conversationId))
     return h('section', { className: 'bt-main-conversation bt-workbench-panel', 'aria-label': roleName('main') },
       h(Header, { title },
         state.connection?.connected ? h('span', { className: 'bt-main-remote', title: state.connection.address },
@@ -2203,7 +2218,20 @@ export function applyProduct(ctx) {
       if (state.route === 'work') return h(WorkPage)
       if (state.route !== 'main') return h(ActivityPage)
     }
+    if (state.binding?.conversationId && state.binding.conversationId !== state.conversationId) {
+      return h('section', { className: 'bt-workbench-panel' }, h(Header),
+        h('p', { className: 'bt-main-status', role: 'status' }, state.error || t('Loading…')))
+    }
     return h(MainConversation)
+  }
+
+  function MainTitle({ displayTitle }) {
+    const state = useView()
+    const item = state.conversations.find(entry => entry.conversationId === state.conversationId)
+    if (!item) return null
+    const title = conversationTitle(item)
+    if (title === displayTitle) return null
+    return h('span', { className: 'bt-page-title', title }, title)
   }
 
   const usesProductHistory = state => state.connection?.connected || state.binding?.mainSessionMode === 'product-history'
@@ -2456,29 +2484,52 @@ export function applyProduct(ctx) {
     const state = view.getSnapshot()
     if (!conversationId) return
     if (conversationId === state.conversationId) { shellActions.openMain(); return }
-    localStorage.setItem(`ds-superagent-main-conversation:${state.binding?.instanceId}`, conversationId)
+    localStorage.setItem(selectionKey(state.binding?.instanceId, state.conversationScope), conversationId)
     navigate({ ...resetConversation(), conversationId })
     void refresh()
   }
   const createConversation = async () => {
     const state = view.getSnapshot()
-    if (!state.binding) return
+    if (!state.binding || state.connection?.connected) return
+    const epoch = conversationEpoch
     const created = await productCall('main-conversation-create', { instanceId: state.binding.instanceId })
-    if (stopped || view.getSnapshot().binding?.instanceId !== state.binding.instanceId) return
-    navigate({ ...resetConversation(), conversations: [created, ...view.getSnapshot().conversations],
-      conversationId: created.conversationId })
-    localStorage.setItem(`ds-superagent-main-conversation:${state.binding.instanceId}`, created.conversationId)
-    void refresh()
+    if (stopped || view.getSnapshot().binding?.instanceId !== state.binding.instanceId
+      || view.getSnapshot().conversationScope !== state.conversationScope) return
+    view.set(current => ({ ...current, conversations: [created, ...current.conversations.filter(item => item.mainId !== created.mainId)] }))
+    if (epoch === conversationEpoch) selectConversation(created.conversationId)
+  }
+  const loadMoreConversations = async () => {
+    const { binding, conversationScope, conversationCursor } = view.getSnapshot()
+    const epoch = conversationEpoch
+    const request = ++conversationRequest
+    try {
+      const page = await productCall('main-conversations', { instanceId: binding.instanceId, after: conversationCursor })
+      if (stopped || epoch !== conversationEpoch || request !== conversationRequest || page.scope !== conversationScope) return
+      view.set(state => ({ ...state, conversations: mergeConversationPage(state.conversations, page.items), conversationCursor: page.cursor }))
+    } catch (error) {
+      if (!stopped && epoch === conversationEpoch && request === conversationRequest && !clearRevokedRead(error)) reportError(error)
+    }
+  }
+  const renameConversation = async command => {
+    const { binding, conversationScope } = view.getSnapshot()
+    const epoch = conversationEpoch
+    try {
+      const result = await productCall('main-conversation-rename', { instanceId: binding.instanceId, scope: conversationScope, ...command })
+      if (stopped || epoch !== conversationEpoch || view.getSnapshot().conversationScope !== conversationScope) return null
+      view.set(state => ({ ...state, conversations: updateConversation(state.conversations, result.conversation) }))
+      return result
+    } catch (error) {
+      if (!stopped && epoch === conversationEpoch) clearRevokedRead(error)
+      throw error
+    }
   }
   const ConversationNav = ({ wide }) => {
     const state = useView()
-    if (!wide) return null
-    return h('section', { className: 'bt-conversation-nav', 'aria-label': t('Conversations') },
-      h('div', { className: 'bt-conversation-heading' }, t('Conversations')),
-      state.conversations.map(item => h('button', { type: 'button', key: item.conversationId,
-        className: `bt-conversation-row${state.conversationId === item.conversationId ? ' is-selected' : ''}`,
-        'aria-current': state.conversationId === item.conversationId ? 'page' : undefined,
-        onClick: () => selectConversation(item.conversationId) }, item.title || t('New conversation'))))
+    const writable = !state.connection?.connected || state.connection.capabilities?.includes('command')
+    return h(ConversationList, { key: `${state.conversationScope}:${conversationEpoch}`, wide, items: state.conversations,
+      selected: state.conversationId, onSelect: selectConversation,
+      onMore: state.binding && state.conversationCursor ? loadMoreConversations : null,
+      onRename: state.binding && state.conversationScope && writable ? renameConversation : null })
   }
 
   const shellActions = {
@@ -2579,7 +2630,7 @@ export function applyProduct(ctx) {
       const question = state.works.find(work => work.control?.attention?.status === 'waiting')
       const roleActive = Boolean(state.roleTarget)
         || state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
-      return { work: state.route === 'work', canCreateConversation: Boolean(state.binding && (!state.connection?.connected || state.connection.capabilities.includes('command'))),
+      return { work: state.route === 'work', canCreateConversation: Boolean(state.binding && !state.connection?.connected),
         observing: state.route === 'observe' || state.route === 'router',
         activity: state.route === 'observe' && !roleActive, roleActive,
         markState: state.activeTurn ? 'run' : 'idle',
@@ -2593,7 +2644,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, 'main')]
   if (ctx.layout?.selectPanel) conversationSteps.push(
     () => register('main', WorkPage, { key: panelIds.work }),
     () => register('main', ActivityPage, { key: panelIds.observe }),
@@ -2616,6 +2667,9 @@ export function applyProduct(ctx) {
   if (!nativeSession) conversationSteps.push(() => register('main.conversation', ProductSurface))
   else {
     conversationSteps.push(() => installMainCells(ctx), () => register('conversation.header.leading', Header))
+    conversationSteps.push(() => register('conversation.session.header.lineage', MainTitle, {
+      select: owner => !owner.openTitle && owner.lineageSessionId === view.getSnapshot().binding?.mainSessionId ? true : null,
+    }))
     // The native Session directory can differ from the execution target of the next message.
     conversationSteps.push(() => register('conversation.session.panel.environment.row', () => null, { id: 'project', order: 0 }))
     conversationSteps.push(() => register('conversation.composer', NativeComposer, { select: owner => {
@@ -2625,17 +2679,31 @@ export function applyProduct(ctx) {
     () => register('conversation.chat.turnTail', NativeTurnCards, { id: 'superagent-cards', order: 900 }))
     conversationSteps.push(() => {
       let sessionId
+      let catalogRequest
       let fallback
       const sync = () => {
         const state = view.getSnapshot()
         if (state.surface !== 'product' || state.route !== 'main') return
-        if (usesProductHistory(state)) {
+        const switching = state.binding?.conversationId && state.binding.conversationId !== state.conversationId
+        if (usesProductHistory(state) || switching) {
           fallback ??= register('main.conversation', ProductSurface)
           sessionId = undefined
         } else {
           const nextSessionId = state.binding?.mainSessionId
           const catalog = ctx.sessions.list.getSnapshot()
-          if (!nextSessionId || nextSessionId === sessionId || catalog.phase !== 'ready' || !catalog.byId?.[nextSessionId]) return
+          if (!nextSessionId || nextSessionId === sessionId || catalog.phase !== 'ready') return
+          if (!catalog.byId?.[nextSessionId]) {
+            // Creating a Main can commit before the native Session catalog observes it.
+            fallback ??= register('main.conversation', ProductSurface)
+            if (catalogRequest !== nextSessionId) {
+              catalogRequest = nextSessionId
+              void Promise.resolve(ctx.sessions.refresh?.()).catch(error => {
+                if (!stopped && catalogRequest === nextSessionId) reportError(error)
+              })
+            }
+            return
+          }
+          catalogRequest = undefined
           sessionId = nextSessionId
           fallback?.()
           fallback = undefined

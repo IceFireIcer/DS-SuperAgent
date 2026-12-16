@@ -113,6 +113,9 @@ export const WORKBENCH_CSS = `
 [data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"] [role=tablist]{padding:0;margin-inline:8px}
 [data-slot="conversation.header"]:has(.bt-pages) [role=tab]{color:var(--bt-ink-2)}
 [data-slot="conversation.header"]:has(.bt-pages) [role=tab][aria-selected=true]{color:var(--bt-accent-text);font-weight:600}
+[data-slot="conversation.session.header"] nav span:has(+[data-slot="conversation.session.header.lineage"]>.bt-page-title){display:none}
+/* An empty Environment section still leaves a docked panel frame in the host. */
+[data-slot="conversation.chat.aside"] [data-session-panel]:has(>[data-session-panel-section]:only-child [data-slot="conversation.session.panel.environment.row"]):not(:has([data-slot="conversation.session.panel.environment.row"]>[data-slot-item]>*)){display:none}
 body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
 @media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
 @media(max-width:1279px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}

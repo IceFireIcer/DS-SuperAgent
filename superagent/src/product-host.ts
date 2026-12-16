@@ -767,11 +767,6 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return { ...binding, mainSessionMode: await sessions.mainSessionMode(binding.mainSessionId) }
         }
         if (payload.instanceId !== instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This request is outside the authorized Instance.')
-        if (endpoint === 'main-conversations') return engine!.listMainConversations({ instanceId })
-        if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId })
-        if (endpoint === 'main-sessions') return engine!.listMainSessions({ instanceId })
-        if (endpoint === 'main-session-adopt') return engine!.adoptMainSession({ instanceId, sessionId: payload.sessionId as string })
-        if (endpoint === 'main-session-read') return engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
         const capabilityEndpoint = Object.hasOwn(capabilityFields, endpoint) ? endpoint as keyof typeof capabilityFields : undefined
         const indexEndpoint = Object.hasOwn(projectIndexFields, endpoint) ? endpoint as keyof typeof projectIndexFields : undefined
         const workspaceEndpoint = Object.hasOwn(workspaceFields, endpoint) ? endpoint as keyof typeof workspaceFields : undefined
@@ -815,9 +810,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
             : endpoint === 'schedule-read' ? ['instanceId', 'ruleId']
               : endpoint === 'schedule-create' ? ['instanceId', 'commandId', 'title', 'text', 'timezone', 'when', 'target']
                 : endpoint === 'schedule-cancel' ? ['instanceId', 'commandId', 'ruleId']
-                : endpoint === 'main-conversations' || endpoint === 'main-conversation-create' ? ['instanceId']
+                : endpoint === 'main-conversation-rename' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'commandId', 'title', 'expectedRevision']
+                : endpoint === 'main-conversations' ? ['instanceId', 'after', 'limit']
+                  : endpoint === 'main-conversation-create' ? ['instanceId']
                   : endpoint === 'main-sessions' ? ['instanceId']
-                    : endpoint === 'main-session-adopt' || endpoint === 'main-session-read' ? ['instanceId', 'sessionId']
+                    : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
+                      : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
                 : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments', 'workspaceId', 'projectId']
                   : endpoint === 'session-main-send' ? ['instanceId', 'sessionId', 'commandId', 'text', 'nativeRequestId', 'environmentId', 'attachments', 'mode']
                     : endpoint === 'session-main-stop' ? ['instanceId', 'sessionId']
@@ -1014,6 +1012,24 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const commandId = client && payload.commandId !== undefined
           ? (() => { identifier(payload.commandId, 'commandId'); return `client:${client.id}:${createHash('sha256').update(payload.commandId).digest('hex')}` })()
           : payload.commandId as string
+        if (endpoint === 'main-conversations') return engine!.listMainConversations({ instanceId,
+          ...(payload.after === undefined ? {} : { after: payload.after as string }),
+          ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, client?.id)
+        if (endpoint === 'main-conversation-rename') return engine!.renameMainConversation({ instanceId,
+          conversationId: payload.conversationId as string, mainId: payload.mainId as string, scope: payload.scope as string,
+          commandId, title: payload.title as string, expectedRevision: payload.expectedRevision as number }, client?.id)
+        if (client && (endpoint.startsWith('main-session') || endpoint === 'main-conversation-create')) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Main commands require the local authorized product window.')
+        }
+        if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId })
+        if (endpoint === 'main-sessions') return engine!.listMainSessions({ instanceId })
+        if (endpoint === 'main-session-adopt') return engine!.adoptMainSession({ instanceId, sessionId: payload.sessionId as string })
+        if (endpoint === 'main-session-read') {
+          const binding = await engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
+          if (!binding || payload.withTitle !== true) return binding
+          const item = await engine!.mainConversationMetadata(binding)
+          return { ...binding, title: item.titleSource === 'placeholder' ? null : item.title }
+        }
         if (endpoint === 'session-main-send') {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Main commands require the local authorized product window.')
           const binding = await engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
@@ -1437,6 +1453,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'history') {
           if (payload.after !== undefined && payload.before !== undefined) throw new CoreError('INVALID_INPUT', 'Main history accepts one direction cursor.')
           const address = { instanceId, ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }
+          const conversation = await engine!.mainConversationMetadata(address, client?.id)
           const page = payload.after !== undefined ? await engine!.getMainConversation({ ...address, after: payload.after as number,
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
             : await engine!.getRecentMainConversation({ ...address,
@@ -1445,7 +1462,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           const rules = await engine!.getProactiveRules()
           const current = new Map(rules.rules.filter(rule => rule.enabled && rule.communication === 'notify').map(rule => [rule.id, rule]))
           const runs = current.size ? await engine!.getRecentProactiveNotices() : []
-          return { ...page, mainSessionMode: await sessions.mainSessionMode(page.mainSessionId),
+          return { ...page, conversation, mainSessionMode: await sessions.mainSessionMode(page.mainSessionId),
             preparations: runs.filter(run => run.state === 'prepared' && run.ruleRevision === rules.revision
             && current.has(run.ruleId)).map(run => ({ id: run.id, ruleId: run.ruleId,
               sourceInstanceId: run.sourceInstanceId, eventId: run.eventId, summary: run.summary, createdAt: run.createdAt })) }
@@ -1761,6 +1778,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return bound.readProductAsset(reference, {
             ...(payload.offset === undefined ? {} : { offset: payload.offset as number }),
             ...(payload.maxBytes === undefined ? {} : { maxBytes: payload.maxBytes as number }) })
+        }
+        if (endpoint === 'send' && payload.conversationId !== undefined && payload.conversationId !== 'main') {
+          await engine!.mainConversationMetadata({ instanceId, conversationId: payload.conversationId as string }, client?.id)
         }
         if (endpoint === 'send') return engine!.sendMainMessage({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), commandId, text: payload.text as string,
