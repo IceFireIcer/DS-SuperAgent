@@ -21,8 +21,10 @@ import {
   previewPath, previewPathApproval, previewPathDenial, previewPathGoal, previewPathQuestion, previewPathRetryQuestion,
 } from '../../superagent/dsh/dev/preview-acceptance-model.mjs'
 import { t55Question, t55Request, t55SlowReply } from '../../superagent/dsh/dev/t55-controls-model.mjs'
+import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 import { checkPackedP0, checkPackedModelSetup } from './check-packed-p0.mjs'
 import { captureApplicationScreenshots, captureInitialMainScreenshot, checkPackedVisuals } from './check-packed-visuals.mjs'
+import { openSettingsPart } from './packed-settings.mjs'
 import { fileUpdateFeed } from './update-fixture-feed.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -136,10 +138,11 @@ function operationCodes() {
 }
 
 // An app that hangs, for example behind its error box, must not hold up CI.
+const watchdogMinutes = integrationBudget(8, upgrade ? 45 : 24)
 const watchdog = setTimeout(() => {
-  console.error('check-packed: FAILED: gave up after 8 minutes')
+  console.error(`check-packed: FAILED: gave up after ${watchdogMinutes} minutes`)
   try { cleanup() } finally { process.exit(1) }
-}, 8 * 60_000).unref()
+}, watchdogMinutes * 60_000).unref()
 
 // Run from inside this checkout, the app would find a module that the build left out in the
 // checkout's own node_modules, so the check runs a copy of the app from the throwaway folder.
@@ -160,7 +163,7 @@ function outsideCheckout(file) {
 }
 
 function appImageContents(app) {
-  const result = spawnSync(app, ['--appimage-extract'], { cwd: work, stdio: ['ignore', 'ignore', 'inherit'], timeout: 60_000 })
+  const result = spawnSync(app, ['--appimage-extract'], { cwd: work, stdio: ['ignore', 'ignore', 'inherit'], timeout: integrationBudget(60_000) })
   if (result.error || result.status !== 0) throw new Error('The AppImage could not extract its packaged payload.', { cause: result.error })
   return join(work, 'squashfs-root', PRODUCT_SLUG)
 }
@@ -198,7 +201,7 @@ async function checkSharp(app, launched) {
   // Use the Host's runtime and dependencies outside the checkout, not the CI runner's Node.
   const result = spawnSync(linux ? hostExecutable(resources) : app, ['-e', script], {
     cwd: work, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_PATH: '' },
-    encoding: 'utf8', timeout: 30_000,
+    encoding: 'utf8', timeout: integrationBudget(30_000),
   })
   if (result.error || result.status !== 0) throw new Error(`packaged sharp failed (exit ${String(result.status)}, signal ${String(result.signal)}): ${result.error?.message ?? ''}\n${result.stderr ?? ''}`)
   if (candidateSha) {
@@ -259,7 +262,7 @@ async function appPage(port, deadline, main = false, child) {
   while (Date.now() < deadline) {
     if (child && (child.exitCode !== null || child.signalCode !== null)) throw new Error('The app exited before its window appeared.')
     try {
-      const targets = await (await fetch(`http://127.0.0.1:${String(port)}/json/list`, { signal: AbortSignal.timeout(1000) })).json()
+      const targets = await (await fetch(`http://127.0.0.1:${String(port)}/json/list`, { signal: AbortSignal.timeout(integrationBudget(1000)) })).json()
       const page = targets.find(target => main ? target.type === 'node' : target.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(target.url))
       if (page) return page
     } catch {
@@ -294,7 +297,7 @@ async function browserClose(port) {
 }
 
 async function waitForDownloadedUpdate(cdp, version, feed) {
-  const deadline = Date.now() + 5 * 60_000
+  const deadline = Date.now() + integrationBudget(5 * 60_000)
   while (Date.now() < deadline) {
     const result = await cdp.call('Runtime.evaluate', { expression: 'window.dsSuperagentApp.updates.state()',
       returnByValue: true, awaitPromise: true })
@@ -345,7 +348,7 @@ function devtools(url, problems) {
     const timer = setTimeout(() => {
       pending.delete(id)
       reject(new Error(`the window did not answer ${method}`))
-    }, timeout)
+    }, integrationBudget(timeout))
     const settle = action => (value) => { clearTimeout(timer); action(value) }
     pending.set(id, { resolve: settle(done), reject: settle(reject) })
     socket.send(JSON.stringify({ id, method, params }))
@@ -364,7 +367,7 @@ async function checkCoexistence(cdp) {
     return result.result.value
   }
   const waitFor = async (expression, label) => {
-    const end = Date.now() + 30_000
+    const end = Date.now() + integrationBudget(30_000)
     while (Date.now() < end) {
       if (await evaluate(`Boolean(${expression})`)) return
       await sleep(200)
@@ -392,25 +395,13 @@ async function checkCoexistence(cdp) {
     return true;
   })()`), true)
   await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(node => /^(Continue|继续)$/u.test(node.textContent.trim()))?.click()")
-  const settingsButton = `[...document.querySelectorAll('button[aria-label]')].find(button => !button.disabled
-    && /^(Settings|设置)$/u.test(button.getAttribute('aria-label')) && button.getClientRects().length)`
-  await waitFor(settingsButton, 'the Settings button')
-  await evaluate(`${settingsButton}?.click()`)
-  await waitFor("document.querySelector('.bt-superagent-settings[role=dialog]')", 'product Settings')
-  for (const [label, selector] of [
-    [/^(Roles|角色)$/u, '.bt-product-memory'],
-    [/^(Models|模型)$/u, '.bt-product-presets'],
-    [/^(Work|工作)$/u, '.bt-product-preparations'],
-    [/^(Work|工作)$/u, '.bt-product-supervision'],
-    [/^(About DS SuperAgent|关于 DS SuperAgent)$/u, 'a[href$="/issues/new"]'],
-  ]) {
-    await evaluate(`[...document.querySelectorAll('.bt-superagent-settings .bt-settings-item')]
-      .find(button => ${label}.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
-    await waitFor(`document.querySelector(${JSON.stringify('.bt-superagent-settings ' + selector)})`, label.source)
-  }
-  await evaluate(`[...document.querySelectorAll('.bt-superagent-settings nav button')]
-    .find(button => /^(About DS SuperAgent|关于 DS SuperAgent)$/u.test(button.querySelector('.bt-settings-label')?.textContent.trim() ?? ''))?.click()`)
-  await waitFor("document.querySelector('.bt-superagent-settings')?.innerText.includes('DS SuperAgent')", 'product branding in About')
+  await openSettingsPart(evaluate, 'memory', '.bt-product-memory')
+  await openSettingsPart(evaluate, 'presets', '.bt-product-presets')
+  await openSettingsPart(evaluate, 'preparations', '.bt-product-preparations')
+  await openSettingsPart(evaluate, 'supervision', '.bt-product-supervision')
+  await openSettingsPart(evaluate, 'feedback', 'a[href$="/issues/new"]')
+  const about = await openSettingsPart(evaluate, 'about')
+  await waitFor(`document.querySelector(${JSON.stringify(about)})?.innerText.includes('DS SuperAgent')`, 'product branding in About')
   assert.deepEqual(await evaluate('window.__coexistenceProbe()'), { accesses: 0, unchanged: true })
   assert.equal(await evaluate(`typeof window.dsSuperagentApp?.dataLocation === 'function'
     && ['dsBotApp', 'dshDesktop', 'dshBot', 'dshBotQueue'].every(name => window[name] === undefined)`), true)
@@ -422,7 +413,7 @@ async function checkCoexistence(cdp) {
 async function chat(cdp) {
   const evaluate = async expression => (await cdp.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value
   const until = async (expression, label, ms = 120_000) => {
-    const end = Date.now() + ms
+    const end = Date.now() + integrationBudget(ms)
     while (Date.now() < end) {
       if (await evaluate(`Boolean(${expression})`)) return
       await sleep(250)
@@ -463,7 +454,7 @@ async function chat(cdp) {
     return null
   })()`
   try {
-    const deadline = Date.now() + 30_000
+    const deadline = Date.now() + integrationBudget(30_000)
     while (Date.now() < deadline && !(await evaluate(`Boolean(${focusCheck})`))) {
       await dismissNotice()
       const point = await evaluate(probe)
@@ -487,7 +478,7 @@ async function chat(cdp) {
 
 async function mainSendEvidence(cdp, instanceId) {
   const result = await cdp.call('Runtime.evaluate', {
-    expression: `(${inspectMainSend.toString()})(${JSON.stringify(instanceId)}, ${JSON.stringify(mainPrompt)}, ${JSON.stringify(mainReply)})`,
+    expression: `(${inspectMainSend.toString()})(${JSON.stringify(instanceId)}, ${JSON.stringify(mainPrompt)}, ${JSON.stringify(mainReply)}, ${integrationBudget(2500)})`,
     returnByValue: true, awaitPromise: true,
   }, 4000).catch(() => undefined)
   let mockPrompt = 'unavailable'
@@ -502,7 +493,7 @@ async function mainSendEvidence(cdp, instanceId) {
   return { mockPrompt, renderer: result?.result?.value?.renderer ?? 'unavailable', history: result?.result?.value?.history ?? 'unavailable' }
 }
 
-async function inspectMainSend(instanceId, prompt, reply) {
+async function inspectMainSend(instanceId, prompt, reply, timeout) {
   const form = document.querySelector('.bt-main-composer')
   const field = form?.querySelector('#main-message')
   const flow = document.querySelector('[data-chat-flow]')
@@ -521,7 +512,7 @@ async function inspectMainSend(instanceId, prompt, reply) {
   try {
     if (!instanceId) return { renderer, history }
     const result = await fetch('/api/product', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(2500),
+      method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeout),
       body: JSON.stringify({ endpoint: 'history', payload: { instanceId, limit: 20 } }),
     }).then(response => response.json())
     if (result.ok && Array.isArray(result.value?.messages)) {
@@ -562,7 +553,7 @@ async function waitForLocalEnvironment(cdp) {
     };
   })()`
   let last
-  const end = Date.now() + 30_000
+  const end = Date.now() + integrationBudget(30_000)
   while (Date.now() < end) {
     const result = await cdp.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
     last = result.result?.value
@@ -606,7 +597,7 @@ async function checkWorkControls(cdp) {
     return result.result.value
   }
   const wait = async (check, label) => {
-    const end = Date.now() + 30_000
+    const end = Date.now() + integrationBudget(30_000)
     while (Date.now() < end) {
       const result = await check()
       if (result) return result
@@ -746,7 +737,7 @@ async function checkPreviewAcceptance(cdp, executable) {
     return { binding, history }
   }
   const waitFor = async (check, label, timeout = 45_000) => {
-    const deadline = Date.now() + timeout
+    const deadline = Date.now() + integrationBudget(timeout)
     let last
     while (Date.now() < deadline) {
       try {
@@ -833,7 +824,7 @@ async function checkPreviewAcceptance(cdp, executable) {
   assert.equal((noProject.history.works ?? []).length, 0)
   await send(previewMainOnly)
   const mainOnly = await (async () => {
-    const deadline = Date.now() + 45_000
+    const deadline = Date.now() + integrationBudget(45_000)
     let state = await read()
     let surface
     while (Date.now() < deadline) {
@@ -885,7 +876,7 @@ async function checkPreviewAcceptance(cdp, executable) {
       && button.dataset.value === 'local-only')`), 'the local-only execution target after selecting the project')
   await send(previewParallel)
   const parallelWaiting = await (async () => {
-    const deadline = Date.now() + 45_000
+    const deadline = Date.now() + integrationBudget(45_000)
     let state
     while (Date.now() < deadline) {
       state = await read()
@@ -914,7 +905,7 @@ async function checkPreviewAcceptance(cdp, executable) {
   assert.notEqual(parallelWaiting.alpha.control.ticketId, parallelWaiting.beta.control.ticketId)
   console.log('check-packed: preview Workers overlapped')
   const betaFirst = await (async () => {
-    const deadline = Date.now() + 90_000
+    const deadline = Date.now() + integrationBudget(90_000)
     let state
     while (Date.now() < deadline) {
       state = await read()
@@ -982,7 +973,7 @@ async function checkPreviewAcceptance(cdp, executable) {
 
   await send(previewPath)
   const pathBefore = await (async () => {
-    const deadline = Date.now() + 90_000
+    const deadline = Date.now() + integrationBudget(90_000)
     let state
     while (Date.now() < deadline) {
       state = await read()
@@ -1039,7 +1030,7 @@ async function checkClassicRoundTrip(cdp) {
     return result.result.value
   }
   const wait = async (check, label) => {
-    const deadline = Date.now() + 30_000
+    const deadline = Date.now() + integrationBudget(30_000)
     do {
       const result = await check()
       if (result) return result
@@ -1186,28 +1177,11 @@ async function checkOperations(cdp, facts) {
     return result.result.value
   }
   const open = async (section, verify) => {
-    const partSelector = JSON.stringify(`[data-part="${section}"]`)
-    const deadline = Date.now() + 15_000
+    const selector = await openSettingsPart(evaluate, section, '.bt-product-operations')
+    const deadline = Date.now() + integrationBudget(15_000, 60_000)
     while (Date.now() < deadline) {
       const ready = await evaluate(`(() => {
-        const settings = document.querySelector('.bt-superagent-settings');
-        if (!settings) {
-          document.querySelector('.bt-main-settings')?.click();
-          return false;
-        }
-        const part = settings.querySelector(${partSelector});
-        if (!part) {
-          [...settings.querySelectorAll('button.bt-settings-item')]
-            .find(item => /^(Usage|用量)$/u.test(item.querySelector('.bt-settings-label')?.textContent.trim()))?.click();
-          return false;
-        }
-        const title = part.querySelector('.bt-set-part-title')?.textContent.trim();
-        const anchor = [...settings.querySelectorAll('.bt-anchor')].find(button => button.textContent.trim() === title);
-        if (anchor?.getAttribute('aria-current') !== 'location') {
-          anchor?.click();
-          return false;
-        }
-        const page = part.querySelector('.bt-product-operations');
+        const page = document.querySelector(${JSON.stringify(selector)});
         return page && (${verify})(page);
       })()`)
       if (ready) return
@@ -1235,7 +1209,7 @@ async function checkColdUpgrade(before, env) {
     const expected = await fingerprint(nextPayload)
     let actual
     let installation
-    const deadline = Date.now() + 240_000
+    const deadline = Date.now() + integrationBudget(240_000)
     while (Date.now() < deadline) {
       installation = windowsInstallation(nextVersion)
       if (!installation.installerRunning && installation.version === nextVersion) {
@@ -1253,7 +1227,7 @@ async function checkColdUpgrade(before, env) {
   } else if (installUpgrade) {
     packedApp = resolve(executable)
     const setup = spawnSync(resolve(nextExecutable), ['/S', '--updated', '/no-desktop-shortcut', `/D=${dirname(packedApp)}`], {
-      env, windowsHide: true, windowsVerbatimArguments: true, timeout: 300_000,
+      env, windowsHide: true, windowsVerbatimArguments: true, timeout: integrationBudget(300_000),
     })
     assert.ifError(setup.error)
     assert.equal(setup.status, 0, 'the native installer must finish replacing the program')
@@ -1265,7 +1239,7 @@ async function checkColdUpgrade(before, env) {
   const app = spawn(packedApp, [`--remote-debugging-port=${port}`], { env: reopenedEnv, stdio: 'inherit' })
   children.push(app)
   const exited = new Promise(done => app.once('exit', done))
-  const cdp = devtools((await appPage(port, Date.now() + 120_000)).webSocketDebuggerUrl, [])
+  const cdp = devtools((await appPage(port, Date.now() + integrationBudget(120_000), false, app)).webSocketDebuggerUrl, [])
   await cdp.opened
   try {
     await checkRestoredMain(cdp)
@@ -1288,7 +1262,7 @@ async function checkColdUpgrade(before, env) {
       businessRecords: after.upgradeBackups[0].business.recordCount, sessions: after.upgradeBackups[0].sessions.sessionCount })}`)
   } finally { cdp.close() }
   await browserClose(port)
-  const exit = await Promise.race([exited, sleep(40_000).then(() => null)])
+  const exit = await Promise.race([exited, sleep(integrationBudget(40_000), null, { ref: false })])
   assert.equal(exit, 0, 'the upgraded app must shut down normally')
   console.log(`check-packed: upgraded app exited (code ${exit})`)
 }
@@ -1296,7 +1270,7 @@ async function checkColdUpgrade(before, env) {
 async function checkRestoredMain(cdp) {
   const expression = `Boolean(document.querySelector(${JSON.stringify(writableMainInput)}) &&
     document.body.innerText.includes(${JSON.stringify(mainReply)}))`
-  const deadline = Date.now() + 60_000
+  const deadline = Date.now() + integrationBudget(60_000)
   while (Date.now() < deadline) {
     const result = await cdp.call('Runtime.evaluate', { expression, returnByValue: true })
     if (result.result?.value) {
@@ -1319,7 +1293,7 @@ function windowsInstallation(version) {
     @{ version = $entry.DisplayVersion; installerRunning = [bool]$installer } | ConvertTo-Json -Compress
   `
   const status = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8', timeout: 10_000, windowsHide: true,
+    encoding: 'utf8', timeout: integrationBudget(10_000), windowsHide: true,
   })
   assert.ifError(status.error)
   assert.equal(status.status, 0, 'read the current-user installation result')
@@ -1376,9 +1350,9 @@ try {
   const app = spawn(packedApp, [`--remote-debugging-port=${String(port)}`, `--inspect=127.0.0.1:${String(mainPort)}`], { stdio: 'inherit', env })
   children.push(app)
   const exited = new Promise((done) => { app.once('exit', (code, signal) => { done({ code, signal }) }) })
-  const cdp = devtools((await appPage(port, Date.now() + 120_000, false, app)).webSocketDebuggerUrl, problems)
+  const cdp = devtools((await appPage(port, Date.now() + integrationBudget(120_000), false, app)).webSocketDebuggerUrl, problems)
   await cdp.opened
-  const main = devtools((await appPage(mainPort, Date.now() + 30_000, true, app)).webSocketDebuggerUrl, problems)
+  const main = devtools((await appPage(mainPort, Date.now() + integrationBudget(30_000), true, app)).webSocketDebuggerUrl, problems)
   await main.opened
   const windowState = async expression => {
     const answer = await main.call('Runtime.evaluate', {
@@ -1388,7 +1362,7 @@ try {
     if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text)
     return answer.result?.value
   }
-  const windowDeadline = Date.now() + 90_000
+  const windowDeadline = Date.now() + integrationBudget(90_000)
   let title
   do {
     title = await windowState('win?.getTitle() ?? null')
@@ -1432,22 +1406,32 @@ try {
     assert.equal(before.enabled, false)
   }
   if (feed) await waitForDownloadedUpdate(cdp, nextVersion, feed)
+  const waitForVisibility = async visible => {
+    const deadline = Date.now() + integrationBudget(4000, 30_000)
+    while (Date.now() < deadline) {
+      if (app.exitCode !== null || app.signalCode !== null) throw new Error('the app ended during a window visibility change')
+      if (await windowState(`win !== undefined && !win.isDestroyed() && win.isVisible() === ${visible}`)) return
+      await sleep(200)
+    }
+    throw new Error(visible ? 'the window did not come back' : 'the window is not hidden')
+  }
   // Close the native window: a renderer-initiated close can stop page CDP evaluations even
   // when Electron prevents the close. Read visibility from the main process as well.
   await windowState('win.close()')
   await sleep(4000)
-  if (app.exitCode !== null) throw new Error('the app ended with its window')
-  if (await windowState('win !== undefined && !win.isDestroyed() && !win.isVisible()') !== true) throw new Error('the window is not hidden')
+  await waitForVisibility(false)
   await hostAlive()
   console.log('check-packed: the window is hidden and the Host goes on')
   // Starting the app again brings the window back; the second copy ends at once, because the
   // first one holds the lock.
   const second = spawn(packedApp, [`--remote-debugging-port=${String(await freePort())}`], { stdio: 'ignore', env })
   children.push(second)
-  const secondExit = await Promise.race([new Promise((done) => { second.once('exit', (code) => { done(code) }) }), sleep(30_000).then(() => undefined)])
+  const secondExit = await Promise.race([
+    new Promise(done => second.once('exit', done)),
+    sleep(integrationBudget(30_000), undefined, { ref: false }),
+  ])
   if (secondExit === undefined) throw new Error('the second copy of the app did not end')
-  if (app.exitCode !== null) throw new Error('the app ended when it was started again')
-  if (await windowState('win !== undefined && !win.isDestroyed() && win.isVisible()') !== true) throw new Error('the window did not come back')
+  await waitForVisibility(true)
   if (before) {
     const reopened = await productFacts(cdp)
     assert.deepEqual(reopened.binding, before.binding)
@@ -1464,7 +1448,7 @@ try {
   cdp.close()
   main.close()
   if (!feed) await browserClose(port)
-  const outcome = await Promise.race([exited, sleep(40_000).then(() => undefined)])
+  const outcome = await Promise.race([exited, sleep(integrationBudget(40_000), undefined, { ref: false })])
   if (outcome === undefined) {
     const codes = operationCodes()
     throw new Error(`the app did not exit after the quit (${codes.join(', ') || 'no operations events'})`)

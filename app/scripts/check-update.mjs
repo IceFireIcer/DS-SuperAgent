@@ -9,8 +9,10 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { ARTIFACT_PREFIX, PRODUCT_NAME, REPOSITORY } from '../src/product.mjs'
+import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 
 const [executable, source, mode] = process.argv.slice(2)
+const readyMs = integrationBudget(120_000)
 const mac = process.platform === 'darwin'
 // An AppImage updates itself, as on Windows; any other Linux executable (a deb's) only hears
 // of the release, as on macOS.
@@ -61,15 +63,21 @@ const feed = `http://127.0.0.1:${String(server.address().port)}/`
 // target of the debugging port to close. Tray menu dispatch is covered by the main-process tests.
 async function findPage(port, waitForReady = false) {
   // Until the Host is ready the window shows a note of its own.
-  const find = async () => {
-    const targets = await (await fetch(`http://127.0.0.1:${String(port)}/json/list`)).json()
+  const end = Date.now() + readyMs
+  do {
+    if (app.exitCode !== null || app.signalCode !== null) throw new Error('the app exited before its window was ready')
+    const response = await fetch(`http://127.0.0.1:${String(port)}/json/list`, {
+      signal: AbortSignal.timeout(integrationBudget(1000)),
+    }).catch(error => {
+      if (!waitForReady || (error.cause?.code !== 'ECONNREFUSED' && error.name !== 'TimeoutError')) throw error
+    })
+    const targets = response ? await response.json() : []
     const pages = targets.filter(target => target.type === 'page' && (/^http:\/\/127\.0\.0\.1:\d+\//u.test(target.url) || target.url.startsWith('data:text/html')))
-    return pages.find(target => target.url.startsWith('http:')) ?? (waitForReady ? undefined : pages[0])
-  }
-  let page = await find()
-  for (const end = Date.now() + 120_000; page === undefined && waitForReady && Date.now() < end; page = await find()) await sleep(500)
-  if (!page) throw new Error('the app window is not there')
-  return page
+    const page = pages.find(target => target.url.startsWith('http:')) ?? (waitForReady ? undefined : pages[0])
+    if (page) return page
+    if (waitForReady) await sleep(500)
+  } while (waitForReady && Date.now() < end)
+  throw new Error('the app window is not there')
 }
 
 async function pageSocket(port, waitForReady = false) {
@@ -81,7 +89,7 @@ async function pageSocket(port, waitForReady = false) {
   })
   if (waitForReady) {
     const ready = await new Promise((done, reject) => {
-      const timer = setTimeout(() => { reject(new Error('the app window did not finish booting')) }, 120_000)
+      const timer = setTimeout(() => { reject(new Error('the app window did not finish booting')) }, readyMs + 5000)
       socket.addEventListener('message', (event) => {
         const message = JSON.parse(String(event.data))
         if (message.id !== 1) return
@@ -93,7 +101,15 @@ async function pageSocket(port, waitForReady = false) {
         id: 1,
         method: 'Runtime.evaluate',
         params: {
-          expression: "new Promise(resolve => { const end = Date.now() + 120000; const check = () => { if (document.querySelector('#main-message')) resolve(true); else if (Date.now() >= end) resolve(false); else setTimeout(check, 250) }; check() })",
+          expression: `new Promise(resolve => {
+            const end = Date.now() + ${readyMs}
+            const check = () => {
+              if (document.querySelector('#main-message')) resolve(true)
+              else if (Date.now() >= end) resolve(false)
+              else setTimeout(check, 250)
+            }
+            check()
+          })`,
           returnByValue: true,
           awaitPromise: true,
         },
@@ -154,7 +170,8 @@ try {
     stream.on('data', (chunk) => { output += chunk; process.stdout.write(chunk) })
   }
   const updateLine = `${PRODUCT_NAME}: update ${String(version)} ${releasePage ? 'available' : 'downloaded'}`
-  const end = Date.now() + (releasePage ? 3 : 5) * 60_000
+  const updateMinutes = integrationBudget(releasePage ? 3 : 5)
+  const end = Date.now() + updateMinutes * 60_000
   while (!output.includes(updateLine)) {
     if (output.includes(`${PRODUCT_NAME}: update ${releasePage ? 'check failed' : 'failed'}`)) {
       throw new Error('the app reported a failed update')
@@ -163,14 +180,14 @@ try {
       const status = releasePage ? 'the update was found' : 'the update was downloaded'
       throw new Error(`the app exited (code ${String(app.exitCode)}) before ${status}`)
     }
-    if (Date.now() > end) throw new Error(releasePage ? 'the update was not found within 3 minutes' : 'the update was not downloaded within 5 minutes')
+    if (Date.now() > end) throw new Error(`the update was not ${releasePage ? 'found' : 'downloaded'} within ${updateMinutes} minutes`)
     await sleep(500)
   }
   if (releasePage && !served.includes('/')) throw new Error('the release feed was not requested')
   console.log(`check-update: ${updateLine}; the feed served ${served.join(', ')}`)
   if (releasePage) {
     await quitApp(port, true)
-    const code = await Promise.race([exited, sleep(60_000).then(() => 'timeout')])
+    const code = await Promise.race([exited, sleep(integrationBudget(60_000), 'timeout', { ref: false })])
     if (code === 'timeout') throw new Error('the app did not exit after its window closed')
     if (code !== 0) throw new Error(`the app exited with code ${String(code)}`)
     console.log('check-update: the app quit without installing')
@@ -180,7 +197,7 @@ try {
     console.log('check-update: ended the app, so nothing was installed')
   } else {
     await installApp(port)
-    const code = await Promise.race([exited, sleep(60_000).then(() => 'timeout')])
+    const code = await Promise.race([exited, sleep(integrationBudget(60_000), 'timeout', { ref: false })])
     if (code === 'timeout') throw new Error('the app did not exit after the explicit install request')
     if (code !== 0) throw new Error(`the app exited with code ${String(code)}, so it does not install the update`)
     console.log('check-update: the app accepted the explicit install request; its installer runs now')

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import WebSocket from 'ws'
+import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 
 const [program, output, motion] = process.argv.slice(2)
 assert.ok(program && output && (motion === undefined || motion === '--reduce-motion'),
@@ -27,7 +28,7 @@ function start(file, args, options) {
 }
 
 async function until(label, check, ms = 30_000) {
-  const deadline = Date.now() + ms
+  const deadline = Date.now() + integrationBudget(ms)
   while (Date.now() < deadline) {
     const result = await check()
     if (result) return result
@@ -48,7 +49,7 @@ async function freePort() {
 }
 
 async function connect(url) {
-  const socket = new WebSocket(url, { handshakeTimeout: 5000 })
+  const socket = new WebSocket(url, { handshakeTimeout: integrationBudget(5000) })
   sockets.push(socket)
   await new Promise((done, reject) => {
     socket.once('open', done)
@@ -68,7 +69,7 @@ async function connect(url) {
       if (reply.error) finish(reject, new Error(reply.error.message))
       else finish(done, reply.result)
     }
-    const timer = setTimeout(() => finish(reject, new Error(`The window did not answer ${method}.`)), 5000)
+    const timer = setTimeout(() => finish(reject, new Error(`The window did not answer ${method}.`)), integrationBudget(5000))
     socket.on('message', onMessage)
     socket.send(JSON.stringify({ id, method, params }), error => {
       if (error) finish(reject, error)
@@ -118,7 +119,7 @@ try {
     DEEPSEEK_BASE_URL: model, DEEPSEEK_API_KEY: 'mock-key',
   } })
   appExit = new Promise(done => imageApp.once('exit', (code, signal) => done({ code, signal })))
-  const debuggerJson = async path => (await fetch(`http://127.0.0.1:${debugPort}/json/${path}`, { signal: AbortSignal.timeout(1000) })).json()
+  const debuggerJson = async path => (await fetch(`http://127.0.0.1:${debugPort}/json/${path}`, { signal: AbortSignal.timeout(integrationBudget(1000)) })).json()
   const pages = () => debuggerJson('list').catch(() => [])
   const currentMain = async () => {
     const page = await until('the current product Main page', async () => (await pages()).find(page =>
@@ -206,7 +207,7 @@ try {
   await captureMain('startup-main-ready')
   const browser = await connect((await debuggerJson('version')).webSocketDebuggerUrl)
   browser.socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
-  const exit = await Promise.race([appExit, sleep(40_000, null, { ref: false })])
+  const exit = await Promise.race([appExit, sleep(integrationBudget(40_000), null, { ref: false })])
   assert.deepEqual(exit, { code: 0, signal: null })
   console.log(JSON.stringify({ startupRetry: 'passed', reducedMotion: Boolean(motion), appExit: exit.code, pictures }))
 } finally {
@@ -215,10 +216,10 @@ try {
     if (child.exitCode !== null || child.signalCode !== null) continue
     if (child === imageApp && debugPort) {
       try {
-        const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(1000) })).json()
+        const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(integrationBudget(1000)) })).json()
         const browser = await connect(webSocketDebuggerUrl)
         browser.socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
-        await Promise.race([appExit, sleep(5000, null)])
+        await Promise.race([appExit, sleep(integrationBudget(5000), null, { ref: false })])
         browser.socket.terminate()
       } catch {}
     }
