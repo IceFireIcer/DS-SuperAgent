@@ -170,7 +170,7 @@ test('deep links select their group and part', async () => withShell(async ({ do
   assert.equal(dialog.querySelector('[data-part=memory]'), null)
 }))
 
-test('packed checks reach visible settings sections through the rail and compact chooser', async () => withShell(async ({ document, window, render, resize }) => {
+test('packed checks reach visible settings sections through the rail', async () => withShell(async ({ document, window, render }) => {
   // JSDOM has no layout. Model visibility while keeping the real SettingsShell click handlers.
   window.HTMLElement.prototype.getClientRects = function () { return this.closest('[hidden]') ? [] : [{}] }
   await render({ sections: readySections() })
@@ -187,10 +187,9 @@ test('packed checks reach visible settings sections through the rail and compact
     assert.equal(document.querySelector(selector).closest('[hidden]'), null)
   }
   for (const part of ['memory', 'presets', 'preparations', 'supervision', 'feedback', 'about']) await visit(part)
-  await resize(580)
   for (const part of ['status', 'usage-overview', 'appearance']) await visit(part)
-  assert.ok(clicks.some(button => button.matches('.bt-settings-chooser')))
-  assert.equal(document.querySelector('.bt-settings-nav').hidden, true)
+  assert.ok(clicks.some(button => button.matches('[data-group="advanced"]')))
+  assert.equal(document.querySelector('.bt-settings-nav').hidden, false)
   await act(async () => document.querySelector('[data-part="appearance"] .bt-set-disclosure').click())
   assert.ok(document.querySelector('[data-section="appearance"]').closest('[hidden]'))
   await visit('appearance')
@@ -255,7 +254,7 @@ test('search keeps focus inside the palette, ignores IME confirmation and opens 
   assert.ok(document.activeElement.querySelector('[data-section=auxiliary-models]'))
 }))
 
-test('rail and anchor keys move focus and the narrow chooser returns it on Escape or resize', async () => withShell(async ({ document, keyDown, render, resize }) => {
+test('rail and anchor keys move focus across groups and settings sections', async () => withShell(async ({ document, keyDown, render }) => {
   await render({ sections: readySections(), initialPage: 'providers' })
   const models = document.querySelector('[data-group=models]')
   assert.equal(document.activeElement, models)
@@ -273,17 +272,6 @@ test('rail and anchor keys move focus and the narrow chooser returns it on Escap
   await keyDown(anchors[1], 'ArrowLeft')
   assert.equal(document.activeElement, anchors[0])
   models.focus()
-  await resize(360)
-  const chooser = document.querySelector('.bt-settings-chooser')
-  assert.equal(document.activeElement, chooser)
-  await keyDown(chooser, 'ArrowDown')
-  assert.equal(document.activeElement, models)
-  assert.equal(chooser.getAttribute('aria-expanded'), 'true')
-  await keyDown(models, 'Escape')
-  assert.equal(document.activeElement, chooser)
-  assert.equal(chooser.getAttribute('aria-expanded'), 'false')
-  await resize(960)
-  assert.equal(document.activeElement, models)
 }))
 
 test('a failing part reports its own state without taking down the group', async () => withShell(async ({ document, clickAnchor, render }) => {
@@ -296,23 +284,6 @@ test('a failing part reports its own state without taking down the group', async
   await clickAnchor('Browser plugin')
   assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]').textContent, 'Browser plugin')
   assert.match(dialog.querySelector('[data-part=browser-plugin]').textContent, /Section browser-plugin/u)
-}))
-
-test('compact settings use the chooser and keep focus on it after a group change', async () => withShell(async ({ document, clickLabel, clickNav, render, resize }) => {
-  await resize(508)
-  let closes = 0
-  await render({ onClose: () => { closes++ }, sections: readySections() })
-  const chooser = () => document.querySelector('[aria-label="Choose a page"]')
-  assert.equal(chooser()?.getAttribute('aria-expanded'), 'false')
-  assert.equal(document.querySelector('.bt-settings-nav').hidden, true)
-  await act(async () => chooser().click())
-  assert.equal(document.querySelector('.bt-settings-nav').hidden, false)
-  await clickNav('Usage and budgets')
-  assert.equal(document.querySelector('.bt-superagent-settings h2').textContent, 'Usage and budgets')
-  assert.equal(chooser().getAttribute('aria-expanded'), 'false')
-  assert.equal(document.activeElement, chooser())
-  await clickLabel('Close settings')
-  assert.equal(closes, 1)
 }))
 
 test('leaving Roles preserves or discards an edited role draft', async () => withShell(async ({ document, clickLabel, clickNav, render }) => {

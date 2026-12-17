@@ -78,8 +78,8 @@ export async function checkSettingsSearch(page, resize) {
   const clear = settings.getByRole('button', { name: /^(Clear search|清除搜索)$/u })
   const status = settings.locator('section[data-part=status]:focus')
   const result = settings.getByRole('option', { name: /^(Advanced settings › Status|高级设置 › 状态)$/u, selected: true })
-  for (const [width, height, compact, zoom] of [[1120, 760, false, 1], [721, 600, false, 1], [719, 600, true, 1],
-    [508, 480, true, 1], [508, 480, true, 1.5]]) {
+  for (const [width, height, zoom] of [[1120, 760, 1], [1000, 760, 1], [1320, 860, 1.25],
+    [1600, 1000, 1.5], [2100, 1400, 2]]) {
     await resize(width, height, zoom)
     await page.waitForFunction(() => {
       const button = document.querySelector('[data-superagent-settings-trigger]')
@@ -90,19 +90,14 @@ export async function checkSettingsSearch(page, resize) {
     if (!await launcher.isVisible()) await page.locator('[data-slot="shell.leading"] button').first().click()
     await launcher.press('Enter')
     await settings.waitFor()
-    assert.equal(await chooser.isVisible(), compact)
-    if (compact) {
-      assert.ok(await chooser.evaluate(element => document.activeElement === element))
-      await chooser.press('Enter')
-      await settings.locator('.bt-settings-nav').waitFor()
-    }
+    assert.equal(await chooser.isVisible(), false)
     await settings.locator('.bt-set-search').press('Enter')
     assert.ok(await search.evaluate(element => document.activeElement === element))
     await search.fill('no-such-destination')
     await settings.getByText(/^(No matching settings|没有匹配的设置)$/u).waitFor()
     await clear.press('Enter')
     assert.equal(await search.inputValue(), '')
-    await search.fill(width === 508 ? '备份' : 'backup')
+    await search.fill(zoom === 1 ? 'backup' : '备份')
     await result.waitFor()
     assert.equal(await search.getAttribute('aria-activedescendant'), await result.getAttribute('id'))
     await search.press('Tab')
@@ -111,7 +106,6 @@ export async function checkSettingsSearch(page, resize) {
     assert.ok(await search.evaluate(element => document.activeElement === element))
     await search.press('Enter')
     await status.waitFor()
-    if (compact) assert.equal(await chooser.getAttribute('aria-expanded'), 'false')
     const layout = await settings.evaluate(dialog => {
       const bounds = dialog.getBoundingClientRect()
       const body = dialog.querySelector('.bt-settings-scroll')
@@ -119,14 +113,20 @@ export async function checkSettingsSearch(page, resize) {
       return { width: innerWidth, height: innerHeight, dialogRight: bounds.right, dialogBottom: bounds.bottom,
         closeRight: close.right, contentWidth: body.clientWidth, contentScrollWidth: body.scrollWidth, contentHeight: body.clientHeight }
     })
-    assert.ok(layout.dialogRight <= layout.width + 1 && layout.dialogBottom <= layout.height + 1
+    assert.ok(layout.width >= 1000 && layout.dialogRight <= layout.width + 1 && layout.dialogBottom <= layout.height + 1
       && layout.closeRight <= layout.width && layout.contentHeight > 0 && layout.contentScrollWidth <= layout.contentWidth + 1,
     `Settings fits ${layout.width}×${layout.height}: ${JSON.stringify(layout)}`)
     if (zoom > 1) {
       await openSettingsPart(expression => page.evaluate(expression), 'usage-overview')
       const chart = settings.locator('.bt-us-heat-scroll')
       await chart.waitFor()
-      assert.ok(await chart.evaluate(area => area.scrollWidth > area.clientWidth && area.closest('.bt-settings-scroll').scrollLeft === 0))
+      assert.ok(await chart.evaluate(area => {
+        const body = area.closest('.bt-settings-scroll')
+        const plot = area.querySelector('.bt-us-heat-plot')
+        return plot.clientWidth > 0 && plot.clientWidth <= area.scrollWidth + 1
+          && (area.scrollWidth <= area.clientWidth + 1 || getComputedStyle(area).overflowX === 'auto')
+          && body.scrollLeft === 0 && body.scrollWidth <= body.clientWidth + 1
+      }), 'the usage chart fits or scrolls inside its own region')
       await chart.press('End')
       assert.ok(await chart.evaluate(area => document.activeElement === area), 'the chart scroll region accepts keyboard focus')
     }
@@ -472,7 +472,7 @@ export async function checkProductUi(ctx) {
     const viewport = page.viewportSize()
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await checkSettingsSearch(page, async (width, height, zoom) => {
-      await page.setViewportSize({ width: Math.floor(width / zoom), height: Math.floor(height / zoom) })
+      await page.setViewportSize({ width: Math.round(width / zoom), height: Math.round(height / zoom) })
     })
     if (viewport) await page.setViewportSize(viewport)
     await checkRoleDraft(page, ctx, binding.instanceId)

@@ -133,18 +133,19 @@ export async function checkPackedP0(port, windowState, output) {
     return label
   }
   const original = await windowState('({ size: win.getSize(), zoom: win.webContents.getZoomFactor(), minimum: win.getMinimumSize() })')
+  assert.equal(original.minimum[0], 1000, 'the product window enforces its minimum supported width')
   const evidence = { minimum: original.minimum, language: await page.evaluate(() => navigator.language),
     baseDpr: await page.evaluate(() => devicePixelRatio) / original.zoom, cases: [] }
   await mkdir(output, { recursive: true })
   try {
-    const cases = [[1320, 860, 1], [721, 600, 1], [719, 600, 1], [480, 440, 1],
-      [508, 480, 1.25], [508, 480, 1.5], [508, 480, 2]]
+    const cases = [[1320, 860, 1], [1000, 760, 1], [1320, 860, 1.25],
+      [1600, 1000, 1.5], [2100, 1400, 2]]
     for (const [width, height, zoom] of cases) {
       const name = `${width}-${height}-${zoom}`
       const sample = { requested: [width, height], zoom }
       evidence.cases.push(sample)
       try {
-        await windowState(`(win.setSize(${width}, ${height}), win.webContents.setZoomFactor(${zoom}))`)
+        await windowState(`(win.setContentSize(${width}, ${height}), win.webContents.setZoomFactor(${zoom}))`)
         sample.native = await windowState('({ size: win.getSize(), content: win.getContentSize(), zoom: win.webContents.getZoomFactor() })')
         const [contentWidth] = sample.native.content
         await page.waitForFunction(expected => Math.abs(devicePixelRatio - expected.dpr) < 0.03
@@ -152,16 +153,11 @@ export async function checkPackedP0(port, windowState, output) {
         { width: contentWidth / zoom, dpr: evidence.baseDpr * zoom }, interaction)
         sample.viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
           documentWidth: document.documentElement.scrollWidth }))
-        if (width === 721 || width === 719) assert.equal(sample.viewport.width < 720, width === 719)
+        assert.ok(sample.viewport.width >= 1000, 'every packed UI case stays in the supported width range')
         if (!await launcher.isVisible()) await page.locator('[data-slot="shell.leading"] button').first().click(interaction)
         await launcher.press('Enter', interaction)
         await dialog.waitFor(interaction)
-        const compact = sample.viewport.width < 720
-        assert.equal(await chooser.isVisible(), compact)
-        if (compact) {
-          await chooser.press('Enter', interaction)
-          await dialog.locator('.bt-settings-nav').waitFor(interaction)
-        }
+        assert.equal(await chooser.isVisible(), false)
         sample.searchLabel = await searchStatus(zoom === 1 ? 'backup' : '备份')
         await status.waitFor(interaction)
         sample.layout = await dialog.evaluate(element => {
@@ -202,7 +198,6 @@ export async function checkPackedP0(port, windowState, output) {
     await windowState(`(win.setSize(${original.size.join(', ')}), win.webContents.setZoomFactor(${original.zoom}))`)
     await launcher.press('Enter')
     await dialog.waitFor(interaction)
-    if (await chooser.isVisible()) await chooser.press('Enter', interaction)
     await dialog.locator('button[data-group="roles"]').press('Enter', interaction)
     const instructions = dialog.getByRole('textbox', { name: /^(Main instructions|Main 指令)$/u })
     await instructions.fill('Keep this isolated draft.')

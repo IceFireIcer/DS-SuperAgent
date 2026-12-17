@@ -299,12 +299,12 @@ export async function checkPackedVisuals(cdp, output) {
   const cases = []
   const settingsMotion = {}
   try {
-    for (const width of [580, 1120]) {
+    for (const width of [1000, 1120]) {
       await cdp.call('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: false })
       for (const [theme, modes] of Object.entries(themes)) {
         for (const [mode, background] of Object.entries(modes)) {
           const reducedMotion = mode === 'dark'
-          const trigger = width < 640 || theme === 'deepseek' || theme === 'paper' ? folder : account
+          const trigger = theme === 'deepseek' || theme === 'paper' ? folder : account
           const features = [{ name: 'prefers-reduced-motion', value: reducedMotion ? 'reduce' : 'no-preference' }]
           await cdp.call('Emulation.setEmulatedMedia', { features })
           await showSidebar()

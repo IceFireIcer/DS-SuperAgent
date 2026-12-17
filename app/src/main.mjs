@@ -1101,9 +1101,7 @@ function createWindow() {
   const dark = nativeTheme.shouldUseDarkColors
   const win32 = process.platform === 'win32'
   const win = new BrowserWindow({
-    // The window never squeezes the chat: RAIL_WIDTH + MIN_CHAT from the product client's
-    // src/client/frame-layout.js is the avatar rail plus the smallest chat column.
-    width: 1320, height: 860, minWidth: 508, minHeight: 480,
+    width: 1320, height: 860, minWidth: 1000, minHeight: 480,
     title: PRODUCT_NAME, show: false, icon: iconFile,
     backgroundColor: mica ? '#00000000' : dark ? '#1b1b1c' : '#ffffff',
     // Frameless as in DSH Desktop: the caption buttons overlay the page's band. They keep the
