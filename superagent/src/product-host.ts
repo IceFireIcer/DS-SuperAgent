@@ -769,7 +769,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
     runtimeHealth = createRuntimeHealth({ instanceId, actorId, engine, storage, remote: remoteEnvironments,
       unavailable: remoteLoadErrors, database: config.postgres ? 'postgres' : 'sqlite', providers: providerCatalog,
       watchdogConfigured: Boolean(config.watchdogStatusPath),
-      channelErrors: { feishu: Boolean(config.feishuConfigurationError || feishuLegacyConflict), github: false, im: false },
+      channelErrors: { feishu: Boolean(config.feishuConfigurationError || feishuLegacyConflict),
+        github: Boolean(config.githubConfigurationError), im: false },
       channels: () => {
         const accounts = imAccounts?.statusSummary().accounts.filter(account => account.configured) ?? []
         const connected = accounts.every(account => account.state === 'connected')
@@ -839,7 +840,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                 : endpoint === 'main-conversation-rename' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'commandId', 'title', 'expectedRevision']
                 : endpoint === 'main-conversation-export' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'part', 'after', 'limit']
                 : endpoint === 'main-conversation-directory' ? ['instanceId', 'conversationId', 'mainId', 'scope']
-                : endpoint === 'main-conversations' ? ['instanceId', 'after', 'limit']
+                : endpoint === 'main-conversations' ? ['instanceId', 'after', 'limit', 'collection']
                   : endpoint === 'main-conversation-create' ? ['instanceId']
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
@@ -1052,6 +1053,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return root && await directoryRoot(root) === root ? root : null
         }
         if (endpoint === 'main-conversations') return engine!.listMainConversations({ instanceId,
+          ...(payload.collection === undefined ? {} : { collection: payload.collection as 'archived' | 'trash' }),
           ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, client?.id)
         if (endpoint === 'main-conversation-fork') return engine!.forkMainConversation({ instanceId, commandId,
@@ -1885,7 +1887,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return page
         }
         if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId,
-          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) })
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, client?.id)
         if (endpoint === 'work-follow-up') return engine!.directMainWork({ instanceId, commandId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string, text: payload.text as string,

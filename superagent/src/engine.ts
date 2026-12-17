@@ -69,7 +69,8 @@ import { compareWorkCopy, WorkCopyUnsupported, workCopyGaps,
 import { healthWorkIn, type HealthRequest } from './runtime-health.js'
 import { sanitizeSecrets } from './sanitize.js'
 import { exportMessages, exportTarget, exportWork, type ConversationExportQuery, type ConversationTarget } from './conversation-export.js'
-import { organizedPage, organizeIn, type OrganizationCommand, type OrganizationEndpoint } from './conversation-organization.js'
+import { activeConversations, organizedPage, organizeIn, type OrganizationCommand, type OrganizationEndpoint } from './conversation-organization.js'
+import { conversationObligations } from './conversation-obligations.js'
 import { conversationView, navigationScope, needsTitleUpgrade, renameConversationIn,
   type ConversationQuery, type MainConversationIndex, type RenameConversation } from './main-navigation.js'
 import { forkConversation, visibleFork, type ForkConversation } from './conversation-fork.js'
@@ -114,6 +115,7 @@ export class Engine {
   private readonly mainsById = new Map<string, MainConversation>()
   private readonly mainsBySession = new Map<string, { main: MainConversation; conversationId: string }>()
   private readonly workDelegation?: WorkDelegation
+  private readonly runtimeBoard?: Pick<WorkDelegation, 'boardPage'>
   private readonly workObservations: WorkObservations | undefined
   private readonly mainSources: MainSourceHandoffs
   private readonly schedules: ProductSchedules
@@ -436,7 +438,7 @@ export class Engine {
     this.initialWorkDirectoryId = hostOptions.initialWorkDirectoryId === undefined ? environment?.config.id
       : hostOptions.initialWorkDirectoryId ?? undefined
     if (sessions?.mainRoute && this.execution) {
-      this.workDelegation = new WorkDelegation({ storage, instanceId, source, sessions, effects: this.effects,
+      const delegation = (mode: 'normal' | 'health') => new WorkDelegation({ storage, instanceId, source, sessions, effects: this.effects,
         environmentId: this.initialWorkDirectoryId ?? 'unconfigured',
         defaultEnvironmentId: async transaction => (await this.instanceDirectoryIn(transaction))?.environmentId,
         environmentRoot: id => this.environments.find(candidate => candidate.config.id === id
@@ -446,7 +448,7 @@ export class Engine {
           && candidate.config.instanceId === instanceId && candidate.config.allowedActorIds.includes(source.actorId))?.kind,
         createTicket: (brief, item, binding) => this.createDelegatedWorkItem(brief, item, binding),
         readTicket: async ticketId => {
-          const { conversation, ticket: currentTicket, deliveries } = await this.conversationSnapshot(ticketId)
+          const { conversation, ticket: currentTicket, deliveries } = await this.conversationSnapshot(ticketId, mode)
           const submitted = conversation.reports[0]
           const status = conversation.status
           if (status !== 'pending' && status !== 'running' && status !== 'ready' && status !== 'unknown' && status !== 'waiting-human' && status !== 'stopping' && status !== 'stopped') {
@@ -611,6 +613,8 @@ export class Engine {
         applyFollowUp: (tx, request) => this.inputs.attachMainFollowUp(tx, request),
         readContext: request => this.context.read(request),
       })
+      this.workDelegation = delegation('normal')
+      this.runtimeBoard = delegation('health')
     }
     if (this.execution && this.workDelegation) {
       this.execution.setRouterTurnObserver((workBriefId, binding, messageId, result, config) =>
@@ -1067,14 +1071,14 @@ export class Engine {
     return (await this.conversationSnapshot(ticketId)).conversation
   }
 
-  private async conversationSnapshot(ticketId: string) {
-    await this.ensurePolicy()
+  private async conversationSnapshot(ticketId: string, mode: 'normal' | 'health' = 'normal') {
+    if (mode === 'normal') await this.ensurePolicy()
     await this.assertTicketReadable(ticketId)
     if (!this.execution) throw new CoreError('WORKER_NOT_ENABLED', 'No native Session adapter is configured.')
-    const { conversation, ticket, deliveries } = await this.execution.conversationSnapshot(ticketId)
+    const { conversation, ticket, deliveries } = await this.execution.conversationSnapshot(ticketId, mode)
     const delivery = await this.storage.transaction(this.instanceId, async tx => ({
       conditions: await this.deliveryState.list(tx, ticketId),
-      resultTarget: await this.deliveryState.target(tx, ticketId, 'result'),
+      resultTarget: mode === 'health' ? undefined : await this.deliveryState.target(tx, ticketId, 'result'),
     }))
     return { ticket, deliveries, conversation: { ...conversation, globalPaused: this.processingPaused, policyRevision: this.policyRevision,
       roleConfigRevision: this.roleConfigRevision, deliveryConditions: delivery.conditions,
@@ -2094,9 +2098,12 @@ export class Engine {
       candidates.push(index)
       bindings.set(binding.mainId, binding)
     }
-    const page = query ? await this.storage.transaction(this.instanceId,
-      tx => organizedPage(tx, scope, candidates, query, !clientId)) : { items: candidates.sort((a, b) => b.updatedAt - a.updatedAt
+    const page = await this.storage.transaction(this.instanceId, async tx => {
+      if (query) return organizedPage(tx, scope, candidates, query, !clientId, items => this.obligationsIn(tx, items))
+      const active = await activeConversations(tx, scope, candidates)
+      return { items: active.sort((a, b) => b.updatedAt - a.updatedAt
         || (a.conversationId === b.conversationId ? 0 : a.conversationId < b.conversationId ? -1 : 1)) }
+    })
     for (const index of page.items) {
       const binding = bindings.get(index.mainId)!
       if (needsTitleUpgrade(index)) await this.mainFor(binding).upgradeTitle(binding, index)
@@ -2129,12 +2136,17 @@ export class Engine {
     return page
   }
 
+  private obligationsIn(tx: AsyncTx, items: MainConversationIndex[]) {
+    return conversationObligations(tx, items, this.deliveries, handoff => this.sourceReplyView(tx, handoff))
+  }
+
   async organizeConversations(endpoint: OrganizationEndpoint, command: OrganizationCommand, clientId?: string) {
     this.checkNavigation(command?.instanceId)
     return commandTransaction(this.storage, this.instanceId, async tx => {
       await this.assertHostAdmissionIn(tx)
       const scope = await navigationScope(tx, this.source.actorId, clientId, endpoint !== 'conversation-reading')
-      return organizeIn(tx, scope, endpoint, command, async id => (await this.conversationIndexIn(tx, id)).index)
+      return organizeIn(tx, scope, endpoint, command, async id => (await this.conversationIndexIn(tx, id)).index,
+        items => this.obligationsIn(tx, items))
     })
   }
 
@@ -2963,23 +2975,59 @@ export class Engine {
     })
   }
 
+  private async runtimeHealthBindingIn(tx: AsyncTx, conversationId: string) {
+    const binding = await this.conversationBindingIn(tx, conversationId)
+    const index = await tx.get<MainConversationIndex>('main-conversation', conversationId)
+    if (index && (index.mainId !== binding.mainId || index.conversationId !== conversationId)) {
+      throw new CoreError('NOT_FOUND', 'The Main conversation changed.')
+    }
+    return binding
+  }
+
+  async runtimeHealthTarget(request: HealthRequest, clientId?: string) {
+    this.assertProductStatusAccess(request.instanceId)
+    return this.storage.transaction(this.instanceId, async tx => {
+      await navigationScope(tx, this.source.actorId, clientId)
+      const { conversationId, mainId } = await this.runtimeHealthBindingIn(tx, request.conversationId ?? 'main')
+      return { conversationId, mainId }
+    })
+  }
+
+  runtimeHealthRoles() {
+    return this.roleConfig.currentView()
+  }
+
   async runtimeWorkPage(mainId: string, request: HealthRequest) {
     this.assertProductStatusAccess(request.instanceId)
     const conversationId = request.conversationId ?? 'main'
-    const position = await this.storage.transaction(this.instanceId, async tx => {
-      const { binding } = await this.conversationIndexIn(tx, conversationId)
+    const readPosition = async (tx: AsyncTx) => {
+      const binding = await this.runtimeHealthBindingIn(tx, conversationId)
       if (binding.mainId !== mainId) throw new CoreError('NOT_FOUND', 'The Main conversation changed.')
-      return String((await tx.get<{ seq: number }>('client-journal', 'head'))?.seq ?? 0)
-    })
-    const page = await this.workDelegation?.boardPage(mainId, { limit: request.limit ?? 25,
+      const position = String((await tx.get<{ seq: number }>('client-journal', 'head'))?.seq ?? 0)
+      return { binding, position }
+    }
+    const { position } = await this.storage.transaction(this.instanceId, readPosition)
+    const page = await this.runtimeBoard?.boardPage(mainId, { limit: request.limit ?? 25,
       ...(request.after === undefined ? {} : { after: request.after }) })
-    const main = await this.mainFor(request).runtimeHealth()
-    const work = await this.storage.transaction(this.instanceId, async tx => {
-      const rows = []
-      for (const item of page?.items ?? []) rows.push(await healthWorkIn(tx, item, this.jobs, this.deliveries))
-      return rows
+    return this.storage.transaction(this.instanceId, async tx => {
+      const current = await readPosition(tx)
+      if (current.position !== position) throw new CoreError('WORK_VERSION_CHANGED', 'Work changed. Refresh to check the latest direction.')
+      // Reading an old Main through MainConversation.state would migrate it during a health poll.
+      const head = await tx.get<{ queuedInputs: number; lastStatus?: string; updatedAt: number; errorCode?: string }>(
+        'main-health', `${mainPrefix(conversationId)}main`)
+      const running = 'activeCommand' in current.binding && current.binding.activeCommand || head?.queuedInputs
+        || head?.lastStatus === 'queued' || head?.lastStatus === 'running'
+      const state: 'running' | 'degraded' | 'ready' = running ? 'running' : head?.lastStatus === 'failed' ? 'degraded' : 'ready'
+      const main = { state, updatedAt: head?.updatedAt || Date.now(), ...(head?.errorCode ? { errorCode: head.errorCode } : {}) }
+      const work = []
+      for (const item of page?.items ?? []) {
+        if (item.receipt.ticketId) await this.assertTicketReadableIn(tx, item.receipt.ticketId)
+        const row = await healthWorkIn(tx, item, this.jobs, this.deliveries)
+        if (row.ownerMainId !== mainId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The Main conversation changed.')
+        work.push(row)
+      }
+      return { position, main, work, cursor: page?.cursor }
     })
-    return { position, main, work, cursor: page?.cursor }
   }
 
   async recoverRuntimeDevices(online: (id: string) => Promise<boolean>) {
@@ -3040,9 +3088,13 @@ export class Engine {
     return { items, ...(page.cursor ? { cursor: page.cursor } : {}) }
   }
 
-  async mainWorkMembers(request: MainAddress) {
-    const binding = await this.mainFor(request).open(request)
-    return this.storage.transaction(this.instanceId, tx => roleNavigation(tx, binding, trigger => this.canReadTicket(trigger)))
+  async mainWorkMembers(request: MainAddress, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    return this.storage.transaction(this.instanceId, async tx => {
+      if (clientId) await navigationScope(tx, this.source.actorId, clientId)
+      const binding = await this.conversationBindingIn(tx, request.conversationId ?? 'main')
+      return roleNavigation(tx, binding, trigger => this.canReadTicket(trigger))
+    })
   }
 
   async getMainConversation(request: MainAddress & { limit?: number; after?: number }, localDetails = false) {
