@@ -1490,6 +1490,7 @@ var zh_tw_default = {
   "Offline · work will wait for this device": "裝置離線，工作將等候裝置上線",
   "Authorization required": "需要授權",
   "Device changed. Remove and add the folder again.": "裝置已更換。請移除並重新新增資料夾。",
+  "The execution location changed. Select it again before sending.": "執行位置已變更。請重新選擇後再傳送。",
   "All work": "全部工作",
   "Filter work": "篩選工作",
   "Waiting for delivery": "等待交付",
@@ -3100,6 +3101,7 @@ var ZH = {
   "Offline · work will wait for this device": "设备离线，工作将等待设备上线",
   "Authorization required": "需要授权",
   "Device changed. Remove and add the folder again.": "设备已更换。请移除并重新添加文件夹。",
+  "The execution location changed. Select it again before sending.": "执行位置已变更。请重新选择后再发送。",
   "No workspace": "未选择工作空间",
   "Default project": "默认项目",
   "Linked sources": "关联来源",
@@ -12480,22 +12482,35 @@ body[data-bt-motion=quiet] :is(.bt-folder-menu,.bt-folder-view,.bt-folder-trigge
 function locationKey({ workspaceId, projectId, environmentId, target }) {
   return JSON.stringify([workspaceId, projectId, environmentId, target]);
 }
-function locationRequest({ target, environmentId, workspaceId, projectId }) {
+function locationAddress({ target, environmentId, workspaceId, projectId }) {
   return { target, ...environmentId ? { environmentId } : {}, ...workspaceId ? { workspaceId, projectId } : {} };
 }
+function validPairingTime(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+function locationRequest(location2) {
+  const request = locationAddress(location2);
+  const pairedAt = location2.expectedPairedAt ?? location2.pairedAt;
+  if (request.target === "remote-only" && request.environmentId && !request.workspaceId && validPairingTime(pairedAt)) {
+    request.expectedPairedAt = pairedAt;
+  }
+  return request;
+}
 function pinLocation(location2) {
-  const { root, deviceId, deviceIncarnation, pairedAt } = location2;
-  return { ...locationRequest(location2), root, deviceId, deviceIncarnation, pairedAt };
+  const { root, deviceId, deviceIncarnation, pairedAt = location2.expectedPairedAt } = location2;
+  return { ...locationAddress(location2), root, deviceId, deviceIncarnation, pairedAt };
 }
 function replaced(previous, current) {
-  return ["root", "deviceId", "deviceIncarnation", "pairedAt"].some((field) => previous[field] != null && previous[field] !== current[field]);
+  const pairedAt = previous.expectedPairedAt ?? previous.pairedAt;
+  return pairedAt != null && pairedAt !== current.pairedAt || ["root", "deviceId", "deviceIncarnation"].some((field) => previous[field] != null && previous[field] !== current[field]);
 }
 function environmentChoice(environment, link) {
-  const { id, kind, root, deviceId, pairedAt, permissions: permissions2, online, reasons: reasons2 = [] } = environment;
+  const { id, kind, root, deviceId, pairedAt = link?.pairedAt, permissions: permissions2, online, reasons: reasons2 = [] } = environment;
   const target = kind === "remote" ? "remote-only" : "local-only";
   const excluded = environment.version === "not-probed" || reasons2.some((reason) => reason.startsWith("target "));
   let status = link?.status ?? "available";
   if (link && (link.kind !== kind || replaced(environment, link))) status = "changed";
+  if (kind === "remote" && !validPairingTime(pairedAt)) status = "unavailable";
   if (status === "available" || status === "offline") {
     if (permissions2 && (!permissions2.includes("read") || !permissions2.includes("write")) || reasons2.includes("actor is not authorized for this Environment")) status = "authorization-required";
     else if (!excluded && online === false) status = "offline";
@@ -12606,12 +12621,14 @@ function mainLocationOptions(options2, registry2, connected, selection) {
 // src/client/main-location.js
 var import_react22 = require("react");
 var permissionLabels = { read: "Read access", write: "Write access", search: "Search access", command: "Command access" };
-function locationName(choice) {
+function locationName(choice, choices = []) {
   if (choice.target === "auto") return choice.folderless ? t("No folder") : t("Auto");
   if (!choice.target) return t("No folder");
   const device = choice.target === "local-only" ? t("Local") : choice.label || choice.deviceId || t("Remote only");
   const folder = choice.project || choice.root && folderName(choice.root) || choice.environmentId;
-  return [device, folder].filter(Boolean).join(" · ");
+  const name2 = [device, folder].filter(Boolean).join(" · ");
+  const ambiguous = choice.environmentId && choices.some((other) => other.environmentId && other.environmentId !== choice.environmentId && locationName(other) === name2);
+  return ambiguous ? `${name2} · ${choice.environmentId}` : name2;
 }
 function locationDetails(choice) {
   const project = [choice.workspace, choice.project, choice.defaultProject && t("Default project")].filter(Boolean).join(" / ");
@@ -12631,14 +12648,12 @@ function useLocationReceipt(input) {
   (0, import_react22.useLayoutEffect)(() => {
     if (!input) return;
     const observe = () => {
-      const { pending, nextLocation, executionTarget } = input.getSnapshot();
+      const { pending, nextLocation } = input.getSnapshot();
       const request = pending?.request;
       if (!request?.target || pending.needsInput) return;
       if (submitted.get(input)?.commandId === request.commandId) return;
       if (nextLocation && locationKey(nextLocation) === locationKey(request)) {
         submitted.set(input, { choice: nextLocation, commandId: request.commandId });
-      } else if (!nextLocation && executionTarget && !pending.directoryOverride) {
-        input.update({ nextLocation: locationRequest(request), executionTarget: null });
       }
     };
     const unsubscribe = input.subscribe(observe);
@@ -12798,7 +12813,7 @@ function locationRows({ model, selection, registry: registry2, canChange, readOn
       rows3.map((choice) => {
         const key = locationKey(choice);
         const active2 = key === currentKey && !current.blocked;
-        const label = [locationName(choice), key === savedKey && t("Instance default")].filter(Boolean).join(" · ");
+        const label = [locationName(choice, choices), key === savedKey && t("Instance default")].filter(Boolean).join(" · ");
         return (0, import_react22.createElement)(
           "button",
           {
@@ -12837,7 +12852,7 @@ function LocationControl({ state, input, compose, call: call2, loadDirectories, 
   const connected = state.connection?.connected;
   const { current } = model;
   const unique = model.unique && !compose.nextLocation;
-  const name2 = locationName(current);
+  const name2 = locationName(current, model.choices);
   const scope2 = compose.nextLocation ? t("Next message only") : void 0;
   const canChange = canCommand && !locationLocked(state, input);
   const error = compose.directoryError || state.directoryError;
@@ -13655,9 +13670,9 @@ function parameters(name2, savedAt, iv) {
   return { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(JSON.stringify([name2, savedAt])) };
 }
 function submitted2({ request, attachments }) {
-  const { text, commandId, target, environmentId, workspaceId, projectId } = request;
+  const { text, commandId, target, environmentId, expectedPairedAt, workspaceId, projectId } = request;
   return {
-    request: { commandId, text, target, environmentId, workspaceId, projectId, attachments: request.attachments },
+    request: { commandId, text, target, environmentId, expectedPairedAt, workspaceId, projectId, attachments: request.attachments },
     attachments: attachments.map(({ id, name: name2, bytes, kind, environmentId: environmentId2, mediaType, state }) => ({ id, name: name2, bytes, kind, environmentId: environmentId2, mediaType, state }))
   };
 }
@@ -13782,6 +13797,7 @@ function mainInputStatus(status) {
   }[status];
 }
 function mainInputError(error) {
+  if (error.code === "ENVIRONMENT_CHANGED") return t("The execution location changed. Select it again before sending.");
   if (error.code !== "NETWORK" && !error.message?.includes("Could not reach the authorized Host.")) return error.message;
   const offline2 = t("Client offline. Reconnect to check your messages.");
   return error.message && !offline2.startsWith(error.message) ? `${offline2} ${error.message}` : offline2;
@@ -13923,13 +13939,12 @@ function createMainInput({ key, instanceId, conversationId, call: call2, onAccep
         return null;
       }
       const draft = { text: restored.request.text };
+      const location2 = restored.request.target ? pinLocation(restored.request) : null;
       update((state) => ({
         pending: { ...restored, draft, savedAt: pending.savedAt },
         draft: state.draft === initialDraft ? draft : state.draft,
         attachments: [...restored.attachments, ...state.attachments],
-        executionTarget: restored.request.target,
-        localEnvironmentOverride: restored.request.target === "local-only" ? restored.request.environmentId : null,
-        remoteEnvironmentOverride: restored.request.target === "remote-only" ? restored.request.environmentId : null,
+        nextLocation: state.nextLocation ?? location2,
         error: t("Main has no receipt for this message yet.")
       }));
     } else if (!source.getSnapshot().sending) update({ error: t("Main has no receipt for this message yet.") });
@@ -24160,7 +24175,7 @@ var pressureLabels = {
   compact: "Compress history"
 };
 var unavailable3 = () => t("Unavailable");
-var number = (value) => Number.isFinite(value) ? value.toLocaleString() : unavailable3();
+var number = (value) => Number.isFinite(value) ? value.toLocaleString(dateLocale()) : unavailable3();
 var names2 = (items) => items ? items.join(" · ") || t("None") : unavailable3();
 var metric = (value) => value?.kind === "actual" || value?.kind === "estimated" ? `${number(value.tokens)} · ${value.kind === "actual" ? t("Actual") : t("Estimated")}` : unavailable3();
 function capabilityNames(items) {
@@ -24176,7 +24191,7 @@ function rows2(entries) {
 function turnName(turn) {
   const generation = turn.current ? t("Current generation") : t("Historical generation");
   return [
-    turn.observedAt ? new Date(turn.observedAt).toLocaleString() : null,
+    Number.isFinite(turn.observedAt) ? new Date(turn.observedAt).toLocaleString(dateLocale()) : null,
     `${generation} ${turn.generation ?? ""}`.trim(),
     `#${turn.startSeq}–${turn.endSeq}`
   ].filter(Boolean).join(" · ");
@@ -24276,9 +24291,10 @@ function Turn({ turn, currentCapabilities, call: call2, address: address2 }) {
     (0, import_react51.createElement)(Evidence2, { turn, call: call2, address: address2 })
   );
 }
-function ContextDialog({ role, address: address2, call: call2, onClose }) {
+function ContextDialog({ role, address: address2, call: call2, onClose, owner: owner2 }) {
   const dialog = (0, import_react51.useRef)(null);
   const sequence = (0, import_react51.useRef)(0);
+  const exact = address2.turnId !== void 0;
   const [page, setPage] = (0, import_react51.useState)(null);
   const [selection, setSelection] = (0, import_react51.useState)("");
   const [failed, setFailed] = (0, import_react51.useState)(false);
@@ -24287,9 +24303,13 @@ function ContextDialog({ role, address: address2, call: call2, onClose }) {
     setPage(null);
     setFailed(false);
     try {
-      const next = await call2("observe-context", { ...address2, limit: 20, ...after ? { after } : {} });
+      const next = await call2("observe-context", { ...address2, limit: exact ? 1 : 20, ...after ? { after } : {} });
       if (request !== sequence.current) return;
       if (next?.role !== role || !Array.isArray(next.items)) throw new Error();
+      if (exact) {
+        const turn2 = next.items[0];
+        if (next.items.length !== 1 || turn2?.id !== address2.turnId || turn2.role !== role || address2.generation !== void 0 && turn2.generation !== address2.generation) throw new Error();
+      }
       setPage(next);
       setSelection(next.items[0]?.id ?? "");
     } catch {
@@ -24307,7 +24327,7 @@ function ContextDialog({ role, address: address2, call: call2, onClose }) {
     };
   }, []);
   const turn = page?.items.find((item) => item.id === selection);
-  const title = `${roleName(role)} · ${t("Turn context")}`;
+  const title = [roleName(role), owner2, t("Turn context")].filter(Boolean).join(" · ");
   return (0, import_react51.createElement)(
     "dialog",
     { ref: dialog, className: "bt-context-dialog", "aria-label": title, onCancel: onClose },
@@ -24319,7 +24339,9 @@ function ContextDialog({ role, address: address2, call: call2, onClose }) {
       (0, import_react51.createElement)("button", { className: "bt-soft", type: "button", onClick: onClose }, t("Close"))
     ),
     failed ? (0, import_react51.createElement)("p", { role: "alert" }, t("Turn context is unavailable.")) : !page ? (0, import_react51.createElement)("p", { role: "status" }, t("Loading…")) : !turn ? (0, import_react51.createElement)("p", { role: "status" }, t("No turn context recorded.")) : null,
-    page || failed ? (0, import_react51.createElement)(
+    exact && turn ? (0, import_react51.createElement)("p", null, turnName(turn)) : null,
+    exact && failed ? (0, import_react51.createElement)("button", { type: "button", className: "bt-soft", onClick: () => load() }, t("Retry")) : null,
+    !exact && (page || failed) ? (0, import_react51.createElement)(
       "div",
       { className: "bt-context-controls" },
       turn ? (0, import_react51.createElement)(
@@ -24333,12 +24355,18 @@ function ContextDialog({ role, address: address2, call: call2, onClose }) {
     turn ? (0, import_react51.createElement)(Turn, { key: turn.id, turn, currentCapabilities: page.currentCapabilities, call: call2, address: address2 }) : null
   );
 }
-function ContextObserver({ call: call2, instanceId, conversationId = "main", role = "main", observationId, generation, wide = true }) {
+function ContextObserver({ call: call2, instanceId, conversationId = "main", role = "main", observationId, generation, turnId, wide = true }) {
   const [open, setOpen] = (0, import_react51.useState)(null);
-  const address2 = { instanceId, conversationId, ...observationId ? { observationId } : {}, ...generation ? { generation } : {} };
+  const address2 = {
+    instanceId,
+    conversationId,
+    ...observationId ? { observationId } : {},
+    ...generation == null ? {} : { generation: String(generation) },
+    ...turnId === void 0 ? {} : { turnId }
+  };
   const key = JSON.stringify([role, address2]);
   (0, import_react51.useEffect)(() => setOpen(null), [key]);
-  if (!call2 || !instanceId || role !== "main" && !observationId || role === "worker" && !generation) return null;
+  if (!call2 || !instanceId || role !== "main" && !observationId || role === "worker" && !address2.generation) return null;
   const label = `${roleName(role)} · ${t("Turn context")}`;
   return (0, import_react51.createElement)(
     "div",

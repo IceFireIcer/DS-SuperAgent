@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { t } from './i18n.js'
+import { dateLocale, t } from './i18n.js'
 import { roleName } from './roles.js'
 
 const categoryLabels = { system: 'System instructions', history: 'History', task: 'Task', memory: 'Memory',
@@ -9,7 +9,7 @@ const modeLabels = { summary: 'Recalled summary', reference: 'Recalled reference
 const pressureLabels = { normal: 'Normal', reduce: 'Reduce recall', externalize: 'Externalize results',
   checkpoint: 'Save checkpoint', compact: 'Compress history' }
 const unavailable = () => t('Unavailable')
-const number = value => Number.isFinite(value) ? value.toLocaleString() : unavailable()
+const number = value => Number.isFinite(value) ? value.toLocaleString(dateLocale()) : unavailable()
 const names = items => items ? items.join(' · ') || t('None') : unavailable()
 const metric = value => value?.kind === 'actual' || value?.kind === 'estimated'
   ? `${number(value.tokens)} · ${value.kind === 'actual' ? t('Actual') : t('Estimated')}` : unavailable()
@@ -26,7 +26,7 @@ function rows(entries) {
 
 function turnName(turn) {
   const generation = turn.current ? t('Current generation') : t('Historical generation')
-  return [turn.observedAt ? new Date(turn.observedAt).toLocaleString() : null,
+  return [Number.isFinite(turn.observedAt) ? new Date(turn.observedAt).toLocaleString(dateLocale()) : null,
     `${generation} ${turn.generation ?? ''}`.trim(), `#${turn.startSeq}–${turn.endSeq}`].filter(Boolean).join(' · ')
 }
 
@@ -85,9 +85,10 @@ function Turn({ turn, currentCapabilities, call, address }) {
     h(Evidence, { turn, call, address }))
 }
 
-function ContextDialog({ role, address, call, onClose }) {
+export function ContextDialog({ role, address, call, onClose, owner }) {
   const dialog = useRef(null)
   const sequence = useRef(0)
+  const exact = address.turnId !== undefined
   const [page, setPage] = useState(null)
   const [selection, setSelection] = useState('')
   const [failed, setFailed] = useState(false)
@@ -96,9 +97,14 @@ function ContextDialog({ role, address, call, onClose }) {
     setPage(null)
     setFailed(false)
     try {
-      const next = await call('observe-context', { ...address, limit: 20, ...(after ? { after } : {}) })
+      const next = await call('observe-context', { ...address, limit: exact ? 1 : 20, ...(after ? { after } : {}) })
       if (request !== sequence.current) return
       if (next?.role !== role || !Array.isArray(next.items)) throw new Error()
+      if (exact) {
+        const turn = next.items[0]
+        if (next.items.length !== 1 || turn?.id !== address.turnId || turn.role !== role
+          || address.generation !== undefined && turn.generation !== address.generation) throw new Error()
+      }
       setPage(next)
       setSelection(next.items[0]?.id ?? '')
     } catch {
@@ -116,14 +122,16 @@ function ContextDialog({ role, address, call, onClose }) {
     }
   }, [])
   const turn = page?.items.find(item => item.id === selection)
-  const title = `${roleName(role)} · ${t('Turn context')}`
+  const title = [roleName(role), owner, t('Turn context')].filter(Boolean).join(' · ')
   return h('dialog', { ref: dialog, className: 'bt-context-dialog', 'aria-label': title, onCancel: onClose },
     h('header', null, h('strong', null, title), h('span', null, t('Read-only')),
       h('button', { className: 'bt-soft', type: 'button', onClick: onClose }, t('Close'))),
     failed ? h('p', { role: 'alert' }, t('Turn context is unavailable.'))
       : !page ? h('p', { role: 'status' }, t('Loading…'))
         : !turn ? h('p', { role: 'status' }, t('No turn context recorded.')) : null,
-    page || failed ? h('div', { className: 'bt-context-controls' },
+    exact && turn ? h('p', null, turnName(turn)) : null,
+    exact && failed ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load() }, t('Retry')) : null,
+    !exact && (page || failed) ? h('div', { className: 'bt-context-controls' },
       turn ? h('select', { 'aria-label': t('Select turn'), value: selection, onChange: event => setSelection(event.target.value) },
         page.items.map(item => h('option', { key: item.id, value: item.id }, turnName(item)))) : null,
       page?.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(page.cursor) }, t('Earlier turns')) : null,
@@ -131,12 +139,13 @@ function ContextDialog({ role, address, call, onClose }) {
     turn ? h(Turn, { key: turn.id, turn, currentCapabilities: page.currentCapabilities, call, address }) : null)
 }
 
-export function ContextObserver({ call, instanceId, conversationId = 'main', role = 'main', observationId, generation, wide = true }) {
+export function ContextObserver({ call, instanceId, conversationId = 'main', role = 'main', observationId, generation, turnId, wide = true }) {
   const [open, setOpen] = useState(null)
-  const address = { instanceId, conversationId, ...(observationId ? { observationId } : {}), ...(generation ? { generation } : {}) }
+  const address = { instanceId, conversationId, ...(observationId ? { observationId } : {}),
+    ...(generation == null ? {} : { generation: String(generation) }), ...(turnId === undefined ? {} : { turnId }) }
   const key = JSON.stringify([role, address])
   useEffect(() => setOpen(null), [key])
-  if (!call || !instanceId || role !== 'main' && !observationId || role === 'worker' && !generation) return null
+  if (!call || !instanceId || role !== 'main' && !observationId || role === 'worker' && !address.generation) return null
   const label = `${roleName(role)} · ${t('Turn context')}`
   return h('div', { className: 'bt-context-observer' },
     h('button', { type: 'button', className: 'bt-soft', 'data-context-role': role, 'aria-label': label,
