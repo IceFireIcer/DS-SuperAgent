@@ -1,5 +1,7 @@
 import { proactiveMatch, proactiveModeLabel, ProactiveApproval, ProactiveRuleFields } from './proactive.js'
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
+import { AutomationWorkLink } from './automation-work.js'
+import { useSettingsEdit } from './settings-edits.js'
 import { Card, SwitchRow } from './product-card.js'
 import { EmptyState, FieldRow, InlineNotice, StatusChip } from './product-settings-components.js'
 import { t } from './i18n.js'
@@ -31,7 +33,7 @@ function usageLine(label, usage, format = t) {
   return h('li', { key: label }, h('span', null, format(label)), h('span', null, detail + unavailable))
 }
 
-export function ProactiveReview({ runId, instanceId, call, remote = false, canStop = true, onStopped }) {
+export function ProactiveReview({ runId, instanceId, call, remote = false, canStop = true, onStopped, onViewWork }) {
   const [run, setRun] = useState(null)
   const [error, setError] = useState('')
   const [artifact, setArtifact] = useState(null)
@@ -104,6 +106,7 @@ export function ProactiveReview({ runId, instanceId, call, remote = false, canSt
     work && (work.ticketId || work.usage) ? h('section', { className: 'bt-product-preparation-work', 'aria-label': t('Work control') },
       h('strong', null, t('Work control')),
       work.ticketId ? h('p', null, `${t('Ticket')}: ${work.ticket?.id ?? work.ticketId} · ${t('State')}: ${workText(work.ticket?.state ?? work.lifecycle, lifecycleText)}`) : null,
+      h(AutomationWorkLink, { onViewWork, ticketId: work.ticketId }),
       h('p', null, `${t('Stage')}: ${workText(work.stage, workStageText)} · ${t('Reason')}: ${workText(work.reason, workReasonText)}`),
       work.mandate ? h('p', null, `${t('Mandate')}: ${work.mandate.id} · ${workText(work.mandate.strength, mandateStrengthText)} · ${work.mandate.scope}`) : null,
       work.assignment ? h('p', null, `${t('Assignment')}: ${work.assignment.id} · ${t('Generation')}: ${work.assignment.generation} · ${t('State')}: ${workText(work.assignment.state, assignmentStateText)}`
@@ -151,7 +154,7 @@ export function ProactiveReview({ runId, instanceId, call, remote = false, canSt
     error ? h('p', { className: 'bt-main-error', role: 'alert' }, error) : null)
 }
 
-export function ProductProactiveSettings({ binding, call }) {
+export function ProductProactiveSettings({ binding, call, readOnly, onViewWork }) {
   const [snapshot, setSnapshot] = useState(null)
   const [runs, setRuns] = useState([])
   const [before, setBefore] = useState(null)
@@ -162,14 +165,19 @@ export function ProductProactiveSettings({ binding, call }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
+  const request = useRef(0)
+  const command = useRef(null)
+  const loadedOlder = useRef(false)
   const refresh = async () => {
+    const currentRequest = ++request.current
     const [rules, history] = await Promise.all([
       call('proactive-rules', { instanceId: binding.instanceId }), call('proactive-list', { instanceId: binding.instanceId }),
     ])
+    if (currentRequest !== request.current) return
     setSnapshot(rules)
     setRuns(current => [...new Map([...current, ...history.items].map(run => [run.id, run])).values()]
       .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id)))
-    setBefore(current => current ?? history.before ?? null)
+    if (!loadedOlder.current) setBefore(history.before ?? null)
     setReadError('')
   }
   const loadOlder = async () => {
@@ -177,7 +185,10 @@ export function ProductProactiveSettings({ binding, call }) {
     setBusy(true)
     try {
       const history = await call('proactive-list', { instanceId: binding.instanceId, before })
-      setRuns(current => [...current, ...history.items]); setBefore(history.before ?? null)
+      loadedOlder.current = true
+      setRuns(current => [...new Map([...history.items, ...current].map(run => [run.id, run])).values()]
+        .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id)))
+      setBefore(history.before ?? null)
     } catch (failure) { setError(failure.message) }
     finally { setBusy(false) }
   }
@@ -186,14 +197,21 @@ export function ProductProactiveSettings({ binding, call }) {
     const load = () => refresh().catch(failure => { if (live) setReadError(failure.message) })
     void load()
     const timer = setInterval(() => { void load() }, 15_000)
-    return () => { live = false; clearInterval(timer) }
-  }, [binding.instanceId])
+    return () => { live = false; request.current++; clearInterval(timer) }
+  }, [binding.instanceId, call])
+  const change = async (endpoint, fields) => {
+    const key = JSON.stringify([endpoint, fields])
+    if (command.current?.key !== key) command.current = { key, id: crypto.randomUUID() }
+    await call(endpoint, { instanceId: binding.instanceId, commandId: command.current.id, ...fields })
+    command.current = null
+  }
   const save = async (rules, expectedRevision = snapshot.revision) => {
+    if (readOnly || busy) return false
     setBusy(true); setError('')
     try {
-      await call('proactive-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
-        expectedRevision, rules })
+      await change('proactive-save', { expectedRevision, rules })
       setDraft(null); await refresh()
+      return true
     } catch (failure) {
       setError(failure.code === 'CONFIG_REVISION_CONFLICT' ? t('Rules changed elsewhere. Review the latest version and save again.') : failure.message)
       await refresh().catch(() => {})
@@ -202,7 +220,7 @@ export function ProductProactiveSettings({ binding, call }) {
   const pause = async paused => {
     setBusy(true); setError('')
     try {
-      await call('proactive-pause', { instanceId: binding.instanceId, commandId: crypto.randomUUID(), paused })
+      await change('proactive-pause', { paused })
       await refresh()
     } catch (failure) { setError(failure.message) }
     finally { setBusy(false) }
@@ -229,33 +247,35 @@ export function ProductProactiveSettings({ binding, call }) {
     return next
   })
   const submit = event => {
-    event.preventDefault()
+    event?.preventDefault()
+    if (!draft?.name.trim() || staleDraft || !draft.match.actorKinds.length) return false
     const next = { ...draft, name: draft.name.trim(), scope: draft.scope?.trim() || undefined,
       match: { ...draft.match, textPattern: draft.match.textPattern?.trim() || undefined } }
     const rules = snapshot.rules.filter(rule => rule.id !== next.id)
-    void save([...rules, next], draftRevision)
+    return save([...rules, next], draftRevision)
   }
   const staleDraft = draft && draftRevision !== snapshot?.revision
+  useSettingsEdit({ dirty: Boolean(draft), saving: () => busy, save: submit })
   return h('section', { className: 'bt-ps-content bt-product-preparations', 'aria-label': t('Proactive preparation') },
     h(Card, { title: t('Proactive preparation') },
       h(SwitchRow, { label: t('Pause proactive preparation'), on: snapshot?.control.paused ?? false,
-        hint: t('Paused preparations cannot submit a result. Existing work continues.'), disabled: busy || !snapshot,
+        hint: t('Paused preparations cannot submit a result. Existing work continues.'), disabled: readOnly || busy || !snapshot,
         onChange: value => { void pause(value) } }),
       h('p', null, t('Rules use an authenticated source event. Preparation cannot send messages, create PRs or merge changes.')),
-      snapshot?.sources.length ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      snapshot?.sources.length ? !readOnly && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !!draft,
         onClick: () => edit(null) }, t('New rule')) : snapshot ? h(InlineNotice, { tone: 'warn' }, t('Configure a source to enable preparation rules.')) : null),
     error || readError ? h(InlineNotice, { tone: 'danger', action: readError ? h('button', { type: 'button', className: 'bt-soft',
       onClick: () => { void refresh().catch(failure => setReadError(failure.message)) } }, t('Retry')) : null }, error || readError)
       : !snapshot ? h(InlineNotice, { tone: 'neutral' }, t('Loading…')) : null,
     snapshot?.rules.map(rule => h(Card, { key: rule.id, title: rule.name },
-      h(FieldRow, { label: rule.match.sourceInstanceIds?.join(', '),
+      h(FieldRow, { label: rule.match.sourceInstanceIds?.join(', '), hint: [rule.scope, t('Saved rules apply to new matching events.')].filter(Boolean).join(' · '),
         control: h(StatusChip, { tone: rule.enabled ? 'accent' : 'neutral' }, rule.enabled ? proactiveModeLabel(rule.mode) : t('Off')) }),
       h(FieldRow, { label: t('Run budget'), control: `${rule.budget.maxRuns} / ${rule.budget.windowMs / 3_600_000} h` }),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => edit(rule) }, t('Edit rule')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      !readOnly && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !!draft, onClick: () => edit(rule) }, t('Edit rule')),
+      !readOnly && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !!draft,
         onClick: () => { void save(snapshot.rules.map(item => item.id === rule.id ? { ...item, enabled: !item.enabled } : item)) } },
       t(rule.enabled ? 'Disable rule' : 'Enable rule')),
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+      !readOnly && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !!draft,
         onClick: () => remove(rule.id) }, t(confirmDelete === rule.id ? 'Confirm delete rule' : 'Delete rule')))),
     draft ? h('form', { className: 'bt-set-card bt-product-preparation-form', onSubmit: submit },
       h('label', null, t('Name'), h('input', { className: 'bt-bs-input', value: draft.name, maxLength: 128, required: true,
@@ -289,12 +309,14 @@ export function ProductProactiveSettings({ binding, call }) {
       runs.length ? runs.map(run => h('div', { key: run.id, className: 'bt-product-preparation-row' },
         h('strong', null, `${run.ruleId} · ${t(stateText[run.state] ?? run.state)}`),
         h('span', null, run.summary || run.reason || run.eventId),
+        h(AutomationWorkLink, { onViewWork, ticketId: run.work?.ticketId }),
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setSelected(run.id) }, t('Review'))))
         : snapshot ? h(EmptyState, { title: t('No preparations yet.') }) : null,
       before ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
         onClick: () => { void loadOlder() } }, t('Load earlier preparations')) : null,
       selected ? h(ProactiveReview, { key: selected, runId: selected, instanceId: binding.instanceId,
-        call, onStopped: () => { void refresh() } }) : null))
+        call, remote: readOnly, canStop: !readOnly, onViewWork,
+        onStopped: () => { void refresh().catch(failure => setReadError(failure.message)) } }) : null))
 }
 
 export const PRODUCT_PROACTIVE_CSS = `

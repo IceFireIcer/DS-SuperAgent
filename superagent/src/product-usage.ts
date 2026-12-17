@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto'
 import { readRecentRoleUses, type RoleConfigUse } from './config.js'
 import type { Assignment } from './execution.js'
-import { CoreError, type RecordKind } from './model.js'
+import { CoreError, type RecordKind, type Work } from './model.js'
 import type { NativeSessions, SessionTokenUsage, SessionUsageSnapshot } from './native-sessions.js'
 import type { ProactiveRun } from './proactive.js'
 import type { ProactiveWorkRecord } from './proactive-work.js'
 import { sanitizeSecrets } from './sanitize.js'
-import type { Storage } from './storage.js'
+import type { AsyncTx, Storage } from './storage.js'
 import type { SubagentRecord } from './subagents.js'
-import type { MainWorkBrief, MainWorkItem, MainWorkNotification } from './work-delegation.js'
+import type { MainWorkBrief, MainWorkItem, MainWorkNotification, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
 
 const pageSize = 100
 const maxWorkPages = 10
@@ -71,6 +71,7 @@ export interface ProductUsageOptions {
   prices?: readonly ProductUsagePrice[]
   canObserve?: (brief: MainWorkBrief) => boolean
   canObserveProactive?: (run: ProactiveRun) => boolean
+  canReadTicket?: (trigger: Work['trigger']) => boolean
 }
 
 interface UsageCost {
@@ -98,6 +99,7 @@ interface WorkTotal {
   id: string
   title: string
   workId?: string
+  ticketId?: string
   unavailableSessions: number
   total: UsageTotal
   roles: Partial<Record<Role, UsageTotal>>
@@ -383,13 +385,15 @@ export class ProductUsage {
     }
 
     const activeWork = new Map(proactive.items.map(record => [record.runId, record]))
+    const runIds = new Map<string, string>()
     for (const run of runs.items) {
       if (run.instanceId !== this.instanceId || run.mode !== 'auto' || !run.isolatedDirectory || run.reason === 'NO_PREPARATION_ADAPTER') continue
       const record = activeWork.get(run.id)
       const digest = createHash('sha256').update(run.id).digest('hex')
       const visible = this.options.canObserveProactive?.(run) ?? true
       const work: Reference = visible ? { id: `proactive:${digest}`, title: run.ruleId, lane: 'background' } : null
-      if (record?.ticketId) byTicket.set(record.ticketId, work)
+      if (work && record?.status === 'accepted' && record.ticketId) runIds.set(work.id, run.id)
+      if (record?.ticketId) byTicket.set(record.ticketId, byTicket.has(record.ticketId) ? null : work)
       register(`proactive-${digest}`, { role: 'auxiliary', purpose: 'preparation', createdAt: run.createdAt, work, lane: 'background' }, 'worker')
       if (record) register(record.routerSessionId, { role: 'router', purpose: 'planning', createdAt: record.updatedAt, work, lane: 'background' })
     }
@@ -437,7 +441,74 @@ export class ProductUsage {
       if (entry.sessionId !== undefined) register(entry.sessionId, source, entry.purpose === 'preparation' ? 'worker' : 'router')
       else if (work !== null && entry.usage) direct.push({ entry, source: { ...source, conflict: false } })
     }
-    return { useIndex, sessions, rangesBySession, mainWork, mainBriefs, direct, truncated }
+    return { useIndex, sessions, rangesBySession, mainWork, mainBriefs, direct, truncated, runIds }
+  }
+
+  private async readableTrigger(tx: AsyncTx, ticketId: string) {
+    const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+    if (ticket?.id !== ticketId || ticket.instanceId !== this.instanceId || !ticket.triggerId) return
+    const trigger = await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+    if (trigger?.id === ticket.triggerId && trigger.instanceId === this.instanceId && trigger.source
+      && this.options.canReadTicket?.(trigger) === true) return trigger
+  }
+
+  private async proactiveTicket(tx: AsyncTx, runId: string) {
+    const run = await tx.get<ProactiveRun>('proactive-run', runId)
+    if (run?.id !== runId || run.instanceId !== this.instanceId || run.mode !== 'auto'
+      || this.options.canObserveProactive?.(run) !== true) return
+    const link = await tx.get<ProactiveWorkRecord>('proactive-work', runId)
+    if (link?.runId !== runId || !link.ticketId || link.status !== 'accepted' || link.ruleId !== run.ruleId
+      || link.ruleRevision !== run.ruleRevision || link.sourceInstanceId !== run.sourceInstanceId || link.eventId !== run.eventId) return
+    const origin = await tx.get<{ runId: string; ticketId: string }>('proactive-work-source', run.eventId)
+    if (origin?.runId !== runId || origin.ticketId !== link.ticketId) return
+    const trigger = await this.readableTrigger(tx, link.ticketId)
+    if (trigger?.proactive?.runId === runId && trigger.proactive.ruleRevision === run.ruleRevision
+      && trigger.eventId === run.eventId && trigger.proactive.sourceEventId === run.eventId
+      && trigger.proactive.sourceInstanceId === run.sourceInstanceId) return link.ticketId
+  }
+
+  private async briefTicket(tx: AsyncTx, briefId: string, selectedItem?: string) {
+    const brief = await tx.get<MainWorkBrief>('work-brief', briefId)
+    if (brief?.id !== briefId || brief.instanceId !== this.instanceId || this.options.canObserve?.(brief) !== true) return
+    const split = await tx.get<MainWorkSplit>('work-split', briefId)
+    // A multi-item total has no single destination, even if the current time filter includes just one item.
+    if (split && (split.workBriefId !== briefId || split.sourceEventId !== brief.sourceEventId || !Array.isArray(split.itemIds)
+      || (selectedItem ? !split.itemIds.includes(selectedItem) : split.itemIds.length !== 1))) return
+    const itemId = selectedItem ?? split?.itemIds[0] ?? briefId
+    const receipt = await tx.get<MainWorkReceipt>('work-receipt', itemId)
+    if (receipt?.status !== 'accepted' || !receipt.ticketId || receipt.workBriefId !== briefId
+      || (receipt.workItemId ?? briefId) !== itemId) return
+    type Link = { workBriefId: string; workItemId?: string; ticketId?: string }
+    const back = await tx.get<Link>('work-ticket', receipt.ticketId)
+    if (back?.workBriefId !== briefId || (back.workItemId ?? briefId) !== itemId
+      || (split || back.ticketId !== undefined) && back.ticketId !== receipt.ticketId) return
+    if (split || selectedItem) {
+      const item = await tx.get<MainWorkItem>('work-item', itemId)
+      const forward = await tx.get<Link>('work-item-ticket', itemId)
+      if (item?.id !== itemId || item.workBriefId !== briefId || item.sourceEventId !== brief.sourceEventId || forward?.workBriefId !== briefId
+        || forward.workItemId !== itemId || forward.ticketId !== receipt.ticketId) return
+    }
+    const trigger = await this.readableTrigger(tx, receipt.ticketId)
+    if (trigger && !trigger.proactive && brief.sourceEventId && trigger.eventId === brief.sourceEventId) return receipt.ticketId
+  }
+
+  private async linkTickets(rows: WorkTotal[], runIds: Map<string, string>) {
+    if (!this.options.canReadTicket || !rows.length) return
+    // Recheck the bounded output after the potentially slow native usage reads.
+    await this.storage.transaction(this.instanceId, async tx => {
+      const checked = new Map<string, string | undefined>()
+      for (const row of rows) {
+        if (!checked.has(row.id)) {
+          const runId = runIds.get(row.id)
+          const parent = row.workId ?? row.id
+          if (runId) checked.set(row.id, await this.proactiveTicket(tx, runId))
+          else if (parent.startsWith('brief:')) checked.set(row.id, await this.briefTicket(tx,
+            parent.slice(6), row.workId ? row.id.slice(5) : undefined))
+        }
+        const ticketId = checked.get(row.id)
+        if (ticketId) row.ticketId = ticketId
+      }
+    })
   }
 
   async read(hourly = false, { from, to }: ProductUsageTimeRange = {}): Promise<ProductUsageReport> {
@@ -582,7 +653,9 @@ export class ProductUsage {
       workRecordsTruncated: truncated,
       limits: { roleUses: this.maxRoleUses, sessions: this.maxSessions, eventsPerSession: this.maxSessionEvents },
     }
-    return { createdAt: this.now(), total, roles, purposes, lanes, byWork: rank(byWork), works: rank(works), planning: rank(planning),
+    const ranked = { byWork: rank(byWork), works: rank(works), planning: rank(planning) }
+    await this.linkTickets([...ranked.byWork, ...ranked.works, ...ranked.planning], sources.runIds)
+    return { createdAt: this.now(), total, roles, purposes, lanes, ...ranked,
       ...(hourly ? { hourly: [...buckets.values()].sort((left, right) => left.at - right.at) } : {}),
       unattributed, cost: total.cost, coverage }
   }

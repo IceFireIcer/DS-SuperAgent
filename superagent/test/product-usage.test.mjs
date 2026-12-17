@@ -121,6 +121,76 @@ const price = { provider: 'mock', model: 'priced', currency: 'USD', basis: 'Mock
 const time = Date.UTC(2026, 11, 1)
 const call = (seq, tokens, extra = {}) => ({ seq, at: time + seq, provider: 'mock', model: 'priced', usage: usage(tokens), ...extra })
 
+test('usage exposes only the accepted proactive Ticket with a matching source and current reader', async () => {
+  const { put, store } = usageFixture()
+  const run = { id: 'run-a', mode: 'auto', ruleId: 'rule', ruleRevision: 3, sourceInstanceId: 'calendar',
+    eventId: 'event', createdAt: time, isolatedDirectory: 'isolation' }
+  const link = { runId: run.id, ruleId: run.ruleId, ruleRevision: run.ruleRevision, sourceInstanceId: run.sourceInstanceId,
+    eventId: run.eventId, ticketId: 'ticket-proactive', status: 'accepted', routerSessionId: 'router', updatedAt: time }
+  const origin = { runId: run.id, ticketId: link.ticketId }
+  const trigger = { id: 'trigger', source: { actorId: 'owner' }, eventId: run.eventId,
+    proactive: { runId: run.id, sourceInstanceId: run.sourceInstanceId, sourceEventId: run.eventId, ruleRevision: 3 } }
+  put('proactive-run', run.id, run)
+  put('proactive-work', run.id, link)
+  put('proactive-work-source', run.eventId, origin)
+  put('ticket', link.ticketId, { id: link.ticketId, triggerId: trigger.id })
+  put('trigger', trigger.id, trigger)
+  const sessions = { async readUsageSnapshot() { return { status: 'available', calls: [call(1, 8)] } } }
+  const options = { canObserveProactive: () => true, canReadTicket: entry => entry.source.actorId === 'owner' }
+  const read = (overrides = {}) => new ProductUsage(store, 'private', sessions, { ...options, ...overrides }).read(true)
+  const report = await read()
+  assert.equal(report.byWork[0].ticketId, link.ticketId)
+  assert.equal(report.planning[0].ticketId, link.ticketId)
+  assert.equal(report.total.totalTokens, 16)
+  assert.doesNotMatch(JSON.stringify(report.hourly), /ticket-proactive|run-a/u)
+  const withheld = async options => assert.doesNotMatch(JSON.stringify(await read(options)), /ticket-proactive/u)
+  await withheld({ canReadTicket: undefined })
+  await withheld({ canObserveProactive: () => false })
+  put('proactive-work-source', run.eventId, { ...origin, runId: 'other' })
+  await withheld()
+  put('proactive-work-source', run.eventId, origin)
+  put('trigger', trigger.id, { ...trigger, source: { actorId: 'changed' } })
+  await withheld()
+  put('trigger', trigger.id, { ...trigger, proactive: { ...trigger.proactive, runId: 'other' } })
+  await withheld()
+  put('trigger', trigger.id, { ...trigger, proactive: { ...trigger.proactive, sourceEventId: 'other' } })
+  await withheld()
+  put('trigger', trigger.id, trigger)
+  put('proactive-work', run.id, { ...link, status: 'routing' })
+  await withheld()
+})
+
+test('work usage keeps a split total at the brief and checks both directions of the selected Ticket link', async () => {
+  const { put, store } = usageFixture()
+  const brief = { id: 'b', mainId: 'owner', sourceEventId: 'event', goal: 'Shared title' }
+  const link = { workBriefId: 'b', workItemId: 'i', ticketId: 'ticket-item' }
+  put('work-brief', 'b', brief)
+  const item = { id: 'i', workBriefId: 'b', sourceEventId: brief.sourceEventId, goal: 'Shared title' }
+  put('work-item', 'i', item)
+  put('work-ticket', link.ticketId, link)
+  put('work-item-ticket', 'i', link)
+  const split = { workBriefId: 'b', sourceEventId: brief.sourceEventId, itemIds: ['i', 'j'] }
+  put('work-split', 'b', split)
+  put('work-receipt', 'i', { ...link, status: 'accepted' })
+  put('ticket', link.ticketId, { id: link.ticketId, triggerId: 'origin' })
+  put('trigger', 'origin', { id: 'origin', source: { actorId: 'owner' }, eventId: 'event' })
+  put('auxiliary-usage', 'entry', { id: 'entry', purpose: 'summary', lane: 'background', ...link, ...call(1, 9) })
+  const service = new ProductUsage(store, 'private', undefined, { canObserve: () => true, canReadTicket: () => true })
+  const report = await service.read(true)
+  assert.equal(report.byWork[0].ticketId, undefined)
+  assert.equal(report.works[0].ticketId, link.ticketId)
+  put('work-split', 'b', { ...split, itemIds: ['i'] })
+  assert.equal((await service.read()).byWork[0].ticketId, link.ticketId)
+  put('work-item', 'i', { ...item, sourceEventId: 'different' })
+  assert.doesNotMatch(JSON.stringify(await service.read()), /ticket-item/u)
+  put('work-item', 'i', item)
+  put('work-item-ticket', 'i', { ...link, ticketId: 'other' })
+  assert.doesNotMatch(JSON.stringify(await service.read()), /ticket-item|other/u)
+  put('work-item-ticket', 'i', link)
+  put('work-receipt', 'i', { ...link, status: 'routing' })
+  assert.doesNotMatch(JSON.stringify(await service.read()), /ticket-item/u)
+})
+
 test('reservation and reporting share the exact route, price interval and cache accounting', () => {
   const rates = [{ ...price, to: time }, { ...price, from: time, inputPerMillion: 4, cacheReadPerMillion: 1 }]
   const attempt = call(0, 12, { usage: { ...usage(12), inputTokens: 6, outputTokens: 4, reasoningTokens: 2, cacheReadTokens: 2 } })

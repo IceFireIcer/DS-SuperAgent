@@ -2,6 +2,7 @@ import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import { AutomationWorkLink, checkpointReasons, workForBudget } from './automation-work.js'
 
 const levels = { global: 'Global', workspace: 'Workspace', project: 'Project', work: 'Work', goal: 'Goal',
   foreground: 'Foreground', background: 'Background', purpose: 'Purpose' }
@@ -31,7 +32,7 @@ function numbers(values) {
   return result
 }
 
-function BudgetEditor({ rule, busy, save, cancel }) {
+function BudgetEditor({ rule, busy, save, cancel, conflict }) {
   const [level, setLevel] = useState(rule.level)
   const [targetId, setTargetId] = useState(rule.targetId ?? '')
   const [period, setPeriod] = useState(rule.period)
@@ -43,7 +44,7 @@ function BudgetEditor({ rule, busy, save, cancel }) {
   const keys = Object.keys(values)
   const tooLarge = keys.some(key => holds[key] > values[key])
   const validTarget = level === 'purpose' ? Object.hasOwn(purposes, targetId) : !targeted(level) || targetId.trim()
-  const valid = keys.length && validTarget && !tooLarge
+  const valid = !conflict && keys.length && validTarget && !tooLarge
     && (values.amount === undefined || /^[A-Z]{3}$/u.test(currency))
     && keys.every(key => [values[key], holds[key] ?? 0].every(value => value >= 0
       && (key === 'amount' ? Number.isFinite(value) : Number.isSafeInteger(value))))
@@ -96,13 +97,10 @@ function budgetTitle(rule) {
   return [t(levels[rule.level]), target, t(periods[rule.period])].filter(Boolean).join(' · ')
 }
 
-function BackgroundCheckpoints({ data }) {
+export function BackgroundCheckpoints({ data, onViewWork }) {
   if (!data.background?.length) return null
   const budgets = new Map(data.budgets.map(rule => [rule.id, budgetTitle(rule)]))
   const stages = { classification: t('Classification'), preparation: t('Preparation'), execution: t('Execution') }
-  const reasons = { near: t('Near the limit · one call at a time'), limit: t('Budget exhausted'),
-    capacity: t('Waiting for capacity'), price: t('Waiting for a valid price'), paused: t('Paused'),
-    stopped: t('Manual stop'), review: t('Waiting for revalidation') }
   return h(SectionCard, { title: t('Background checkpoints'),
     description: t('Resume requires available budget, current rules, source access and permission. Manual stops require a separate resume.') },
   data.background.map(item => {
@@ -112,14 +110,16 @@ function BackgroundCheckpoints({ data }) {
       const time = new Date(item.resetAt).toLocaleString(dateLocale())
       details.push(item.reason === 'cooldown' ? t('Cooldown until {time}', { time }) : t('Budget resets {time}', { time }))
     }
-    if (item.evidence.length) details.push(t('Evidence'), ...item.evidence)
+    if (item.evidence?.length) details.push(t('Evidence'), ...item.evidence)
     details.push(t('Next step'), item.nextStep)
     return h(FieldRow, { key: JSON.stringify([item.stage, item.id]), label, hint: details.filter(Boolean).join(' · '),
-      control: h(StatusChip, { tone: 'warn' }, reasons[item.reason] ?? t('Waiting for revalidation')) })
+      control: h('div', { className: 'bt-ps-actions' },
+        h(StatusChip, { tone: 'warn' }, t(checkpointReasons[item.reason] ?? 'Waiting for revalidation')),
+        h(AutomationWorkLink, { onViewWork, ticketId: item.ticketId })) })
   }))
 }
 
-function BudgetRow({ rule, busy, edit, save }) {
+function BudgetRow({ rule, busy, edit, save, readOnly, works, onViewWork }) {
   const [confirm, setConfirm] = useState(false)
   const editable = rule.level !== 'purpose' || Object.hasOwn(purposes, rule.targetId)
   const remove = () => {
@@ -147,19 +147,21 @@ function BudgetRow({ rule, busy, edit, save }) {
         tone: rule.remaining[metric] === 0 ? 'warn' : 'neutral',
       }, t('{value} left', { value: show(rule.remaining[metric]) })) })
     }),
-    h('div', { className: 'bt-ps-actions' },
+    rule.level === 'work' ? h(AutomationWorkLink, { onViewWork, ...workForBudget(rule.targetId, works) }) : null,
+    !readOnly && h('div', { className: 'bt-ps-actions' },
       editable ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: edit }, t('Edit')) : null,
       h('button', { type: 'button', className: `bt-soft bt-soft-sm${confirm ? ' bt-danger' : ''}`, disabled: busy,
         onClick: remove, onBlur: () => setConfirm(false) }, confirm ? t('Confirm removal') : t('Remove'))))
 }
 
-function Budgets({ instanceId, call }) {
+function Budgets({ instanceId, call, readOnly, works, onViewWork, onNavigate }) {
   const [data, setData] = useState(null)
   const [editor, setEditor] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [revision, setRevision] = useState(0)
   const command = useRef(null)
+  const conflict = error?.code === 'CONFIG_REVISION_CONFLICT'
   useEffect(() => {
     let active = true
     setData(null)
@@ -171,7 +173,7 @@ function Budgets({ instanceId, call }) {
   }, [call, instanceId, revision])
   const reload = () => { setEditor(null); setRevision(value => value + 1) }
   const save = async (endpoint, fields) => {
-    if (busy) return
+    if (busy || readOnly || conflict) return false
     const key = JSON.stringify([endpoint, fields])
     if (command.current?.key !== key) command.current = { key, id: crypto.randomUUID() }
     setBusy(true)
@@ -185,20 +187,28 @@ function Budgets({ instanceId, call }) {
     finally { setBusy(false) }
   }
   const refresh = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: reload, disabled: busy }, t('Reload'))
-  const notice = error ? h(InlineNotice, { tone: 'danger', action: refresh }, hostText(error.message ?? String(error))) : null
+  const notice = error ? h(InlineNotice, { tone: 'danger', action: refresh }, conflict
+    ? t('This rule changed. Reload and review the latest version before trying again.') : hostText(error.message ?? String(error))) : null
   if (!data) return notice ?? h(InlineNotice, { tone: 'neutral' }, t('Loading…'))
   return h('div', { className: 'bt-ps-content' }, notice,
     h(SectionCard, { title: t('Usage budgets'),
       description: t('Each request must fit every matching budget. Daily and monthly limits reset at midnight UTC. Foreground reserves limit how much background work can use.') },
-      editor ? h(BudgetEditor, { rule: editor, busy, save, cancel: () => { setEditor(null); setError(null) } })
+      data.at ? h('p', { className: 'bt-set-hint' }, t('Last checked {time}', { time: new Date(data.at).toLocaleString(dateLocale()) })) : null,
+      data.pending ? h('p', { className: 'bt-set-hint' }, t('Pending reservations: {count}', { count: data.pending })) : null,
+      editor ? h(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {
+        if (conflict) reload()
+        else { setEditor(null); setError(null) }
+      } })
         : h('div', { className: 'bt-ps-actions' },
-          h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', onClick: () => setEditor(blank), disabled: busy }, t('Add budget')),
+          !readOnly && h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', onClick: () => setEditor(blank), disabled: busy }, t('Add budget')),
+          onNavigate && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-overview') }, t('Usage')),
           error ? null : refresh),
       !editor && !data.budgets.length ? h(EmptyState, { title: t('No usage budgets configured.') }) : null),
-    h(BackgroundCheckpoints, { data }),
-    data.budgets.map(rule => h(BudgetRow, { key: rule.id, rule, busy: busy || !!editor, save, edit: () => setEditor(rule) })))
+    h(BackgroundCheckpoints, { data, onViewWork }),
+    data.budgets.map(rule => h(BudgetRow, { key: `${rule.id}:${rule.revision}`, rule, busy: busy || !!editor || conflict,
+      save, edit: () => setEditor(rule), readOnly, works, onViewWork })))
 }
 
-export function UsageBudgetSettings({ binding, call }) {
-  return h(Budgets, { key: binding.instanceId, instanceId: binding.instanceId, call })
+export function UsageBudgetSettings({ binding, call, readOnly, works = [], onViewWork, onNavigate }) {
+  return h(Budgets, { key: binding.instanceId, instanceId: binding.instanceId, call, readOnly, works, onViewWork, onNavigate })
 }
