@@ -2897,7 +2897,6 @@ var routerObservationZhTw = {
 
 // src/client/search-board-i18n.js
 var copy2 = {
-  "Main": ["Main", "Main"],
   "Search conversations": ["搜索对话", "搜尋對話"],
   "This search result is no longer available.": ["此搜索结果已不可用。", "此搜尋結果已無法使用。"],
   "The conversation list changed. Search again.": ["对话列表已更新，请重新搜索。", "對話清單已更新，請重新搜尋。"],
@@ -12904,7 +12903,7 @@ function createConversationSearch({ call: call2 = productCall } = {}) {
 var import_react22 = require("react");
 var import_react_dom4 = require("react-dom");
 var dateLabel = (time3) => new Date(time3).toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" });
-var roleLabel = (role) => role === "user" ? t("You") : t("Main");
+var roleLabel = (role) => role === "user" ? t("You") : roleName("main");
 var collectionLabel = (name2) => name2 === "trash" ? t("Trash") : name2 === "archived" ? t("Archived") : "";
 var backLabel = () => t("Back to search results");
 function highlight(text, term) {
@@ -30264,7 +30263,7 @@ var detailStates = [
 ];
 var scopes2 = [["conversation", "Current conversation"], ["project", "Current project"], ["all", "All authorized projects"]];
 function sourceName(value) {
-  if (value === "main") return t("Main");
+  if (value === "main") return roleName(value);
   if (value === "unconfirmed") return t("Not recorded");
   return value;
 }

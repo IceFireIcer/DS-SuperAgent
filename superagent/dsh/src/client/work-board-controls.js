@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
+import { roleName } from './roles.js'
 
 export const boardGroups = [
   ['unassigned', 'Awaiting assignment'], ['running', 'In progress'], ['waiting', 'Waiting'],
@@ -14,7 +15,7 @@ const detailStates = [['stopping', 'Stopping…'], ['stopped', 'Stopped work'], 
 const scopes = [['conversation', 'Current conversation'], ['project', 'Current project'], ['all', 'All authorized projects']]
 
 export function sourceName(value) {
-  if (value === 'main') return t('Main')
+  if (value === 'main') return roleName(value)
   if (value === 'unconfirmed') return t('Not recorded')
   return value
 }

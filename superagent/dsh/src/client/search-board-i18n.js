@@ -1,5 +1,4 @@
 const copy = {
-  'Main': ['Main', 'Main'],
   'Search conversations': ['搜索对话', '搜尋對話'],
   'This search result is no longer available.': ['此搜索结果已不可用。', '此搜尋結果已無法使用。'],
   'The conversation list changed. Search again.': ['对话列表已更新，请重新搜索。', '對話清單已更新，請重新搜尋。'],

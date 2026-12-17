@@ -4,10 +4,11 @@ import { groupName } from './conversation-organization.js'
 import { ChevronLeftIcon, CloseIcon, SearchIcon } from './icons.js'
 import { t } from './i18n.js'
 import { reducedMotion } from './motion.js'
+import { roleName } from './roles.js'
 export { createConversationSearch } from './conversation-search-state.js'
 
 const dateLabel = time => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-const roleLabel = role => role === 'user' ? t('You') : t('Main')
+const roleLabel = role => role === 'user' ? t('You') : roleName('main')
 const collectionLabel = name => name === 'trash' ? t('Trash') : name === 'archived' ? t('Archived') : ''
 const backLabel = () => t('Back to search results')
 
