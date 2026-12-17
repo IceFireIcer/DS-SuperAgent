@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto'
 import { canonicalJson } from './commands.js'
-import { conversationPage, type ConversationQuery, type MainConversationIndex } from './main-navigation.js'
+import type { ConversationObligation } from './conversation-obligations.js'
+import { conversationPage, conversationView, type ConversationQuery, type MainConversationIndex } from './main-navigation.js'
 import { CoreError, identifier } from './model.js'
 import type { AsyncTx } from './storage.js'
 
 type View = 'grouped' | 'project' | 'recent' | 'flat'
 interface Group { id: string; name: string; members: string[]; manual: boolean; collapsed: boolean }
-interface Layout { revision: number; view: View; groups: Group[]; pinned: string[] }
+interface Removed { mainId: string; collection: 'archived' | 'trash'; movedAt: number }
+interface Layout { revision: number; view: View; groups: Group[]; pinned: string[]; removed?: Removed[] }
+type Obligations = (items: MainConversationIndex[]) => Promise<Map<string, ConversationObligation[]>>
 interface Reading { revision: number; unread: boolean; through: number }
 interface Receipt { fingerprint: string; savedRevision: number; groupId?: string }
 type Check = (conversationId: string) => Promise<MainConversationIndex>
@@ -26,10 +29,32 @@ async function layoutIn(tx: AsyncTx, scope: string): Promise<Layout> {
     ?? { revision: 0, view: 'grouped', groups: [group(fallback, '')], pinned: [] }
 }
 
+export async function activeConversations(tx: AsyncTx, scope: string, items: MainConversationIndex[]) {
+  const removed = new Set((await layoutIn(tx, scope)).removed?.map(item => item.mainId))
+  return items.filter(item => !removed.has(item.mainId))
+}
+
 // Compute positions and counts over the authorized snapshot, before slicing a page. Never return the stored ID arrays.
 export async function organizedPage(tx: AsyncTx, scope: string, candidates: MainConversationIndex[], query: ConversationQuery,
-  local: boolean) {
+  local: boolean, obligations: Obligations) {
+  if (query.collection !== undefined && query.collection !== 'archived' && query.collection !== 'trash') throw invalid()
   const layout = await layoutIn(tx, scope)
+  const removed = new Map(layout.removed?.map(item => [item.mainId, item]))
+  const hidden = candidates.filter(item => removed.has(item.mainId))
+  const pending = !query.after && hidden.length ? await obligations(hidden) : new Map<string, ConversationObligation[]>()
+  const collections = { archived: 0, trash: 0 }
+  const attention = []
+  for (const item of hidden) {
+    const { mainId, conversationId } = item
+    const { collection } = removed.get(mainId)!
+    collections[collection]++
+    const reasons = pending.get(mainId)
+    if (reasons?.length) {
+      const { title, titleSource } = await conversationView(tx, item, scope)
+      attention.push({ mainId, conversationId, title, titleSource, collection, reasons })
+    }
+  }
+  const rows = candidates.filter(item => removed.get(item.mainId)?.collection === query.collection)
   const pins = new Map(layout.pinned.map((id, index) => [id, index]))
   const members = new Map<string, { section: number; order: number }>()
   const groups = layout.groups.map(({ members: ids, ...item }, section) => {
@@ -38,12 +63,15 @@ export async function organizedPage(tx: AsyncTx, scope: string, candidates: Main
   })
   const home = (id: string) => members.get(id)?.section ?? groups.length - 1
   for (const { mainId } of candidates) {
+    if (removed.has(mainId)) continue
     const item = groups[home(mainId)]!
     item.count++
     if (!pins.has(mainId)) item.visibleCount++
   }
-  const page = conversationPage(candidates, layout.revision ? `${scope}:${layout.revision}` : scope, query, item => {
+  const revision = layout.revision ? `${scope}:${layout.revision}` : scope
+  const page = conversationPage(rows, query.collection ? `${revision}:${query.collection}` : revision, query, item => {
     const { mainId, conversationId, updatedAt, createdAt } = item
+    if (query.collection) return [0, 0, removed.get(mainId)!.movedAt, conversationId]
     const pin = pins.get(mainId)
     if (pin !== undefined) return [-1, pin, 0, conversationId]
     const section = layout.view === 'grouped' ? home(mainId) : 0
@@ -59,7 +87,7 @@ export async function organizedPage(tx: AsyncTx, scope: string, candidates: Main
       unread: Boolean(read?.unread || lastReplySequence > (read?.through ?? 0)), through: lastReplySequence,
       readingRevision: read?.revision ?? 0, ...(project ? { projectId: project.id, projectName: project.name } : {}) })
   }
-  return { ...page, organization: { revision: layout.revision, view: layout.view, groups, placements } }
+  return { ...page, organization: { revision: layout.revision, view: layout.view, groups, placements, collections, attention } }
 }
 
 const base = ['instanceId', 'scope', 'commandId', 'expectedRevision', 'action']
@@ -67,7 +95,7 @@ const row = ['conversationId', 'mainId']
 const fields = {
   'conversation-group': { create: ['name'], rename: ['groupId', 'name'], collapse: ['groupId', 'collapsed'],
     delete: ['groupId', 'count'], reorder: ['groupId', 'anchorId', 'side'], automatic: ['groupId'] },
-  'conversation-organize': { view: ['view'], pin: row, unpin: row, move: [...row, 'groupId'],
+  'conversation-organize': { view: ['view'], pin: row, unpin: row, archive: row, trash: row, restore: row, move: [...row, 'groupId'],
     position: [...row, 'groupId', 'anchorId', 'anchorConversationId', 'side'] },
   'conversation-reading': { read: [...row, 'through'], unread: [...row, 'through'] },
 }
@@ -156,7 +184,7 @@ async function editGroup(tx: AsyncTx, layout: Layout, command: OrganizationComma
     do {
       const page = await tx.scan<MainConversationIndex>('main-conversation', { limit: 100, ...(after ? { after } : {}) })
       for (const { id, value } of page.items) {
-        if (!target.members.includes(value.mainId)) continue
+        if (!target.members.includes(value.mainId) || layout.removed?.some(item => item.mainId === value.mainId)) continue
         try {
           if ((await check(id)).mainId === value.mainId) visible.add(value.mainId)
         } catch (error) {
@@ -199,7 +227,8 @@ async function editRow(tx: AsyncTx, layout: Layout, command: OrganizationCommand
   if (source !== target) source.members = source.members.filter(id => id !== mainId)
 }
 
-export async function organizeIn(tx: AsyncTx, scope: string, endpoint: OrganizationEndpoint, command: OrganizationCommand, check: Check) {
+export async function organizeIn(tx: AsyncTx, scope: string, endpoint: OrganizationEndpoint, command: OrganizationCommand,
+  check: Check, obligations: Obligations) {
   validate(endpoint, command)
   if (scope !== command.scope) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The conversation belongs to a different account or Host.')
   const { action, mainId, expectedRevision } = command
@@ -226,7 +255,17 @@ export async function organizeIn(tx: AsyncTx, scope: string, endpoint: Organizat
   } else {
     const layout = await layoutIn(tx, scope)
     if (layout.revision !== expectedRevision) return { status: 'conflict', revision: layout.revision }
-    if (action === 'create') {
+    const removed = layout.removed ?? []
+    if (index && removed.some(item => item.mainId === mainId) !== (action === 'restore')) throw unavailable()
+    if (action === 'position' && removed.some(item => item.mainId === command.anchorId)) throw unavailable()
+    if (action === 'archive' || action === 'trash') {
+      const reasons = (await obligations([index!])).get(mainId)
+      if (reasons?.length) return { status: 'blocked', reasons }
+      layout.removed = [...removed, { mainId, collection: action === 'archive' ? 'archived' : 'trash', movedAt: Date.now() }]
+    } else if (action === 'restore') {
+      layout.removed = removed.filter(item => item.mainId !== mainId)
+      homeOf(layout, mainId).collapsed = false
+    } else if (action === 'create') {
       receipt.groupId = `group-${key}`
       layout.groups.splice(-1, 0, group(receipt.groupId, command.name.trim()))
       layout.view = 'grouped'

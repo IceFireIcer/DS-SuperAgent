@@ -2,6 +2,7 @@ import { createElement as h, useId, useLayoutEffect, useRef, useState } from 're
 import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon } from './icons.js'
 import { t } from './i18n.js'
+import { obligationLabel } from './conversation-removed.js'
 
 export function GroupEditor({ group, onSave, onCancel, disabled }) {
   const input = useRef(null)
@@ -25,7 +26,7 @@ export function GroupEditor({ group, onSave, onCancel, disabled }) {
   Array.from(name).length > 80 ? h('span', { role: 'alert' }, t('Use up to 80 characters.')) : null)
 }
 
-export function DeleteGroup({ group, container, cancel, confirm }) {
+export function DeleteGroup({ group, conversation, container, cancel, confirm }) {
   const title = useId()
   const text = useId()
   const dialog = useRef(null)
@@ -41,14 +42,15 @@ export function DeleteGroup({ group, container, cancel, confirm }) {
       event.stopPropagation()
       if (event.key === 'Escape') { event.preventDefault(); cancel() }
     } },
-  h('strong', { id: title }, t('Delete “{name}”?', { name: group.name })),
-  h('p', { id: text }, group.count === 1 ? t('1 conversation will move to Ungrouped. Its work stays attached.')
+  h('strong', { id: title }, conversation ? t('Move “{name}” to Trash?', { name: conversation.name }) : t('Delete “{name}”?', { name: group.name })),
+  h('p', { id: text }, conversation ? t('You can restore this conversation and its history from Trash.')
+    : group.count === 1 ? t('1 conversation will move to Ungrouped. Its work stays attached.')
     : t('{count} conversations will move to Ungrouped. Their work stays attached.', { count: group.count })),
   h('div', null, h('button', { className: 'bt-soft', type: 'button', onClick: cancel }, t('Cancel')),
-    h('button', { className: 'bt-soft bt-danger', type: 'button', onClick: confirm }, t('Delete conversation group')))), container)
+    h('button', { className: 'bt-soft bt-danger', type: 'button', onClick: confirm }, conversation ? t('Move to Trash') : t('Delete conversation group')))), container)
 }
 
-export function useOrganizationActions(organization, items, onOrganize, root) {
+export function useOrganizationActions(organization, items, onOrganize, root, onInspect) {
   const [pending, setPending] = useState(false)
   const [review, setReview] = useState(null)
   const [edit, setEdit] = useState(null)
@@ -80,11 +82,12 @@ export function useOrganizationActions(organization, items, onOrganize, root) {
     setEdit(null)
   }
   const cancelDelete = () => {
-    focus.current = { node: deleting.node, key: deleting.group.id }
+    focus.current = { node: deleting.node, key: deleting.conversation?.mainId ?? deleting.group.id }
     setDeleting(null)
   }
-  const run = async intent => {
+  const run = async ({ endpoint, command, restore, label }) => {
     if (lock.current) return
+    const intent = { endpoint, command, restore, label }
     lock.current = true
     setPending(true)
     setReview(null)
@@ -92,6 +95,7 @@ export function useOrganizationActions(organization, items, onOrganize, root) {
       const result = await onOrganize(intent.endpoint, intent.command)
       if (!result) return
       if (result.status === 'conflict') { setReview({ ...intent, conflict: true }); return }
+      if (result.status === 'blocked') { setReview({ ...intent, reasons: result.reasons }); return }
       setEdit(null)
       focus.current = result.groupId ? { key: result.groupId } : intent.restore
     } catch (error) {
@@ -106,8 +110,13 @@ export function useOrganizationActions(organization, items, onOrganize, root) {
   const groupChange = (...args) => change('conversation-group', ...args)
   const saveEdit = payload => groupChange(payload, { key: payload.groupId }, payload.name, edit.revision)
   const confirmDelete = () => {
-    const { group, revision } = deleting
+    const { group, revision, conversation } = deleting
     setDeleting(null)
+    if (conversation) {
+      const { mainId, conversationId } = conversation
+      change('conversation-organize', { action: 'trash', mainId, conversationId }, { key: mainId }, t('Move to Trash'), revision)
+      return
+    }
     groupChange({ action: 'delete', groupId: group.id, count: group.count }, { key: 'ungrouped' },
       t('Delete “{name}”?', { name: group.name }), revision)
   }
@@ -126,7 +135,7 @@ export function useOrganizationActions(organization, items, onOrganize, root) {
       command.expectedRevision = current.readingRevision
       command.through = current.through
     }
-    void run({ ...review, command, conflict: false })
+    void run({ ...review, command })
   }
   const dismiss = () => {
     focus.current = edit ? { node: root.current.querySelector('.bt-conversation-edit input') } : review.restore
@@ -135,10 +144,13 @@ export function useOrganizationActions(organization, items, onOrganize, root) {
   }
   const feedbackView = review ? h('div', { className: 'bt-conversation-review', role: 'alert',
     onKeyDown: event => { if (event.key === 'Escape') { event.stopPropagation(); dismiss() } } },
-  h('span', null, review.conflict ? t('Conversations changed. Review the latest list before applying “{action}”.', { action: review.label }) : review.error),
+  h('span', null, review.reasons ? t('Resolve these items first.')
+    : review.conflict ? t('Conversations changed. Review the latest list before applying “{action}”.', { action: review.label }) : review.error),
+  review.reasons?.map((reason, index) => h('button', { type: 'button', key: index, className: 'bt-obligation-link',
+    onClick: () => { dismiss(); onInspect(review.command.conversationId, reason) } }, obligationLabel(reason))),
   h('div', null, h('button', { type: 'button', className: 'bt-soft', ref: feedback, onClick: retry }, review.conflict ? t('Review and apply') : t('Retry')),
     h('button', { type: 'button', className: 'bt-soft', onClick: dismiss }, t('Cancel')))) : null
-  const dialog = deleting ? h(DeleteGroup, { group: deleting.group, container: deleting.container, cancel: cancelDelete, confirm: confirmDelete }) : null
+  const dialog = deleting ? h(DeleteGroup, { ...deleting, cancel: cancelDelete, confirm: confirmDelete }) : null
   return { pending, blocked: Boolean(pending || review || deleting), edit, editGroup, saveEdit, cancelEdit, setDeleting,
     feedbackView, dialog, change, groupChange }
 }

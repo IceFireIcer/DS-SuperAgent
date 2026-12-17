@@ -1,7 +1,7 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, DotsIcon,
+import { ArchiveIcon, ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, DotsIcon,
   FolderIcon, PencilIcon, PinIcon, PlusIcon, TrashIcon, UnreadIcon } from './icons.js'
 import { GroupEditor, useOrganizationActions } from './conversation-group.js'
 import { t } from './i18n.js'
@@ -9,6 +9,7 @@ import { conversationSections, groupName, groupPosition, rowIdentity, rowPositio
 export { updateConversation, selectionKey, mergeConversationPage, readConversationList } from './conversation-organization.js'
 import { ConversationActions, CONVERSATION_ACTIONS_CSS } from './conversation-actions.js'
 import { ConversationForkAction } from './conversation-fork.js'
+import { ArchiveNotice, RemovedAttention, RemovedConversations, REMOVED_CSS } from './conversation-removed.js'
 
 export function conversationTitle(item) {
   const legacy = !item?.titleSource && ['Main conversation', 'New conversation'].includes(item?.title)
@@ -64,7 +65,8 @@ function RenameField({ item, onCancel, onSave }) {
   error ? h('span', { id: feedback, role: 'alert' }, error) : null)
 }
 
-export function ConversationNav({ wide, items, selected, onSelect, onRename, onMore, organization, onOrganize, access, onFork, extraActions }) {
+export function ConversationNav({ wide, items, selected, onSelect, onRename, onMore, organization, onOrganize, access, onFork, extraActions,
+  archiveUndo, dismissUndo, onInspect }) {
   const id = useId()
   const root = useRef(null)
   const [loading, setLoading] = useState(false)
@@ -73,7 +75,7 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
   const [drop, setDrop] = useState(null)
   const drag = useRef(null)
   const restore = useRef(null)
-  const controls = useOrganizationActions(organization, items, onOrganize, root)
+  const controls = useOrganizationActions(organization, items, onOrganize, root, onInspect)
   const managed = Boolean(organization && onOrganize)
   const writable = managed && Boolean(onRename)
   const busy = Boolean(controls.blocked || controls.edit || editing || loading)
@@ -204,6 +206,19 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
   }
   const actions = shownPlace ? menuActions() : []
   const rowMenu = shownPlace && active && !target.moving && (access || onFork)
+  const onRestore = item => controls.change('conversation-organize', { ...rowIdentity(item), action: 'restore' },
+    { key: item.mainId }, t('Restore'))
+  const removal = writable && active?.placement && !target.moving ? [
+    h('button', { key: 'archive', type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => {
+      close()
+      controls.change('conversation-organize', { ...rowIdentity(active), action: 'archive' }, { key: 'view' }, t('Archive'), target.revision)
+    } }, h(ArchiveIcon), t('Archive')),
+    h('button', { key: 'trash', type: 'button', role: 'menuitem', className: 'bt-danger', tabIndex: -1, onClick: () => {
+      controls.setDeleting({ conversation: { ...rowIdentity(active), name: conversationTitle(active) },
+        node: button.current, container: target.container, revision: target.revision })
+      close()
+    } }, h(TrashIcon), t('Move to Trash')),
+  ] : null
   const buttons = actions.map(action => h('button', { type: 'button', key: action.id, role: 'menuitem', tabIndex: -1,
     disabled: action.disabled, className: action.danger ? 'bt-danger' : undefined, 'aria-haspopup': action.submenu ? 'menu' : undefined,
     onClick: () => {
@@ -224,8 +239,8 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
       else if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); close() }
       else focusMenuItem(event, menu.current)
     },
-  }, rowMenu ? h(ConversationActions, { key: active.mainId, item: active, access, open: isOpen, close }, buttons,
-    onFork ? h(ConversationForkAction, { item: active, onFork, close }) : null) : buttons), target.container) : null
+  }, rowMenu ? h(ConversationActions, { key: active.mainId, item: active, access, open: isOpen, close, removal }, buttons,
+    onFork ? h(ConversationForkAction, { item: active, onFork, close }) : null) : [buttons, removal]), target.container) : null
 
   const dragProps = (entry, section) => {
     if (!writable || busy || !(organization.view === 'grouped' || section.id === 'pinned')) return {}
@@ -308,6 +323,8 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
         'aria-label': t('New conversation group'), title: t('New conversation group'), disabled: busy,
         onClick: event => controls.editGroup(null, event.currentTarget) }, h(PlusIcon)) : null),
     controls.feedbackView,
+    writable && archiveUndo ? h(ArchiveNotice, { undo: archiveUndo, onDismiss: dismissUndo, onRestore, busy }) : null,
+    writable ? h(RemovedAttention, { items: organization.attention, title: conversationTitle, onRestore, busy }) : null,
     controls.edit && !controls.edit.group ? groupEditor() : null,
     sections.map(section => h('div', { key: section.id, className: 'bt-conversation-section' }, sectionHeader(section),
       section.group?.collapsed ? null : section.items.map(item => renderRow(item, section)))),
@@ -316,10 +333,11 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
         setLoading(true)
         try { await onMore() } finally { setLoading(false) }
       } }, t('Load more')) : null,
+    writable && access ? h(RemovedConversations, { organization, access, title: conversationTitle, onRestore, busy }) : null,
     popup, controls.dialog)
 }
 
-export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}
+export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}
 .bt-conversation-nav{display:flex;flex-direction:column;min-width:0;gap:4px;padding:4px;box-sizing:border-box}
 .bt-conversation-heading{padding:4px 8px;color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:600;line-height:18px}
 .bt-conversation-item{min-width:0}

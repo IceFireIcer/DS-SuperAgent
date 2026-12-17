@@ -35,7 +35,7 @@ export async function readConversationList(instanceId, previous, isCurrent) {
   items = withPlacements(items, organization)
   const loaded = previous.conversationScope === scope ? previous.conversations.length : 0
   // Keep the selection, loaded pages and the row being moved through a refresh.
-  while (cursor && (items.length < loaded || !items.some(item => item.conversationId === selected)
+  while (cursor && (items.length < loaded || !previous.removingSelection && !items.some(item => item.conversationId === selected)
     || previous.keepMainId && !items.some(item => item.mainId === previous.keepMainId))) {
     const page = await productCall('main-conversations', { instanceId, after: cursor })
     if (!isCurrent() || scope !== page.scope || cursor === page.cursor) return null
@@ -43,16 +43,22 @@ export async function readConversationList(instanceId, previous, isCurrent) {
     items = mergeConversationPage(items, withPlacements(page.items, page.organization))
     cursor = page.cursor
   }
-  const conversationId = items.some(item => item.conversationId === selected) ? selected : 'main'
+  const previousIndex = previous.conversations.findIndex(item => item.conversationId === selected)
+  const available = new Set(items.map(item => item.conversationId))
+  const next = previousIndex < 0 ? null : previous.conversations.slice(previousIndex + 1)
+    .find(item => available.has(item.conversationId))
+  const conversationId = available.has(selected) ? selected : next?.conversationId
+    ?? items[Math.max(0, Math.min(previousIndex, items.length - 1))]?.conversationId ?? (organization ? null : 'main')
   return { conversations: items, conversationId, conversationScope: scope, conversationCursor: cursor, conversationsLoaded: true,
-    organization: organization ? { view: organization.view, groups: organization.groups, revision: organization.revision } : null }
+    organization: organization ? { view: organization.view, groups: organization.groups, revision: organization.revision,
+      collections: organization.collections, attention: organization.attention } : null }
 }
 
-export function conversationOrganizer({ view, epoch, active, revoke }) {
+export function conversationOrganizer({ view, epoch, active, revoke, switchSelection }) {
   let nextPoll = 0
   let flight = 0
   let writing = 0
-  const sync = async (keepMainId, more = false) => {
+  const sync = async (keepMainId, more = false, saved) => {
     const state = view.getSnapshot()
     const { binding, conversationScope, conversationCursor, organization } = state
     const session = epoch()
@@ -72,11 +78,18 @@ export function conversationOrganizer({ view, epoch, active, revoke }) {
           }
         } catch (error) { if (error.code !== 'INVALID_INPUT' || !current()) throw error }
       }
-      const result = await readConversationList(binding.instanceId, { ...state, keepMainId }, current)
+      const removingSelection = saved?.conversationId === state.conversationId && ['archive', 'trash'].includes(saved?.action)
+      const result = await readConversationList(binding.instanceId, { ...state, keepMainId, removingSelection }, current)
       if (!current() || !result || result.conversationScope !== conversationScope) return
+      if (saved?.action === 'archive') {
+        result.archiveUndo = { ...rowIdentity(saved), scope: conversationScope }
+      } else if (saved?.action === 'restore') {
+        if (state.archiveUndo?.mainId === saved.mainId) result.archiveUndo = null
+        if (result.conversations.some(item => item.mainId === saved.mainId)) result.conversationId = saved.conversationId
+      }
       if (result.conversationId !== state.conversationId) {
-        view.set(snapshot => ({ ...snapshot, conversationsLoaded: false }))
-        return
+        switchSelection(result)
+        return true
       }
       view.set(snapshot => {
         const previous = new Map(snapshot.conversations.map(item => [item.mainId, item]))
@@ -102,8 +115,10 @@ export function conversationOrganizer({ view, epoch, active, revoke }) {
     try {
       const receipt = await productCall(endpoint, { instanceId: binding.instanceId, scope: conversationScope, ...command })
       if (!current()) return null
-      const applied = await sync(command.mainId)
-      if (!current()) return null
+      if (receipt.status === 'blocked') return receipt
+      const removing = command.action === 'archive' || command.action === 'trash'
+      const applied = await sync(removing ? undefined : command.mainId, false, receipt.status === 'saved' ? command : null)
+      if (!applied && !current()) return null
       if (!applied) throw new Error(t('Refresh the conversation list and try again.'))
       return receipt
     } catch (error) {

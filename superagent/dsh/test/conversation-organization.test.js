@@ -36,7 +36,7 @@ test('one menu for keyboard, pointer and More moves the intended row and restore
   const trigger = key(ui, 'main-second')
   const more = ui.findButton('More actions for Spec')
   const expected = ['Rename', 'Pin', 'Move to group', 'Mark as read', 'Move down',
-    'Branch from last complete turn', 'Export as Markdown', 'Export as JSON', 'Copy conversation ID']
+    'Branch from last complete turn', 'Export as Markdown', 'Export as JSON', 'Copy conversation ID', 'Archive', 'Move to Trash']
   for (const show of [() => ui.click(more), () => ui.act(async () => trigger.dispatchEvent(
     new ui.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 15, clientY: 125 }))),
   () => ui.act(async () => trigger.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true })))]) {
@@ -52,6 +52,60 @@ test('one menu for keyboard, pointer and More moves the intended row and restore
   focused(ui, key(ui, 'main-second'))
   assert.ok(key(ui, 'beta').closest('.bt-conversation-section').contains(key(ui, 'main-second')))
   assert.equal(key(ui, 'main-main').getAttribute('aria-current'), 'page')
+})
+
+test('archiving the selected Main selects its neighbor, supports undo and restores the last row from Trash', async t => {
+  const data = list()
+  data.items = data.items.slice(0, 2)
+  const collections = { archived: [], trash: [] }
+  const changes = []
+  const ui = await mount(t, data, {
+    'main-conversations': ({ collection }) => ({ ...data, items: collection ? collections[collection] : data.items }),
+    'conversation-organize': ({ action, mainId }) => {
+      changes.push(action)
+      const source = action === 'restore' ? Object.values(collections).find(rows => rows.some(item => item.mainId === mainId)) : data.items
+      const index = source.findIndex(item => item.mainId === mainId)
+      assert.ok(index >= 0)
+      const [item] = source.splice(index, 1)
+      if (action === 'restore') data.items.push(item)
+      else collections[action === 'archive' ? 'archived' : 'trash'].push(item)
+      data.organization.collections = { archived: collections.archived.length, trash: collections.trash.length }
+      return { status: 'saved', savedRevision: ++data.organization.revision }
+    },
+  })
+  await open(ui, 'main-main')
+  await act(ui, 'Archive')
+  assert.equal(key(ui, 'main-main'), null)
+  assert.equal(key(ui, 'main-second').getAttribute('aria-current'), 'page')
+  await ui.click(ui.findButton('Undo', nav(ui)))
+  assert.equal(key(ui, 'main-main').getAttribute('aria-current'), 'page')
+  await open(ui, 'main-second')
+  await act(ui, 'Archive')
+  await open(ui, 'main-main')
+  await act(ui, 'Move to Trash')
+  const dialog = ui.document.querySelector('.bt-conversation-confirm')
+  assert.match(dialog.textContent, /Release notes/u)
+  assert.deepEqual(changes, ['archive', 'restore', 'archive'])
+  await ui.click(ui.findButton('Move to Trash', dialog))
+  assert.equal(ui.document.querySelector('.bt-empty-conversations')?.textContent, 'No active conversationsNew conversation')
+  const trash = [...nav(ui).querySelectorAll('.bt-removed-section button')].find(node => node.textContent.includes('Trash'))
+  await ui.click(trash)
+  await ui.click(ui.findButton('Restore “Release notes”', nav(ui)))
+  assert.equal(key(ui, 'main-main').getAttribute('aria-current'), 'page')
+  assert.deepEqual(changes, ['archive', 'restore', 'archive', 'trash', 'restore'])
+})
+
+test('a blocked archive links to the intended conversation and work without showing an undo receipt', async t => {
+  const ui = await mount(t, list(), { 'conversation-organize': () => ({ status: 'blocked',
+    reasons: [{ kind: 'question', title: 'Release date', workItemId: 'review' }] }) })
+  await open(ui, 'main-second')
+  await act(ui, 'Archive')
+  assert.equal(nav(ui).querySelector('.bt-archive-notice'), null)
+  const link = nav(ui).querySelector('.bt-obligation-link')
+  assert.match(link.textContent, /Release date/u)
+  await ui.click(link)
+  assert.equal(key(ui, 'main-second').getAttribute('aria-current'), 'page')
+  assert.ok(ui.requests.some(item => item.endpoint === 'work-board' && item.payload.conversationId === 'second'))
 })
 
 test('a stale reorder refreshes the list and retains its anchor through review and a lost receipt', async t => {

@@ -186,7 +186,8 @@ test('additional row actions keep their insertion order and receive the exact ro
     ] })
   const row = ui.document.querySelectorAll('.bt-conversation-row')[1]
   const moreButton = row.closest('.bt-conversation-tools').querySelector('.bt-conversation-more')
-  const expected = ['Rename', 'Pin', 'Move to group', 'Mark as unread', 'Move up', 'Create branch', 'Copy conversation ID']
+  const expected = ['Rename', 'Pin', 'Move to group', 'Mark as unread', 'Move up', 'Create branch', 'Copy conversation ID',
+    'Archive', 'Move to Trash']
   const open = async method => act(async () => {
     if (method === 'more') moreButton.click()
     else if (method === 'pointer') row.dispatchEvent(new ui.window.MouseEvent('contextmenu', {

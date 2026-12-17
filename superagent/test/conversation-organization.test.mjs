@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createProductHost } from '../dist/index.js'
 import { organizeIn } from '../dist/conversation-organization.js'
+import { conversationObligations } from '../dist/conversation-obligations.js'
+import { mainPrefix, messageKey } from '../dist/main-conversation.js'
 import { CoreError } from '../dist/model.js'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
 
@@ -14,12 +16,12 @@ const identity = ({ mainId, conversationId }) => ({ mainId, conversationId })
 const position = (item, groupId, anchor, side) => ({ action: 'position', ...identity(item), groupId,
   anchorId: anchor.mainId, anchorConversationId: anchor.conversationId, side })
 const ids = page => page.items.map(item => item.mainId)
-async function fixture(t) {
+async function fixture(t, respond = function* () { yield* textResponse('Recorded.') }) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'conversation-organization-'))
   const workspaceRoot = join(root, 'project')
   await mkdir(workspaceRoot)
   await mkdir(join(root, 'state'))
-  const native = await nativeContext(join(root, 'sessions'), function* () { yield* textResponse('Recorded.') })
+  const native = await nativeContext(join(root, 'sessions'), respond)
   const config = { databasePath: join(root, 'state', 'navigation.sqlite'), workspaceRoot, instanceId,
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
   let host
@@ -49,6 +51,138 @@ async function fixture(t) {
   const send = (item, text, options) => call('send', { conversationId: item.conversationId, commandId: randomUUID(), text, ...options })
   return { main, call, list, scope, group, organize, restart, send, create: () => call('main-conversation-create') }
 }
+
+test('archive and trash survive Host restart and native discovery, including the last and default Main', async t => {
+  const { main, call, create, group, list, organize, restart, send } = await fixture(t)
+  const other = await create()
+  await send(main, 'Original text')
+  await send(other, 'Original text')
+  const history = await call('history', { conversationId: 'main' })
+  const { groupId } = await group({ action: 'create', name: 'Notes' })
+  for (const item of [main, other]) await organize({ action: 'move', groupId, ...identity(item) })
+  await organize({ action: 'pin', ...identity(main) })
+  await organize({ action: 'archive', ...identity(main) })
+  assert.deepEqual(ids(await list()), [other.mainId])
+  assert.equal((await list()).organization.groups[0].count, 1)
+  await organize({ action: 'trash', ...identity(other) })
+  await restart()
+  assert.deepEqual(ids(await call('main-sessions')), [])
+  assert.deepEqual(ids(await list()), [])
+  assert.deepEqual((await list()).organization.collections, { archived: 1, trash: 1 })
+  assert.deepEqual(ids(await list({ collection: 'archived' })), [main.mainId])
+  assert.deepEqual(ids(await list({ collection: 'trash' })), [other.mainId])
+  await assert.rejects(list({ collection: 'all' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(organize({ action: 'move', groupId: 'ungrouped', ...identity(main) }), { code: 'NOT_FOUND' })
+  await organize({ action: 'restore', ...identity(main) })
+  const [placement] = (await list()).organization.placements
+  assert.equal(placement.groupId, groupId)
+  assert.equal(placement.pinned, true)
+  await group({ action: 'delete', groupId, count: 1 })
+  await organize({ action: 'restore', ...identity(other) })
+  await restart()
+  assert.deepEqual(ids(await list()), [main.mainId, other.mainId])
+  assert.ok((await list()).organization.placements.every(entry => entry.groupId === 'ungrouped'))
+  assert.deepEqual((await call('history', { conversationId: 'main' })).messages, history.messages)
+  assert.deepEqual(ids(await list({ collection: 'trash' })), [])
+})
+
+test('a turn accepted after the list read blocks the move, including an input queued behind it', async t => {
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const { main, create, call, list, scope, send } = await fixture(t, async function* () {
+    started.resolve()
+    await gate.promise
+    yield* textResponse('Saved.')
+  })
+  const other = await create()
+  const request = { action: 'trash', ...identity(main), scope, commandId: 'after-check', expectedRevision: 0 }
+  const first = send(main, 'Before move')
+  try {
+    await started.promise
+    const second = await send(main, 'Second', { waitFor: 'accepted' })
+    assert.ok(second.commandId)
+    const blocked = await call('conversation-organize', request)
+    assert.equal(blocked.status, 'blocked')
+    assert.deepEqual(blocked.reasons.map(entry => entry.kind).sort(), ['input', 'turn'])
+    const current = await list()
+    assert.equal(current.organization.revision, 0)
+    assert.deepEqual(new Set(ids(current)), new Set([main.mainId, other.mainId]))
+  } finally { gate.resolve(); await first }
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const result = await call('conversation-organize', request)
+    if (result.status === 'saved') {
+      assert.deepEqual(await call('conversation-organize', request), result)
+      assert.deepEqual(ids(await list()), [other.mainId])
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.fail('Queued input did not finish')
+})
+
+test('a turn accepted on an archived Main surfaces its identity until the conversation is restored', async t => {
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const { main, list, organize, send } = await fixture(t, async function* () {
+    started.resolve()
+    await gate.promise
+    yield* textResponse('Finished.')
+  })
+  await organize({ action: 'archive', ...identity(main) })
+  assert.deepEqual((await list()).organization.attention, [])
+  const turn = send(main, 'Follow up from another client')
+  try {
+    await started.promise
+    const page = await list()
+    assert.deepEqual(ids(page), [])
+    const [notice] = page.organization.attention
+    assert.deepEqual(identity(notice), identity(main))
+    assert.equal(notice.collection, 'archived')
+    assert.ok(notice.reasons.some(reason => reason.kind === 'turn'))
+    await organize({ action: 'restore', ...identity(notice) })
+    const active = await list()
+    assert.deepEqual(ids(active), [main.mainId])
+    assert.deepEqual(active.organization.attention, [])
+  } finally { gate.resolve(); await turn }
+})
+
+test('a hidden conversation reports new obligations without returning unrelated work or old delivery targets', async () => {
+  const mainId = 'owner'
+  const conversationId = 'session:one'
+  const item = { mainId, conversationId }
+  const active = { key: 'queued', userSequence: 1, status: 'queued' }
+  const key = JSON.stringify(['main-active-command', messageKey(1), active.key])
+  const records = {
+    'main-active-command': { [key]: active, [mainPrefix(conversationId) + key]: active },
+    'work-brief': { brief: { instanceId, id: 'brief', mainId, goal: 'My task' },
+      other: { instanceId, id: 'other', mainId: 'other', goal: 'Private' } },
+    'work-split': { brief: { workBriefId: 'brief', itemIds: ['child'] } },
+    'work-item': { child: { id: 'child', workBriefId: 'brief', goal: 'My task' } },
+    'work-receipt': { child: { status: 'accepted', ticketId: 'ticket', workItemId: 'child', workBriefId: 'brief' } },
+    'work-item-ticket': { child: { ticketId: 'ticket', workItemId: 'child', workBriefId: 'brief' } },
+    'work-ticket': { ticket: { ticketId: 'ticket', workItemId: 'child', workBriefId: 'brief' } },
+    ticket: { ticket: { id: 'ticket', instanceId, state: 'open', directionVersion: 2, constraint: { kind: 'waiting-human' } } },
+    'main-source-handoff': { handoff: { id: 'handoff', mainId, instanceId, state: 'pending' } },
+  }
+  const tx = { instanceId, async get(kind, id) { return records[kind]?.[id] },
+    async scan(kind, { after = '' }) {
+      const all = Object.entries(records[kind] ?? {}).filter(([id]) => id > after).sort(([a], [b]) => a < b ? -1 : 1)
+      const items = all.slice(0, 1).map(([id, value]) => ({ id, value }))
+      return { items, cursor: all.length > 1 ? items[0].id : undefined }
+    } }
+  const old = { instanceId, ticketId: 'ticket', directionVersion: 1, state: 'pending' }
+  const delivery = { ...old, directionVersion: 2, reportId: 'ready', purpose: 'result' }
+  const reasons = async () => (await conversationObligations(tx, [item], { list: async () => [old, delivery] }, async () => undefined)).get(mainId)
+  assert.deepEqual((await reasons()).map(reason => reason.kind), ['input', 'question', 'delivery', 'source'])
+  records['main-active-command'] = { [key]: active }
+  records['main-source-handoff'].handoff.state = 'discarded'
+  delete records.ticket.ticket.constraint
+  delivery.state = 'unknown'
+  assert.deepEqual((await reasons()).map(reason => reason.kind), ['work', 'external'])
+  records.intent = { ticket: { state: 'ready', reason: 'ready-report' } }
+  delivery.state = 'sent'
+  assert.deepEqual(await reasons(), [])
+})
 
 test('group ownership, independent pins, collapse, delete count and order survive restart and activity', async t => {
   const { main, call, create, group, list, organize, restart, send, scope } = await fixture(t)

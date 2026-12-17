@@ -4,15 +4,16 @@ import { reducedMotion, SPRING_SHAPE, spring, useLinger, useViewport, viewBottom
 const MENU_EXIT_MS = 120
 
 export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 240, align = 'end', point = null } = {}) {
-  const [isOpen, setOpen] = useState(false)
+  const [trigger, setTrigger] = useState(null)
+  const isOpen = Boolean(trigger)
   const [place, setPlace] = useState(null)
   const [kept, leaving] = useLinger(isOpen && place, MENU_EXIT_MS)
   const shownPlace = reducedMotion() || document.body?.dataset.btMotion === 'quiet' ? isOpen && place : kept
   const button = useRef(null)
   const menu = useRef(null)
   const tick = useViewport()
-  const open = () => { setPlace(null); setOpen(true) }
-  const close = () => { setOpen(false); button.current?.focus() }
+  const open = () => setTrigger(button.current)
+  const close = () => { setTrigger(null); button.current?.focus() }
   const anchor = () => {
     if (!button.current) return
     const rect = point ?? button.current.getBoundingClientRect()
@@ -29,15 +30,15 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
       ? { left, width, top: rect.bottom + 4, maxHeight: Math.max(0, below - 8), '--bt-origin': `top ${horizontalOrigin}` }
       : { left, width, bottom: window.innerHeight - rect.top + 4, maxHeight: Math.max(0, above - 8), '--bt-origin': `bottom ${horizontalOrigin}` })
   }
-  useLayoutEffect(() => { if (isOpen) anchor() }, [isOpen, compact, tick, point])
-  useEffect(() => { if (dismiss) setOpen(false) }, [dismiss])
+  useLayoutEffect(() => { if (isOpen) anchor() }, [trigger, compact, tick, point])
+  useEffect(() => { if (dismiss) setTrigger(null) }, [dismiss])
   useEffect(() => {
     if (!isOpen) return undefined
     const outside = event => {
       if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return
       const active = document.activeElement
       if (active === document.body || menu.current?.contains(active)) close()
-      else setOpen(false)
+      else setTrigger(null)
     }
     const scroll = event => { if (!menu.current?.contains(event.target)) anchor() }
     window.addEventListener('click', outside)

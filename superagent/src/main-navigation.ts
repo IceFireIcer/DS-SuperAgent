@@ -17,7 +17,7 @@ export interface MainConversationIndex {
   projectId?: string
 }
 
-export interface ConversationQuery { instanceId: string; after?: string; limit?: number }
+export interface ConversationQuery { instanceId: string; after?: string; limit?: number; collection?: 'archived' | 'trash' }
 
 export interface RenameConversation {
   instanceId: string

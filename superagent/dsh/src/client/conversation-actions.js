@@ -6,16 +6,17 @@ import { t } from './i18n.js'
 
 const menuItem = { type: 'button', role: 'menuitem', tabIndex: -1 }
 
-export function ConversationActions({ item, access, open, close, children }) {
-  if (!access) return children
-  return h(ReadableActions, { item, access, open, close }, children)
+export function ConversationActions({ item, access, open, close, children, removal }) {
+  if (!access) return h(Fragment, null, children, removal)
+  return h(ReadableActions, { item, access, open, close, removal }, children)
 }
 
-function ReadableActions({ item, access, open, close, children }) {
+function ReadableActions({ item, access, open, close, children, removal }) {
   const { instanceId, scope, remote, offerDownload, onRevoked } = access
   const { conversationId, mainId } = item
   const target = { instanceId, scope, conversationId, mainId }
   const directory = !remote && window.dsSuperagentApp?.conversationDirectory
+  const directoryButton = useRef(null)
   const [reachable, setReachable] = useState(null)
   const [feedback, setFeedback] = useState('')
   const [exporting, setExporting] = useState(false)
@@ -27,15 +28,13 @@ function ReadableActions({ item, access, open, close, children }) {
 
   useLayoutEffect(() => {
     if (!open) return
-    let current = true
+    const probe = new AbortController()
     setFeedback('')
     setReachable(null)
     setExporting(false)
-    if (directory) {
-      directory(target, false).then(ok => { if (current) setReachable(ok) }, () => { if (current) setReachable(false) })
-    }
+    if (directory) void checkDirectory(false, probe.signal)
     return () => {
-      current = false
+      probe.abort()
       operation.current?.abort()
       operation.current = null
       retry.current = null
@@ -50,6 +49,29 @@ function ReadableActions({ item, access, open, close, children }) {
     }
   }, [exporting])
 
+  async function checkDirectory(launch, signal) {
+    try {
+      const available = await directory(target, launch)
+      if (signal.aborted) return
+      if (available === true) {
+        if (launch) close()
+        else setReachable(true)
+        return
+      }
+    } catch (error) {
+      if (signal.aborted || error && onRevoked(error)) return
+    }
+    if (directoryButton.current === document.activeElement) markdown.current?.focus()
+    setReachable(false)
+    // Desktop IPC exposes only a boolean. Check visibility on the same local connection.
+    try {
+      if ((await window.dsSuperagentApp?.productClient?.status())?.connected) return
+      await readExportPage(productCall, target, 'identity', undefined, signal)
+    } catch (error) {
+      if (!signal.aborted && error) onRevoked(error)
+    }
+  }
+
   const run = async action => {
     if (operation.current || !open) return
     const controller = new AbortController()
@@ -58,9 +80,7 @@ function ReadableActions({ item, access, open, close, children }) {
     setFeedback('')
     try {
       if (action === 'directory') {
-        const opened = await directory(target, true)
-        if (!signal.aborted && opened) close()
-        else if (!signal.aborted) setReachable(false)
+        await checkDirectory(true, signal)
       } else if (action === 'copy') {
         const identity = await readExportPage(productCall, target, 'identity', undefined, signal)
         signal.throwIfAborted()
@@ -74,8 +94,7 @@ function ReadableActions({ item, access, open, close, children }) {
       }
     } catch (error) {
       if (signal.aborted || onRevoked(error)) return
-      if (action === 'directory') setReachable(false)
-      else setFeedback(action === 'copy' ? t('Copy failed') : t('Export failed. Try again.'))
+      setFeedback(action === 'copy' ? t('Copy failed') : t('Export failed. Try again.'))
     } finally {
       if (operation.current === controller) {
         operation.current = null
@@ -96,11 +115,11 @@ function ReadableActions({ item, access, open, close, children }) {
     : !directory ? t('Open directories in the desktop app.')
       : reachable === false ? t('Unavailable work directory') : null
   return h(Fragment, null, children,
-    reachable ? h('button', { ...menuItem, onClick: () => run('directory') }, h(FolderIcon), t('Open work directory')) : null,
+    reachable ? h('button', { ...menuItem, ref: directoryButton, onClick: () => run('directory') }, h(FolderIcon), t('Open work directory')) : null,
     h('button', { ...menuItem, ref: markdown, onClick: () => run('md') }, h(DownloadIcon), t('Export as Markdown')),
     h('button', { ...menuItem, ref: json, onClick: () => run('json') }, h(DownloadIcon), t('Export as JSON')),
     h('button', { ...menuItem, onClick: () => run('copy') }, h(CopyIcon), t('Copy conversation ID')),
-    h('div', { className: 'bt-conversation-note', role: 'status' }, feedback || notice))
+    h('div', { className: 'bt-conversation-note', role: 'status' }, feedback || notice), removal)
 }
 
 export const CONVERSATION_ACTIONS_CSS = `
