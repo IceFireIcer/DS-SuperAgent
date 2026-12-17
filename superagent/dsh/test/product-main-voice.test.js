@@ -10,6 +10,7 @@ function voiceFixture() {
   const extensions = window => {
     window.SpeechRecognition = class {
       start() { recognitions.push(this) }
+      stop() { this.onend() }
       abort() { this.aborted = true }
       speak(text) {
         this.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal: true })] })
@@ -21,12 +22,199 @@ function voiceFixture() {
   return { recognitions, spoken, extensions, stoppedReading: () => stoppedReading }
 }
 
-const voiceDirectory = () => ({ directories: [], default: { environmentId: 'local-fixture', root: '/fixture' } })
+const voiceDirectory = { id: 'local-fixture', root: 'D:/Fixture', title: 'Fixture' }
+const voiceEnvironment = { ...voiceDirectory, kind: 'local', target: 'local-only', permissions: ['read', 'write'], online: true }
+const voiceHost = {
+  'main-conversations': () => ({ items: ['main', 'second'].map(conversationId => ({ conversationId, title: 'Same title' })) }),
+  'directory-options': () => ({ directories: [voiceDirectory], default: { environmentId: voiceDirectory.id, root: voiceDirectory.root } }),
+  'execution-options': () => ({ policy: { defaultTarget: 'local', requiredPermissions: ['read'] }, environments: [voiceEnvironment] }),
+}
+const voiceHistory = (conversationId, messages = []) => ({ instanceId: 'fixture', conversationId, mainId: `logical-${conversationId}`,
+  inputScope: `scope-${conversationId}`,
+  mainSessionId: `session-${conversationId}`, messages, works: [], health: { state: 'ready' } })
 
 async function waitForRefresh(act, ready) {
   const deadline = Date.now() + 3_000
   while (!ready() && Date.now() < deadline) await act(async () => delay(30))
 }
+
+test('dictation replaces the selection without sending and releases recognition on a switch or hide', async context => {
+  const { recognitions, extensions } = voiceFixture()
+  const { act, click, document, fill, findButton, requests, window } = await mountProduct(context, {
+    extensions, responses: { ...voiceHost,
+      history: ({ conversationId }) => voiceHistory(conversationId) },
+  })
+  const choose = index => click(document.querySelectorAll('.bt-conversation-row')[index])
+  const field = () => document.querySelector('#main-message')
+  await fill(field(), 'Keep old text')
+  await act(async () => {
+    field().focus()
+    field().setSelectionRange(5, 8, 'backward')
+  })
+  await click(findButton('Start dictation'))
+  await act(async () => recognitions[0].speak('字'.repeat(11000)))
+  assert.equal(field().value, 'Keep old text')
+  assert.match(document.querySelector('.bt-main-composer').textContent, /would exceed the Main message limit/u)
+  await act(async () => recognitions[0].speak('new'))
+  assert.equal(field().value, 'Keep new text')
+  assert.deepEqual([field().selectionStart, field().selectionEnd], [8, 8])
+  await choose(1)
+  assert.equal(recognitions[0].aborted, true)
+  await fill(field(), 'Other draft')
+  await click(findButton('Start dictation'))
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+  await act(async () => document.dispatchEvent(new window.Event('visibilitychange')))
+  assert.equal(recognitions[1].aborted, true)
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  await act(async () => {
+    recognitions[0].speak('Late after switching')
+    recognitions[1].speak('Late after hiding')
+  })
+  assert.equal(field().value, 'Other draft')
+  await choose(0)
+  assert.equal(field().value, 'Keep new text')
+  assert.deepEqual([field().selectionStart, field().selectionEnd], [8, 8])
+  assert.equal(requests.filter(item => item.endpoint === 'send').length, 0)
+})
+
+test('a confirmed voice command can recover its reply after a lost receipt without sending again', async context => {
+  const { recognitions, spoken, extensions } = voiceFixture()
+  let receipt
+  const messages = []
+  const { act, click, findButton, requests, window } = await mountProduct(context, { extensions, responses: {
+    ...voiceHost,
+    history: query => query.commandId ? { ...query, receipt } : voiceHistory(query.conversationId, messages),
+    send: () => { throw Object.assign(new Error('Lost acceptance'), { code: 'COMMIT_UNKNOWN' }) },
+  } })
+  const wake = () => act(async () => window.dispatchEvent(new window.Event('online')))
+  await click(findButton('Start voice chat'))
+  await act(async () => recognitions[0].speak('Read my result'))
+  const command = requests.find(item => item.endpoint === 'send').payload
+  const address = { instanceId: 'fixture', conversationId: 'main', commandId: command.commandId }
+  assert.ok(command.commandId)
+  assert.deepEqual(command, { ...address, text: 'Read my result', target: 'local-only', environmentId: voiceDirectory.id, waitFor: 'accepted' })
+  assert.ok(findButton('Send again'))
+  messages.push({ id: 'reply:mine', sequence: 2, role: 'main', status: 'completed', text: 'Recovered reply' })
+  receipt = { commandId: 'a different command', messageId: 'mine', status: 'completed' }
+  await wake()
+  assert.equal(spoken.length, 0)
+  receipt = { messageId: 'mine', status: 'completed', userSequence: 1 }
+  await wake()
+  assert.deepEqual(requests.filter(item => item.endpoint === 'history' && item.payload.commandId).map(item => item.payload), [address, address])
+  assert.deepEqual(spoken.map(item => item.text), ['Recovered reply'])
+  assert.equal(requests.filter(item => item.endpoint === 'send').length, 1)
+  assert.equal(findButton('Send again'), undefined)
+  await act(async () => spoken[0].onend())
+  assert.equal(recognitions.length, 2)
+})
+
+test('explicit voice retry checks the receipt before resending the original command and speaking once', async context => {
+  const { recognitions, spoken, extensions } = voiceFixture()
+  const other = { ...voiceEnvironment, id: 'other', root: 'D:/Other', title: 'Other' }
+  let attempts = 0
+  const messages = []
+  const { act, click, document, findButton, requests } = await mountProduct(context, { extensions, responses: {
+    ...voiceHost,
+    'execution-options': () => ({ ...voiceHost['execution-options'](), environments: [voiceEnvironment, other] }),
+    'workspace-list': () => ({ workspaces: [], projects: [], targets: [] }),
+    history: query => query.commandId ? { ...query, receipt: null } : voiceHistory(query.conversationId, messages),
+    send: request => {
+      if (++attempts === 1) throw Object.assign(new Error('No receipt'), { code: 'COMMIT_UNKNOWN' })
+      messages.push({ role: 'main', id: 'reply:confirmed', sequence: 2, status: 'completed', text: 'Only once' })
+      return { commandId: request.commandId, messageId: 'confirmed', status: 'completed', userSequence: 1 }
+    },
+  } })
+  const location = () => document.querySelector('button.bt-location')
+  await click(location())
+  const choices = document.querySelectorAll('[role="menu"]:not([inert]) button[role="menuitemradio"]')
+  await click([...choices].find(choice => choice.title === other.root))
+  assert.equal(location().title, other.root)
+  await click(findButton('Start voice chat'))
+  await act(async () => recognitions[0].speak('Retry with this identity'))
+  assert.equal(attempts, 1)
+  await click(findButton('Send again'))
+  const commands = requests.filter(item => item.payload?.commandId && ['history', 'send'].includes(item.endpoint))
+  assert.deepEqual(commands.map(item => item.endpoint), ['send', 'history', 'send'])
+  assert.equal(commands[0].payload.environmentId, other.id)
+  assert.deepEqual(commands[1].payload, { instanceId: 'fixture', conversationId: 'main', commandId: commands[0].payload.commandId })
+  assert.deepEqual(commands[2].payload, commands[0].payload)
+  assert.deepEqual(spoken.map(item => item.text), ['Only once'])
+  await click(findButton('End voice chat'))
+  assert.equal(location().title, voiceDirectory.root)
+})
+
+test('switching identically named Mains drops the old voice turn even when reply IDs coincide', async context => {
+  const { recognitions, spoken, extensions } = voiceFixture()
+  const delayed = Promise.withResolvers()
+  const replies = { main: [], second: [] }
+  const { act, click, document, findButton, requests, window } = await mountProduct(context, { extensions, responses: {
+    ...voiceHost,
+    history: ({ conversationId }) => voiceHistory(conversationId, replies[conversationId]),
+    send: request => request.conversationId === 'main' ? delayed.promise
+      : { ...request, messageId: 'shared-id', status: 'queued' },
+  } })
+  await click(findButton('Start voice chat'))
+  await act(async () => recognitions[0].speak('First Main'))
+  await click(document.querySelectorAll('.bt-conversation-row')[1])
+  await click(findButton('Start voice chat'))
+  const reply = { role: 'main', id: 'reply:shared-id', sequence: 2, status: 'completed', text: 'Late first reply' }
+  replies.main.push(reply)
+  await act(async () => {
+    delayed.resolve({ messageId: 'shared-id', status: 'completed' })
+    recognitions[0].speak('Late transcript')
+  })
+  assert.equal(spoken.length, 0)
+  await act(async () => recognitions[1].speak('Second Main'))
+  replies.second.push({ ...reply, text: 'Second reply' })
+  await act(async () => window.dispatchEvent(new window.Event('online')))
+  assert.deepEqual(spoken.map(item => item.text), ['Second reply'])
+  await click(document.querySelectorAll('.bt-conversation-row')[0])
+  await act(async () => spoken[0].onend())
+  assert.equal(recognitions.length, 2)
+  assert.deepEqual(requests.filter(item => item.endpoint === 'send').map(({ payload }) => [payload.conversationId, payload.text]),
+    [['main', 'First Main'], ['second', 'Second Main']])
+})
+
+test('voice follows a logical Main through Session rollover and stops when the Host replaces its scope', async context => {
+  const { recognitions, extensions } = voiceFixture()
+  let inputScope = 'original'
+  let generation = 1
+  const messages = []
+  const { act, click, document, findButton, requests, window } = await mountProduct(context, { extensions, responses: {
+    ...voiceHost,
+    history: query => ({ ...voiceHistory(query.conversationId, messages), inputScope, generation, mainSessionId: `physical-${generation}` }),
+  } })
+  const wake = () => act(async () => window.dispatchEvent(new window.Event('online')))
+  await click(findButton('Start voice chat'))
+  generation++
+  messages.push({ id: 'reply:previous', sequence: 2, role: 'main', status: 'completed', text: 'After rollover' })
+  await wake()
+  assert.match(document.querySelector('.bt-main-history').textContent, /After rollover/u)
+  assert.ok(findButton('Pause voice chat'))
+  assert.equal(recognitions.length, 1)
+  assert.ok(!recognitions[0].aborted)
+  inputScope = 'replacement'
+  await wake()
+  assert.equal(recognitions[0].aborted, true)
+  assert.ok(findButton('Start voice chat'))
+  await act(async () => recognitions[0].speak('Stale transcript'))
+  assert.equal(requests.some(item => item.endpoint === 'send'), false)
+})
+
+test('losing command access aborts the current microphone and discards a delayed transcript', async context => {
+  const { recognitions, extensions } = voiceFixture()
+  const connection = { connected: true, client: { id: 'laptop', label: 'Laptop' }, capabilities: ['read', 'command'],
+    instanceId: 'fixture', address: 'https://fixture.invalid' }
+  const { act, click, document, findButton, requests, window } = await mountProduct(context, { connection, extensions,
+    responses: { ...voiceHost, history: query => voiceHistory(query.conversationId) } })
+  await click(findButton('Start voice chat'))
+  window.dsSuperagentApp.productClient.status = async () => ({ ...connection, capabilities: ['read'] })
+  await act(async () => window.dispatchEvent(new window.Event('online')))
+  assert.equal(recognitions[0].aborted, true)
+  assert.equal(document.querySelector('.bt-main-voice'), null)
+  await act(async () => recognitions[0].speak('Discard after revocation'))
+  assert.equal(requests.some(item => item.endpoint === 'send'), false)
+})
 
 test('continuous voice reads only the complete Main reply for its accepted input and then listens again', async context => {
   const { recognitions, spoken, extensions } = voiceFixture()
@@ -37,7 +225,7 @@ test('continuous voice reads only the complete Main reply for its accepted input
     responses: {
       send: () => receipt.promise,
       history: () => ({ mainSessionId: 'main-fixture', messages, works: [], health: { state: 'ready' } }),
-      'directory-options': voiceDirectory,
+      ...voiceHost,
     },
   })
   const enable = findButton('Start voice chat')
@@ -74,7 +262,7 @@ test('pause and window visibility drop stale audio and a late Main receipt, and 
     responses: {
       send: () => receipt.promise,
       history: () => ({ mainSessionId: 'main-fixture', messages, works: [], health: { state: 'ready' } }),
-      'directory-options': voiceDirectory,
+      ...voiceHost,
     },
   })
   await click(findButton('Start voice chat'))
@@ -101,7 +289,7 @@ test('microphone denial and Main refusal pause continuous voice for an explicit 
   const { recognitions, extensions } = voiceFixture()
   const { act, click, document, findButton, requests } = await mountProduct(context, {
     extensions,
-    responses: { send: () => { throw new Error('Main cannot accept this input.') }, 'directory-options': voiceDirectory },
+    responses: { ...voiceHost, send: () => { throw Object.assign(new Error('Main cannot accept this input.'), { code: 'INVALID_INPUT' }) } },
   })
   await click(findButton('Start voice chat'))
   await act(async () => recognitions[0].onerror({ error: 'not-allowed' }))
@@ -134,7 +322,7 @@ test('a Ticket question leaves the Main input and continuous voice available', a
       },
       history: () => ({ mainSessionId: 'main-fixture', messages, works, health: { state: 'ready' } }),
       'work-answer': () => { works.length = 0; return { status: 'answered' } },
-      'directory-options': voiceDirectory,
+      ...voiceHost,
     },
   })
   await click(findButton('Start voice chat'))
@@ -191,7 +379,7 @@ test('stopping a background Ticket leaves voice waiting, while stopping Main pau
         activeTurn = { messageId: 'voice-turn', status: 'stopping' }
         return { messageId: 'voice-turn', status: 'stopping' }
       },
-      'directory-options': voiceDirectory,
+      ...voiceHost,
     },
   })
   await click(findButton('Start voice chat'))

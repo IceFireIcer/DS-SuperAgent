@@ -1,6 +1,7 @@
 import { createSource } from './sources.js'
 import { groupDelegations } from './delegation-state.js'
 import { t } from './i18n.js'
+import { createInputAttachments, withInputAttachments } from './main-input-attachments.js'
 import { expireInput, forgetInput, pendingInputs, recoverInput, rememberInput } from './main-input-recovery.js'
 export { mainInputKey } from './main-input-recovery.js'
 
@@ -74,7 +75,8 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
   const address = { instanceId, conversationId }
   const waiting = pendingInputs(key)
   const expiry = new Map(waiting.map(item => [item.request.commandId, expireInput(key, item)]))
-  const source = createSource({ draft: { text: '' }, attachments: [], sending: false, uploading: false,
+  const initialDraft = { text: '' }
+  const source = createSource({ draft: initialDraft, attachments: [], sending: false, uploading: false,
     pending: waiting.shift() ?? null, receipts: [], error: null, stopping: null })
   let disposed = false
   let checking
@@ -102,6 +104,7 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
   }
   const dispose = ({ forget = true } = {}) => {
     disposed = true
+    selection.current = null
     for (const timer of expiry.values()) clearTimeout(timer)
     expiry.clear()
     if (forget) {
@@ -115,18 +118,24 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
 
   function accepted(pending, receipt) {
     if (disposed || source.getSnapshot().pending !== pending) return
-    if (typeof receipt?.messageId !== 'string' || !receipt.messageId || !statuses.has(receipt.status)) throw new Error(t('Awaiting confirmation'))
     const { request } = pending
+    if (typeof receipt?.messageId !== 'string' || !receipt.messageId.trim() || !statuses.has(receipt.status)
+      || receipt.commandId !== undefined && receipt.commandId !== request.commandId
+      || receipt.conversationId !== undefined && receipt.conversationId !== conversationId
+      || receipt.instanceId !== undefined && receipt.instanceId !== instanceId) throw new Error(t('Awaiting confirmation'))
     update(state => {
       const clearDraft = pending.draft === state.draft && pending.draft?.text === request.text
       if (clearDraft) selection.current = null
       const received = { id: receipt.messageId, text: request.text ?? '', status: receipt.status, attachments: pending.attachments }
       return { pending: null, draft: clearDraft ? { text: '' } : state.draft,
-        attachments: state.attachments.filter(item => !request.attachments?.includes(item.id)),
+        attachments: state.attachments.filter(item => !pending.attachments?.includes(item)),
+        lastAccepted: { commandId: request.commandId, messageId: receipt.messageId, status: receipt.status },
         receipts: [...state.receipts.filter(item => item.id !== receipt.messageId), received],
         error: receipt.status === 'failed' ? t('Main could not finish this reply. Your message is saved.') : null,
-        ...(request.target === 'local-only' ? { directoryOverride: null } : {}),
-        localEnvironmentOverride: null, remoteEnvironmentOverride: null, directoryError: null }
+        ...(request.target === 'local-only' && state.directoryOverride === pending.directoryOverride ? { directoryOverride: null } : {}),
+        ...(state.localEnvironmentOverride === request.environmentId ? { localEnvironmentOverride: null } : {}),
+        ...(state.remoteEnvironmentOverride === request.environmentId ? { remoteEnvironmentOverride: null } : {}),
+        directoryError: null }
     })
     onAccepted(request.text ?? '')
   }
@@ -152,7 +161,7 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
       }
       const draft = { text: restored.request.text }
       update(state => ({ pending: { ...restored, draft, savedAt: pending.savedAt },
-        draft: state.draft.text ? state.draft : draft, attachments: restored.attachments,
+        draft: state.draft === initialDraft ? draft : state.draft, attachments: [...restored.attachments, ...state.attachments],
         executionTarget: restored.request.target,
         localEnvironmentOverride: restored.request.target === 'local-only' ? restored.request.environmentId : null,
         remoteEnvironmentOverride: restored.request.target === 'remote-only' ? restored.request.environmentId : null,
@@ -192,6 +201,7 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
     if (payload && state.pending && !state.pending.needsInput) throw new Error(t('Awaiting confirmation'))
     if (!payload && !state.pending) throw new Error(t('Main is unavailable.'))
     if (!payload && state.pending.request.text === undefined) throw new Error(t('Awaiting confirmation'))
+    const submission = payload && withInputAttachments(payload, state.attachments)
     update({ sending: true, error: null })
     let writing = false
     try {
@@ -200,8 +210,9 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
         if (found) return found
         if (disposed || source.getSnapshot().pending !== state.pending) throw new Error(t('Main is unavailable.'))
       }
-      const pending = payload ? { request: { ...payload, commandId: state.pending?.request.commandId ?? crypto.randomUUID() },
-        draft: state.draft, attachments: state.attachments, savedAt: state.pending?.savedAt ?? Date.now() } : state.pending
+      const pending = payload ? { request: { ...submission, commandId: state.pending?.request.commandId ?? crypto.randomUUID() },
+        draft: state.draft, attachments: state.attachments, directoryOverride: state.directoryOverride,
+        savedAt: state.pending?.savedAt ?? Date.now() } : state.pending
       if (payload) {
         update({ pending })
         if (!state.pending) expiry.set(pending.request.commandId, expireInput(key, pending))
@@ -210,9 +221,6 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
       if (disposed || source.getSnapshot().pending !== pending) throw new Error(t('Main is unavailable.'))
       writing = true
       const result = await call('send', { ...pending.request, ...address, waitFor: 'accepted' })
-      if (result?.commandId !== undefined && result.commandId !== pending.request.commandId
-        || result?.conversationId !== undefined && result.conversationId !== conversationId
-        || result?.instanceId !== undefined && result.instanceId !== instanceId) throw new Error(t('Awaiting confirmation'))
       accepted(pending, result)
       return result
     } catch (error) {
@@ -235,5 +243,6 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
     }
   }
 
-  return { ...source, key, selection, pendingRequest, update, send, reconcile, stop, dispose }
+  const attachments = createInputAttachments({ key, instanceId, call, getSnapshot: source.getSnapshot, update, onRevoked })
+  return { ...source, ...attachments, key, selection, pendingRequest, update, send, reconcile, stop, dispose }
 }

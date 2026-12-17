@@ -1,9 +1,10 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpIcon, MicIcon, PaperclipIcon, WaveIcon } from './icons.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
 import { t } from './i18n.js'
 import { VoiceMode } from './main-voice.js'
 import { mainInputStatus } from './main-inputs.js'
+import { attachmentBusy, attachmentMismatch } from './main-input-attachments.js'
 
 function InputProgress({ messages, receipts, pending, busy, draft, activeMessageId, stopping, native, renderAttachments }) {
   const known = new Set(messages.map(message => message.id))
@@ -33,18 +34,37 @@ function InputProgress({ messages, receipts, pending, busy, draft, activeMessage
       list(queued, false)) : null)
 }
 
+function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInput }) {
+  const working = attachmentBusy(item)
+  const status = item.phase === 'reading' ? t('Reading {name}', { name: item.name })
+    : item.phase === 'uploading' ? t('Uploading…') : item.phase === 'removing' ? t('Removing…') : t('Uploaded')
+  const retry = () => {
+    textInput.current?.focus()
+    onRetry(item)
+  }
+  return h('div', { className: 'bt-main-attachment', 'data-phase': item.phase ?? 'ready' },
+    h('span', null, `${item.name} · ${item.bytes} ${t('bytes')}`),
+    working ? h('progress', { 'aria-label': `${item.name} · ${status}` }) : null,
+    h('span', { role: 'status' }, mismatch || item.error || status),
+    item.error && onRetry && (!mismatch || item.id) ? h('button', { type: 'button', disabled,
+      'aria-label': t('Retry {action}', { action: item.name }), onClick: retry }, t('Retry')) : null,
+    onRemove && !working ? h('button', { type: 'button', disabled,
+      'aria-label': t('Remove {name}', { name: item.name }), onClick: () => onRemove(item) }, '×') : null)
+}
+
 export function MainComposer({ onSend, onStop, busy, stopping, ready = true, readOnly = false, error, value, onValueChange, directoryControl,
   errorAction, replying, activeMessageId, messages = [], receipts = [], pending, selection, native, renderAttachments,
-  directoryBusy = false, attachments = [], onFiles, onRemoveAttachment, uploading = false, speechRemote,
+  directoryBusy = false, attachments = [], environmentId, onFiles, onRetryAttachment, onRemoveAttachment, uploading = false,
+  speechRemote, dictationActive = true,
   voice, onVoiceStart, onVoicePause, onVoiceResume, onVoiceClose }) {
   const [draft, setDraft] = useState('')
   const [voiceState, setVoiceState] = useState('idle')
   const [voiceError, setVoiceError] = useState(null)
   const fileInput = useRef(null)
   const capture = useRef(null)
-  const voiceGeneration = useRef(0)
   const voiceStart = useRef(null)
   const textInput = useRef(null)
+  const composing = useRef(false)
   const restoreFocus = useRef(false)
   const voiceOpen = Boolean(voice && voice.phase !== 'off')
   useEffect(() => {
@@ -57,9 +77,15 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   const setText = next => onValueChange ? onValueChange(next) : setDraft(next)
   const latestText = useRef(text)
   latestText.current = text
-  useEffect(() => {
-    if (selection?.current && textInput.current) textInput.current.setSelectionRange(...selection.current)
-  }, [selection, voiceOpen])
+  const caret = useRef(null)
+  const remember = field => {
+    caret.current = [field.selectionStart, field.selectionEnd, field.selectionDirection]
+    selection?.remember(caret.current)
+  }
+  useLayoutEffect(() => {
+    const range = selection ? selection.current : caret.current
+    if (range && textInput.current && !composing.current) textInput.current.setSelectionRange(...range)
+  }, [selection, voiceOpen, text])
   useEffect(() => {
     const input = textInput.current
     if (!input) return
@@ -69,71 +95,105 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
     input.style.overflowY = input.scrollHeight > 144 ? 'auto' : 'hidden'
   }, [text])
   const insertTranscript = words => {
+    if (!words || !textInput.current || composing.current) return
     const current = latestText.current
-    const next = `${current}${current && !/\s$/u.test(current) ? ' ' : ''}${words}`
+    const [start, end] = (selection ? selection.current : caret.current) ?? [current.length, current.length]
+    const before = current.slice(0, start)
+    const after = current.slice(end)
+    const prefix = before && !/\s$/u.test(before) && start === current.length ? ' ' : ''
+    const next = `${before}${prefix}${words}${after}`
+    if (new window.Blob([next]).size > 32768) {
+      setVoiceError(t('The transcript would exceed the Main message limit.'))
+      return
+    }
+    const offset = before.length + prefix.length + words.length
+    caret.current = [offset, offset, 'none']
+    selection?.remember(caret.current)
+    if (current === next) textInput.current.setSelectionRange(...caret.current)
     latestText.current = next
+    setVoiceError(null)
     setText(next)
   }
   const dictation = useDictation((words, final) => { if (final) insertTranscript(words.trim()) })
-  useEffect(() => () => {
-    voiceGeneration.current += 1
-    if (capture.current?.timer) clearTimeout(capture.current.timer)
-    capture.current?.controller.abort()
-    capture.current?.handle.cancel()
-  }, [])
+  const canDictate = dictationActive && !voiceOpen && !readOnly
+  useLayoutEffect(() => {
+    const discard = () => {
+      dictation.discard()
+      const active = capture.current
+      capture.current = null
+      if (active) {
+        clearTimeout(active.timer)
+        active.controller.abort()
+        active.handle?.cancel()
+        setVoiceState('idle')
+      }
+    }
+    const visibility = () => { if (document.hidden) discard() }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', discard)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', discard)
+      discard()
+    }
+  }, [selection, canDictate])
   const finishCapture = async () => {
     const active = capture.current
-    if (!active) return
-    capture.current = null
+    if (!active?.handle || active.finishing) return
+    active.finishing = true
     clearTimeout(active.timer)
     setVoiceState('transcribing')
     try {
       const wave = await active.handle.finish(active.catalog.maxDurationSeconds)
+      if (capture.current !== active) return
       const words = wave ? await transcribeWave(active.speech, active.catalog, wave, active.controller.signal) : ''
-      if (voiceGeneration.current === active.generation && words.trim()) insertTranscript(words.trim())
+      if (capture.current === active) insertTranscript(words.trim())
     } catch (reason) {
-      if (voiceGeneration.current === active.generation) setVoiceError(t(reason?.kind === 'too-long'
+      if (capture.current === active) setVoiceError(t(reason?.kind === 'too-long'
         ? 'The recording is too long.' : "Couldn't hear that"))
-    } finally { if (voiceGeneration.current === active.generation) setVoiceState('idle') }
+    } finally {
+      if (capture.current === active) { capture.current = null; setVoiceState('idle') }
+    }
   }
   const toggleVoice = async () => {
-    if (voiceState === 'preparing' || voiceState === 'transcribing') return
+    if (!canDictate || voiceState === 'preparing' || voiceState === 'transcribing') return
     if (capture.current) { await finishCapture(); return }
-    const speech = speechRemote?.()
-    if (!speech) {
-      if (dictation.listening) dictation.stop()
-      else dictation.start()
-      return
-    }
+    if (dictation.listening) { dictation.stop(); return }
     setVoiceError(null)
+    const speech = speechRemote?.()
+    if (!speech) { dictation.start(); return }
     setVoiceState('preparing')
-    const generation = ++voiceGeneration.current
+    const active = { speech, controller: new AbortController() }
+    capture.current = active
     try {
       const { catalog, usable } = await speechCatalog(speech)
-      if (voiceGeneration.current !== generation) return
-      if (!usable) { setVoiceError(t('The speech provider is not ready.')); setVoiceState('idle'); return }
-      const handle = await openCapture()
-      if (voiceGeneration.current !== generation) { handle.cancel(); return }
-      const timer = setTimeout(() => { void finishCapture() }, catalog.maxDurationSeconds * 1000)
-      capture.current = { handle, catalog, speech, generation, controller: new AbortController(), timer }
+      if (capture.current !== active) return
+      if (!usable) { capture.current = null; setVoiceError(t('The speech provider is not ready.')); setVoiceState('idle'); return }
+      active.catalog = catalog
+      active.handle = await openCapture(active.controller.signal)
+      if (capture.current !== active) { active.handle.cancel(); return }
+      active.timer = setTimeout(() => { if (capture.current === active) void finishCapture() }, catalog.maxDurationSeconds * 1000)
       setVoiceState('recording')
     } catch (reason) {
-      if (voiceGeneration.current === generation) {
+      if (capture.current === active) {
+        capture.current = null
         setVoiceError(t(reason?.kind === 'blocked' ? 'Microphone access is blocked' : "Couldn't start dictation"))
         setVoiceState('idle')
       }
     }
   }
   const hasContent = Boolean(text.trim() || attachments.length)
-  const showVoiceStart = onVoiceStart && !hasContent && !readOnly && !busy && !replying && !pending
+  const showVoiceStart = onVoiceStart && canDictate && !hasContent && !busy && !replying && !pending
+  const mismatches = attachments.map(item => attachmentMismatch(item, pending ? pending.request.environmentId : environmentId))
+  const filesReady = attachments.every((item, index) => item.id && !item.error && !mismatches[index] && !attachmentBusy(item))
   const canSubmit = ready && !busy && !directoryBusy && !uploading && voiceState === 'idle' && !dictation.listening
-    && !readOnly && hasContent && (!pending || pending.request.text === text)
+    && !readOnly && hasContent && filesReady && (!pending || pending.request.text === text)
   const submit = async event => {
     event.preventDefault()
-    if (!canSubmit) return
+    if (!canSubmit || composing.current || event.nativeEvent.isComposing) return
     if (await onSend(text) && !onValueChange) setDraft(current => current === text ? '' : current)
   }
-  if (voiceOpen) return h(VoiceMode, { state: voice, error, onPause: onVoicePause, onResume: onVoiceResume,
+  if (voiceOpen) return h(VoiceMode, { state: voice, error, errorAction, onPause: onVoicePause, onResume: onVoiceResume,
     onClose: () => { restoreFocus.current = true; onVoiceClose() }, busy: busy || replying || directoryBusy || uploading || Boolean(pending), onStop, stopping })
 
   const sendLabel = t(readOnly ? 'Read-only' : uploading ? 'Uploading…' : busy ? 'Sending…' : 'Send')
@@ -141,31 +201,36 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
     h(InputProgress, { messages, receipts, pending, busy, draft: hasContent, activeMessageId, stopping, native, renderAttachments }),
     error || errorAction ? h('div', { className: `bt-main-error${errorAction ? ' bt-main-error-action' : ''}`, role: 'alert' },
       h('p', null, error, pending && pending.request.text !== text ? h('span', { className: 'bt-main-pending-text', title: pending.request.text }, pending.request.text) : null),
-      errorAction ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: errorAction }, t('Send again')) : null) : null,
+      errorAction ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { if (!composing.current) errorAction() } }, t('Send again')) : null) : null,
     voiceError || dictation.note ? h('p', { className: 'bt-main-error', role: 'status' }, voiceError ?? dictation.note) : null,
     h('label', { className: 'bt-main-label bt-main-input-label', htmlFor: 'main-message' }, t('Message Main')),
     h('textarea', {
       id: 'main-message', ref: textInput, value: text, rows: 1, maxLength: 32768, placeholder: readOnly ? t('Read-only connection') : t('Message Main'), disabled: readOnly,
-      onChange: event => setText(event.target.value),
-      onSelect: event => selection?.remember([event.target.selectionStart, event.target.selectionEnd, event.target.selectionDirection]),
-      onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(event) } },
+      onChange: event => { remember(event.target); setText(event.target.value) },
+      onSelect: event => remember(event.target),
+      onBlur: event => { remember(event.target); composing.current = false },
+      onCompositionStart: () => { composing.current = true },
+      onCompositionEnd: event => { composing.current = false; remember(event.target) },
+      onKeyDown: event => {
+        if (event.key === 'Enter' && !event.shiftKey && !composing.current && !event.nativeEvent.isComposing
+          && event.nativeEvent.keyCode !== 229) void submit(event)
+      },
     }),
     attachments.length ? h('div', { className: 'bt-main-attachments', 'aria-label': t('Attached files') },
-      attachments.map(attachment => h('span', { className: 'bt-main-attachment', key: attachment.id },
-        `${attachment.name} · ${attachment.bytes} ${t('bytes')}`,
-        onRemoveAttachment ? h('button', { type: 'button', disabled: busy || uploading || Boolean(pending),
-          'aria-label': t('Remove {name}', { name: attachment.name }), onClick: () => onRemoveAttachment(attachment) }, '×') : null))) : null,
+      attachments.map((item, index) => h(InputAttachment, { key: item.localId ?? item.id, item, mismatch: mismatches[index],
+        disabled: readOnly || busy || directoryBusy || Boolean(pending), onRetry: item.id || onFiles ? onRetryAttachment : undefined,
+        onRemove: onRemoveAttachment, textInput }))) : null,
     h('div', { className: 'bt-main-send' },
       h('div', { className: 'bt-main-tools' },
       directoryControl,
-      !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || uploading || voiceState === 'preparing' || voiceState === 'transcribing',
+      !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
         'aria-pressed': voiceState === 'recording' || dictation.listening,
         'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
-        title: t(voiceState === 'recording' ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)) : null,
+        title: t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)) : null,
       onFiles && !readOnly ? h('span', null,
         h('input', { type: 'file', ref: fileInput, multiple: true, hidden: true,
           onChange: event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) onFiles(files) } }),
-        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy || uploading,
+        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy,
           'aria-label': t('Add files'), title: t('Add files'), onClick: () => fileInput.current?.click() }, h(PaperclipIcon))) : null,
       showVoiceStart ? h('button', { className: 'bt-soft bt-main-icon-btn bt-main-voice-toggle', type: 'button', ref: voiceStart,
         disabled: !ready || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening,
@@ -177,11 +242,6 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
         'aria-label': sendLabel, title: sendLabel }, h(ArrowUpIcon)))
   )
 }
-
-// -------------------------------------------------------------------------
-// Composer: dictation mic and the voice-chat button. The shell's send
-// button stays the submit path; CSS swaps it with the voice button while the draft is
-// empty (the send button is disabled then).
 
 export const speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition
 
@@ -221,14 +281,18 @@ export function useDictation(onText) {
     engine.onerror = (event) => {
       if (generation.current !== own) return
       if (event.error === 'aborted' || event.error === 'no-speech') return
+      discard()
       setNote(event.error === 'not-allowed' || event.error === 'service-not-allowed' ? t('Microphone access is blocked') : t("Couldn't hear that"))
     }
     engine.onend = () => {
-      if (generation.current === own) { setListening(false); recognition.current = null }
+      if (generation.current !== own) return
+      generation.current += 1
+      setListening(false)
+      recognition.current = null
       onEnd?.()
     }
     recognition.current = engine
-    try { engine.start(); setListening(true); return true } catch { setNote(t("Couldn't start dictation")); return false }
+    try { engine.start(); setListening(true); return true } catch { discard(); setNote(t("Couldn't start dictation")); return false }
   }
   const stop = () => recognition.current?.stop()
   // Drops anything the engine still owes us: Pause and Close use it, while a
@@ -248,6 +312,10 @@ export const MAIN_INPUT_CSS = `
 .bt-main-above-input .bt-main-history{min-height:80px}
 .bt-main-composer-form{container:bt-input/inline-size;box-sizing:border-box;max-height:76%;overflow:auto;flex:none}
 .bt-main-composer-form>.bt-main-send{flex:none}
+.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0}
+.bt-main-composer-form .bt-main-attachment progress{width:52px;accent-color:var(--bt-accent)}
+.bt-main-composer-form .bt-main-attachment button{min-width:24px;min-height:24px}
+.bt-main-composer-form .bt-main-attachment[data-phase=failed] [role=status]{color:var(--bt-danger)}
 .bt-main-composer-form:has(.bt-main-progress){gap:6px}
 .bt-main-input-status,.bt-main-progress{font-size:12px;line-height:18px;color:var(--bt-ink-2)}
 .bt-main-input-status{display:block;text-align:end;margin:-6px 4px 0}
