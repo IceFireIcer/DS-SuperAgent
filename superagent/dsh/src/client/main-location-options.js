@@ -5,28 +5,43 @@ export function locationKey({ workspaceId, projectId, environmentId, target }) {
   return JSON.stringify([workspaceId, projectId, environmentId, target])
 }
 
-// Only these fields belong to the public Main send protocol. The path and pairing are local checks.
-export function locationRequest({ target, environmentId, workspaceId, projectId }) {
+function locationAddress({ target, environmentId, workspaceId, projectId }) {
   return { target, ...(environmentId ? { environmentId } : {}), ...(workspaceId ? { workspaceId, projectId } : {}) }
 }
 
+function validPairingTime(value) {
+  return Number.isSafeInteger(value) && value >= 0
+}
+
+export function locationRequest(location) {
+  const request = locationAddress(location)
+  const pairedAt = location.expectedPairedAt ?? location.pairedAt
+  // A workspace has its own pinned project link. Only a direct device needs a pairing on send.
+  if (request.target === 'remote-only' && request.environmentId && !request.workspaceId && validPairingTime(pairedAt)) {
+    request.expectedPairedAt = pairedAt
+  }
+  return request
+}
+
 export function pinLocation(location) {
-  const { root, deviceId, deviceIncarnation, pairedAt } = location
-  return { ...locationRequest(location), root, deviceId, deviceIncarnation, pairedAt }
+  const { root, deviceId, deviceIncarnation, pairedAt = location.expectedPairedAt } = location
+  return { ...locationAddress(location), root, deviceId, deviceIncarnation, pairedAt }
 }
 
 function replaced(previous, current) {
-  return ['root', 'deviceId', 'deviceIncarnation', 'pairedAt'].some(field =>
+  const pairedAt = previous.expectedPairedAt ?? previous.pairedAt
+  return pairedAt != null && pairedAt !== current.pairedAt || ['root', 'deviceId', 'deviceIncarnation'].some(field =>
     previous[field] != null && previous[field] !== current[field])
 }
 
 function environmentChoice(environment, link) {
-  const { id, kind, root, deviceId, pairedAt, permissions, online, reasons = [] } = environment
+  const { id, kind, root, deviceId, pairedAt = link?.pairedAt, permissions, online, reasons = [] } = environment
   const target = kind === 'remote' ? 'remote-only' : 'local-only'
   // Eligibility is a preview for the default policy. Its target exclusion does not revoke an explicit choice.
   const excluded = environment.version === 'not-probed' || reasons.some(reason => reason.startsWith('target '))
   let status = link?.status ?? 'available'
   if (link && (link.kind !== kind || replaced(environment, link))) status = 'changed'
+  if (kind === 'remote' && !validPairingTime(pairedAt)) status = 'unavailable'
   if (status === 'available' || status === 'offline') {
     if (permissions && (!permissions.includes('read') || !permissions.includes('write'))
       || reasons.includes('actor is not authorized for this Environment')) status = 'authorization-required'

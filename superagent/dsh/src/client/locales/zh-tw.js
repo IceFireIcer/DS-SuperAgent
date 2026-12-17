@@ -373,6 +373,7 @@ export default {
   "Offline · work will wait for this device": "裝置離線，工作將等候裝置上線",
   "Authorization required": "需要授權",
   "Device changed. Remove and add the folder again.": "裝置已更換。請移除並重新新增資料夾。",
+  "The execution location changed. Select it again before sending.": "執行位置已變更。請重新選擇後再傳送。",
   "All work": "全部工作",
   "Filter work": "篩選工作",
   "Waiting for delivery": "等待交付",

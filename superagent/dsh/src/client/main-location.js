@@ -7,12 +7,15 @@ import { directoryMenuOptions, workDirectoryRoot, workspaceChanged } from './pro
 
 const permissionLabels = { read: 'Read access', write: 'Write access', search: 'Search access', command: 'Command access' }
 
-function locationName(choice) {
+function locationName(choice, choices = []) {
   if (choice.target === 'auto') return choice.folderless ? t('No folder') : t('Auto')
   if (!choice.target) return t('No folder')
   const device = choice.target === 'local-only' ? t('Local') : choice.label || choice.deviceId || t('Remote only')
   const folder = choice.project || (choice.root && folderName(choice.root)) || choice.environmentId
-  return [device, folder].filter(Boolean).join(' · ')
+  const name = [device, folder].filter(Boolean).join(' · ')
+  const ambiguous = choice.environmentId && choices.some(other => other.environmentId && other.environmentId !== choice.environmentId
+    && locationName(other) === name)
+  return ambiguous ? `${name} · ${choice.environmentId}` : name
 }
 
 function locationDetails(choice) {
@@ -39,15 +42,12 @@ function useLocationReceipt(input) {
   useLayoutEffect(() => {
     if (!input) return
     const observe = () => {
-      const { pending, nextLocation, executionTarget } = input.getSnapshot()
+      const { pending, nextLocation } = input.getSnapshot()
       const request = pending?.request
       if (!request?.target || pending.needsInput) return
       if (submitted.get(input)?.commandId === request.commandId) return
       if (nextLocation && locationKey(nextLocation) === locationKey(request)) {
         submitted.set(input, { choice: nextLocation, commandId: request.commandId })
-      } else if (!nextLocation && executionTarget && !pending.directoryOverride) {
-        // A restored outbox command still owns its workspace and device if its next attempt is rejected.
-        input.update({ nextLocation: locationRequest(request), executionTarget: null })
       }
     }
     const unsubscribe = input.subscribe(observe)
@@ -181,7 +181,7 @@ function locationRows({ model, selection, registry, canChange, readOnly, onManag
       rows.map(choice => {
         const key = locationKey(choice)
         const active = key === currentKey && !current.blocked
-        const label = [locationName(choice), key === savedKey && t('Instance default')].filter(Boolean).join(' · ')
+        const label = [locationName(choice, choices), key === savedKey && t('Instance default')].filter(Boolean).join(' · ')
         return h('button', { type: 'button', key, role: 'menuitemradio', tabIndex: -1, 'aria-checked': active,
           title: choice.root, 'aria-disabled': readOnly || undefined,
           disabled: !readOnly && (!canChange || choice.blocked || loading || registry.loading),
@@ -200,7 +200,7 @@ function LocationControl({ state, input, compose, call, loadDirectories, onManag
   const connected = state.connection?.connected
   const { current } = model
   const unique = model.unique && !compose.nextLocation
-  const name = locationName(current)
+  const name = locationName(current, model.choices)
   const scope = compose.nextLocation ? t('Next message only') : undefined
   const canChange = canCommand && !locationLocked(state, input)
   const error = compose.directoryError || state.directoryError

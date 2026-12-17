@@ -348,6 +348,7 @@ const ZH = {
   'Offline · work will wait for this device': '设备离线，工作将等待设备上线',
   'Authorization required': '需要授权',
   'Device changed. Remove and add the folder again.': '设备已更换。请移除并重新添加文件夹。',
+  'The execution location changed. Select it again before sending.': '执行位置已变更。请重新选择后再发送。',
   'No workspace': '未选择工作空间',
   'Default project': '默认项目',
   'Linked sources': '关联来源',

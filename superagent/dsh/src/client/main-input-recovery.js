@@ -50,8 +50,8 @@ function parameters(name, savedAt, iv) {
 // Only the submitted command and its uploaded references can be retried. Never serialize the
 // composer, the next draft, selection, file bytes or connection credentials.
 function submitted({ request, attachments }) {
-  const { text, commandId, target, environmentId, workspaceId, projectId } = request
-  return { request: { commandId, text, target, environmentId, workspaceId, projectId, attachments: request.attachments },
+  const { text, commandId, target, environmentId, expectedPairedAt, workspaceId, projectId } = request
+  return { request: { commandId, text, target, environmentId, expectedPairedAt, workspaceId, projectId, attachments: request.attachments },
     attachments: attachments.map(({ id, name, bytes, kind, environmentId, mediaType, state }) =>
       ({ id, name, bytes, kind, environmentId, mediaType, state })) }
 }

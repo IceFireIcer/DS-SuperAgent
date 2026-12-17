@@ -3,6 +3,7 @@ import { groupDelegations } from './delegation-state.js'
 import { t } from './i18n.js'
 import { createInputAttachments, withInputAttachments } from './main-input-attachments.js'
 import { expireInput, forgetInput, pendingInputs, recoverInput, rememberInput } from './main-input-recovery.js'
+import { pinLocation } from './main-location-options.js'
 export { mainInputKey } from './main-input-recovery.js'
 
 const statuses = new Set(['queued', 'running', 'stopping', 'completed', 'stopped', 'interrupted', 'failed'])
@@ -17,6 +18,7 @@ export function mainInputStatus(status) {
 }
 
 export function mainInputError(error) {
+  if (error.code === 'ENVIRONMENT_CHANGED') return t('The execution location changed. Select it again before sending.')
   if (error.code !== 'NETWORK' && !error.message?.includes('Could not reach the authorized Host.')) return error.message
   const offline = t('Client offline. Reconnect to check your messages.')
   return error.message && !offline.startsWith(error.message) ? `${offline} ${error.message}` : offline
@@ -160,11 +162,11 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
         return null
       }
       const draft = { text: restored.request.text }
+      // Restore the submitted location even if the Host now lists a new pairing under the same ID.
+      const location = restored.request.target ? pinLocation(restored.request) : null
       update(state => ({ pending: { ...restored, draft, savedAt: pending.savedAt },
         draft: state.draft === initialDraft ? draft : state.draft, attachments: [...restored.attachments, ...state.attachments],
-        executionTarget: restored.request.target,
-        localEnvironmentOverride: restored.request.target === 'local-only' ? restored.request.environmentId : null,
-        remoteEnvironmentOverride: restored.request.target === 'remote-only' ? restored.request.environmentId : null,
+        nextLocation: state.nextLocation ?? location,
         error: t('Main has no receipt for this message yet.') }))
     } else if (!source.getSnapshot().sending) update({ error: t('Main has no receipt for this message yet.') })
     return result.receipt
