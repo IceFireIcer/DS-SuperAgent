@@ -17,7 +17,8 @@ export function CopyText({ text, label = t('Copy') }) {
 
 export function MainMessageActions({ message, workIds, onQuote, label, native, children }) {
   const [error, setError] = useState('')
-  return h('div', { className: 'bt-message-actions' }, label ? h('span', null, label) : null,
+  return h('div', { className: 'bt-message-actions', 'data-main-message-id': native ? message.id : undefined },
+    label ? h('span', null, label) : null,
     message.text && !(native && message.role === 'user') ? h(CopyText, { text: message.text }) : null,
     message.text && onQuote ? h('button', { type: 'button', className: 'bt-soft',
       onClick: () => setError(onQuote(message.text) ?? '') }, t('Quote message')) : null,

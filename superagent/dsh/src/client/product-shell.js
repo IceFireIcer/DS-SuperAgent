@@ -21,10 +21,10 @@ const ShellBrandName = () => h('span', { className: 'bt-product-brand-name' }, B
 const MainMark = ({ state = 'idle', size }) => h(BotMark, { look: MAIN_LOOK, size, state, live: true })
 
 function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer, reportError, WorkDirectory, RoleCards, ConversationNav, positions }) {
-  const { activity, work, roleActive, markState, preview, pending, unread, notificationScope, canCreateConversation,
+  const { activity, work, runtimeHealth, inSettings, roleActive, markState, preview, pending, unread, notificationScope, canCreateConversation,
     connectLabel, modalOpen, settingsAvailable } = useShell()
   const [creating, setCreating] = useState(false)
-  const mainSelected = !activity && !work && !roleActive
+  const mainSelected = !inSettings && !activity && !work && !runtimeHealth && !roleActive
   const mainLabel = [roleName('main'), pending ? t('Waiting for your answer') : unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   const create = async () => {
     if (creating || canCreateConversation === false) return
@@ -98,8 +98,8 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   }
   const Header = props => {
     const state = useShell()
-    const current = state.work ? 'work' : state.observing || state.activity ? 'activity' : 'main'
-    return h(WorkbenchNav, { current, modalOpen: state.modalOpen, actions, ...props })
+    const current = state.runtimeHealth ? 'health' : state.work ? 'work' : state.observing || state.activity ? 'activity' : 'main'
+    return h(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen, actions, ...props })
   }
   const Overlays = ({ renderSlot }) => {
     const { connectLabel, modalOpen, settingsAvailable } = useShell()

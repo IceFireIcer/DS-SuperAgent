@@ -1,7 +1,8 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
-import { ChatsIcon, DotsIcon, FolderIcon, GaugeIcon, PinIcon } from './icons.js'
+import { HealthButton } from './runtime-health.js'
+import { ChatsIcon, DotsIcon, FolderIcon, GaugeIcon, PinIcon, PlugIcon } from './icons.js'
 import { t } from './i18n.js'
 
 const pinnedKey = 'ds-superagent-pinned-pages'
@@ -23,7 +24,7 @@ function navigateByKey(event) {
   buttons[(next + buttons.length) % buttons.length].focus()
 }
 
-export function WorkbenchNav({ actions, current, title, modalOpen, children }) {
+export function WorkbenchNav({ actions, current, title, healthLabel, modalOpen, children }) {
   const [pinned, setPinned] = useState(readPins)
   const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: 242 })
   const menuFirst = useRef(null)
@@ -33,6 +34,7 @@ export function WorkbenchNav({ actions, current, title, modalOpen, children }) {
   ].filter(page => page.open)
   const extra = [
     { id: 'activity', name: t('Activity'), icon: GaugeIcon, open: actions.openActivity },
+    { id: 'health', name: t('Runtime health'), icon: PlugIcon, open: actions.openHealth },
   ].filter(page => page.open)
 
   useEffect(() => {
@@ -84,6 +86,7 @@ export function WorkbenchNav({ actions, current, title, modalOpen, children }) {
       primary.map(page => pageButton(page)),
       extra.filter(page => current === page.id || pinned.includes(page.id)).map(page => pageButton(page, true)), more),
     title ? h('strong', { className: 'bt-page-title', title }, title) : null,
+    current !== 'health' && healthLabel && actions.openHealth ? h(HealthButton, { label: healthLabel, open: actions.openHealth }) : null,
     children, popup)
 }
 

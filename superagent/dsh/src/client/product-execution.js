@@ -1,3 +1,4 @@
+import { useSettingsEdit } from './settings-edits.js'
 import { createElement as h, useEffect, useState } from 'react'
 import { Card } from './product-card.js'
 import { DetailList, FieldRow, InlineNotice, StatusChip } from './product-settings-components.js'
@@ -58,6 +59,7 @@ function pairingStatusCopy(status) {
 export function ProductExecutionSettings({ binding, call, onChanged }) {
   const [snapshot, setSnapshot] = useState(null)
   const [draft, setDraft] = useState(null)
+  const [refreshPending, setRefreshPending] = useState(false)
   const [pairing, setPairing] = useState(null)
   const [pairIssue, setPairIssue] = useState(null)
   const [confirmPairAbandon, setConfirmPairAbandon] = useState(false)
@@ -80,18 +82,34 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
   }, [binding.instanceId])
   const run = async operation => {
     setBusy(true); setError(''); setNotice('')
-    try { await operation() }
+    try { return await operation() }
     catch (failure) { setError(t(failure.message)) }
     finally { setBusy(false) }
   }
+  const refreshPolicy = async () => {
+    const next = await load()
+    setDraft(next.policy)
+    setRefreshPending(false)
+    setNotice(t('Execution policy saved.'))
+    onChanged?.()
+    return true
+  }
   const savePolicy = () => run(async () => {
+    if (refreshPending) return refreshPolicy()
+    if (!draft.requiredPermissions.length) return false
     await call('execution-policy-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
       expectedRevision: snapshot.policy.revision,
       policy: { defaultTarget: draft.defaultTarget,
         requiredPermissions: draft.requiredPermissions,
         preferredEnvironmentId: draft.preferredEnvironmentId || null } })
-    await load(); setNotice(t('Execution policy saved.')); onChanged?.()
+    setRefreshPending(true)
+    return refreshPolicy()
   })
+  const policy = snapshot?.policy
+  const dirty = draft && policy && !refreshPending && (draft.defaultTarget !== policy.defaultTarget
+    || draft.preferredEnvironmentId !== policy.preferredEnvironmentId
+    || JSON.stringify(draft.requiredPermissions) !== JSON.stringify(policy.requiredPermissions))
+  useSettingsEdit({ dirty, saving: () => busy, save: savePolicy })
   const openPairing = () => {
     setPairIssue(null); setConfirmPairAbandon(false)
     setPairing({ commandId: crypto.randomUUID(), label: '',
@@ -113,6 +131,7 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
           pairingCode: pairing.pairingCode, expectedDeviceId: pairing.deviceId,
           expectedDeviceKey: pairing.deviceKey, permissions: pairing.permissions })
       } catch (failure) {
+        setPairing(current => current && { ...current, pairingCode: '' })
         if (['PAIRING_UNKNOWN', 'PAIRING_PENDING', 'PAIRING_STALE'].includes(failure.code)) {
           await checkPairing().catch(() => {})
         }
@@ -169,6 +188,7 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
     })
   }
   const update = (path, value) => setDraft(current => {
+    if (busy || refreshPending) return current
     const next = structuredClone(current)
     let target = next
     for (const key of path.slice(0, -1)) target = target[key]
@@ -186,6 +206,7 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
     snapshot.remoteLoadErrors?.length ? h(Card, { title: t('Unavailable remote devices') },
       snapshot.remoteLoadErrors.map(item => h('p', { key: item.id, className: 'bt-main-error' },
         `${item.id}: ${capabilityReadErrorCopy(item.reason)}`))) : null,
+    refreshPending && !busy ? h(InlineNotice, { tone: 'warn' }, t('Saved. Refresh to see the latest values.')) : null,
     h(Card, { title: t('Execution policy'), description: t('This policy chooses a target for new work. Active assignments keep their original Environment.') },
       h(FieldRow, { label: t('Default target'), control: h('select', { className: 'bt-select', value: draft.defaultTarget,
         onChange: event => update(['defaultTarget'], event.target.value) }, targets.map(([value, label]) =>
@@ -200,8 +221,10 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
             onChange: event => update(['requiredPermissions'], event.target.checked
               ? [...draft.requiredPermissions, permission] : draft.requiredPermissions.filter(item => item !== permission)) }),
           permissionLabel(permission)))),
-      h('button', { type: 'button', className: 'bt-soft', disabled: busy || !draft.requiredPermissions.length,
-        onClick: savePolicy }, t('Save execution policy'))),
+      h('div', { className: 'bt-settings-save' },
+        dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
+        h('button', { type: 'button', className: 'bt-soft', disabled: busy || !draft.requiredPermissions.length,
+          onClick: savePolicy }, t(refreshPending ? 'Retry' : 'Save execution policy')))),
     h(Card, { title: t('Devices and Environments') },
       snapshot.environments.map(environment => h('article', { key: environment.id, className: 'bt-product-execution-row' },
         h('strong', { title: environment.id }, environmentName(environment)),

@@ -1,3 +1,4 @@
+import { useSettingsEdit } from './settings-edits.js'
 import { createElement as h, useEffect, useMemo, useState } from 'react'
 import { InlineNotice, SectionCard, StatusChip, FieldRow } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
@@ -105,6 +106,7 @@ function ModelSettings({ instanceId, call }) {
       if (value.source === 'main') setView(current => ({ ...current, main: value.status === 'missing-main' ? null : value }))
       setDrafts(current => ({ ...current, [purpose]: draftOf(value) }))
       setNotice(operation === 'save' ? t('Saved.') : t('Model responded.'))
+      return true
     } catch (failure) {
       if (failure?.code === 'AUXILIARY_MAIN_MISSING') setView(current => ({ ...current, main: null }))
       setDrafts(current => ({ ...current, [purpose]: { ...current[purpose], checkedModel: '' } }))
@@ -113,6 +115,15 @@ function ModelSettings({ instanceId, call }) {
     finally { setBusy('') }
   }
 
+  const changed = purposes.filter(({ id }) => drafts[id]?.dirty)
+  useSettingsEdit({ dirty: changed.length > 0, saving: () => Boolean(busy), save: async () => {
+    for (const { id } of changed) {
+      const draft = drafts[id]
+      if (!draft.supported || draft.source === 'custom' && !modelRef(draft) || draft.enabled && !draft.scopes.length) return false
+      if (!await run(id, 'save')) return false
+    }
+    return true
+  } })
   const problem = error && h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft',
     disabled: !!busy, onClick: () => setVersion(current => current + 1) }, t('Reload')) }, error)
   if (!view) return problem || h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading settings…'))

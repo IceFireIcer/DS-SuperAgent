@@ -120,7 +120,7 @@ export async function checkPackedP0(port, windowState, output) {
   const chooser = dialog.getByRole('button', { name: /^(Choose a page|选择设置页面)$/u })
   const search = dialog.getByRole('combobox', { name: /^(Search settings|搜索设置)$/u })
   const status = dialog.locator('section.bt-set-part[data-part="status"]:focus')
-  const result = dialog.getByRole('option', { name: /^(Advanced settings › Status|高级设置 › 状态)$/u, selected: true })
+  const result = dialog.getByRole('option', { name: /^(Advanced and about › Status|高级与关于 › 状态)$/u, selected: true })
   const interaction = { timeout: integrationBudget(4000, 30_000) }
   const searchStatus = async query => {
     await dialog.locator('button.bt-set-search').press('Enter', interaction)
@@ -208,7 +208,8 @@ export async function checkPackedP0(port, windowState, output) {
     await keep.waitFor(interaction)
     assert.ok(await keep.evaluate(element => element === document.activeElement))
     await page.keyboard.press('Shift+Tab')
-    assert.ok(await discard.evaluate(element => element === document.activeElement))
+    const saveAndContinue = confirmation.getByRole('button', { name: /^(Save and continue|保存并继续)$/u })
+    assert.ok(await saveAndContinue.evaluate(element => element === document.activeElement))
     await page.keyboard.press('Escape')
     await confirmation.waitFor({ state: 'hidden' })
     await search.press('Escape', interaction)

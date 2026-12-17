@@ -47,16 +47,17 @@ function StopWork({ item, execute }) {
 }
 
 export function createBoardPosition() {
-  return { drafts: createSource({}), requests: new Map(), filter: '', scrollTop: 0 }
+  return { drafts: createSource({}), requests: new Map(), filter: '', sort: 'recent', scrollTop: 0 }
 }
 
 const deliveryDetails = { dropped: 'Delivery failed', unknown: 'Delivery needs reconciliation' }
 
-export function WorkBoard({ items, error, execute, renderQuestion, position, onRetry }) {
+export function WorkBoard({ items, error, execute, renderQuestion, renderDetails, position, onRetry }) {
   const [initial] = useState(() => position ?? createBoardPosition())
   const { requests, drafts: notes } = initial
   const drafts = useSyncExternalStore(notes.subscribe, notes.getSnapshot, notes.getSnapshot)
   const [filter, setFilter] = useState(initial.filter)
+  const [sort, setSort] = useState(initial.sort)
   const list = useRef(null)
   const select = useRef(null)
   const setDraft = (id, change) => notes.set(current => ({ ...current, [id]: { ...current[id], ...change } }))
@@ -71,6 +72,15 @@ export function WorkBoard({ items, error, execute, renderQuestion, position, onR
     select.current.focus({ preventScroll: true })
   }, [initial])
 
+  useLayoutEffect(() => {
+    if (!initial.focusItem || !items) return
+    const target = [...list.current.querySelectorAll('[data-work-item-id]')].find(node => node.dataset.workItemId === initial.focusItem)
+    if (target) {
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: 'center' })
+      initial.focusItem = null
+    }
+  }, [items, initial])
   async function saveNote(item) {
     const text = drafts[item.id]?.text?.trim()
     if (!text || requests.get(item.id)?.running) return
@@ -88,7 +98,8 @@ export function WorkBoard({ items, error, execute, renderQuestion, position, onR
     }
   }
 
-  const sorted = (items ?? []).toSorted((first, second) => second.createdAt - first.createdAt || first.id.localeCompare(second.id))
+  const sorted = (items ?? []).toSorted((first, second) => (sort === 'oldest' ? 1 : -1) * (first.createdAt - second.createdAt)
+    || first.id.localeCompare(second.id))
   const matchingGroups = groups.filter(([state]) => !filter || filter === state)
     .map(([state, label]) => ({ state, label, matching: sorted.filter(item => item.state === state) }))
     .filter(group => group.matching.length)
@@ -98,7 +109,13 @@ export function WorkBoard({ items, error, execute, renderQuestion, position, onR
       h('select', { className: 'bt-select bt-work-filter', ref: select, 'aria-label': t('Filter work'),
         value: filter, onChange: event => changeFilter(event.target.value) },
       h('option', { value: '' }, t('All work')),
-      groups.map(([state, label]) => h('option', { value: state, key: state }, t(label))))),
+      groups.map(([state, label]) => h('option', { value: state, key: state }, t(label)))),
+      h('select', { className: 'bt-select bt-work-sort', 'aria-label': t('Sort work'), value: sort,
+        onChange: event => {
+          initial.sort = event.target.value
+          initial.scrollTop = list.current.scrollTop = 0
+          setSort(initial.sort)
+        } }, h('option', { value: 'recent' }, t('Newest first')), h('option', { value: 'oldest' }, t('Oldest first')))),
     h('div', { className: 'bt-work-results', ref: list, onScroll: event => { initial.scrollTop = event.currentTarget.scrollTop } },
       error ? h('div', { role: 'alert', className: 'bt-main-error' }, error,
         onRetry ? h('button', { type: 'button', className: 'bt-soft', onClick: onRetry }, t('Retry')) : null) : null,
@@ -111,10 +128,11 @@ export function WorkBoard({ items, error, execute, renderQuestion, position, onR
         matching.map(item => {
           const draft = drafts[item.id] ?? {}
           const deliveryDetail = item.status === 'success' ? deliveryDetails[item.detail] : undefined
-          return h('article', { key: item.id, className: 'bt-work-board-item', 'data-ticket-id': item.ticketId },
+          return h('article', { key: item.id, className: 'bt-work-board-item', tabIndex: -1, 'data-ticket-id': item.ticketId,
+            'data-work-item-id': item.id, 'data-direction-version': item.directionVersion },
             h('h3', null, item.goal), h('p', { role: 'status' }, workStatusCopy(item.status ?? item.detail)),
             deliveryDetail ? h('p', null, t(deliveryDetail)) : null,
-            item.summary ? h('p', null, item.summary) : null, renderQuestion?.(item),
+            item.summary ? h('p', null, item.summary) : null, renderDetails?.(item), renderQuestion?.(item),
             item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null,
             execute && item.ticketId && state !== 'stopped' ? h('div', { className: 'bt-work-actions' },
               item.stop ? h(StopWork, { item, execute }) : null,
@@ -136,8 +154,9 @@ export const WORK_BOARD_CSS = `
 .bt-work-board-item .bt-q-dock{margin:0;width:100%;max-width:none}
 .bt-work-board{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;--bt-board-gutter:clamp(12px,2.4vw,32px);color:var(--bt-ink)}
 .bt-work-toolbar{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:16px var(--bt-board-gutter);flex:none}
-.bt-work-toolbar h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0}
-.bt-work-toolbar .bt-work-filter{width:auto;min-width:0;max-width:100%;font-size:var(--bt-font-body);padding-right:8px}
+.bt-work-toolbar h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0 auto 0 0}
+.bt-work-toolbar .bt-select{width:auto;min-width:0;max-width:100%;font-size:var(--bt-font-body);padding-right:8px}
+.bt-work-board-item:has(.bt-work-open[aria-expanded=true]),.bt-brief-item:has(.bt-work-open[aria-expanded=true]){background:var(--bt-active);box-shadow:inset 3px 0 var(--bt-accent);padding-inline:12px}
 .bt-work-results{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scroll-padding-block:12px;padding:0 var(--bt-board-gutter) max(32px,env(safe-area-inset-bottom,0px))}
 .bt-work-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding-block:12vh;text-align:center;color:var(--bt-ink-2)}
 .bt-work-empty p{margin:0}

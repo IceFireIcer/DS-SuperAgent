@@ -1,13 +1,11 @@
-// The settings surface follows DS Bot 0.3.10's grouped console: one landing page,
-// one rail of destinations, and every part of a domain on one scrolling page.
-import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createElement as h, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { SettingsEdits } from './settings-edits.js'
 import {
-  CalendarIcon, ChevronDownIcon, CloseIcon, ConnectorIcon, FolderIcon, GaugeIcon,
+  CalendarIcon, ChevronLeftIcon, CloseIcon, ConnectorIcon, FolderIcon, GaugeIcon,
   GearIcon, GlobeIcon, InfoIcon, MemoryIcon, PeopleIcon, PlugIcon, SearchIcon, SideIcon, SlidersIcon,
   TerminalIcon,
 } from './icons.js'
-import { language, t } from './i18n.js'
+import { t } from './i18n.js'
 import { reducedMotion, useLinger } from './motion.js'
 import { ABOUT_SETTINGS_SECTION } from './settings-about.js'
 import { SETTINGS_GROUPS, searchSettings, settingsParts, settingsTarget } from './settings-navigation.js'
@@ -18,7 +16,7 @@ import { SETTINGS_SECTION_SLOT, SettingsGuidance, settingsSectionAvailable, Sett
 
 export { installSettingsSections } from './settings-sections.js'
 
-// The product profile disables ui-settings-general, so this overlay owns the single settings.section declaration.
+// The settings panel owns the root declaration of the public section slot.
 export const SETTINGS_CHILDREN = {
   [SETTINGS_SECTION_SLOT]: { kind: 'list', scope: 'root' },
 }
@@ -39,11 +37,6 @@ const sectionIcons = {
   'usage-budgets': GaugeIcon, 'operation-policy': GearIcon, 'auxiliary-models': SlidersIcon,
   'source-classification': SlidersIcon, 'execution-pauses': CalendarIcon, workspaces: FolderIcon,
 }
-
-const nextFrame = callback => typeof window.requestAnimationFrame === 'function'
-  ? window.requestAnimationFrame(callback) : setTimeout(callback, 0)
-const stopFrame = handle => typeof window.cancelAnimationFrame === 'function'
-  ? window.cancelAnimationFrame(handle) : clearTimeout(handle)
 
 function keepFocusInDialog(event) {
   const dialog = event.target.closest('[role=alertdialog], [role=dialog]') ?? event.currentTarget
@@ -76,7 +69,7 @@ function moveFocus(event, previous, next) {
   buttons[index].focus()
 }
 
-function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate, returnFocus, leaving, roleDraft,
+function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavigate, returnFocus, roleDraft,
   leaveRequest, overview, readOnly }) {
   const available = entry => entry.id === 'overview' || (Object.hasOwn(sections, entry.id)
     && settingsSectionAvailable(sections[entry.id], readOnly))
@@ -86,9 +79,10 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
   const requested = resolveTarget(destination)
   const target = requested ?? resolveTarget('overview')
   const [unavailable, setUnavailable] = useState(false)
-  const [disclosures, setDisclosures] = useState(() => ({ [target.section.id]: true }))
-  const [compact, setCompact] = useState(() => window.innerWidth < 720)
-  const [expanded, setExpanded] = useState(false)
+  const positions = useRef(new Map())
+  const drafts = useRef(new Map())
+  const [savingLeave, setSavingLeave] = useState(false)
+  const savingRequest = useRef(null)
   const [palette, setPalette] = useState(false)
   const [keptPalette, paletteLeaving] = useLinger(palette, 120)
   const [query, setQuery] = useState('')
@@ -97,9 +91,7 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
   const id = useId()
   const dialog = useRef(null)
   const scroll = useRef(null)
-  const navigation = useRef(null)
   const selectedGroup = useRef(null)
-  const chooser = useRef(null)
   const searchButton = useRef(null)
   const paletteInput = useRef(null)
   const paletteTrigger = useRef(null)
@@ -116,9 +108,23 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
   const hits = palette && query.trim() ? searchSettings(query, available) : []
   const selectedHit = Math.max(0, Math.min(hitAt, hits.length - 1))
   const hitId = hits[selectedHit] && `${id}-hit-${hits[selectedHit].id}`
-  const rolesMounted = group.id === 'roles' && !isReadOnly('roles') && parts.some(part => part.id === 'roles')
-  const presetLocked = rolesMounted && roleDraft?.dirty
-  const confirmation = rolesMounted && (!pendingLeave?.targetId || resolveTarget(pendingLeave.targetId)) ? pendingLeave : null
+  const edits = useMemo(() => ({ edits: new Set(), drafts: drafts.current, target: activePart }), [activePart, readOnly])
+  const editable = requested && !isReadOnly(activePart)
+  const confirmation = editable && pendingLeave?.from === activePart && (!pendingLeave.targetId || resolveTarget(pendingLeave.targetId))
+    ? pendingLeave : null
+  const section = sections[activePart]
+  const partId = `${id}-part-${activePart}`
+  const currentRequest = useRef(null)
+  useLayoutEffect(() => {
+    currentRequest.current = confirmation
+    return () => { currentRequest.current = null }
+  }, [confirmation])
+  useLayoutEffect(() => {
+    for (const key of drafts.current.keys()) {
+      const part = key.split(':')[0]
+      if (!resolveTarget(part) || isReadOnly(part)) drafts.current.delete(key)
+    }
+  })
 
   useLayoutEffect(() => {
     const previous = dialog.current.ownerDocument.activeElement
@@ -128,19 +134,19 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
     }
   }, [])
   useLayoutEffect(() => {
-    if (leaving || !pendingLeave) return
+    if (!pendingLeave) return
     if (confirmation) keepEditing.current?.focus()
     else {
       restoredFocus.current = pendingLeave.source
       setConfirmation(null)
     }
-  }, [confirmation, pendingLeave, leaving])
+  }, [confirmation, pendingLeave])
   useLayoutEffect(() => {
-    if (confirmation || leaving || palette) return
+    if (confirmation || palette) return
     if (focusPart.current && requested) {
       scroll.current?.querySelector(`[data-part="${activePart}"]`)?.focus({ preventScroll: true })
     } else if (focusNav.current || document.activeElement === document.body) {
-      const control = compact && !expanded ? chooser.current : selectedGroup.current
+      const control = selectedGroup.current
       control?.focus({ preventScroll: true })
       control?.scrollIntoView?.({ block: 'nearest' })
     }
@@ -148,65 +154,87 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
     focusNav.current = false
   })
   useLayoutEffect(() => {
-    if (!palette || leaving || confirmation) return
+    if (!palette || confirmation) return
     if (!paletteInput.current?.closest('.bt-set-palette')?.contains(document.activeElement)) {
       paletteInput.current?.focus({ preventScroll: true })
     }
     if (hitId) document.getElementById(hitId)?.scrollIntoView?.({ block: 'nearest' })
-  }, [hitId, palette, confirmation, leaving])
-  useEffect(() => {
-    const resize = () => {
-      const next = window.innerWidth < 720
-      if (next === compact) return
-      const active = dialog.current.ownerDocument.activeElement
-      focusNav.current = active === chooser.current || navigation.current.contains(active)
-      setExpanded(false)
-      setCompact(next)
+  }, [hitId, palette, confirmation])
+  useLayoutEffect(() => {
+    const box = scroll.current
+    const desired = positions.current.get(activePart) ?? 0
+    box.scrollTop = desired
+    // Sections can briefly shrink to their loading state on remount.
+    if (desired <= box.scrollTop || !window.ResizeObserver) return
+    const observer = new window.ResizeObserver(() => {
+      box.scrollTop = desired
+      if (box.scrollTop >= desired) observer.disconnect()
+    })
+    observer.observe(box.querySelector('[data-part]'))
+    const stop = () => observer.disconnect()
+    box.addEventListener('wheel', stop)
+    box.addEventListener('pointerdown', stop)
+    box.addEventListener('keydown', stop)
+    return () => {
+      stop()
+      box.removeEventListener('wheel', stop)
+      box.removeEventListener('pointerdown', stop)
+      box.removeEventListener('keydown', stop)
     }
-    window.addEventListener('resize', resize)
-    return () => window.removeEventListener('resize', resize)
-  }, [compact])
-  useEffect(() => {
-    if (group.id === 'overview') {
-      if (scroll.current) scroll.current.scrollTop = 0
-      return
-    }
-    const frame = nextFrame(() => scrollToPart(activePart, false))
-    return () => stopFrame(frame)
-  }, [group.id, activePart])
-  useEffect(() => {
-    if (!roleDraft) return
-    if (leaveRequest) leaveRequest.current = requestLeave
-    return () => { if (leaveRequest) leaveRequest.current = null }
-  }, [roleDraft, rolesMounted, leaving, confirmation, leaveRequest])
+  }, [activePart])
+  useLayoutEffect(() => {
+    if (!leaveRequest) return
+    leaveRequest.current = requestLeave
+    return () => { leaveRequest.current = null }
+  })
   useLayoutEffect(() => {
     const restored = restoredFocus.current
-    if (!restored || leaving) return
+    if (!restored) return
     restoredFocus.current = null
     const fallback = palette ? paletteInput.current : searchButton.current
     const control = restored.isConnected && !restored.matches(':disabled') && !restored.closest('[hidden], [inert]') ? restored : fallback
     control?.focus({ preventScroll: true })
-  }, [confirmation, pendingLeave, palette, leaving])
+  }, [confirmation, pendingLeave, palette])
 
   const requestLeave = (action, trigger = dialog.current.ownerDocument.activeElement, targetId) => {
-    if (leaving || confirmation) return
-    if (!rolesMounted || !roleDraft?.dirty) { action(); return }
-    if (roleDraft.saving()) return
-    const source = dialog.current.contains(trigger) ? trigger : dialog.current
-    setConfirmation({ action, source, targetId })
+    if (confirmation || savingRequest.current) return
+    const pending = [...edits.edits].map(ref => ref.current)
+    if (activePart === 'roles' && roleDraft) pending.push(roleDraft)
+    if (pending.some(edit => edit.saving?.())) return
+    const dirty = pending.filter(edit => edit.dirty)
+    if (!editable || !dirty.length) return action()
+    const source = dialog.current.contains(trigger) ? trigger : selectedGroup.current
+    setConfirmation({ action, source, targetId, from: activePart, dirty })
   }
   const keep = () => {
+    if (savingRequest.current) return
     restoredFocus.current = confirmation.source
     setConfirmation(null)
   }
   const discard = () => {
-    roleDraft.discard()
+    if (savingRequest.current) return
+    for (const edit of confirmation.dirty) edit.discard?.()
     setConfirmation(null)
     confirmation.action()
   }
-  const closeChooser = () => {
-    focusNav.current = true
-    setExpanded(false)
+  const saveAndLeave = async () => {
+    if (savingRequest.current) return
+    savingRequest.current = confirmation
+    setSavingLeave(true)
+    try {
+      for (const edit of confirmation.dirty) {
+        if (!await edit.save() || currentRequest.current !== confirmation) {
+          setPalette(false)
+          focusPart.current = true
+          return
+        }
+      }
+      confirmation.action()
+    } finally {
+      savingRequest.current = null
+      setSavingLeave(false)
+      setConfirmation(null)
+    }
   }
   const closePalette = () => {
     restoredFocus.current = paletteTrigger.current ?? searchButton.current
@@ -218,45 +246,25 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
     setPalette(true)
     setQuery('')
     setHitAt(0)
-    setExpanded(false)
-  }
-  const scrollToPart = (partId, smooth = true) => {
-    const box = scroll.current
-    const node = box?.querySelector(`[data-part="${partId}"]`)
-    if (!box || !node) return
-    const top = partId === parts[0]?.id ? 0
-      : node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 4
-    box.scrollTo?.({ top: Math.max(0, top), behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' })
   }
   const navigateTo = (targetId, { fromPalette = false, fromRail = false } = {}) => {
-    if (leaving || confirmation) return
+    if (confirmation) return
     const next = resolveTarget(targetId)
     setUnavailable(!next)
     if (!next) return
+    const part = next.section.id
     const move = () => {
-      const partId = next.section.id
-      const leavingDraft = next.group === group && partId === 'presets' && presetLocked
-      focusPart.current = (fromPalette || leavingDraft) && partId !== 'overview'
-      focusNav.current = !focusPart.current && (next.group !== group || fromPalette || fromRail && compact && expanded)
+      focusPart.current = fromPalette
+      focusNav.current = !fromPalette && (next.group !== group || fromRail)
       if (fromPalette) setPalette(false)
-      if (compact) setExpanded(false)
-      if (next.group !== group) setDisclosures({ [partId]: true })
-      else if (next.section.advanced) setDisclosures(current => ({ ...current, [partId]: true }))
-      if (partId !== activePart) onNavigate?.(activePart)
-      else if (partId === 'overview') scroll.current.scrollTop = 0
-      else scrollToPart(partId)
-      setDestination(partId)
-    }
-    if (next.group !== group || next.section.id === 'presets') requestLeave(move, undefined, next.section.id)
-    else move()
-  }
-  const togglePart = part => {
-    if (disclosures[part.id] && !(part.id === 'presets' && presetLocked)) {
-      setDisclosures(current => ({ ...current, [part.id]: false }))
-      if (activePart === part.id && parts[0].id !== part.id) {
-        setDestination(parts[0].id)
+      if (part !== activePart) {
+        positions.current.set(activePart, scroll.current.scrollTop)
+        onNavigate?.(activePart)
+        setDestination(part)
       }
-    } else navigateTo(part.id)
+    }
+    if (part !== activePart) requestLeave(move, undefined, part)
+    else move()
   }
   const pickHit = hit => {
     if (!hit) return
@@ -274,8 +282,8 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
     }
   }
   const onKeyDown = event => {
-    if (event.defaultPrevented || leaving || confirmation || event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Tab') return keepFocusInDialog(event)
+    if (event.defaultPrevented || confirmation || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Tab' && event.target.closest('[role=dialog]')) return keepFocusInDialog(event)
     // A section can open its own dialog, including through a portal outside the list item.
     const owner = event.target.closest('[role=alertdialog], [role=dialog]')
     if (owner && owner !== event.currentTarget && !palette) return
@@ -290,36 +298,23 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
       event.preventDefault()
       event.stopPropagation()
       if (palette) closePalette()
-      else if (compact && expanded) closeChooser()
       else requestLeave(onClose)
     }
   }
-  const renderPart = part => {
-    const section = sections[part.id]
-    const advanced = part.advanced && parts[0].id !== part.id
-    const open = !advanced || Boolean(disclosures[part.id]) && !(part.id === 'presets' && presetLocked)
-    const panelId = `${id}-part-${part.id}`
-    const label = t(part.label)
-    return h('section', { key: part.id, className: 'bt-set-part', 'data-part': part.id, tabIndex: -1, 'aria-label': label },
-      advanced ? h('button', { type: 'button', className: 'bt-set-disclosure', 'aria-expanded': open,
-        'aria-controls': panelId, onClick: () => togglePart(part) }, label, h(ChevronDownIcon))
-        : parts.length > 1 && part.label !== group.label ? h('h3', { className: 'bt-set-part-title' }, label) : null,
-      h('div', { id: panelId, className: 'bt-set-part-body', hidden: !open },
+  const pageBody = h('section', { key: activePart, className: 'bt-set-part', 'data-part': activePart,
+    tabIndex: -1, 'aria-label': t(target.section.label) },
+  h('div', { id: partId, className: 'bt-set-part-body' },
+    activePart === 'overview' ? h(SettingsOverview, { overview, available, isReadOnly, onNavigate: navigateTo })
+      : h(SettingsEdits.Provider, { value: edits },
         !readOnly && section.readOnly ? h(StatusChip, null, t('Read-only')) : null,
-        open && !isReadOnly(part.id) && (!section.status || section.status === 'ready')
-          ? h(SettingsGuidance, { id: part.id, overview }) : null,
-        open || Object.hasOwn(disclosures, part.id) ? h(SettingsSectionOutlet, {
-          id: part.id, section, readOnly, renderSlot, close: () => requestLeave(onClose), navigate: navigateTo,
-        }) : null))
-  }
-  const pageBody = group.id === 'overview'
-    ? h(SettingsOverview, { key: 'overview', overview, available, isReadOnly, onNavigate: navigateTo })
-    : parts.map(renderPart)
-  const anchors = group.id !== 'overview' && parts.length > 1
+        editable && (!section.status || section.status === 'ready') ? h(SettingsGuidance, { id: activePart, overview }) : null,
+        h(SettingsSectionOutlet, { id: activePart, section, readOnly, renderSlot,
+          close: () => requestLeave(onClose), navigate: navigateTo }))))
+  const anchors = parts.length > 1
     ? h('nav', { className: 'bt-settings-anchors', 'aria-label': t('On this page'),
       onKeyDown: event => moveFocus(event, 'ArrowLeft', 'ArrowRight') },
       parts.map(part => h('button', { key: part.id, type: 'button', className: 'bt-anchor',
-        'aria-current': activePart === part.id ? 'location' : undefined, 'aria-controls': `${id}-part-${part.id}`,
+        'aria-current': activePart === part.id ? 'location' : undefined, 'data-target': part.id, 'aria-controls': activePart === part.id ? partId : undefined,
         onClick: () => navigateTo(part.id) },
       t(part.label))))
     : null
@@ -335,45 +330,32 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
       'aria-current': nextGroup.id === group.id ? 'page' : undefined,
       onClick: () => navigateTo(settingsParts(nextGroup, available)[0].id, { fromRail: true }),
     }, h(pageIcons[nextGroup.icon] ?? GearIcon),
-    h('span', { className: 'bt-settings-label' }, t(language() === 'en' && nextGroup.shortLabel || nextGroup.label)),
+    h('span', { className: 'bt-settings-label' }, t(nextGroup.label)),
     nextGroup.id === 'models' && overview?.needsModel && available({ id: 'providers' }) && !isReadOnly('providers')
       ? h('span', { className: 'bt-settings-dot', 'data-tone': 'warn' }) : null),
   ])
 
   return h(SettingsSectionContext.Provider, { value: { sections, readOnly, navigate: navigateTo } },
-    h('div', { className: 'bt-settings-layer', 'data-leaving': leaving ? '' : undefined, inert: leaving },
-      h('div', { className: 'bt-scrim', onMouseDown: event => event.preventDefault(), onClick: () => requestLeave(onClose) }),
-      h('div', { ref: dialog, className: 'bt-settings bt-superagent-settings', 'data-compact': compact || undefined,
-        role: 'dialog', tabIndex: -1, 'aria-modal': true, 'aria-label': t('Settings'), onKeyDown },
+    h('section', { ref: dialog, className: 'bt-superagent-settings',
+      tabIndex: -1, 'aria-label': t('Settings'), onKeyDown },
       h('div', { className: 'bt-settings-rail', inert: palette || !!confirmation },
-        compact ? h('button', { ref: chooser, type: 'button', className: 'bt-soft bt-settings-chooser',
-          'aria-label': t('Choose a page'), 'aria-controls': `${id}-navigation`, 'aria-expanded': expanded,
-          onKeyDown: event => {
-            if (event.key !== 'ArrowDown') return
-            event.preventDefault()
-            if (expanded) selectedGroup.current?.focus()
-            else {
-              focusNav.current = true
-              setExpanded(true)
-            }
-          }, onClick: () => expanded ? closeChooser() : setExpanded(true) }, t('Choose a page')) : null,
+        h('button', { className: 'bt-settings-back bt-settings-close', type: 'button',
+          onClick: event => requestLeave(onClose, event.currentTarget) }, h(ChevronLeftIcon), t('Back to workbench')),
         h('button', { ref: searchButton, type: 'button', className: 'bt-set-search', 'aria-label': t('Search'), 'aria-haspopup': 'dialog',
           'aria-keyshortcuts': mac ? 'Meta+K' : 'Control+K', onClick: openPalette },
         h(SearchIcon), h('span', { className: 'bt-set-search-label' }, t('Search')), h('kbd', { className: 'bt-set-kbd' }, searchShortcut)),
-        h('nav', { ref: navigation, id: `${id}-navigation`, className: 'bt-settings-nav', 'aria-label': t('Settings pages'),
-          onKeyDown: event => moveFocus(event, 'ArrowUp', 'ArrowDown'), hidden: compact && !expanded }, groupButtons)),
+        h('nav', { id: `${id}-navigation`, className: 'bt-settings-nav', 'aria-label': t('Settings pages'),
+          onKeyDown: event => moveFocus(event, 'ArrowUp', 'ArrowDown') }, groupButtons)),
       h('div', { className: 'bt-settings-main-wrap', inert: palette || !!confirmation }, h(SettingsPage, {
         title: t(group.label),
         actions: readOnly ? h(StatusChip, null, t('Read-only')) : null,
         scrollRef: scroll,
         tabs: anchors,
       }, unavailable || !requested || groups.length === 1 ? h(SettingsSectionState) : null, pageBody)),
-      h('button', { type: 'button', className: 'bt-settings-close', 'aria-label': t('Close settings'),
-        inert: palette || !!confirmation, onClick: event => requestLeave(onClose, event.currentTarget) }, h(CloseIcon)),
-      keptPalette && !leaving && !(paletteLeaving && reducedMotion()) ? h('div', { className: 'bt-set-palette-layer',
+      keptPalette && !(paletteLeaving && reducedMotion()) ? h('div', { className: 'bt-set-palette-layer',
         inert: paletteLeaving || !!confirmation, 'data-leaving': paletteLeaving || undefined },
         h('div', { className: 'bt-set-palette-scrim', onMouseDown: event => event.preventDefault(), onClick: closePalette }),
-        h('div', { className: 'bt-set-palette', role: 'dialog', 'aria-modal': true, 'aria-label': t('Search settings') },
+        h('div', { className: 'bt-set-palette', role: 'dialog', 'aria-modal': !confirmation, 'aria-label': t('Search settings') },
           h('div', { className: 'bt-set-palette-head' },
             h(SearchIcon),
             h('input', { ref: paletteInput, className: 'bt-set-search-input', type: 'search', value: query, role: 'combobox',
@@ -402,23 +384,24 @@ function SettingsDialog({ sections, renderSlot, initialPage, onClose, onNavigate
             event.stopPropagation()
             keep()
           } },
-        h('h2', { id: `${id}-unsaved` }, t('Unsaved role changes')),
-        h('p', { id: `${id}-discard` }, t('Keep editing, or discard the changes to continue.')),
+        h('h2', { id: `${id}-unsaved` }, t('Unsaved changes')),
+        h('p', { id: `${id}-discard` }, t('Save your changes before leaving this page?')),
         h('div', { className: 'bt-actions' },
-          h('button', { ref: keepEditing, type: 'button', className: 'bt-soft', onClick: keep }, t('Keep editing')),
-          h('button', { type: 'button', className: 'bt-soft bt-danger', onClick: discard }, t('Discard changes'))))) : null)))
+          h('button', { ref: keepEditing, type: 'button', className: 'bt-soft', disabled: savingLeave, onClick: keep }, t('Keep editing')),
+          h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: savingLeave, onClick: discard }, t('Discard changes')),
+          confirmation.dirty.every(edit => edit.save) ? h('button', { type: 'button', className: 'bt-send bt-soft', disabled: savingLeave,
+            onClick: saveAndLeave }, t(savingLeave ? 'Saving…' : 'Save and continue')) : null))) : null))
 }
 
-export function SettingsShell({ open = true, onClose, onNavigate, returnFocus, sections, renderSlot, initialPage,
-  roleDraft, leaveRequest, overview, readOnly = false }) {
-  const [kept, leaving] = useLinger(open, 160)
-  if (!kept) return null
-  return createPortal(h(SettingsDialog, { onClose, onNavigate, returnFocus, sections: { about: ABOUT_SETTINGS_SECTION, ...sections },
-    renderSlot, initialPage, leaving, roleDraft, leaveRequest, overview, readOnly }), document.body)
+export function SettingsShell({ open = true, sections, readOnly = false, ...props }) {
+  return open ? h(SettingsWorkspace, { ...props, sections: { about: ABOUT_SETTINGS_SECTION, ...sections }, readOnly }) : null
 }
 
 export const SETTINGS_SHELL_CSS = `
-.bt-superagent-settings{--bt-set-nav-w:212px;border-radius:20px}
+.bt-superagent-settings{--bt-set-nav-w:clamp(176px,22%,224px);position:relative;display:flex;min-width:0;min-height:0;height:100%;width:100%;box-sizing:border-box;overflow:hidden;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main);container:bt-settings-workspace / inline-size}
+.bt-superagent-settings .bt-settings-back{position:static;display:flex;gap:8px;align-items:center;justify-content:flex-start;width:auto;height:auto;min-height:36px;flex:none;margin:12px 10px 0;padding:6px 8px;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-weight:500;overflow-wrap:anywhere;text-align:start}
+.bt-superagent-settings .bt-settings-back:hover{background:var(--bt-hover)}
+.bt-settings-back svg{flex:none;width:16px;height:16px}
 .bt-settings-rail{width:var(--bt-set-nav-w);flex:none;display:flex;flex-direction:column;min-height:0;border-right:.5px solid var(--bt-line);background:color-mix(in srgb,var(--bt-sidebar) 88%,var(--bt-main));box-sizing:border-box}
 .bt-set-search{flex:none;display:flex;align-items:center;gap:7px;margin:16px 10px 10px;padding:0 6px 0 10px;height:32px;border-radius:10px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer;transition:border-color .14s ease,box-shadow .14s ease,color .14s ease}
 .bt-set-search:hover{color:var(--bt-ink-2);border-color:var(--bt-line-2)}
@@ -436,8 +419,7 @@ export const SETTINGS_SHELL_CSS = `
 .bt-set-search-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-set-search-empty{padding:16px 10px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
 .bt-set-palette-layer{position:absolute;inset:0;z-index:20;display:flex;justify-content:center;padding-top:84px;border-radius:inherit}
-.bt-set-palette-scrim{position:absolute;inset:0;background:rgba(0,0,0,.28);border-radius:inherit;animation:bt-fade .16s ease-out}
-body[data-ds-dark-theme] .bt-set-palette-scrim{background:rgba(0,0,0,.5)}
+.bt-set-palette-scrim{position:absolute;inset:0;background:color-mix(in srgb,var(--bt-shadow-ink) 28%,transparent);border-radius:inherit;animation:bt-fade .16s ease-out}
 .bt-set-palette{position:relative;align-self:flex-start;width:min(620px,calc(100% - 32px));max-height:min(520px,calc(100% - 120px));display:flex;flex-direction:column;border-radius:16px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-dialog-shadow);overflow:hidden;animation:bt-q-in 420ms cubic-bezier(.2,.8,.2,1),bt-veil-in .16s ease-out}
 .bt-set-palette-head{flex:none;display:flex;align-items:center;gap:12px;height:52px;padding:0 16px;border-bottom:.5px solid var(--bt-line);color:var(--bt-ink-3)}
 .bt-set-palette-head>svg{flex:none;width:18px;height:18px}
@@ -454,33 +436,20 @@ body[data-ds-dark-theme] .bt-set-palette-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-dot[data-tone=warn]{background:var(--bt-warn)}
 .bt-settings-fill{flex:1 0 12px}
 .bt-settings-main-wrap{flex:1;min-width:0;min-height:0;display:flex}
-.bt-superagent-settings .bt-settings-main{width:calc(var(--bt-set-w) - var(--bt-set-nav-w))}
-.bt-superagent-settings .bt-settings-head{padding:16px 60px 12px 28px;min-height:32px}
+.bt-superagent-settings .bt-settings-main{width:100%;height:100%;min-height:0;min-width:0}
+.bt-superagent-settings .bt-ps-page>.bt-settings-head{padding:16px 24px 12px;flex:none}
 .bt-superagent-settings .bt-settings-head h2{font-size:22px;line-height:30px;font-weight:600;letter-spacing:-.015em}
-.bt-superagent-settings .bt-settings-head-end{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0}
-.bt-superagent-settings .bt-settings-actions{display:flex;align-items:center;gap:8px;min-width:0}
-.bt-superagent-settings .bt-settings-actions:empty{display:none}
-.bt-settings-anchors{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 22px;border-bottom:.5px solid var(--bt-line);overflow-x:auto;scrollbar-width:none}
-.bt-settings-anchors::-webkit-scrollbar{display:none}
-.bt-anchor{position:relative;flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 6px;margin:0 4px;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:color .14s ease}
+.bt-settings-anchors{position:relative;flex:none;display:flex;align-items:center;gap:2px;padding:0 16px;border-bottom:1px solid var(--bt-line);flex-wrap:wrap;overflow-y:auto;max-height:30%;scrollbar-width:thin}
+.bt-anchor{position:relative;flex:none;display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:38px;padding:4px 8px;box-sizing:border-box;border:0;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;overflow-wrap:anywhere;transition:color .14s ease}
 .bt-anchor:hover,.bt-anchor[aria-current=location]{color:var(--bt-ink)}
 .bt-anchor[aria-current=location]{font-weight:500}
 .bt-anchor::after{content:'';position:absolute;left:6px;right:6px;bottom:-.5px;height:2px;border-radius:999px;background:var(--bt-ink);opacity:0;transform:scaleX(.4);transition:opacity .14s ease,transform .2s ease}
 .bt-anchor[aria-current=location]::after{opacity:1;transform:scaleX(1)}
 .bt-anchor:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-4px;border-radius:8px}
-.bt-superagent-settings .bt-settings-scroll{padding:4px 28px 28px;gap:20px;overflow-wrap:anywhere;overscroll-behavior:contain}
-.bt-settings-parts{gap:36px;padding-top:20px}
-.bt-set-part{display:flex;flex:none;flex-direction:column;gap:12px;min-width:0;width:100%;max-width:760px;box-sizing:border-box}
-.bt-set-part-title{margin:0;padding:0 4px;display:flex;align-items:center;gap:10px;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-3)}
-.bt-set-part-title::after{content:'';flex:1;height:.5px;background:var(--bt-line)}
-.bt-settings-page>.bt-set-part{animation:bt-page-up 420ms cubic-bezier(.2,.8,.2,1) backwards,bt-fade .22s ease-out backwards}
-.bt-settings-page>.bt-set-part:nth-child(2){animation-delay:30ms}
-.bt-settings-page>.bt-set-part:nth-child(3){animation-delay:60ms}
-.bt-settings-page>.bt-set-part:nth-child(4){animation-delay:90ms}
-.bt-settings-page>.bt-set-part:nth-child(n+5){animation-delay:120ms}
-.bt-settings-close{position:absolute;top:16px;right:16px;width:32px;height:32px;border-radius:50%;border:0;background:var(--bt-hover);color:var(--bt-ink-2);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
-.bt-settings-close:hover{background:var(--bt-active);color:var(--bt-ink)}
-.bt-ov-page{display:flex;flex-direction:column;gap:28px;padding-top:12px;width:100%;max-width:760px;box-sizing:border-box;animation:bt-page-up 420ms cubic-bezier(.2,.8,.2,1) backwards,bt-fade .22s ease-out backwards}
+.bt-superagent-settings .bt-ps-page>.bt-settings-scroll{padding:20px 24px 28px;gap:16px;overflow-wrap:anywhere;overscroll-behavior:contain;min-width:0;scrollbar-gutter:stable}
+.bt-set-part{display:flex;flex:none;flex-direction:column;gap:12px;min-width:0;width:100%;max-width:960px;margin-inline:auto;box-sizing:border-box}
+.bt-settings-page>.bt-set-part{animation:bt-fade .16s ease-out}
+.bt-ov-page{display:flex;flex-direction:column;gap:24px;min-width:0;width:100%;box-sizing:border-box}
 .bt-ov-attention{display:flex;flex-direction:column;gap:8px}
 .bt-ov-alert{display:flex;align-items:center;gap:14px;padding:10px 10px 10px 14px;border-radius:12px;border:.5px solid color-mix(in srgb,var(--bt-warn) 30%,transparent);background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card))}
 .bt-ov-alert-icon{flex:none;width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--bt-card);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 30%,transparent)}
@@ -520,22 +489,11 @@ body[data-ds-dark-theme] .bt-set-palette-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-confirm p{color:var(--bt-ink-2);font-size:var(--bt-font-body)}
 .bt-settings-confirm .bt-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
 .bt-settings-confirm button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-superagent-settings[data-compact]{width:100%;max-height:100%;flex-direction:column}
-.bt-superagent-settings[data-compact] .bt-settings-rail{width:100%;border-right:0;border-bottom:.5px solid var(--bt-line);max-height:min(58dvh,440px);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding:12px 56px 10px 12px}
-.bt-settings-chooser{min-height:36px;min-width:0;white-space:normal;text-align:start;overflow-wrap:anywhere}
-.bt-superagent-settings[data-compact] .bt-settings-nav{grid-column:1/-1;align-items:stretch;max-height:min(40dvh,320px);padding:4px;overflow-x:hidden}
-.bt-superagent-settings[data-compact] .bt-set-search{height:auto;min-height:36px;margin:0;min-width:0;overflow-wrap:anywhere}
-.bt-superagent-settings[data-compact] .bt-set-kbd{display:none}
-.bt-superagent-settings[data-compact] .bt-set-palette-layer{padding-top:16px}
-.bt-superagent-settings[data-compact] .bt-set-palette{max-height:calc(100% - 32px)}
-.bt-superagent-settings[data-compact] .bt-set-palette-head{padding-inline:10px;gap:8px}
-.bt-superagent-settings[data-compact] .bt-set-palette-head>svg{display:none}
-.bt-superagent-settings[data-compact] .bt-settings-main-wrap{width:100%;flex:1;min-height:0}
-.bt-superagent-settings[data-compact] .bt-settings-main{width:100%;height:auto}
-.bt-superagent-settings[data-compact] .bt-settings-anchors{padding-inline:10px}
-.bt-superagent-settings[data-compact] .bt-ov-roles,.bt-superagent-settings[data-compact] .bt-ov-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
-.bt-superagent-settings[data-compact] .bt-settings-head{padding-inline:16px 56px}
-.bt-superagent-settings[data-compact] .bt-settings-scroll{padding-inline:16px}
-@media (max-width:640px){.bt-ov-roles,.bt-ov-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (prefers-reduced-motion:reduce){.bt-settings-page>.bt-set-part,.bt-ov-page{animation:bt-fade .12s ease-out!important}.bt-anchor::after{transition:none}}
+@container bt-settings-workspace (width < 650px){
+  .bt-settings-rail{width:160px}
+  .bt-superagent-settings .bt-ps-page>.bt-settings-scroll,.bt-superagent-settings .bt-ps-page>.bt-settings-head{padding-inline:12px}
+  .bt-set-kbd{display:none}
+  .bt-settings-anchors{padding-inline:4px}
+}
+@media (prefers-reduced-motion:reduce){.bt-settings-page>.bt-set-part,.bt-set-palette{animation:none!important}.bt-anchor::after{transition:none}}
 `

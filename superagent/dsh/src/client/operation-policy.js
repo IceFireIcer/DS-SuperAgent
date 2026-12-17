@@ -1,3 +1,4 @@
+import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { DetailList, EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
@@ -36,14 +37,15 @@ function RuleEditor({ rule, busy, cancel, save }) {
     onChange: event => setDraft({ ...draft, [key]: event.currentTarget.checked }),
   }) })
   const submit = event => {
-    event.preventDefault()
+    event?.preventDefault()
     if (!valid || busy) return
-    save('operation-policy-save', { expectedRevision: rule.revision ?? 0, ...(rule.id ? { id: rule.id } : {}),
+    return save('operation-policy-save', { expectedRevision: rule.revision ?? 0, ...(rule.id ? { id: rule.id } : {}),
       level: draft.level, ...(draft.level === 'global' ? {} : { targetId: draft.targetId.trim() }),
       capability: draft.capability.trim(), resource: draft.resource.trim(), action: draft.action.trim(), decision: draft.decision,
       risk: draft.risk, reusable: canReuse && draft.reusable, enabled: draft.enabled, description: draft.description.trim() })
   }
-  return h('form', { onSubmit: submit, onKeyDown: event => {
+  const form = useSettingsForm({ submit, busy, valid })
+  return h('form', { ...form, onKeyDown: event => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
   } },
   field('level', t('Policy level'), levels),
@@ -52,7 +54,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
   field('decision', t('Decision'), ['allow', 'confirm', 'deny']), field('risk', t('Risk'), ['low', 'medium', 'high']),
   canReuse ? toggle('reusable', t('Allow project reuse'), t('Reuse requires the same resource, parameters, work, generation and device.')) : null,
   field('description', t('Description')), toggle('enabled', t('Rule active')),
-  h('div', { className: 'bt-ps-actions' },
+  h('div', { className: 'bt-ps-actions bt-settings-save' },
     h('button', { type: 'submit', className: 'bt-send bt-soft bt-soft-sm', disabled: busy || !valid }, t('Save policy')),
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: cancel, disabled: busy }, t('Cancel'))))
 }
@@ -157,6 +159,7 @@ function PolicySettings({ instanceId, call }) {
       await call(endpoint, { instanceId, commandId: command.current.id, ...fields })
       command.current = null
       reload()
+      return true
     } catch (failure) { setError(failure) }
     finally { setBusy(false) }
   }

@@ -86,6 +86,7 @@ test('a failed Work refresh retries without granting write access or stealing th
   assert.equal(document.querySelector('.bt-work-board'), null)
   await click(page(document, 'work'))
   assert.equal(document.querySelector('.bt-work-board-item h3').textContent, item.goal)
-  assert.equal(document.querySelector('.bt-work-board-item button'), null)
+  assert.ok(document.querySelector('.bt-work-board-item .bt-work-open'))
+  assert.equal(document.querySelector('.bt-work-board-item .bt-work-actions'), null)
   assert.equal(requests.some(({ endpoint }) => ['work-stop', 'work-follow-up'].includes(endpoint)), false)
 })

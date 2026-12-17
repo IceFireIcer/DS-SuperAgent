@@ -1,3 +1,4 @@
+import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
@@ -144,7 +145,7 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
   const [error, setError] = useState(null)
   const command = useRef(null)
   const submit = async event => {
-    event.preventDefault()
+    event?.preventDefault()
     if (busy || !name.trim()) return
     const fields = { name: name.trim(), expectedRevision: item?.revision ?? 0,
       ...(project ? { environmentIds: links } : { projectIds: links }) }
@@ -156,7 +157,7 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
     if (command.current?.key !== key) command.current = { key, id: crypto.randomUUID() }
     setBusy(true)
     setError(null)
-    try { await onSave({ ...fields, commandId: command.current.id }) }
+    try { await onSave({ ...fields, commandId: command.current.id }); return true }
     catch (failure) {
       setError(failure)
       setBusy(false)
@@ -170,7 +171,8 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
   const label = project ? t('Project name') : t('Workspace name')
   const conflict = error?.code === 'CONFIG_REVISION_CONFLICT'
   const create = project ? t('Create project') : t('Create workspace')
-  return h('form', { onSubmit: submit, onKeyDown: cancelOnEscape },
+  const form = useSettingsForm({ submit, busy, valid: !conflict && name.trim() })
+  return h('form', { ...form, onKeyDown: cancelOnEscape },
     h(FieldRow, { label, control: h('input', { className: 'bt-bs-input', 'aria-label': label,
       autoFocus: true, required: true, maxLength: 128, value: name, disabled: busy,
       onChange: event => setName(event.currentTarget.value) }) }),

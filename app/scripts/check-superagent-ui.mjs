@@ -16,11 +16,11 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await main.press('Escape')
   const confirmation = page.getByRole('alertdialog')
   const keep = confirmation.getByRole('button', { name: /^(Keep editing|继续编辑)$/u })
-  const discard = confirmation.getByRole('button', { name: /^(Discard changes|放弃更改)$/u })
+  const saveAndContinue = confirmation.getByRole('button', { name: /^(Save and continue|保存并继续)$/u })
   await keep.waitFor()
   assert.ok(await keep.evaluate(element => document.activeElement === element))
   await page.keyboard.press('Shift+Tab')
-  assert.ok(await discard.evaluate(element => document.activeElement === element))
+  assert.ok(await saveAndContinue.evaluate(element => document.activeElement === element))
   await page.keyboard.press('Tab')
   assert.ok(await keep.evaluate(element => document.activeElement === element))
   await page.keyboard.press('Escape')
@@ -29,7 +29,7 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await settings.locator('.bt-set-search').press('Enter')
   const search = settings.getByRole('combobox', { name: /^(Search settings|搜索设置)$/u })
   await search.fill('backup')
-  await settings.getByRole('option', { name: /^(Advanced settings › Status|高级设置 › 状态)$/u, selected: true }).waitFor()
+  await settings.getByRole('option', { name: /^(Advanced and about › Status|高级与关于 › 状态)$/u, selected: true }).waitFor()
   await search.press('Enter')
   await keep.press('Enter')
   await confirmation.waitFor({ state: 'hidden' })
@@ -66,7 +66,7 @@ async function checkRoleDraft(page, ctx, instanceId) {
   assert.deepEqual(persisted.roles, receipt.value.roles)
   assert.equal(persisted.roles.main.instructions, edited)
   assert.equal(persisted.roles.worker.instructions, externalInstructions)
-  await settings.getByRole('button', { name: /^(Close settings|关闭设置)$/u }).press('Enter')
+  await settings.getByRole('button', { name: /^(Back to workbench|返回工作台)$/u }).press('Enter')
   await settings.waitFor({ state: 'hidden' })
 }
 
@@ -77,7 +77,7 @@ export async function checkSettingsSearch(page, resize) {
   const search = settings.getByRole('combobox', { name: /^(Search settings|搜索设置)$/u })
   const clear = settings.getByRole('button', { name: /^(Clear search|清除搜索)$/u })
   const status = settings.locator('section[data-part=status]:focus')
-  const result = settings.getByRole('option', { name: /^(Advanced settings › Status|高级设置 › 状态)$/u, selected: true })
+  const result = settings.getByRole('option', { name: /^(Advanced and about › Status|高级与关于 › 状态)$/u, selected: true })
   for (const [width, height, zoom] of [[1120, 760, 1], [1000, 760, 1], [1320, 860, 1.25],
     [1600, 1000, 1.5], [2100, 1400, 2]]) {
     await resize(width, height, zoom)
@@ -160,7 +160,7 @@ async function checkAccountOnboarding(page, settings, composer) {
   await connectors.click()
   await settings.locator('[data-group="connect"][aria-current="page"]').waitFor()
   await settings.locator('[data-part="connectors"] .bt-set-part-body').waitFor()
-  await page.locator('.bt-settings-layer .bt-scrim').click({ position: { x: 3, y: 3 } })
+  await settings.locator('.bt-settings-back').click()
   await settings.waitFor({ state: 'hidden' })
 
   let keyWrites = 0
@@ -403,7 +403,7 @@ export async function checkProductUi(ctx) {
       }
     }
     const groups = settings.locator('.bt-settings-nav button[data-group]')
-    assert.equal(await groups.count(), 13)
+    assert.equal(await groups.count(), 11)
     await openPart('built-in-plugins')
     await settings.locator('[data-part="built-in-plugins"]').getByText('ds-superagent', { exact: true }).waitFor()
     await openPart('connectors')
@@ -438,7 +438,7 @@ export async function checkProductUi(ctx) {
     if (await workTab.getAttribute('aria-current') !== 'page') await workTab.click()
     await board.getByRole('heading', { name: /profile-beta\.txt/u }).waitFor()
     await page.locator('.bt-pages [aria-haspopup=menu]').click()
-    await page.locator('.bt-pages-menu [role=menuitem]').click()
+    await page.locator('.bt-pages-menu').getByRole('menuitem', { name: /^(Activity|活动记录)$/u }).click()
     await page.locator('.bt-observation').waitFor()
     await page.locator('.bt-pages [data-page=main]').click()
     await transcript.waitFor()

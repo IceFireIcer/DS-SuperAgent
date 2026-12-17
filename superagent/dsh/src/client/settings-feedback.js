@@ -1,5 +1,6 @@
 // Adapts the preview, copy, download and issue actions from DS Bot 0.3.8 ds-bot/src/client/feedback.js (see NOTICE).
 import { createElement as h, useEffect, useState } from 'react'
+import { useSettingsDraft } from './settings-edits.js'
 import metadata from '../../../package.json' with { type: 'json' }
 import { dateLocale, t } from './i18n.js'
 import { DetailList, FieldRow, InlineNotice, SectionCard } from './product-settings-components.js'
@@ -43,7 +44,7 @@ function download(report) {
 
 export function FeedbackSettings({ binding, call, onNavigate, app = globalThis.window?.dsSuperagentApp }) {
   const instanceId = binding?.instanceId
-  const [description, setDescription] = useState('')
+  const [description, setDescription] = useSettingsDraft('description', '')
   const [summary, setSummary] = useState(null)
   const [refresh, setRefresh] = useState(0)
   const [copyFallback, setCopyFallback] = useState(null)

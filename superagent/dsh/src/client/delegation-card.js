@@ -37,12 +37,12 @@ function WorkFacts({ work, assignment }) {
     h('dt', null, label), h('dd', null, value))))
 }
 
-function WorkItem({ work, onRole, renderItem }) {
+function WorkItem({ work, onRole, renderItem, renderDetails }) {
   const { brief, receipt, control } = work
   const assignment = currentAssignment(work)
   const phase = workPhase(work)
   return h('details', { className: 'bt-brief-item', 'data-work-item-id': brief.workItemId,
-    'data-ticket-id': receipt.ticketId, tabIndex: -1 },
+    'data-ticket-id': receipt.ticketId, 'data-direction-version': control?.ticketVersion, tabIndex: -1 },
     h('summary', null, h('span', { className: 'bt-brief-goal' }, brief.goal || t('Work item')),
       h('span', { className: 'bt-brief-phase', role: 'status', 'data-phase': phase }, phaseLabel(phase))),
     h('div', { className: 'bt-brief-body' },
@@ -50,6 +50,7 @@ function WorkItem({ work, onRole, renderItem }) {
       h(WorkFacts, { work, assignment }),
       receipt.ticketId && !work.progress ? h('p', { className: 'bt-main-status' }, t('This record lacks execution and delivery details.')) : null,
       h('div', { className: 'bt-brief-links' },
+        renderDetails?.(work),
         control?.ticketVersion ? h('span', null, t('Direction v{version}', { version: control.ticketVersion })) : null,
         assignment ? h('button', { type: 'button', className: 'bt-soft', onClick: () => onRole({ role: 'worker',
           id: `worker:${receipt.ticketId}`, workBriefId: brief.id, ticketId: receipt.ticketId, title: brief.goal }) }, t('View in Worker')) : null),
@@ -108,7 +109,7 @@ function WorkUpdates({ updates, onQuote }) {
     updates.map(message => h(ProductChatRow, { key: message.id, kind: 'bot', text: message.text, message, onQuote })))
 }
 
-function Delegation({ group, updates, receipts, onQuote, onRole, renderItem }) {
+function Delegation({ group, updates, receipts, onQuote, onRole, renderItem, renderDetails }) {
   const { id, brief, rows } = group
   const requested = brief.requestedItems?.length ? brief.requestedItems : [brief]
   const placeholder = brief.planned === false && !rows[0].receipt.ticketId && rows[0].receipt.status !== 'accepted'
@@ -126,9 +127,9 @@ function Delegation({ group, updates, receipts, onQuote, onRole, renderItem }) {
       h('button', { type: 'button', className: 'bt-soft', onClick: () => onRole({ role: 'router', id: 'router',
         workBriefId: id, title: original }) }, t('View in Router'))),
     !brief.mainMessageId ? h('p', { className: 'bt-main-status' }, t('Original message link unavailable.')) : null,
-    placeholder ? h('div', null, requested.map((intent, index) => h(Requirements, { key: index, intent })),
+    placeholder ? h('div', null, requested.map((intent, index) => h(Requirements, { key: index, intent })), renderDetails?.(rows[0]),
       rows[0].receipt.reason ? h('p', { className: 'bt-main-error' }, rows[0].receipt.reason) : null)
-      : rows.map(work => h(WorkItem, { key: work.brief.workItemId ?? id, work, onRole, renderItem })),
+      : rows.map(work => h(WorkItem, { key: work.brief.workItemId ?? id, work, onRole, renderItem, renderDetails })),
     h('footer', null,
       !placeholder && brief.requestedItems?.length ? h('details', null, h('summary', null, t('Original requirements')),
         requested.map((intent, index) => h(Requirements, { key: index, intent }))) : null,

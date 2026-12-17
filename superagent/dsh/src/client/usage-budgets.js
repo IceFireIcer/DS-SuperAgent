@@ -1,3 +1,4 @@
+import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { dateLocale, hostText, t } from './i18n.js'
@@ -62,14 +63,15 @@ function BudgetEditor({ rule, busy, save, cancel }) {
     })
   }
   const submit = event => {
-    event.preventDefault()
+    event?.preventDefault()
     if (!valid || busy) return
     const foregroundReserve = Object.fromEntries(keys.filter(key => holds[key] !== undefined).map(key => [key, holds[key]]))
-    save('usage-budget-save', { ...(rule.id ? { id: rule.id } : {}), expectedRevision: rule.revision ?? 0,
+    return save('usage-budget-save', { ...(rule.id ? { id: rule.id } : {}), expectedRevision: rule.revision ?? 0,
       level, period, ...(targeted(level) ? { targetId: targetId.trim() } : {}), limits: values, foregroundReserve,
       ...(values.amount === undefined ? {} : { currency }) })
   }
-  return h('form', { onSubmit: submit, onKeyDown: event => {
+  const form = useSettingsForm({ submit, busy, valid })
+  return h('form', { ...form, onKeyDown: event => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
   } },
   select(t('Budget scope'), level, levels, next => { setLevel(next); setTargetId(next === 'purpose' ? 'classification' : '') }),
@@ -84,7 +86,7 @@ function BudgetEditor({ rule, busy, save, cancel }) {
       t('A spending limit blocks calls when the model price is unknown or uses another currency.')) : null,
     shared(level) && values[key] !== undefined ? amount(key, true) : null)),
   tooLarge ? h(InlineNotice, { tone: 'danger' }, t('The foreground reserve exceeds its limit.')) : null,
-  h('div', { className: 'bt-ps-actions' },
+  h('div', { className: 'bt-ps-actions bt-settings-save' },
     h('button', { type: 'submit', className: 'bt-send bt-soft bt-soft-sm', disabled: busy || !valid }, t('Save budget')),
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancel }, t('Cancel'))))
 }
@@ -178,6 +180,7 @@ function Budgets({ instanceId, call }) {
       await call(endpoint, { instanceId, commandId: command.current.id, ...fields })
       command.current = null
       reload()
+      return true
     } catch (failure) { setError(failure) }
     finally { setBusy(false) }
   }

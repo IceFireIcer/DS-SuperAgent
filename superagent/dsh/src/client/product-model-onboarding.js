@@ -21,8 +21,8 @@ export function mainModelSetup({ roles, providers }) {
   }
 }
 
-export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openModels, openCustomModels, openRoles }) {
-  const [expanded, setExpanded] = useState(false)
+export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openModels, openCustomModels, openRoles, initialExpanded = false }) {
+  const [expanded, setExpanded] = useState(initialExpanded)
   const [editingKey, setEditingKey] = useState(false)
   const [visibleKey, setVisibleKey] = useState(false)
   const [progress, setProgress] = useState('idle')

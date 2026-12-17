@@ -53,7 +53,7 @@ test('Models reloads a saved key without repeating the write after a failed refr
   const { click, document, fill, findButton, requests, responses, snapshot } = product
   await showMethods(product)
   await click(findButton('Open Models settings'))
-  const dialog = document.querySelector('[role=dialog]')
+  const dialog = document.querySelector('.bt-superagent-settings')
   await fill(dialog.querySelector('input[type=password]'), 'fixture-provider-value')
   responses['provider-key'] = () => {
     snapshot.providers[0].key = { ...official.key, configured: true }
@@ -78,13 +78,11 @@ test('losing the provider write target clears the key editor and exposes model s
   snapshot.providers.push({ id: 'custom', name: 'Custom', models: [{ model: 'chat' }] })
   snapshot.providers[0].key = { configured: false, writable: false }
   await click(findButton('Settings'))
-  const dialog = document.querySelector('[role=dialog]')
-  const look = [...dialog.querySelectorAll('.bt-settings-item')]
-    .find(button => button.querySelector('.bt-settings-label')?.textContent === 'Look and feel')
-  await click(look)
+  const dialog = document.querySelector('.bt-superagent-settings')
+  await click(dialog.querySelector('[data-target="appearance"]'))
   assert.ok(dialog.querySelector('[aria-label="Theme"]'))
   assert.ok(!document.querySelector('.bt-main-model-key input'))
-  await click(findButton('Close settings', dialog))
+  await click(findButton('Back to workbench', dialog))
   assert.ok(findButton('Choose a model'))
 })
 
@@ -181,7 +179,7 @@ test('a slow settings page cannot replace model readiness after the guide saves 
   await showMethods(product)
   const models = findButton('Open Models settings')
   await click(models)
-  await key(document.querySelector('[role=dialog]'), 'Escape')
+  await key(document.querySelector('.bt-superagent-settings'), 'Escape')
   await act(async () => delay(5))
 
   responses['provider-key'] = () => {
@@ -248,13 +246,13 @@ test('the public sign-in slot can hand off to the product API key settings', asy
 
   await click(signIn)
   await click(findButton('Use API key instead'))
-  const dialog = document.querySelector('[role=dialog]')
+  const dialog = document.querySelector('.bt-superagent-settings')
   assert.ok(findButton('Save key', dialog), 'the alternate sign-in action opens the product key editor')
   assert.doesNotMatch(dialog.textContent, /Native models fixture/u)
   await key(dialog, 'Escape')
-  await act(async () => delay(5))
-  assert.ok(document.activeElement === signIn, 'closing the key editor returns focus to the original trigger')
-  assert.equal(draft.value, 'Keep the login draft')
+  await act(async () => delay(30))
+  assert.ok(document.activeElement === findButton('Sign in to DeepSeek'), 'closing the key editor returns focus to the original trigger')
+  assert.equal(document.querySelector('#main-message').value, 'Keep the login draft')
   assert.equal(requests.filter(({ endpoint }) => endpoint === 'open').length, 1)
 })
 
@@ -265,10 +263,10 @@ test('custom model setup prefers the available native editor and rechecks Main o
   await fill(draft, 'Keep the custom model draft')
   await showMethods(product)
   await click(findButton('Open Models settings'))
-  const productDialog = document.querySelector('[role=dialog]')
+  const productDialog = document.querySelector('.bt-superagent-settings')
   assert.ok(findButton('Save key', productDialog), 'the fallback offers the product provider settings')
   await key(productDialog, 'Escape')
-  await act(async () => delay(5))
+  await act(async () => delay(30))
 
   await act(async () => slots.register({ name: 'settings.section', id: 'models' }, () =>
     h('button', { type: 'button', onClick: () => {
@@ -284,7 +282,7 @@ test('custom model setup prefers the available native editor and rechecks Main o
   }
   await click(findButton('Open settings to set up a custom model'))
   await click(findButton('Apply native model fixture'))
-  const nativeDialog = document.querySelector('[role=dialog]')
+  const nativeDialog = document.querySelector('.bt-superagent-settings')
   const roles = [...nativeDialog.querySelectorAll('.bt-settings-item')]
     .find(button => button.querySelector('.bt-settings-label')?.textContent === 'Roles')
   await click(roles)
@@ -294,11 +292,11 @@ test('custom model setup prefers the available native editor and rechecks Main o
   await act(async () => firstRead.resolve(oldCatalog))
   assert.ok(customModel(), 'the older settings response does not replace the new catalog')
   await key(nativeDialog, 'Escape')
-  await act(async () => delay(5))
-  assert.ok(!document.querySelector('[role=dialog]'))
+  await act(async () => delay(30))
+  assert.ok(!document.querySelector('.bt-superagent-settings'))
   assert.ok(!findButton('Enter a DeepSeek API key'))
-  assert.ok(document.activeElement === draft)
-  assert.equal(draft.value, 'Keep the custom model draft')
+  assert.ok(document.activeElement === document.querySelector('#main-message'))
+  assert.equal(document.querySelector('#main-message').value, 'Keep the custom model draft')
 })
 
 test('the mounted account menu opens existing settings and returns focus to its launcher', async context => {
@@ -317,10 +315,10 @@ test('the mounted account menu opens existing settings and returns focus to its 
   await key(items.at(-1), 'ArrowUp')
   await click(document.activeElement)
   assert.ok(!menu.isConnected, 'reduced motion removes the menu immediately')
-  const dialog = document.querySelector('[role=dialog]')
+  const dialog = document.querySelector('.bt-superagent-settings')
   assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]')?.textContent, 'Scheduled tasks')
   await key(dialog, 'Escape')
-  await act(async () => delay(5))
+  await act(async () => delay(30))
   assert.ok(document.activeElement === account)
 
   await key(account, 'ContextMenu')
@@ -329,11 +327,11 @@ test('the mounted account menu opens existing settings and returns focus to its 
   assert.ok(document.activeElement === account)
 
   await click(connectors)
-  const connectorDialog = document.querySelector('[role=dialog]')
-  assert.equal(connectorDialog.querySelector('[aria-current=page] .bt-settings-label')?.textContent, 'Connect')
+  const connectorDialog = document.querySelector('.bt-superagent-settings')
+  assert.equal(connectorDialog.querySelector('[aria-current=page] .bt-settings-label')?.textContent, 'Connections and messaging')
   assert.ok(findButton('Mailbox', connectorDialog), 'the real connector settings mounted')
-  await click(findButton('Close settings', connectorDialog))
-  await act(async () => delay(5))
+  await click(findButton('Back to workbench', connectorDialog))
+  await act(async () => delay(30))
   assert.ok(document.activeElement === connectors)
 })
 

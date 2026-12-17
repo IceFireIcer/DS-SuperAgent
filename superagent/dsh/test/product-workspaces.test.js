@@ -6,22 +6,21 @@ const web = { id: 'web', root: '/fixture/repo/web', title: 'web' }
 const notes = { id: 'notes', root: '/fixture/notes', title: 'notes' }
 const hint = 'Choose an authorized default work folder to start a new conversation.'
 
-async function general(t, options, responses) {
+async function openWorkspaces(t, options, responses) {
   const product = await mountProduct(t, { responses: { 'directory-options': () => options, ...responses } })
   const { click, document, findButton } = product
   await click(findButton('Settings'))
-  const dialog = document.querySelector('[role="dialog"]')
-  await click([...dialog.querySelectorAll('.bt-settings-item')]
-    .find(button => button.querySelector('.bt-settings-label')?.textContent === 'General'))
-  const pane = dialog.querySelector('[data-part="general"]')
+  const dialog = document.querySelector('.bt-superagent-settings')
+  await click(dialog.querySelector('[data-group="workspaces"]'))
+  const pane = dialog.querySelector('[data-part="workspaces"]')
   assert.ok(pane.textContent.includes('Default work folder'))
   assert.ok(pane.querySelector('button[aria-label^="Default work folder:"]'))
   return { ...product, pane, button: name => findButton(name, pane) }
 }
 
-test('General creates a folderless workspace, keeps the draft on failure and retries the same command', async t => {
+test('Workspaces creates a folderless workspace, keeps the draft on failure and retries the same command', async t => {
   const attempts = []
-  const { button, click, document, fill, key, pane, requests } = await general(t, { default: null, directories: [] }, {
+  const { button, click, document, fill, key, pane, requests } = await openWorkspaces(t, { default: null, directories: [] }, {
     'workspace-list': () => ({ projects: [], workspaces: [] }),
     'workspace-save': input => {
       attempts.push(input)
@@ -55,10 +54,10 @@ test('General creates a folderless workspace, keeps the draft on failure and ret
   assert.equal(requests.some(request => ['directory-register', 'directory-default-save', 'main-conversation-create'].includes(request.endpoint)), false)
 })
 
-test('General shows the repository and saves project and workspace links using IDs only', async t => {
+test('Workspaces shows the repository and saves project and workspace links using IDs only', async t => {
   const project = { id: 'project-web', kind: 'repository', root: '/fixture/repo', name: 'Web', environmentIds: [web.id], revision: 2 }
   const workspace = { id: 'workspace-web', name: 'Team', projectIds: [project.id], revision: 4 }
-  const { button, click, fill, pane, requests } = await general(t, {
+  const { button, click, fill, pane, requests } = await openWorkspaces(t, {
     default: { root: web.root, environmentId: web.id }, directories: [web, notes],
   }, {
     'workspace-list': () => ({ projects: [project], workspaces: [workspace] }),
@@ -94,7 +93,7 @@ test('General shows the repository and saves project and workspace links using I
 })
 
 test('an unavailable default keeps the conversation hint even when a manual project references a registered folder', async t => {
-  const { button, click, fill, pane } = await general(t, { directories: [notes],
+  const { button, click, fill, pane } = await openWorkspaces(t, { directories: [notes],
     default: { environmentId: 'missing', root: null, unavailable: true } }, {
     'workspace-list': () => ({ projects: [], workspaces: [] }),
     'workspace-project-save': input => ({ id: 'manual', revision: 1, kind: 'manual', root: null,
@@ -108,9 +107,9 @@ test('an unavailable default keeps the conversation hint even when a manual proj
   assert.ok(pane.textContent.includes(hint))
 })
 
-test('General follows the Host picker on each open and keeps the saved folder after cancellation', async t => {
+test('Workspaces follows the Host picker on each open and keeps the saved folder after cancellation', async t => {
   const options = { default: { root: web.root, environmentId: web.id }, directories: [web], picker: 'native' }
-  const { click, document, findButton, key, pane, requests } = await general(t, options, {
+  const { click, document, findButton, key, pane, requests } = await openWorkspaces(t, options, {
     'workspace-list': () => ({ projects: [], workspaces: [] }),
     'directory-pick': () => null,
     'directory-list': ({ path }) => ({ path, entries: [], crumbs: [] }),
@@ -168,19 +167,20 @@ test('Workspaces lets a user choose the missing default folder before starting a
   assert.equal(pane.textContent.includes(hint), false)
   assert.equal(requests.filter(({ endpoint }) => endpoint === 'directory-default-save').length, 1)
   assert.equal(requests.some(({ endpoint }) => endpoint === 'main-conversation-create'), false)
-  await click(document.querySelector('[data-group="general"]'))
+  await click(document.querySelector('[data-group="account"]'))
+  await click(document.querySelector('[data-target="general"]'))
   assert.equal(document.querySelector('[data-part="general"] .bt-folder-trigger').title, notes.root)
 })
 
 const remote = { id: 'server', kind: 'remote', deviceId: 'node', deviceIncarnation: 'first', label: 'Build host',
   pairedAt: 10, root: '/work/release' }
 
-test('General links a remote by ID, edits source references and clears the default when unlinking its project', async t => {
+test('Workspaces links a remote by ID, edits source references and clears the default when unlinking its project', async t => {
   const github = { kind: 'github', name: 'owner/repo', id: 'github-id', sourceInstanceId: 'github:owner/repo' }
   const thread = { kind: 'im', name: 'slack', threadId: 'im-thread:1234567890', id: 'thread-id', unavailable: true }
   const project = { id: 'project-web', name: 'Web', revision: 1, environmentIds: [web.id], sources: [thread] }
   const workspace = { id: 'workspace-team', name: 'Team', revision: 3, projectIds: [project.id] }
-  const { act, button, click, fill, pane, requests, window } = await general(t, { directories: [web] }, {
+  const { act, button, click, fill, pane, requests, window } = await openWorkspaces(t, { directories: [web] }, {
     'workspace-list': () => ({ projects: [project], workspaces: [workspace], sourceOptions: [github],
       targets: [{ ...remote, status: 'offline' }] }),
     'workspace-project-save': input => ({ ...project, environmentIds: input.environmentIds,
@@ -233,7 +233,7 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
     'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [{ ...local, eligible: true },
       { ...remote, id: 'another', eligible: true }, { ...remote, eligible: false }] }),
     'workspace-list': () => ({ projects: [project], workspaces: [workspace], targets: [local, { ...remote, pairedAt, status: 'offline' }] }),
-    send: () => ({ status: 'completed' }),
+    send: input => ({ messageId: input.commandId, status: 'completed' }),
   } })
   const trigger = () => document.querySelector('.bt-main-composer button[aria-label^="Workspace target:"]')
   const sidebarDirectory = () => document.querySelector('nav[aria-label="Work navigation"] button[aria-label^="Work directory:"]')

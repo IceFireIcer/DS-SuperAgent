@@ -26,7 +26,7 @@ async function withShell(run) {
   window.HTMLElement.prototype.detachEvent = () => {}
   const errors = []
   const root = createRoot(document.querySelector('#root'), { onCaughtError: error => errors.push(error) })
-  const clickLabel = async (label, within = '[role=dialog]') => {
+  const clickLabel = async (label, within = '.bt-superagent-settings') => {
     const button = [...document.querySelectorAll(`${within} button`)].find(item => (item.getAttribute('aria-label') ?? item.textContent) === label)
     assert.ok(button, `Missing button: ${label}`)
     await act(async () => { button.focus(); button.click() })
@@ -105,33 +105,33 @@ test('the Chinese rail and results use the translated path even for an English q
   } finally { dispose() }
 })
 
-test('the overview links to available settings and advanced sections open on demand', async () => withShell(async ({ document, clickNav, clickAnchor, render }) => {
+test('the workspace exposes eleven groups and restores scroll for each active section', async () => withShell(async ({ document, clickNav, clickAnchor, render }) => {
   await render({ sections: readySections() })
   const dialog = document.querySelector('.bt-superagent-settings')
-  assert.equal(dialog.querySelector('h2').textContent, 'Overview')
+  assert.equal(dialog.querySelector('h2').textContent, 'General and account')
   assert.deepEqual([...dialog.querySelectorAll('.bt-settings-nav .bt-settings-item')].map(node => node.title),
-    ['Overview', 'General', 'Models and providers', 'Roles', 'Skills and tools', 'Workspaces', 'Remote environments',
-      'Message channels', 'Automation', 'Memory and context', 'Permissions and privacy', 'Usage and budgets', 'Advanced settings'])
-  assert.equal(dialog.querySelector('[aria-current=page] .bt-settings-label').textContent, 'Overview')
+    ['General and account', 'Models and providers', 'Roles', 'Skills and tools', 'Workspaces and devices',
+      'Connections and messaging', 'Automation and supervision', 'Memory and context', 'Permissions and privacy',
+      'Usage and budgets', 'Advanced and about'])
+  assert.equal(dialog.querySelector('[aria-current=page] .bt-settings-label').textContent, 'General and account')
   assert.ok(dialog.querySelector('.bt-ov-page'))
 
-  await clickNav('Models')
+  await clickNav('Models and providers')
   assert.equal(dialog.querySelector('h2').textContent, 'Models and providers')
   assert.deepEqual([...dialog.querySelectorAll('.bt-anchor')].map(node => node.textContent), ['Providers', 'Auxiliary models'])
   assert.ok(dialog.querySelector('[data-section=providers]'))
   assert.equal(dialog.querySelector('[data-section=auxiliary-models]'), null)
   await clickAnchor('Auxiliary models')
   assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]').textContent, 'Auxiliary models')
-  const disclosure = dialog.querySelector('[data-part=auxiliary-models] .bt-set-disclosure')
-  assert.equal(disclosure.getAttribute('aria-expanded'), 'true')
-  const content = dialog.querySelector('[data-section=auxiliary-models]')
-  assert.ok(content)
-  await act(async () => disclosure.click())
-  assert.equal(disclosure.getAttribute('aria-expanded'), 'false')
-  assert.ok(content.closest('[hidden]'), 'an opened form stays mounted when collapsed')
+  const scroll = dialog.querySelector('.bt-settings-scroll')
+  assert.ok(dialog.querySelector('[data-section=auxiliary-models]'))
+  scroll.scrollTop = 205
+  await clickAnchor('Providers')
+  assert.equal(scroll.scrollTop, 0)
+  assert.equal(dialog.querySelector('[data-section=auxiliary-models]'), null)
   await clickAnchor('Auxiliary models')
-  assert.equal(dialog.querySelector('[data-section=auxiliary-models]'), content)
-  assert.equal(content.closest('[hidden]'), null)
+  assert.equal(scroll.scrollTop, 205)
+  assert.equal(dialog.querySelector('[data-section=auxiliary-models]').closest('[hidden]'), null)
 }))
 
 test('overview distinguishes saved, unset and unavailable folders and keeps saved values out of search', async () => withShell(async ({ document, render, clickLabel, clickNav, search, keyDown }) => {
@@ -166,7 +166,8 @@ test('deep links select their group and part', async () => withShell(async ({ do
   assert.equal(dialog.querySelector('[aria-current=page] .bt-settings-label').textContent, 'Roles')
   assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]').textContent, 'Roles')
   assert.match(dialog.querySelector('[data-part=roles]').textContent, /Section roles/u)
-  assert.ok(dialog.querySelector('[data-part=presets]'))
+  assert.ok(dialog.querySelector('[data-target=presets]'))
+  assert.equal(dialog.querySelector('[data-part=presets]'), null)
   assert.equal(dialog.querySelector('[data-part=memory]'), null)
 }))
 
@@ -183,15 +184,14 @@ test('packed checks reach visible settings sections through the rail', async () 
       let result
       await act(async () => { result = runInNewContext(expression, { document }) })
       return result
-    }, part, `[data-section="${part}"]`)
+    }, part, part === 'overview' ? '.bt-ov-page' : `[data-section="${part}"]`)
     assert.equal(document.querySelector(selector).closest('[hidden]'), null)
   }
-  for (const part of ['memory', 'presets', 'preparations', 'supervision', 'feedback', 'about']) await visit(part)
-  for (const part of ['status', 'usage-overview', 'appearance']) await visit(part)
+  assert.equal(SETTINGS_SECTIONS.length, 33)
+  for (const { id } of SETTINGS_SECTIONS) await visit(id)
   assert.ok(clicks.some(button => button.matches('[data-group="advanced"]')))
   assert.equal(document.querySelector('.bt-settings-nav').hidden, false)
-  await act(async () => document.querySelector('[data-part="appearance"] .bt-set-disclosure').click())
-  assert.ok(document.querySelector('[data-section="appearance"]').closest('[hidden]'))
+  assert.equal(document.querySelector('[data-part="appearance"]'), null)
   await visit('appearance')
 }))
 
@@ -205,7 +205,7 @@ test('search is a command palette and opens a group part directly', async () => 
     .find(item => /Connectors|连接器/u.test(item.textContent))
   assert.ok(hit, 'connector search result is present')
   await act(async () => hit.click())
-  assert.equal(dialog.querySelector('h2').textContent, 'Message channels')
+  assert.equal(dialog.querySelector('h2').textContent, 'Connections and messaging')
   assert.equal(dialog.querySelector('.bt-anchor[aria-current=location]').textContent, 'Connectors')
   assert.equal(document.activeElement, dialog.querySelector('[data-part=connectors]'))
   assert.equal(document.querySelector('.bt-set-palette'), null)
@@ -250,7 +250,7 @@ test('search keeps focus inside the palette, ignores IME confirmation and opens 
   await search('摘要模型')
   await keyDown(document.activeElement, 'Enter')
   assert.equal(document.activeElement.dataset.part, 'auxiliary-models')
-  assert.equal(document.activeElement.querySelector('.bt-set-disclosure').getAttribute('aria-expanded'), 'true')
+  assert.equal(document.querySelector('[data-target=auxiliary-models]').getAttribute('aria-current'), 'location')
   assert.ok(document.activeElement.querySelector('[data-section=auxiliary-models]'))
 }))
 
@@ -262,7 +262,7 @@ test('rail and anchor keys move focus across groups and settings sections', asyn
   assert.equal(document.activeElement.dataset.group, 'roles')
   assert.equal(models.getAttribute('aria-current'), 'page')
   await keyDown(document.activeElement, 'Home')
-  assert.equal(document.activeElement.dataset.group, 'overview')
+  assert.equal(document.activeElement.dataset.group, 'account')
   await keyDown(document.activeElement, 'ArrowUp')
   assert.equal(document.activeElement.dataset.group, 'advanced')
   const anchors = document.querySelectorAll('.bt-anchor')
@@ -290,15 +290,15 @@ test('leaving Roles preserves or discards an edited role draft', async () => wit
   let discarded = 0
   await render({ initialPage: 'roles', sections: readySections(),
     roleDraft: { dirty: true, saving: () => false, discard: () => { discarded++ } } })
-  await clickNav('General')
+  await clickNav('General and account')
   assert.ok(document.querySelector('[role=alertdialog]'))
   await clickLabel('Keep editing')
   assert.equal(document.querySelector('.bt-superagent-settings h2').textContent, 'Roles')
   assert.equal(discarded, 0)
-  await clickNav('General')
+  await clickNav('General and account')
   await clickLabel('Discard changes')
   assert.equal(discarded, 1)
-  assert.equal(document.querySelector('.bt-superagent-settings h2').textContent, 'General')
+  assert.equal(document.querySelector('.bt-superagent-settings h2').textContent, 'General and account')
 }))
 
 test('opening a preset from search protects pending role changes and restores the result on cancel', async () => withShell(async ({ document, render, clickLabel, search, keyDown }) => {
@@ -325,9 +325,9 @@ test('unavailable destinations are absent from the rail, overview, search and de
   const unavailable = { status: 'unavailable', render: () => { calls++ } }
   const sections = { providers: unavailable, roles: unavailable, capabilities: unavailable, general: { readOnly: true, render: unavailable.render } }
   await render({ sections, initialPage: 'providers', overview: { needsModel: true, roles: [{ id: 'main', model: 'unavailable-model' }] } })
-  assert.equal(document.querySelector('.bt-settings-head h2').textContent, 'Overview')
+  assert.equal(document.querySelector('.bt-settings-head h2').textContent, 'General and account')
   assert.equal(document.querySelector('.bt-settings-scroll [role=status]').textContent, 'This setting is unavailable here.')
-  assert.equal(document.querySelector('[data-group=models], [data-group=roles], [data-group=tools], [data-group=general]'), null)
+  assert.equal(document.querySelector('[data-group=models], [data-group=roles], [data-group=tools], [data-target=general]'), null)
   assert.equal(document.querySelector('.bt-ov-tiles, .bt-ov-attention, .bt-ov-roles'), null)
   assert.doesNotMatch(document.body.textContent, /unavailable-model/u)
   await clickLabel('Search', '.bt-settings-rail')
@@ -343,7 +343,7 @@ test('revoking access during a visit removes the form, its summary and the activ
   await render({ sections, initialPage: 'roles', overview })
   await clickLabel('Change model')
   await render({ sections, initialPage: 'roles', overview, readOnly: true })
-  assert.equal(document.activeElement.dataset.group, 'overview')
+  assert.equal(document.activeElement.dataset.group, 'account')
   assert.equal(document.querySelector('[data-part=roles]'), null)
   assert.doesNotMatch(document.body.textContent, /private-folder|private-model|Change folder/u)
   assert.equal(document.querySelector('.bt-settings-head .bt-ps-chip').textContent, 'Read-only')
@@ -379,7 +379,7 @@ test('losing access during draft confirmation cancels navigation and restores se
   assert.equal(discarded, 0)
 }))
 
-test('the public section slot renders only the authorized read-only view', async () => withShell(async ({ document, render, clickNav }) => {
+test('the public section slot renders only the authorized read-only view', async () => withShell(async ({ document, render, clickAnchor }) => {
   const registered = new Map()
   const slots = {
     inject: (name, install) => {
@@ -405,7 +405,7 @@ test('the public section slot renders only the authorized read-only view', async
   const overview = { defaultDirectory: { root: '/fixture/private-folder' } }
   await render({ sections: { general: { ...general, readOnly: true } }, renderSlot, overview })
   assert.doesNotMatch(document.body.textContent, /private-folder/u)
-  await clickNav('General')
+  await clickAnchor('Default work folder')
   const pane = document.querySelector('[data-part=general]')
   assert.match(pane.textContent, /Read-only.*Shared folder summary/u)
   assert.equal(pane.querySelector('button, .bt-ps-description'), null)

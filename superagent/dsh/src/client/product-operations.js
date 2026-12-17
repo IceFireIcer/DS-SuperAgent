@@ -163,7 +163,7 @@ function UsageBreakdown({ report }) {
     usage.unattributed?.calls ? h(Card, { title: t('Unattributed usage') }, usageDetail(usage.unattributed)) : null)
 }
 
-export function ProductOperationsSettings({ binding, call, onNavigate, section = 'combined', app = globalThis.window?.dsSuperagentApp }) {
+export function ProductOperationsSettings({ binding, call, onNavigate, openHealth, section = 'combined', app = globalThis.window?.dsSuperagentApp }) {
   const showStatus = section !== 'usage'
   const showUsage = section !== 'status'
   const [status, setStatus] = useState(null)
@@ -255,6 +255,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
       statusRows.length ? h(DetailList, { items: statusRows.map(([label, value]) => ({ label, value })) })
         : h(EmptyState, { title: error ? t('Status unavailable') : t('Loading…') }),
       h('div', { className: 'bt-product-operations-actions' },
+          openHealth ? h('button', { type: 'button', className: 'bt-soft', onClick: openHealth }, t('Runtime health')) : null,
           h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('supervision') }, t('Open supervision')),
           h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('roles') }, t('Open role settings')))) : null,
     showUsage && !usage && !showStatus ? h(InlineNotice, { tone: 'neutral' }, t(error ? 'Usage unavailable.' : 'Loading…')) : null,

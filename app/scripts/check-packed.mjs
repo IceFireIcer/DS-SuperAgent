@@ -406,7 +406,7 @@ async function checkCoexistence(cdp) {
   assert.equal(await evaluate(`typeof window.dsSuperagentApp?.dataLocation === 'function'
     && ['dsBotApp', 'dshDesktop', 'dshBot', 'dshBotQueue'].every(name => window[name] === undefined)`), true)
   await evaluate("document.querySelector('.bt-settings-close')?.click()")
-  await waitFor("!document.querySelector('.bt-superagent-settings[role=dialog]')", 'Settings to close')
+  await waitFor("!document.querySelector('.bt-superagent-settings')", 'Settings to close')
   console.log('check-packed: product Settings, desktop bridge and legacy renderer storage isolation passed')
 }
 

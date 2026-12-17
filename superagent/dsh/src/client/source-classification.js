@@ -1,3 +1,4 @@
+import { useSettingsEdit } from './settings-edits.js'
 import { createElement as h, useEffect, useState } from 'react'
 import { FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { t } from './i18n.js'
@@ -58,6 +59,7 @@ function SourceRule({ item, instanceId, call, reload }) {
     && Number.isInteger(maxBatchSize) && maxBatchSize >= 1 && maxBatchSize <= 20
     && Number.isInteger(classificationMaxTokens) && classificationMaxTokens >= 1 && classificationMaxTokens <= 8192
   const save = async () => {
+    if (!valid || busy) return false
     setBusy(true)
     setError('')
     try {
@@ -65,10 +67,12 @@ function SourceRule({ item, instanceId, call, reload }) {
         expectedRevision: revision, mode, classificationPrompt, maxBatchSize, classificationMaxTokens })
       setDraft(saved)
       setDirty(false)
+      return true
     } catch (failure) {
       setError(failure.code === 'POLICY_REVISION_CONFLICT' ? t('This source changed. Reload its settings.') : t('Could not save classification settings. Try again.'))
     } finally { setBusy(false) }
   }
+  useSettingsEdit({ dirty, saving: () => busy, save })
   const field = (key, label, max) => h(FieldRow, { label: t(label), control: h('input', { className: 'bt-bs-input',
     disabled: busy, type: 'number', min: 1, max, step: 1, value: draft[key],
     onChange: event => update({ [key]: event.target.value === '' ? '' : event.target.valueAsNumber }) }) })
@@ -85,7 +89,7 @@ function SourceRule({ item, instanceId, call, reload }) {
     field('maxBatchSize', 'Events per batch', 20), field('classificationMaxTokens', 'Output tokens per batch', 8192),
     !valid ? h(InlineNotice, { tone: 'danger' }, t('Use instructions of 1–4096 bytes, 1–20 events and 1–8192 tokens.')) : null,
     error ? h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft', onClick: reload }, t('Reload')) }, error) : null,
-    h('div', { className: 'bt-ps-actions' }, h('button', { type: 'button', className: 'bt-soft', disabled: !valid || !dirty || busy,
+    h('div', { className: 'bt-ps-actions bt-settings-save' }, h('button', { type: 'button', className: 'bt-soft', disabled: !valid || !dirty || busy,
       onClick: () => void save() }, t('Save classification settings'))),
     h(ClassificationHistory, { instanceId, sourceInstanceId, call }))
 }
@@ -103,9 +107,9 @@ export function SourceClassificationSettings({ binding, call }) {
     }).catch(() => { if (active) setView({ instanceId, error: true }) })
     return () => { active = false }
   }, [instanceId, call, generation])
-  if (view?.instanceId !== instanceId) return null
+  if (view?.instanceId !== instanceId) return h(InlineNotice, null, t('Loading settings…'))
   if (view.error) return h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft', onClick: reload }, t('Reload')) }, t('Could not load source settings.'))
-  if (!view.items?.length) return null
+  if (!view.items?.length) return h(InlineNotice, null, t('No sources are connected.'))
   return h('div', { className: 'bt-ps-content bt-source-classification' }, view.items.map(item =>
     h(SourceRule, { key: item.sourceInstanceId, item, instanceId, call, reload })))
 }

@@ -2,32 +2,22 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { settingsTarget } from '../../superagent/dsh/src/client/settings-navigation.js'
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 
-// Runs in the packaged renderer. Re-read the DOM after each click so React can
-// mount the next control, including the compact chooser and lazy sections.
+// Re-read the DOM after each click because the workspace mounts only the active section.
 function navigate(groupId, partId, selector) {
-  const dialog = document.querySelector('.bt-superagent-settings[role="dialog"]')
-  if (!dialog) {
+  const workspace = document.querySelector('.bt-superagent-settings')
+  if (!workspace) {
     const launcher = document.querySelector('[data-superagent-settings-trigger]:enabled')
     if (launcher?.getClientRects().length && !launcher.closest('[inert]')) {
       if (launcher.getBoundingClientRect().left >= 0) launcher.click()
     } else document.querySelector('[data-slot="shell.leading"] button')?.click()
     return false
   }
-  const group = dialog.querySelector(`button.bt-settings-item[data-group="${groupId}"]`)
+  const group = workspace.querySelector(`button.bt-settings-item[data-group="${groupId}"]`)
   if (group?.getAttribute('aria-current') !== 'page') {
-    const chooser = dialog.querySelector('button.bt-settings-chooser[aria-expanded="false"]')
-    if (chooser) chooser.click()
-    else group?.click()
+    group?.click()
     return false
   }
-  const part = dialog.querySelector(`section.bt-set-part[data-part="${partId}"]`)
-  const body = part?.querySelector('.bt-set-part-body')
-  if (!body) return false
-  if (body.hidden) {
-    part.querySelector('button.bt-set-disclosure[aria-expanded="false"]')?.click()
-    return false
-  }
-  const anchor = Array.from(dialog.querySelectorAll('.bt-anchor')).find(button => button.getAttribute('aria-controls') === body.id)
+  const anchor = workspace.querySelector(`.bt-anchor[data-target="${partId}"]`)
   if (anchor && anchor.getAttribute('aria-current') !== 'location') {
     anchor.click()
     return false

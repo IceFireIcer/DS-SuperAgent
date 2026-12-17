@@ -37,5 +37,6 @@ test('client.js registers a factory that exports apply and inject', () => {
   assert.equal(typeof exports.apply, 'function')
   // No `configForms`: the client never writes the user's DSH settings, such as the
   // work-details mode it once held at `verbose`.
-  assert.deepEqual(Array.from(exports.inject), ['sessions', 'workspaces', 'uiWorkspace', 'uiConversation', 'uiSession', 'uiSession.sessionStatus', 'slots', 'theme', 'layout'])
+  assert.deepEqual(Array.from(exports.inject), ['sessions', 'workspaces', 'uiWorkspace', 'uiConversation', 'uiSession', 'uiSession.sessionStatus',
+    'slots', 'theme', 'layout', 'sidebarRight', 'sidebarRightTabs'])
 })
