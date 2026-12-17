@@ -6,9 +6,11 @@ import type { MainBinding } from './main-conversation.js'
 import { conversationView, navigationScope, type MainConversationIndex } from './main-navigation.js'
 import type { MainSourceHandoff } from './main-source.js'
 import { CoreError, identifier, type Work } from './model.js'
+import { readResultReviewSummary } from './result-review.js'
 import type { AsyncTx, Storage } from './storage.js'
 import { boardFacts, boardNotes, boardStates, boardTicket, type BoardAccess } from './work-board-facts.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkSplit } from './work-delegation.js'
+import { readWorkGraph } from './work-graph.js'
 
 export interface WorkBoardRequest {
   instanceId: string
@@ -206,8 +208,14 @@ export async function readWorkBoard(request: WorkBoardRequest, options: BoardOpt
       request.scope === 'project' ? current?.projectId : undefined])
     const page = pageOf(rows, request, identity)
     const items = []
-    for (const row of page.items) items.push({ ...row, notes: await boardNotes(tx, row, access) })
+    for (const row of page.items) {
+      const summary = await readResultReviewSummary(tx, { instanceId: tx.instanceId, conversationId: row.conversationId,
+        mainId: row.mainId, workBriefId: row.workBriefId, workItemId: row.id, ticketId: row.ticketId,
+        directionVersion: row.directionVersion }, { remote: clientId !== undefined, canReadTicket: options.canReadTicket })
+      items.push({ ...row, notes: await boardNotes(tx, row, access), ...(summary ? { resultReview: summary } : {}) })
+    }
+    const graph = await readWorkGraph(tx, items, options)
     if (scope !== await navigationScope(tx, actorId, clientId)) throw stale()
-    return { ...page, items, position, hasProject: Boolean(current?.projectId) }
+    return { ...page, items, graph, position, hasProject: Boolean(current?.projectId) }
   })
 }

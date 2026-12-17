@@ -11,7 +11,7 @@ const canRead = state => state.binding && (!state.connection?.connected || state
 const scopeKey = state => JSON.stringify([state.surface, runtimeConnectionKey(state.connection), canRead(state),
   state.binding?.instanceId, state.conversationScope, state.conversationId, state.binding?.mainId,
   state.binding?.mainSessionId, state.binding?.generation])
-const scrollSelector = '.bt-work-results,.bt-main-history,[data-conversation-scroll]'
+const scrollSelector = '.bt-collab-list,.bt-work-results,.bt-main-history,[data-conversation-scroll]'
 const changed = 'Work changed. Refresh to check the latest direction.'
 const unavailable = 'This work item is no longer available.'
 const missingWork = error => ['NOT_FOUND', 'IDENTITY_CONFLICT', 'INCOMPLETE_STATE'].includes(error.code)
@@ -52,16 +52,19 @@ function focusOriginal(target, valid) {
 
 function capture(node, workItemId, route, position) {
   const scroll = node.closest(scrollSelector)
-  return { node, route, workItemId, position, criteria: position?.criteria.getSnapshot(), scrollTop: scroll?.scrollTop,
+  return { node, route, workItemId, action: node.dataset.collabAction, position, criteria: position?.criteria.getSnapshot(), scrollTop: scroll?.scrollTop,
     top: scroll ? node.getBoundingClientRect().top - scroll.getBoundingClientRect().top : null }
 }
 
 function restore(anchor, missing) {
-  const buttons = anchor.route === 'work' ? '.bt-work-results [data-open-work]' : '.bt-delegation [data-open-work]'
-  const matches = button => button.dataset.openWork === anchor.workItemId && !button.closest('[inert],[hidden]')
+  const list = anchor.route === 'collaboration' ? '.bt-collab-list' : anchor.route === 'work' ? '.bt-work-results' : '.bt-delegation'
+  const buttons = `${list} [data-open-work]`
+  const matches = button => button.dataset.openWork === anchor.workItemId && button.dataset.collabAction === anchor.action
+    && !button.closest('[inert],[hidden]')
   const node = anchor.node.isConnected && matches(anchor.node) ? anchor.node : [...document.querySelectorAll(buttons)].find(matches)
   if (missing || !node) {
-    document.querySelector(anchor.route === 'work' ? '.bt-work-filter' : '#main-message')?.focus({ preventScroll: true })
+    const fallback = anchor.route === 'collaboration' ? '.bt-collab-head select' : anchor.route === 'work' ? '.bt-work-filter' : '#main-message'
+    document.querySelector(fallback)?.focus({ preventScroll: true })
     return false
   }
   for (let parent = node.parentElement; parent; parent = parent.parentElement) {
@@ -122,7 +125,7 @@ function currentVersion(current, detail) {
   return true
 }
 
-export function createWorkDetails({ view, call, revoke, report, navigate, earlier }) {
+export function createWorkDetails({ view, call, revoke, report, navigate, earlier, refreshWork }) {
   const selection = createSource(null)
   const selected = createSource(null)
   const origin = createSource(null)
@@ -216,7 +219,29 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     return true
   }
 
-  async function read() {
+  function showSection(section) {
+    if (!active) return
+    active.section = active.section === section ? undefined : section
+    const expanded = active.section
+    const loading = expanded === 'resultReview' || expanded === 'migration'
+    selection.set(state => ({ ...state, section: expanded, loading }))
+    if (loading) void read()
+  }
+
+  function permissions() {
+    const { connection } = view.getSnapshot()
+    const remote = Boolean(connection?.connected)
+    return { remote, scope, canCommand: !remote || Boolean(connection.capabilities?.includes('command')) }
+  }
+
+  async function changedWork({ migrationCommandId } = {}) {
+    const current = active
+    if (!current) return
+    await refreshWork?.(view.getSnapshot().binding)
+    if (active === current) return read(migrationCommandId)
+  }
+
+  async function read(migrationCommandId) {
     const current = active
     if (!current || !canRead(view.getSnapshot())) return
     flight?.abort()
@@ -224,14 +249,18 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     flight = request
     const { target } = current
     try {
-      const detail = await call('work-detail', target, request.signal)
+      const section = current.section
+      const expanded = section === 'resultReview' || section === 'migration'
+      const payload = expanded ? { ...target, [section]: true } : target
+      if (section === 'migration' && typeof migrationCommandId === 'string') payload.migrationCommandId = migrationCommandId
+      const detail = await call('work-detail', payload, request.signal)
       if (flight !== request || current !== active) return
       if (!matches(current, detail)) return gone()
       if (!currentVersion(current, detail)) {
         selection.set(state => ({ ...state, detail: null, error: changed }))
         return
       }
-      selection.set(state => ({ ...state, detail, error: '' }))
+      selection.set(state => ({ ...state, detail, loading: false, error: '' }))
       return detail
     } catch (error) {
       if (flight !== request || current !== active || revoked(error)) return
@@ -303,7 +332,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     active.route = view.getSnapshot().route
     active.settingsOpen = view.getSnapshot().settingsOpen
     next = undefined
-    selection.set({ target: current.target, pinned: false, native: false, detail: null, error: '' })
+    selection.set({ target: current.target, pinned: false, native: false, detail: null, error: '', section: current.section })
     present(true)
     void read()
   }
@@ -321,7 +350,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
       ...(mainId ? { mainId } : {}), ...(item.workBriefId ? { workBriefId: item.workBriefId } : {}),
       ...(item.ticketId ? { ticketId: item.ticketId } : {}) }
     const snapshot = workSnapshot(state, target)
-    const current = { target, scope, snapshot, anchor: capture(node, item.workItemId, state.route, position),
+    const current = { target, scope, snapshot, section: item.section, anchor: capture(node, item.workItemId, state.route, position),
       version: Math.max(item.directionVersion ?? 0, snapshot.version), revision: snapshot.assignment?.revision ?? 0 }
     visit++
     origin.set(null)
@@ -525,5 +554,6 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     if (active.route === 'work' || active.route === 'main' && (!mode || tab?.visible)) void read()
   }
 
-  return { selection, selected, origin, open, close, pin, read, openOriginal, back, bindTab, install, reset, poll }
+  return { selection, selected, origin, open, close, pin, read, openOriginal, back, bindTab, install, reset, poll,
+    showSection, permissions, call, revoked, changedWork }
 }
