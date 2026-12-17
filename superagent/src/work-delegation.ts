@@ -448,7 +448,13 @@ export interface MainWorkControl {
     status: 'waiting' | 'answered' | 'superseded'
     question: string
     options: string[]
-    freeText: true
+    freeText: boolean
+    directionVersion?: number
+    reason?: string
+    impact?: string
+    evidence?: string
+    read?: boolean
+    unavailable?: 'direction' | 'assignment' | 'expired' | 'permission'
     assignmentId: string
     sessionId: string
     answeredAt?: number

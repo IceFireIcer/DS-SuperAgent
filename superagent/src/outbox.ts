@@ -347,7 +347,10 @@ export class Outbox {
         const policy = await transaction.get<{ configuration: { allowedRequesterIds: string[] } }>('policy-state', JSON.stringify(['policy-state', event.source.sourceInstanceId]))
         if (policy && !policy.configuration.allowedRequesterIds.includes(event.authorId)) return 'ACTOR_NOT_ALLOWED: the question author is no longer authorized.'
       }
-      if (ticket.constraint?.kind !== 'waiting-human' || ticket.constraint.attentionId !== attention.id) return 'ATTENTION_STALE: the question is no longer the current constraint.'
+      if (ticket.constraint?.kind !== 'waiting-human' || ticket.constraint.attentionId !== attention.id
+        || attention.directionVersion !== undefined && attention.directionVersion !== (ticket.directionVersion ?? 1)) {
+        return 'ATTENTION_STALE: the question is no longer the current constraint.'
+      }
       if (canonicalJson(delivery.destination) !== canonicalJson(attention.destination)) return 'DESTINATION_MISMATCH: a question returns to the message that caused it.'
       return undefined
     }

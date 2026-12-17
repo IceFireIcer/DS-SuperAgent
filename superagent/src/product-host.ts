@@ -51,7 +51,8 @@ import type { ProductMcpConfiguration } from './product-mcp-configuration.js'
 import { HostBrowserAdapter } from './browser-host.js'
 import type { BrowserAdapter } from './browser-resources.js'
 import { assertReferenceShape } from './environment-assets.js'
-import { canonicalJson } from './commands.js'
+import { canonicalJson, commandTransaction } from './commands.js'
+import { markQuestionReadIn, projectQuestionAccess } from './main-questions.js'
 import { decodeMemoryExportBase64 } from './product-memory-import.js'
 import { localDeliveryChannel, type DeliveryChannel } from './deliveries.js'
 import { effectiveMainModel, type RoleConfig, type RoleModel } from './config.js'
@@ -170,7 +171,12 @@ const memoryFields: Record<string, string[]> = {
 }
 const statusFields: Record<string, string[]> = { 'product-usage': ['instanceId', 'from', 'to'], 'usage-breakdown': ['instanceId', 'from', 'to'],
   'product-status': ['instanceId'], 'builtin-plugins': ['instanceId'] }
+const questionTarget = ['instanceId', 'conversationId', 'workItemId', 'ticketId', 'attentionId', 'attentionVersion']
+const answerTarget = [...questionTarget, 'commandId', 'expectedGeneration', 'expectedDirectionVersion']
 const workBoardFields: Record<string, string[]> = {
+  'work-question-read': questionTarget,
+  'work-answer': [...answerTarget, 'text'],
+  'work-answer-view': [...answerTarget, 'action', 'values'],
   'work-board': ['instanceId', 'conversationId', 'after', 'limit'],
   'work-members': ['instanceId', 'conversationId'],
   'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text'],
@@ -852,8 +858,6 @@ export async function createProductHost(context: Context, config: ProductHostCon
             : endpoint === 'work-retry'
               ? ['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'reason']
               : endpoint === 'work-resume' ? ['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration']
-                : endpoint === 'work-answer' ? ['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'attentionId', 'attentionVersion', 'text']
-              : endpoint === 'work-answer-view' ? ['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'attentionId', 'attentionVersion', 'action', 'values']
                 : endpoint === 'supervision' ? ['instanceId', 'ticketId']
                   : endpoint === 'supervision-inspect' ? ['instanceId', 'restart']
                     : endpoint === 'supervision-decide' ? ['instanceId', 'commandId', 'proposalId', 'decision', 'fingerprint', 'reason']
@@ -1459,6 +1463,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
             : await engine!.getRecentMainConversation({ ...address,
             ...(payload.before === undefined ? {} : { before: payload.before as number }),
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, !client)
+          if (page.works.some(work => work.control?.attention) && !client?.id.startsWith('phone:')) {
+            await storage.transaction(instanceId, tx => projectQuestionAccess(tx, page.works.map(work => work.control), actorId, client))
+          }
           const rules = await engine!.getProactiveRules()
           const current = new Map(rules.rules.filter(rule => rule.enabled && rule.communication === 'notify').map(rule => [rule.id, rule]))
           const runs = current.size ? await engine!.getRecentProactiveNotices() : []
@@ -1792,10 +1799,16 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
           ...(client ? { clientId: client.id } : {}) }, authorizeMainSend)
         if (endpoint === 'stop-main') return engine!.stopMainTurn({ instanceId, commandId, messageId: payload.messageId as string })
-        if (endpoint === 'work-board') return engine!.listMainWork({ instanceId,
-          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
-          ...(payload.after === undefined ? {} : { after: payload.after as string }),
-          ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+        if (endpoint === 'work-board') {
+          const page = await engine!.listMainWork({ instanceId,
+            ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
+            ...(payload.after === undefined ? {} : { after: payload.after as string }),
+            ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+          if (page.items.some(item => item.question) && !client?.id.startsWith('phone:')) {
+            await storage.transaction(instanceId, tx => projectQuestionAccess(tx, page.items.map(item => item.question), actorId, client))
+          }
+          return page
+        }
         if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) })
         if (endpoint === 'work-follow-up') return engine!.directMainWork({ instanceId, commandId,
@@ -1822,15 +1835,18 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'work-resume') return engine!.resumeMainWork({ instanceId, commandId,
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
           expectedGeneration: payload.expectedGeneration as string })
-        if (endpoint === 'work-answer') return engine!.answerMainAttention({ instanceId, commandId,
-          workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
-          expectedGeneration: payload.expectedGeneration as string, attentionId: payload.attentionId as string,
-          attentionVersion: payload.attentionVersion as number, text: payload.text as string })
-        if (endpoint === 'work-answer-view') return engine!.answerMainView({ instanceId, commandId,
-          workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
-          expectedGeneration: payload.expectedGeneration as string, attentionId: payload.attentionId as string,
-          attentionVersion: payload.attentionVersion as number, action: payload.action as string,
-          values: payload.values as Record<string, unknown> })
+        if (endpoint === 'work-answer' || endpoint === 'work-answer-view' || endpoint === 'work-question-read') {
+          const target = { instanceId, ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
+            workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
+            attentionId: payload.attentionId as string, attentionVersion: payload.attentionVersion as number }
+          if (endpoint === 'work-question-read') {
+            return commandTransaction(storage, instanceId, tx => markQuestionReadIn(tx, target, actorId, client))
+          }
+          const answer = { ...target, commandId, expectedGeneration: payload.expectedGeneration as string,
+            ...(payload.expectedDirectionVersion === undefined ? {} : { expectedDirectionVersion: payload.expectedDirectionVersion as number }) }
+          return endpoint === 'work-answer' ? engine!.answerMainAttention({ ...answer, text: payload.text as string }, client)
+            : engine!.answerMainView({ ...answer, action: payload.action as string, values: payload.values as Record<string, unknown> }, client)
+        }
         if (endpoint === 'work-retry') return engine!.retryMainWork({ instanceId, commandId,
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
           expectedGeneration: payload.expectedGeneration as string, reason: payload.reason as string })

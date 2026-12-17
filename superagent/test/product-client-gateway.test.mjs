@@ -98,7 +98,7 @@ test('read-only client routes cannot write, guessed routes cannot bypass product
   assert.equal((await client.call('execution-options', { instanceId: 'personal' })).policy.defaultTarget, 'local')
   await assert.rejects(client.call('send', { instanceId: 'personal', commandId: 'blocked', text: 'No.' }), /not authorized/u)
   for (const endpoint of ['send', 'stop-main', 'work-stop', 'work-reconcile-stop',
-    'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-resume',
+    'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view', 'work-resume',
     'work-retry', 'reconcile-delivery', 'proactive-stop']) {
     assert.equal((await direct(address, viewer.token, `product/${endpoint}`, { instanceId: 'personal', commandId: 'no' })).status, 403)
   }

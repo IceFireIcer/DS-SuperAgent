@@ -657,29 +657,31 @@ async function checkWorkControls(cdp) {
   if (visualDir) {
     mkdirSync(visualDir, { recursive: true })
     await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true })
-    await cdp.call('Emulation.setDeviceMetricsOverride', { width: 580, height: 780, deviceScaleFactor: 1, mobile: false })
+    await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1000, height: 780, deviceScaleFactor: 1, mobile: false })
     await cdp.call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
     try {
       await wait(() => evaluate(`(() => {
-        const choice = [...document.querySelectorAll('.bt-q-opt:not(:disabled)')].find(button => button.textContent.trim() === 'Yes');
+        const choice = [...document.querySelectorAll('[data-main-question] .bt-question-option:enabled')].find(button => button.textContent.trim() === 'Yes');
+        choice?.closest('[data-main-question]')?.scrollIntoView({ block: 'center' });
         choice?.focus({ focusVisible: true });
-        const bounds = choice?.closest('.bt-q')?.getBoundingClientRect();
-        return bounds && document.activeElement === choice && bounds.x >= 0 && bounds.right <= innerWidth && bounds.y >= 0 && bounds.bottom <= innerHeight;
-      })()`), 'the focused question card inside the narrow window')
+        const bounds = choice?.closest('[data-main-question]')?.getBoundingClientRect();
+        return bounds && document.activeElement === choice && document.querySelector('#main-message:enabled') &&
+          bounds.x >= 0 && bounds.right <= innerWidth && bounds.y >= 0 && bounds.bottom <= innerHeight;
+      })()`), 'the focused question card at the minimum supported width')
       await cdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
       await cdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
-      assert.equal(await evaluate("document.activeElement.matches('.bt-q-opt:focus-visible') && document.activeElement.textContent.trim() === 'No'"), true)
+      assert.equal(await evaluate("document.activeElement.matches('.bt-question-option:focus-visible') && document.activeElement.textContent.trim() === 'No'"), true)
       const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' })
-      writeFileSync(join(visualDir, '580-question-reduced-motion.png'), Buffer.from(data, 'base64'))
-      console.log('check-packed: the narrow question card fits and supports Tab with visible focus')
+      writeFileSync(join(visualDir, '1000-question-reduced-motion.png'), Buffer.from(data, 'base64'))
+      console.log('check-packed: the question card fits at 1000px and supports Tab with visible focus')
     } finally {
       await cdp.call('Emulation.setEmulatedMedia', { features: [] })
       await cdp.call('Emulation.clearDeviceMetricsOverride')
       await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: false })
     }
   }
-  await activate('.bt-q-dock .bt-q-opt, .bt-main-work-options button', '/^Yes$/u')
-  await activate('.bt-q-dock .bt-q-submit, .bt-main-work-answer button[type=submit]', '/^(Send answer|提交回答)$/u')
+  await activate('[data-main-question] .bt-question-option', '/^Yes$/u')
+  await activate('[data-main-question] .bt-question-send', '/^(Send answer|提交回答)$/u')
   const answered = await wait(async () => {
     const alpha = card(await read(), 'alpha')
     return alpha?.status === 'success' && alpha
@@ -793,16 +795,16 @@ async function checkPreviewAcceptance(cdp, executable) {
     await evaluate(`document.querySelector('.bt-main-composer button[type="submit"]').click()`)
   }
   const clickOption = async label => {
-    const clicked = await waitFor(() => evaluate(`(() => {
-      const button = [...document.querySelectorAll('.bt-q-dock .bt-q-opt, .bt-main-work-options button')]
+    const questionId = await waitFor(() => evaluate(`(() => {
+      const button = [...document.querySelectorAll('[data-main-question] .bt-question-option')]
         .find(item => !item.disabled && item.textContent.trim() === ${JSON.stringify(label)});
       button?.click();
-      return Boolean(button);
+      return button?.closest('[data-main-question]')?.dataset.mainQuestion;
     })()`), `the ${label} answer choice`)
-    assert.equal(clicked, true)
     await waitFor(() => evaluate(`(() => {
-      const button = [...document.querySelectorAll('.bt-q-dock .bt-q-submit, .bt-main-work-answer button[type="submit"]')]
-        .find(item => !item.disabled);
+      const card = [...document.querySelectorAll('[data-main-question]')]
+        .find(item => item.dataset.mainQuestion === ${JSON.stringify(questionId)});
+      const button = card?.querySelector('.bt-question-send:enabled');
       button?.click();
       return Boolean(button);
     })()`), `the answer submission for ${label}`)
@@ -933,8 +935,8 @@ async function checkPreviewAcceptance(cdp, executable) {
   })()`), `the role switch ${selector}`)
   const roleView = '.bt-role-conversation'
   const readOnlyRole = role => `document.querySelector('${roleView} .bt-observation-role')?.textContent === '${role}' &&
-    !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit') &&
-    ![...document.querySelectorAll('#main-message, .bt-q-submit')].some(node => node.getClientRects().length)`
+    !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit, ${roleView} .bt-question-send') &&
+    ![...document.querySelectorAll('#main-message, .bt-q-submit, .bt-question-send')].some(node => node.getClientRects().length)`
   await clickRole('[data-role-card="router"]')
   await waitFor(() => evaluate(`Boolean(${readOnlyRole('Router')} && document.querySelector('${roleView} [data-speaker="Router"]') &&
     document.querySelector('[data-role-card="router"][aria-current=page]'))`), 'the read-only Router chat and its selected sidebar card')
@@ -953,7 +955,7 @@ async function checkPreviewAcceptance(cdp, executable) {
   assert.deepEqual(await workerMessages(), [previewAlphaGoal, previewAlphaQuestion], 'the waiting Worker shows only its assignment and question')
   await captureRole('worker')
   await clickRole(`.bt-pages [data-page="main"]`)
-  await waitFor(() => evaluate(`!document.querySelector('${roleView}') && Boolean(document.querySelector('.bt-q-dock .bt-q-opt'))`), 'the original question back in Main')
+  await waitFor(() => evaluate(`!document.querySelector('${roleView}') && Boolean(document.querySelector('[data-main-question] .bt-question-option') && document.querySelector('#main-message:enabled'))`), 'the original question back in Main')
   assert.equal(await evaluate(`document.body.innerText.includes('[Work update]')`), false, 'internal relay inputs stay out of Main chat')
   await clickOption('Approve A')
   const bothDelivered = await waitFor(async () => {
@@ -999,6 +1001,9 @@ async function checkPreviewAcceptance(cdp, executable) {
     const local = join(previewWorkspace, 'preview-after-refusal.txt')
     return path?.control?.attention?.question?.startsWith(previewPathRetryQuestion) && existsSync(local) ? { ...state, path } : undefined
   }, 'the refused write and unrelated local work')
+  assert.equal(pathDenied.path.control.ticketId, pathBefore.path.control.ticketId)
+  assert.notEqual(pathDenied.path.control.attention.id, pathBefore.path.control.attention.id)
+  assert.ok(pathDenied.path.control.attention.version > pathBefore.path.control.attention.version)
   assert.equal(readFileSync(previewExternalFile, 'utf8'), 'preview external note\n')
   assert.equal(readFileSync(join(previewWorkspace, 'preview-after-refusal.txt'), 'utf8'), 'unrelated preview work continued\n')
   await clickOption(previewPathApproval)
@@ -1104,11 +1109,11 @@ async function checkClassicRoundTrip(cdp) {
     const alpha = page.works.find(item => item.brief.goal === 'T55 alpha note')
     return alpha?.control?.attention?.question === t55Question && beta && { alpha, beta }
   }, 'the running Ticket')
-  await wait(() => evaluate(`Boolean([...document.querySelectorAll('.bt-q-opt')].find(option => {
+  await wait(() => evaluate(`Boolean([...document.querySelectorAll('[data-main-question] .bt-question-option')].find(option => {
     if (option.textContent.trim() !== 'Yes') return false;
     option.click(); return true;
   }))`), 'the approved answer choice')
-  await wait(() => evaluate(`Boolean([...document.querySelectorAll('.bt-q-submit:not(:disabled)')].find(button => {
+  await wait(() => evaluate(`Boolean([...document.querySelectorAll('[data-main-question] .bt-question-send:enabled')].find(button => {
     button.click(); return true;
   }))`), 'the question send button')
   await send('#main-message', t55SlowReply)

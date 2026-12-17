@@ -105,7 +105,9 @@ test('Main work cards keep an answerable view separate from a read-only result v
     await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); root.render(React.createElement(surface)) })
     assert.match(dom.window.document.body.textContent, /Choose a note layout/u)
     assert.match(dom.window.document.body.textContent, /Chosen layout/u)
-    const readOnly = dom.window.document.querySelector('[data-ticket-id="ticket-read-only"]')
+    const readOnly = dom.window.document.querySelector('[data-main-question="attention-read-only"]')
+    await React.act(async () => readOnly.querySelector('.bt-question-header').click())
+    assert.match(readOnly.textContent, /only an authorized user can answer/u)
     assert.match(readOnly?.querySelector('.bt-main-work-view')?.innerHTML ?? '', /dv-q-settled/u)
     assert.equal(readOnly?.querySelectorAll('.bt-main-work-view button').length, 0,
       'a waiting view without answer permission is read-only')
@@ -120,6 +122,9 @@ test('Main work cards keep an answerable view separate from a read-only result v
     const request = requests.find(([endpoint]) => endpoint === 'work-answer-view')?.[1]
     assert.deepEqual(request?.values, { selected: ['Detailed'] })
     assert.equal(request?.attentionId, 'attention-view')
+    assert.equal(request?.conversationId, 'main')
+    assert.equal(request?.attentionVersion, 1)
+    assert.equal(request?.expectedDirectionVersion, 2)
     assert.equal(request?.expectedGeneration, 'generation-view')
     assert.equal(request?.commandId.length > 0, true)
     assert.equal(dom.window.document.querySelector('.bt-work-board-item[data-ticket-id="ticket-view"] [role=status]')?.textContent,

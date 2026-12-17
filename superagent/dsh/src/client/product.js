@@ -11,7 +11,7 @@ import { nativeWorkReply, linkedMessages, mergeWorkHistory, readMainHistory } fr
 import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
 import { MainComposer } from './composer.js'
 import { installMainCells } from './main-cells.js'
-import { MainQuestion } from './main-question.js'
+import { createQuestionEdits, MainQuestion, MAIN_QUESTION_CSS, questionVersion } from './main-question.js'
 import { plainSpeech } from './product-speech.js'
 import { createMainVoice, MAIN_VOICE_CSS } from './main-voice.js'
 import { readProductArtifact, readProductAttachment, uploadPayload, uploadWithRetry } from './product-attachments.js'
@@ -189,6 +189,7 @@ export function applyProduct(ctx) {
   let conversationRequest = 0
   let historyRequest = 0
   let appliedHistory = 0
+  const questionEdits = createQuestionEdits()
 
   const noObservationState = () => ({ selectedObservation: null, roleTarget: null, observationReturn: null,
     observationGeneration: null, observation: null, observationError: null, observationLoading: false,
@@ -217,6 +218,7 @@ export function applyProduct(ctx) {
   function clearRevokedRead(error) {
     if (stopped || !['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
       'HTTP_401', 'HTTP_403'].includes(error.code)) return false
+    questionEdits.clear(view.getSnapshot())
     navigate({ ...resetConversation(), conversations: [], conversationScope: null, conversationCursor: null, conversationsLoaded: false, error: error.message })
     return true
   }
@@ -279,12 +281,32 @@ export function applyProduct(ctx) {
       return result
     } : undefined
     return h(WorkBoard, { key: conversationEpoch, position: boardPosition, items: state.boardItems, error: state.boardError,
-      execute, onRetry: () => refreshBoard(state.binding), renderQuestion: item => item.question
-      && h(MainWorkCard, { key: `${item.question.attention.id}:${item.question.attention.version}`, questionOnly: true,
-        work: { brief: { goal: item.goal }, control: item.question }, onQuestionSettled: async () => {
-          if (boardFlight) await boardFlight
-          await Promise.all([refreshBoard(state.binding), refreshMembers(state.binding)])
-        } }) })
+      execute, onRetry: () => refreshBoard(state.binding),
+      renderQuestion: item => renderWorkQuestion(state, item.question, item.goal) })
+  }
+
+  function renderWorkQuestion(state, control, goal, expanded = true) {
+    if (!state.binding || !control?.attention) return null
+    const epoch = conversationEpoch
+    return h(MainQuestion, { key: JSON.stringify([epoch, control.workItemId, control.ticketId, questionVersion(control)]),
+      state, control, goal, expanded, edits: questionEdits, call: productCall, redact: redactObservationText,
+      onFailure: error => !stopped && epoch === conversationEpoch && clearRevokedRead(error),
+      onSettled: async () => {
+        if (stopped || epoch !== conversationEpoch) return
+        const history = refreshMain(state.binding)
+        if (boardFlight) await boardFlight
+        if (stopped || epoch !== conversationEpoch || !view.getSnapshot().boardItems) return history
+        await Promise.all([history, refreshBoard(state.binding), refreshMembers(state.binding)])
+      } })
+  }
+
+  function MainQuestions({ state }) {
+    const works = state.works.filter(work => work.control?.attention)
+    if (!works.length) return null
+    const first = works.find(work => work.control.attention.status === 'waiting' && work.control.permissions?.canAnswer)
+      ?? works.find(work => work.control.attention.status === 'waiting')
+    return h('section', { className: 'bt-main-questions', 'aria-label': t('Work questions') },
+      works.map(work => renderWorkQuestion(state, work.control, work.brief.goal, work === first)))
   }
 
   const refreshMain = async binding => {
@@ -364,13 +386,11 @@ export function applyProduct(ctx) {
   }
   const mainBusy = state => state.mainSending || Boolean(state.activeTurn)
     || state.messages.some(message => ['queued', 'running', 'stopping'].includes(message.status))
-  const pendingQuestion = state => state.works.find(work => work.control?.assignment && work.control.permissions?.canAnswer
-    && work.control.attention?.status === 'waiting')
   const nativeStatus = ctx.uiSession?.sessionStatus
   const nativeQuestion = state => nativeStatus?.getSnapshot().get(state.binding?.mainSessionId)?.pendingInteraction
   const mainVoice = createMainVoice({ speechRemote: () => ctx.get('remote.speech'), readMain: () => {
     const state = view.getSnapshot()
-    return { messages: state.messages, question: nativeQuestion(state) || pendingQuestion(state),
+    return { messages: state.messages, question: nativeQuestion(state),
       active: state.surface === 'product' && state.route === 'main' && (!state.connection?.connected || state.connection.capabilities.includes('command')),
       busy: mainBusy(state) || state.directoryBusy || state.mainUploading }
   } })
@@ -871,18 +891,16 @@ export function applyProduct(ctx) {
         !targets.length ? h('p', { className: 'bt-main-work-detail' },
           t('No other Environment is available for handoff.')) : null) : null)
   }
-  function MainWorkCard({ work, onEvidence, questionOnly = false, questionInComposer = false, showEvidence = false, onQuestionSettled }) {
+  function MainWorkCard({ work, onEvidence, showEvidence = false }) {
     const state = useView()
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes('command')
     const [controlBusy, setControlBusy] = useState(null)
     const [controlError, setControlError] = useState(null)
     const [toolFactsBusy, setToolFactsBusy] = useState(false)
     const [toolFactsError, setToolFactsError] = useState(null)
-    const [attentionDraft, setAttentionDraft] = useState('')
     const control = work.control
     const [artifactBusy, setArtifactBusy] = useState(null)
     const [artifactError, setArtifactError] = useState(null)
-    const [viewError, setViewError] = useState(null)
     const downloadArtifact = async artifact => {
       if (!state.binding) return
       setArtifactBusy(artifact.path); setArtifactError(null)
@@ -950,67 +968,6 @@ export function applyProduct(ctx) {
       } catch (error) { if (epoch === conversationEpoch && !clearRevokedRead(error)) setToolFactsError(error.message) }
       finally { setToolFactsBusy(false) }
     }
-    const attention = control?.attention
-    const canAnswer = attention?.status === 'waiting' && canCommand && control.permissions.canAnswer && assignment
-    const answer = async text => {
-      if (!state.binding || !canAnswer || controlBusy || !text) return
-      setControlBusy('work-answer')
-      setControlError(null)
-      try {
-        await productCall('work-answer', { instanceId: state.binding.instanceId, commandId: crypto.randomUUID(),
-          workItemId: control.workItemId, ticketId: control.ticketId, expectedGeneration: assignment.generation,
-          attentionId: attention.id, attentionVersion: attention.version, text })
-        setAttentionDraft('')
-        await refreshMain(state.binding)
-      } catch (error) {
-        setControlError(error.message)
-        await refreshMain(state.binding)
-      } finally {
-        await onQuestionSettled?.()
-        setControlBusy(null)
-      }
-    }
-    const answerView = async (action, values) => {
-      if (!state.binding || !control || !assignment || !attention?.view) return
-      setControlBusy('work-answer-view')
-      setViewError(null)
-      try {
-        await productCall('work-answer-view', { instanceId: state.binding.instanceId, commandId: crypto.randomUUID(),
-          workItemId: control.workItemId, ticketId: control.ticketId, expectedGeneration: assignment.generation,
-          attentionId: attention.id, attentionVersion: attention.version, action, values })
-        await refreshMain(state.binding)
-      } catch (error) {
-        setViewError(error.message)
-        await refreshMain(state.binding)
-      } finally {
-        await onQuestionSettled?.()
-        setControlBusy(null)
-      }
-    }
-    const questionView = attention ? h('div', { className: 'bt-main-work-attention' },
-      h('p', { className: 'bt-main-work-id' }, `${t(attention.view ? 'View version' : 'Question version')} ${attention.version} · ${attention.status}`),
-      attention.view ? h(ProductWorkView, { title: attention.view.title, view: attention.view.view,
-        answer: attention.answerView ?? null, busy: controlBusy === 'work-answer-view',
-        ...(canAnswer && !questionInComposer ? { onSubmit: answerView } : {}) }) : h('p', null, attention.question),
-      !attention.view && canAnswer && !questionInComposer ? h('form', { className: 'bt-main-work-answer', onSubmit: event => {
-        event.preventDefault(); void answer(attentionDraft.trim())
-      } },
-        attention.options.length ? h('div', { className: 'bt-main-work-options' }, attention.options.map(option =>
-          h('button', { key: option, type: 'button', className: 'bt-soft', onClick: () => setAttentionDraft(option) }, option))) : null,
-        h('label', { htmlFor: `work-answer-${attention.id}` }, t('Answer this work question')),
-        h('textarea', { id: `work-answer-${attention.id}`, value: attentionDraft, maxLength: 65536, rows: 2,
-          placeholder: t('Type an answer…'), onChange: event => setAttentionDraft(event.currentTarget.value) }),
-        h('button', { type: 'submit', className: 'bt-soft', disabled: Boolean(controlBusy) || !attentionDraft.trim() },
-          controlBusy === 'work-answer' ? t('Sending answer…') : t('Send answer')))
-        : attention.status === 'answered' ? h('p', { className: 'bt-main-work-detail' },
-          `${t('Answered by')} ${attention.answeredBy ?? control.permissions.actorId}${attention.answerText ? `: ${attention.answerText}` : ''}`)
-          : attention.status === 'waiting' && attention.view ? h('p', { className: 'bt-main-work-detail' }, t('Answer this view to continue the same work.'))
-            : attention.status !== 'waiting' ? h('p', { className: 'bt-main-work-detail' }, t('This question is no longer active.')) : null) : null
-    if (questionOnly) return canAnswer && !attention.view
-      ? h(MainQuestion, { attention, goal: work.brief.goal, draft: attentionDraft, onDraft: setAttentionDraft, onSubmit: answer,
-        busy: Boolean(controlBusy), error: controlError })
-      : h('section', { className: 'bt-main-composer', 'data-main-question': '', 'aria-label': t('Question') }, questionView,
-        viewError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewError) : null)
     return h(Fragment, null,
       h('details', { className: 'bt-main-work-detail' }, h('summary', null, t('Execution details and receipts')),
       work.brief.configurationRevision ? h('p', { className: 'bt-main-work-id' },
@@ -1048,9 +1005,7 @@ export function applyProduct(ctx) {
       stop?.pendingDeviceConfirmation && canCommand ? h('button', { type: 'button', className: 'bt-soft',
         disabled: Boolean(controlBusy), onClick: () => runControl('work-reconcile-stop') },
       controlBusy === 'work-reconcile-stop' ? t('Checking device stop…') : t('Check device stop')) : null,
-      questionView,
       controlError ? h('p', { className: 'bt-main-error', role: 'alert' }, controlError) : null,
-      viewError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewError) : null,
       h('p', { className: 'bt-main-work-detail' }, `${t('Constraints')}: ${work.brief.constraints || t('Not recorded')}`),
       h('p', { className: 'bt-main-work-detail' }, `${t('Acceptance criteria')}: ${work.brief.acceptanceCriteria || t('Not recorded')}`),
       work.followUps?.length ? h('div', { className: 'bt-main-work-followups', 'aria-label': t('Follow-up history') },
@@ -1218,10 +1173,10 @@ export function applyProduct(ctx) {
     input.focus({ preventScroll: true })
   }
 
-  function MainDelegations({ works, history, question, onQuote, showEvidence = false }) {
+  function MainDelegations({ works, history, onQuote, showEvidence = false }) {
     const state = useView()
     return h(DelegationCards, { works, history, onQuote, onRole: shellActions.openRoleCard,
-      renderItem: work => h(MainWorkCard, { work, questionInComposer: work === question, showEvidence,
+      renderItem: work => h(MainWorkCard, { work, showEvidence,
         onEvidence: selected => { if (state.binding) void loadMainEvidence(state.binding, selected) } }) })
   }
 
@@ -1229,12 +1184,10 @@ export function applyProduct(ctx) {
     useModelSlots()
     const state = useView()
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes('command')
-    const question = canCommand && pendingQuestion(state)
     const voiceState = useSyncExternalStore(mainVoice.subscribe, mainVoice.getSnapshot)
     useEffect(() => {
       if (!state.restoreMainFocus) return
       const input = document.getElementById('main-message')
-        ?? document.querySelector('.bt-q-dock :is(textarea, button):enabled, [data-main-question] button:enabled')
       if (!input) return
       input.focus({ preventScroll: true, focusVisible: true })
       if (composerOnly && !rememberedMainFollow) {
@@ -1242,14 +1195,14 @@ export function applyProduct(ctx) {
         if (history) history.scrollTop = rememberedMainScrollTop
       }
       view.set(current => ({ ...current, restoreMainFocus: false }))
-    }, [state.restoreMainFocus, question])
+    }, [state.restoreMainFocus])
     const history = linkedMessages(state.messages, state.works, state.sources)
-    const onQuote = canCommand && !question ? quoteMessage : undefined
+    const onQuote = canCommand ? quoteMessage : undefined
     const turnCards = projectTurnCards(state)
     const renderCards = cards => cards ? h(Fragment, null,
       cards.sources.map(source => h(MainSourceCard, { key: source.id, source, instanceId: state.binding?.instanceId, onRefresh: refresh, canCommand })),
       cards.preparations.map(preparation => h(MainPreparationCard, { key: preparation.id, preparation })),
-      h(MainDelegations, { works: cards.works, history, question, onQuote, showEvidence: composerOnly })) : null
+      h(MainDelegations, { works: cards.works, history, onQuote, showEvidence: composerOnly })) : null
     const [sendError, setSendError] = useState(null)
     const [sendErrorCode, setSendErrorCode] = useState(null)
     const { mainAttachments: attachments, mainUploading: uploading } = state
@@ -1493,8 +1446,7 @@ export function applyProduct(ctx) {
         onChange: value => view.set(current => ({ ...current, localEnvironmentOverride: value || null })),
         dismiss: state.settingsOpen || state.connectOpen || state.signInOpen,
       }) : null) : null
-    const composer = question ? h(MainWorkCard, { work: question, questionOnly: true, key: question.control.attention.id })
-      : h(MainComposer, { onSend: sendText, onStop: canCommand && state.activeTurn ? stop : undefined, busy, stopping,
+    const composer = h(MainComposer, { onSend: sendText, onStop: canCommand && state.activeTurn ? stop : undefined, busy, stopping,
       directoryBusy: state.directoryBusy, ready: Boolean(state.binding && execution), readOnly: !canCommand,
       error: sendError ?? state.error ?? (composerOnly && state.health?.state === 'degraded'
         ? `${t('Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`
@@ -1511,7 +1463,7 @@ export function applyProduct(ctx) {
         oneTime: executionTarget === 'local-only' && Boolean(state.directoryOverride),
         environment: selectedEnvironment ?? (executionTarget === 'local-only' ? state.directoryOverride ?? state.directoryOptions?.default : null) },
         targetControl, !workspaceTarget ? h(MainWorkDirectory) : null) : null })
-    const showModelSetup = !question && state.binding && !state.connection?.connected
+    const showModelSetup = state.binding && !state.connection?.connected
     let modelChoice
     if (showModelSetup && state.mainModelSetup) {
       modelChoice = h(SuperagentModelChoice, { setup: state.mainModelSetup, saveKey: saveSetupKey,
@@ -1548,7 +1500,7 @@ export function applyProduct(ctx) {
           message.attachments?.length ? h(MainAttachmentLinks, { attachments: message.attachments }) : null)),
         unplaced.works.length || unplaced.sources.length || unplaced.preparations.length ? h('details', { className: 'bt-native-turn-cards' },
           h('summary', null, t('Work, sources and preparations')), renderCards(unplaced)) : null,
-        modelChoice, composer)
+        h(MainQuestions, { state }), modelChoice, composer)
     }
     const title = conversationTitle(state.conversations.find(item => item.conversationId === state.conversationId))
     return h('section', { className: 'bt-main-conversation bt-workbench-panel', 'aria-label': roleName('main') },
@@ -1597,6 +1549,7 @@ export function applyProduct(ctx) {
           !state.connection?.connected ? h(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }) : null,
           state.binding && !state.connection?.connected ? h(ChatSecrets, { binding: state.binding, call: productCall }) : null,
           renderCards(turnCards.unplaced),
+          h(MainQuestions, { state }),
           h(MainEvidence),
           stopping ? h('p', { className: 'bt-main-status', role: 'status' }, t('Stopping this Main reply…')) : busy
             ? h('p', { className: 'bt-main-status', role: 'status' }, t('Main is replying…')) : null)),
@@ -2307,9 +2260,8 @@ export function applyProduct(ctx) {
       && message.id.startsWith('reply:') && ids.has(message.id.slice('reply:'.length)))
     if (!works.length && !sources.length && !preparations.length && !attachments.length && !messages.length) return null
     const pending = status?.get(state.binding.mainSessionId)?.pendingInteraction
-    const question = pendingQuestion(state)
     const history = linkedMessages(state.messages, state.works, state.sources)
-    const onQuote = !pending && !question ? quoteMessage : undefined
+    const onQuote = !pending ? quoteMessage : undefined
     return h('div', { className: 'bt-native-turn-cards' },
       messages.length ? h('div', { className: 'bt-native-message-actions' },
         messages.map(message => h(MainMessageActions, { key: message.id, message, native: true,
@@ -2318,7 +2270,7 @@ export function applyProduct(ctx) {
       sources.map(source => h(MainSourceCard, { key: source.id, source, instanceId: state.binding.instanceId, onRefresh: refresh, canCommand: true })),
       preparations.map(preparation => h(MainPreparationCard, { key: preparation.id, preparation })),
       attachments.length ? h(MainAttachmentLinks, { attachments }) : null,
-      h(MainDelegations, { works, question: !pending && question, onQuote, showEvidence: true, history }))
+      h(MainDelegations, { works, onQuote, showEvidence: true, history }))
   }
 
   const slotEntries = name => ctx.slots.entries?.(name) ?? []
@@ -2689,7 +2641,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
   if (ctx.layout?.selectPanel) conversationSteps.push(
     () => register('main', WorkPage, { key: panelIds.work }),
     () => register('main', ActivityPage, { key: panelIds.observe }),
@@ -2907,12 +2859,6 @@ ${DELEGATION_CSS}
 .bt-main-work-handoff-actions label{display:flex;flex-direction:column;gap:4px;min-width:220px;font-size:12px;color:var(--bt-ink-2)}
 .bt-main-work-handoff-actions button{height:32px}
 .bt-main-work-handoff button:focus-visible,.bt-main-work-handoff select:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-main-work-attention{margin-top:10px;padding:10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-main);font-size:13px;line-height:18px;overflow-wrap:anywhere}
-.bt-main-work-attention p{margin:0 0 8px}.bt-main-work-options{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
-.bt-main-work-answer label{display:block;margin-bottom:6px;font-size:12px;color:var(--bt-ink-2)}
-.bt-main-work-answer textarea{display:block;width:100%;min-height:58px;box-sizing:border-box;resize:vertical;padding:8px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit}
-.bt-main-work-answer textarea:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-main-work-answer>button{margin-top:8px}
 .bt-main-work-result{margin-top:8px;padding-top:8px;border-top:.5px solid var(--bt-line-2);color:var(--bt-ink);font-size:13px;line-height:18px;overflow-wrap:anywhere}
 .bt-main-work-result p{margin:0 0 6px}.bt-main-work-result p:last-child{margin-bottom:0}
 .bt-main-work-artifact code{font:inherit;color:var(--bt-ink)}

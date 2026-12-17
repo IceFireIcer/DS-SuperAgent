@@ -353,7 +353,7 @@ export class Execution {
         const evidence = `job ${current.id} on device ${current.remote.deviceId} (incarnation ${current.remote.deviceIncarnation}) is ${current.state}: ${reason}`
         const question = `The device could not confirm the outcome of ${evidence}. It may still be running or may have changed files after the daemon restarted. Keep this Ticket waiting until you decide whether to keep it unknown, recheck the device, or stop it.`
         const attention = await this.attentions.ask(transaction, { ticketId: record.ticketId, assignmentId: assignment.id,
-          sessionId: assignment.sessionId, question, options: ['Keep it unknown', 'Recheck the device', 'Stop the job'] })
+          sessionId: assignment.sessionId, question, options: ['Keep it unknown', 'Recheck the device', 'Stop the job'], freeText: false })
         await this.jobs!.noteRecoveryQuestion(transaction, { ticketId: record.ticketId, jobId: record.id,
           attentionId: attention.id, evidence: evidence.slice(0, 2048) })
       })
@@ -2098,6 +2098,12 @@ export class Execution {
       }),
     }
     let turnMessageId: string | undefined
+    const questionFields = { reason: { type: 'string' }, impact: { type: 'string' }, evidence: { type: 'string' } } as const
+    const questionContext = (args: Record<string, string>) => {
+      const clean = (text: string) => sanitizeSecrets(bound ? bound.sanitize(text) : text)
+      return { ...(args.reason ? { reason: clean(args.reason) } : {}), ...(args.impact ? { impact: clean(args.impact) } : {}),
+        ...(args.evidence ? { evidence: clean(args.evidence) } : {}) }
+    }
     let turnText: string | undefined
     if (input?.delivery) {
       let delivery = input.delivery
@@ -2226,8 +2232,8 @@ export class Execution {
       }] : []),
       ...(trigger.source.sourceInstanceId === 'product-desktop' ? [{
         name: 'show_view',
-        description: 'Ask the user to answer one validated view card, then stop this Worker turn until the exact current work is resumed. Use report_ready with a display-only view for a completed result.',
-        parameters: { title: { type: 'string' as const }, view: { type: 'string' as const, required: true as const } },
+        description: 'Ask the user to answer one validated view card, then stop this Worker turn until the exact current work is resumed. Include the reason, impact and supporting evidence when known. Use report_ready with a display-only view for a completed result.',
+        parameters: { title: { type: 'string' as const }, view: { type: 'string' as const, required: true as const }, ...questionFields },
         execute: async (args: Record<string, string>) => {
           if (reported || askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'The Worker turn has already completed or is waiting for a human.')
           const check = sanitizeProductView(parseInteractiveView(args.title ?? '', args.view),
@@ -2236,7 +2242,7 @@ export class Execution {
             const current = await transaction.get<Assignment>('assignment', ticketId)
             if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The asking Assignment is no longer current.')
             const attention = await this.attentions.askView(transaction, { ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId,
-              title: check.title, view: check, ...(input ? { input } : {}) })
+              title: check.title, view: check, ...questionContext(args), ...(input ? { input } : {}) })
             if (input) await this.inputs.completeDelivery(transaction, input.id, 'attention')
             return attention
           })
@@ -2245,9 +2251,9 @@ export class Execution {
       }] : []),
       {
         name: 'ask_human',
-        description: 'Ask one concise structured question when a human decision is required. Consequential or ambiguous actions must wait for an authorized answer. When a path or operation is outside this task\'s grants, name the exact path and operation and ask Main to obtain explicit user authorization; never infer it. Set pathGrants to a JSON array of exact {path, operations} entries to add a fixed approval choice; access applies only when the user answers that choice.',
+        description: 'Ask one concise question with newline-separated options. Include the reason, impact and supporting evidence when known. Set freeText to "false" for a fixed choice only. Consequential or ambiguous actions must wait for an authorized answer. When a path or operation is outside this task\'s grants, name the exact path and operation and ask Main to obtain explicit user authorization; never infer it. Set pathGrants to a JSON array of exact {path, operations} entries to add a fixed approval choice; access applies only when the user answers that choice.',
         parameters: { question: { type: 'string' as const, required: true as const }, options: { type: 'string' as const, required: true as const },
-          pathGrants: { type: 'string' as const } },
+          pathGrants: { type: 'string' as const }, freeText: { type: 'string' as const }, ...questionFields },
         execute: async (args: Record<string, string>) => {
           if (reported || askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'The Worker turn has already completed or asked a question.')
           const options = (args.options ?? '').split('\n').map(option => option.trim()).filter(Boolean)
@@ -2269,7 +2275,8 @@ export class Execution {
             const current = await transaction.get<Assignment>('assignment', ticketId)
             if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The asking Assignment is no longer current.')
             const attention = await this.attentions.ask(transaction, { ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId,
-              question, options, ...(input ? { input } : {}), ...(pathGrants ? { pathGrants } : {}) })
+              question, options, ...questionContext(args), freeText: args.freeText !== 'false',
+              ...(input ? { input } : {}), ...(pathGrants ? { pathGrants } : {}) })
             if (input) await this.inputs.completeDelivery(transaction, input.id, 'attention')
             return attention
           })

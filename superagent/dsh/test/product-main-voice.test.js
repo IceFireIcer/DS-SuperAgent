@@ -116,7 +116,7 @@ test('microphone denial and Main refusal pause continuous voice for an explicit 
   assert.equal(recognitions.length, 2)
 })
 
-test('a Ticket question owns the input and interrupts speech until the user resumes voice', async context => {
+test('a Ticket question leaves the Main input and continuous voice available', async context => {
   const { recognitions, spoken, extensions, stoppedReading } = voiceFixture()
   const messages = []
   const works = []
@@ -141,18 +141,18 @@ test('a Ticket question owns the input and interrupts speech until the user resu
   await act(async () => recognitions[0].speak('Review the note'))
   assert.equal(spoken.length, 1)
   const cancels = stoppedReading()
+  const composer = document.querySelector('.bt-main-voice')
   works.push(question)
-  await act(async () => delay(1800))
-  assert.ok(stoppedReading() > cancels)
-  assert.equal(document.querySelector('.bt-main-voice'), null)
-  assert.equal(document.querySelector('#main-message'), null)
-  assert.match(document.querySelector('.bt-q-dock').textContent, /Keep the heading/u)
+  await waitForRefresh(act, () => document.querySelector('[data-main-question]'))
+  assert.equal(stoppedReading(), cancels)
+  assert.match(document.querySelector('.bt-voice-status').textContent, /Speaking/u)
+  assert.ok(composer)
+  assert.equal(document.querySelector('.bt-main-voice'), composer)
+  assert.match(document.querySelector('[data-main-question]').textContent, /Keep the heading/u)
   await click(findButton('Keep it'))
   await click(findButton('Send answer'))
   assert.equal(requests.find(request => request.endpoint === 'work-answer')?.payload.ticketId, 'ticket')
   await act(async () => spoken[0].onend())
-  assert.equal(recognitions.length, 1)
-  await click(findButton('Resume voice chat'))
   assert.equal(recognitions.length, 2)
   await click(document.querySelector('.bt-pages [aria-haspopup=menu]'))
   await click(findButton('Activity'))

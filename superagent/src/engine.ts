@@ -34,7 +34,8 @@ import { Subagents, type SubagentsOptions, type SubagentView } from './subagents
 import { Deliveries, type Delivery, type DeliveryOptions, type DeliveryView } from './deliveries.js'
 import { Outbox } from './outbox.js'
 import { HostLease, type HostOptions } from './host.js'
-import { ClientAccess } from './client-access.js'
+import { ClientAccess, type ClientIdentity } from './client-access.js'
+import { checkQuestionIn, type MainAnswerTarget } from './main-questions.js'
 import { feishuQuestionCode } from './feishu-delivery.js'
 import { ProductCredentialManager } from './product-credential-manager.js'
 import { ProductCredentialImports, type CredentialImportAdapter } from './product-credential-imports.js'
@@ -518,6 +519,14 @@ export class Engine {
             ...(handoffCopy ? { copy: handoffCopy } : {}),
             ...(handoff ? { record: handoff } : {}),
           }
+          const unavailable = attention?.status !== 'waiting' ? undefined
+            : attention.directionVersion !== undefined && attention.directionVersion !== ticketVersion ? 'direction'
+            : !assignment || attention.assignmentId !== assignment.id || attention.sessionId !== assignment.sessionId ? 'assignment'
+            : status !== 'waiting-human' || activeStop || currentTicket?.constraint?.kind !== 'waiting-human'
+              || currentTicket.constraint.attentionId !== attention.id ? 'expired'
+            : !actorAllowed || !(this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds).includes(this.source.actorId)
+              || attention.destination.sourceInstanceId === this.source.sourceInstanceId && attention.destination.actorId !== this.source.actorId
+              ? 'permission' : undefined
           const control: MainWorkControl = {
             workItemId: '',
             ticketId,
@@ -529,7 +538,7 @@ export class Engine {
                 && stop.cancellationConfirmedAt !== undefined && attention?.status !== 'waiting',
               canRetry: actorAllowed && status !== 'unknown' && (conversation.reason === 'worker-idle'
                 || conversation.reason === 'recovery-blocked' || conversation.reason === 'recovery-exhausted'),
-              canAnswer: actorAllowed && attention?.status === 'waiting' && status === 'waiting-human',
+              canAnswer: attention?.status === 'waiting' && unavailable === undefined,
               canHandoff,
             },
             ...(assignment ? { assignment: { id: assignment.id, generation: assignment.generation,
@@ -538,7 +547,12 @@ export class Engine {
               ...(assignment.environment ? { environment: assignment.environment } : {}) } } : {}),
             ...(actorAllowed ? { handoff: handoffProjection } : {}),
             ...(attention ? { attention: { id: attention.id, version: attention.sequence, status: attention.status,
-              question: attention.question, options: [...attention.options], freeText: true as const,
+              question: attention.question, options: [...attention.options], freeText: attention.freeText ?? true,
+              ...(attention.directionVersion === undefined ? {} : { directionVersion: attention.directionVersion }),
+              ...(unavailable ? { unavailable } : {}),
+              ...(attention.reason ? { reason: attention.reason } : {}),
+              ...(attention.impact ? { impact: attention.impact } : {}),
+              ...(attention.evidence ? { evidence: attention.evidence } : {}),
               assignmentId: attention.assignmentId, sessionId: attention.sessionId,
               ...(attention.view ? { view: structuredClone(attention.view) } : {}),
               ...(attention.answerView ? { answerView: structuredClone(attention.answerView) } : {}),
@@ -2855,7 +2869,7 @@ export class Engine {
           summary: card.update?.summary ?? card.outcome?.summary ?? card.receipt.nextStep, state, detail, status: card.status,
           ...(ticketId ? { ticketId } : {}),
           ...(card.control?.attention ? { question: { workItemId: card.control.workItemId, ticketId: card.control.ticketId,
-            assignment: card.control.assignment, attention: card.control.attention,
+            ticketVersion: card.control.ticketVersion, assignment: card.control.assignment, attention: card.control.attention,
             permissions: { actorId: card.control.permissions.actorId, canAnswer: card.control.permissions.canAnswer } } } : {}),
           ...(ticketId && card.control?.permissions.canStop ? { stop: { expectedTicketVersion: card.control.ticketVersion,
             ...(assignment ? { expectedGeneration: assignment.generation } : {}) } } : {}),
@@ -4182,7 +4196,7 @@ export class Engine {
 
   async answerAttention(command: { commandId: string; attentionId: string; text?: string; viewAction?: string; viewValues?: Record<string, unknown>; sourceEventId?: string;
     ticketId?: string; expectedGeneration?: string; expectedVersion?: number }, receiver?: Engine,
-  requireMainWorkFact = false, decided?: OperationReceipt) {
+  mainAnswer?: { target: MainAnswerTarget; client?: ClientIdentity }, decided?: OperationReceipt) {
     await this.ensurePolicy()
     if (receiver) {
       if (!(receiver instanceof Engine) || receiver.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The answer receiver must be a trusted Engine in this Instance.')
@@ -4207,8 +4221,21 @@ export class Engine {
     const fingerprint = createHash('sha256').update(canonicalJson(['attention-answer-v2', this.source.sourceInstanceId, this.source.actorId,
       command.attentionId, command.text ?? null, command.viewAction ?? null, command.viewValues ?? null, command.sourceEventId ?? null, command.ticketId ?? null,
       command.expectedGeneration ?? null, command.expectedVersion ?? null,
+      ...(mainAnswer?.target.expectedDirectionVersion === undefined ? [] : [mainAnswer.target.expectedDirectionVersion]),
       ...(receiver ? [receiver.source.sourceInstanceId, receiver.source.actorId] : [])])).digest('hex')
     const answer = await commandTransaction(this.storage, this.instanceId, async tx => {
+      if (mainAnswer) {
+        const { target, client } = mainAnswer
+        if (target.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The work question is outside the authorized Main Instance.')
+        }
+        if (!this.execution) throw new CoreError('WORKER_NOT_ENABLED', 'Work controls require a configured native runtime.')
+        identifier(target.expectedGeneration, 'expectedGeneration')
+        const policy = await tx.get<StoredPolicy>('policy-state', this.policyKey())
+        const allowed = policy?.configuration.allowedRequesterIds ?? this.source.intake?.allowedRequesterIds ?? this.source.allowedActorIds
+        if (!allowed.includes(this.source.actorId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This actor cannot answer work questions.')
+        await checkQuestionIn(tx, target, client, 'command')
+      }
       const existing = await tx.get<{ fingerprint: string; attentionId: string; inputId: string; operationRevision?: number }>('work-command', commandKey)
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The Attention answer command was reused for different input.')
@@ -4219,7 +4246,7 @@ export class Engine {
           attentionVersion: answered.sequence, assignmentId: answered.assignmentId, sessionId: answered.sessionId,
           commandId: command.commandId, actorId: answered.answeredBy!, answer: answered.answerText!,
           answeredAt: answered.answeredAt!, inputId: input.id })
-        if (requireMainWorkFact && !fact) throw new CoreError('INCOMPLETE_STATE', 'The Main Attention answer fact is missing.')
+        if (mainAnswer && !fact) throw new CoreError('INCOMPLETE_STATE', 'The Main Attention answer fact is missing.')
         const operation = existing.operationRevision ? await operationForQuestionIn(tx, answered.id) : undefined
         return { attention: answered, input, operation: operation?.revision === existing.operationRevision ? operation : undefined }
       }
@@ -4230,6 +4257,9 @@ export class Engine {
         throw new CoreError('ATTENTION_STALE', 'The named work no longer owns this question.')
       }
       const ticket = await tx.get<Work['ticket']>('ticket', attention.ticketId)
+      if (mainAnswer?.target.expectedDirectionVersion !== undefined && mainAnswer.target.expectedDirectionVersion !== (ticket?.directionVersion ?? 1)) {
+        throw new CoreError('ATTENTION_STALE', 'The work direction changed before this answer.')
+      }
       const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
       if (!ticket || !trigger || trigger.source.sourceInstanceId !== this.source.sourceInstanceId
         && trigger.deliveryOrigin?.source.sourceInstanceId !== this.source.sourceInstanceId) {
@@ -4319,7 +4349,7 @@ export class Engine {
         assignmentId: result.attention.assignmentId, sessionId: result.attention.sessionId,
         commandId: command.commandId, actorId: result.attention.answeredBy!, answer: result.attention.answerText!,
         answeredAt: result.attention.answeredAt!, inputId: result.input.id })
-      if (requireMainWorkFact && !fact) throw new CoreError('INCOMPLETE_STATE', 'The Main Attention answer fact is missing.')
+      if (mainAnswer && !fact) throw new CoreError('INCOMPLETE_STATE', 'The Main Attention answer fact is missing.')
       return { ...result, operation }
     })
     if (answer.operation) await this.applyOperationDecision(answer.operation)
@@ -4336,7 +4366,7 @@ export class Engine {
     if (!current || current.revision !== revision || current.decision !== decision || current.state !== 'unknown') return
     const commandId = 'recover:' + createHash('sha256').update(JSON.stringify([operationId, revision])).digest('hex')
     if (current.attentionId && (await this.attentions.get(current.attentionId))?.status === 'waiting') {
-      await this.answerAttention({ commandId, ticketId, attentionId: current.attentionId, text: recoveryAnswers[decision] }, undefined, false, current)
+      await this.answerAttention({ commandId, ticketId, attentionId: current.attentionId, text: recoveryAnswers[decision] }, undefined, undefined, current)
       return
     }
     if (decision === 'stop') {
@@ -4408,14 +4438,12 @@ export class Engine {
       expectedGeneration: command.expectedGeneration })
   }
 
-  async answerMainAttention(command: { instanceId: string; commandId: string; workItemId: string; ticketId: string;
-    expectedGeneration: string; attentionId: string; attentionVersion: number; text: string }) {
-    if (!command || Object.keys(command).some(key => !['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration',
+  async answerMainAttention(command: MainAnswerTarget & { text: string }, client?: ClientIdentity) {
+    if (!command || Object.keys(command).some(key => !['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'expectedDirectionVersion',
       'attentionId', 'attentionVersion', 'text'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Answering a Main work card accepts only its exact current question and text.')
     }
     identifier(command.attentionId, 'attentionId')
-    await this.requireMainWorkControl(command)
     const result = await this.answerAttention({
       commandId: command.commandId,
       attentionId: command.attentionId,
@@ -4423,19 +4451,17 @@ export class Engine {
       expectedGeneration: command.expectedGeneration,
       expectedVersion: command.attentionVersion,
       text: command.text,
-    }, undefined, true)
+    }, undefined, { target: command, ...(client ? { client } : {}) })
     this.effects.wake()
     return result
   }
 
-  async answerMainView(command: { instanceId: string; commandId: string; workItemId: string; ticketId: string;
-    expectedGeneration: string; attentionId: string; attentionVersion: number; action: string; values: Record<string, unknown> }) {
-    if (!command || Object.keys(command).some(key => !['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration',
+  async answerMainView(command: MainAnswerTarget & { action: string; values: Record<string, unknown> }, client?: ClientIdentity) {
+    if (!command || Object.keys(command).some(key => !['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'expectedDirectionVersion',
       'attentionId', 'attentionVersion', 'action', 'values'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'Answering a Main view accepts only its exact current work and submitted values.')
     }
     identifier(command.action, 'action')
-    await this.requireMainWorkControl(command)
     const result = await this.answerAttention({
       commandId: command.commandId,
       attentionId: command.attentionId,
@@ -4444,7 +4470,7 @@ export class Engine {
       expectedVersion: command.attentionVersion,
       viewAction: command.action,
       viewValues: command.values,
-    }, undefined, true)
+    }, undefined, { target: command, ...(client ? { client } : {}) })
     this.effects.wake()
     return result
   }

@@ -24,7 +24,7 @@ const commandRoutes = new Map<string, (engine: Engine, body: Record<string, unkn
   ['status', (engine, body) => engine.requestStatus(body as never)],
 ])
 const productReads = new Set(['open', 'main-conversations', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
-  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members',
+  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members', 'work-question-read',
   'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
 const productCommands = new Set(['send', 'main-conversation-rename', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view',
@@ -133,7 +133,7 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
           } else if (capability === 'command') {
             try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
-          } else if (endpoint.startsWith('observe-') || endpoint === 'main-conversations' || endpoint === 'history') {
+          } else if (endpoint.startsWith('observe-') || ['history', 'main-conversations', 'work-board', 'work-question-read', 'evidence'].includes(endpoint)) {
             await authorize(request, 'read')
           }
           response.end(JSON.stringify(result))

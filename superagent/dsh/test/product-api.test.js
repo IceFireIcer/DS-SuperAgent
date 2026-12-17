@@ -187,7 +187,8 @@ test('approval-answer, answer-question and view-reply use authorized attention f
       return {}
     },
   })
-  assert.equal(await call('answer-question', { sessionId: 'session', questionId: 'question', answer: 'Yes', attentionVersion: 0 }), true)
+  await assert.rejects(call('answer-question', { sessionId: 'session', questionId: 'question', answer: 'Yes', attentionVersion: 0 }), { code: 'bot/stale' })
+  assert.equal(await call('answer-question', { sessionId: 'session', questionId: 'question', answer: 'Yes', attentionVersion: 4 }), true)
   assert.equal(await call('approval-answer', { id: 'approval', choice: 'approve' }), true)
   assert.equal(await call('view-reply', { sessionId: 'session', viewId: 'view', action: 'approve', values: { reason: 'yes' } }), true)
   await assert.rejects(call('answer-question', { sessionId: 'router', questionId: 'question', answer: 'Yes' }), { code: 'bot/not-found' })
@@ -204,6 +205,21 @@ test('an answer to a displayed question fails closed after the displayed version
   assert.equal(state.questions.session.id, 'question')
   version++
   await assert.rejects(call('answer-question', { sessionId: 'session', questionId: 'question', answer: 'Yes' }), { code: 'bot/stale' })
+  assert.equal(calls.some(([endpoint]) => endpoint === 'work-answer'), false)
+})
+
+test('a concurrent second question cannot inherit a refreshed execution or direction', async () => {
+  const works = ['first', 'second'].map(id => ({ control: { workItemId: `work-${id}`, ticketId: `ticket-${id}`,
+    ticketVersion: 2, permissions: { canAnswer: true }, assignment: { id, generation: 'v1' },
+    attention: { id, assignmentId: id, status: 'waiting', version: 3 } } }))
+  const { call, calls } = fixture({ settings, 'product-status': {}, history: () => ({ ...history, works }) })
+  const answer = () => call('answer-question', { sessionId: 'session', questionId: 'second', answer: 'Yes' })
+  await call('state')
+  works[1].control.assignment.generation = 'v2'
+  await assert.rejects(answer(), { code: 'bot/stale' })
+  await call('state')
+  works[1].control.ticketVersion++
+  await assert.rejects(answer(), { code: 'bot/stale' })
   assert.equal(calls.some(([endpoint]) => endpoint === 'work-answer'), false)
 })
 

@@ -63,10 +63,18 @@ function providersView(settings) {
 function attentionRows(history) {
   return (history.works ?? []).flatMap(({ control }) => {
     const attention = control?.attention
-    if (attention?.status !== 'waiting' || !control.permissions?.canAnswer || !control.assignment
-      || control.assignment.id !== attention.assignmentId) return []
+    if (attention?.status !== 'waiting' || attention.unavailable || !control.permissions?.canAnswer || !control.assignment?.generation
+      || control.assignment.id !== attention.assignmentId || attention.sessionId && attention.sessionId !== control.assignment.sessionId
+      || attention.directionVersion !== undefined && attention.directionVersion !== control.ticketVersion) return []
     return [{ control, attention }]
   })
+}
+
+function answerTarget(history, { control, attention }) {
+  return { ...(history.conversationId ? { conversationId: history.conversationId } : {}),
+    workItemId: control.workItemId, ticketId: control.ticketId, expectedGeneration: control.assignment.generation,
+    ...(control.ticketVersion === undefined ? {} : { expectedDirectionVersion: control.ticketVersion }),
+    attentionId: attention.id, attentionVersion: attention.version }
 }
 
 function chatItem(message) {
@@ -100,7 +108,7 @@ export function createUpstreamAdapter(productCall, storage, appearance) {
   let revision = 0
   let pendingOpen
   let pendingState
-  let shownAttention
+  const shownQuestions = new Map()
   const pendingSends = new Map()
 
   function readPrefs() {
@@ -159,8 +167,10 @@ export function createUpstreamAdapter(productCall, storage, appearance) {
       if (input.since === revision && (input.models === undefined || input.models === modelsKey)) {
         return { revision, unchanged: true, liveKey, ...(input.live === liveKey ? {} : live) }
       }
-      const waiting = attentionRows(history)[0]?.attention
-      shownAttention = waiting ? { instanceId: history.instanceId, id: waiting.id, version: waiting.version } : undefined
+      const questions = attentionRows(history)
+      shownQuestions.clear()
+      for (const row of questions) shownQuestions.set(row.attention.id, JSON.stringify([history.instanceId, answerTarget(history, row)]))
+      const waiting = questions[0]?.attention
       return { revision, modelsKey, liveKey, mainBotId: mainId, mainBotIds: [mainId],
         bots: [{ id: mainId, sessionId: mainSessionId, name: main?.name ?? roleName('main'), model: refOf(main?.model), avatar: main?.appearance }],
         models, defaultModel: refOf(main?.model), profileDefaultModel: refOf(main?.model), prefs: localPrefs,
@@ -194,13 +204,13 @@ export function createUpstreamAdapter(productCall, storage, appearance) {
     if (type !== 'approval') requireMain(input.sessionId, history.mainSessionId)
     const matches = attentionRows(history).filter(({ attention }) => attention.id === key)
     if (matches.length !== 1) fail('bot/stale', 'This question is no longer open.')
-    const { control, attention } = matches[0]
-    if (shownAttention && shownAttention.instanceId === history.instanceId && shownAttention.id === key
-      && shownAttention.version !== attention.version) {
+    const { attention } = matches[0]
+    const target = answerTarget(history, matches[0])
+    if (input.attentionVersion !== undefined && input.attentionVersion !== target.attentionVersion
+      || shownQuestions.has(key) && shownQuestions.get(key) !== JSON.stringify([history.instanceId, target])) {
       fail('bot/stale', 'This question changed. Refresh Main before answering.')
     }
-    const payload = { workItemId: control.workItemId, ticketId: control.ticketId, expectedGeneration: control.assignment.generation,
-      attentionId: attention.id, attentionVersion: attention.version, commandId: crypto.randomUUID() }
+    const payload = { ...target, commandId: crypto.randomUUID() }
     if (attention.view) {
       if (type === 'question') fail('bot/invalid', 'Use the controls on the open view to answer.')
       await request('work-answer-view', { ...payload, action: type === 'view' ? input.action : text,
