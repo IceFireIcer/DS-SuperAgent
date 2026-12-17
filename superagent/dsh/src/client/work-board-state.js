@@ -1,0 +1,138 @@
+import { t } from './i18n.js'
+import { createSource } from './sources.js'
+
+const defaults = { scope: 'conversation', sort: 'recent', filter: '', query: '', projectId: '', originConversationId: '',
+  source: '', deviceId: '', after: '' }
+
+const revoked = error => ['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
+  'HTTP_401', 'HTTP_403'].includes(error.code)
+
+function requestFor({ instanceId, conversationId }, criteria, focusItem) {
+  const { scope, filter, query, sort, projectId, originConversationId, source, deviceId, after } = criteria
+  return { instanceId, conversationId, scope, sort, limit: 25, ...(filter ? { status: filter } : {}),
+    ...(query.trim() ? { query: query.trim() } : {}), ...(projectId ? { projectId } : {}),
+    ...(originConversationId ? { originConversationId } : {}), ...(source ? { source } : {}), ...(deviceId ? { deviceId } : {}),
+    ...(focusItem ? { focusItem } : after ? { after } : {}) }
+}
+
+async function legacyPage({ call, instanceId, conversationId }, signal, first) {
+  const items = new Map()
+  const seen = new Set()
+  let page = first ?? await call('work-board', { instanceId, conversationId }, signal)
+  for (;;) {
+    signal.throwIfAborted()
+    for (const item of page.items) items.set(item.id, item)
+    if (!page.cursor) return { items: [...items.values()], legacy: true }
+    if (seen.has(page.cursor)) throw new Error(t('Could not refresh Work.'))
+    seen.add(page.cursor)
+    page = await call('work-board', { instanceId, conversationId, after: page.cursor }, signal)
+  }
+}
+
+async function readPage(context, payload, signal) {
+  let result
+  try {
+    result = await context.call('work-board', payload, signal)
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error.code === 'INVALID_INPUT' && payload.after) {
+      const { after: _cursor, ...first } = payload
+      return readPage(context, first, signal)
+    }
+    if (error.message?.endsWith('The product request contains unsupported fields.')) {
+      return legacyPage(context, signal)
+    }
+    throw error
+  }
+  return Number.isSafeInteger(result.total) ? result : legacyPage(context, signal, result)
+}
+
+export function createBoardPosition() {
+  const criteria = createSource(defaults)
+  const page = createSource({})
+  const drafts = createSource({})
+  const requests = new Map()
+  let owner
+  let flight
+  let focusItem
+  let settingAnchor = false
+
+  async function load(context, request, payload) {
+    const { publish, revoke } = context
+    try {
+      const result = await readPage(context, payload, request.signal)
+      if (flight !== request) return
+      const { items, ...metadata } = result
+      const after = result.anchor ?? ''
+      if (criteria.getSnapshot().after !== after) {
+        settingAnchor = true
+        criteria.set(current => ({ ...current, after }))
+        settingAnchor = false
+      }
+      if (request.focusItem && !items.some(item => item.id === request.focusItem)) focusItem = undefined
+      page.set({ ...metadata, items, loading: false })
+      publish(items, '')
+    } catch (error) {
+      if (flight !== request) return
+      if (revoke?.(error) || revoked(error)) {
+        position.reset()
+        publish(null, '')
+        return
+      }
+      const message = error.message || t('Could not refresh Work.')
+      page.set(current => ({ ...current, loading: false, error: message }))
+      publish(page.getSnapshot().items ?? null, message)
+    } finally {
+      if (flight === request) flight = undefined
+    }
+  }
+
+  function refresh(context = owner, changed = false) {
+    if (!context) return
+    if (owner && (owner.instanceId !== context.instanceId || owner.conversationId !== context.conversationId)) position.reset()
+    owner = context
+    const payload = requestFor(context, criteria.getSnapshot(), focusItem)
+    if (flight && !changed && flight.focusItem === focusItem) return flight.promise
+    flight?.abort()
+    const request = new AbortController()
+    flight = request
+    request.focusItem = focusItem
+    page.set(current => ({ ...current, ...(changed ? { items: null, cursor: null, previous: null, total: null, newer: 0 } : {}),
+      loading: true, error: '' }))
+    request.promise = load(context, request, payload)
+    return request.promise
+  }
+
+  const position = { criteria, drafts, requests, page, refresh, scrollTop: 0, scrollLeft: 0, mode: createSource('list'),
+    get filter() { return criteria.getSnapshot().filter },
+    set filter(filter) { position.change({ filter }) },
+    get sort() { return criteria.getSnapshot().sort },
+    set sort(sort) { position.change({ sort }) },
+    get focusItem() { return focusItem },
+    set focusItem(id) {
+      focusItem = id
+      if (id) position.change(defaults)
+    },
+    change(change) {
+      position.scrollLeft = position.scrollTop = 0
+      position.anchor = null
+      criteria.set(current => ({ ...current, after: '', ...change }))
+    },
+    clear() { position.change({ ...defaults, scope: criteria.getSnapshot().scope, sort: position.sort }) },
+    reset() {
+      flight?.abort()
+      flight = owner = focusItem = undefined
+      position.scrollLeft = position.scrollTop = 0
+      position.anchor = null
+      requests.clear()
+      drafts.set({})
+      criteria.set(defaults)
+      page.set({ items: null })
+    } }
+
+  // Work details restore the captured criteria directly on return from the original message.
+  criteria.subscribe(() => {
+    if (!settingAnchor && !page.getSnapshot().legacy) void refresh(owner, true)
+  })
+  return position
+}

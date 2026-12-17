@@ -315,8 +315,9 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
       report(new Error(t('This Host does not provide work details.')))
       return
     }
-    const { instanceId, mainId } = state.binding
-    const target = { instanceId, conversationId: state.conversationId ?? 'main', workItemId: item.workItemId,
+    const { instanceId } = state.binding
+    const mainId = item.mainId ?? state.binding.mainId
+    const target = { instanceId, conversationId: item.conversationId ?? state.conversationId ?? 'main', workItemId: item.workItemId,
       ...(mainId ? { mainId } : {}), ...(item.workBriefId ? { workBriefId: item.workBriefId } : {}),
       ...(item.ticketId ? { ticketId: item.ticketId } : {}) }
     const snapshot = workSnapshot(state, target)

@@ -1,183 +1,150 @@
-import { createContext, createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { t } from './i18n.js'
-import { createSource } from './sources.js'
-import { workStatusCopy } from './work-feedback.js'
+import { createContext, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { dateLocale, hostText, t } from './i18n.js'
+import { BoardActions } from './work-board-actions.js'
+import { boardGroups, BoardControls, BoardFooter, EmptyBoard, sourceName } from './work-board-controls.js'
+import { createBoardPosition } from './work-board-state.js'
+import { workStatusCopy, workStatusMark } from './work-feedback.js'
 
-const groups = [
-  ['running', 'Running'],
-  ['waiting-delivery', 'Waiting for delivery'],
-  ['waiting-human', 'Waiting for a person'],
-  ['delivered', 'Delivered'],
-  ['stopped', 'Stopped'],
-]
-
-function StopWork({ item, execute }) {
-  const [confirming, setConfirming] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const identity = useRef(null)
-  const version = `${item.stop?.expectedTicketVersion}:${item.stop?.expectedGeneration}`
-  useEffect(() => { setConfirming(false); identity.current = null }, [version])
-  useEffect(() => {
-    if (!confirming) return
-    const timer = setTimeout(() => setConfirming(false), 5000)
-    return () => clearTimeout(timer)
-  }, [confirming])
-
-  async function stop() {
-    if (!confirming) { setConfirming(true); return }
-    setConfirming(false)
-    setBusy(true)
-    setError('')
-    identity.current ??= crypto.randomUUID()
-    try {
-      await execute('work-stop', { workItemId: item.id, ticketId: item.ticketId,
-        ...item.stop, commandId: identity.current, reason: 'Stopped by the user from Work.' })
-      identity.current = null
-    } catch (failure) { setError(failure.message) }
-    finally { setBusy(false) }
-  }
-
-  return h('div', { className: 'bt-work-stop' },
-    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
-      'aria-label': t(confirming ? 'Confirm stop for {goal}' : 'Stop work: {goal}', { goal: item.goal }),
-      onKeyDown: event => { if (event.key === 'Escape') setConfirming(false) }, onClick: stop },
-    busy ? t('Stopping…') : t(confirming ? 'Confirm stop' : 'Stop work')),
-    error ? h('span', { className: 'bt-main-error', role: 'alert' }, error) : null)
-}
-
+export { createBoardPosition }
+export { WORK_BOARD_CSS } from './work-board-styles.js'
 export const BoardPosition = createContext(null)
 
-export function createBoardPosition() {
-  const criteria = createSource({ filter: '', sort: 'recent' })
-  return { drafts: createSource({}), requests: new Map(), criteria, scrollTop: 0,
-    get filter() { return criteria.getSnapshot().filter },
-    set filter(filter) { criteria.set(current => ({ ...current, filter })) },
-    get sort() { return criteria.getSnapshot().sort },
-    set sort(sort) { criteria.set(current => ({ ...current, sort })) } }
+const useSource = source => useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+const legacyGroups = { 'waiting-human': 'waiting', 'waiting-delivery': 'waiting', delivered: 'review', stopped: 'ended' }
+const deliveryLabels = { dropped: 'Delivery failed', unknown: 'Delivery needs reconciliation', pending: 'Waiting for delivery', sent: 'Delivered' }
+const waitingFor = {
+  'environment-waiting': 'Execution device', 'worker-handback': 'Main review', 'handoff-pending': 'Device handoff',
+  'slot-queued': 'Execution slot', 'slot-priority-waiting': 'Execution slot', 'recovery-pending': 'Recovery',
+  'worker-not-enabled': 'Worker setup', 'setup-failed': 'Workspace setup', 'worker-background': 'Background job',
+  'recovery-blocked': 'Recovery', 'recovery-exhausted': 'Recovery',
+  'external-operation': 'External operation', 'setup-pending': 'Workspace setup', 'context-rollover': 'Session handoff',
+  'followup-pending': 'Worker follow-up',
+}
+const nextSteps = {
+  routing: 'Wait for Router', pending: 'Wait for assignment', accepted: 'Wait for assignment', assigned: 'Wait for Worker to start',
+  running: 'Wait for the next update', stopping: 'Wait for stop confirmation', stopped: 'Review the stop record',
+  waiting: 'Review the question', paused: 'Review the pause', blocked: 'Check the blocker', unknown: 'Verify the outcome',
+  reported: 'Review the result', success: 'Review the result', failed: 'Review the failure', rejected: 'Review the reason',
+  ended: 'Review work history', unconfirmed: 'Check the latest status',
 }
 
-const deliveryDetails = { dropped: 'Delivery failed', unknown: 'Delivery needs reconciliation' }
+function Facts({ item, status }) {
+  const reason = status === 'stopping' ? 'Stop confirmation' : status === 'paused' ? 'Resume decision' : waitingFor[item.reason]
+  const wait = item.question?.attention?.question || (reason && t(reason))
+  const next = item.nextStep ? hostText(item.nextStep) : t(nextSteps[status] ?? nextSteps.unconfirmed)
+  const delivery = deliveryLabels[item.delivery ?? (status === 'success' ? item.detail : undefined)]
+  const observed = Number.isFinite(item.observedAt) && Math.abs(item.observedAt) <= 8.64e15 ? new Date(item.observedAt) : null
+  return h('dl', { className: 'bt-board-facts' },
+    h('dt', null, t('Latest evidence')),
+    h('dd', null, item.evidence || item.summary || t('Not recorded'),
+      observed ? h('time', { dateTime: observed.toISOString() }, observed.toLocaleString(dateLocale(), { dateStyle: 'short', timeStyle: 'short' })) : null),
+    wait ? h('dt', null, t('Waiting for')) : null, wait ? h('dd', null, wait) : null,
+    h('dt', null, t('Next step')), h('dd', null, next),
+    delivery ? h('dt', null, t('Delivery')) : null, delivery ? h('dd', null, t(delivery)) : null)
+}
 
-export function WorkBoard({ items, error, execute, renderQuestion, renderDetails, position, onRetry }) {
+function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion }) {
+  const status = item.detail === 'stopping' ? 'stopping' : item.status ?? item.detail ?? 'unconfirmed'
+  const origin = [item.projectName || item.projectId || (item.conversationId && t('No project')),
+    item.conversationTitle || item.conversationId, sourceName(item.source), item.deviceId].filter(Boolean)
+  return h('article', { className: 'bt-work-board-item', tabIndex: -1, 'data-ticket-id': item.ticketId,
+    'data-work-item-id': item.id, 'data-direction-version': item.directionVersion },
+  h('div', { className: 'bt-board-summary' },
+    h('div', { className: 'bt-board-status' },
+      h('span', { role: 'status', 'data-mark': status === 'paused' ? 'waiting' : workStatusMark(status) },
+        status === 'paused' ? t('Paused') : workStatusCopy(status)),
+      item.directionVersion ? h('span', null, t('Direction v{version}', { version: item.directionVersion })) : null),
+    h('h3', null, item.goal), origin.length ? h('p', { className: 'bt-board-origin' }, origin.join(' · ')) : null),
+  h(Facts, { item, status }),
+  h('div', { className: 'bt-board-row-actions' }, renderDetails?.(item), h(BoardActions, { item, position, draft, execute })),
+  item.question ? renderQuestion?.(item) : null,
+  item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null)
+}
+
+function Results({ rows, mode, drafts, ...props }) {
+  const row = item => h(WorkRow, { key: item.id, item, draft: drafts[item.id], ...props })
+  if (mode === 'list') return h('section', { className: 'bt-work-group bt-board-list', 'aria-label': t('Work') }, rows.map(row))
+  return h('div', { className: 'bt-board-columns' }, boardGroups.map(([state, label]) => {
+    const matching = rows.filter(item => (legacyGroups[item.state] ?? item.state) === state)
+    if (!matching.length) return null
+    return h('section', { className: 'bt-work-group', key: state, 'data-work-group': state, 'aria-label': t(label) },
+      h('h2', null, t(label), h('span', null, matching.length)), matching.map(row))
+  }))
+}
+
+function legacyRows(items, { filter, sort, query }) {
+  const search = query.trim().toLowerCase()
+  return items?.filter(item => (!filter || item.state === filter) && (!search || [item.goal, item.summary, item.ticketId, item.id]
+    .some(value => value?.toLowerCase().includes(search))))
+    .sort((a, b) => (sort === 'oldest' ? 1 : -1) * (a.createdAt - b.createdAt) || a.id.localeCompare(b.id))
+}
+
+function rememberScroll(list, position) {
+  position.scrollTop = list.scrollTop
+  position.scrollLeft = list.scrollLeft
+  const frame = list.getBoundingClientRect()
+  for (const node of list.querySelectorAll('[data-work-item-id]')) {
+    const rect = node.getBoundingClientRect()
+    if (rect.bottom > frame.top && rect.top < frame.bottom && rect.right > frame.left && rect.left < frame.right) {
+      position.anchor = { id: node.dataset.workItemId, offset: rect.top - frame.top }
+      return
+    }
+  }
+}
+
+function useBoardScroll(list, position, rows, mode) {
+  const previousMode = useRef(mode)
+  useLayoutEffect(() => {
+    if (!rows) return
+    const frame = list.current
+    const nodes = [...frame.querySelectorAll('[data-work-item-id]')]
+    const target = nodes.find(node => node.dataset.workItemId === position.focusItem)
+    const anchor = nodes.find(node => node.dataset.workItemId === position.anchor?.id)
+    const switched = previousMode.current !== mode
+    previousMode.current = mode
+    if (target) {
+      position.focusItem = null
+      target.focus({ preventScroll: true })
+      target.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+    } else if (switched) {
+      const selected = frame.querySelector('[data-open-work][aria-current=true]')
+      const current = selected ?? anchor
+      current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      rememberScroll(frame, position)
+    } else {
+      frame.scrollLeft = position.scrollLeft
+      frame.scrollTop = position.scrollTop
+      if (anchor) frame.scrollTop += anchor.getBoundingClientRect().top - frame.getBoundingClientRect().top - position.anchor.offset
+    }
+  }, [list, position, rows, mode])
+}
+
+export function WorkBoard({ items, error, execute, renderQuestion, renderDetails, position, onRetry, onOpenMain }) {
   const [initial] = useState(() => position ?? createBoardPosition())
-  const { requests, drafts: notes, criteria } = initial
-  const drafts = useSyncExternalStore(notes.subscribe, notes.getSnapshot, notes.getSnapshot)
-  const { filter, sort } = useSyncExternalStore(criteria.subscribe, criteria.getSnapshot, criteria.getSnapshot)
+  const drafts = useSource(initial.drafts)
+  const criteria = useSource(initial.criteria)
+  const result = useSource(initial.page)
+  const mode = useSource(initial.mode)
   const list = useRef(null)
   const select = useRef(null)
-  const setDraft = (id, change) => notes.set(current => ({ ...current, [id]: { ...current[id], ...change } }))
-  const changeFilter = value => {
-    initial.filter = value
-    initial.scrollTop = list.current.scrollTop = 0
+  const page = Object.hasOwn(result, 'items') ? result : { ...result, items, legacy: Boolean(items) }
+  const rows = page.legacy ? legacyRows(page.items, criteria) : page.items
+  const message = page.error ?? error
+  const clear = () => {
+    initial.clear()
     select.current.focus({ preventScroll: true })
   }
-  useLayoutEffect(() => {
-    list.current.scrollTop = initial.scrollTop
-    select.current.focus({ preventScroll: true })
-  }, [initial])
-
-  useLayoutEffect(() => {
-    if (!initial.focusItem || !items) return
-    const target = [...list.current.querySelectorAll('[data-work-item-id]')].find(node => node.dataset.workItemId === initial.focusItem)
-    if (target) {
-      target.focus({ preventScroll: true })
-      target.scrollIntoView({ block: 'center' })
-      initial.focusItem = null
-    }
-  }, [items, initial])
-  async function saveNote(item) {
-    const text = drafts[item.id]?.text?.trim()
-    if (!text || requests.get(item.id)?.running) return
-    const previous = requests.get(item.id)
-    const commandId = previous?.text === text ? previous.commandId : crypto.randomUUID()
-    requests.set(item.id, { text, commandId, running: true })
-    setDraft(item.id, { busy: true, error: '', saved: false })
-    try {
-      await execute('work-follow-up', { commandId, workItemId: item.id, ticketId: item.ticketId, text })
-      requests.delete(item.id)
-      setDraft(item.id, { text: '', open: false, busy: false, saved: true })
-    } catch (failure) {
-      requests.set(item.id, { text, commandId, running: false })
-      setDraft(item.id, { busy: false, error: failure.message })
-    }
-  }
-
-  const sorted = (items ?? []).toSorted((first, second) => (sort === 'oldest' ? 1 : -1) * (first.createdAt - second.createdAt)
-    || first.id.localeCompare(second.id))
-  const matchingGroups = groups.filter(([state]) => !filter || filter === state)
-    .map(([state, label]) => ({ state, label, matching: sorted.filter(item => item.state === state) }))
-    .filter(group => group.matching.length)
-  return h('div', { className: 'bt-work-board', 'aria-label': t('Work') },
-    h('div', { className: 'bt-work-toolbar' },
-      h('h1', null, t('Work')),
-      h('select', { className: 'bt-select bt-work-filter', ref: select, 'aria-label': t('Filter work'),
-        value: filter, onChange: event => changeFilter(event.target.value) },
-      h('option', { value: '' }, t('All work')),
-      groups.map(([state, label]) => h('option', { value: state, key: state }, t(label)))),
-      h('select', { className: 'bt-select bt-work-sort', 'aria-label': t('Sort work'), value: sort,
-        onChange: event => {
-          initial.sort = event.target.value
-          initial.scrollTop = list.current.scrollTop = 0
-        } }, h('option', { value: 'recent' }, t('Newest first')), h('option', { value: 'oldest' }, t('Oldest first')))),
-    h('div', { className: 'bt-work-results', ref: list, onScroll: event => { initial.scrollTop = event.currentTarget.scrollTop } },
-      error ? h('div', { role: 'alert', className: 'bt-main-error' }, error,
-        onRetry ? h('button', { type: 'button', className: 'bt-soft', onClick: onRetry }, t('Retry')) : null) : null,
-      !items && !error ? h('p', { role: 'status', className: 'bt-empty' }, t('Loading…')) : null,
-      items && !error && !matchingGroups.length ? h('div', { className: 'bt-work-empty', role: 'status' },
-        h('p', null, t(filter ? 'No work matches this filter.' : 'No work in this conversation yet.')),
-        filter ? h('button', { type: 'button', className: 'bt-soft', onClick: () => changeFilter('') }, t('Clear filter')) : null) : null,
-      matchingGroups.map(({ state, label, matching }) => h('section', { className: 'bt-work-group', key: state, 'aria-label': t(label) },
-        h('h2', null, t(label), h('span', null, matching.length)),
-        matching.map(item => {
-          const draft = drafts[item.id] ?? {}
-          const deliveryDetail = item.status === 'success' ? deliveryDetails[item.detail] : undefined
-          return h('article', { key: item.id, className: 'bt-work-board-item', tabIndex: -1, 'data-ticket-id': item.ticketId,
-            'data-work-item-id': item.id, 'data-direction-version': item.directionVersion },
-            h('h3', null, item.goal), h('p', { role: 'status' }, workStatusCopy(item.status ?? item.detail)),
-            item.directionVersion ? h('p', null, t('Direction v{version}', { version: item.directionVersion })) : null,
-            deliveryDetail ? h('p', null, t(deliveryDetail)) : null,
-            item.summary ? h('p', null, item.summary) : null,
-            renderDetails ? h(BoardPosition.Provider, { value: initial }, renderDetails(item)) : null, renderQuestion?.(item),
-            item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null,
-            execute && item.ticketId && state !== 'stopped' ? h('div', { className: 'bt-work-actions' },
-              item.stop ? h(StopWork, { item, execute }) : null,
-              h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': Boolean(draft.open),
-                disabled: draft.busy, onClick: () => setDraft(item.id, { open: !draft.open, saved: false }) },
-              t(draft.open ? 'Close note' : 'Add note'))) : null,
-            draft.open && execute ? h('form', { onSubmit: event => { event.preventDefault(); void saveNote(item) } },
-              h('label', { className: 'bt-field' }, t('Work follow-up'),
-                h('textarea', { className: 'bt-input', value: draft.text ?? '', maxLength: 32768, disabled: draft.busy,
-                  onChange: event => setDraft(item.id, { text: event.target.value }) })),
-              h('button', { type: 'submit', className: 'bt-soft bt-soft-sm', disabled: draft.busy || !draft.text?.trim() }, t('Send follow-up'))) : null,
-            draft.error ? h('p', { role: 'alert', className: 'bt-main-error' }, draft.error) : null,
-            draft.saved ? h('p', { role: 'status' }, t('Follow-up saved.')) : null)
-        })))))
+  useLayoutEffect(() => { select.current.focus({ preventScroll: true }) }, [initial])
+  useBoardScroll(list, initial, rows, mode)
+  return h(BoardPosition.Provider, { value: initial },
+    h('div', { className: 'bt-work-board', 'aria-label': t('Work'), 'data-work-view': mode },
+      h(BoardControls, { position: initial, criteria, mode, page, select, switchMode: initial.mode.set, clear, empty: rows?.length === 0 }),
+      h('div', { className: 'bt-work-results', ref: list, 'aria-busy': Boolean(page.loading),
+        onScroll: event => { if (rows) rememberScroll(event.currentTarget, initial) } },
+      message ? h('div', { role: 'alert', className: 'bt-main-error' }, message,
+        h('button', { type: 'button', className: 'bt-soft', onClick: onRetry ?? (() => initial.refresh()) }, t('Retry'))) : null,
+      !rows && !message ? h('p', { role: 'status', className: 'bt-empty' }, t('Loading…')) : null,
+      rows?.length === 0 && !message ? h(EmptyBoard, { criteria, page, position: initial, clear, onOpenMain }) : null,
+      rows?.length ? h(Results, { rows, mode, drafts, position: initial, execute, renderDetails, renderQuestion }) : null),
+      rows ? h(BoardFooter, { page, position: initial, count: rows.length }) : null))
 }
-
-export const WORK_BOARD_CSS = `
-.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.bt-work-board-item .bt-q-dock{margin:0;width:100%;max-width:none}
-.bt-work-board{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;--bt-board-gutter:clamp(12px,2.4vw,32px);color:var(--bt-ink)}
-.bt-work-toolbar{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:16px var(--bt-board-gutter);flex:none}
-.bt-work-toolbar h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0 auto 0 0}
-.bt-work-toolbar .bt-select{width:auto;min-width:0;max-width:100%;font-size:var(--bt-font-body);padding-right:8px}
-.bt-work-board-item:has(.bt-work-open[aria-current=true]),.bt-brief-item:has(.bt-work-open[aria-current=true]){background:var(--bt-active);box-shadow:inset 3px 0 var(--bt-accent)}
-.bt-work-results{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scroll-padding-block:12px;padding:0 var(--bt-board-gutter) max(32px,env(safe-area-inset-bottom,0px))}
-.bt-work-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding-block:12vh;text-align:center;color:var(--bt-ink-2)}
-.bt-work-empty p{margin:0}
-.bt-work-group+.bt-work-group{margin-top:24px}
-.bt-work-group h2,.bt-work-board-item h3{margin:0;font-size:var(--bt-font-body);font-weight:600}
-.bt-work-group h2{display:flex;align-items:center;gap:8px;font-size:var(--bt-font-large);padding-bottom:8px;border-bottom:1px solid var(--bt-line-2)}
-.bt-work-group h2 span{color:var(--bt-ink-2);font-size:var(--bt-font-body);font-variant-numeric:tabular-nums}
-.bt-work-board-item{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:16px 12px;overflow-wrap:anywhere}
-.bt-work-board-item+.bt-work-board-item{border-top:1px solid var(--bt-line)}
-.bt-work-board-item p,.bt-work-board-item ul{margin:0;color:var(--bt-ink-2)}
-.bt-work-board-item p[role=status]{font-size:var(--bt-font-small);font-weight:500;color:var(--bt-accent-text)}
-.bt-work-board-item form{display:grid;gap:8px;justify-items:start}
-.bt-work-board-item form label{width:100%}
-.bt-work-board-item textarea{min-height:80px;resize:vertical}
-.bt-work-board :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
-@media(max-height:540px){.bt-work-toolbar{padding-block:8px}.bt-work-toolbar h1{font-size:var(--bt-font-large)}}
-@media(max-height:360px){.bt-work-empty{padding-block:8px}.bt-work-results{padding-bottom:12px}}
-`

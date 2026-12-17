@@ -8,6 +8,7 @@ const productEndpoints = new Set(`
   conversation-group conversation-organize conversation-reading
   work-stop work-reconcile-stop work-handoff-prepare work-handoff-verify work-handoff work-retry work-resume
   work-answer work-answer-view work-question-read work-board work-detail work-members work-follow-up supervision supervision-inspect supervision-decide
+  router-observation worker-observation main-conversation-search
   settings settings-save settings-efforts providers provider-key provider-check provider-models provider-add provider-models-save
   provider-remove builtin-plugins directory-options directory-pick directory-list
   directory-register directory-default-save execution-options execution-policy-save

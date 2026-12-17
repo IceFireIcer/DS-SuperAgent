@@ -1051,7 +1051,8 @@ export class Execution {
     return { sessionId, ...(routerBinding ? { routerBinding } : {}), ...(scoped.routerScope ? { routerScope: scoped.routerScope } : {}),
       role: 'router' as const, phase: ready ? 'delivery' : 'dispatch', coalesce: true, profile: scoped.roles.router, revalidate: scoped.revalidate,
       ...(scoped.injectedSkills ? { injectedSkills: scoped.injectedSkills } : {}),
-      usageScope: { ticketId, lane: trigger.proactive ? 'background' as const : 'foreground' as const },
+      usageScope: { ticketId, ...(routerBinding?.workBriefId ? { workBriefId: routerBinding.workBriefId } : {}),
+        lane: trigger.proactive ? 'background' as const : 'foreground' as const },
       messageId: `router-notice:${effect.id}:${effect.generation}`, text, tools: [tool] }
   }
 

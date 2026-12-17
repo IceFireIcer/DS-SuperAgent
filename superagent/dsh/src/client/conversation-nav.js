@@ -2,7 +2,7 @@ import { createElement as h, useId, useLayoutEffect, useRef, useState } from 're
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
 import { ArchiveIcon, ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, DotsIcon,
-  FolderIcon, PencilIcon, PinIcon, PlusIcon, TrashIcon, UnreadIcon } from './icons.js'
+  FolderIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, TrashIcon, UnreadIcon } from './icons.js'
 import { GroupEditor, useOrganizationActions } from './conversation-group.js'
 import { t } from './i18n.js'
 import { conversationSections, groupName, groupPosition, rowIdentity, rowPosition, viewNames } from './conversation-organization.js'
@@ -10,6 +10,7 @@ export { updateConversation, selectionKey, mergeConversationPage, readConversati
 import { ConversationActions, CONVERSATION_ACTIONS_CSS } from './conversation-actions.js'
 import { ConversationForkAction } from './conversation-fork.js'
 import { ArchiveNotice, RemovedAttention, RemovedConversations, REMOVED_CSS } from './conversation-removed.js'
+import { CONVERSATION_SEARCH_CSS } from './conversation-search-style.js'
 
 export function conversationTitle(item) {
   const legacy = !item?.titleSource && ['Main conversation', 'New conversation'].includes(item?.title)
@@ -66,7 +67,7 @@ function RenameField({ item, onCancel, onSave }) {
 }
 
 export function ConversationNav({ wide, items, selected, onSelect, onRename, onMore, organization, onOrganize, access, onFork, extraActions,
-  archiveUndo, dismissUndo, onInspect }) {
+  archiveUndo, dismissUndo, onInspect, search }) {
   const id = useId()
   const root = useRef(null)
   const [loading, setLoading] = useState(false)
@@ -315,6 +316,10 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
   const viewEntry = { key: 'view', name: t('Conversation view') }
   return h('section', { ref: root, className: 'bt-conversation-nav', 'aria-label': t('Conversations'), 'aria-busy': controls.pending },
     h('div', { className: 'bt-conversation-heading bt-conversation-bar' }, h('span', null, t('Conversations')),
+      search && access ? h('button', { type: 'button', className: 'bt-conversation-tool', 'data-nav-key': 'search',
+        'aria-label': t('Search conversations'), 'aria-haspopup': 'dialog', 'aria-keyshortcuts': 'Control+k Meta+k',
+        title: t('Search conversations'), disabled: busy,
+        onClick: event => search.open(event.currentTarget) }, h(SearchIcon)) : null,
       writable ? h('button', { ...menuProps(viewEntry), type: 'button', 'data-nav-key': 'view', className: 'bt-conversation-view',
         'aria-label': viewEntry.name, title: viewEntry.name, disabled: busy,
         onClick: event => isOpen && target?.key === 'view' ? close() : showMenu(event, viewEntry) },
@@ -337,7 +342,7 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
     popup, controls.dialog)
 }
 
-export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}
+export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}${CONVERSATION_SEARCH_CSS}
 .bt-conversation-nav{display:flex;flex-direction:column;min-width:0;gap:4px;padding:4px;box-sizing:border-box}
 .bt-conversation-heading{padding:4px 8px;color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:600;line-height:18px}
 .bt-conversation-item{min-width:0}
@@ -361,14 +366,14 @@ export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}
 .bt-conversation-menu.bt-menu button{min-height:34px;gap:8px;overflow-wrap:anywhere}
 .bt-conversation-nav :is(button,input):focus-visible,.bt-conversation-menu button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view{display:flex;align-items:center;min-width:0;gap:6px}
-.bt-conversation-bar{padding:0 0 0 8px;min-height:32px}
+.bt-conversation-bar{padding:0 0 0 8px;min-height:32px;gap:2px}
 .bt-conversation-bar>span{margin-inline-end:auto}
 :is(.bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view)>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-conversation-toggle,.bt-conversation-view{box-sizing:border-box;min-height:32px;border:0;padding:4px 8px;background:transparent;color:var(--bt-ink-2);border-radius:8px;font:inherit;font-size:12px;line-height:18px;cursor:pointer}
 .bt-conversation-toggle{font-weight:600;text-align:start}
 .bt-conversation-toggle:disabled{cursor:default}
 .bt-conversation-toggle small{margin-inline-start:auto;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
-.bt-conversation-view{font-weight:400;max-width:50%}
+.bt-conversation-view{font-weight:400;max-width:50%;gap:3px;padding-inline:4px}
 .bt-conversation-view:hover,.bt-conversation-view[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-conversation-section{min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-conversation-section-title{min-height:24px}

@@ -127,7 +127,7 @@ function navigationWorkers({ active: current = [], history: ended = [] }) {
   for (const row of navigationAssignments([...current, ...ended])) {
     const { ticketId, workBriefId, workItemId, sessionId, generation, title, status, createdAt, endedAt } = row
     const observation = { id: row.observationId, role: 'worker', ticketId, workBriefId, workItemId,
-      sessionId, generation, title, status, createdAt, current: true }
+      sessionId, generation, assignmentId: row.assignmentId, title, status, createdAt, current: true }
     const card = { id: `worker:${ticketId}`, role: 'worker', ticketId, workBriefId, workItemId,
       briefTitle: row.briefTitle, position: row.position, title, status, reason: row.reason, attentionId: row.attentionId,
       createdAt, endedAt, remaining: row.remaining, observation }

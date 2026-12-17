@@ -8,6 +8,7 @@ import { GaugeIcon, PlusIcon, SearchIcon } from './icons.js'
 import { t } from './i18n.js'
 import { roleName } from './roles.js'
 import { remainingCopy, roleNavigationKeyDown } from './role-cards.js'
+import { RoleContextMeter } from './role-context.js'
 import { navigationAssignments, ROLE_CARD_HISTORY_LIMIT } from './product-state.js'
 import { createSource } from './sources.js'
 import { WorkbenchNav, WORKBENCH_CSS } from './workbench-nav.js'
@@ -50,7 +51,7 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
     wide ? h('span', { className: 'bt-role-card-copy' },
       h('strong', { className: 'bt-tile-name' }, roleName('main')),
       action ? h('span', { className: 'bt-main-role-action' }, action) : null,
-      context ? h('span', { className: 'bt-role-remaining' }, context) : null) : null,
+      context ? h('span', { className: 'bt-role-remaining' }, h(RoleContextMeter, { remaining: navigation.remaining })) : null) : null,
     unread ? h('span', { className: 'bt-dot', 'aria-hidden': true }) : null),
     decisions ? h('button', { className: 'bt-main-decisions', type: 'button', 'aria-label': decisions,
       title: decisions, onClick: () => openDecisions(questions) }, wide ? decisions : questions.size) : null)
@@ -78,7 +79,7 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer
           ? trigger => actions.openSettings('remote-clients', { trigger }) : undefined,
       }) : null,
       h('button', { type: 'button', className: 'bt-sidebar-action', title: t('Search'), 'aria-label': t('Search'),
-        'aria-keyshortcuts': 'Control+k Meta+k', onClick: openPalette }, h(SearchIcon)),
+        onClick: openPalette }, h(SearchIcon)),
       actions.createConversation && canCreateConversation !== false ? h('button', {
         type: 'button', className: 'bt-sidebar-action', title: t('New conversation'), 'aria-label': t('New conversation'),
         'aria-busy': creating || undefined, disabled: creating, onClick: create,
@@ -144,11 +145,13 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
         const key = event.key.toLowerCase()
         if (key !== 'k' && key !== 'l') return
         if (modalOpen || searchOpen || document.querySelector('[aria-modal="true"], [role=menu]:not([inert])')
-          || event.target?.closest?.('.xterm, [role=dialog], [contenteditable=true], input, textarea')) return
+          || event.target?.closest?.('.xterm, [role=dialog]')) return
+        const fromComposer = key === 'k' && event.target?.id === 'main-message'
+        if (!fromComposer && event.target?.closest?.('[contenteditable=true], input, textarea')) return
         event.preventDefault()
         event.stopPropagation()
         if (key === 'l') actions.openMain()
-        else openPalette()
+        else if (!actions.searchConversations?.()) openPalette()
       }
       document.addEventListener('keydown', onKeyDown)
       return () => document.removeEventListener('keydown', onKeyDown)

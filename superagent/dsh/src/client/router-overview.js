@@ -4,6 +4,7 @@ import { ProductChatRow } from './product-chat.js'
 import { roleName } from './roles.js'
 import { workStatusCopy } from './work-feedback.js'
 import { ContextObserver } from './context-observations.js'
+import { RouterObservation, ROUTER_OBSERVATION_CSS } from './router-observation.js'
 
 function roleMessages(card, observation) {
   if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time)
@@ -16,7 +17,12 @@ function roleMessages(card, observation) {
   return rows
 }
 
-export function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onDetails,
+export function RoleConversation(props) {
+  if (props.card.role === 'router' && props.mainId) return h(RouterObservation, props)
+  return h(ConversationHistory, props)
+}
+
+function ConversationHistory({ card, observation, overview, loading, error, onBrief, onGeneration, onDetails,
   call, instanceId, conversationId }) {
   const role = card.role
   const rows = roleMessages(card, observation)
@@ -65,4 +71,5 @@ export const ROLE_CONVERSATION_CSS = `
 .bt-role-row .bt-product-message{margin:4px 0}.bt-role-incoming .bt-role-address{text-align:right}
 .bt-role-choices{flex:none;max-height:28%;overflow:auto;padding:6px 16px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-role-choices summary{cursor:pointer}.bt-role-choices button{margin:4px}
+${ROUTER_OBSERVATION_CSS}
 `

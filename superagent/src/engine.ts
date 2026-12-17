@@ -80,6 +80,9 @@ import { assertExpectedPairingIn, WorkDelegation, type MainEvidenceCard, type Ma
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
 import { roleNavigation } from './role-navigation.js'
+import { routerObservation } from './router-observation.js'
+import { readWorkerObservation, type WorkerObservationRequest } from './worker-observation.js'
+import { readWorkBoard, type WorkBoardRequest } from './work-board.js'
 import { MainSourceHandoffs, type MainSourceDeliveryPage, type MainSourceDeliveryView, type MainSourceHandoff, type MainSourceView } from './main-source.js'
 import { ProductSchedules, authorizedScheduleEvent, scheduledOccurrenceKey, type ScheduleFamily,
   type ProductSchedule, type ScheduleCreate, type ScheduleTarget, type ScheduledOccurrence } from './product-schedules.js'
@@ -3095,13 +3098,43 @@ export class Engine {
     return { items, ...(page.cursor ? { cursor: page.cursor } : {}) }
   }
 
-  async mainWorkMembers(request: MainAddress, clientId?: string) {
+  async workBoard(request: WorkBoardRequest, clientId?: string) {
     this.checkNavigation(request.instanceId)
+    return readWorkBoard(request, { storage: this.storage, actorId: this.source.actorId,
+      sourceInstanceId: this.source.sourceInstanceId, deliveries: this.deliveries, clientId,
+      canAnswer: !clientId?.startsWith('phone:'), conversationIn: (tx, id) => this.conversationIndexIn(tx, id),
+      canReadTicket: trigger => this.canReadTicket(trigger) })
+  }
+
+  private async roleBindingIn(tx: AsyncTx, request: MainAddress, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    if (clientId) await navigationScope(tx, this.source.actorId, clientId)
+    return this.conversationBindingIn(tx, request.conversationId ?? 'main')
+  }
+
+  async mainWorkMembers(request: MainAddress, clientId?: string) {
     return this.storage.transaction(this.instanceId, async tx => {
-      if (clientId) await navigationScope(tx, this.source.actorId, clientId)
-      const binding = await this.conversationBindingIn(tx, request.conversationId ?? 'main')
+      const binding = await this.roleBindingIn(tx, request, clientId)
       return roleNavigation(tx, binding, trigger => this.canReadTicket(trigger))
     })
+  }
+
+  async observeRouter(request: MainAddress & { workBriefId?: string }, clientId?: string) {
+    return this.storage.transaction(this.instanceId, async tx => {
+      const binding = await this.roleBindingIn(tx, request, clientId)
+      return routerObservation(tx, binding, trigger => this.canReadTicket(trigger), request.workBriefId)
+    })
+  }
+
+  async observeWorker(request: WorkerObservationRequest, clientId?: string) {
+    const binding = await this.storage.transaction(this.instanceId, tx => this.roleBindingIn(tx, request, clientId))
+    const remote = clientId !== undefined
+    const result = await readWorkerObservation(request, { binding, storage: this.storage,
+      observations: this.workObservations, canReadTicket: trigger => this.canReadTicket(trigger), remote,
+      access: address => this.observationAccess(address, remote) })
+    const current = await this.storage.transaction(this.instanceId, tx => this.roleBindingIn(tx, request, clientId))
+    if (current.mainId !== binding.mainId) throw new CoreError('NOT_FOUND', 'The Worker is no longer part of this conversation.')
+    return result
   }
 
   async getMainConversation(request: MainAddress & { limit?: number; after?: number }, localDetails = false) {

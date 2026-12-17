@@ -1,5 +1,8 @@
 import { isOrganizationEndpoint, organizationFields, type OrganizationCommand } from './conversation-organization.js'
 import { contextObservationFields, type ContextObservationRequest, type ContextObservationEvidenceRequest } from './context-observations.js'
+import { workerObservationFields, type WorkerObservationRequest } from './worker-observation.js'
+import { searchConversations, type ConversationSearchQuery } from './conversation-search.js'
+import type { WorkBoardRequest } from './work-board.js'
 import { ExecutionPauses, executionPauseFields } from './execution-pauses.js'
 import { SourceClassificationSettings, sourceClassificationFields } from './source-classification.js'
 import { UsageBudgets, usageBudgetFields } from './usage-budgets.js'
@@ -180,9 +183,13 @@ const workBoardFields: Record<string, string[]> = {
   'work-answer': [...answerTarget, 'text'],
   'work-answer-view': [...answerTarget, 'action', 'values'],
   'runtime-health': ['instanceId', 'conversationId', 'after', 'limit'],
-  'work-board': ['instanceId', 'conversationId', 'after', 'limit'],
+  'work-board': ['instanceId', 'conversationId', 'after', 'limit', 'scope', 'query', 'sort', 'projectId',
+    'originConversationId', 'status', 'source', 'deviceId', 'focusItem'],
+  'main-conversation-search': ['instanceId', 'scope', 'query', 'field', 'collection', 'groupId', 'from', 'to', 'after', 'limit', 'locate'],
   'work-detail': ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId'],
   'work-members': ['instanceId', 'conversationId'],
+  'router-observation': ['instanceId', 'conversationId', 'workBriefId'],
+  'worker-observation': workerObservationFields,
   'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text'],
 }
 const scheduledTaskFields: Record<string, readonly string[]> = {
@@ -1041,6 +1048,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           : payload.commandId as string
         if (isOrganizationEndpoint(endpoint)) return engine!.organizeConversations(endpoint,
           { ...payload, instanceId, commandId } as OrganizationCommand, client?.id)
+        if (endpoint === 'main-conversation-search') return searchConversations(engine!, payload as unknown as ConversationSearchQuery, client?.id)
         if (endpoint === 'main-conversation-export') return engine!.exportMainConversation({ instanceId,
           conversationId: payload.conversationId as string, mainId: payload.mainId as string, scope: payload.scope as string,
           part: payload.part as import('./conversation-export.js').ConversationExportQuery['part'],
@@ -1878,15 +1886,21 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (endpoint === 'runtime-health') return runtimeHealth!.read(payload as unknown as HealthRequest, client?.id)
         if (endpoint === 'work-board') {
-          const page = await engine!.listMainWork({ instanceId,
-            ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
-            ...(payload.after === undefined ? {} : { after: payload.after as string }),
-            ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+          const page = payload.scope === undefined
+            ? await engine!.listMainWork({ instanceId,
+              ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
+              ...(payload.after === undefined ? {} : { after: payload.after as string }),
+              ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+            : await engine!.workBoard(payload as unknown as WorkBoardRequest, client?.id)
           if (page.items.some(item => item.question) && !client?.id.startsWith('phone:')) {
             await storage.transaction(instanceId, tx => projectQuestionAccess(tx, page.items.map(item => item.question), actorId, client))
           }
           return page
         }
+        if (endpoint === 'router-observation') return engine!.observeRouter({ instanceId,
+          conversationId: (payload.conversationId ?? 'main') as string,
+          ...(payload.workBriefId === undefined ? {} : { workBriefId: payload.workBriefId as string }) }, client?.id)
+        if (endpoint === 'worker-observation') return engine!.observeWorker(payload as unknown as WorkerObservationRequest, client?.id)
         if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, client?.id)
         if (endpoint === 'work-follow-up') return engine!.directMainWork({ instanceId, commandId,

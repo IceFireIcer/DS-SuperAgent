@@ -95,22 +95,29 @@ export async function roleNavigation(tx: AsyncTx, binding: MainBinding, canRead:
         briefTitle: redactObservationText(brief.originalUserText || brief.goal).trim().slice(0, 160),
         title: goal, createdAt: brief.createdAt, position: item.position, assignmentId: assignment.id,
         generation: assignment.generation, sessionId: assignment.sessionId, ...state }
+      const range = { current: true, sessionId: assignment.sessionId, generation: assignment.generation,
+        ...(assignment.sessionStartSeq === undefined ? {} : { startSeq: assignment.sessionStartSeq }) }
+      const context = { role: 'worker' as const, mainId: binding.mainId, ticketId, workBriefId: brief.id, ranges: [range] }
       if (['reported', 'ended', 'failed', 'stopped'].includes(state.status)) {
-        history.push(row)
+        history.push({ row, context })
         continue
       }
-      const remaining = await remainingContextIn(tx, { role: 'worker', mainId: binding.mainId, ticketId, workBriefId: brief.id,
-        ranges: [{ current: true, sessionId: assignment.sessionId, generation: assignment.generation,
-          ...(assignment.sessionStartSeq === undefined ? {} : { startSeq: assignment.sessionStartSeq }) }] })
+      const remaining = await remainingContextIn(tx, context)
       active.push({ ...row, remaining })
     }
     after = page.cursor
   } while (after)
-  history.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0) || a.ticketId.localeCompare(b.ticketId))
+  history.sort(({ row: a }, { row: b }) => (b.endedAt ?? 0) - (a.endedAt ?? 0) || a.ticketId.localeCompare(b.ticketId))
+  const recent = []
+  for (const { row, context } of history.slice(0, 20)) {
+    recent.push({ ...row, remaining: await remainingContextIn(tx, context) })
+  }
   const { mainId, conversationId, mainSessionId, generation, routerSessionId } = binding
   const remaining = await remainingContextIn(tx, { role: 'main', mainId, ranges: [{ current: true, sessionId: mainSessionId, generation }] })
   const router = await tx.get<WorkRouterSessionState>('work-router-state', routerSessionId)
   const routerRemaining = router?.routerSessionId === routerSessionId ? await remainingContextIn(tx, { role: 'router', mainId,
     ranges: [{ current: true, sessionId: router.sessionId, generation: router.generation }] }, routerSessionId) : { kind: 'unavailable' }
-  return { workers, navigation: { mainId, conversationId, mainSessionId, remaining, routerRemaining, active, history: history.slice(0, 20) } }
+  return { workers, navigation: { mainId, conversationId, mainSessionId, generation, remaining, routerRemaining,
+    observationPages: ['router', 'worker'],
+    ...(router?.routerSessionId === routerSessionId ? { routerGeneration: router.generation } : {}), active, history: recent } }
 }

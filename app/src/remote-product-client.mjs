@@ -1,4 +1,5 @@
 const READS = new Set(['open', 'main-conversations', 'runtime-health', 'conversation-reading', 'main-conversation-export', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
+  'router-observation', 'worker-observation', 'main-conversation-search',
   'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-detail', 'work-members', 'work-question-read',
   'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
 const COMMANDS = new Set(['send', 'main-conversation-rename', 'conversation-group', 'conversation-organize', 'main-conversation-fork', 'stop-main', 'work-stop', 'work-reconcile-stop',

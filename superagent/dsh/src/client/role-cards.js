@@ -4,6 +4,7 @@ import { BotMark } from './mark.js'
 import { roleName } from './roles.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
 import { ContextObserver, CONTEXT_OBSERVER_CSS } from './context-observations.js'
+import { RoleContextMeter } from './role-context.js'
 
 const idleRouter = { id: 'router', role: 'router', status: 'idle', observation: null }
 
@@ -104,7 +105,8 @@ export function RoleCards({ active = [], history = [], navigation, selectedId = 
   const renderCard = (card, ended = false) => {
     const [status, state] = roleActivity(card)
     const isRouter = card.role === 'router'
-    const context = navigation && !ended ? remainingCopy(isRouter ? navigation.routerRemaining : card.remaining) : null
+    const remaining = isRouter ? navigation?.routerRemaining : card.remaining
+    const context = navigation && (!ended || remaining) ? remainingCopy(remaining) : null
     const unread = !readCardIds.current.has(card.id)
     const label = [roleName(card.role), card.title, status, context].filter(Boolean).join(', ')
     return h('button', {
@@ -126,7 +128,7 @@ export function RoleCards({ active = [], history = [], navigation, selectedId = 
         h('span', { className: 'bt-role-card-role' }, roleName(card.role)),
         card.title ? h('strong', { className: 'bt-role-card-title' }, card.title) : null),
       h('span', { className: 'bt-role-card-status' }, status),
-      context ? h('span', { className: 'bt-role-remaining' }, context) : null) : null,
+      context ? h('span', { className: 'bt-role-remaining' }, h(RoleContextMeter, { remaining })) : null) : null,
     unread ? h('span', { className: 'bt-role-card-unread', 'data-role-card-unread': '', 'aria-label': t('Unread activity') }) : null)
   }
   const historyUnread = history.some(card => !readCardIds.current.has(card.id))
@@ -136,7 +138,10 @@ export function RoleCards({ active = [], history = [], navigation, selectedId = 
     groups.get(worker.workBriefId).push(worker)
   }
   return h('section', { ref: list, className: 'bt-role-cards', 'aria-label': t('Execution process'), onKeyDown: roleNavigationKeyDown },
-    h(ContextObserver, { call, instanceId, conversationId, wide }),
+    navigation ? h('div', { className: 'bt-context-observer' }, h('button', { type: 'button', className: 'bt-soft',
+      'aria-label': t('Context by role'), title: t('Context by role'), 'aria-current': selectedId === 'context' ? 'page' : undefined,
+      onClick: () => onOpen({ role: 'context', id: 'context' }) }, wide ? t('Context by role') : '◫'))
+      : h(ContextObserver, { call, instanceId, conversationId, wide }),
     renderCard(router),
     wide ? h('div', { className: 'bt-role-cards-head' }, roleName('worker'),
       h('span', { 'aria-hidden': true }, ' · '), h('span', null, workers.length || t('No active work'))) : null,

@@ -11,6 +11,7 @@ import { ProductMemory } from './product-memory.js'
 import { credentialLike } from './product-memory-import.js'
 import type { WorkspaceSnapshot } from './product-workspaces.js'
 import type { ProjectReader } from './project-index.js'
+import { roleContextReading, routerContextOwner, type RoleContextReading } from './role-context.js'
 import { sanitizeSecrets } from './sanitize.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { MainWorkBrief } from './work-delegation.js'
@@ -48,6 +49,7 @@ export interface ContextObservationRequest {
   conversationId?: string
   observationId?: string
   generation?: string
+  turnId?: string
   after?: string
   limit?: number
 }
@@ -250,8 +252,9 @@ function capture(input: ContextTurnInput): RecordedTurn {
     ? usage.inputTokens + Number(usage.cacheReadTokens ?? 0) + Number(usage.cacheWriteTokens ?? 0) : undefined
   const measuredInput = measurement(actualInput, plan?.inputTokens)
   const output = measurement(usage?.outputTokens)
-  const total = usage && count(usage.totalTokens) ? usage.totalTokens
-    : measuredInput.kind === 'actual' && output.kind === 'actual' ? measuredInput.tokens + output.tokens : undefined
+  const measuredTotal = measuredInput.kind === 'actual' && output.kind === 'actual' ? measuredInput.tokens + output.tokens : undefined
+  const reportedTotal = usage?.totalTokens
+  const total = count(reportedTotal) ? Math.max(reportedTotal, measuredTotal ?? 0) : measuredTotal
   const remaining = measurement(plan && count(total) ? Math.max(0, plan.windowTokens - total) : undefined,
     plan ? Math.max(0, plan.windowTokens - (measuredInput.kind === 'unavailable' ? plan.inputTokens : measuredInput.tokens)
       - (output.kind === 'actual' ? output.tokens : plan.outputTokens)) : undefined)
@@ -279,7 +282,8 @@ function capture(input: ContextTurnInput): RecordedTurn {
 
 function matches(turn: RecordedTurn, target: ContextObservationTarget, range: ContextObservationRange) {
   const { scope } = turn
-  return turn.role === target.role && scope.role === target.role && scope.sessionId === range.sessionId
+  return turn.role === target.role && scope?.role === target.role && scope.sessionId === range.sessionId
+    && count(turn.startSeq) && count(turn.endSeq) && turn.startSeq <= turn.endSeq
     && turn.id === prefixOf(scope.role, scope.sessionId) + orderKey(turn.startSeq)
     && scope.ticketId === target.ticketId
     && (range.generation === undefined || scope.generation === range.generation
@@ -302,27 +306,50 @@ function canRead(access: ContextObservationAccess) {
   return !access.readOnly && !access.remote && typeof access.authorizeEvidence === 'function'
 }
 
-/** A sidebar read is limited to the last recorded request for this exact binding. */
-export async function remainingContextIn(tx: AsyncTx, target: ContextObservationTarget, routerSessionId?: string): Promise<Measurement> {
-  const range = target.ranges[0]
-  if (!range?.current) return { kind: 'unavailable' }
+/** Use request order within this binding, even when a previous generation persisted its observation late. */
+export async function remainingContextIn(tx: AsyncTx, target: ContextObservationTarget, routerSessionId?: string): Promise<RoleContextReading> {
+  const range = target.ranges.find(item => item.current)
+  if (!range) return { kind: 'unavailable' }
+  const routerOwner = target.role === 'router' && routerSessionId
+    ? routerContextOwner(tx, target.mainId, routerSessionId, range) : undefined
+  if (target.role === 'router' && !routerOwner) return { kind: 'unavailable' }
   const prefix = prefixOf(target.role, range.sessionId)
-  const [row] = (await tx.scan<RecordedTurn>('context-observation', { after: prefix, limit: 1 })).items
-  if (!row?.id.startsWith(prefix) || row.id !== row.value.id) return { kind: 'unavailable' }
-  if (target.role === 'router') {
-    const { workBriefId, startSeq, endSeq } = row.value
-    const brief = workBriefId && await tx.get<MainWorkBrief>('work-brief', workBriefId)
-    if (!brief || brief.id !== workBriefId || brief.mainId !== target.mainId || brief.instanceId !== tx.instanceId
-      || brief.routerSessionId !== routerSessionId || !matches(row.value, target, { ...range, startSeq, endSeq })) return { kind: 'unavailable' }
-  } else if (!matches(row.value, target, range) || !await matchesBrief(tx, row.value, target)) return { kind: 'unavailable' }
-  const reading = row.value.remaining
-  return (reading?.kind === 'actual' || reading?.kind === 'estimated') && count(reading.tokens)
-    ? { kind: reading.kind, tokens: reading.tokens } : { kind: 'unavailable' }
+  let after = range.endSeq !== undefined && range.endSeq < Number.MAX_SAFE_INTEGER ? prefix + orderKey(range.endSeq + 1) : prefix
+  const last = range.startSeq === undefined ? undefined : prefix + orderKey(range.startSeq)
+  let latest: RoleContextReading | undefined
+  let missing: RoleContextReading | undefined
+  for (let pageIndex = 0; ; pageIndex++) {
+    const page = await tx.scan<RecordedTurn>('context-observation', { after, limit: pageIndex === 0 ? 2 : 8 })
+    for (const { id, value: turn } of page.items) {
+      if (!id.startsWith(prefix) || last && id > last) break
+      if (range.endSeq !== undefined && turn.endSeq > range.endSeq) continue
+      const ownerRange = routerOwner ? { ...range, startSeq: turn.startSeq, endSeq: turn.endSeq } : range
+      if (turn.id !== id || !count(turn.observedAt) || !matches(turn, target, ownerRange)) continue
+      const brief = await routerOwner?.(turn)
+      if (routerOwner) {
+        if (!brief || target.workBriefId && brief.id !== target.workBriefId) continue
+      } else if (!await matchesBrief(tx, turn, target)) continue
+      const reading = roleContextReading(turn, turn.scope.generation ?? range.generation, brief?.id)
+      if (brief) reading.briefTitle = redactObservationText(brief.originalUserText || brief.goal || '').trim().slice(0, 160)
+      if (reading.kind === 'unavailable') {
+        missing ??= reading
+        continue
+      }
+      if (latest) {
+        if (reading.windowTokens && reading.windowTokens !== latest.windowTokens) latest.previousWindowTokens = reading.windowTokens
+        return latest
+      }
+      latest = reading
+    }
+    if (!page.cursor?.startsWith(prefix) || last && page.cursor >= last) break
+    after = page.cursor
+  }
+  return latest ?? missing ?? { kind: 'unavailable' }
 }
 
 const addressFields = ['instanceId', 'conversationId', 'observationId', 'generation', 'after']
 export const contextObservationFields = {
-  'observe-context': [...addressFields, 'limit'],
+  'observe-context': [...addressFields, 'limit', 'turnId'],
   'observe-context-evidence': [...addressFields, 'turnId', 'evidenceId', 'maxBytes'],
 }
 
@@ -436,12 +463,14 @@ export class ContextObservations {
     this.check(request, contextObservationFields['observe-context'])
     const limit = request.limit ?? 20
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw invalid()
+    const { turnId } = request
+    if (turnId !== undefined && (typeof turnId !== 'string' || !turnPattern.test(turnId) || request.after !== undefined)) throw invalid()
     const { target, rows, cursor } = await this.storage.transaction(this.instanceId, async tx => {
       const target = await resolve(tx)
       const fingerprint = hash([this.instanceId, target.mainId, request.conversationId ?? 'main', request.observationId, request.generation])
       const anchor = request.after?.slice(65)
       if (request.after !== undefined && (!request.after.startsWith(`${fingerprint}:`) || !anchor || !turnPattern.test(anchor))) throw invalid()
-      const rows = await this.select(tx, target, limit, anchor)
+      const rows = turnId ? [await this.exactTurn(tx, target, turnId)] : await this.select(tx, target, limit, anchor)
       const more = rows.length > limit
       if (more) rows.pop()
       if (canRead(access)) {
@@ -473,6 +502,14 @@ export class ContextObservations {
     return { role: target.role, items, ...(cursor ? { cursor } : {}), ...(currentCapabilities ? { currentCapabilities } : {}) }
   }
 
+  private async exactTurn(tx: AsyncTx, target: ContextObservationTarget, id: string) {
+    const turn = await tx.get<RecordedTurn>('context-observation', id)
+    if (turn?.id !== id) throw denied()
+    const range = target.ranges.find(item => matches(turn, target, item))
+    if (!range || !await matchesBrief(tx, turn, target)) throw denied()
+    return { turn, range, available: new Set<string>() }
+  }
+
   async evidence(request: ContextObservationEvidenceRequest, access: ContextObservationAccess,
     resolve: ResolveTarget): Promise<ContextObservationEvidencePage> {
     this.check(request, contextObservationFields['observe-context-evidence'])
@@ -482,10 +519,9 @@ export class ContextObservations {
       || !Number.isInteger(maxBytes) || maxBytes < 4 || maxBytes > contextPageLimit) throw invalid()
     const { scope, spill, version } = await this.storage.transaction(this.instanceId, async tx => {
       const target = await resolve(tx)
-      const turn = await tx.get<RecordedTurn>('context-observation', turnId)
-      const spill = turn?.evidence.find(item => item.id === evidenceId)
-      if (!turn || turn.id !== turnId || !spill || !target.ranges.some(range => matches(turn, target, range))
-        || !await matchesBrief(tx, turn, target)) throw denied()
+      const { turn } = await this.exactTurn(tx, target, turnId)
+      const spill = turn.evidence.find(item => item.id === evidenceId)
+      if (!spill) throw denied()
       return { scope: turn.scope, spill, version: hash([this.instanceId, target.mainId, target.workBriefId, turnId, evidenceId]) }
     })
     const reader = new ContextEvidence(this.storage, this.instanceId).bind(scope, (tx, owner, source) =>

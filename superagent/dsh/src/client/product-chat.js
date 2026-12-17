@@ -1,19 +1,9 @@
-import { Fragment, createElement as h, useEffect, useState } from 'react'
+import { Fragment, createElement as h, useState } from 'react'
 import { MarkdownText } from './dsh-primitives.js'
 import { t } from './i18n.js'
+import { CopyText } from './copy-text.js'
 
-export function CopyText({ text, label = t('Copy') }) {
-  const [result, setResult] = useState('')
-  useEffect(() => {
-    if (!result) return
-    const timer = setTimeout(() => setResult(''), 1800)
-    return () => clearTimeout(timer)
-  }, [result])
-  return h('button', { type: 'button', className: 'bt-soft', onClick: async () => {
-    try { await navigator.clipboard.writeText(text); setResult(t('Copied')) }
-    catch { setResult(t('Copy failed')) }
-  }, onBlur: () => setResult('') }, result || label)
-}
+export { CopyText }
 
 export function MainMessageActions({ message, workIds, onQuote, label, native, children }) {
   const [error, setError] = useState('')

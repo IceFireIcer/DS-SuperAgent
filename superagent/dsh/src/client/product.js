@@ -9,6 +9,7 @@ import { MainMessageActions, ProductChatRow } from './product-chat.js'
 import { DelegationCards, DELEGATION_CSS } from './delegation-card.js'
 import { nativeWorkReply, linkedMessages, mergeWorkHistory } from './delegation-state.js'
 import { conversationOrganizer } from './conversation-organization.js'
+import { ConversationSearch, createConversationSearch } from './conversation-search.js'
 import { BranchOrigin, canFork, CONVERSATION_FORK_CSS, createConversationFork, MessageForkMenu, nativeForkMessage } from './conversation-fork.js'
 import { acceptMainLocation, MainLocationDirectory, useMainLocation, MAIN_LOCATION_CSS } from './main-location.js'
 import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
@@ -68,6 +69,8 @@ import { ProductExecutionSettings, PRODUCT_EXECUTION_CSS } from './product-execu
 import { ProductWorkView } from './product-work-view.js'
 import { RoleCards, ROLE_CARDS_CSS } from './role-cards.js'
 import { RoleConversation, ROLE_CONVERSATION_CSS } from './router-overview.js'
+import { WorkerObservation, WORKER_OBSERVATION_CSS } from './worker-observation.js'
+import { RoleContextPage, ROLE_CONTEXT_CSS } from './role-context.js'
 import { ProductOperationsSettings, PRODUCT_OPERATIONS_CSS } from './product-operations.js'
 import { USAGE_HEATMAP_CSS } from './usage-heatmap.js'
 import { PRODUCT_SETTINGS_CSS } from './product-settings-css.js'
@@ -195,6 +198,7 @@ export function applyProduct(ctx) {
   let historyRequest = 0
   let appliedHistory = 0
   const questionEdits = createQuestionEdits()
+  const search = createConversationSearch()
   const organizer = conversationOrganizer({ view, epoch: () => conversationEpoch, active: () => !stopped, revoke: clearRevokedRead,
     switchSelection(result) {
       const current = view.getSnapshot()
@@ -224,6 +228,7 @@ export function applyProduct(ctx) {
     workDetails.reset()
     rememberedMainScrollTop = 0
     rememberedMainFollow = true
+    boardPosition.reset()
     boardPosition = createBoardPosition()
     observationListRequest++
     roleObservationListRequest++
@@ -282,31 +287,19 @@ export function applyProduct(ctx) {
   function refreshBoard(binding) {
     if (boardFlight) return boardFlight
     const epoch = conversationEpoch
+    const position = boardPosition
     const conversationId = view.getSnapshot().conversationId ?? 'main'
-    boardFlight = (async () => {
-      try {
-        const items = new Map()
-        const visited = new Set()
-        let after
-        do {
-          if (stopped || epoch !== conversationEpoch) return
-          const page = await productCall('work-board', { instanceId: binding.instanceId,
-            conversationId, ...(after ? { after } : {}) })
-          for (const item of page.items) items.set(item.id, item)
-          after = page.cursor
-          if (after && visited.has(after)) throw new Error(t('Could not refresh Work.'))
-          if (after) visited.add(after)
-        } while (after)
-        if (!stopped && epoch === conversationEpoch) view.set(state => ({ ...state, boardItems: [...items.values()], boardError: '' }))
-      } catch (error) {
-        if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) view.set(state => ({ ...state, boardError: error.message }))
-      } finally {
-        if (epoch === conversationEpoch) {
-          boardFlight = undefined
-          nextBoardPoll = Date.now() + 5000
-        }
+    boardFlight = position.refresh({ instanceId: binding.instanceId, conversationId, call: productCall, revoke: clearRevokedRead,
+      publish(items, error) {
+        if (stopped || epoch !== conversationEpoch || position !== boardPosition) return
+        view.set(state => ({ ...state, boardItems: items, boardError: error }))
+      },
+    }).finally(() => {
+      if (epoch === conversationEpoch) {
+        boardFlight = undefined
+        nextBoardPoll = Date.now() + 5000
       }
-    })()
+    })
     return boardFlight
   }
 
@@ -327,16 +320,16 @@ export function applyProduct(ctx) {
       return result
     } : undefined
     return h(WorkBoard, { key: conversationEpoch, position: boardPosition, items: state.boardItems, error: state.boardError,
-      execute, onRetry: () => refreshBoard(state.binding),
+      execute, onOpenMain: shellActions.openMain, onRetry: () => refreshBoard(state.binding),
       renderDetails: item => h(WorkDetailButton, { details: workDetails, item: { ...item, workItemId: item.id } }),
-      renderQuestion: item => renderWorkQuestion(state, item.question, item.goal) })
+      renderQuestion: item => renderWorkQuestion(state, item.question, item.goal, true, item.conversationId) })
   }
 
-  function renderWorkQuestion(state, control, goal, expanded = true) {
+  function renderWorkQuestion(state, control, goal, expanded = true, conversationId = state.conversationId) {
     if (!state.binding || !control?.attention) return null
     const epoch = conversationEpoch
     return h(MainQuestion, { key: JSON.stringify([epoch, control.workItemId, control.ticketId, questionVersion(control)]),
-      state, control, goal, expanded, edits: questionEdits, call: productCall, redact: redactObservationText,
+      state: { ...state, conversationId }, control, goal, expanded, edits: questionEdits, call: productCall, redact: redactObservationText,
       onFailure: error => !stopped && epoch === conversationEpoch && clearRevokedRead(error),
       onSettled: async () => {
         if (stopped || epoch !== conversationEpoch) return
@@ -389,6 +382,7 @@ export function applyProduct(ctx) {
       if (!isCurrent() || latest.conversationId !== undefined && latest.conversationId !== conversationId
         || latest.instanceId !== undefined && latest.instanceId !== binding.instanceId) return
       const selected = view.getSnapshot().conversations.find(item => item.conversationId === conversationId)
+      if (selected?.mainId && latest.mainId && latest.mainId !== selected.mainId) return
       if (latest.conversation && (latest.conversation.conversationId !== conversationId
         || selected?.mainId && latest.conversation.mainId !== selected.mainId)) return
       const previous = view.getSnapshot()
@@ -404,7 +398,7 @@ export function applyProduct(ctx) {
           const first = page.messages[0]?.sequence
           const lastReply = messages.findLast(message => message.role === 'main')
           const reading = state.surface === 'product' && !state.settingsOpen && state.route === 'main' && document.hasFocus() && document.visibilityState !== 'hidden'
-          const nextBinding = page.mainSessionId ? { ...binding, conversationId, mainId: page.mainId ?? binding.mainId,
+          const nextBinding = page.mainSessionId ? { ...binding, conversationId, mainId: page.mainId ?? selected?.mainId ?? binding.mainId,
             routerSessionId: page.routerSessionId ?? binding.routerSessionId, mainSessionId: page.mainSessionId, generation: page.generation,
             mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode } : binding
           return { ...state, binding: nextBinding, mainInput, messages, conversations: updateConversation(state.conversations, page.conversation),
@@ -2357,6 +2351,14 @@ export function applyProduct(ctx) {
       if (state.signInOpen && (!signInAvailable || state.connection?.connected)) closeSignIn()
     }, [state.signInOpen, signInAvailable, state.connection?.connected])
     return h(Fragment, null,
+      h(ConversationSearch, { search, view, access: conversationAccess(state), organization: state.organization,
+        earlier: () => loadEarlierMessages(view.getSnapshot().binding),
+        onSelect: id => leaveSettingsFor(() => selectConversation(id)),
+        onWork: hit => leaveSettingsFor(() => {
+          selectConversation(hit.conversationId)
+          boardPosition.focusItem = hit.workItemId
+          shellActions.openWork()
+        }) }),
       state.signInOpen && signInAvailable && !state.connection?.connected && renderSlot ? h(SignInDialog, { renderSlot }) : null,
       state.connectOpen && clientBridge() ? h(ConnectionDialog, { connection: state.connection,
         onClose: () => view.set(current => ({ ...current, connectOpen: false })) }) : null)
@@ -2496,7 +2498,7 @@ export function applyProduct(ctx) {
     const state = view.getSnapshot()
     const overview = projectRouterOverview({ observations: state.roleObservations, works: state.works })
     const item = overview.items.find(entry => entry.workBriefId === state.selectedObservation?.workBriefId) ?? overview.items[0]
-    shellActions.openRoleCard({ ...item, role: 'router', id: 'router' })
+    shellActions.openRoleCard({ ...item, role: 'router', id: 'router', routerSelected: Boolean(item) })
   }
   const openActivity = () => {
     const state = view.getSnapshot()
@@ -2562,6 +2564,10 @@ export function applyProduct(ctx) {
       throw error
     }
   }
+  const conversationAccess = state => state.binding && state.conversationScope ? {
+    instanceId: state.binding.instanceId, scope: state.conversationScope,
+    remote: Boolean(state.connection?.connected), offerDownload, onRevoked: clearRevokedRead,
+  } : null
   const ConversationNav = ({ wide }) => {
     const state = useView()
     const writable = !state.connection?.connected || state.connection.capabilities?.includes('command')
@@ -2587,8 +2593,7 @@ export function applyProduct(ctx) {
       }),
       onFork: canFork(state) ? (...args) => leaveSettingsFor(() => forkConversation(...args)) : null,
       onMore: state.binding && state.conversationCursor ? loadMoreConversations : null,
-      access: state.binding && state.conversationScope ? { instanceId: state.binding.instanceId, scope: state.conversationScope,
-        remote: Boolean(state.connection?.connected), offerDownload, onRevoked: clearRevokedRead } : null,
+      search, access: conversationAccess(state),
       onRename: state.binding && state.conversationScope && writable ? renameConversation : null })
   }
 
@@ -2632,6 +2637,11 @@ export function applyProduct(ctx) {
   }
 
   const shellActions = {
+    searchConversations() {
+      if (!conversationAccess(view.getSnapshot())) return false
+      search.open()
+      return true
+    },
     openDecisions(ids) {
       const epoch = conversationEpoch
       leaveSettingsFor(() => focusDecision(ids, epoch))
@@ -2651,9 +2661,11 @@ export function applyProduct(ctx) {
     openRoleCard(card) {
       if (view.getSnapshot().settingsOpen) return leaveSettingsFor(() => shellActions.openRoleCard(card))
       const state = view.getSnapshot()
-      const item = card.observation
+      // Older Hosts can return both a Main identity and role cards without the dedicated read APIs.
+      const ownPage = state.roleNavigation?.observationPages?.includes(card.role) && !card.routerSelected
+      const item = ownPage ? null : card.observation
       navigate({ ...observationView(item), roleTarget: card, route: card.role === 'router' ? 'router' : 'observe' })
-      if (!state.binding) return
+      if (!state.binding || ownPage || card.role === 'context') return
       if (item) { void loadObservation(state.binding, item, { reset: true }); return }
       const query = card.ticketId ?? card.workBriefId ?? card.sessionId
       if (!query) return
@@ -2716,13 +2728,22 @@ export function applyProduct(ctx) {
   function RoleConversationView() {
     const state = useView()
     const card = state.roleTarget
-    const overview = card?.role === 'router' ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null
-    const first = overview?.items[0]
-    useEffect(() => {
-      if (card && !card.workBriefId && card.role === 'router' && first) shellActions.openRoleCard({ ...first, role: 'router', id: 'router' })
-    }, [card, first?.workBriefId])
     if (!card) return null
+    if (card.role === 'context') return h(RoleContextPage, { navigation: state.roleNavigation, call: productCall,
+      instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main', onOpenRole(target) {
+        if (target.role === 'main') return shellActions.openMain()
+        shellActions.openRoleCard({ ...target, id: target.role === 'router' ? 'router' : `worker:${target.ticketId}`,
+          routerSelected: target.role === 'router' && Boolean(target.workBriefId) })
+      } })
+    const mainId = state.roleNavigation?.observationPages?.includes(card.role) ? state.roleNavigation.mainId : undefined
+    if (card.role === 'worker' && mainId) return h(WorkerObservation, { state, card, call: productCall,
+      revoke: clearRevokedRead, onMain: shellActions.openMain, onWork({ workItemId }) {
+        boardPosition.focusItem = workItemId
+        shellActions.openWork()
+      } })
+    const overview = card.role === 'router' ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null
     return h(RoleConversation, { key: `${card.id}:${card.workBriefId ?? ''}:${state.observationGeneration ?? ''}`, card,
+      mainId, onMain: shellActions.openMain, onRevoked: clearRevokedRead, localDetails: !state.connection?.connected,
       call: productCall, instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main',
       observation: state.observation, overview, loading: state.observationLoading, error: state.observationError,
       onBrief: item => shellActions.openRoleCard({ ...item, role: 'router', id: 'router' }),
@@ -2764,7 +2785,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_INPUT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_INPUT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
   conversationSteps.push(() => installWorkDetails(ctx, workDetails))
   if (ctx.layout?.selectPanel) conversationSteps.push(
     () => register('main', SettingsPanel, { key: panelIds.settings, children: SETTINGS_CHILDREN }),
