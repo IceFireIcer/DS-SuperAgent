@@ -1,109 +1,12 @@
 import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
-import { MenuSelect } from './menu-select.js'
 import { FieldRow, InlineNotice, SectionCard } from './product-settings-components.js'
-import { workDirectoryRoot } from './product-work-directory.js'
-
-const workspaceChanged = 'bt-workspace-changed'
-
-function linkedTarget(targets, project, id) {
-  const current = targets.get(id)
-  const pinned = project?.remoteLinks?.find(link => link.id === id)
-  if (pinned && (!current || current.status === 'unavailable')) return { ...pinned, status: 'unavailable' }
-  if (pinned && (current.kind !== 'remote' || current.pairedAt !== pinned.pairedAt || current.root !== pinned.root
-    || current.deviceId !== pinned.deviceId || current.deviceIncarnation !== pinned.deviceIncarnation)) {
-    return { ...pinned, status: 'changed' }
-  }
-  return current ?? { id, kind: 'local', status: 'unavailable' }
-}
-
-function targetNotice(status, t) {
-  if (status === 'offline') return t('Offline · work will wait for this device')
-  if (status === 'authorization-required') return t('Authorization required')
-  if (status === 'changed') return t('Device changed. Remove and add the folder again.')
-  if (status === 'unavailable') return t('Unavailable work directory')
-  return ''
-}
+import { linkedTarget, targetNotice, workDirectoryRoot, workspaceChanged } from './product-work-directory.js'
 
 function targetLabel(target, t) {
   const remote = target.kind === 'remote' ? [t('Remote'), target.label, target.deviceId] : []
   return [...remote, target.root ?? target.id, targetNotice(target.status, t)].filter(Boolean).join(' · ')
-}
-
-function selectionKey(value) {
-  return value ? JSON.stringify([value.workspaceId, value.projectId, value.environmentId, value.target]) : ''
-}
-
-function targetOptions(registry, t) {
-  const options = [{ value: '', label: t('No workspace'), selection: null }]
-  if (!registry) return options
-  const projects = new Map(registry.projects.map(project => [project.id, project]))
-  const targets = new Map(registry.targets?.map(target => [target.id, target]))
-  for (const workspace of registry.workspaces) {
-    const ids = workspace.projectIds.filter(id => id !== workspace.defaultProjectId)
-    if (workspace.defaultProjectId && workspace.projectIds.includes(workspace.defaultProjectId)) ids.unshift(workspace.defaultProjectId)
-    const start = options.length
-    for (const projectId of ids) {
-      const project = projects.get(projectId)
-      if (!project) continue
-      for (const environmentId of project.environmentIds) {
-        const target = linkedTarget(targets, project, environmentId)
-        const selection = { workspaceId: workspace.id, projectId, environmentId,
-          target: target.kind === 'remote' ? 'remote-only' : 'local-only' }
-        const label = [workspace.name, project.name, target.label ?? environmentId].join(' / ')
-        const notice = targetNotice(target.status, t)
-        const detail = [projectId === workspace.defaultProjectId ? t('Default project') : '', targetLabel(target, t)]
-          .filter(Boolean).join(' · ')
-        options.push({ value: selectionKey(selection), label: notice ? `${notice} · ${label}` : label,
-          detail, selection, disabled: !['available', 'offline'].includes(target.status) })
-      }
-    }
-    if (options.length === start) options.push({ value: workspace.id, label: workspace.name, detail: t('No folder'), disabled: true })
-  }
-  return options
-}
-
-export function WorkspaceTargetPicker({ api, instanceId, value, onChange, t: translate = t, h: render = h, disabled, dismiss }) {
-  const call = typeof api === 'function' ? api : api?.productCall
-  const [refresh, setRefresh] = useState(value ? 1 : 0)
-  const [result, setResult] = useState(null)
-  const reload = () => setRefresh(count => count + 1)
-  useEffect(() => {
-    const changed = event => { if (event.detail === instanceId) reload() }
-    window.addEventListener(workspaceChanged, changed)
-    return () => window.removeEventListener(workspaceChanged, changed)
-  }, [instanceId])
-  useEffect(() => {
-    if (!refresh || !instanceId || !call) return
-    let active = true
-    void call('workspace-list', { instanceId }).then(registry => {
-      if (active) setResult({ instanceId, registry })
-    }).catch(() => { if (active) setResult({ instanceId, error: true }) })
-    return () => { active = false }
-  }, [call, instanceId, refresh])
-
-  const current = result?.instanceId === instanceId ? result : null
-  const options = targetOptions(current?.registry, translate)
-  const key = selectionKey(value)
-  const message = current?.error ? translate('Could not load workspace targets. Reopen to retry.')
-    : current?.registry ? translate('Unavailable work directory') : translate('Loading…')
-  if (value && !options.some(option => option.value === key)) {
-    options.push({ value: key, label: message, detail: value.environmentId, disabled: true })
-  } else if (!current?.registry) options.push({ value: 'status', label: message, disabled: true })
-  else if (options.length === 1) options.push({ value: 'empty', label: translate('No folder'), disabled: true })
-
-  // Refresh when opening the menu, including from the keyboard. A stale selection stays visible until explicitly cleared.
-  const open = event => {
-    if (event.target.closest('button[aria-expanded="false"]')) reload()
-  }
-  return render('span', { className: 'bt-main-directory', onClickCapture: open,
-    onKeyDownCapture: event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') open(event) } },
-  render(MenuSelect, { label: translate('Workspace target'), className: 'bt-choice-environment', value: key, options,
-    disabled: disabled || !call || !instanceId, dismiss, onChange: next => {
-      const selected = options.find(option => option.value === next)
-      if (selected && !selected.disabled) onChange(selected.selection)
-    } }))
 }
 
 function sourceLabel(source) {

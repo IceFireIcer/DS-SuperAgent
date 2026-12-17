@@ -79,10 +79,11 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
           ] }
           : endpoint === 'settings' ? { roles: { main: { model: { provider: 'unconfigured', model: 'unconfigured' } } }, providers: [] }
             : endpoint === 'directory-options' ? { default: { environmentId: 'local-work', root: '/work' }, directories: [] }
+            : endpoint === 'workspace-list' ? { workspaces: [], projects: [], targets: [] }
             : endpoint === 'execution-options' ? { policy: { defaultTarget: 'remote-only', requiredPermissions: ['read'] },
               environments: [{ id: 'local-work', kind: 'local', root: '/work' }] }
               : endpoint === 'observe-list' ? { items: [] }
-              : endpoint === 'send' ? { status: 'completed' }
+              : endpoint === 'send' ? { commandId: payload.commandId, messageId: 'remote-input', status: 'completed' }
                 : endpoint === 'work-reconcile-stop' ? { ticketId: 'ticket' }
                   : endpoint === 'work-handoff-prepare' ? { status: 'prepared' }
                     : endpoint === 'work-handoff-verify' ? (handoffCopyStatus = 'verified', { status: 'verified' })
@@ -109,24 +110,29 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
     const document = dom.window.document
     assert.match(document.querySelector('[role="alert"]').textContent, /Open Settings to select models/u)
     assert.equal(document.querySelector('select[aria-label="Execution target"]'), null)
-    await React.act(async () => document.querySelector('.bt-location').click())
-    const targetTrigger = document.querySelector('button[aria-label="Execution target: Remote only"]')
+    const targetTrigger = document.querySelector('button[aria-label="Execution location: Remote only"]')
     assert.ok(targetTrigger)
     assert.equal(targetTrigger.getAttribute('aria-expanded'), 'false')
     await React.act(async () => {
       targetTrigger.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     })
-    const targetMenu = document.querySelector('[role="menu"][aria-label="Execution target"]')
+    const targetMenu = document.querySelector('[role="menu"][aria-label="Execution location"]')
     assert.ok(targetMenu)
     assert.equal(targetTrigger.getAttribute('aria-expanded'), 'true')
-    assert.equal(targetMenu.querySelector('[role="menuitemradio"][aria-checked="true"]').textContent.trim(), 'Remote only')
+    const selected = targetMenu.querySelector('[role="menuitemradio"][aria-checked="true"]')
+    assert.match(selected.textContent, /Remote only.*Instance default/u)
+    assert.equal(document.activeElement, selected)
     await React.act(async () => {
       targetMenu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
     await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 150)) })
-    assert.equal(document.querySelector('[role="menu"][aria-label="Execution target"]'), null)
+    assert.equal(document.querySelector('[role="menu"][aria-label="Execution location"]'), null)
     assert.equal(document.activeElement, targetTrigger)
     assert.match(document.body.textContent, /This work will wait for an eligible device/u)
+    const currentHandoffCard = () => [...document.querySelectorAll('.bt-main-work')].find(card =>
+      card.textContent.includes('Hand off local work.'))
+    const originalLocation = /Bound Environment: Local · Directory: \/work/u
+    assert.match(currentHandoffCard().textContent, originalLocation)
     assert.match(document.body.textContent, /Stopping · waiting for device cancellation confirmation\./u)
     assert.equal(document.body.textContent.includes('Stopped · cancellation confirmation is unavailable.'), false)
     const reconcile = [...document.querySelectorAll('button')].find(button => button.textContent === 'Check device stop')
@@ -152,9 +158,11 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
     assert.equal(sent?.text, 'Wait for a remote device.')
     assert.equal(typeof sent?.commandId, 'string')
     assert.equal(Object.hasOwn(sent, 'environmentId'), false)
-    const handoffCard = [...document.querySelectorAll('.bt-main-work')].find(card =>
-      card.textContent.includes('Hand off local work.'))
+    assert.equal(requests.filter(([endpoint]) => endpoint === 'send').length, 1)
+    assert.equal(requests.some(([endpoint]) => endpoint.startsWith('work-handoff')), false)
+    const handoffCard = currentHandoffCard()
     assert.ok(handoffCard)
+    assert.match(handoffCard.textContent, originalLocation)
     assert.match(handoffCard.textContent, /Responsible: Operator/u)
     assert.match(handoffCard.textContent, /The target Environment is not eligible for this handoff\./u)
     assert.equal(handoffCard.querySelector('select[aria-label="Handoff target"]').value, 'remote-work')
@@ -166,8 +174,6 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
       workItemId: 'handoff-item', ticketId: 'handoff-ticket', expectedGeneration: 'old-generation',
       targetEnvironmentId: 'remote-work',
     })
-    const currentHandoffCard = () => [...document.querySelectorAll('.bt-main-work')].find(card =>
-      card.textContent.includes('Hand off local work.'))
     const verify = [...currentHandoffCard().querySelectorAll('button')].find(button =>
       button.textContent === 'Verify handoff copy')
     assert.ok(verify)
@@ -182,8 +188,10 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
       targetEnvironmentId: 'remote-work', reason: 'Hand off from the Main work card.',
     })
   } finally {
-    for (const cleanup of cleanups.reverse()) cleanup?.()
-    if (root) await requireHarness('react').act(async () => root.unmount())
+    await requireHarness('react').act(async () => {
+      root?.unmount()
+      for (const cleanup of cleanups.reverse()) cleanup?.()
+    })
     globalThis.window = previous.window
     globalThis.document = previous.document
     globalThis.HTMLElement = previous.HTMLElement

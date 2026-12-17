@@ -175,6 +175,25 @@ test('Workspaces lets a user choose the missing default folder before starting a
 const remote = { id: 'server', kind: 'remote', deviceId: 'node', deviceIncarnation: 'first', label: 'Build host',
   pairedAt: 10, root: '/work/release' }
 
+test('an old unpinned project link cannot silently adopt a remote device using the same ID', async t => {
+  const project = { id: 'project-old', name: 'Old', revision: 1, environmentIds: [remote.id] }
+  const { button, click, pane, requests } = await openWorkspaces(t, { directories: [] }, {
+    'workspace-list': () => ({ projects: [project], workspaces: [], targets: [{ ...remote, status: 'available' }] }),
+    'workspace-project-save': input => ({ ...project, revision: 2, environmentIds: input.environmentIds }),
+  })
+  const edit = button('Edit project Old')
+  assert.match(edit.closest('.bt-set-row').textContent, /Device changed/u)
+  await click(edit)
+  const link = pane.querySelector('[aria-label="Linked folders"] input')
+  assert.equal(link.checked, true)
+  await click(link)
+  assert.equal(link.disabled, true)
+  await click(button('Save changes'))
+  assert.deepEqual(requests.find(item => item.endpoint === 'workspace-project-save').payload.environmentIds, [])
+  await click(button('Edit project Old'))
+  assert.equal(pane.querySelector('[aria-label="Linked folders"] input').disabled, false)
+})
+
 test('Workspaces links a remote by ID, edits source references and clears the default when unlinking its project', async t => {
   const github = { kind: 'github', name: 'owner/repo', id: 'github-id', sourceInstanceId: 'github:owner/repo' }
   const thread = { kind: 'im', name: 'slack', threadId: 'im-thread:1234567890', id: 'thread-id', unavailable: true }
@@ -235,13 +254,13 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
     'workspace-list': () => ({ projects: [project], workspaces: [workspace], targets: [local, { ...remote, pairedAt, status: 'offline' }] }),
     send: input => ({ messageId: input.commandId, status: 'completed' }),
   } })
-  const trigger = () => document.querySelector('.bt-main-composer button[aria-label^="Workspace target:"]')
+  const trigger = () => document.querySelector('.bt-main-composer button[aria-label^="Execution location:"]')
   const sidebarDirectory = () => document.querySelector('nav[aria-label="Work navigation"] button[aria-label^="Work directory:"]')
-  const choice = text => [...document.querySelectorAll('[role="menu"][aria-label="Workspace target"]:not([inert]) [role="menuitemradio"]')]
-    .find(item => item.textContent.includes(text))
+  const choices = () => [...document.querySelectorAll('[role="menu"][aria-label="Execution location"]:not([inert]) [role="menuitemradio"]')]
+  const choice = text => choices().find(item => item.textContent.includes('Team / Web') && item.textContent.includes(text))
   assert.equal(sidebarDirectory().title, web.root)
-  await click(document.querySelector('.bt-location'))
   await key(trigger(), 'ArrowDown')
+  assert.equal(choices().filter(item => item.title === web.root).length, 2)
   assert.match(choice(web.root).textContent, /Default project/u)
   assert.match(choice(remote.root).textContent, /Offline/u)
   await click(choice(web.root))
@@ -249,6 +268,8 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
   await click(trigger())
   await click(choice(remote.root))
   assert.match(trigger().textContent, /Build host/u)
+  assert.match(document.querySelector('.bt-main-location [role="status"]').textContent, /Offline · work will wait for this device/u)
+  assert.equal(document.querySelector('.bt-main-composer input[type="file"]'), null)
   assert.equal(sidebarDirectory(), null)
   await fill(document.querySelector('.bt-main-composer textarea'), 'Check this target.')
   await click(document.querySelector('.bt-main-composer button[type="submit"]'))
@@ -257,15 +278,24 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
   assert.equal(sent.projectId, project.id)
   assert.equal(sent.environmentId, remote.id)
   assert.equal(sent.target, 'remote-only')
+  assert.equal(sent.waitFor, 'accepted')
   assert.equal(sent.sources, undefined)
-  pairedAt += 1
-  await click(document.querySelector('.bt-location'))
-  await click(trigger())
-  assert.match(trigger().textContent, /Device changed/u)
-  assert.equal(sidebarDirectory(), null)
-  assert.equal(choice(remote.root).disabled, true)
-  await click(choice('No workspace'))
-  assert.equal(trigger().textContent, 'No workspace')
   assert.equal(sidebarDirectory().title, web.root)
-  assert.ok(document.querySelector('.bt-main-composer button[aria-label^="Execution target:"]'))
+  assert.equal(trigger().title, web.root)
+  await click(trigger())
+  await click(choice(remote.root))
+  pairedAt += 1
+  await click(trigger())
+  assert.match(document.querySelector('.bt-main-location [role="status"]').textContent, /Device changed/u)
+  assert.equal(sidebarDirectory(), null)
+  assert.equal(choice('Device changed').disabled, true)
+  await fill(document.querySelector('.bt-main-composer textarea'), 'Keep this draft.')
+  assert.equal(document.querySelector('.bt-main-composer button[type="submit"]').disabled, true)
+  await click(choices().find(item => item.textContent.includes('Instance default')))
+  assert.equal(document.querySelector('.bt-main-composer textarea').value, 'Keep this draft.')
+  assert.equal(document.querySelector('.bt-main-composer button[type="submit"]').disabled, false)
+  assert.equal(trigger().title, web.root)
+  assert.equal(sidebarDirectory().title, web.root)
+  assert.equal(document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]').length, 1)
+  assert.equal(requests.filter(item => item.endpoint === 'send').length, 1)
 })

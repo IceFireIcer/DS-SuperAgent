@@ -14,7 +14,7 @@ const themes = {
 
 const settings = '[data-superagent-settings-trigger]:not([inert] *)'
 const dialog = '.bt-superagent-settings'
-const folder = '.bt-main-composer .bt-folder-trigger'
+const folder = '.bt-main-composer .bt-location'
 const account = settings
 const accountConnectors = '.bt-product-footer button:not([data-superagent-settings-trigger])'
 const activeMenu = '.bt-menu[role="menu"]:not([data-leaving])'
@@ -328,10 +328,6 @@ export async function checkPackedVisuals(cdp, output) {
           await wait(`!${query(dialog)} && ${active(settings)}`, 'focus to return from Settings')
           await layout('#main-message')
 
-          if (trigger === folder) {
-            await click('.bt-location[aria-expanded=false]')
-            await wait(`Boolean(${query(folder)})`, 'the folder in the execution location')
-          }
           await focus(trigger)
           await key('ArrowDown', 40)
           await wait(`Boolean(${query(activeMenu)})`, 'the menu to open')
