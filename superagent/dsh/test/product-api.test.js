@@ -27,7 +27,7 @@ function assertCommand(payload, expected) {
 
 function fixture(responses = {}, options = {}) {
   const calls = []
-  const { call, productCall } = createProductApi({ ...options, fetch: async (url, request) => {
+  const api = createProductApi({ ...options, fetch: async (url, request) => {
     assert.equal(new URL(url, 'http://localhost/').pathname, '/api/product')
     assert.equal(request.method, 'POST')
     assert.equal(request.credentials, 'same-origin')
@@ -39,7 +39,7 @@ function fixture(responses = {}, options = {}) {
     const value = typeof handler === 'function' ? await handler(payload) : handler
     return value instanceof Response ? value : Response.json({ ok: true, value })
   } })
-  return { call, productCall, calls }
+  return { ...api, calls }
 }
 
 test('unsupported caller names are rejected before opening a Host or probing its connection', async () => {
@@ -279,4 +279,144 @@ test('the desktop product bridge remains the only transport after remote selecti
   bridge = undefined
   await assert.rejects(productCall('open'), { code: 'NETWORK' })
   assert.deepEqual(calls, [])
+})
+
+const remote = { connected: true, address: 'https://one.invalid', instanceId: binding.instanceId,
+  client: { id: 'viewer', label: 'Viewer' }, capabilities: ['read', 'command'] }
+const local = { connected: false }
+
+test('work control and delivery review use the active transport and an explicit disconnect restores local access', async () => {
+  const endpoints = ['work-control-read', 'work-control-command', 'delivery-review', 'delivery-review-check']
+  const payload = { instanceId: binding.instanceId, workItemId: 'work' }
+  let status = remote
+  const forwarded = []
+  const bridge = { status: async () => status, call: async (name, input) => { forwarded.push([name, input]); return name } }
+  const { calls, productCall, setProductConnection } = fixture(Object.fromEntries(endpoints.map(name => [name, 'local'])),
+    { bridge: () => bridge })
+  const generation = setProductConnection(remote)
+  status = { ...remote, capabilities: ['command', 'read'] }
+  for (const name of endpoints) assert.equal(await productCall(name, payload), name)
+  assert.deepEqual(forwarded, endpoints.map(name => [name, payload]))
+  status = local
+  await assert.rejects(productCall('open'), { code: 'NETWORK' })
+  assert.equal(calls.length, 0)
+  assert.equal(setProductConnection(local), generation + 1)
+  for (const name of endpoints) assert.equal(await productCall(name, payload), 'local')
+  assert.deepEqual(calls, endpoints.map(name => [name, payload, undefined]))
+})
+
+test('Host, instance, client and grant changes require a new scope before another request can be sent', async () => {
+  let status = remote
+  const forwarded = []
+  const bridge = { status: async () => status, call: async name => { forwarded.push(name); return binding } }
+  const { calls, productCall, setProductConnection } = fixture({}, { bridge: () => bridge })
+  setProductConnection(remote)
+  for (const change of [{ address: 'https://two.invalid' }, { instanceId: 'other' }, { client: { id: 'other' } },
+    { capabilities: ['read'] }, { capabilities: [] }, { connected: undefined }]) {
+    status = { ...remote, ...change }
+    await assert.rejects(productCall('send', { instanceId: binding.instanceId }), { code: 'NETWORK' })
+  }
+  status = remote
+  await assert.rejects(productCall('history', { instanceId: 'other' }), { code: 'INSTANCE_NOT_AUTHORIZED' })
+  setProductConnection(null)
+  await assert.rejects(productCall('open'), { code: 'NETWORK' })
+  assert.deepEqual(forwarded, [])
+  assert.deepEqual(calls, [])
+  status = { ...remote, instanceId: 'other' }
+  setProductConnection(status)
+  await assert.rejects(productCall('open'), { code: 'INSTANCE_NOT_AUTHORIZED' })
+  assert.deepEqual(forwarded, ['open'])
+})
+
+test('a pending bridge probe cannot dispatch an obsolete command or make a lost desktop bridge look local', async () => {
+  const probe = Promise.withResolvers()
+  let forwarded = 0
+  let bridge = { status: () => probe.promise, call: async () => { forwarded++ } }
+  const { calls, productCall, setProductConnection } = fixture({}, { bridge: () => bridge })
+  const pending = productCall('send', { instanceId: binding.instanceId })
+  bridge = undefined
+  await assert.rejects(productCall('open'), { code: 'NETWORK' })
+  setProductConnection(local)
+  probe.resolve(remote)
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(forwarded, 0)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(await productCall('open'), binding)
+})
+
+test('late bridge replies and revoked errors are discarded across reconnects, including the same client', async () => {
+  for (const outcome of ['success', 'denied', 'cancel']) {
+    const started = Promise.withResolvers()
+    const result = Promise.withResolvers()
+    const controller = new AbortController()
+    const bridge = { status: async () => remote, call: () => { started.resolve(); return result.promise } }
+    const { productCall, setProductConnection } = fixture({}, { bridge: () => bridge })
+    const generation = setProductConnection(remote)
+    const pending = productCall('open', {}, controller.signal)
+    await started.promise
+    if (outcome === 'cancel') controller.abort()
+    else assert.equal(setProductConnection(remote), generation + 1)
+    if (outcome === 'denied') result.reject(Object.assign(new Error('Revoked'), { code: 'CLIENT_REVOKED' }))
+    else result.resolve(binding)
+    await assert.rejects(pending, { name: 'AbortError' })
+  }
+})
+
+test('local fetch and JSON reads discard late successes and failures after a round trip to another Host', async () => {
+  for (const phase of ['fetch', 'json']) {
+    for (const failure of [false, true]) {
+      const started = Promise.withResolvers()
+      const result = Promise.withResolvers()
+      const wait = () => { started.resolve(); return result.promise }
+      let parsed = false
+      const response = { ok: true, json: () => { parsed = true; return wait() } }
+      const { productCall, setProductConnection } = createProductApi({ fetch: phase === 'fetch' ? wait : async () => response })
+      const pending = productCall('open')
+      await started.promise
+      setProductConnection(remote)
+      setProductConnection(local)
+      if (failure) result.reject(new Error('Old failure'))
+      else result.resolve(phase === 'fetch' ? response : { ok: true, value: binding })
+      await assert.rejects(pending, { name: 'AbortError' })
+      assert.equal(parsed, phase === 'json')
+    }
+  }
+})
+
+test('a new connection gets a fresh adapter while the old open and send continuation are still pending', async () => {
+  const started = Promise.withResolvers()
+  const opening = Promise.withResolvers()
+  const remoteCalls = []
+  let status = remote
+  const bridge = { status: async () => status, call: name => { remoteCalls.push(name); started.resolve(); return opening.promise } }
+  const { calls, call, setProductConnection } = fixture({ send: {} }, { bridge: () => bridge })
+  const input = { sessionId: binding.mainSessionId, text: 'Hello' }
+  const prior = call('send', input)
+  await started.promise
+  status = local
+  setProductConnection(status)
+  assert.equal(await call('send', input), true)
+  opening.resolve(binding)
+  await assert.rejects(prior, { name: 'AbortError' })
+  assert.deepEqual(remoteCalls, ['open'])
+  assert.deepEqual(calls.map(([name]) => name), ['open', 'send'])
+})
+
+test('switching scopes clears retry identities and invalidates identical state revision numbers', async () => {
+  const ids = []
+  const { call, setProductConnection } = fixture({ settings, history, 'product-status': {}, send: payload => {
+    ids.push(payload.commandId)
+    if (ids.length === 1) throw new Error('Lost response')
+    return {}
+  } })
+  const input = { sessionId: binding.mainSessionId, text: 'Hello' }
+  const previous = await call('state')
+  await assert.rejects(call('send', input), { code: 'NETWORK' })
+  setProductConnection(remote)
+  setProductConnection(local)
+  const next = await call('state', { since: previous.revision, models: previous.modelsKey, live: previous.liveKey })
+  assert.equal(next.mainBotId, binding.mainId)
+  assert.equal((await call('state', { since: next.revision })).unchanged, true)
+  assert.equal(await call('send', input), true)
+  assert.notEqual(ids[1], ids[0])
 })

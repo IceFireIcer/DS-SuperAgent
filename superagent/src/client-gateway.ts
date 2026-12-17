@@ -26,11 +26,11 @@ const commandRoutes = new Map<string, (engine: Engine, body: Record<string, unkn
 ])
 const productReads = new Set(['open', 'main-conversations', 'runtime-health', 'conversation-reading', 'main-conversation-export', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
   'router-observation', 'worker-observation', 'main-conversation-search',
-  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-detail', 'work-members', 'work-question-read',
-  'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
+  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read',
+  'im-accounts', 'channel-receipts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
 const productCommands = new Set(['send', 'main-conversation-rename', 'conversation-group', 'conversation-organize', 'main-conversation-fork', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view',
-  'work-resume', 'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up'])
+  'work-resume', 'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up', 'work-control-command', 'delivery-review-check'])
 
 function statusOf(error: unknown) {
   if (error instanceof SyntaxError) return 400
@@ -136,8 +136,8 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
             const conversationId = endpoint === 'send' || endpoint === 'stop-main' ? String(body.conversationId ?? 'main') : undefined
             try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true, conversationId) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
-          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health',
-            'router-observation', 'worker-observation', 'main-conversation-search', 'work-board', 'work-detail', 'work-members', 'work-question-read', 'evidence'].includes(endpoint)) {
+          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health', 'channel-receipts',
+            'router-observation', 'worker-observation', 'main-conversation-search', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read', 'evidence'].includes(endpoint)) {
             await authorize(request, 'read')
           }
           response.end(JSON.stringify(result))

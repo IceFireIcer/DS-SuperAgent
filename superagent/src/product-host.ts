@@ -3,6 +3,11 @@ import { contextObservationFields, type ContextObservationRequest, type ContextO
 import { workerObservationFields, type WorkerObservationRequest } from './worker-observation.js'
 import { searchConversations, type ConversationSearchQuery } from './conversation-search.js'
 import type { WorkBoardRequest } from './work-board.js'
+import { builtinPlugins } from './builtin-plugin-settings.js'
+import { roleSettingsActivity } from './role-settings.js'
+import { workControlFields } from './work-control.js'
+import { checkDeliveryReceipt, deliverySourceGrant, readDeliveryReview, type DeliveryReviewCommand, type DeliveryReviewOptions,
+  type DeliveryReviewRequest } from './delivery-review.js'
 import { ExecutionPauses, executionPauseFields } from './execution-pauses.js'
 import { SourceClassificationSettings, sourceClassificationFields } from './source-classification.js'
 import { UsageBudgets, usageBudgetFields } from './usage-budgets.js'
@@ -178,19 +183,25 @@ const statusFields: Record<string, string[]> = { 'product-usage': ['instanceId',
   'product-status': ['instanceId'], 'builtin-plugins': ['instanceId'] }
 const questionTarget = ['instanceId', 'conversationId', 'workItemId', 'ticketId', 'attentionId', 'attentionVersion']
 const answerTarget = [...questionTarget, 'commandId', 'expectedGeneration', 'expectedDirectionVersion']
-const workBoardFields: Record<string, string[]> = {
+const workAddress = ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId']
+const workBoardFields: Record<string, readonly string[]> = {
+  ...workControlFields,
+  'delivery-review': [...workAddress, 'after', 'limit'],
+  'delivery-review-check': [...workAddress, 'commandId', 'deliveryId', 'sequence', 'attemptKey', 'expectedDirectionVersion'],
   'work-question-read': questionTarget,
   'work-answer': [...answerTarget, 'text'],
   'work-answer-view': [...answerTarget, 'action', 'values'],
   'runtime-health': ['instanceId', 'conversationId', 'after', 'limit'],
+  'collaboration-summary': ['instanceId', 'conversationId', 'scope', 'section', 'after', 'limit'],
+  'work-timeline': ['instanceId', 'items', 'limit', 'after', 'focusEvent'],
   'work-board': ['instanceId', 'conversationId', 'after', 'limit', 'scope', 'query', 'sort', 'projectId',
     'originConversationId', 'status', 'source', 'deviceId', 'focusItem'],
   'main-conversation-search': ['instanceId', 'scope', 'query', 'field', 'collection', 'groupId', 'from', 'to', 'after', 'limit', 'locate'],
-  'work-detail': ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId'],
+  'work-detail': [...workAddress, 'directionHistory', 'directionCursor', 'directionCommandId', 'migration', 'migrationCommandId', 'resultReview'],
   'work-members': ['instanceId', 'conversationId'],
   'router-observation': ['instanceId', 'conversationId', 'workBriefId'],
   'worker-observation': workerObservationFields,
-  'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text'],
+  'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text', 'expectedTicketVersion', 'expectedGeneration'],
 }
 const scheduledTaskFields: Record<string, readonly string[]> = {
   'scheduled-task-list': ['instanceId'],
@@ -199,28 +210,6 @@ const scheduledTaskFields: Record<string, readonly string[]> = {
   'scheduled-task-cancel': ['instanceId', 'commandId', 'ruleId'],
   'scheduled-task-source-read': ['instanceId'],
   'scheduled-task-source-set': ['instanceId', 'commandId', 'enabled'],
-}
-
-interface PluginInventoryRow {
-  entryId: string
-  moduleName: string
-  enabled: boolean
-  fiberPhase: 'pending' | 'loading' | 'active' | 'failed' | 'unloading' | null
-}
-
-async function builtinPlugins(context: Context) {
-  const peer = (context.get('connection') as { browserPeer?: object } | undefined)?.browserPeer
-  const gateway = context.get('typertGateway') as {
-    invoke(request: { namespace: string; method: string; args: Record<string, never>; peer: object }): Promise<{ entries: PluginInventoryRow[] }>
-  } | undefined
-  if (!gateway || !peer) throw new CoreError('UNAVAILABLE', 'The Host does not expose its plugin inventory.')
-  try {
-    const { entries } = await gateway.invoke({ namespace: 'pluginInventory', method: 'list', args: {}, peer })
-    return { entries: entries.filter(entry => entry.moduleName.startsWith('@deepseek-ai/') || entry.moduleName === 'ds-superagent')
-      .map(({ entryId, moduleName, enabled, fiberPhase }) => ({ id: entryId, name: moduleName, enabled, phase: fiberPhase })) }
-  } catch {
-    throw new CoreError('UNAVAILABLE', 'The Host does not expose its plugin inventory.')
-  }
 }
 
 export async function createProductHost(context: Context, config: ProductHostConfig): Promise<ProductHost> {
@@ -420,7 +409,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     const [providers, uses, history] = await Promise.all([
       providerCatalog(), engine!.getRecentRoleConfigUses(limit), engine!.getRoleConfigHistory(20),
     ])
-    return { ...current, providers, uses,
+    return { ...current, providers, uses, ...roleSettingsActivity(context, uses),
       history: history.length ? history : [{ revision: current.revision, roles: current.roles, updatedAt: current.updatedAt }] }
   }
   const executionOptions = async () => {
@@ -435,6 +424,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
       return { ...environment, target: environment.kind === 'remote' ? 'remote-only' : 'local-only',
         ...(remote ? { label: remote.label, pairedAt: remote.pairedAt } : {}),
         ...(candidate ? { online: candidate.online, eligible: candidate.eligible, reasons: candidate.reasons,
+          ...(candidate.deviceIncarnation ? { deviceIncarnation: candidate.deviceIncarnation } : {}),
           version: candidate.version, fingerprint: candidate.fingerprint, capacity: candidate.capacity,
           ...(candidate.productCapabilities ? { productCapabilities: candidate.productCapabilities } : {}) } : {}),
         capabilities }
@@ -646,6 +636,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
       await imAccounts.restore()
     }
     connectors = new ProductConnectors({ ...config.connectors, instanceId, storage: extensionStorage,
+      receiptAccess: { actorId, sources: [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding],
+        authorizeIm: (tx, threadId, eventId) => imMain?.authorizedIn(tx, threadId, eventId) ?? Promise.resolve(false) },
       sources: {
         ...(config.github ? { github: { owner: config.github.owner, repo: config.github.repo } } : {}),
         ...(config.feishu && !config.feishu.api.appSecret ? { feishu: { appId: config.feishu.api.appId, tenantKey: config.feishu.tenantKey } } : {}),
@@ -879,11 +871,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
             : endpoint === 'work-stop'
               ? ['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'expectedTicketVersion', 'reason']
             : endpoint === 'work-reconcile-stop' ? ['instanceId', 'commandId', 'workItemId', 'ticketId']
-            : endpoint === 'work-handoff-prepare' ? ['instanceId', 'commandId', 'workItemId', 'ticketId',
+            : endpoint === 'work-handoff-prepare' ? ['instanceId', 'conversationId', 'expectedMigration', 'commandId', 'workItemId', 'ticketId',
               'expectedGeneration', 'targetEnvironmentId']
-              : endpoint === 'work-handoff-verify' ? ['instanceId', 'commandId', 'workItemId', 'ticketId',
+              : endpoint === 'work-handoff-verify' ? ['instanceId', 'conversationId', 'expectedMigration', 'commandId', 'workItemId', 'ticketId',
                 'expectedGeneration']
-                : endpoint === 'work-handoff' ? ['instanceId', 'commandId', 'workItemId', 'ticketId',
+                : endpoint === 'work-handoff' ? ['instanceId', 'conversationId', 'expectedMigration', 'commandId', 'workItemId', 'ticketId',
                   'expectedGeneration', 'targetEnvironmentId', 'reason']
             : endpoint === 'work-retry'
               ? ['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'reason']
@@ -1570,9 +1562,13 @@ export async function createProductHost(context: Context, config: ProductHostCon
               throw new CoreError('PAIRING_UNKNOWN', 'The device pairing result is unknown. Inspect the device before issuing a new pairing.')
             }
             const current = prior.environmentId ? remoteEnvironments.get(prior.environmentId) : undefined
-            if (current && prior.label && prior.pairedAt) return { id: current.environment.config.id, label: prior.label,
-              pairedAt: prior.pairedAt, kind: 'remote', deviceId: current.environment.deviceId, root: current.environment.config.root,
-              permissions: [...current.environment.config.permissions] }
+            if (prior.status === 'completed' && current && !current.environment.revoked && prior.label
+              && prior.environmentId === environmentId && prior.pairedAt === current.pairedAt
+              && (prior.credentialReference ?? credentialReference) === current.credentialReference) {
+              return { id: environmentId, label: prior.label, pairedAt: prior.pairedAt, kind: 'remote',
+                deviceId: current.environment.deviceId, deviceIncarnation: current.environment.deviceIncarnation,
+                root: current.environment.config.root, permissions: [...current.environment.config.permissions] }
+            }
             if (prior.status === 'unknown') throw new CoreError('PAIRING_UNKNOWN', 'The device pairing result is unknown. Inspect the device before issuing a new pairing.')
             if (prior.status === 'abandoned') throw new CoreError('PAIRING_STALE', 'This pairing command was abandoned.')
             if (prior.status === 'completed') throw new CoreError('PAIRING_STALE', 'This pairing command was already applied and the device was removed.')
@@ -1637,7 +1633,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           remoteEnvironments.set(environmentId, { environment, label, pairedAt, credentialReference })
           environments.push(environment)
           engine!.registerExecutionEnvironment(environment)
-          return { id: environmentId, label, pairedAt, kind: 'remote', deviceId: environment.deviceId,
+          return { id: environmentId, label, pairedAt, kind: 'remote', deviceId: environment.deviceId, deviceIncarnation: environment.deviceIncarnation,
             root: environment.config.root, permissions: [...environment.config.permissions] }
           } finally {
             activePairCommands.delete(commandKey)
@@ -1647,16 +1643,18 @@ export async function createProductHost(context: Context, config: ProductHostCon
           identifier(payload.commandId, 'commandId')
           const commandKey = `product-remote-environment-command:${payload.commandId as string}`
           const record = await storage.transaction(instanceId, tx => tx.get<{ status: string; operation?: string;
-            environmentId?: string; cleanupPending?: boolean }>('product-remote-environment-command', commandKey))
+            environmentId?: string; pairedAt?: number; credentialReference?: string; cleanupPending?: boolean }>('product-remote-environment-command', commandKey))
           if (!record || record.operation !== undefined && record.operation !== 'pair') {
             throw new CoreError('NOT_FOUND', 'This pairing command is unavailable.')
           }
-          const saved = record.environmentId
-            ? await storage.transaction(instanceId, tx => tx.get('product-remote-environment', record.environmentId!))
-            : undefined
+          const saved = record.environmentId ? await storage.transaction(instanceId, tx => tx.get<{
+            pairedAt: number; state: { hostExchangePrivateReference: string }
+          }>('product-remote-environment', record.environmentId!)) : undefined
+          const recoverable = saved && saved.pairedAt === record.pairedAt
+            && saved.state.hostExchangePrivateReference === (record.credentialReference ?? remoteSecrets?.referenceFor(instanceId, payload.commandId as string))
           return { commandId: payload.commandId, status: record.status, active: activePairCommands.has(commandKey),
             canAbandon: !activePairCommands.has(commandKey) && !saved && ['pending', 'unknown'].includes(record.status),
-            ...(saved ? { recoverable: true } : {}),
+            ...(recoverable ? { recoverable: true } : {}),
             ...(record.environmentId ? { environmentId: record.environmentId } : {}),
             ...(record.cleanupPending ? { cleanupPending: true } : {}) }
         }
@@ -1875,16 +1873,45 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (endpoint === 'stop-main') return engine!.stopMainTurn({ instanceId, commandId, messageId: payload.messageId as string,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, authorizeInput)
+        if (endpoint === 'work-control-read' || endpoint === 'work-control-command') {
+          return engine!.workControl(endpoint, payload, client)
+        }
+        if (endpoint === 'delivery-review' || endpoint === 'delivery-review-check') {
+          const options: DeliveryReviewOptions = { engine: engine!, storage, actorId, client,
+            sources: [githubRuntime?.sourceBinding, feishuRuntime?.sourceBinding],
+            feishuMaxTextChars: config.feishu?.maxTextChars,
+            authorizeSource: async (tx, provider, sourceInstanceId) => {
+              if (tx.instanceId !== instanceId) return
+              const vault = resourceManager && records ? new ProductCredentialVault(records) : undefined
+              if (provider === 'github') {
+                if (githubSelectionActive || !githubDelivery || !config.github || sourceInstanceId !== githubRuntime?.sourceBinding.sourceInstanceId) return
+                const { owner, repo } = config.github
+                return deliverySourceGrant(tx, sourceInstanceId, { provider, owner, repo, purpose: 'outbound' }, connectors, vault)
+              }
+              if (feishuSelectionActive || feishuLegacyConflict || !config.feishu || sourceInstanceId !== feishuRuntime?.sourceBinding.sourceInstanceId) return
+              const { api, tenantKey } = config.feishu
+              return deliverySourceGrant(tx, sourceInstanceId, api.appSecret ? 'legacy-feishu'
+                : { provider, appId: api.appId, tenantKey, purpose: 'outbound' }, connectors, vault)
+            },
+            authorizeIm: (tx, threadId, eventId) => imMain?.authorizedIn(tx, threadId, eventId) ?? Promise.resolve(false) }
+          return endpoint === 'delivery-review' ? readDeliveryReview(options, payload as unknown as DeliveryReviewRequest)
+            : checkDeliveryReceipt(options, payload as unknown as DeliveryReviewCommand)
+        }
         if (endpoint === 'work-detail') {
           if (client && (client.revokedAt !== undefined || !client.grants.some(grant => grant.instanceId === instanceId
             && grant.capabilities.includes('read')))) throw new CoreError('INSTANCE_NOT_AUTHORIZED', 'This client cannot read work details.')
-          return engine!.getMainWorkDetail({ instanceId, conversationId: payload.conversationId as string,
-            workItemId: payload.workItemId as string,
-            ...(payload.mainId === undefined ? {} : { mainId: payload.mainId as string }),
-            ...(payload.workBriefId === undefined ? {} : { workBriefId: payload.workBriefId as string }),
-            ...(payload.ticketId === undefined ? {} : { ticketId: payload.ticketId as string }) }, client?.id)
+          return engine!.getMainWorkDetail(payload as unknown as Parameters<Engine['getMainWorkDetail']>[0], client?.id)
         }
         if (endpoint === 'runtime-health') return runtimeHealth!.read(payload as unknown as HealthRequest, client?.id)
+        if (endpoint === 'collaboration-summary') {
+          const local = client ? undefined : await operations.dispatch('operation-approval-list', { instanceId }) as {
+            approvals: Parameters<Engine['collaborationSummary']>[2] }
+          return engine!.collaborationSummary(payload as unknown as Parameters<Engine['collaborationSummary']>[0], client?.id,
+            local?.approvals)
+        }
+        if (endpoint === 'work-timeline') {
+          return engine!.workTimeline(payload as unknown as Parameters<Engine['workTimeline']>[0], client?.id)
+        }
         if (endpoint === 'work-board') {
           const page = payload.scope === undefined
             ? await engine!.listMainWork({ instanceId,
@@ -1906,6 +1933,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'work-follow-up') return engine!.directMainWork({ instanceId, commandId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string, text: payload.text as string,
+          ...(payload.expectedTicketVersion === undefined ? {} : { expectedTicketVersion: payload.expectedTicketVersion as number }),
+          ...(payload.expectedGeneration === undefined ? {} : { expectedGeneration: payload.expectedGeneration as string }),
           ...(client ? { clientId: client.id } : {}) })
         if (endpoint === 'work-stop') return engine!.stopMainWork({ instanceId, commandId,
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
@@ -1913,17 +1942,21 @@ export async function createProductHost(context: Context, config: ProductHostCon
           expectedTicketVersion: payload.expectedTicketVersion as number, reason: payload.reason as string })
         if (endpoint === 'work-reconcile-stop') return engine!.reconcileMainStop({ instanceId, commandId,
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string })
-        if (endpoint === 'work-handoff-prepare') return engine!.prepareMainHandoff({ instanceId, commandId,
-          workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
-          expectedGeneration: payload.expectedGeneration as string,
-          targetEnvironmentId: payload.targetEnvironmentId as string })
-        if (endpoint === 'work-handoff-verify') return engine!.verifyMainHandoff({ instanceId, commandId,
-          workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
-          expectedGeneration: payload.expectedGeneration as string })
-        if (endpoint === 'work-handoff') return engine!.requestMainHandoff({ instanceId, commandId,
-          workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
-          expectedGeneration: payload.expectedGeneration as string,
-          targetEnvironmentId: payload.targetEnvironmentId as string, reason: payload.reason as string })
+        if (endpoint === 'work-handoff-prepare' || endpoint === 'work-handoff-verify' || endpoint === 'work-handoff') {
+          const target = { instanceId, commandId, workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
+            expectedGeneration: payload.expectedGeneration as string,
+            ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
+            ...(payload.expectedMigration === undefined ? {} : { expectedMigration: payload.expectedMigration as string }) }
+          const targetEnvironmentId = payload.targetEnvironmentId as string
+          if (endpoint === 'work-handoff') {
+            const record = await engine!.requestMainHandoff({ ...target, targetEnvironmentId, reason: payload.reason as string }, client?.id)
+            return client ? { id: record.id, state: record.state } : record
+          }
+          const copy = endpoint === 'work-handoff-prepare'
+            ? await engine!.prepareMainHandoff({ ...target, targetEnvironmentId }, client?.id)
+            : await engine!.verifyMainHandoff(target, client?.id)
+          return client ? { id: copy.id, status: copy.status } : copy
+        }
         if (endpoint === 'work-resume') return engine!.resumeMainWork({ instanceId, commandId,
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string,
           expectedGeneration: payload.expectedGeneration as string })

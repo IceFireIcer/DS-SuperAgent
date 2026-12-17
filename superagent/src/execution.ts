@@ -6,6 +6,7 @@ import { hostLeaseKey, type HostLeaseRecord } from './host.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
 import { latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
+import { recordResultCheck, type OfficeResultCheck } from './result-review.js'
 import { skillDiscoveryTools } from './skill-discovery.js'
 import { workerMcpDiscoveryTools } from './mcp-discovery.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
@@ -36,8 +37,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ExecutionPolicyStore, loadExecutionSelection, saveExecutionSelection, selectExecutionTarget } from './execution-target.js'
 import { capabilityLocations, type CapabilityPlanView, type HostCapabilities } from './capability-locations.js'
 import { uniqueBlockers, type HandoffCopyView } from './work-copy.js'
-import { environmentHandoffPrompt, handoffCopyBlockers, isEnvironmentHandoffActive, isHandoffPromptPending,
-  loadEnvironmentHandoff, saveEnvironmentHandoffIn, type EnvironmentHandoffCommand, type EnvironmentHandoffRevalidation,
+import { environmentHandoffPrompt, handoffCopyBlockers, handoffPairingIn, isEnvironmentHandoffActive, isHandoffPromptPending,
+  loadEnvironmentHandoff, sameHandoffLocation, saveEnvironmentHandoffIn, type EnvironmentHandoffCommand, type EnvironmentHandoffRevalidation,
   type EnvironmentHandoffView, type HandoffBlocker } from './environment-handoff.js'
 import { assertHostTakeoverSettled, hostTakeoverKey, isHostTakeoverPending, loadHostTakeover, type HostTakeoverBlocker, type HostTakeoverRecord,
   type HostTakeoverTicket } from './host-takeover.js'
@@ -114,8 +115,12 @@ export interface EnvironmentHandoffRequest {
   target: EnvironmentLocation
   copy?: HandoffCopyView
   targetBlockers?: HandoffBlocker[]
-  revalidate?: () => Promise<EnvironmentHandoffRevalidation>
-  authorize?: () => void
+  beforeRequest?: (tx: AsyncTx) => Promise<void>
+  revalidate?: (record: EnvironmentHandoffView) => Promise<EnvironmentHandoffRevalidation>
+  authorize?: (tx: AsyncTx, record: EnvironmentHandoffView) => void | Promise<unknown>
+  sourcePairedAt?: number
+  targetPairedAt?: number
+  directionVersion?: number
   command?: EnvironmentHandoffCommand
   expectedGeneration?: string
   /** A restart continues the recorded attempt; the copy was already checked before the crash. */
@@ -691,11 +696,14 @@ export class Execution {
     const record: EnvironmentHandoffView = { id: randomUUID(), instanceId: this.instanceId, ticketId: request.ticketId,
       source: structuredClone(request.source), target: structuredClone(request.target),
       sourceAssignmentId: assignment?.id ?? 'none', sourceGeneration: assignment?.generation ?? 'none',
+      directionVersion: request.directionVersion ?? initial.ticket?.directionVersion ?? 1,
+      ...(request.sourcePairedAt === undefined ? {} : { sourcePairedAt: request.sourcePairedAt }),
+      ...(request.targetPairedAt === undefined ? {} : { targetPairedAt: request.targetPairedAt }),
       ...(request.copy ? { copyId: request.copy.id } : {}), state: 'requested', reason: request.reason,
       requestedBy: request.actorId, requestedAt: now, ...(settledJobs.length ? { settledJobs } : {}), blockers: [],
       ...(request.command ? { command: request.command } : {}),
       steps: [{ name: 'requested', state: 'completed', at: now }] }
-    await this.saveEnvironmentHandoff(record, request.command, request.expectedGeneration)
+    await this.saveEnvironmentHandoff(record, request.command, request.expectedGeneration, request.beforeRequest)
     if (!blockers.length && this.workerControllers.has(request.ticketId)) {
       blockers.push({ code: 'active-turn', message: 'A Worker turn started before the handoff request was durable.' })
     }
@@ -713,7 +721,8 @@ export class Execution {
       record.steps.push({ name: 'jobs-reconciled', state: 'completed', at: Date.now(),
         detail: `${settledCount} settled source job(s) accounted for; no active or unconfirmed range remains` })
     }
-    await this.saveEnvironmentHandoff(record, record.command)
+    const flushing = await this.saveEnvironmentHandoff(record, record.command)
+    if (flushing.state !== 'flushing') return flushing
     let flushed = true
     try { flushed = await this.sessions.flush(assignment.sessionId) } catch { flushed = false }
     if (!flushed) {
@@ -724,19 +733,24 @@ export class Execution {
     record.steps.push({ name: 'session-flushed', state: 'completed', at: Date.now() })
     if (request.revalidate) {
       let revalidated: EnvironmentHandoffRevalidation
-      try { revalidated = await request.revalidate() }
+      try { revalidated = await request.revalidate(record) }
       catch {
         return this.blockEnvironmentHandoff(record,
           [{ code: 'handoff-revalidation-failed', message: 'The target or work copy could not be revalidated after the flush.' }],
           'target-revalidated')
       }
-      if (revalidated.target) record.target = structuredClone(revalidated.target)
-      if (revalidated.copy) record.copyId = revalidated.copy.id
-      const copyBlockers = handoffCopyBlockers(revalidated.copy, assignment.id, request.source, record.target)
+      const copyBlockers = handoffCopyBlockers(revalidated.copy, assignment.id, record.source, record.target)
+      if (revalidated.target && !sameHandoffLocation(revalidated.target, record.target)) {
+        copyBlockers.push({ code: 'target-environment-changed', message: 'The selected target device or directory changed.' })
+      }
+      if (revalidated.copy && revalidated.copy.id !== record.copyId) {
+        copyBlockers.push({ code: 'handoff-copy-stale', message: 'A different work copy was verified during the handoff.' })
+      }
       const revalidationBlockers = uniqueBlockers([...revalidated.blockers, ...copyBlockers])
       if (revalidationBlockers.length) {
         return this.blockEnvironmentHandoff(record, revalidationBlockers, 'target-revalidated')
       }
+      if (revalidated.target) record.target = structuredClone(revalidated.target)
     } else {
       const copyBlockers = handoffCopyBlockers(request.copy, assignment.id, request.source, record.target)
       if (copyBlockers.length) return this.blockEnvironmentHandoff(record, copyBlockers, 'copy-verified')
@@ -744,7 +758,8 @@ export class Execution {
     record.steps.push({ name: 'target-revalidated', state: 'completed', at: Date.now() })
     record.steps.push({ name: 'copy-verified', state: 'completed', at: Date.now(), ...(record.copyId ? { detail: record.copyId } : {}) })
     record.state = 'switching'
-    await this.saveEnvironmentHandoff(record, record.command)
+    const switching = await this.saveEnvironmentHandoff(record, record.command)
+    if (switching.state !== 'switching') return switching
     const switched = await this.switchEnvironmentHandoff(record, request)
     if ('blocker' in switched) {
       return this.blockEnvironmentHandoff(record, [switched.blocker], 'source-ended')
@@ -773,10 +788,7 @@ export class Execution {
     }
     blockers.push(...activeBackgroundBlockers(initial.jobs, initial.subagents, initial.previews))
     // A prepared copy must exist before anything is flushed; its hashes are verified again after the flush.
-    if (!request.revalidate) blockers.push(...handoffCopyBlockers(request.copy, assignment?.id, request.source, request.target))
-    else if (!request.recovering && !request.copy) {
-      blockers.push({ code: 'handoff-copy-missing', message: 'No prepared work copy exists for this handoff.' })
-    }
+    if (!request.recovering) blockers.push(...handoffCopyBlockers(request.copy, assignment?.id, request.source, request.target))
     if (request.source.id === request.target.id) blockers.push({ code: 'same-environment', message: 'A handoff needs a different target Environment.' })
     return uniqueBlockers(blockers)
   }
@@ -791,11 +803,29 @@ export class Execution {
 
   private async switchEnvironmentHandoff(record: EnvironmentHandoffView, request: EnvironmentHandoffRequest) {
     return this.storage.transaction(this.instanceId, async transaction => {
+      await this.assertHostAdmissionIn(transaction)
+      const active = await loadEnvironmentHandoff(transaction, request.ticketId)
       const ticket = await transaction.get<Work['ticket']>('ticket', request.ticketId)
       const current = await transaction.get<Assignment>('assignment', request.ticketId)
-      if (!ticket || ticket.state !== 'open' || ticket.constraint || !current || current.id !== record.sourceAssignmentId
-        || current.generation !== record.sourceGeneration || current.state !== 'running') {
+      if (active?.id !== record.id || active.state !== 'switching' || active.copyId !== record.copyId
+        || !ticket || ticket.state !== 'open' || ticket.constraint || !current || current.id !== record.sourceAssignmentId
+        || current.generation !== record.sourceGeneration || current.state !== 'running'
+        || !sameHandoffLocation(current.environment, record.source) || !sameHandoffLocation(active.target, record.target)
+        || record.directionVersion !== undefined && (ticket.directionVersion ?? 1) !== record.directionVersion) {
         return { blocker: { code: 'handoff-stale', message: 'The source Assignment changed while the handoff was being prepared.' } }
+      }
+      const intent = await transaction.get<Work['intent']>('intent', request.ticketId)
+      if (intent?.ticketId !== request.ticketId || intent.instanceId !== this.instanceId || intent.state === 'ready'
+        || intent.reason === 'worker-running' || await this.activeStop(transaction, request.ticketId)
+        || await isExecutionPaused(transaction, { ticketId: request.ticketId })
+        || await this.effects.hasUnknownScopeInTransaction(transaction, request.ticketId, 'relay')
+        || await operationBlockedIn(transaction, request.ticketId)) {
+        return { blocker: { code: 'handoff-stale', message: 'The Ticket is no longer at a safe handoff boundary.' } }
+      }
+      const copy = await transaction.get<HandoffCopyView>('handoff-copy', JSON.stringify(['handoff-copy', request.ticketId]))
+      if (!copy || copy.id !== record.copyId || copy.ticketId !== request.ticketId || copy.instanceId !== this.instanceId
+        || handoffCopyBlockers(copy, current.id, record.source, record.target).length || !Number.isFinite(copy.verifiedAt) || copy.blockers.length) {
+        return { blocker: { code: 'handoff-copy-stale', message: 'The original verified work copy is no longer current.' } }
       }
       if (this.workerControllers.has(request.ticketId)) {
         return { blocker: { code: 'handoff-stale', message: 'A Worker turn started while the handoff was being prepared.' } }
@@ -806,8 +836,18 @@ export class Execution {
       if (activeBackgroundBlockers(jobs, subagents, previews).length) {
         return { blocker: { code: 'handoff-stale', message: 'New background work appeared during the handoff.' } }
       }
+      let targetPairedAt: number | undefined
       try {
-        request.authorize?.()
+        await request.authorize?.(transaction, record)
+        if (record.target.kind === 'remote') {
+          const pairing = await handoffPairingIn(transaction, record.target, request.actorId)
+          targetPairedAt = pairing?.pairedAt
+          if (this.workspaces && !pairing || record.targetPairedAt !== undefined && targetPairedAt !== record.targetPairedAt
+            || copy.targetPairedAt !== undefined && targetPairedAt !== copy.targetPairedAt
+            || targetPairedAt !== undefined && (targetPairedAt > record.requestedAt || targetPairedAt > copy.preparedAt)) {
+            return { blocker: { code: 'target-environment-changed', message: 'The handoff target pairing changed.' } }
+          }
+        }
       } catch {
         return { blocker: { code: 'handoff-stale',
           message: 'The source or target authorization changed during the handoff.' } }
@@ -815,17 +855,17 @@ export class Execution {
       const ended: Assignment = { ...current, state: 'ended' }
       const { expectedPairedAt: _sourcePairing, ...previous } = current
       const next: Assignment = { ...previous, id: randomUUID(), generation: randomUUID(), state: 'pending',
+        ...(targetPairedAt === undefined ? {} : { expectedPairedAt: targetPairedAt }),
         createdAt: Date.now(), runtimeToken: this.runtimeToken, environment: structuredClone(record.target), environmentHandoffId: record.id }
       await this.saveAssignment(transaction, ended)
       await this.saveAssignment(transaction, next)
       await this.slots?.release(transaction, { ticketId: request.ticketId, assignmentId: current.id })
-      const intent = await transaction.get<Work['intent']>('intent', request.ticketId)
-      if (!intent) return { blocker: { code: 'handoff-stale', message: 'The Ticket intent disappeared during the handoff.' } }
-      await transaction.replace('intent', request.ticketId, { ...intent, state: 'pending', reason: 'handoff-pending' })
+      await transaction.replace('intent', request.ticketId, { ...intent, environment: record.target.kind, state: 'pending', reason: 'handoff-pending' })
       await this.effects.enqueue(transaction, { key: `handoff:${record.id}`, stream: 'relay', scope: request.ticketId,
         payload: { ticketId: request.ticketId, assignmentId: next.id, environmentHandoff: record.id } })
       const completedAt = Date.now()
       const completed: EnvironmentHandoffView = { ...record, state: 'completed', targetAssignmentId: next.id,
+        ...(targetPairedAt === undefined ? {} : { targetPairedAt }),
         targetGeneration: next.generation, completedAt,
         steps: [...record.steps, { name: 'source-ended', state: 'completed', at: completedAt, detail: ended.id },
           { name: 'target-created', state: 'completed', at: completedAt, detail: next.id },
@@ -851,7 +891,7 @@ export class Execution {
 
   /** A restart reconciles an unfinished handoff against current facts, then continues the same recorded step. */
   async recoverEnvironmentHandoff(record: EnvironmentHandoffView, revalidate: () => Promise<EnvironmentHandoffRevalidation>,
-    authorize: () => void) {
+    authorize: NonNullable<EnvironmentHandoffRequest['authorize']>) {
     const initial = await this.storage.transaction(this.instanceId, async transaction => ({
       ticket: await transaction.get<Work['ticket']>('ticket', record.ticketId),
       assignment: await transaction.get<Assignment>('assignment', record.ticketId),
@@ -878,7 +918,8 @@ export class Execution {
       ...(record.settledJobs?.length || !settledJobs.length ? {} : { settledJobs }),
       steps: [...record.steps, { name: 'recovered', state: 'completed', at: Date.now() }] }
     if (blockers.length) return this.blockEnvironmentHandoff(recovered, blockers, 'recovered')
-    await this.saveEnvironmentHandoff(recovered, record.command)
+    const saved = await this.saveEnvironmentHandoff(recovered, record.command)
+    if (!isEnvironmentHandoffActive(saved)) return saved
     const alreadyReconciled = record.steps.some(step => step.name === 'jobs-reconciled')
     return this.continueEnvironmentHandoff(recovered, request, assignment!, alreadyReconciled ? undefined : settledJobs.length)
   }
@@ -1377,7 +1418,21 @@ export class Execution {
           ...retainedEnvironment(assignment) }
         await this.saveAssignment(transaction, assignment)
       }
-      await assertExpectedPairingIn(transaction, this.workspaces, trigger, assignment)
+      const handoff = await loadEnvironmentHandoff(transaction, ticketId)
+      if (handoff && isEnvironmentHandoffActive(handoff)) return { outcome: 'waiting' as const }
+      if (environmentHandoffId) {
+        if (!handoff || handoff.id !== environmentHandoffId || handoff.state !== 'completed'
+          || handoff.targetAssignmentId !== assignment.id || handoff.targetGeneration !== assignment.generation
+          || assignment.environmentHandoffId !== handoff.id || !sameHandoffLocation(assignment.environment, handoff.target)
+          || handoff.targetPairedAt !== undefined && assignment.expectedPairedAt !== handoff.targetPairedAt
+          || handoff.promptStartedAt !== undefined) return { outcome: 'stale' as const }
+      } else if (isHandoffPromptPending(handoff, assignment.id)) {
+        return { outcome: 'waiting' as const }
+      }
+      const location = assignment.environment
+      const environment = location ? this.environments.find(candidate => candidate.config.id === location.id) : undefined
+      if (assignment.environment && !environment) throw new CoreError('ENVIRONMENT_DENIED', 'The Assignment Environment is no longer configured.')
+      await this.assertWorkerLocationIn(transaction, trigger, assignment, environment)
       const automatic = trigger.proactive || scheduled || trigger.source.kind === 'schedule' || trigger.deliveryOrigin?.source.kind === 'schedule'
         || jobId || subagentId
       const backgroundTask = (current: Assignment): BackgroundTask | undefined => automatic && this.background ? {
@@ -1403,14 +1458,6 @@ export class Execution {
           task = backgroundTask(assignment)
         }
       }
-      const handoff = await loadEnvironmentHandoff(transaction, ticketId)
-      if (environmentHandoffId) {
-        if (!handoff || handoff.id !== environmentHandoffId || handoff.state !== 'completed'
-          || handoff.targetAssignmentId !== assignment.id) return { outcome: 'stale' as const }
-        if (handoff.promptStartedAt !== undefined) return { outcome: 'stale' as const }
-      } else if (isHandoffPromptPending(handoff, assignment.id)) {
-        return { outcome: 'waiting' as const }
-      }
       const continuedInput = input?.delivery && input.delivery.sessionId !== assignment.sessionId
         && (await this.sessionRollover(transaction, ticketId, assignment.sessionId))?.inputId === input.id
       const cause: TurnCause = status ? 'status' : jobId || subagentId ? 'background' : contextHandoff || continuedInput ? 'context-handoff'
@@ -1429,8 +1476,6 @@ export class Execution {
         && input.delivery.sessionId === assignment.sessionId
       const claimed = input && !retainedClaim
         ? await this.inputs.claimDelivery(transaction, input, { assignmentId: assignment.id, sessionId: assignment.sessionId }) : input
-      const environment = assignment.environment ? this.environments.find(candidate => candidate.config.id === assignment.environment!.id) : undefined
-      if (assignment.environment && !environment) throw new CoreError('ENVIRONMENT_DENIED', 'The Assignment Environment is no longer configured.')
       return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, subagent, cause, task, budgetContinuation }
     })
     if (admitted.outcome === 'stale') return 'skipped' as const
@@ -1483,6 +1528,23 @@ export class Execution {
     this.computer?.endTurn({ assignmentId: assignment.id, generation: assignment.generation })
   }
 
+  private async assertWorkerLocationIn(tx: AsyncTx, trigger: Work['trigger'], assignment: Assignment, environment?: ExecutionEnvironment) {
+    await assertExpectedPairingIn(tx, this.workspaces, trigger, assignment)
+    if (assignment.environmentHandoffId) {
+      if (!environment || !assignment.environment || !sameEnvironment(assignment.environment, environment)
+        || !environment.config.permissions.includes('read')) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the authorized handoff device and working directory.')
+      }
+      environment.authorize({ instanceId: this.instanceId, actorId: trigger.source.actorId })
+    }
+    if (!trigger.workspace) return
+    // A handoff moves execution while the original project still owns the accepted work.
+    if (!this.workspaces || !environment || !assignment.environmentHandoffId && !sameEnvironment(trigger.workspace.environment, environment)) {
+      throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original project and device before continuing this work.')
+    }
+    await this.workspaces.assertCurrentIn(tx, trigger.workspace)
+  }
+
   private async runTurn({ ticketId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
     profile, bindings, library, workItemId, budgetContinuation }: {
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
@@ -1520,14 +1582,8 @@ export class Execution {
     const artifacts: Artifact[] = []
     let proactiveWrittenBytes = 0
     const hasLocationScope = trigger.workspace || trigger.expectedPairedAt !== undefined
-    const checkWorkspace = async (tx: AsyncTx) => {
-      await assertExpectedPairingIn(tx, this.workspaces, trigger, assignment)
-      if (!trigger.workspace) return
-      if (!this.workspaces || !environment || !sameEnvironment(trigger.workspace.environment, environment)) {
-        throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original project and device before continuing this work.')
-      }
-      await this.workspaces.assertCurrentIn(tx, trigger.workspace)
-    }
+      || assignment.expectedPairedAt !== undefined || assignment.environmentHandoffId
+    const checkWorkspace = (tx: AsyncTx) => this.assertWorkerLocationIn(tx, trigger, assignment, environment)
     const checkScope = async () => {
       if (hasLocationScope) await this.storage.transaction(this.instanceId, checkWorkspace)
       if (library?.statuses.length) {
@@ -2393,6 +2449,7 @@ export class Execution {
         const reportView = args.view === undefined ? undefined
           : sanitizeProductView(parseReportView(args.view), bound ? text => bound.sanitize(text) : text => text)
         for (const value of [args.result!, args.evidence!]) if (!value?.trim() || Buffer.byteLength(value) > 16384) throw new CoreError('INVALID_REPORT', 'A ready report needs bounded nonempty result and verification evidence.')
+        const officeChecks: OfficeResultCheck[] = []
         if (bound) {
           const rawArtifacts = typeof args.artifacts === 'string' ? args.artifacts : ''
           const paths = [...new Set(rawArtifacts.split('\n').map((path: string) => path.trim()).filter(Boolean))]
@@ -2417,11 +2474,12 @@ export class Execution {
           for (const path of paths) {
             if (path.toLowerCase().endsWith('.docx')) {
               const before = await bound.artifact(path, signal)
-              await bound.invoke('run_office', { operation: 'check', input: path }, signal)
+              const check = await bound.invoke('run_office', { operation: 'check', input: path }, signal)
               const current = await bound.artifact(path, signal)
               if (before.sha256 !== current.sha256 || before.bytes !== current.bytes) {
                 throw new CoreError('REFERENCE_STALE', 'The Word file changed while its package was being checked.')
               }
+              officeChecks.push({ before, current, check })
               artifacts.push(current)
             } else artifacts.push(await bound.artifact(path, signal))
           }
@@ -2442,8 +2500,9 @@ export class Execution {
           const historyKey = `${JSON.stringify(['report-history', ticketId])}:${report.id}`
           if (!await transaction.replace('report-history', historyKey, report)) await transaction.insert('report-history', historyKey, report)
           if (!await transaction.replace('report', ticketId, report)) await transaction.insert('report', ticketId, report)
-          await recordWorkCheckpoint(transaction, { ticketId, stage: 'completed', eventId: report.id,
+          const checkpoint = await recordWorkCheckpoint(transaction, { ticketId, stage: 'completed', eventId: report.id,
             assignmentId: assignment.id, decision: report.result, evidence: [report.evidence] })
+          await recordResultCheck(transaction, { report, checkpoint, officeChecks })
           if (input) await this.inputs.completeDelivery(transaction, input.id, 'ready')
           reported = true
           return report.id
@@ -2838,11 +2897,23 @@ export class Execution {
   }
 
   private async saveEnvironmentHandoff(record: EnvironmentHandoffView, command?: EnvironmentHandoffCommand,
-    expectedGeneration?: string) {
+    expectedGeneration?: string, beforeRequest?: EnvironmentHandoffRequest['beforeRequest']) {
     return this.storage.transaction(this.instanceId, async transaction => {
+      const latest = await loadEnvironmentHandoff(transaction, record.ticketId)
+      if (latest?.id === record.id && !isEnvironmentHandoffActive(latest)) return latest
+      if (record.state === 'requested' && record.recoveredAt === undefined) {
+        await this.assertHostAdmissionIn(transaction)
+        if (latest && isEnvironmentHandoffActive(latest)) throw new CoreError('HANDOFF_IN_PROGRESS', 'Another handoff is active.')
+        await beforeRequest?.(transaction)
+      } else if (latest?.id !== record.id) {
+        throw new CoreError('HANDOFF_STALE', 'This handoff was superseded.')
+      }
       if (expectedGeneration !== undefined) {
         const assignment = await transaction.get<Assignment>('assignment', record.ticketId)
-        if (!assignment || assignment.state === 'ended' || assignment.generation !== expectedGeneration) {
+        const ticket = await transaction.get<Work['ticket']>('ticket', record.ticketId)
+        if (!assignment || assignment.state === 'ended' || assignment.generation !== expectedGeneration
+          || assignment.id !== record.sourceAssignmentId || !sameHandoffLocation(assignment.environment, record.source)
+          || (ticket?.directionVersion ?? 1) !== record.directionVersion) {
           throw new CoreError('HANDOFF_STALE', 'The work generation changed before the handoff was recorded.')
         }
       }
@@ -3046,7 +3117,8 @@ export class Execution {
   }
 
   async stopTicket(command: { commandId: string; ticketId: string; reason: string; actorId: string;
-    expectedGeneration?: string; expectedTicketVersion?: number }) {
+    expectedGeneration?: string; expectedTicketVersion?: number },
+    guard?: (tx: AsyncTx) => Promise<void>) {
     identifier(command.commandId, 'commandId'); identifier(command.ticketId, 'ticketId'); identifier(command.actorId, 'actorId')
     if (command.expectedGeneration !== undefined) identifier(command.expectedGeneration, 'expectedGeneration')
     if (command.expectedTicketVersion !== undefined && (!Number.isSafeInteger(command.expectedTicketVersion) || command.expectedTicketVersion < 1)) {
@@ -3057,6 +3129,7 @@ export class Execution {
     const fingerprint = createHash('sha256').update(JSON.stringify(['stop-v3', this.instanceId, command.ticketId,
       command.actorId, command.reason, command.expectedGeneration ?? null, command.expectedTicketVersion ?? null])).digest('hex')
     const outcome = await commandTransaction(this.storage, this.instanceId, async transaction => {
+      await guard?.(transaction)
       const prior = await transaction.get<{ stopId: string; assignmentId?: string; fingerprint: string }>('work-command', commandKey)
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The stop command was reused with a different reason.')
@@ -3066,7 +3139,7 @@ export class Execution {
       if (trigger.source.sourceInstanceId !== this.sourceEvents.sourceInstanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The stopped Ticket belongs to a different source instance.')
       if (trigger.source.actorId !== command.actorId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the trusted source actor may stop this Ticket.')
       const ticket = (await transaction.get<Work['ticket']>('ticket', command.ticketId))!
-      if (command.expectedTicketVersion !== undefined && ticket.directionVersion !== command.expectedTicketVersion) {
+      if (command.expectedTicketVersion !== undefined && (ticket.directionVersion ?? 1) !== command.expectedTicketVersion) {
         throw new CoreError('WORK_VERSION_STALE', 'The work card changed before this stop; refresh before trying again.')
       }
       const assignment = await transaction.get<Assignment>('assignment', command.ticketId)
@@ -3358,7 +3431,7 @@ export class Execution {
       return { ...base, outcome: 'waiting-human', blockers: [{ code: 'waiting-human',
         message: 'A human question is still waiting; it was preserved across the Host replacement.' }] }
     }
-    if (handoff && isEnvironmentHandoffActive(handoff)) {
+    if (handoff && (isEnvironmentHandoffActive(handoff) || isHandoffPromptPending(handoff, assignment.id))) {
       return { ...base, outcome: 'handoff-pending', blockers: [{ code: 'handoff-pending',
         message: 'An execution Environment handoff is still being reconciled.' }] }
     }
@@ -3877,13 +3950,15 @@ export class Execution {
     return assignment?.id ?? ''
   }
 
-  async resumeTicket(command: { commandId: string; ticketId: string; actorId: string; expectedGeneration?: string }) {
+  async resumeTicket(command: { commandId: string; ticketId: string; actorId: string; expectedGeneration?: string },
+    guard?: (tx: AsyncTx) => Promise<void>) {
     identifier(command.commandId, 'commandId'); identifier(command.ticketId, 'ticketId'); identifier(command.actorId, 'actorId')
     if (command.expectedGeneration !== undefined) identifier(command.expectedGeneration, 'expectedGeneration')
     const fingerprint = createHash('sha256').update(JSON.stringify(['resume-v2', this.instanceId, command.ticketId,
       command.actorId, command.expectedGeneration ?? null])).digest('hex')
     const commandKey = createHash('sha256').update(JSON.stringify(['resume', this.instanceId, command.ticketId, command.actorId, command.commandId])).digest('hex')
     await commandTransaction(this.storage, this.instanceId, async transaction => {
+      await guard?.(transaction)
       const prior = await transaction.get<{ fingerprint?: string }>('work-command', commandKey)
       if (prior) {
         if (prior.fingerprint !== undefined && prior.fingerprint !== fingerprint) {
@@ -3944,7 +4019,8 @@ export class Execution {
   }
 
   /** A retry keeps the Ticket, Session and directory but starts a fresh Assignment generation. */
-  async retryTicket(command: { commandId: string; ticketId: string; actorId: string; reason: string; expectedGeneration?: string }) {
+  async retryTicket(command: { commandId: string; ticketId: string; actorId: string; reason: string; expectedGeneration?: string },
+    guard?: (tx: AsyncTx) => Promise<void>) {
     identifier(command.commandId, 'commandId'); identifier(command.ticketId, 'ticketId'); identifier(command.actorId, 'actorId')
     if (command.expectedGeneration !== undefined) identifier(command.expectedGeneration, 'expectedGeneration')
     if (!command.reason.trim() || Buffer.byteLength(command.reason) > 2048) throw new CoreError('INVALID_INPUT', 'Retrying work needs a bounded reason.')
@@ -3955,6 +4031,7 @@ export class Execution {
     const fingerprint = createHash('sha256').update(JSON.stringify(['retry-v2', command.reason,
       command.expectedGeneration ?? null])).digest('hex')
     const outcome = await commandTransaction(this.storage, this.instanceId, async transaction => {
+      await guard?.(transaction)
       const prior = await transaction.get<{ fingerprint: string; blocked?: boolean }>('work-command', commandKey)
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The retry command was reused with a different reason.')
@@ -4041,9 +4118,7 @@ export class Execution {
 
   private async requireCurrentAuthorization(transaction: AsyncTx, ticketId: string, actorId: string, action: string) {
     const trigger = await this.trigger(transaction, ticketId)
-    if (trigger.expectedPairedAt !== undefined) {
-      await assertExpectedPairingIn(transaction, this.workspaces, trigger, await transaction.get<Assignment>('assignment', ticketId))
-    }
+    await assertExpectedPairingIn(transaction, this.workspaces, trigger, await transaction.get<Assignment>('assignment', ticketId))
     if (trigger.proactive) {
       if (!this.proactiveGuard) throw new CoreError('PROACTIVE_REVOKED', 'The proactive work guard is unavailable.')
       await this.proactiveGuard(transaction, ticketId, trigger.proactive.runId)

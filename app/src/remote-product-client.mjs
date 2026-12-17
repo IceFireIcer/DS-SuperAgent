@@ -1,10 +1,10 @@
 const READS = new Set(['open', 'main-conversations', 'runtime-health', 'conversation-reading', 'main-conversation-export', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
   'router-observation', 'worker-observation', 'main-conversation-search',
-  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-detail', 'work-members', 'work-question-read',
-  'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
+  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read',
+  'im-accounts', 'channel-receipts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
 const COMMANDS = new Set(['send', 'main-conversation-rename', 'conversation-group', 'conversation-organize', 'main-conversation-fork', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view', 'work-resume',
-  'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up'])
+  'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up', 'work-control-command', 'delivery-review-check'])
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 function targetOf(address, instanceId) {

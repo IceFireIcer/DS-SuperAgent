@@ -1,3 +1,5 @@
+import { handoffReferences, mainHandoffView, recordMainProgress, type HandoffCheckpoint, type HandoffRecord,
+  type PreparedMainFork } from './main-handoff.js'
 import type { WorkspaceSnapshot, WorkspaceSelection } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -11,7 +13,8 @@ import type { RoleProfile } from './config.js'
 import type { ContextRef } from './context.js'
 import type { MainWorkCard, MainWorkFollowUpView, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
-import { automaticTitle, initialConversation, needsTitleUpgrade, recordMainActivity, recordMainInput, type MainConversationIndex } from './main-navigation.js'
+import { assertWorkDirectionIn, workDirectionFingerprint, type WorkDirectionCommand } from './work-direction.js'
+import { automaticTitle, initialConversation, navigationScope, needsTitleUpgrade, recordMainActivity, recordMainInput, type MainConversationIndex } from './main-navigation.js'
 import { mainSourceText } from './main-source-text.js'
 import type { ProductAttachments, ProductAttachmentView } from './product-attachments.js'
 import { resolveProductAttachments } from './product-attachments.js'
@@ -25,6 +28,7 @@ import { redactObservationText } from './context-observations.js'
 import { protectedResults } from './work-observations.js'
 
 export interface MainBinding { instanceId: string; conversationId: string; mainId: string; mainSessionId: string; routerSessionId: string; generation: number }
+type ForkTiming = Pick<HandoffCheckpoint, 'preparedAt' | 'checkpointAt' | 'successorAt'>
 interface MainState extends MainBinding { sequence: number; activeCommand?: string }
 export type MainMessageStatus = 'queued' | 'running' | 'stopping' | 'stopped' | 'completed' | 'interrupted' | 'failed'
 export interface MainExternalSource {
@@ -47,6 +51,7 @@ export interface MainMessage {
   error?: string
   errorMessage?: string
   source?: MainMessageSource
+  handoff?: Awaited<ReturnType<typeof mainHandoffView>>
   workUpdate?: { workBriefId: string; workItemId?: string; updateId: string }
   details?: { kind: 'tool' | 'reasoning'; text: string; truncated: boolean; workBriefId?: string }[]
   attachments?: ProductAttachmentView[]
@@ -177,9 +182,7 @@ export interface MainSessionRollover {
   unreadInputsTruncated: boolean
   createdAt: number
 }
-type MainSessionRolloverRecord = Omit<MainSessionRollover, 'unreadInputs'> & {
-  unreadInputs: { id: string; sequence: number; text?: string }[]
-}
+type MainSessionRolloverRecord = HandoffRecord
 export interface MainPage extends MainBinding {
   messages: MainMessage[]
   health: MainHealth
@@ -187,6 +190,7 @@ export interface MainPage extends MainBinding {
   works?: MainWorkCard[]
   activeTurn?: MainTurnView
   sources?: MainSourceView[]
+  journalPosition?: number
   mainRollover?: MainSessionRollover
 }
 export interface MainRunResult extends MainBinding { messageId: string; status: MainMessage['status'] }
@@ -594,7 +598,7 @@ export class MainConversation {
     for (let pageCount = 0; pageCount < 10; pageCount++) {
       const page = await tx.scan<MainSessionRolloverRecord>('main-session-rollover', { limit: 100, after })
       for (const { value } of page.items) {
-        if (value.mainId === mainId && (!latest || value.createdAt > latest.createdAt)) latest = value
+        if (value.mainId === mainId && (!latest || value.generation > latest.generation)) latest = value
       }
       if (!page.cursor) break
       after = page.cursor
@@ -611,10 +615,8 @@ export class MainConversation {
   async open(request: MainAddress): Promise<MainBinding> {
     this.authorize(request)
     if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
-    return commandTransaction(this.storage, this.instanceId, async tx => {
-      const { sequence: _sequence, activeCommand: _active, ...binding } = await this.state(tx)
-      return binding
-    })
+    await this.restorePreparedFork()
+    return commandTransaction(this.storage, this.instanceId, async tx => this.binding(await this.state(tx)))
   }
 
   /** Attach an existing ordinary DSH Session to a logical Main without copying its history. */
@@ -724,7 +726,7 @@ export class MainConversation {
     if (!await commandTransaction(this.storage, this.instanceId, async tx => canUpgrade(tx, await this.state(tx)))) return
     try {
       await this.sessions.upgradeLegacyMainSession(binding.mainSessionId, async (childId, throughSeq) => {
-        const record = await this.commitRollover(binding, childId, throughSeq, async () => {}, undefined, canUpgrade)
+        const record = await this.commitRollover(binding, childId, throughSeq, async () => {}, undefined, canUpgrade, undefined, 'upgrade')
         if (!record) throw new CoreError('MAIN_SESSION_UPGRADE_DEFERRED', 'Main changed before the upgrade could be published.')
       })
     } catch (error) {
@@ -770,7 +772,7 @@ export class MainConversation {
           if (allowed.get(id)) visible.push(message)
         }
       }
-      const history = await this.historyPage(tx, current, visibleSession ? visible : messages, hasMore ? cursor : undefined)
+      const history = await this.historyPage(tx, current, visibleSession ? visible : messages, offset, hasMore ? cursor : undefined)
       if (visibleSession) history.unread = []
       return { history, through: current.sequence + offset }
     })
@@ -798,20 +800,21 @@ export class MainConversation {
         const message = await tx.get<MainMessageRecord>('main-message', messageKey(sequence))
         if (message) messages.push(message)
       }
-      const page = await this.historyPage(tx, current, messages, start > 1 ? start : undefined)
+      const page = await this.historyPage(tx, current, messages, offset, start > 1 ? start : undefined)
       return { page, prefix: adopted.slice(start - 1, end - 1) }
     })
     return this.withTranscript(snapshot.page, snapshot.prefix, offset, localDetails)
   }
 
   private async reconcileHistory() {
+    await this.restorePreparedFork()
     await this.reconcileRecoverable()
     const state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
     if (state.activeCommand) await this.reconcile(state, state.activeCommand)
     return state
   }
 
-  private async historyPage(tx: AsyncTx, state: MainState, messages: MainMessageRecord[], cursor?: number) {
+  private async historyPage(tx: AsyncTx, state: MainState, messages: MainMessageRecord[], offset: number, cursor?: number) {
     const activeTurn = state.activeCommand ? await this.activeTurnIn(tx, state.activeCommand) : undefined
     const mainRollover = await this.latestRollover(tx, state.mainId)
     const unread = await Promise.all((mainRollover?.unreadInputs ?? []).map(async input => {
@@ -829,24 +832,29 @@ export class MainConversation {
       const reply = await completedMainUpdateReply(tx, target.brief, updateId, { state, message })
       return reply && { workUpdate: target.workUpdate, reply }
     }))
-    return { ...this.binding(state), messages, links, unread, health: await this.health(tx, state),
+    const handoffs = await Promise.all(messages.map(message => message.role === 'system' && message.id.startsWith('main-session-rollover:')
+      ? mainHandoffView(tx, state, message.id, offset) : undefined))
+    const journalPosition = (await tx.get<{ seq: number }>('client-journal', 'head'))?.seq ?? 0
+    return { ...this.binding(state), messages, links, unread, handoffs, journalPosition, health: await this.health(tx, state),
       mainRollover, ...(cursor === undefined ? {} : { cursor }),
       ...(activeTurn ? { activeTurn } : {}) }
   }
 
-  private async withTranscript({ messages, links, unread, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
+  private async withTranscript({ messages, links, unread, handoffs, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
     prefix: MainMessage[], offset: number, localDetails: boolean): Promise<MainPage> {
     const { projected, unavailable } = await this.projectTranscript(page, [...messages, ...unread], localDetails)
     const visible = projected.slice(0, messages.length).map(({ workUpdate: _stored, ...message }, index) => {
       const link = links[index]
       const verified = link && ('text' in link.reply ? link.reply.text === message.text
         : link.reply.digest === createHash('sha256').update(message.text).digest('hex'))
-      return { ...message, sequence: message.sequence + offset, ...(verified ? { workUpdate: link.workUpdate } : {}) }
+      return { ...message, sequence: message.sequence + offset, ...(handoffs[index] ? { handoff: handoffs[index] } : {}), ...(verified ? { workUpdate: link.workUpdate } : {}) }
     })
     const unreadInputs = projected.slice(messages.length).map(({ id, sequence, text }) => ({ id, sequence: sequence + offset, text }))
     const health = unavailable ? { ...page.health, state: 'degraded' as const, errorCode: 'MAIN_SESSION_UNAVAILABLE',
       errorMessage: 'A Main Session generation is unavailable. Restore its Session history and reopen this conversation.' } : page.health
-    return { ...page, health, messages: [...prefix, ...visible], ...(mainRollover ? { mainRollover: { ...mainRollover, unreadInputs } } : {}) }
+    if (!mainRollover) return { ...page, health, messages: [...prefix, ...visible] }
+    const { checkpoint: _internal, ...rollover } = mainRollover
+    return { ...page, health, messages: [...prefix, ...visible], mainRollover: { ...rollover, unreadInputs } }
   }
 
   private async projectTranscript({ mainSessionId, generation }: MainBinding, messages: MainMessageRecord[], localDetails = false) {
@@ -1111,7 +1119,7 @@ export class MainConversation {
     })
   }
 
-  async directWork(request: MainWorkDirection) {
+  async directWork(request: WorkDirectionCommand) {
     this.authorize(request)
     identifier(request.commandId, 'commandId')
     identifier(request.workItemId, 'workItemId')
@@ -1126,14 +1134,16 @@ export class MainConversation {
     const text = request.text.trim()
     const key = createHash('sha256').update(canonicalJson([this.source.actorId, request.clientId ?? null,
       request.commandId])).digest('hex')
-    const fingerprint = createHash('sha256').update(canonicalJson([request.workItemId, request.ticketId, text])).digest('hex')
+    const fingerprint = workDirectionFingerprint(request)
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const prior = await tx.get<{ fingerprint: string; receipt: MainWorkFollowUpView }>('main-work-direction', key)
       if (prior) {
+        if (request.clientId !== undefined) await navigationScope(tx, this.source.actorId, request.clientId, true)
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This follow-up command already has different input.')
         return prior.receipt
       }
       const state = await this.state(tx)
+      await assertWorkDirectionIn(tx, request, state.mainId)
       const sequence = state.sequence + 1
       const messageId = `main-direction-${randomUUID()}`
       const message: MainMessageRecord = { id: messageId, sequence, role: 'user', text, directionCommand: key,
@@ -1573,7 +1583,8 @@ export class MainConversation {
         })
       }
       let rolloverPrepared = false
-      const prepareFork = async (childSessionId: string, throughSeq?: number) => {
+      const prepareFork = async (childSessionId: string, throughSeq?: number, timing?: ForkTiming) => {
+        const snapshot = fromIm ? undefined : await this.work?.()?.handoff(binding.mainId)
         prepared = await commandTransaction(this.storage, this.instanceId, async tx => {
           const current = await tx.get<MainSourceCommand>('main-source-command', key)
           if (!current || current.state === 'completed') throw new CoreError('MAIN_SOURCE_FAILED', 'The source recovery receipt disappeared.')
@@ -1590,8 +1601,10 @@ export class MainConversation {
             sessionGeneration, turnMessageId, attempt }
           await tx.replace('main-source-command', key, command)
           if (fromIm) return command
-          await this.linkNextSession(tx, state, childSessionId, throughSeq)
-          await tx.replace('main-state', 'main', { ...state, mainSessionId: childSessionId, generation: sessionGeneration })
+          if (state.mainSessionId !== binding.mainSessionId || state.generation !== binding.generation || state.activeCommand) {
+            throw new CoreError('MAIN_TURN_STALE', 'The source turn no longer owns this Main generation.')
+          }
+          await this.appendRollover(tx, state, childSessionId, throughSeq, snapshot ?? { workIndex: [], evidenceRefs: [] }, 'source', timing)
           const rollover: MainSourceRollover = {
             id: `${JSON.stringify(['main-source-rollover', handoff.id])}:${childSessionId}`,
             version: 1,
@@ -1652,6 +1665,9 @@ export class MainConversation {
         const state = await this.state(tx)
         const sequence = state.sequence + 1
         await recordMainActivity(tx, state, sequence)
+        if (!fromIm && command.sessionId === state.mainSessionId && command.sessionGeneration === state.generation) {
+          await recordMainProgress(tx, state, { sequence })
+        }
         await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `source-reply:${handoff.id}`, sequence, role: 'main',
           text: '', createdAt: Date.now(), status: 'completed',
           replyFrom: { sessionId: prepared.sessionId, messageId: prepared.turnMessageId } })
@@ -1707,6 +1723,7 @@ export class MainConversation {
 
   private async run(binding: MainBinding, key: string, text: string) {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The Main conversation is closed.')
+    await this.restorePreparedFork()
     let state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
     let current = this.binding(state)
     if (current.mainId !== binding.mainId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The durable Main input belongs to another conversation.')
@@ -1780,7 +1797,11 @@ export class MainConversation {
         ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
         ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
         tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
-        onForkPrepared: async (childSessionId, throughSeq) => { await this.rollover(key, current, childSessionId, throughSeq) },
+        onForkPrepared: async (sessionId, throughSeq, timing) => {
+          const prepared: PreparedMainFork = { key, run: current, sessionId, ...timing,
+            ...(throughSeq === undefined ? {} : { throughSeq }) }
+          await this.prepareRollover(prepared)
+        },
         ...(prepared ? { profile: prepared.profile } : {}) })
       if (await this.confirmStopped(key, command.messageId, 'runtime-cancelled')) {
         return { ...current, messageId: command.messageId, status: 'stopped' as const }
@@ -1822,30 +1843,70 @@ export class MainConversation {
     }
   }
 
-  private async rollover(key: string, run: MainBinding, newSessionId: string, throughSeq: number) {
-    const command = await commandTransaction(this.storage, this.instanceId, tx => tx.get<MainCommand>('main-command', key))
-    if (!command) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing during rollover.')
+  private async prepareRollover(prepared: PreparedMainFork) {
+    const saved = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const state = await this.state(tx)
+      if (state.mainId !== prepared.run.mainId || state.mainSessionId !== prepared.run.mainSessionId
+        || state.generation !== prepared.run.generation || state.activeCommand !== prepared.key) return
+      const prior = await tx.get<PreparedMainFork>('main-session-rollover', 'prepared')
+      if (prior && prior.key === prepared.key && prior.run.mainSessionId === state.mainSessionId
+        && prior.run.generation === state.generation) return prior
+      if (prior) await tx.remove('main-session-rollover', 'prepared')
+      await tx.insert('main-session-rollover', 'prepared', prepared)
+      return prepared
+    })
+    if (saved) await this.rollover(saved)
+  }
+
+  private async restorePreparedFork() {
+    const pending = await commandTransaction(this.storage, this.instanceId,
+      tx => tx.get<PreparedMainFork>('main-session-rollover', 'prepared'))
+    if (pending) await this.rollover(pending)
+  }
+
+  private async rollover(prepared: PreparedMainFork) {
+    const { key, run, sessionId: newSessionId, throughSeq } = prepared
+    const command = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const current = await tx.get<PreparedMainFork>('main-session-rollover', 'prepared')
+      if (!current || current.key !== key || current.sessionId !== newSessionId) return
+      const state = await this.state(tx)
+      const input = await tx.get<MainCommand>('main-command', key)
+      if (input?.status === 'running' && state.activeCommand === key && state.mainId === run.mainId
+        && state.generation === run.generation && state.mainSessionId === run.mainSessionId
+        && input.run?.sessionId === run.mainSessionId && input.run.generation === run.generation) return input
+      await tx.remove('main-session-rollover', 'prepared')
+    })
+    if (!command) return
     return this.commitRollover(run, newSessionId, throughSeq, async (tx, record) => {
       const current = await tx.get<MainCommand>('main-command', key)
       if (!current) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing during rollover.')
+      await tx.remove('main-session-rollover', 'prepared')
+      if (current.status === 'completed' || current.status === 'stopped' || current.status === 'stopping') return
       const { error: _error, ...settled } = current
       await this.updateCommandIn(tx, key, { ...settled, status: 'interrupted', updatedAt: record.createdAt })
-    }, messageKey(command.userSequence))
+    }, messageKey(command.userSequence), async (tx, state) => {
+      const pending = await tx.get<PreparedMainFork>('main-session-rollover', 'prepared')
+      if (pending?.sessionId !== newSessionId || pending.key !== key) return false
+      if (state.activeCommand === key && (await tx.get<MainCommand>('main-command', key))?.status === 'running') return true
+      await tx.remove('main-session-rollover', 'prepared')
+      return false
+    }, prepared, 'context')
   }
 
-  private async rolloverUpdate(key: string, run: MainBinding, newSessionId: string, throughSeq?: number) {
+  private async rolloverUpdate(key: string, run: MainBinding, newSessionId: string, throughSeq?: number, timing?: ForkTiming) {
     return this.commitRollover(run, newSessionId, throughSeq, async (tx, record) => {
       const prior = await tx.get<MainUpdateCommand>('main-update-command', key)
       if (!prior) throw new CoreError('INCOMPLETE_STATE', 'The Main update receipt is missing during rollover.')
       const next: MainUpdateCommand = { ...prior, state: 'interrupted', updatedAt: record.createdAt }
       await tx.replace('main-update-command', key, next)
       await this.updateHealthState(tx, 'interrupted')
-    })
+    }, undefined, undefined, undefined, 'update', timing)
   }
 
   private async commitRollover(run: MainBinding, newSessionId: string, throughSeq: number | undefined,
     settle: (tx: AsyncTx, record: MainSessionRolloverRecord) => Promise<void>, activeAfterSequence?: string,
-    canCommit?: (tx: AsyncTx, state: MainState) => Promise<boolean>) {
+    canCommit?: (tx: AsyncTx, state: MainState) => Promise<boolean>, prepared?: PreparedMainFork,
+    reason: HandoffCheckpoint['reason'] = 'adoption', timing?: ForkTiming) {
     const rolloverId = `main-session-rollover:${newSessionId}`
     const existing = await commandTransaction(this.storage, this.instanceId, tx =>
       tx.get<MainSessionRolloverRecord>('main-session-rollover', rolloverId))
@@ -1860,52 +1921,65 @@ export class MainConversation {
         return undefined
       }
       if (canCommit && !await canCommit(tx, state)) return undefined
-      const unreadInputs: MainSessionRolloverRecord['unreadInputs'] = []
-      let after: string | undefined
-      while (true) {
-        const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
-        for (const entry of page.items) {
-          if (entry.id !== activeCommandKey(entry.value.userSequence, entry.value.key)) continue
-          if (activeAfterSequence && messageKey(entry.value.userSequence) <= activeAfterSequence) continue
-          const message = await tx.get<MainMessage>('main-message', messageKey(entry.value.userSequence))
-          if (message?.role !== 'user') continue
-          unreadInputs.push({ id: message.id, sequence: message.sequence })
-        }
-        if (!page.cursor) break
-        if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main rollover cursor did not advance.')
-        after = page.cursor
-      }
-      const record: MainSessionRolloverRecord = {
-        id: rolloverId,
-        mainId: state.mainId,
-        previousSessionId: state.mainSessionId,
-        sessionId: newSessionId,
-        generation: state.generation + 1,
-        forked: true,
-        workIndex: structuredClone(handoff.workIndex),
-        evidenceRefs: structuredClone(handoff.evidenceRefs),
-        unreadInputs: structuredClone(unreadInputs.slice(-20)),
-        unreadInputCount: unreadInputs.length,
-        unreadInputsTruncated: unreadInputs.length > 20,
-        createdAt: Date.now(),
-      }
-      const sequence = state.sequence + 1
-      await tx.insert('main-session-rollover', rolloverId, record)
-      await tx.insert<MainMessage>('main-message', messageKey(sequence), {
-        id: rolloverId,
-        sequence,
-        role: 'system',
-        text: `Main context rolled over to generation ${record.generation}. The logical Main, durable work index and evidence references are preserved.`,
-        createdAt: record.createdAt,
-        status: 'completed',
-      })
-      const { activeCommand: _active, ...settledState } = state
-      await tx.replace('main-state', 'main', { ...settledState, mainSessionId: newSessionId,
-        generation: record.generation, sequence })
-      await this.linkNextSession(tx, state, newSessionId, throughSeq)
+      const record = await this.appendRollover(tx, state, newSessionId, throughSeq, handoff, reason, prepared ?? timing, activeAfterSequence)
       await settle(tx, record)
       return record
     })
+  }
+
+  private async appendRollover(tx: AsyncTx, state: MainState, newSessionId: string, throughSeq: number | undefined,
+    handoff: MainWorkHandoff, reason: HandoffCheckpoint['reason'], timing?: ForkTiming, activeAfterSequence?: string) {
+    const rolloverId = `main-session-rollover:${newSessionId}`
+    const unreadInputs: MainSessionRolloverRecord['unreadInputs'] = []
+    let after: string | undefined
+    while (true) {
+      const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
+      for (const entry of page.items) {
+        if (entry.id !== activeCommandKey(entry.value.userSequence, entry.value.key)) continue
+        if (activeAfterSequence && messageKey(entry.value.userSequence) <= activeAfterSequence) continue
+        const message = await tx.get<MainMessage>('main-message', messageKey(entry.value.userSequence))
+        if (message?.role !== 'user') continue
+        unreadInputs.push({ id: message.id, sequence: message.sequence })
+      }
+      if (!page.cursor) break
+      if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main rollover cursor did not advance.')
+      after = page.cursor
+    }
+    const record: MainSessionRolloverRecord = {
+      id: rolloverId,
+      mainId: state.mainId,
+      previousSessionId: state.mainSessionId,
+      sessionId: newSessionId,
+      generation: state.generation + 1,
+      forked: true,
+      workIndex: structuredClone(handoff.workIndex),
+      evidenceRefs: structuredClone(handoff.evidenceRefs),
+      unreadInputs: structuredClone(unreadInputs.slice(-20)),
+      unreadInputCount: unreadInputs.length,
+      unreadInputsTruncated: unreadInputs.length > 20,
+      checkpoint: { reason,
+        throughMessage: state.sequence, ...(throughSeq === undefined ? {} : { throughSeq }),
+        ...(timing?.preparedAt === undefined ? {} : { preparedAt: timing.preparedAt }),
+        ...(timing?.successorAt === undefined ? {} : { successorAt: timing.successorAt }),
+        ...(timing?.checkpointAt === undefined ? {} : { checkpointAt: timing.checkpointAt }),
+        references: await handoffReferences(tx, handoff) },
+      createdAt: Date.now(),
+    }
+    const sequence = state.sequence + 1
+    await tx.insert('main-session-rollover', rolloverId, record)
+    await tx.insert<MainMessage>('main-message', messageKey(sequence), {
+      id: rolloverId,
+      sequence,
+      role: 'system',
+      text: `Main context rolled over to generation ${record.generation}. The logical Main, durable work index and evidence references are preserved.`,
+      createdAt: record.createdAt,
+      status: 'completed',
+    })
+    const { activeCommand: _active, ...settledState } = state
+    await tx.replace('main-state', 'main', { ...settledState, mainSessionId: newSessionId,
+      generation: record.generation, sequence })
+    await this.linkNextSession(tx, state, newSessionId, throughSeq)
+    return record
   }
 
   private async linkNextSession(tx: AsyncTx, state: MainState, newSessionId: string, readableThroughSeq?: number) {
@@ -1960,6 +2034,7 @@ export class MainConversation {
         await record('running')
         let forkedSessionId: string | undefined
         let inheritedThroughSeq: number | undefined
+        let timing: ForkTiming | undefined
         try {
           const receiptTool: NativeTool = { name: 'delegate_work', parameters: delegationParameters,
             description: 'During a Router notification, this tool only returns the existing work receipt. Reply with the verified status. A new or repeated assignment requires a new user request.',
@@ -1969,6 +2044,7 @@ export class MainConversation {
           const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: binding.generation > 0,
             usageScope: { workBriefId: notification.update.workBriefId },
             evidence: this.mainEvidence(binding), phase: 'delivery',
+            onForkPrepared: async (_session, _through, times) => { timing = times },
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
@@ -1992,7 +2068,7 @@ export class MainConversation {
           answer = turn.answer
         }
         if (forkedSessionId) {
-          await this.rolloverUpdate(key, binding, forkedSessionId, inheritedThroughSeq)
+          await this.rolloverUpdate(key, binding, forkedSessionId, inheritedThroughSeq, timing)
           throw new CoreError('MAIN_UPDATE_INTERRUPTED', 'Main rolled over while handling this work update.')
         }
         if (!answer) { await record('failed'); throw new CoreError('MAIN_UPDATE_FAILED', 'Main ended this notification without a visible reply.') }
@@ -2026,7 +2102,10 @@ export class MainConversation {
       const state = await this.state(tx)
       const live = current && (!prior?.run || prior.run.sessionId === state.mainSessionId && prior.run.generation === state.generation)
       const sequence = state.sequence + 1
-      if (live) await recordMainActivity(tx, state, sequence)
+      if (live) {
+        await recordMainActivity(tx, state, sequence)
+        await recordMainProgress(tx, state, { sequence })
+      }
       if (live) await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${messageId}`, sequence,
         role: 'main', text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: state.mainSessionId, messageId } })
       const next: MainUpdateCommand = { messageId, sequence, attempt, state: live ? 'completed' : 'discarded', updatedAt: Date.now(),
@@ -2114,6 +2193,7 @@ export class MainConversation {
       }
       const sequence = state.sequence + 1
       await recordMainActivity(tx, state, sequence)
+      await recordMainProgress(tx, state, { sequence })
       await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${prior.messageId}`, sequence, role: 'main',
         text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: run.sessionId, messageId: run.messageId } })
       await tx.replace('main-state', 'main', { ...state, sequence })
@@ -2144,6 +2224,9 @@ export class MainConversation {
     await this.reconcileIndex(tx, command, key, command.status === 'failed')
     await this.updateHealthTransition(tx, before?.status, command.status, error, errorMessage)
     const state = await this.state(tx)
+    if (command.status === 'failed' && command.run?.sessionId === state.mainSessionId && command.run.generation === state.generation) {
+      await recordMainProgress(tx, state, { code: error ?? 'MAIN_TURN_FAILED' })
+    }
     if (command.status === 'running') await tx.replace('main-state', 'main', { ...state, activeCommand: key })
     else if (state.activeCommand === key && command.status !== 'stopping') {
       const { activeCommand: _active, ...settled } = state

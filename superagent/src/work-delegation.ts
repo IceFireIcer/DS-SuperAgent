@@ -1,5 +1,6 @@
 import type { ProductWorkspaces, WorkspaceSnapshot } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
+import { routerHandoffThreshold } from './context-pressure-policy.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type PathGrant, type RecordKind, type Work } from './model.js'
@@ -20,7 +21,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { resolveProductAttachments } from './product-attachments.js'
 import type { ExecutionTarget } from './execution-target.js'
 import type { EnvironmentKind, EnvironmentLocation } from './environment.js'
-import type { HandoffBlocker, VisibleEnvironmentHandoffView } from './environment-handoff.js'
+import { handoffDirectoryIn, handoffPairingIn, loadEnvironmentHandoff, type HandoffBlocker, type VisibleEnvironmentHandoffView } from './environment-handoff.js'
 import type { HandoffCopyView } from './work-copy.js'
 import type { ExecutionSelectionView } from './execution-target.js'
 import { validateRequiredCapabilities, type CapabilityId } from './capability-locations.js'
@@ -28,9 +29,31 @@ import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
 
 export async function assertExpectedPairingIn(tx: AsyncTx, workspaces: Pick<ProductWorkspaces, 'assertPairingIn'> | undefined,
-  { environmentId, expectedPairedAt }: Pick<MainWorkBrief, 'environmentId' | 'expectedPairedAt'>, assignment?: Assignment) {
+  { environmentId, expectedPairedAt, source, authorization }: Pick<MainWorkBrief, 'environmentId' | 'expectedPairedAt'>
+    & { source?: { actorId: string }; authorization?: { actorId: string } }, assignment?: Assignment) {
   // Only an explicit handoff supersedes the original target, including for later generations.
-  if (assignment?.environmentHandoffId) return
+  if (assignment?.environmentHandoffId) {
+    const location = assignment.environment
+    if (!location || location.kind === 'local' && assignment.expectedPairedAt !== undefined) {
+      throw new CoreError('ENVIRONMENT_CHANGED', 'The handoff no longer has its original execution location.')
+    }
+    if (location.kind === 'local') {
+      if (workspaces && !await handoffDirectoryIn(tx, location)) {
+        throw new CoreError('ENVIRONMENT_DENIED', 'Restore the authorized handoff directory.')
+      }
+      return
+    }
+    const pairing = await handoffPairingIn(tx, location, source?.actorId ?? authorization?.actorId)
+    if (!workspaces && assignment.expectedPairedAt === undefined && !pairing) return
+    if (!pairing) throw new CoreError('ENVIRONMENT_DENIED', 'Restore the authorized handoff device and directory.')
+    const handoff = assignment.expectedPairedAt === undefined ? await loadEnvironmentHandoff(tx, assignment.ticketId) : undefined
+    const expected = assignment.expectedPairedAt ?? (handoff?.id === assignment.environmentHandoffId ? handoff.targetPairedAt : undefined)
+    const at = handoff?.id === assignment.environmentHandoffId ? handoff.requestedAt : assignment.createdAt
+    if (expected === undefined ? !Number.isSafeInteger(at) || pairing.pairedAt > at : pairing.pairedAt !== expected) {
+      throw new CoreError('ENVIRONMENT_CHANGED', 'The handoff device was paired again. Review the current work location.')
+    }
+    return
+  }
   if (expectedPairedAt === undefined && assignment?.expectedPairedAt === undefined) return
   if (assignment?.expectedPairedAt !== undefined && assignment.expectedPairedAt !== expectedPairedAt
     || assignment?.environment && (assignment.environment.kind !== 'remote' || assignment.environment.id !== environmentId)) {
@@ -954,7 +977,7 @@ export class WorkDelegation {
         .map(key => usage[key]).filter(value => Number.isSafeInteger(value) && Number(value) >= 0).map(Number)
       if (values.length) peak = Math.max(peak, Number.isSafeInteger(usage.totalTokens) ? Number(usage.totalTokens) : values.reduce((sum, value) => sum + value, 0))
     }
-    return peak >= Math.ceil(window * 0.85) ? 'CONTEXT_WINDOW' as const : undefined
+    return peak >= Math.ceil(window * routerHandoffThreshold) ? 'CONTEXT_WINDOW' as const : undefined
   }
 
   async create(request: MainWorkRequest) {
@@ -2097,10 +2120,8 @@ export class WorkDelegation {
       if (!record) throw new CoreError('INCOMPLETE_STATE', 'The accepted Main follow-up is missing.')
       return this.followUpView(transaction, record)
     }
-    if (brief.expectedPairedAt !== undefined) {
-      const assignment = await transaction.get<Assignment>('assignment', ticketId)
-      await assertExpectedPairingIn(transaction, this.options.workspaces?.(), brief, assignment)
-    }
+    const assignment = await transaction.get<Assignment>('assignment', ticketId)
+    await assertExpectedPairingIn(transaction, this.options.workspaces?.(), brief, assignment)
     const followUpId = randomUUID()
     const attachment = await this.options.applyFollowUp(transaction, {
       ticketId, followUpId, text, authorId: this.options.source.actorId, reason, ...(pathGrants ? { pathGrants } : {}),
