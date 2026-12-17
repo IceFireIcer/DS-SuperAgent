@@ -129,7 +129,7 @@ async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: stri
   return ticket?.id === ticketId && ticket.instanceId === tx.instanceId && !ticket.constraint
     && (ticket.state === 'open' || allowEnded && ticket.state === 'ended')
     && report?.id === reportId && report.ticketId === ticketId && report.kind === 'ready' && report.directionVersion === ticket.directionVersion
-    && assignment?.ticketId === ticketId && report.assignmentId === assignment.id
+    && assignment?.ticketId === ticketId && report.assignmentId === assignment.id && report.sessionId === assignment.sessionId
     && intent?.ticketId === ticketId && intent.state === 'ready' && intent.reason === 'ready-report'
 }
 
@@ -1775,6 +1775,42 @@ export class WorkDelegation {
       if (outcome && !await tx.replace('work-outcome', item.id, outcome)) await tx.insert('work-outcome', item.id, outcome)
       await this.options.effects.enqueue(tx, { key: id, stream: 'notice', scope: `main:${brief.mainId}`, payload: { type: 'main-work-update', updateId: id } })
     })
+  }
+
+  async historyUpdate(tx: AsyncTx, mainId: string, updateId: string) {
+    const notice = await tx.get<MainWorkNotification>('work-update', updateId)
+    if (notice?.mainId !== mainId || notice.update?.id !== updateId || !notice.receipt) return undefined
+    const { update, receipt, outcome } = notice
+    const { workBriefId, workItemId, ticketId } = update
+    const itemId = workItemId ?? workBriefId
+    if (!workBriefId || !itemId || receipt.workBriefId !== workBriefId || (receipt.workItemId ?? workBriefId) !== itemId
+      || receipt.ticketId !== ticketId || outcome && (outcome.workBriefId !== workBriefId || (outcome.workItemId ?? workBriefId) !== itemId
+        || outcome.ticketId !== ticketId || outcome.status !== update.status)) return undefined
+    // A sibling item can have an internally consistent receipt and the same Main reply text.
+    if (this.updateId(workBriefId, itemId, receipt, outcome, notice.followUps) !== updateId) return undefined
+    const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
+    if (brief?.id !== workBriefId || brief.mainId !== mainId || brief.instanceId !== tx.instanceId) return undefined
+    const split = await tx.get<MainWorkSplit>('work-split', workBriefId)
+    const item = split ? await tx.get<MainWorkItem>('work-item', itemId) : this.legacyItem(brief)
+    if (item?.id !== itemId || item.workBriefId !== workBriefId
+      || split && (split.workBriefId !== workBriefId || !split.itemIds.includes(itemId))) return undefined
+    const stored = await this.cardReceipt(tx, brief, item)
+    if (!stored || stored.status !== receipt.status || stored.ticketId !== ticketId) return undefined
+    if (receipt.status === 'rejected') {
+      if (ticketId || update.status !== 'rejected' || outcome) return undefined
+    } else {
+      if (receipt.status !== 'accepted' || !ticketId) return undefined
+      type Link = { workBriefId: string; workItemId?: string; ticketId?: string }
+      const back = await tx.get<Link>('work-ticket', ticketId)
+      if (back?.workBriefId !== workBriefId || (back.workItemId ?? workBriefId) !== itemId
+        || (split || back.ticketId !== undefined) && back.ticketId !== ticketId) return undefined
+      if (split) {
+        const forward = await tx.get<Link>('work-item-ticket', itemId)
+        if (forward?.workBriefId !== workBriefId || forward.workItemId !== itemId || forward.ticketId !== ticketId) return undefined
+      }
+      if (update.status === 'success' && (!outcome?.reportId || !await isCurrentMainReport(tx, ticketId, outcome.reportId, true))) return undefined
+    }
+    return { brief, workUpdate: { workBriefId, updateId, ...(workItemId ? { workItemId } : {}) } }
   }
 
   async list(mainId: string, messages: MainMessage[] = []): Promise<MainWorkCard[]> {

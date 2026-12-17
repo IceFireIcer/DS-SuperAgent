@@ -9,8 +9,7 @@ import type { NativeSessions, NativeTool } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { RoleProfile } from './config.js'
 import type { ContextRef } from './context.js'
-import type { MainWorkCard, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
-import type { MainWorkFollowUpView } from './work-delegation.js'
+import type { MainWorkCard, MainWorkFollowUpView, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
 import { automaticTitle, initialConversation, needsTitleUpgrade, recordMainInput, type MainConversationIndex } from './main-navigation.js'
 import { mainSourceText } from './main-source-text.js'
@@ -372,18 +371,21 @@ export interface MainSessionLink {
   adopted?: boolean; adoptedThroughSeq?: number; readableThroughSeq?: number
 }
 
-export async function completedMainUpdateReply(tx: AsyncTx, owner: Pick<MainBinding, 'mainId' | 'mainSessionId'>, updateId: string) {
+export async function completedMainUpdateReply(tx: AsyncTx, owner: Pick<MainBinding, 'mainId' | 'mainSessionId'>, updateId: string,
+  scopedHistory?: { state: MainState; message: MainMessageRecord }) {
   const origin = await tx.get<MainSessionLink>('main-session-link', owner.mainSessionId)
   if (origin && (origin.sessionId !== owner.mainSessionId || origin.mainId !== owner.mainId)) return undefined
   const conversationId = origin?.conversationId ?? 'main'
-  const prefix = mainPrefix(conversationId)
-  const state = await tx.get<MainState>('main-state', `${prefix}main`)
+  // Main history already has a conversation-scoped transaction. Delivery reads the global store.
+  const prefix = scopedHistory ? '' : mainPrefix(conversationId)
+  const state = scopedHistory?.state ?? await tx.get<MainState>('main-state', `${prefix}main`)
   if (!state || state.instanceId !== tx.instanceId || state.mainId !== owner.mainId || (state.conversationId ?? 'main') !== conversationId
     || !origin && owner.mainSessionId !== state.mainSessionId) return undefined
   const command = await tx.get<MainUpdateCommand>('main-update-command', prefix + updateId)
   if (command?.state !== 'completed' || !command.sequence || !Number.isSafeInteger(command.sequence) || command.sequence < 1
+    || !Number.isSafeInteger(command.attempt) || command.attempt < 0
     || command.messageId !== `main-update:${updateId}:${command.attempt}`) return undefined
-  const message = await tx.get<MainMessageRecord>('main-message', prefix + messageKey(command.sequence))
+  const message = scopedHistory?.message ?? await tx.get<MainMessageRecord>('main-message', prefix + messageKey(command.sequence))
   if (message?.id !== `reply:${command.messageId}` || message.sequence !== command.sequence
     || message.role !== 'main' || message.status !== 'completed') return undefined
   if (!message.replyFrom && !command.replyDigest) return message.text.trim() ? { text: message.text } : undefined
@@ -797,26 +799,30 @@ export class MainConversation {
       return message?.id === input.id ? { ...message, text: input.text ?? message.text }
         : { ...input, text: input.text ?? '', role: 'user' as const, status: 'queued' as const, createdAt: 0 }
     }))
-    const linked = await Promise.all(messages.map(async message => {
+    const work = this.work?.()
+    const links = await Promise.all(messages.map(async message => {
       const match = message.role === 'main' && /^reply:main-update:([a-f0-9]{64}):\d+$/u.exec(message.id)
-      if (!match) return message
+      if (!match || !work) return undefined
       const updateId = match[1]!
-      const command = await tx.get<MainUpdateCommand>('main-update-command', updateId)
-      if (command?.state !== 'completed' || command.sequence !== message.sequence || `reply:${command.messageId}` !== message.id) return message
-      const notice = await tx.get<MainWorkNotification>('work-update', updateId)
-      if (notice?.mainId !== state.mainId || notice.update.id !== updateId) return message
-      const { workBriefId, workItemId } = notice.update
-      return { ...message, workUpdate: { workBriefId, updateId, ...(workItemId ? { workItemId } : {}) } }
+      const target = await work.historyUpdate(tx, state.mainId, updateId)
+      if (!target) return undefined
+      const reply = await completedMainUpdateReply(tx, target.brief, updateId, { state, message })
+      return reply && { workUpdate: target.workUpdate, reply }
     }))
-    return { ...this.binding(state), messages: linked, unread, health: await this.health(tx, state),
+    return { ...this.binding(state), messages, links, unread, health: await this.health(tx, state),
       mainRollover, ...(cursor === undefined ? {} : { cursor }),
       ...(activeTurn ? { activeTurn } : {}) }
   }
 
-  private async withTranscript({ messages, unread, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
+  private async withTranscript({ messages, links, unread, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
     prefix: MainMessage[], offset: number, localDetails: boolean): Promise<MainPage> {
     const { projected, unavailable } = await this.projectTranscript(page, [...messages, ...unread], localDetails)
-    const visible = projected.slice(0, messages.length).map(message => ({ ...message, sequence: message.sequence + offset }))
+    const visible = projected.slice(0, messages.length).map(({ workUpdate: _stored, ...message }, index) => {
+      const link = links[index]
+      const verified = link && ('text' in link.reply ? link.reply.text === message.text
+        : link.reply.digest === createHash('sha256').update(message.text).digest('hex'))
+      return { ...message, sequence: message.sequence + offset, ...(verified ? { workUpdate: link.workUpdate } : {}) }
+    })
     const unreadInputs = projected.slice(messages.length).map(({ id, sequence, text }) => ({ id, sequence: sequence + offset, text }))
     const health = unavailable ? { ...page.health, state: 'degraded' as const, errorCode: 'MAIN_SESSION_UNAVAILABLE',
       errorMessage: 'A Main Session generation is unavailable. Restore its Session history and reopen this conversation.' } : page.health
