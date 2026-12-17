@@ -1,6 +1,8 @@
 import type { BackgroundBudget, BackgroundTask } from './background-budget.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
-import { operationBlockedIn, readOperationIn, remoteOperationId } from './operation-receipts.js'
+import { operationBlockedIn, readOperationIn, remoteOperationId, type OperationReceipt } from './operation-receipts.js'
+import { digest } from './operation-approval.js'
+import { hostLeaseKey, type HostLeaseRecord } from './host.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
 import { latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
@@ -11,6 +13,7 @@ import type { OperationPolicy } from './operation-policy.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type PathGrantOperation, type Work } from './model.js'
 import type { Storage, AsyncTx } from './storage.js'
 import type { Effects, Effect, EffectHandler, EffectResult } from './effects.js'
@@ -24,7 +27,7 @@ import type { Attention, Attentions } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './source-events.js'
 import type { Slots, SlotActivation } from './slots.js'
 import { Jobs, type JobRecord, type JobView } from './jobs.js'
-import { Previews, type PreviewView } from './previews.js'
+import { Previews, type PreviewRecord, type PreviewView } from './previews.js'
 import { Subagents, type SubagentRecord, type SubagentView } from './subagents.js'
 import { type Deliveries, type DeliveryView } from './deliveries.js'
 import type { ContextKind, ContextReader } from './context.js'
@@ -164,6 +167,66 @@ export interface StopState {
 }
 
 interface StopHead { stopId: string }
+
+interface RemoteRecovery {
+  ticket: Work['ticket']
+  trigger: Work['trigger']
+  assignment: Assignment
+  stop: StopState | undefined
+  job: JobRecord
+  receipt: OperationReceipt | undefined
+  environment: ExecutionEnvironment
+  epoch: number | undefined
+  leaseToken: string | undefined
+}
+
+type BackgroundRecords = { job: JobRecord; preview: PreviewRecord; subagent: SubagentRecord }
+
+// The normal lists reconcile missing handles and repair indexes. Concurrent recovery replies must only read facts.
+async function backgroundSnapshotIn<K extends keyof BackgroundRecords>(tx: AsyncTx, ticketId: string, kind: K) {
+  const prefix = `${JSON.stringify([kind, ticketId])}:`
+  const records: BackgroundRecords[K][] = []
+  let after = prefix
+  for (let page = 0; page < 10; page++) {
+    const slice = await tx.scan<BackgroundRecords[K]>(kind, { after, limit: 100 })
+    for (const { id, value } of slice.items) {
+      if (value.ticketId === ticketId && id === prefix + value.id) records.push(value)
+    }
+    if (!slice.cursor?.startsWith(prefix)) return records
+    after = slice.cursor
+  }
+  const next = await tx.scan(kind, { after, limit: 1 })
+  if (!next.items[0]?.id.startsWith(prefix)) return records
+  throw new CoreError('JOB_BUDGET', 'The remote recovery scan exceeded its 1000-record budget.')
+}
+
+export function jobSnapshotIn(tx: AsyncTx, ticketId: string) {
+  return backgroundSnapshotIn(tx, ticketId, 'job')
+}
+
+async function recentBackgroundIn<K extends keyof BackgroundRecords>(tx: AsyncTx, ticketId: string, kind: K, limit: number) {
+  const time = (record: BackgroundRecords[K]) => 'startedAt' in record ? record.startedAt : record.createdAt
+  const records = await backgroundSnapshotIn(tx, ticketId, kind)
+  return records.sort((left, right) => time(left) - time(right) || left.id.localeCompare(right.id)).slice(-limit)
+}
+
+export function matchesRemoteOperation(job: JobRecord, receipt: OperationReceipt | undefined) {
+  const { remote, ticketId, id: jobId } = job
+  if (!remote || !remote.deviceId || !remote.deviceIncarnation || remote.ownerId !== undefined && remote.ownerId !== remote.actorId) return false
+  // A successor can adopt a range while the launch receipt retains its original Assignment and generation.
+  if (!receipt) return true
+  const external = receipt.externalReceipt
+  return receipt.operationId === remoteOperationId(ticketId, jobId) && receipt.source === 'remote' && receipt.ticketId === ticketId
+    && receipt.jobId === jobId && receipt.targetId === remote.deviceId && receipt.actorId === remote.actorId
+    && receipt.request?.operationId === receipt.operationId && receipt.request.ticketId === ticketId
+    && receipt.request.capability === 'environment' && receipt.request.action === 'command'
+    && receipt.request.generation === receipt.generation && receipt.request.resource === job.environmentId && receipt.request.deviceId === remote.deviceId
+    && receipt.parameterDigest === digest({ command: job.command, jobId, deviceIncarnation: remote.deviceIncarnation, actorId: remote.actorId })
+    && receipt.fingerprint === digest([receipt.request, receipt.parameterDigest])
+    && (receipt.state !== 'applied' || external?.kind === 'remote' && external.jobId === jobId
+      && (external.outcome === 'exited' || external.outcome === 'cancelled'))
+}
+
 export interface ReadyReport { id: string; ticketId: string; assignmentId: string; sessionId: string; kind: 'ready'; result: string; evidence: string; artifacts: Artifact[]; toolFacts: ToolFact[]; view?: ProductViewCard; inputId?: string; directionVersion: number; createdAt: number }
 export interface Artifact { path: string; bytes: number; sha256: string; reference?: EnvironmentAssetReference }
 export interface ToolFact { tool: string; outcome: 'success' | 'failed'; output: Record<string, unknown> }
@@ -236,6 +299,7 @@ export class Execution {
   private capabilities: CapabilityLibrary | undefined
   private browser: BrowserResources | undefined
   private computer: ProductComputer | undefined
+  private readonly remoteChecks = new Map<string, Promise<void>>()
   private routerTurnObserver?: (workBriefId: string, binding: WorkRouterBinding, messageId: string,
     result: Awaited<ReturnType<NativeSessions['run']>>, config: RoleConfigView,
     status?: 'completed' | 'failed', error?: unknown) => Promise<void>
@@ -327,6 +391,7 @@ export class Execution {
         // must not wake work or a new generation.
         if (!ticket || ticket.state !== 'open' || ticket.constraint) return
         if (!assignment || assignment.state !== 'running' || assignment.id !== record.assignmentId || assignment.generation !== record.generation) return
+        if (record.environmentKind === 'remote' && !await this.canNotifyRemoteJob(transaction, record)) return
         const intent = await transaction.get<Work['intent']>('intent', record.ticketId)
         if (intent) await transaction.replace('intent', record.ticketId, { ...intent, state: 'pending', reason: 'followup-pending' })
         await recordWorkCheckpoint(transaction, { ticketId: record.ticketId, stage: record.exitCode === 0 ? 'progress' : 'failure',
@@ -337,6 +402,14 @@ export class Execution {
     } catch { /* The durable job record stays queryable; the Ticket keeps `worker-background` until the next wake. */ }
   }
 
+  private async canNotifyRemoteJob(tx: AsyncTx, job: JobRecord) {
+    const current = await this.jobs!.getRaw(tx, job.ticketId, job.id)
+    if (!isDeepStrictEqual(current, job) || await this.activeStop(tx, job.ticketId)) return false
+    const receipt = await readOperationIn(tx, remoteOperationId(job.ticketId, job.id))
+    return matchesRemoteOperation(job, receipt) && receipt?.decision !== 'hold' && receipt?.decision !== 'stop'
+      && (job.state !== 'unknown' || receipt?.state !== 'applied')
+  }
+
   /**
    * A remote range the device could not observe keeps its outcome unknown. The Ticket asks one
    * bounded, evidence-backed question; later reconciliation returns the same question.
@@ -345,13 +418,13 @@ export class Execution {
     if (!record || record.environmentKind !== 'remote' || !record.remote?.recovery || record.remote.recoveryQuestionId) return
     try {
       await commandTransaction(this.storage, this.instanceId, async transaction => {
-        const current = await this.jobs!.get(transaction, record.ticketId, record.id)
-        if (!current?.remote || current.remote.recoveryQuestionId) return
+        if (record.state !== 'unknown' || !record.remote || !await this.canNotifyRemoteJob(transaction, record)) return
         const ticket = await transaction.get<Work['ticket']>('ticket', record.ticketId)
         const assignment = await transaction.get<Assignment>('assignment', record.ticketId)
-        if (!ticket || ticket.state !== 'open' || ticket.constraint || !assignment) return
-        const reason = current.reason ?? current.remote.recovery?.reason ?? 'The device could not confirm the original range.'
-        const evidence = `job ${current.id} on device ${current.remote.deviceId} (incarnation ${current.remote.deviceIncarnation}) is ${current.state}: ${reason}`
+        if (!ticket || ticket.state !== 'open' || ticket.constraint || assignment?.id !== record.assignmentId
+          || assignment.generation !== record.generation || assignment.state !== 'running') return
+        const reason = record.reason ?? record.remote.recovery?.reason ?? 'The device could not confirm the original range.'
+        const evidence = `job ${record.id} on device ${record.remote.deviceId} (incarnation ${record.remote.deviceIncarnation}) is ${record.state}: ${reason}`
         const question = `The device could not confirm the outcome of ${evidence}. It may still be running or may have changed files after the daemon restarted. Keep this Ticket waiting until you decide whether to keep it unknown, recheck the device, or stop it.`
         const attention = await this.attentions.ask(transaction, { ticketId: record.ticketId, assignmentId: assignment.id,
           sessionId: assignment.sessionId, question, options: ['Keep it unknown', 'Recheck the device', 'Stop the job'], freeText: false })
@@ -2630,18 +2703,18 @@ export class Execution {
     return (await this.conversationSnapshot(ticketId)).conversation
   }
 
-  async conversationSnapshot(ticketId: string) {
+  async conversationSnapshot(ticketId: string, mode: 'normal' | 'health' | 'recovery' = 'normal') {
     identifier(ticketId, 'ticketId')
     let freed = false
     const snapshot = await this.storage.transaction(this.instanceId, async transaction => {
-      freed = await this.reconcileJobHold(transaction, ticketId) !== undefined
+      if (mode === 'normal') freed = await this.reconcileJobHold(transaction, ticketId) !== undefined
       const trigger = await this.trigger(transaction, ticketId)
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       const report = await transaction.get<ReadyReport>('report', ticketId)
       const mcpUnknown = await mcpBlockIn(transaction, ticketId)
       const mcpCalls = await mcpCallPageIn(transaction, ticketId)
       const intent = (await transaction.get<Work['intent']>('intent', ticketId))!
-      const stop = await this.recoverStaleStop(transaction, ticketId)
+      const stop = mode === 'normal' ? await this.recoverStaleStop(transaction, ticketId) : await this.activeStop(transaction, ticketId)
       const attention = await this.attentions.current(transaction, ticketId)
       const attentionHistory = await this.attentions.history(transaction, ticketId)
       const slot = await this.slots?.currentFor(transaction, ticketId)
@@ -2683,9 +2756,13 @@ export class Execution {
         status: !requiredCapabilities.length ? 'none' : executionSelection ? capabilityItems.every(item => item.status === 'available')
           ? 'available' : 'blocked' : 'pending' }
       const statusReport = await transaction.get<StatusReport>('status-report', `${JSON.stringify(['status-report', ticketId])}:current`)
-      const jobs = this.jobs ? await this.jobs.listIn(transaction, ticketId) : []
-      const previews = this.previews ? await this.previews.list(transaction, ticketId) : []
-      const subagents = this.subagents ? await this.subagents.listIn(transaction, ticketId) : []
+      // Health projects ranges separately. Recovery returns the existing conversation shape without repairing indexes.
+      const jobs = mode === 'health' || !this.jobs ? [] : mode === 'normal' ? await this.jobs.listIn(transaction, ticketId)
+        : await recentBackgroundIn(transaction, ticketId, 'job', this.jobs.maxRecords)
+      const previews = mode === 'health' || !this.previews ? [] : mode === 'normal' ? await this.previews.list(transaction, ticketId)
+        : await recentBackgroundIn(transaction, ticketId, 'preview', this.previews.maxRecords)
+      const subagents = mode === 'health' || !this.subagents ? [] : mode === 'normal' ? await this.subagents.listIn(transaction, ticketId)
+        : await recentBackgroundIn(transaction, ticketId, 'subagent', this.subagents.maxRecords)
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
       const ticketState = ticket?.state ?? 'open'
       const stage = stop ? stop.state : attention?.status === 'waiting' ? 'waiting-human'
@@ -3070,7 +3147,7 @@ export class Execution {
   async reconcileRemoteStop(ticketId: string) {
     identifier(ticketId, 'ticketId')
     await this.reconcileRemoteStops(ticketId)
-    return this.conversation(ticketId)
+    return (await this.conversationSnapshot(ticketId, 'recovery')).conversation
   }
 
   /**
@@ -3088,7 +3165,7 @@ export class Execution {
         await this.reconcileRemoteTicket(id)
       } catch { /* One Ticket's unreachable device cannot block another Ticket's reconciliation. */ }
     }
-    return ticketId ? this.conversation(ticketId) : { tickets }
+    return ticketId ? (await this.conversationSnapshot(ticketId, 'recovery')).conversation : { tickets }
   }
 
   /**
@@ -3378,167 +3455,199 @@ export class Execution {
     }
   }
 
-  private async reconcileRemoteTicket(ticketId: string) {
+  private reconcileRemoteTicket(ticketId: string) {
+    return this.reconcileRanges(ticketId, 'work')
+  }
+
+  private reconcileRemoteStops(ticketId: string) {
+    return this.reconcileRanges(ticketId, 'stop')
+  }
+
+  private reconcileRanges(ticketId: string, mode: 'work' | 'stop') {
+    // Startup, a manual recheck and the health timer can overlap. A new stop must not wait for an old attach.
+    const key = JSON.stringify([ticketId, mode])
+    const active = this.remoteChecks.get(key)
+    if (active) return active
+    const check = this.checkRemoteRanges(ticketId, mode).finally(() => this.remoteChecks.delete(key))
+    this.remoteChecks.set(key, check)
+    return check
+  }
+
+  private async checkRemoteRanges(ticketId: string, mode: 'work' | 'stop') {
     if (!this.jobs) return
-    const snapshot = await this.storage.transaction(this.instanceId, async transaction => {
-      const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
-      if (!ticket || ticket.state !== 'open' || ticket.constraint) return undefined
-      const assignment = await transaction.get<Assignment>('assignment', ticketId)
-      const trigger = await this.trigger(transaction, ticketId)
-      const jobs: JobRecord[] = []
-      for (const job of await this.jobs!.remoteRecords(transaction)) {
-        if (job.ticketId !== ticketId) continue
-        const receipt = await readOperationIn(transaction, remoteOperationId(ticketId, job.id))
-        if (receipt?.decision === 'stop' || receipt?.decision === 'hold') continue
-        jobs.push(job)
+    const snapshots = await this.storage.transaction(this.instanceId, async tx => {
+      const stop = await this.activeStop(tx, ticketId)
+      if (mode === 'stop' ? !stop?.pendingDeviceConfirmation : !!stop) return []
+      const checks: RemoteRecovery[] = []
+      for (const job of await jobSnapshotIn(tx, ticketId)) {
+        if (job.environmentKind !== 'remote' || job.state === 'cancelled' || job.state === 'exited') continue
+        const check = await this.remoteRecoveryIn(tx, job, mode)
+        if (check) checks.push(check)
       }
-      return { assignment, trigger, jobs }
+      return checks
     })
-    if (!snapshot) return
-    for (const job of snapshot.jobs) {
-      if (this.jobs.hasLiveRange(job.id)) continue
-      const authorized = await this.storage.transaction(this.instanceId, transaction =>
-        this.requireCurrentAuthorization(transaction, ticketId, snapshot.trigger.source.actorId, 'reconcile its remote job')
-          .then(() => true, () => false))
-      if (!authorized) {
-        const unknown = await this.markRemoteUnobservable(ticketId, job, 'The original source authorization is no longer current for this remote job.')
-        await this.raiseRemoteUnknown(unknown)
-        continue
-      }
-      const environment = this.environments.find(candidate => candidate.config.id === job.environmentId)
-      if (!environment || environment.kind !== 'remote' || !environment.deviceId || !environment.deviceIncarnation
-        || !sameEnvironment(snapshot.assignment?.environment, environment)) {
-        const unknown = await this.markRemoteUnobservable(ticketId, job, 'The original device Environment is no longer configured with the same identity.')
-        await this.raiseRemoteUnknown(unknown)
-        continue
-      }
+    for (const snapshot of snapshots) {
       try {
-        environment.authorize({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        const bound = await environment.prepare({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        if (!bound.inspectRange || !bound.attachCommand) throw new CoreError('UNSUPPORTED_CAPABILITY', 'This device cannot reconcile its original job.')
-        const range = await bound.inspectRange(job.id)
-        if (range.jobId !== job.id) throw new CoreError('DEVICE_FAILED', 'The device answered for a different job.')
-        if (range.ownerId !== null && range.ownerId !== snapshot.trigger.source.actorId) {
-          const unknown = await this.markRemoteUnobservable(ticketId, job, 'The original device job belongs to a different actor.')
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
-        if (range.ownerId === null && range.state !== 'exited' && range.state !== 'cancelled') {
-          const unknown = await this.markRemoteUnobservable(ticketId, job,
-            'The device cannot verify the original job owner or process identity.')
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
-        const observation: RemoteJobObservation = { deviceId: environment.deviceId, deviceIncarnation: environment.deviceIncarnation,
-          actorId: snapshot.trigger.source.actorId, ...(range.ownerId ? { ownerId: range.ownerId } : {}),
-          ...(range.deadlineAt === null ? {} : { deadlineAt: range.deadlineAt }), deviceState: range.state,
-          rangeSettled: range.settled, ...(range.recovery ? { recovery: range.recovery } : {}) }
-        if (range.settled && (range.state === 'exited' || range.state === 'cancelled')) {
-          const attached = await bound.attachCommand(job.id)
-          const read = attached.read()
-          const terminal = await this.storage.transaction(this.instanceId, transaction => this.jobs!.applyRemoteTerminal(transaction, {
-            ticketId, jobId: job.id, state: range.state as 'exited' | 'cancelled', remote: observation,
-            output: { stdout: read.stdout, stderr: read.stderr }, exitCode: range.exitCode }))
-          if (terminal) this.wakeForJob(terminal)
-          continue
-        }
-        const unobservable = range.state === 'unknown' && (range.settled
-          || range.recovery?.kind === 'identity-changed' || range.recovery?.kind === 'unverifiable')
-        if (unobservable) {
-          const unknown = await this.storage.transaction(this.instanceId, transaction => this.jobs!.markRemoteUnknown(transaction, {
-            ticketId, jobId: job.id, remote: observation,
-            reason: range.recovery?.reason ?? 'The device no longer knows this job; its result and process range cannot be observed.' }))
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
-        const attached = await bound.attachCommand(job.id)
-        const state = range.cancelled || range.state === 'stopping' || job.state === 'cancelling' ? 'cancelling' : 'running'
-        const adopted = await this.storage.transaction(this.instanceId, transaction => this.jobs!.adoptRemote(transaction, {
-          ticketId, jobId: job.id, job: attached, state, remote: observation }))
-        if (adopted) this.jobs.attach(adopted)
-        if (state === 'cancelling') attached.terminate()
+        await this.reconcileRange(snapshot, snapshots)
       } catch (error) {
-        if (error instanceof CoreError && error.code === 'DEVICE_UNAVAILABLE') {
-          const unknown = await this.markRemoteUnobservable(ticketId, job,
-            'The paired device was unavailable, so the original range could not be inspected after the Host restarted.')
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
+        if (snapshot.stop) continue
         const reason = error instanceof CoreError ? error.message : 'The original device range could not be inspected.'
-        const unknown = await this.markRemoteUnobservable(ticketId, job, reason)
-        await this.raiseRemoteUnknown(unknown)
+        await this.markRemoteUnobservable(snapshot, reason)
       }
+    }
+    // A terminal callback can remove the last range from the recovery index while inspectRange is in flight.
+    if (mode === 'stop' && snapshots.length) {
+      await this.storage.transaction(this.instanceId, tx => this.confirmSettledRangesIn(tx, ticketId, snapshots))
     }
   }
 
-  private async markRemoteUnobservable(ticketId: string, job: JobRecord, reason: string) {
-    const observed = await this.storage.transaction(this.instanceId, async transaction => ({
-      current: await this.jobs!.getRaw(transaction, ticketId, job.id),
-      trigger: await this.trigger(transaction, ticketId),
-    }))
+  private async remoteRecoveryIn(tx: AsyncTx, job: JobRecord, mode: 'work' | 'stop'): Promise<RemoteRecovery | undefined> {
+    const { ticketId, remote } = job
+    if (!remote || job.environmentKind !== 'remote' || this.jobs!.hasLiveRange(job.id)
+      || job.state === 'starting' && job.runtimeToken === this.jobs!.runtimeToken) return
+    const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+    const assignment = await tx.get<Assignment>('assignment', ticketId)
+    if (ticket?.id !== ticketId || ticket.instanceId !== this.instanceId || ticket.state !== 'open'
+      || assignment?.ticketId !== ticketId || assignment.id !== job.assignmentId || assignment.generation !== job.generation
+      || assignment.environment?.kind !== 'remote' || assignment.environment.id !== job.environmentId) return
+    const stop = await this.activeStop(tx, ticketId)
+    const receipt = await readOperationIn(tx, remoteOperationId(ticketId, job.id))
+    if (!matchesRemoteOperation(job, receipt)) return
+    if (mode === 'stop') {
+      if (!stop?.pendingDeviceConfirmation || stop.ticketId !== ticketId || stop.instanceId !== this.instanceId
+        || ticket.constraint?.kind !== 'stopped' || ticket.constraint.stopId !== stop.id
+        || stop.assignmentId !== undefined && stop.assignmentId !== assignment.id) return
+    } else if (stop || ticket.constraint || assignment.state !== 'running' || job.cancelReason === 'stop'
+      || receipt?.decision === 'stop' || receipt?.decision === 'hold') return
+    const trigger = await this.trigger(tx, ticketId)
+    if (trigger.id !== ticket.triggerId || trigger.instanceId !== this.instanceId
+      || trigger.source.sourceInstanceId !== this.sourceEvents.sourceInstanceId || trigger.source.actorId !== remote.actorId
+      || stop?.requestedBy !== undefined && stop.requestedBy !== remote.actorId) return
     const environment = this.environments.find(candidate => candidate.config.id === job.environmentId)
-    const observation: RemoteJobObservation = {
-      deviceId: observed.current?.remote?.deviceId ?? environment?.deviceId ?? '',
-      deviceIncarnation: observed.current?.remote?.deviceIncarnation ?? environment?.deviceIncarnation ?? '',
-      actorId: observed.current?.remote?.actorId ?? observed.trigger.source.actorId,
-      deviceState: 'unknown', rangeSettled: false,
-      recovery: { observedAt: Date.now(), kind: 'unverifiable', processAlive: 'unknown', rangeAlive: 'unknown',
-        rangeEvidence: 'none', reason } }
-    return this.storage.transaction(this.instanceId, transaction => this.jobs!.markRemoteUnknown(transaction, {
-      ticketId, jobId: job.id, remote: observation, reason }))
+    if (!environment || environment.config.instanceId !== this.instanceId || !sameEnvironment(assignment.environment, environment)
+      || environment.deviceId !== remote.deviceId || environment.deviceIncarnation !== remote.deviceIncarnation) return
+    const lease = await tx.get<HostLeaseRecord>('host-lease', hostLeaseKey(this.instanceId))
+    if (lease?.releasedAt !== undefined) return
+    await this.requireCurrentAuthorization(tx, ticketId, remote.actorId, 'reconcile its remote job')
+    environment.authorize({ instanceId: this.instanceId, actorId: remote.actorId })
+    return { ticket, trigger, assignment, stop, job, receipt, environment, epoch: this.hostEpoch?.(), leaseToken: lease?.token }
   }
 
-  /**
-   * An offline stop leaves the device ranges unknown. Reconciliation inspects and cancels each
-   * original job by its stable ID and only clears pending-device-confirmation after the device
-   * reports the range quiet.
-   */
-  private async reconcileRemoteStops(ticketId: string) {
-    const snapshot = await this.storage.transaction(this.instanceId, async transaction => {
-      const stop = await this.activeStop(transaction, ticketId)
-      if (!stop?.pendingDeviceConfirmation) return undefined
-      const trigger = await this.trigger(transaction, ticketId)
-      const jobs = this.jobs ? (await this.jobs.listIn(transaction, ticketId))
-        .filter(job => job.environmentKind === 'remote' && ['starting', 'running', 'cancelling', 'unknown'].includes(job.state)) : []
-      return { stop, trigger, jobs }
+  // Every await on the device opens a window for a user's decision, a new owner or a terminal receipt.
+  private async stillCurrentIn(tx: AsyncTx, snapshot: RemoteRecovery) {
+    const { job, stop } = snapshot
+    const current = await this.jobs!.getRaw(tx, job.ticketId, job.id)
+    if (!isDeepStrictEqual(current, job)) return false
+    const fresh = await this.remoteRecoveryIn(tx, job, stop ? 'stop' : 'work')
+    return fresh?.environment === snapshot.environment && isDeepStrictEqual(fresh, snapshot)
+  }
+
+  private async reconcileRange(snapshot: RemoteRecovery, ranges: RemoteRecovery[]) {
+    const { job, trigger, environment, receipt, stop } = snapshot
+    const { ticketId, id: jobId } = job
+    const { actorId } = trigger.source
+    const external = receipt?.externalReceipt
+    if (receipt?.state === 'applied' && external?.kind === 'remote') {
+      const terminal = await this.storage.transaction(this.instanceId, async tx => {
+        if (!await this.stillCurrentIn(tx, snapshot)) return
+        const record = await this.jobs!.applyRemoteTerminal(tx, { ticketId, jobId, state: external.outcome,
+          remote: { ...job.remote!, deviceState: external.outcome, rangeSettled: true } })
+        if (stop) await this.confirmSettledRangesIn(tx, ticketId, ranges)
+        return record
+      })
+      if (terminal && !stop) await this.wakeForJob(terminal)
+      return
+    }
+    const isCurrent = () => this.storage.transaction(this.instanceId, tx => this.stillCurrentIn(tx, snapshot))
+    if (!await isCurrent()) return
+    const bound = await environment.prepare({ instanceId: this.instanceId, actorId })
+    if (!bound.inspectRange) throw new CoreError('UNSUPPORTED_CAPABILITY', 'This device cannot inspect its original job.')
+    if (!await isCurrent()) return
+    const range = await bound.inspectRange(jobId)
+    if (range.jobId !== jobId || range.ownerId !== actorId) {
+      throw new CoreError('DEVICE_FAILED', 'The device cannot verify the original job and its owner.')
+    }
+    const terminal = range.settled && (range.state === 'exited' || range.state === 'cancelled')
+    const uncertain = range.recovery?.kind === 'identity-changed' || range.recovery?.kind === 'unverifiable'
+    const live = !range.settled && !uncertain && (range.state === 'running' || range.state === 'starting'
+      || range.state === 'stopping' || range.recovery?.kind === 'live-process')
+    const observation: RemoteJobObservation = { deviceId: job.remote!.deviceId, deviceIncarnation: job.remote!.deviceIncarnation,
+      actorId, ownerId: actorId, ...(range.deadlineAt === null ? {} : { deadlineAt: range.deadlineAt }),
+      deviceState: range.state, rangeSettled: range.settled, ...(range.recovery ? { recovery: range.recovery } : {}) }
+    if (stop) {
+      if (!uncertain && (terminal || range.settled && range.recovery?.rangeAlive === 'gone')) {
+        await this.storage.transaction(this.instanceId, async tx => {
+          if (!await this.stillCurrentIn(tx, snapshot)) return
+          await this.jobs!.applyRemoteTerminal(tx, { ticketId, jobId, state: range.state === 'exited' ? 'exited' : 'cancelled',
+            remote: observation, exitCode: range.exitCode })
+          await this.confirmSettledRangesIn(tx, ticketId, ranges)
+        })
+      } else if (live && !range.cancelled && range.state !== 'stopping' && bound.cancelRange && await isCurrent()) {
+        await bound.cancelRange(jobId)
+      }
+      return
+    }
+    if (uncertain || !terminal && !live) {
+      await this.markRemoteUnobservable(snapshot, range.recovery?.reason ?? 'The device cannot confirm the original process range.', observation)
+      return
+    }
+    if (!await isCurrent()) return
+    if (!bound.attachCommand) throw new CoreError('UNSUPPORTED_CAPABILITY', 'This device cannot reattach its original job.')
+    const attached = await bound.attachCommand(jobId)
+    if (attached.jobId !== undefined && attached.jobId !== jobId || attached.remote && (attached.remote.actorId !== actorId
+      || attached.remote.ownerId !== undefined && attached.remote.ownerId !== actorId || attached.remote.deviceId !== observation.deviceId
+      || attached.remote.deviceIncarnation !== observation.deviceIncarnation)) {
+      throw new CoreError('DEVICE_FAILED', 'The device returned a different job or owner.')
+    }
+    if (terminal) {
+      const output = attached.read()
+      const result = await this.storage.transaction(this.instanceId, async tx => {
+        if (!await this.stillCurrentIn(tx, snapshot)) return
+        return this.jobs!.applyRemoteTerminal(tx, { ticketId, jobId, state: range.state === 'exited' ? 'exited' : 'cancelled',
+          remote: observation, output, exitCode: range.exitCode })
+      })
+      if (result) await this.wakeForJob(result)
+      return
+    }
+    const state = range.cancelled || range.state === 'stopping' || job.state === 'cancelling' ? 'cancelling' : 'running'
+    const adopted = await this.storage.transaction(this.instanceId, async tx => {
+      if (!await this.stillCurrentIn(tx, snapshot)) return
+      return this.jobs!.adoptRemote(tx, { ticketId, jobId, job: attached, state, remote: observation })
     })
-    if (!snapshot) return
-    if (!snapshot.jobs.length) return
-    let terminal = true
-    for (const job of snapshot.jobs) {
-      const environment = this.environments.find(candidate => candidate.config.id === job.environmentId)
-      if (!environment || environment.kind !== 'remote'
-        || environment.deviceId !== job.remote?.deviceId
-        || environment.deviceIncarnation !== job.remote?.deviceIncarnation) {
-        terminal = false
-        continue
-      }
-      try {
-        environment.authorize({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        const bound = await environment.prepare({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        if (!bound.inspectRange || !bound.cancelRange) { terminal = false; continue }
-        const range = await bound.inspectRange(job.id)
-        const quiet = range.settled && (range.state === 'exited' || range.state === 'cancelled'
-          || range.recovery?.rangeAlive === 'gone')
-        if (!quiet) {
-          await bound.cancelRange(job.id)
-          terminal = false
-          continue
-        }
-        await this.storage.transaction(this.instanceId, transaction =>
-          this.jobs!.confirmRemoteCancelled(transaction, { ticketId, jobId: job.id }))
-      } catch {
-        terminal = false
-      }
+    if (!adopted || adopted.state !== state) return
+    this.jobs!.attach(adopted)
+    if (state === 'cancelling' && !range.cancelled && range.state !== 'stopping') attached.terminate()
+  }
+
+  private async markRemoteUnobservable(snapshot: RemoteRecovery, reason: string, observation?: RemoteJobObservation) {
+    const { job } = snapshot
+    const unknown = await this.storage.transaction(this.instanceId, async tx => {
+      if (!await this.stillCurrentIn(tx, snapshot)) return
+      const remote: RemoteJobObservation = { ...job.remote!, deviceState: 'unknown', rangeSettled: false, ...observation,
+        recovery: observation?.recovery ?? { observedAt: Date.now(), kind: 'unverifiable', processAlive: 'unknown',
+          rangeAlive: 'unknown', rangeEvidence: 'none', reason } }
+      return this.jobs!.markRemoteUnknown(tx, { ticketId: job.ticketId, jobId: job.id, remote, reason })
+    })
+    await this.raiseRemoteUnknown(unknown)
+  }
+
+  private async confirmSettledRangesIn(tx: AsyncTx, ticketId: string, snapshots: RemoteRecovery[]) {
+    const first = snapshots[0]
+    if (!first?.stop || this.workerControllers.has(ticketId) || !isDeepStrictEqual(await this.activeStop(tx, ticketId), first.stop)) return
+    for (const snapshot of snapshots) {
+      const { job } = snapshot
+      const current = await this.jobs!.getRaw(tx, ticketId, job.id)
+      if (!current?.remote?.rangeSettled || current.startedAt !== job.startedAt || current.command !== job.command
+        || current.state !== 'exited' && current.state !== 'cancelled') return
+      const fresh = await this.remoteRecoveryIn(tx, current, 'stop')
+      const receipt = fresh?.receipt
+      if (receipt?.state !== 'applied' || receipt.externalReceipt?.kind !== 'remote' || receipt.externalReceipt.outcome !== current.state
+        || snapshot.receipt && receipt.fingerprint !== snapshot.receipt.fingerprint
+        || !isDeepStrictEqual(fresh, { ...snapshot, job: current, receipt })) return
     }
-    if (!terminal) return
-    const remaining = await this.storage.transaction(this.instanceId, async transaction => ({
-      live: await this.hasBackgroundWork(transaction, ticketId),
-      preview: await this.previewCleanupPending(transaction, ticketId),
-    }))
-    if (!remaining.live && !remaining.preview) {
-      await this.storage.transaction(this.instanceId, transaction => this.confirmStop(undefined, ticketId, transaction, true))
-    }
+    const pending = (await jobSnapshotIn(tx, ticketId)).some(job => job.environmentKind === 'remote'
+      && job.state !== 'exited' && job.state !== 'cancelled')
+    if (!pending) await this.confirmStop(first.assignment.id, ticketId, tx, true)
   }
 
   async listJobs(ticketId: string): Promise<JobView[]> {
