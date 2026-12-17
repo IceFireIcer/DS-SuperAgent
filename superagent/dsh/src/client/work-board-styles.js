@@ -1,11 +1,14 @@
+import { WORK_GRAPH_CSS } from './work-graph-styles.js'
+import { WORK_TIMELINE_CSS } from './work-timeline-styles.js'
+
 export const WORK_BOARD_CSS = `
 .bt-work-board{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;container:bt-board / inline-size;--bt-board-gutter:clamp(12px,2vw,32px);color:var(--bt-ink)}
 .bt-work-toolbar{display:grid;flex:none;gap:12px;padding:16px var(--bt-board-gutter);border-bottom:1px solid var(--bt-line)}
 .bt-board-heading,.bt-board-filters,.bt-board-more,.bt-board-footer,.bt-board-pager,.bt-board-row-actions,.bt-work-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .bt-board-heading h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0 8px 0 0}
 .bt-work-toolbar .bt-select{width:auto;min-width:0;max-width:100%;font-size:var(--bt-font-body);text-overflow:ellipsis}
-.bt-board-modes{display:flex;gap:2px;padding:3px;background:var(--bt-sidebar);border:1px solid var(--bt-line);border-radius:var(--bt-radius-row);margin-inline-start:auto}
-.bt-board-modes button{min-height:32px;padding:4px 14px;font:500 var(--bt-font-body)/1.4 var(--bt-font);color:var(--bt-ink-2);border:0;background:transparent;border-radius:var(--bt-radius-input);cursor:pointer}
+.bt-board-modes{display:flex;flex-wrap:wrap;min-width:0;max-width:100%;gap:2px;padding:3px;background:var(--bt-sidebar);border:1px solid var(--bt-line);border-radius:var(--bt-radius-row);margin-inline-start:auto}
+.bt-board-modes button{min-height:32px;padding:4px 12px;font:500 var(--bt-font-body)/1.4 var(--bt-font);color:var(--bt-ink-2);border:0;background:transparent;border-radius:var(--bt-radius-input);cursor:pointer}
 .bt-board-modes button:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-board-modes button[aria-pressed=true]{background:var(--bt-active);color:var(--bt-accent-text)}
 .bt-board-filters .bt-work-search{flex:1 1 180px;min-width:140px;width:auto;max-width:100%}
@@ -63,7 +66,9 @@ export const WORK_BOARD_CSS = `
   .bt-work-toolbar{gap:8px;padding-block:10px}
 }
 @container bt-board (width < 640px){
+  .bt-board-modes{margin-inline-start:0;flex-basis:100%}
+  .bt-board-modes button{flex:1 0 auto;padding-inline:8px}
   .bt-board-list .bt-work-board-item{grid-template-columns:minmax(0,1fr)}
   .bt-board-filters .bt-select{flex:1}
 }
-`
+` + WORK_GRAPH_CSS + WORK_TIMELINE_CSS

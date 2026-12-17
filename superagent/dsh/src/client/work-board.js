@@ -1,9 +1,13 @@
 import { createContext, createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { dateLocale, hostText, t } from './i18n.js'
+import { ResultReviewSummary } from './result-review.js'
+import { createSource } from './sources.js'
 import { BoardActions } from './work-board-actions.js'
 import { boardGroups, BoardControls, BoardFooter, EmptyBoard, sourceName } from './work-board-controls.js'
 import { createBoardPosition } from './work-board-state.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
+import { WorkGraph } from './work-graph.js'
+import { WorkTimeline } from './work-timeline.js'
 
 export { createBoardPosition }
 export { WORK_BOARD_CSS } from './work-board-styles.js'
@@ -54,14 +58,19 @@ function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion
       h('span', { role: 'status', 'data-mark': status === 'paused' ? 'waiting' : workStatusMark(status) },
         status === 'paused' ? t('Paused') : workStatusCopy(status)),
       item.directionVersion ? h('span', null, t('Direction v{version}', { version: item.directionVersion })) : null),
-    h('h3', null, item.goal), origin.length ? h('p', { className: 'bt-board-origin' }, origin.join(' · ')) : null),
+    h('h3', null, item.goal), h(ResultReviewSummary, { summary: item.resultReview }),
+    origin.length ? h('p', { className: 'bt-board-origin' }, origin.join(' · ')) : null),
   h(Facts, { item, status }),
   h('div', { className: 'bt-board-row-actions' }, renderDetails?.(item), h(BoardActions, { item, position, draft, execute })),
   item.question ? renderQuestion?.(item) : null,
   item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null)
 }
 
-function Results({ rows, mode, drafts, ...props }) {
+function Results({ rows, mode, drafts, graph, details, instanceId, scopeKey, call, onOpenRole, onRevoked, ...props }) {
+  const { position } = props
+  if (mode === 'graph') return h(WorkGraph, { key: scopeKey, items: rows, graph, instanceId, position, details, onOpenRole })
+  if (mode === 'timeline') return h(WorkTimeline, { items: rows, position, instanceId, call, details, scopeKey,
+    revoke: error => position.revoke(error, onRevoked) })
   const row = item => h(WorkRow, { key: item.id, item, draft: drafts[item.id], ...props })
   if (mode === 'list') return h('section', { className: 'bt-work-group bt-board-list', 'aria-label': t('Work') }, rows.map(row))
   return h('div', { className: 'bt-board-columns' }, boardGroups.map(([state, label]) => {
@@ -102,6 +111,7 @@ function useBoardScroll(list, position, rows, mode) {
     const anchor = nodes.find(node => node.dataset.workItemId === position.anchor?.id)
     const switched = previousMode.current !== mode
     previousMode.current = mode
+    if (mode === 'timeline') return
     if (target) {
       position.focusItem = null
       target.focus({ preventScroll: true })
@@ -119,8 +129,13 @@ function useBoardScroll(list, position, rows, mode) {
   }, [list, position, rows, mode])
 }
 
-export function WorkBoard({ items, error, execute, renderQuestion, renderDetails, position, onRetry, onOpenMain }) {
+export function WorkBoard({ items, error, execute, renderQuestion, renderDetails, position, onRetry, onOpenMain,
+  details, instanceId, scopeKey, call, onOpenRole, onRevoked, onOpenWork }) {
   const [initial] = useState(() => position ?? createBoardPosition())
+  const [localSelection] = useState(() => createSource(null))
+  const selected = details?.selected ?? localSelection
+  const open = onOpenWork ?? details?.open ?? ((node, item) => { selected.set(item.id); initial.showInList(item.id) })
+  const workDetails = { ...details, selected, open }
   const drafts = useSource(initial.drafts)
   const criteria = useSource(initial.criteria)
   const result = useSource(initial.page)
@@ -137,7 +152,8 @@ export function WorkBoard({ items, error, execute, renderQuestion, renderDetails
   useLayoutEffect(() => { select.current.focus({ preventScroll: true }) }, [initial])
   useBoardScroll(list, initial, rows, mode)
   return h(BoardPosition.Provider, { value: initial },
-    h('div', { className: 'bt-work-board', 'aria-label': t('Work'), 'data-work-view': mode },
+    h('div', { className: 'bt-work-board', 'aria-label': t('Work'), 'data-work-view': mode,
+      'data-workbench-ready': rows && !page.loading && !message ? 'work' : undefined },
       h(BoardControls, { position: initial, criteria, mode, page, select, switchMode: initial.mode.set, clear, empty: rows?.length === 0 }),
       h('div', { className: 'bt-work-results', ref: list, 'aria-busy': Boolean(page.loading),
         onScroll: event => { if (rows) rememberScroll(event.currentTarget, initial) } },
@@ -145,6 +161,7 @@ export function WorkBoard({ items, error, execute, renderQuestion, renderDetails
         h('button', { type: 'button', className: 'bt-soft', onClick: onRetry ?? (() => initial.refresh()) }, t('Retry'))) : null,
       !rows && !message ? h('p', { role: 'status', className: 'bt-empty' }, t('Loading…')) : null,
       rows?.length === 0 && !message ? h(EmptyBoard, { criteria, page, position: initial, clear, onOpenMain }) : null,
-      rows?.length ? h(Results, { rows, mode, drafts, position: initial, execute, renderDetails, renderQuestion }) : null),
+      rows?.length ? h(Results, { rows, mode, drafts, position: initial, execute, renderDetails, renderQuestion,
+        graph: page.graph, details: workDetails, instanceId, scopeKey, call, onOpenRole, onRevoked }) : null),
       rows ? h(BoardFooter, { page, position: initial, count: rows.length }) : null))
 }

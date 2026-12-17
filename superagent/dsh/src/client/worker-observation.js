@@ -175,7 +175,7 @@ function matches(data, query, mainId) {
   return run?.generation === data.generation && run.sessionId === data.sessionId && run.current === data.current
 }
 
-function WorkerPage({ card, state, call, revoke, onMain, onWork, target }) {
+function WorkerPage({ card, state, call, revoke, onMain, onWork, target, mainId }) {
   const [section, setSection] = useState('overview')
   const [pages, setPages] = useState([])
   const [data, setData] = useState(null)
@@ -223,7 +223,7 @@ function WorkerPage({ card, state, call, revoke, onMain, onWork, target }) {
       try {
         const next = await call('worker-observation', query, signal)
         if (signal.aborted) return
-        if (!matches(next, query, state.binding.mainId)) throw new Error()
+        if (!matches(next, query, mainId)) throw new Error()
         // Keep the run that was opened, including after a retry has acquired a new binding.
         selection.current = selectedIds(next)
         setData(next.process ? { ...next, process: { ...next.process, after } } : next)
@@ -292,18 +292,20 @@ function WorkerPage({ card, state, call, revoke, onMain, onWork, target }) {
 
 export function WorkerObservation(props) {
   const { state, card, onMain } = props
-  const { binding, connection, conversationId = 'main' } = state
+  const { binding, connection, conversationId: currentConversation = 'main' } = state
+  const conversationId = card.conversationId ?? currentConversation
+  const mainId = conversationId === currentConversation ? binding?.mainId : card.mainId
   const ticketId = card.ticketId ?? card.observation?.ticketId
   const workBriefId = card.workBriefId ?? card.observation?.workBriefId
   const workItemId = card.workItemId ?? card.observation?.workItemId
-  if (!binding?.instanceId || !binding.mainId || !ticketId || card.role !== 'worker'
-    || binding.conversationId && binding.conversationId !== conversationId
+  if (!binding?.instanceId || !binding.mainId || !mainId || !ticketId || card.role !== 'worker'
+    || binding.conversationId && binding.conversationId !== currentConversation
     || connection?.connected && (!connection.capabilities?.includes('read') || connection.instanceId && connection.instanceId !== binding.instanceId)) {
     return h('section', { className: 'bt-main-conversation bt-worker' }, h('p', { role: 'alert' }, t('Worker details are unavailable.')),
       h('button', { type: 'button', className: 'bt-soft', onClick: () => onMain() }, t('Back to Main')))
   }
   const target = { instanceId: binding.instanceId, conversationId, ticketId,
     ...(workBriefId ? { workBriefId } : {}), ...(workItemId ? { workItemId } : {}) }
-  const key = JSON.stringify([target, binding.mainId, state.conversationScope, runtimeConnectionKey(connection)])
-  return h(WorkerPage, { ...props, key, target })
+  const key = JSON.stringify([target, mainId, binding.mainId, state.conversationScope, runtimeConnectionKey(connection)])
+  return h(WorkerPage, { ...props, key, target, mainId })
 }

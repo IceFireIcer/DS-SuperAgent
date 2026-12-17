@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
 import { HealthButton } from './runtime-health.js'
-import { ChatsIcon, DotsIcon, FolderIcon, GaugeIcon, PinIcon, PlugIcon } from './icons.js'
+import { ChatsIcon, DotsIcon, FolderIcon, GaugeIcon, PeopleIcon, PinIcon, PlugIcon } from './icons.js'
 import { t } from './i18n.js'
 
 const pinnedKey = 'ds-superagent-pinned-pages'
@@ -30,6 +30,7 @@ export function WorkbenchNav({ actions, current, title, healthLabel, modalOpen, 
   const menuFirst = useRef(null)
   const primary = [
     { id: 'main', name: t('Conversation'), icon: ChatsIcon, open: actions.openMain },
+    { id: 'collaboration', name: t('Collaboration overview'), icon: PeopleIcon, open: actions.openCollaboration },
     { id: 'work', name: t('Work'), icon: FolderIcon, open: actions.openWork },
   ].filter(page => page.open)
   const extra = [

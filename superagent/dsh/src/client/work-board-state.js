@@ -62,6 +62,11 @@ export function createBoardPosition() {
     try {
       const result = await readPage(context, payload, request.signal)
       if (flight !== request) return
+      const previous = page.getSnapshot()
+      if (previous.items && Number.isSafeInteger(previous.position) && result.position < previous.position) {
+        page.set({ ...previous, loading: false })
+        return
+      }
       const { items, ...metadata } = result
       const after = result.anchor ?? ''
       if (criteria.getSnapshot().after !== after) {
@@ -74,11 +79,7 @@ export function createBoardPosition() {
       publish(items, '')
     } catch (error) {
       if (flight !== request) return
-      if (revoke?.(error) || revoked(error)) {
-        position.reset()
-        publish(null, '')
-        return
-      }
+      if (position.revoke(error, revoke)) return
       const message = error.message || t('Could not refresh Work.')
       page.set(current => ({ ...current, loading: false, error: message }))
       publish(page.getSnapshot().items ?? null, message)
@@ -97,7 +98,7 @@ export function createBoardPosition() {
     const request = new AbortController()
     flight = request
     request.focusItem = focusItem
-    page.set(current => ({ ...current, ...(changed ? { items: null, cursor: null, previous: null, total: null, newer: 0 } : {}),
+    page.set(current => ({ ...current, ...(changed ? { items: null, graph: undefined, cursor: null, previous: null, total: null, newer: 0 } : {}),
       loading: true, error: '' }))
     request.promise = load(context, request, payload)
     return request.promise
@@ -112,6 +113,17 @@ export function createBoardPosition() {
     set focusItem(id) {
       focusItem = id
       if (id) position.change(defaults)
+    },
+    showInList(id) {
+      focusItem = id
+      position.mode.set('list')
+    },
+    revoke(error, notify) {
+      const publish = owner?.publish
+      if (!notify?.(error) && !revoked(error)) return false
+      position.reset()
+      publish?.(null, '')
+      return true
     },
     change(change) {
       position.scrollLeft = position.scrollTop = 0

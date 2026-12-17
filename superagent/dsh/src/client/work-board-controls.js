@@ -13,6 +13,7 @@ const legacyStates = [['running', 'Running'], ['waiting-delivery', 'Waiting for 
 const detailStates = [['stopping', 'Stopping…'], ['stopped', 'Stopped work'], ['paused', 'Paused'], ['blocked', 'Blocked work'],
   ['unknown', 'Work result unknown'], ['unconfirmed', 'Status unconfirmed'], ['rejected', 'Work declined'], ['failed', 'Work failed']]
 const scopes = [['conversation', 'Current conversation'], ['project', 'Current project'], ['all', 'All authorized projects']]
+const views = [['list', 'List'], ['board', 'Board'], ['graph', 'Graph'], ['timeline', 'Parallel timeline']]
 
 export function sourceName(value) {
   if (value === 'main') return roleName(value)
@@ -60,7 +61,7 @@ export function BoardControls({ position, criteria, mode, page, select, switchMo
     h('div', { className: 'bt-board-heading' }, h('h1', null, t('Work')),
       !legacy ? field('Work scope', 'scope', translated(scopes), null, 'bt-board-scope') : null,
       h('div', { className: 'bt-board-modes', role: 'group', 'aria-label': t('Work view') },
-        [['list', 'List'], ['board', 'Board']].map(([id, label]) => h('button', { type: 'button', key: id,
+        views.map(([id, label]) => h('button', { type: 'button', key: id,
           'aria-pressed': id === mode, onClick: () => switchMode(id) }, t(label))))),
     h('div', { className: 'bt-board-filters' },
       h(Search, { position, query: criteria.query }),
