@@ -269,13 +269,17 @@ test('an open observation survives completion and the same Ticket reopens on its
   assert.equal(requests.some(item => item.endpoint === 'work-retry'), false)
 })
 
-test('opening pending decisions focuses the Main question independently of the unread reply', async context => {
-  const row = navigationRow(1, { status: 'waiting', attentionId: 'question', reason: undefined })
-  const work = { brief: { id: row.workBriefId, workItemId: row.workItemId, goal: row.title }, status: 'waiting',
+function pendingWork(row) {
+  return { brief: { id: row.workBriefId, workItemId: row.workItemId, goal: row.title }, status: 'waiting',
     receipt: { status: 'accepted', ticketId: row.ticketId }, control: { ticketId: row.ticketId, workItemId: row.workItemId,
       ticketVersion: 1, permissions: { canAnswer: true },
       assignment: { id: row.assignmentId, generation: row.generation, sessionId: row.sessionId, state: 'ended' },
       attention: { id: row.attentionId, version: 1, status: 'waiting', question: 'Keep this file?', read: false } } }
+}
+
+test('opening pending decisions focuses the Main question independently of the unread reply', async context => {
+  const row = navigationRow(1, { status: 'waiting', attentionId: 'question', reason: undefined })
+  const work = pendingWork(row)
   const { act, click, document, requests } = await mountProduct(context, { responses: {
     history: () => ({ works: [work], messages: [{ id: 'reply', sequence: 1, status: 'completed', role: 'main', text: 'A reply' }] }),
     'work-members': () => members([row, { ...row, attentionId: 'stale' },
@@ -292,6 +296,38 @@ test('opening pending decisions focuses the Main question independently of the u
   assert.equal(main.querySelector('.bt-dot'), null)
   assert.equal(document.querySelector('.bt-main-decisions').textContent, 'Pending decisions · 1')
   assert.equal(requests.some(({ endpoint }) => ['work-answer', 'work-question-read', 'work-stop', 'work-retry'].includes(endpoint)), false)
+})
+
+test('opening pending decisions pages through Main history until the requested question is focused', async context => {
+  const row = navigationRow(1, { status: 'waiting', attentionId: 'question', reason: undefined })
+  const target = pendingWork(row)
+  target.brief.mainMessageId = 'original'
+  const other = pendingWork(navigationRow(11, { status: 'waiting', attentionId: 'other', reason: undefined }))
+  other.brief.mainMessageId = 'unrelated'
+  const pages = new Map([
+    [undefined, { cursor: 301, works: [], messages: [
+      { id: 'latest', sequence: 301, role: 'main', status: 'completed', text: 'Latest reply' }] }],
+    [301, { cursor: 201, works: [other], messages: [
+      { id: 'unrelated', sequence: 201, role: 'user', status: 'completed', text: 'Check another folder' }] }],
+    [201, { cursor: 101, works: [target], messages: [
+      { id: 'original', sequence: 101, role: 'user', status: 'completed', text: 'Review the files' }] }],
+  ])
+  const { act, click, document, requests } = await mountProduct(context, { responses: {
+    history: ({ before }) => pages.get(before),
+    'work-members': () => members([row]),
+    'observe-read': payload => ({ ...readObservation(payload), id: payload.observationId, generation: payload.generation }),
+  } })
+  const earlier = () => requests.filter(({ endpoint, payload }) => endpoint === 'history' && payload.before)
+    .map(({ payload }) => [payload.conversationId, payload.before])
+  assert.equal(document.querySelector('[data-main-question]'), null)
+  await click(roleCard(document, 'worker'))
+  assert.deepEqual(earlier(), [])
+  await click(document.querySelector('.bt-main-decisions'))
+  await waitForRolePoll(act, () => document.activeElement.matches('[data-main-question="question"] .bt-question-header'))
+  assert.deepEqual(earlier(), [['main', 301], ['main', 201]])
+  assert.equal(roleCard(document, 'main').getAttribute('aria-current'), 'page')
+  assert.equal(document.querySelector('.bt-main-decisions').textContent, 'Pending decisions · 1')
+  assert.equal(requests.some(({ endpoint }) => ['send', 'work-answer', 'work-question-read', 'work-stop', 'work-retry'].includes(endpoint)), false)
 })
 
 test('changing Main discards the old activity, cursor, members and pending tool lookup', async context => {

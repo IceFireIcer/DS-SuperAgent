@@ -651,6 +651,19 @@ try {
     args: { _request: {} }, peer: context.connection.browserPeer })
   const nativeDiscovered = await nativeAdoptionList(profileContext)
   const discovered = await adoptionHost.dispatch('main-sessions', { instanceId })
+  const checkDiscoveredSessions = async host => {
+    const { items } = await host.dispatch('main-sessions', { instanceId })
+    // A delegated result can advance the original Main while the adoption checks are running.
+    const latest = items.find(item => item.mainId === binding.mainId)
+    const expected = discovered.items.map(item => {
+      if (item.mainId !== binding.mainId) return item
+      assert.ok(latest?.updatedAt >= item.updatedAt)
+      return { ...item, updatedAt: latest.updatedAt }
+    })
+    expected.sort((a, b) => b.updatedAt - a.updatedAt
+      || (a.conversationId < b.conversationId ? -1 : a.conversationId > b.conversationId ? 1 : 0))
+    assert.deepEqual(items, expected)
+  }
   const adoptedBindings = new Map()
   for (const id of eligibleIds) {
     assert.equal(discovered.items.filter(item => item.sessionId === id).length, 1)
@@ -672,7 +685,7 @@ try {
     await assert.rejects(profileContext.typertGateway.invoke({ namespace: 'session', method: 'prompt', peer: profileContext.connection.browserPeer,
       args: { request: { sessionId: id, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: 'Forbidden input.' }] } } }))
   }
-  assert.deepEqual(await adoptionHost.dispatch('main-sessions', { instanceId }), discovered)
+  await checkDiscoveredSessions(adoptionHost)
   for (const [id, snapshot] of originalSessions) assert.deepEqual(await snapshotSession(profileContext, id), snapshot)
   const restartProfile = async () => {
     await application.ctx.fiber.dispose()
@@ -684,7 +697,7 @@ try {
   const restartedAdoptionHost = application.ctx.superagentProduct
   assert.deepEqual((await nativeAdoptionList(application.ctx)).items.map(item => item.sessionId).sort(),
     nativeDiscovered.items.map(item => item.sessionId).sort())
-  assert.deepEqual(await restartedAdoptionHost.dispatch('main-sessions', { instanceId }), discovered)
+  await checkDiscoveredSessions(restartedAdoptionHost)
   for (const [id, adopted] of adoptedBindings) {
     assert.deepEqual(await restartedAdoptionHost.dispatch('main-session-adopt', { instanceId, sessionId: id }), adopted)
   }

@@ -56,6 +56,7 @@ export async function mountProduct(context, { connection = { connected: false },
     })) })
   const responses = {
     open: () => ({ instanceId: 'fixture', mainId: 'main', mainSessionId: sessionId }),
+    'main-conversations': () => ({ items: [{ conversationId: 'main', mainId: 'main' }] }),
     history: () => ({ mainSessionId: sessionId, messages: [], works: [], health: { state: 'ready' } }),
     settings: () => settings ? settings(snapshot) : snapshot,
     'work-members': () => ({ workers: [] }),

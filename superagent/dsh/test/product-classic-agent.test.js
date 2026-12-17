@@ -9,7 +9,10 @@ const environment = { policy: { defaultTarget: 'local-only' }, environments: [wo
 test('Classic mode returns to the original Main and preserves a new draft even when it repeats the submitted text', async context => {
   const receipt = Promise.withResolvers()
   const works = [{ brief: { id: 'brief', workItemId: 'item', goal: 'Keep working on the note' },
-    receipt: { status: 'accepted', ticketId: 'in-flight-ticket' }, status: 'running' }]
+    receipt: { status: 'accepted', ticketId: 'in-flight-ticket' }, status: 'running',
+    control: { workItemId: 'item', ticketId: 'in-flight-ticket', ticketVersion: 1, permissions: {},
+      assignment: { id: 'in-flight-assignment', sessionId: 'worker-session', generation: 'generation-1', revision: 1, state: 'running' } },
+    progress: { reason: 'worker-running', running: true, verification: 'missing', deliveries: [] } }]
   const messages = []
   const { act, click, document, fill, findButton, key, navigations, requests, slots, window } = await mountProduct(context, {
     native: true,
