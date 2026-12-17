@@ -41,9 +41,10 @@ function WorkItem({ work, onRole, renderItem, renderDetails }) {
   const { brief, receipt, control } = work
   const assignment = currentAssignment(work)
   const phase = workPhase(work)
-  return h('details', { className: 'bt-brief-item', 'data-work-item-id': brief.workItemId,
+  return h('details', { className: 'bt-brief-item', 'data-work-item-id': brief.workItemId ?? brief.id,
     'data-ticket-id': receipt.ticketId, 'data-direction-version': control?.ticketVersion, tabIndex: -1 },
     h('summary', null, h('span', { className: 'bt-brief-goal' }, brief.goal || t('Work item')),
+      control?.ticketVersion ? h('span', null, t('Direction v{version}', { version: control.ticketVersion })) : null,
       h('span', { className: 'bt-brief-phase', role: 'status', 'data-phase': phase }, phaseLabel(phase))),
     h('div', { className: 'bt-brief-body' },
       receipt.reason ? h('p', { className: 'bt-main-error' }, receipt.reason) : null,
@@ -51,7 +52,6 @@ function WorkItem({ work, onRole, renderItem, renderDetails }) {
       receipt.ticketId && !work.progress ? h('p', { className: 'bt-main-status' }, t('This record lacks execution and delivery details.')) : null,
       h('div', { className: 'bt-brief-links' },
         renderDetails?.(work),
-        control?.ticketVersion ? h('span', null, t('Direction v{version}', { version: control.ticketVersion })) : null,
         assignment ? h('button', { type: 'button', className: 'bt-soft', onClick: () => onRole({ role: 'worker',
           id: `worker:${receipt.ticketId}`, workBriefId: brief.id, ticketId: receipt.ticketId, title: brief.goal }) }, t('View in Worker')) : null),
       renderItem(work)))
@@ -158,6 +158,7 @@ export const DELEGATION_CSS = `
 .bt-delegation summary,.bt-message-extra summary{cursor:pointer;min-height:34px;line-height:20px;padding:8px 0;box-sizing:border-box}
 .bt-delegation summary::marker,.bt-message-extra summary::marker{color:var(--bt-ink-2)}.bt-delegation summary:hover{color:var(--bt-accent)}
 .bt-brief-item,.bt-delegation>footer{border-top:1px solid var(--bt-line-2)}
+.bt-brief-item{padding-inline:12px;margin-inline:-12px}
 .bt-brief-item>summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 0;list-style:none}
 .bt-brief-item>summary::-webkit-details-marker{display:none}
 .bt-brief-item>summary:before{content:'';width:6px;height:6px;margin:0 4px;transform:rotate(-45deg);border-right:1.5px solid var(--bt-ink-2);border-bottom:1.5px solid var(--bt-ink-2)}

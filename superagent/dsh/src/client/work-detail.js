@@ -1,28 +1,33 @@
-import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PinIcon, PinMarkIcon } from './icons.js'
 import { CopyText } from './product-chat.js'
 import { hostText, t } from './i18n.js'
 import { workStatusCopy } from './work-feedback.js'
+import { BoardPosition } from './work-board.js'
 import { detailKind, detailTabId } from './work-detail-state.js'
 
 const useSource = source => useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
 
 export function WorkDetailButton({ details, item }) {
   const selection = useSource(details.selection)
+  const selected = useSource(details.selected)
+  const position = useContext(BoardPosition)
   if (!item.workItemId) return null
-  const selected = selection?.target.workItemId === item.workItemId
+  const expanded = selection?.target.workItemId === item.workItemId
   return h('button', { type: 'button', className: 'bt-soft bt-work-open', 'data-open-work': item.workItemId,
-    'aria-label': t('View details for {goal}', { goal: item.goal }), 'aria-expanded': selected,
-    onClick: event => details.open(event.currentTarget, item) },
-  selected && selection.pinned ? h(PinMarkIcon) : null, t('Work details'), h(ChevronRightIcon))
+    'aria-label': t('View details for {goal}', { goal: item.goal }), 'aria-expanded': expanded,
+    'aria-current': selected === item.workItemId ? 'true' : undefined,
+    onClick: event => details.open(event.currentTarget, item, position) },
+  expanded && selection.pinned ? h(PinMarkIcon) : null, t('Work details'), h(ChevronRightIcon))
 }
 
-export function WorkReturn({ details }) {
+export function WorkReturn({ details, messageId }) {
   const entry = useSource(details.origin)
-  if (!entry) return null
-  return h('div', { className: 'bt-work-return' },
-    h('button', { type: 'button', className: 'bt-soft', onClick: details.back }, h(ChevronLeftIcon),
-      t(entry.anchor.route === 'work' ? 'Back to work list' : 'Back to delegation')),
+  if (!entry || messageId && messageId !== entry.messageId) return null
+  const button = h('button', { type: 'button', className: 'bt-soft', onClick: details.back,
+    'data-work-original': messageId }, h(ChevronLeftIcon), t(entry.anchor.route === 'work' ? 'Back to work list' : 'Back to delegation'))
+  if (messageId) return button
+  return h('div', { className: 'bt-work-return' }, button,
     entry.fallback ? h('blockquote', null, entry.fallback) : null)
 }
 
@@ -41,7 +46,8 @@ function WorkFacts({ detail, details }) {
   return h('div', { className: 'bt-detail-body', tabIndex: 0 },
     h('div', { className: 'bt-detail-status' }, workStatusCopy(detail.status), directionVersion
       ? h('span', null, t('Direction v{version}', { version: directionVersion })) : null),
-    h('h2', null, detail.goal),
+    h('h2', null, detail.goal || t('Work item')),
+    detail.intake === 'missing' ? h('p', null, t('Work receipt unavailable.')) : null,
     detail.reason ? h('p', null, hostText(detail.reason)) : null,
     h('dl', null,
       fact('Work brief', detail.briefGoal),
@@ -74,7 +80,7 @@ function WorkDetail({ details, selection, visible = true }) {
     h('button', { type: 'button', 'aria-pressed': pinned, 'aria-label': pin, title: pin, onClick: details.pin }, h(pinned ? PinMarkIcon : PinIcon)),
     h('button', { type: 'button', 'aria-label': t('Close details'), title: t('Close details'), onClick: () => details.close() }, h(CloseIcon))),
   pendingSelection ? h('p', { role: 'status', className: 'bt-detail-note' }, t('Unpin to follow the selected work item.')) : null,
-  error ? h('div', { role: 'alert', className: 'bt-detail-note' }, error,
+  error ? h('div', { role: 'alert', className: 'bt-detail-note' }, t(error),
     h('button', { type: 'button', className: 'bt-soft', onClick: details.read }, t('Retry'))) : null,
   detail ? h(WorkFacts, { key: target.workItemId, detail, details })
     : !error ? h('p', { role: 'status', className: 'bt-detail-note' }, t('Loading…')) : null)
@@ -96,7 +102,10 @@ function DetailColumn({ details, selection }) {
   const [limit, setLimit] = useState(480)
   useLayoutEffect(() => {
     const frame = column.current.parentElement
-    const measure = () => setLimit(window.innerWidth < 1280 || frame.clientWidth < 900 ? 480 : Math.min(480, frame.clientWidth - 600))
+    const measure = () => {
+      const overlay = window.innerWidth < 1280 || frame.clientWidth < 900
+      setLimit(overlay ? 480 : Math.min(480, frame.clientWidth - 600))
+    }
     const observer = window.ResizeObserver && new window.ResizeObserver(measure)
     observer?.observe(frame)
     window.addEventListener('resize', measure)
@@ -104,23 +113,34 @@ function DetailColumn({ details, selection }) {
     return () => { observer?.disconnect(); window.removeEventListener('resize', measure) }
   }, [])
   const size = Math.min(width, limit)
-  const resize = value => setWidth(Math.max(300, Math.min(limit, Math.round(value))))
-  const save = () => {
-    try { localStorage.setItem(widthKey, String(column.current.offsetWidth)) } catch { /* Optional preference. */ }
+  const resize = value => {
+    const next = Math.max(300, Math.min(limit, Math.round(value)))
+    setWidth(next)
+    return next
+  }
+  const save = value => {
+    try { localStorage.setItem(widthKey, String(value)) } catch { /* Optional preference. */ }
   }
   return h('div', { className: 'bt-detail-column', ref: column, style: { '--bt-detail-width': `${size}px` } },
     h('div', { role: 'separator', className: 'bt-detail-resize', 'aria-label': t('Resize work details'), tabIndex: 0,
       'aria-orientation': 'vertical', 'aria-valuenow': size, 'aria-valuemin': 300, 'aria-valuemax': limit,
       onKeyDown: event => {
+        if (event.nativeEvent.isComposing || event.defaultPrevented) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          details.close()
+          return
+        }
         const steps = { ArrowLeft: size + 16, ArrowRight: size - 16, Home: 300, End: limit }
         if (!Object.hasOwn(steps, event.key)) return
         event.preventDefault()
-        resize(steps[event.key])
-      }, onKeyUp: save,
+        save(resize(steps[event.key]))
+      },
       onPointerDown: event => { if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId) },
       onPointerMove: event => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(column.current.getBoundingClientRect().right - event.clientX)
-      }, onLostPointerCapture: save }),
+      }, onLostPointerCapture: () => save(size) }),
     h(WorkDetail, { details, selection }))
 }
 
@@ -134,17 +154,21 @@ export function installWorkDetails(ctx, details) {
   const controller = ctx.get('sidebarRight') ?? ctx.sidebarRight
   const tabs = ctx.get('sidebarRightTabs') ?? ctx.sidebarRightTabs
   if (!controller?.openContent || !tabs?.register) return details.install()
-  const unregister = tabs.register({ id: detailTabId, kind: detailKind, title: () => t('Work details') })
+  const unregister = tabs.register({ id: detailTabId, kind: detailKind, title: () => t('Work details'), keepMounted: true })
   const slot = 'sidebar.right.pane.tab'
   const Body = ({ useTabInfo }) => {
     const { tab } = useTabInfo()
     const selection = useSource(details.selection)
-    useLayoutEffect(() => details.bindTab(tab), [tab])
-    return selection?.native ? h(WorkDetail, { details, selection, visible: tab.visible }) : null
+    const matches = selection?.native && selection.key === tab.navigation?.params?.selection && !tab.signal.aborted
+    useLayoutEffect(() => matches ? details.bindTab(tab) : undefined, [matches, tab])
+    return matches ? h(WorkDetail, { details, selection, visible: tab.visible }) : null
   }
   const remove = ctx.slots.inject(slot, () => ctx.slots.register({ name: slot, key: detailTabId }, Body))
+  const actions = 'conversation.chat.user-actions'
+  const removeOriginal = ctx.slots.inject(actions, () => ctx.slots.register({ name: actions, id: detailTabId },
+    ({ messageId }) => messageId ? h(WorkReturn, { details, messageId }) : null))
   const dispose = details.install(controller)
-  return () => { dispose(); remove(); unregister() }
+  return () => { dispose(); removeOriginal(); remove(); unregister() }
 }
 
 export const WORK_DETAIL_CSS = `
@@ -153,7 +177,7 @@ export const WORK_DETAIL_CSS = `
 .bt-detail-column{position:relative;flex:none;width:min(var(--bt-detail-width),100% - 600px);height:100%;min-width:300px;max-width:480px;box-sizing:border-box;border-inline-start:1px solid var(--bt-line-2);background:var(--bt-main)}
 .bt-detail-resize{position:absolute;left:-5px;top:0;bottom:0;width:10px;touch-action:none;cursor:col-resize;z-index:1}
 .bt-detail-resize:is(:hover,:focus-visible)::after{content:'';display:block;width:2px;height:100%;margin-inline:auto;background:var(--bt-focus)}
-.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;font:14px/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main);overflow-wrap:anywhere;animation:bt-detail-in .2s ease-out}
+.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;width:100%;font:14px/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main);overflow-wrap:anywhere;animation:bt-detail-in .2s ease-out}
 .bt-work-detail>header{display:flex;align-items:center;gap:4px;min-height:48px;flex:none;padding-inline:16px 8px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
 .bt-work-detail h1,.bt-work-detail h2{margin:0;line-height:1.4;font-size:16px;font-weight:600}
 .bt-work-detail h1{flex:1;outline:none}.bt-work-detail h2{margin-block:8px 16px;white-space:pre-wrap}
@@ -169,11 +193,11 @@ export const WORK_DETAIL_CSS = `
 .bt-detail-body summary{cursor:pointer;font-size:13px;color:var(--bt-ink-2);padding-block:8px}
 .bt-detail-body pre{white-space:pre-wrap;font-size:12px}.bt-detail-body .bt-detail-original{margin-top:12px}
 .bt-work-return{flex:none;padding:4px 16px;background:var(--bt-sidebar)}.bt-work-return blockquote{white-space:pre-wrap;overflow-wrap:anywhere;max-height:20vh;overflow:auto;margin:8px}
-.bt-work-open,.bt-detail-original,.bt-work-return button{display:inline-flex;align-items:center;justify-self:start;gap:4px;min-height:34px}
-.bt-work-detail :is(button,summary,.bt-detail-body):focus-visible,.bt-work-open:focus-visible,.bt-work-return button:focus-visible,[data-main-message-id]:focus{outline:2px solid var(--bt-focus);outline-offset:-2px}
+.bt-work-open,.bt-detail-original,.bt-work-return button,[data-work-original]{display:inline-flex;align-items:center;justify-self:start;gap:4px;min-height:34px;height:auto;max-width:100%;white-space:normal}
+.bt-work-detail :is(button,summary,.bt-detail-body):focus-visible,.bt-work-open:focus-visible,.bt-work-return button:focus-visible,.bt-main-history [data-main-message-id]:focus,[data-work-original]:focus{outline:2px solid var(--bt-focus);outline-offset:-2px}
 @container bt-detail-frame (width < 900px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
 @media(max-width:1279.98px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
-@keyframes bt-detail-in{from{opacity:0;transform:translateX(8px)}}
+@keyframes bt-detail-in{from{opacity:0}}
 body[data-bt-motion=quiet] .bt-work-detail{animation:none}
 @media(prefers-reduced-motion:reduce){.bt-work-detail{animation:none}}
 `

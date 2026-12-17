@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
 import { createSource } from './sources.js'
 import { workStatusCopy } from './work-feedback.js'
@@ -46,25 +46,30 @@ function StopWork({ item, execute }) {
     error ? h('span', { className: 'bt-main-error', role: 'alert' }, error) : null)
 }
 
+export const BoardPosition = createContext(null)
+
 export function createBoardPosition() {
-  return { drafts: createSource({}), requests: new Map(), filter: '', sort: 'recent', scrollTop: 0 }
+  const criteria = createSource({ filter: '', sort: 'recent' })
+  return { drafts: createSource({}), requests: new Map(), criteria, scrollTop: 0,
+    get filter() { return criteria.getSnapshot().filter },
+    set filter(filter) { criteria.set(current => ({ ...current, filter })) },
+    get sort() { return criteria.getSnapshot().sort },
+    set sort(sort) { criteria.set(current => ({ ...current, sort })) } }
 }
 
 const deliveryDetails = { dropped: 'Delivery failed', unknown: 'Delivery needs reconciliation' }
 
 export function WorkBoard({ items, error, execute, renderQuestion, renderDetails, position, onRetry }) {
   const [initial] = useState(() => position ?? createBoardPosition())
-  const { requests, drafts: notes } = initial
+  const { requests, drafts: notes, criteria } = initial
   const drafts = useSyncExternalStore(notes.subscribe, notes.getSnapshot, notes.getSnapshot)
-  const [filter, setFilter] = useState(initial.filter)
-  const [sort, setSort] = useState(initial.sort)
+  const { filter, sort } = useSyncExternalStore(criteria.subscribe, criteria.getSnapshot, criteria.getSnapshot)
   const list = useRef(null)
   const select = useRef(null)
   const setDraft = (id, change) => notes.set(current => ({ ...current, [id]: { ...current[id], ...change } }))
   const changeFilter = value => {
     initial.filter = value
     initial.scrollTop = list.current.scrollTop = 0
-    setFilter(value)
     select.current.focus({ preventScroll: true })
   }
   useLayoutEffect(() => {
@@ -114,7 +119,6 @@ export function WorkBoard({ items, error, execute, renderQuestion, renderDetails
         onChange: event => {
           initial.sort = event.target.value
           initial.scrollTop = list.current.scrollTop = 0
-          setSort(initial.sort)
         } }, h('option', { value: 'recent' }, t('Newest first')), h('option', { value: 'oldest' }, t('Oldest first')))),
     h('div', { className: 'bt-work-results', ref: list, onScroll: event => { initial.scrollTop = event.currentTarget.scrollTop } },
       error ? h('div', { role: 'alert', className: 'bt-main-error' }, error,
@@ -131,8 +135,10 @@ export function WorkBoard({ items, error, execute, renderQuestion, renderDetails
           return h('article', { key: item.id, className: 'bt-work-board-item', tabIndex: -1, 'data-ticket-id': item.ticketId,
             'data-work-item-id': item.id, 'data-direction-version': item.directionVersion },
             h('h3', null, item.goal), h('p', { role: 'status' }, workStatusCopy(item.status ?? item.detail)),
+            item.directionVersion ? h('p', null, t('Direction v{version}', { version: item.directionVersion })) : null,
             deliveryDetail ? h('p', null, t(deliveryDetail)) : null,
-            item.summary ? h('p', null, item.summary) : null, renderDetails?.(item), renderQuestion?.(item),
+            item.summary ? h('p', null, item.summary) : null,
+            renderDetails ? h(BoardPosition.Provider, { value: initial }, renderDetails(item)) : null, renderQuestion?.(item),
             item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null,
             execute && item.ticketId && state !== 'stopped' ? h('div', { className: 'bt-work-actions' },
               item.stop ? h(StopWork, { item, execute }) : null,
@@ -156,7 +162,7 @@ export const WORK_BOARD_CSS = `
 .bt-work-toolbar{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:16px var(--bt-board-gutter);flex:none}
 .bt-work-toolbar h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0 auto 0 0}
 .bt-work-toolbar .bt-select{width:auto;min-width:0;max-width:100%;font-size:var(--bt-font-body);padding-right:8px}
-.bt-work-board-item:has(.bt-work-open[aria-expanded=true]),.bt-brief-item:has(.bt-work-open[aria-expanded=true]){background:var(--bt-active);box-shadow:inset 3px 0 var(--bt-accent);padding-inline:12px}
+.bt-work-board-item:has(.bt-work-open[aria-current=true]),.bt-brief-item:has(.bt-work-open[aria-current=true]){background:var(--bt-active);box-shadow:inset 3px 0 var(--bt-accent)}
 .bt-work-results{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scroll-padding-block:12px;padding:0 var(--bt-board-gutter) max(32px,env(safe-area-inset-bottom,0px))}
 .bt-work-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding-block:12vh;text-align:center;color:var(--bt-ink-2)}
 .bt-work-empty p{margin:0}
@@ -164,7 +170,7 @@ export const WORK_BOARD_CSS = `
 .bt-work-group h2,.bt-work-board-item h3{margin:0;font-size:var(--bt-font-body);font-weight:600}
 .bt-work-group h2{display:flex;align-items:center;gap:8px;font-size:var(--bt-font-large);padding-bottom:8px;border-bottom:1px solid var(--bt-line-2)}
 .bt-work-group h2 span{color:var(--bt-ink-2);font-size:var(--bt-font-body);font-variant-numeric:tabular-nums}
-.bt-work-board-item{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:16px 0;overflow-wrap:anywhere}
+.bt-work-board-item{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:16px 12px;overflow-wrap:anywhere}
 .bt-work-board-item+.bt-work-board-item{border-top:1px solid var(--bt-line)}
 .bt-work-board-item p,.bt-work-board-item ul{margin:0;color:var(--bt-ink-2)}
 .bt-work-board-item p[role=status]{font-size:var(--bt-font-small);font-weight:500;color:var(--bt-accent-text)}
