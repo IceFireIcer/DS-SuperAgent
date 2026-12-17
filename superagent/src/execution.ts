@@ -43,7 +43,7 @@ import { assertHostTakeoverSettled, hostTakeoverKey, isHostTakeoverPending, load
   type HostTakeoverTicket } from './host-takeover.js'
 import { assertReferenceShape, type EnvironmentAssetReference } from './environment-assets.js'
 import { normalizePathGrants, assertPathGrantIn, bindPathGrantsIn } from './path-grants.js'
-import { clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
+import { assertExpectedPairingIn, clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
   type WorkRouterHandoff, type WorkRouterSessionState } from './work-delegation.js'
 import { readMainSessionReply } from './main-conversation.js'
 import type { MainSourceHandoff } from './main-source.js'
@@ -96,8 +96,18 @@ export interface Assignment {
   sessionEndSeq?: number
   runtimeToken?: string
   environment?: EnvironmentLocation
+  expectedPairedAt?: number
+  environmentHandoffId?: string
   recovery?: { reason: 'HOST_REPLACED'; previousAssignmentId: string; takeoverId: string }
 }
+
+function retainedEnvironment(assignment: Assignment | undefined) {
+  if (!assignment?.environment) return {}
+  return { environment: structuredClone(assignment.environment),
+    ...(assignment.expectedPairedAt === undefined ? {} : { expectedPairedAt: assignment.expectedPairedAt }),
+    ...(assignment.environmentHandoffId ? { environmentHandoffId: assignment.environmentHandoffId } : {}) }
+}
+
 export interface EnvironmentHandoffRequest {
   ticketId: string
   source: EnvironmentLocation
@@ -241,6 +251,7 @@ export interface RetryDecision {
   assignmentId: string
   sessionId: string
   environment?: EnvironmentLocation
+  expectedPairedAt?: number
   reason: 'RETRY_REQUESTED'
   requestedBy: string
   requestReason: string
@@ -543,6 +554,9 @@ export class Execution {
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       const trigger = await this.trigger(transaction, ticketId)
       if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
+      if (ticket?.state === 'open' && !ticket.constraint && trigger.source.sourceInstanceId === this.sourceEvents.sourceInstanceId) {
+        await assertExpectedPairingIn(transaction, this.workspaces, trigger, assignment)
+      }
       return { ticket, assignment, trigger }
     })
     if (!initial.ticket || initial.ticket.state !== 'open' || initial.ticket.constraint) {
@@ -574,14 +588,20 @@ export class Execution {
       if (mode === 'dispatch' && !await this.needsDispatch(transaction, ticketId, existing)) {
         return { assignmentId: existing?.id, selection, reason: 'The original dispatch is no longer pending.' }
       }
+      const trigger = await this.trigger(transaction, ticketId)
+      await assertExpectedPairingIn(transaction, this.workspaces, trigger, existing)
       if (existing?.environment) return { assignmentId: existing.id, selection }
       if (existing && existing.state !== 'pending') {
         throw new CoreError('ENVIRONMENT_BOUND', 'The active Assignment has no replaceable Environment binding.')
       }
-      const trigger = await this.trigger(transaction, ticketId)
       if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
       if (trigger.source.actorId !== initial.trigger.source.actorId) {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original actor changed before the Environment was fixed.')
+      }
+      if (trigger.environmentId !== initial.trigger.environmentId || trigger.expectedPairedAt !== initial.trigger.expectedPairedAt
+        || trigger.expectedPairedAt !== undefined && selection.status === 'selected'
+          && (selection.selected?.id !== trigger.environmentId || selection.selected?.kind !== 'remote')) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'The selected device changed while its availability was being checked.')
       }
       await saveExecutionSelection(transaction, selection)
       const excluded = selection.candidates.filter(candidate => !candidate.eligible)
@@ -599,6 +619,7 @@ export class Execution {
       }
       const assignment: Assignment = { ...existing, id: existing?.id ?? randomUUID(), generation: randomUUID(), ticketId,
         sessionId: existing?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', createdAt: existing?.createdAt ?? Date.now(),
+        ...(trigger.expectedPairedAt === undefined ? {} : { expectedPairedAt: trigger.expectedPairedAt }),
         runtimeToken: this.runtimeToken, ...(selection.selected ? { environment: structuredClone(selection.selected) } : {}) }
       await this.saveAssignment(transaction, assignment)
       await recordWorkCheckpoint(transaction, { ticketId, stage: 'plan', assignmentId: assignment.id,
@@ -792,8 +813,9 @@ export class Execution {
           message: 'The source or target authorization changed during the handoff.' } }
       }
       const ended: Assignment = { ...current, state: 'ended' }
-      const next: Assignment = { ...current, id: randomUUID(), generation: randomUUID(), state: 'pending',
-        createdAt: Date.now(), runtimeToken: this.runtimeToken, environment: structuredClone(record.target) }
+      const { expectedPairedAt: _sourcePairing, ...previous } = current
+      const next: Assignment = { ...previous, id: randomUUID(), generation: randomUUID(), state: 'pending',
+        createdAt: Date.now(), runtimeToken: this.runtimeToken, environment: structuredClone(record.target), environmentHandoffId: record.id }
       await this.saveAssignment(transaction, ended)
       await this.saveAssignment(transaction, next)
       await this.slots?.release(transaction, { ticketId: request.ticketId, assignmentId: current.id })
@@ -944,6 +966,7 @@ export class Execution {
       source: trigger.source, threadId: trigger.threadId ?? null, author: event ? [event.authorKind, event.authorId] : null,
       handoff: brief?.sourceHandoffId ?? trigger.deliveryOrigin?.sourceEventId ?? null,
       environmentId: trigger.environmentId ?? null, target: trigger.target ?? null, capabilities: trigger.capabilities ?? [],
+      ...(trigger.expectedPairedAt === undefined ? {} : { expectedPairedAt: trigger.expectedPairedAt }),
       pathGrants: trigger.pathGrants ?? [], pathGrantVersion: trigger.pathGrantVersion ?? null,
     })
   }
@@ -1339,6 +1362,7 @@ export class Execution {
         const environment = this.environments.find(candidate => candidate.config.id === trigger.environmentId)
         if (trigger.environmentId && !environment) throw new CoreError('ENVIRONMENT_DENIED', 'The accepted request has no authorized local Environment binding.')
         assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: `worker-${randomUUID()}`, state: 'pending', createdAt: Date.now(), runtimeToken: this.runtimeToken,
+          ...(trigger.expectedPairedAt === undefined ? {} : { expectedPairedAt: trigger.expectedPairedAt }),
           ...(environment ? { environment: environmentLocation(environment) } : {}) }
         await this.saveAssignment(transaction, assignment)
       } else if (assignment.state === 'ended' && assignment.runtimeToken !== this.runtimeToken) {
@@ -1349,9 +1373,10 @@ export class Execution {
         if (previousReport?.assignmentId === assignment.id) await transaction.remove('report', ticketId)
         assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: assignment.sessionId, state: 'pending',
           createdAt: Date.now(), runtimeToken: this.runtimeToken,
-          ...(assignment.environment ? { environment: structuredClone(assignment.environment) } : {}) }
+          ...retainedEnvironment(assignment) }
         await this.saveAssignment(transaction, assignment)
       }
+      await assertExpectedPairingIn(transaction, this.workspaces, trigger, assignment)
       const automatic = trigger.proactive || scheduled || trigger.source.kind === 'schedule' || trigger.deliveryOrigin?.source.kind === 'schedule'
         || jobId || subagentId
       const backgroundTask = (current: Assignment): BackgroundTask | undefined => automatic && this.background ? {
@@ -1493,7 +1518,9 @@ export class Execution {
     const toolFacts: ToolFact[] = []
     const artifacts: Artifact[] = []
     let proactiveWrittenBytes = 0
+    const hasLocationScope = trigger.workspace || trigger.expectedPairedAt !== undefined
     const checkWorkspace = async (tx: AsyncTx) => {
+      await assertExpectedPairingIn(tx, this.workspaces, trigger, assignment)
       if (!trigger.workspace) return
       if (!this.workspaces || !environment || !sameEnvironment(trigger.workspace.environment, environment)) {
         throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original project and device before continuing this work.')
@@ -1501,7 +1528,7 @@ export class Execution {
       await this.workspaces.assertCurrentIn(tx, trigger.workspace)
     }
     const checkScope = async () => {
-      if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
+      if (hasLocationScope) await this.storage.transaction(this.instanceId, checkWorkspace)
       if (library?.statuses.length) {
         await library.revalidate()
         await library.recordLoaded()
@@ -1517,7 +1544,7 @@ export class Execution {
     let bound: PreparedEnvironment | undefined
     if (environment) {
       try {
-        if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
+        if (hasLocationScope) await this.storage.transaction(this.instanceId, checkWorkspace)
         if (!sameEnvironment(assignment.environment, environment)) throw new CoreError('ENVIRONMENT_CHANGED', 'The original Assignment device or working directory must be retained for setup retry.')
         if (assignment.environment) await this.verifyEnvironmentLocation(assignment.environment, environment, trigger.source.actorId)
         const pathGrants = trigger.pathGrants?.length
@@ -2217,7 +2244,7 @@ export class Execution {
         ...(library ? { lifecycle: library.lifecycle } : {}),
         checkpoint: { facts: { originalGoal: trigger.text, latestRequirement: input?.text ?? trigger.text,
           permissions: [trigger.target ?? 'local-only', ...allowed], ...(job ? { dependencies: [job.id] } : {}) } },
-        ...(library?.statuses.length || trigger.workspace ? { revalidate: checkScope } : {}),
+        ...(library?.statuses.length || hasLocationScope ? { revalidate: checkScope } : {}),
         ...(cause === 'launch' ? { onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => currentGranted(tx)) } } : {}),
         ...(turnMessageId === undefined ? {} : { messageId: turnMessageId }),
         ...(input && turnMessageId !== undefined ? { onMessagePersisted: async (seq: number) => {
@@ -3426,7 +3453,7 @@ export class Execution {
     return { id: randomUUID(), generation: randomUUID(), ticketId: previous.ticketId, sessionId: previous.sessionId,
       state, createdAt: Date.now(), runtimeToken: this.runtimeToken,
       recovery: { reason: 'HOST_REPLACED', previousAssignmentId: previous.id, takeoverId },
-      ...(previous.environment ? { environment: structuredClone(previous.environment) } : {}) }
+      ...retainedEnvironment(previous) }
   }
 
   private async markTakeoverBlocked(ticketId: string, intent: Work['intent'] | undefined) {
@@ -3897,7 +3924,7 @@ export class Execution {
       if (previous && previousReport?.assignmentId === previous.id) await transaction.remove('report', command.ticketId)
       const assignment: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId: command.ticketId, createdAt: Date.now(),
         sessionId: previous?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', runtimeToken: this.runtimeToken,
-        ...(previous?.environment ? { environment: structuredClone(previous.environment) } : {}) }
+        ...retainedEnvironment(previous) }
       await this.saveAssignment(transaction, assignment)
       const { constraint: _constraint, ...openTicket } = ticket
       await transaction.replace('ticket', command.ticketId, { ...openTicket, state: 'open' })
@@ -3987,7 +4014,7 @@ export class Execution {
       }
       const assignment: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId: command.ticketId, createdAt: Date.now(),
         sessionId: previous?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', runtimeToken: this.runtimeToken,
-        ...(previous?.environment ? { environment: structuredClone(previous.environment) } : {}) }
+        ...retainedEnvironment(previous) }
       const { constraint: _constraint, ...openTicket } = ticket
       await transaction.replace('ticket', command.ticketId, { ...openTicket, state: 'open' })
       await this.saveAssignment(transaction, assignment)
@@ -3995,7 +4022,7 @@ export class Execution {
       await transaction.replace('intent', command.ticketId, { ...intent, state: 'pending', reason: 'recovery-pending' })
       const retry: RetryDecision = { id: `${JSON.stringify(['retry-decision', command.ticketId])}:${commandKey}`, instanceId: this.instanceId,
         ticketId: command.ticketId, ...(previous ? { previousAssignmentId: previous.id, previousGeneration: previous.generation } : {}),
-        assignmentId: assignment.id, sessionId: assignment.sessionId, ...(assignment.environment ? { environment: assignment.environment } : {}),
+        assignmentId: assignment.id, sessionId: assignment.sessionId, ...retainedEnvironment(assignment),
         reason: 'RETRY_REQUESTED', requestedBy: command.actorId, requestReason: command.reason, createdAt: Date.now(),
         checks: ['Inspect the retained Session and working directory before changing files.',
           'Compare version-control state with the last recorded result; do not revert unrelated user changes.',
@@ -4013,6 +4040,9 @@ export class Execution {
 
   private async requireCurrentAuthorization(transaction: AsyncTx, ticketId: string, actorId: string, action: string) {
     const trigger = await this.trigger(transaction, ticketId)
+    if (trigger.expectedPairedAt !== undefined) {
+      await assertExpectedPairingIn(transaction, this.workspaces, trigger, await transaction.get<Assignment>('assignment', ticketId))
+    }
     if (trigger.proactive) {
       if (!this.proactiveGuard) throw new CoreError('PROACTIVE_REVOKED', 'The proactive work guard is unavailable.')
       await this.proactiveGuard(transaction, ticketId, trigger.proactive.runId)
@@ -4054,7 +4084,7 @@ export class Execution {
       const jobIds = await this.endAssignmentJobs(transaction, ticketId, assignment.id)
       const subagentIds = await this.endAssignmentSubagents(transaction, ticketId, assignment.id)
       const next: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: newSessionId, state: 'pending',
-        createdAt: Date.now(), runtimeToken: this.runtimeToken, ...(assignment.environment ? { environment: structuredClone(assignment.environment) } : {}) }
+        createdAt: Date.now(), runtimeToken: this.runtimeToken, ...retainedEnvironment(assignment) }
       await this.saveAssignment(transaction, next)
       const report = await transaction.get<ReadyReport>('report', ticketId)
       const attention = await this.attentions.current(transaction, ticketId)
@@ -4127,6 +4157,7 @@ export class Execution {
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       const setup = await transaction.get<SetupState>('setup', ticketId)
       if (!assignment?.environment || setup?.state !== 'failed' || setup.assignmentId !== assignment.id) throw new CoreError('SETUP_NOT_RETRYABLE', 'Only failed setup on the original Assignment may be retried.')
+      await assertExpectedPairingIn(transaction, this.workspaces, trigger, assignment)
       const environment = this.environments.find(candidate => candidate.config.id === assignment.environment!.id)
       if (!environment || !sameEnvironment(assignment.environment, environment)) throw new CoreError('ENVIRONMENT_CHANGED', 'The original Environment must remain configured with the same device and directory.')
       environment.authorize({ instanceId: this.instanceId, actorId })

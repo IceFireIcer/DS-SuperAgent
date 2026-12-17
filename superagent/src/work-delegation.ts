@@ -1,4 +1,4 @@
-import type { WorkspaceSnapshot } from './product-workspaces.js'
+import type { ProductWorkspaces, WorkspaceSnapshot } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
@@ -19,14 +19,28 @@ import { assertReferenceShape, type EnvironmentAssetReference } from './environm
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { resolveProductAttachments } from './product-attachments.js'
 import type { ExecutionTarget } from './execution-target.js'
-import type { EnvironmentKind } from './environment.js'
-import type { EnvironmentLocation } from './environment.js'
+import type { EnvironmentKind, EnvironmentLocation } from './environment.js'
 import type { HandoffBlocker, VisibleEnvironmentHandoffView } from './environment-handoff.js'
 import type { HandoffCopyView } from './work-copy.js'
 import type { ExecutionSelectionView } from './execution-target.js'
 import { validateRequiredCapabilities, type CapabilityId } from './capability-locations.js'
 import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
+
+export async function assertExpectedPairingIn(tx: AsyncTx, workspaces: Pick<ProductWorkspaces, 'assertPairingIn'> | undefined,
+  { environmentId, expectedPairedAt }: Pick<MainWorkBrief, 'environmentId' | 'expectedPairedAt'>, assignment?: Assignment) {
+  // Only an explicit handoff supersedes the original target, including for later generations.
+  if (assignment?.environmentHandoffId) return
+  if (expectedPairedAt === undefined && assignment?.expectedPairedAt === undefined) return
+  if (assignment?.expectedPairedAt !== undefined && assignment.expectedPairedAt !== expectedPairedAt
+    || assignment?.environment && (assignment.environment.kind !== 'remote' || assignment.environment.id !== environmentId)) {
+    throw new CoreError('ENVIRONMENT_CHANGED', 'The Assignment no longer matches the selected remote device.')
+  }
+  if (!workspaces || !environmentId || expectedPairedAt === undefined || !Number.isSafeInteger(expectedPairedAt) || expectedPairedAt < 0) {
+    throw new CoreError('ENVIRONMENT_DENIED', 'Remote device verification is unavailable.')
+  }
+  await workspaces.assertPairingIn(tx, environmentId, expectedPairedAt)
+}
 
 export interface MainWorkIntent {
   goal: string
@@ -63,6 +77,7 @@ export interface MainWorkBrief {
   evidence: { kind: 'main-message'; id: string }
   workspace?: WorkspaceSnapshot
   environmentId?: string
+  expectedPairedAt?: number
   pathGrants?: PathGrant[]
   target: ExecutionTarget
   capabilities?: CapabilityId[]
@@ -163,6 +178,7 @@ export interface MainWorkCardBrief extends MainWorkIntent {
   configurationRevision?: number
   workspace?: WorkspaceSnapshot
   environmentId?: string
+  expectedPairedAt?: number
   pathGrants?: PathGrant[]
   target: ExecutionTarget
   capabilities?: CapabilityId[]
@@ -235,6 +251,7 @@ export interface MainWorkRequest {
   configurationRevision: number
   workspace?: WorkspaceSnapshot
   environmentId?: string
+  expectedPairedAt?: number
   pathGrants?: PathGrant[]
   target?: ExecutionTarget
   capabilities?: CapabilityId[]
@@ -496,6 +513,7 @@ export interface WorkDelegationOptions {
   defaultEnvironmentId?: (transaction: AsyncTx) => Promise<string | undefined>
   environmentRoot?: (environmentId: string) => string | undefined
   environmentKind?: (environmentId: string) => EnvironmentKind | undefined
+  workspaces?: () => ProductWorkspaces | undefined
   now?: () => number
   createTicket(brief: MainWorkBrief, item: MainWorkItem, binding?: WorkRouterBinding): Promise<{ ticketId: string }>
   readTicket(ticketId: string): Promise<MainWorkTicketSnapshot>
@@ -941,7 +959,7 @@ export class WorkDelegation {
 
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
-      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'pathGrants', 'target', 'capabilities',
+      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'expectedPairedAt', 'pathGrants', 'target', 'capabilities',
       'resources', 'images', 'attachments', 'attachmentClientId'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A Main delegation accepts only its source and independent work items.')
     }
@@ -951,6 +969,11 @@ export class WorkDelegation {
     identifier(request.commandId, 'commandId'); identifier(request.mainId, 'mainId'); identifier(request.mainSessionId, 'mainSessionId')
     identifier(request.routerSessionId, 'routerSessionId'); identifier(request.mainMessageId, 'mainMessageId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
+    const { expectedPairedAt } = request
+    if (expectedPairedAt !== undefined && (!Number.isSafeInteger(expectedPairedAt) || expectedPairedAt < 0
+      || !request.environmentId || request.target !== 'remote-only')) {
+      throw new CoreError('INVALID_INPUT', 'A pairing time requires an explicit remote Environment and a nonnegative integer.')
+    }
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A delegation target is local-only, remote-only or auto.')
     }
@@ -1069,7 +1092,8 @@ export class WorkDelegation {
         request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, requestedItems,
         environmentId ?? null, target, capabilities, request.configurationRevision, request.sourceHandoffId ?? null, resources ?? [], images ?? [],
         ...(attachments ? [attachments] : []), ...(request.attachmentClientId ? [request.attachmentClientId] : []),
-        ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : [])]
+        ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : []),
+        ...(expectedPairedAt !== undefined ? [{ expectedPairedAt }] : [])]
       const fingerprint = createHash('sha256').update(canonicalJson(['main-work-brief-v3', ...briefInput])).digest('hex')
       if (existing) {
         if (existing.fingerprint !== fingerprint) {
@@ -1084,7 +1108,8 @@ export class WorkDelegation {
             request.mainId, request.mainSessionId, request.routerSessionId, request.mainMessageId,
             originalUserText.trim(), formerItems, environmentId, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
-          if (request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
+          if (expectedPairedAt !== undefined || oldBrief?.expectedPairedAt !== undefined
+            || request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
             throw new CoreError('IDENTITY_CONFLICT', 'This Main delegation identity was already used for different work.')
@@ -1094,6 +1119,7 @@ export class WorkDelegation {
         if (!brief) throw new CoreError('INCOMPLETE_STATE', 'The accepted WorkBrief is missing.')
         return brief
       }
+      await assertExpectedPairingIn(transaction, this.options.workspaces?.(), request)
       const id = randomUUID()
       if (request.sourceHandoffId) {
         if (!sourceHandoff || sourceHandoff.instanceId !== this.options.instanceId || sourceHandoff.mainId !== request.mainId
@@ -1131,6 +1157,7 @@ export class WorkDelegation {
         goal, constraints, acceptanceCriteria, requestedItems, sourceEventId: `main-work-source:${id}`,
         evidence: { kind: 'main-message', id: request.mainMessageId }, target, ...(capabilities.length ? { capabilities } : {}),
         ...(request.workspace ? { workspace: structuredClone(request.workspace) } : {}),
+        ...(expectedPairedAt !== undefined ? { expectedPairedAt } : {}),
         ...(environmentId ? { environmentId } : {}), ...(pathGrants?.length ? { pathGrants } : {}),
         configurationRevision: request.configurationRevision, ...(sourceHandoff ? { sourceHandoffId: sourceHandoff.id } : {}), createdAt: this.now() }
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, status: 'routing',
@@ -2070,6 +2097,10 @@ export class WorkDelegation {
       if (!record) throw new CoreError('INCOMPLETE_STATE', 'The accepted Main follow-up is missing.')
       return this.followUpView(transaction, record)
     }
+    if (brief.expectedPairedAt !== undefined) {
+      const assignment = await transaction.get<Assignment>('assignment', ticketId)
+      await assertExpectedPairingIn(transaction, this.options.workspaces?.(), brief, assignment)
+    }
     const followUpId = randomUUID()
     const attachment = await this.options.applyFollowUp(transaction, {
       ticketId, followUpId, text, authorId: this.options.source.actorId, reason, ...(pathGrants ? { pathGrants } : {}),
@@ -2310,6 +2341,7 @@ export class WorkDelegation {
       ...(brief.capabilities ? { capabilities: [...brief.capabilities] } : {}),
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants) } : {}),
       ...(brief.environmentId ? { environmentId: brief.environmentId } : {}),
+      ...(brief.expectedPairedAt !== undefined ? { expectedPairedAt: brief.expectedPairedAt } : {}),
       ...(brief.workspace ? { workspace: structuredClone(brief.workspace), directory: brief.workspace.directory }
         : brief.environmentId && this.options.environmentRoot?.(brief.environmentId)
         ? { directory: this.options.environmentRoot(brief.environmentId)! } : {}),

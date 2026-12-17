@@ -845,7 +845,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
-                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor']
                   : endpoint === 'session-main-send' ? ['instanceId', 'sessionId', 'commandId', 'text', 'nativeRequestId', 'environmentId', 'attachments', 'mode']
                     : endpoint === 'session-main-stop' ? ['instanceId', 'sessionId']
                   : endpoint === 'execution-options' ? ['instanceId']
@@ -1853,6 +1853,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           const input = { instanceId,
             ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), commandId, text: payload.text as string,
             ...(payload.environmentId === undefined ? {} : { environmentId: payload.environmentId as string }),
+            ...(payload.expectedPairedAt === undefined ? {} : { expectedPairedAt: payload.expectedPairedAt as number }),
             ...(payload.workspaceId === undefined ? {} : { workspaceId: payload.workspaceId as string }),
             ...(payload.projectId === undefined ? {} : { projectId: payload.projectId as string }),
             ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),

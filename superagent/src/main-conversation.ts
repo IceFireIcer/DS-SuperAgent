@@ -78,6 +78,7 @@ interface MainCommand {
   text?: string
   inputDigest?: string
   environmentId?: string | null
+  expectedPairedAt?: number
   workspace?: WorkspaceSnapshot
   target?: ExecutionTarget
   content?: AdmittedPromptContentPart[]
@@ -153,7 +154,7 @@ export interface MainHealth {
 }
 export interface MainAddress { instanceId: string; conversationId?: string }
 export interface MainInputAddress extends MainAddress { commandId: string; clientId?: string }
-export interface MainSend extends MainInputAddress { workspaceId?: string; projectId?: string; text: string; environmentId?: string; target?: ExecutionTarget;
+export interface MainSend extends MainInputAddress { workspaceId?: string; projectId?: string; text: string; environmentId?: string; expectedPairedAt?: number; target?: ExecutionTarget;
   attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
@@ -430,7 +431,8 @@ export class MainConversation {
     private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>,
     private readonly conversationId = 'main',
     private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>,
-    private readonly resolveWorkspace?: (tx: AsyncTx, selection: WorkspaceSelection) => Promise<WorkspaceSnapshot>) {
+    private readonly resolveWorkspace?: (tx: AsyncTx, selection: WorkspaceSelection) => Promise<WorkspaceSnapshot>,
+    private readonly assertPairing?: (tx: AsyncTx, environmentId: string, expectedPairedAt: number) => Promise<void>) {
     this.storage = conversationId === 'main' ? baseStorage : scopedMainStorage(baseStorage, conversationId)
   }
 
@@ -439,7 +441,7 @@ export class MainConversation {
     if (conversationId === this.conversationId) return this
     return new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
       this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId,
-      this.allocateSessionId, this.resolveWorkspace)
+      this.allocateSessionId, this.resolveWorkspace, this.assertPairing)
   }
 
   private authorize(request: MainAddress) {
@@ -1021,6 +1023,11 @@ export class MainConversation {
     const key = this.inputKey(request)
     if (request.nativeRequestId !== undefined) identifier(request.nativeRequestId, 'nativeRequestId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
+    const { expectedPairedAt } = request
+    if (expectedPairedAt !== undefined && (!Number.isSafeInteger(expectedPairedAt) || expectedPairedAt < 0
+      || !request.environmentId || request.target !== 'remote-only')) {
+      throw new CoreError('INVALID_INPUT', 'A pairing date requires a specific remote device.')
+    }
     if (request.workspaceId !== undefined || request.projectId !== undefined) {
       identifier(request.workspaceId, 'workspaceId')
       if (request.projectId !== undefined) identifier(request.projectId, 'projectId')
@@ -1044,6 +1051,7 @@ export class MainConversation {
       ...(request.clientId === undefined ? [] : [request.clientId]),
       ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
       ...(request.workspaceId ? [{ workspaceId: request.workspaceId, projectId: request.projectId ?? null }] : []),
+      ...(expectedPairedAt === undefined ? [] : [{ expectedPairedAt }]),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
     return commandTransaction(this.storage, this.instanceId, async tx => {
       await authorize?.(tx)
@@ -1061,6 +1069,10 @@ export class MainConversation {
         }
         return { binding, key, messageId: prior.messageId, userSequence: prior.userSequence,
           status: retry ? 'queued' as const : prior.status, fresh: retry }
+      }
+      if (expectedPairedAt !== undefined) {
+        if (!this.assertPairing) throw new CoreError('ENVIRONMENT_DENIED', 'Remote device verification is unavailable.')
+        await this.assertPairing(tx, request.environmentId!, expectedPairedAt)
       }
       const sequence = state.sequence + 1
       const messageId = `main-input-${randomUUID()}`
@@ -1083,6 +1095,7 @@ export class MainConversation {
         ...(retryFailed ? {} : { asyncAcceptance: true }),
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target, ...(workspace ? { workspace } : {}),
+        ...(expectedPairedAt === undefined ? {} : { expectedPairedAt }),
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
@@ -1358,6 +1371,7 @@ export class MainConversation {
             configurationRevision, target, ...(capabilities?.length ? { capabilities } : {}),
             ...(args.pathGrants === undefined ? {} : { pathGrants: args.pathGrants }),
             ...(command.workspace ? { workspace: command.workspace } : {}),
+            ...(command.expectedPairedAt === undefined ? {} : { expectedPairedAt: command.expectedPairedAt }),
             ...(command.environmentId ? { environmentId: command.environmentId } : {}) })
           return JSON.stringify(await work.query(binding.mainId, { workBriefId: brief.id }))
         } },

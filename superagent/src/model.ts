@@ -73,7 +73,7 @@ export interface Receipt {
 
 export interface Work {
   trigger: { workspace?: import('./product-workspaces.js').WorkspaceSnapshot; id: string; instanceId: string; source: Source; eventId: string; text: string; environmentId?: string; target?: 'local-only' | 'remote-only' | 'auto'; targetSource?: 'default' | 'ticket' | 'explicit'; capabilities?: CapabilityId[]; threadId?: string; nativeVersion?: { order: 'sequence' | 'opaque'; value: string }; nativeImages?: import('@deepseek-ai/dsh-attachment').ImageAttachmentRef[];
-    pathGrants?: PathGrant[]; pathGrantVersion?: number;
+    expectedPairedAt?: number; pathGrants?: PathGrant[]; pathGrantVersion?: number;
     proactive?: { runId: string; sourceInstanceId: string; sourceEventId: string; ruleRevision: number; maxArtifactBytes: number };
     deliveryOrigin?: { sourceEventId: string; source: Source; authorId: string; eventId: string; threadId?: string; nativeVersion: { order: 'sequence' | 'opaque'; value: string }; reference: string } }
   decision: { id: string; instanceId: string; triggerId: string; outcome: 'accept'; policyVersion: string }

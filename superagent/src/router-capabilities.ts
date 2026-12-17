@@ -8,7 +8,7 @@ import type { Assignment } from './execution.js'
 import { CoreError, type Work } from './model.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
 import type { AsyncTx, Storage } from './storage.js'
-import type { MainWorkBrief, MainWorkItem, WorkRouterBinding, WorkRouterSessionState } from './work-delegation.js'
+import { assertExpectedPairingIn, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding, type WorkRouterSessionState } from './work-delegation.js'
 
 export type RouterCapabilityPhase = 'planning' | 'dispatch' | 'answer' | 'delivery' | 'status' | 'assessment' | 'classification' | 'preparation'
 
@@ -17,7 +17,7 @@ export interface RouterCapabilityRequest {
   instanceId: string
   config: RoleConfigView
   library?: CapabilityLibrary | undefined
-  workspaces?: Pick<ProductWorkspaces, 'assertCurrentIn'> | undefined
+  workspaces?: Pick<ProductWorkspaces, 'assertCurrentIn' | 'assertPairingIn'> | undefined
   phase: RouterCapabilityPhase
   brief?: MainWorkBrief | undefined
   ticketId?: string | undefined
@@ -87,6 +87,7 @@ async function readScope(tx: AsyncTx, request: RouterCapabilityRequest) {
   }
   if (brief && trigger && (brief.authorization.actorId !== trigger.source.actorId
     || brief.authorization.sourceInstanceId !== trigger.source.sourceInstanceId
+    || brief.expectedPairedAt !== trigger.expectedPairedAt
     || brief.environmentId !== trigger.environmentId || (brief.target ?? 'local-only') !== (trigger.target ?? 'local-only')
     || canonicalJson(brief.workspace ?? null) !== canonicalJson(trigger.workspace ?? null)
     || canonicalJson(brief.capabilities ?? []) !== canonicalJson(trigger.capabilities ?? []))) {
@@ -98,6 +99,7 @@ async function readScope(tx: AsyncTx, request: RouterCapabilityRequest) {
   if (assigned && assigned.ticketId !== ticketId) {
     throw new CoreError('INCOMPLETE_STATE', 'The Assignment belongs to another Ticket.')
   }
+  await assertExpectedPairingIn(tx, request.workspaces, brief ?? trigger ?? {}, assigned)
   const location = assigned?.environment ?? workspace?.environment
   const environmentId = location?.id ?? brief?.environmentId ?? trigger?.environmentId
   const target = trigger?.target ?? brief?.target ?? 'local-only'
@@ -119,7 +121,8 @@ async function readScope(tx: AsyncTx, request: RouterCapabilityRequest) {
     workspaceId: workspace?.workspaceId, projectId: workspace?.projectId } as const
   const authority = canonicalJson([brief?.mainId ?? null, brief?.routerSessionId ?? null, brief?.authorization ?? null,
     trigger?.source ?? null, trigger?.id ?? null, ticket?.directionVersion ?? null, trigger?.pathGrantVersion ?? null,
-    trigger?.pathGrants ?? brief?.pathGrants ?? [], workspace ?? null, location ?? null, assigned?.generation ?? null])
+    trigger?.pathGrants ?? brief?.pathGrants ?? [], workspace ?? null, location ?? null, assigned?.generation ?? null,
+    brief?.expectedPairedAt ?? trigger?.expectedPairedAt ?? null])
   return { identity, authority }
 }
 

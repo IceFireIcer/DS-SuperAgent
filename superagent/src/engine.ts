@@ -76,7 +76,7 @@ import { conversationView, navigationScope, needsTitleUpgrade, renameConversatio
 import { forkConversation, visibleFork, type ForkConversation } from './conversation-fork.js'
 import { MainConversation, mainPrefix, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainInputAddress, type MainSend, type MainSessionLink } from './main-conversation.js'
 import { mainWorkDetail, type MainWorkDetailRequest } from './main-work-detail.js'
-import { WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
+import { assertExpectedPairingIn, WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
 import { roleNavigation } from './role-navigation.js'
@@ -320,7 +320,7 @@ export class Engine {
     () => this.createNativeMainSession(), (tx, selection) => {
       if (!this.workspaces) throw new CoreError('UNAVAILABLE', 'Workspace selection is unavailable on this Host.')
       return this.workspaces.resolveIn(tx, selection)
-    })
+    }, (tx, environmentId, expectedPairedAt) => assertExpectedPairingIn(tx, this.workspaces, { environmentId, expectedPairedAt }))
     this.mainsByConversation.set('main', this.main)
     this.roleConfig = new RoleConfigStore(storage, instanceId, {
       ...(sessions?.mainRoute ? { main: { name: 'Main', model: sessions.mainRoute, instructions: '', skills: [] } } : {}),
@@ -439,6 +439,7 @@ export class Engine {
       : hostOptions.initialWorkDirectoryId ?? undefined
     if (sessions?.mainRoute && this.execution) {
       const delegation = (mode: 'normal' | 'health') => new WorkDelegation({ storage, instanceId, source, sessions, effects: this.effects,
+        workspaces: () => this.workspaces,
         environmentId: this.initialWorkDirectoryId ?? 'unconfigured',
         defaultEnvironmentId: async transaction => (await this.instanceDirectoryIn(transaction))?.environmentId,
         environmentRoot: id => this.environments.find(candidate => candidate.config.id === id
@@ -963,6 +964,7 @@ export class Engine {
     const trigger: Work['trigger'] = { id: triggerId, instanceId: this.instanceId, source, eventId: brief.sourceEventId,
       text, ...(brief.workspace ? { workspace: brief.workspace } : {}),
       ...(brief.environmentId ? { environmentId: brief.environmentId } : {}), target: brief.target ?? 'local-only',
+      ...(brief.expectedPairedAt === undefined ? {} : { expectedPairedAt: brief.expectedPairedAt }),
       targetSource: brief.environmentId ? 'explicit' : 'ticket',
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants), pathGrantVersion: 1 } : {}),
       ...(brief.capabilities?.length ? { capabilities: [...brief.capabilities] } : {}),
@@ -973,6 +975,7 @@ export class Engine {
       brief.environmentId ?? null, brief.target ?? 'local-only', brief.capabilities ?? [],
       deliveryOrigin?.sourceEventId ?? null, ...(brief.workspace ? [brief.workspace] : []), ...(brief.attachments ? [item.attachmentIds, resources, images] : []),
       ...(brief.pathGrants?.length ? [brief.pathGrants] : []),
+      ...(brief.expectedPairedAt === undefined ? [] : [{ expectedPairedAt: brief.expectedPairedAt }]),
     ])).digest('hex')}`
     return commandTransaction(this.storage, this.instanceId, async transaction => {
       if (binding) {
@@ -989,6 +992,7 @@ export class Engine {
         throw new CoreError('EXECUTION_PAUSED', 'Resume this work before establishing its Ticket.')
       }
       if (brief.workspace) await this.workspaces?.assertCurrentIn(transaction, brief.workspace)
+      await assertExpectedPairingIn(transaction, this.workspaces, brief)
       if (deliveryOrigin?.source.kind === 'im') {
         const event = await transaction.get<SourceEvent>('source-event', deliveryOrigin.sourceEventId)
         if (!event || !await this.imSourceAuthority?.(transaction, event)) {
@@ -2565,6 +2569,9 @@ export class Engine {
     const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
     if (!ticket || !trigger || !this.canReadTicket(trigger) || await operationBlockedIn(tx, ticket.id)) return false
     try {
+      if (trigger.expectedPairedAt !== undefined) {
+        await assertExpectedPairingIn(tx, this.workspaces, trigger, await tx.get<Assignment>('assignment', ticket.id))
+      }
       if (trigger.workspace) {
         if (!this.workspaces) return false
         await this.workspaces.assertCurrentIn(tx, trigger.workspace)
