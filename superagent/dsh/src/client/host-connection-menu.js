@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
+import { canReadDevices } from './device-settings.js'
 import { GlobeIcon, PeopleIcon, PlugIcon } from './icons.js'
 import { t } from './i18n.js'
 
@@ -25,8 +26,7 @@ export function HostConnectionMenu({ wide, modalOpen, canCreateConversation, ins
         if (!current) return
         if (connection?.connected === false) {
           setStatus({ remote: false, instance: instanceId })
-        } else if (connection?.connected === true && Array.isArray(connection.capabilities)
-          && connection.capabilities.includes('read')) {
+        } else if (connection?.connected === true && canReadDevices(connection, connection.instanceId)) {
           setStatus({ remote: true, instance: connection.instanceId, command: connection.capabilities.includes('command') })
         } else setStatus({ unavailable: true })
       } catch {
@@ -82,7 +82,7 @@ export function HostConnectionMenu({ wide, modalOpen, canCreateConversation, ins
       'aria-hidden': leaving || undefined, 'data-leaving': leaving || undefined, 'data-rail': !wide || undefined },
     h('div', { id: `${id}-status`, role: 'status' }, summary),
     status?.unavailable ? action(t('Retry'), GlobeIcon, () => setRetry(value => value + 1)) : null,
-    status && !status.unavailable ? action(status.remote ? t('Connection details') : t('Connect to Host'), PlugIcon, manage) : null,
+    status && !status.unavailable ? action(t('Connection details'), PlugIcon, manage) : null,
     status?.remote === false && openClients ? action(t('Remote clients'), PeopleIcon, () => {
       close()
       openClients(button.current)

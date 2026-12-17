@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { dateLocale, t } from './i18n.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
+import { ChannelAccess, ConnectorPage, SensitiveField, settingsConflict, takeSecret } from './connector-settings-access.js'
 
 const names = {
   feishu: 'Feishu', dingtalk: 'DingTalk', wecom: 'WeCom', qq: 'QQ',
@@ -26,74 +27,103 @@ const errors = {
   IM_AUTH_FAILED: 'The messaging provider rejected the login.',
   UNAVAILABLE: 'Messaging accounts are unavailable on this Host.',
   SOURCE_NOT_AUTHORIZED: 'Messaging accounts can only be managed on the Host.',
+  CONFIG_REVISION_CONFLICT: 'The settings changed. Review the latest values before saving.',
 }
 const button = (label, props = {}) => h('button', { type: 'button', className: 'bt-soft', ...props }, t(label))
 const expiresAt = value => t('Expires at {time}', { time: new Date(value).toLocaleTimeString(dateLocale()) })
 
-export function ProductImSettings({ binding, call }) {
-  return h(ImSettings, { key: binding.instanceId, instanceId: binding.instanceId, call })
+export function ProductImSettings(props) {
+  return h(ConnectorPage, { ...props, component: ImSettings })
 }
 
-function ImSettings({ instanceId, call }) {
+const accountKey = account => JSON.stringify([account.platform, account.revision, account.configured, account.paired, account.state,
+  account.pairing?.proposalId, account.pairing?.expiresAt, account.qrState, account.qrExpiresAt, account.loginExpiresAt])
+
+function ImSettings({ instanceId, call, readOnly, onOpenReceipts, platform: initialPlatform }) {
   const [accounts, setAccounts] = useState(null)
-  const [platform, setPlatform] = useState('feishu')
+  const [selection, setPlatform] = useState(initialPlatform)
+  const [saved, setSaved] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [readError, setReadError] = useState(null)
   const [clock, setClock] = useState(() => Date.now())
   const mounted = useRef(false)
   const working = useRef(false)
-  const reading = useRef(false)
-  const revision = useRef(0)
-  const invoke = (operation, extra = {}) => call('im-accounts', { instanceId, operation, ...extra })
-  const load = async () => {
-    if (reading.current || working.current) return
-    reading.current = true
-    const started = revision.current
+  const reading = useRef(null)
+  const list = async signal => {
+    const result = await call('im-accounts', { operation: 'list' }, signal)
+    return result.accounts.filter(item => Object.hasOwn(names, item.platform)).map(item =>
+      readOnly || result.readOnly || item.readOnly || !Array.isArray(item.fields)
+        ? { platform: item.platform, state: item.state, configured: item.configured, paired: item.paired, readOnly: true } : item)
+  }
+  const account = selection ? accounts?.find(candidate => candidate.platform === selection) : accounts?.[0]
+  const platform = account?.platform
+  const load = async (afterCommand = false) => {
+    if (reading.current || working.current && !afterCommand) return
+    const controller = new AbortController()
+    reading.current = controller
     try {
-      const result = await invoke('list')
-      if (mounted.current && started === revision.current) { setAccounts(result.accounts); setReadError(null) }
+      const result = await list(controller.signal)
+      if (!controller.signal.aborted) { setAccounts(result); setReadError(null); setSaved(false) }
     } catch (failure) {
-      if (mounted.current && started === revision.current) {
+      if (!controller.signal.aborted) {
+        setAccounts(null)
         setReadError(t(errors[failure?.code] ?? 'Could not read messaging accounts.'))
       }
-    } finally { reading.current = false }
+    } finally { if (reading.current === controller) reading.current = null }
+  }
+  const cancelRead = () => {
+    reading.current?.abort()
+    reading.current = null
   }
   useEffect(() => {
     mounted.current = true
     void load()
     const timer = window.setInterval(() => { setClock(Date.now()); void load() }, 1500)
-    return () => { mounted.current = false; revision.current++; window.clearInterval(timer) }
+    return () => { mounted.current = false; cancelRead(); window.clearInterval(timer) }
   }, [call, instanceId])
   const run = async (operation, extra = {}) => {
-    if (working.current) return null
+    if (working.current || !account || account.readOnly) return null
     working.current = true
-    revision.current++
+    cancelRead()
     setBusy(true)
     setError(null)
+    setSaved(false)
     try {
-      const result = await invoke(operation, { platform, ...extra })
-      if (mounted.current && result?.platform === platform) {
-        setAccounts(current => current?.map(account => account.platform === platform ? result : account))
+      const current = await list()
+      const target = current.find(row => row.platform === platform)
+      if (!target || target.readOnly || accountKey(account) !== accountKey(target)) {
+        setAccounts(current)
+        throw settingsConflict()
       }
+      const result = await call('im-accounts', { operation, platform, ...extra })
+      setSaved(true)
       return result
     } catch (failure) {
       if (mounted.current) setError(t(errors[failure?.code] ?? 'Could not update the messaging account.'))
       return null
     } finally {
+      if (mounted.current) await load(true)
       working.current = false
-      if (mounted.current) { setBusy(false); setClock(Date.now()); void load() }
+      if (mounted.current) { setBusy(false); setClock(Date.now()) }
     }
   }
-  const account = accounts?.find(candidate => candidate.platform === platform)
   return h('div', { className: 'bt-ps-content' },
-    readError || error ? h(InlineNotice, { tone: 'danger' }, error ?? readError) : null,
+    readError || error ? h(InlineNotice, { tone: 'danger' }, saved && readError ? t('Saved. Refresh to see the latest values.') : error ?? readError) : null,
     accounts ? h(SectionCard, { title: t('Messaging accounts') },
-      h(FieldRow, { label: t('Platform'), control: h('select', { className: 'bt-bs-input', value: platform, disabled: busy,
-        onChange: event => { setPlatform(event.target.value); setError(null) } },
-      accounts.map(candidate => h('option', { value: candidate.platform, key: candidate.platform }, t(names[candidate.platform])))) }),
-      account ? h(AccountSettings, { key: platform, account, busy, clock, run }) : null)
-      : readError ? h(EmptyState, { title: t('Messaging accounts are unavailable.'), action: button('Retry', { onClick: () => void load() }) })
+      accounts.some(item => item.configured) ? h('div', { className: 'bt-channel-list' }, accounts.filter(item => item.configured).map(item =>
+        h('button', { key: item.platform, type: 'button', disabled: busy, 'aria-pressed': item.platform === platform,
+          onClick: () => { setPlatform(item.platform); setError(null) } }, h('strong', null, t(names[item.platform])),
+        h('span', null, t(statuses[item.state] ?? 'Unavailable'), ' · ', t(item.paired ? 'Paired' : 'Not paired'))))) : null,
+      accounts.length ? h(FieldRow, { label: t('Platform'), control: h('select', { className: 'bt-bs-input', value: platform ?? '', disabled: busy,
+        'aria-label': t('Platform'), onChange: event => { setPlatform(event.target.value); setError(null) } },
+      !account ? h('option', { value: '', disabled: true }, t('Unavailable')) : null,
+      accounts.map(candidate => h('option', { value: candidate.platform, key: candidate.platform }, t(names[candidate.platform])))) }) : null,
+      account ? h(ChannelAccess, { audience: t(account.paired ? 'Paired direct chat' : 'No paired conversation'),
+        target: account.configured ? { instanceId, channel: 'im', platform } : null, readOnly: account.readOnly, onOpenReceipts }) : null,
+      account ? h(AccountSettings, { key: `${platform}:${!!account.readOnly}`, account, busy, clock, run })
+        : h(EmptyState, { title: t('Messaging accounts are unavailable.') }))
+      : readError ? h(EmptyState, { title: t('Messaging accounts are unavailable.'), action: button(saved ? 'Refresh' : 'Retry', { onClick: () => void load() }) })
         : h('p', { role: 'status' }, t('Loading…')))
 }
 
@@ -117,29 +147,29 @@ function AccountSettings({ account, busy, clock, run }) {
     event.preventDefault()
     if (busy) return
     const form = event.currentTarget
-    const fields = Object.fromEntries(account.fields.map(field => [field.name, form.elements.namedItem(field.name).value]))
-    form.reset()
+    const fields = Object.fromEntries(account.fields.map(field => {
+      const input = form.elements.namedItem(field.name)
+      return [field.name, field.secret ? takeSecret(input) : input.value]
+    }))
     void run('connect', { credentials: fields })
   }
   const verifyForm = event => {
     event.preventDefault()
     if (busy) return
-    const form = event.currentTarget
-    const code = form.elements.namedItem('code').value
-    form.reset()
+    const code = takeSecret(event.currentTarget.elements.namedItem('code'))
     void run('qr-verify', { code })
   }
-  const qrActive = qr?.expiresAt > clock && account.qrState !== 'expired' && account.qrState !== 'failed'
+  const qrActive = qr?.expiresAt > clock && qr.expiresAt === account.qrExpiresAt && account.qrState !== 'expired' && account.qrState !== 'failed'
   const pairActive = account.pairing?.expiresAt > clock
   return h('div', null,
     h(FieldRow, { label: t('Connection status'), hint: account.loginExpiresAt > clock ? expiresAt(account.loginExpiresAt) : null,
       control: h(StatusChip, { tone: status === 'connected' ? 'accent' : 'neutral' }, t(statuses[status] ?? 'Unavailable')) }),
-    account.configured ? h('div', { className: 'bt-ps-content' },
+    account.readOnly ? null : account.configured ? h('div', { className: 'bt-ps-content' },
       h(FieldRow, { label: t('Pairing status'), control: h(StatusChip, { tone: account.paired ? 'accent' : 'neutral' },
         t(account.paired ? 'Paired' : 'Not paired')) }),
       account.error ? h(InlineNotice, { tone: 'danger' }, t(errors[account.error] ?? 'The messaging provider is unavailable.')) : null,
       pairActive && pairCode?.expiresAt === account.pairing.expiresAt && !candidate ? h(InlineNotice, { title: t('Send this in a direct message to the bot') },
-        h('p', null, h('code', null, `pair ${pairCode.code}`)), h('p', null, expiresAt(pairCode.expiresAt))) : null,
+        h('p', null, h('code', { 'data-sensitive': '' }, `pair ${pairCode.code}`)), h('p', null, expiresAt(pairCode.expiresAt))) : null,
       pairActive && candidate ? h(InlineNotice, { title: t('Approve this direct chat?') },
         h('p', null, t('Sender ID {id}', { id: account.pairing.senderId })),
         button('Approve pairing', { disabled: busy, onClick: () => { setPairCode(null); void run('pair-approve', { proposalId: candidate }) } })) : null,
@@ -155,15 +185,15 @@ function AccountSettings({ account, busy, clock, run }) {
         confirmation ? button('Cancel', { disabled: busy, onClick: () => setConfirmation(null) }) : null))
       : wechat ? h('div', { className: 'bt-ps-content' },
         qrActive && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/u.test(qr.qrImage) ? h(InlineNotice, { title: t('Scan with WeChat') },
-          h('img', { src: qr.qrImage, alt: t('WeChat sign-in QR code'), width: 256, height: 256 }),
+          h('img', { src: qr.qrImage, 'data-sensitive': '', alt: t('WeChat sign-in QR code'), width: 256, height: 256 }),
           h('p', null, expiresAt(qr.expiresAt))) : null,
         account.qrState === 'scanned' ? h(InlineNotice, null, t('Confirm the sign-in on your phone.')) : null,
         account.qrState === 'expired' || qr && qr.expiresAt <= clock ? h(InlineNotice, null, t('Sign-in expired')) : null,
         account.qrState === 'failed' ? h(InlineNotice, { tone: 'danger' }, t('The messaging provider rejected the login.')) : null,
         account.qrState === 'verify' && account.qrExpiresAt > clock ? h('form', { autoComplete: 'off', onSubmit: verifyForm },
-          h(FieldRow, { label: t('Verification code'), hint: t('Enter the code shown by WeChat.'),
-            control: h('input', { className: 'bt-bs-input', name: 'code', type: 'password', required: true,
-              maxLength: 8, pattern: '[0-9]{4,8}', autoComplete: 'one-time-code', inputMode: 'numeric' }) }),
+          h(SensitiveField, { label: t('Verification code'), hint: t('Enter the code shown by WeChat.'),
+            name: 'code', resetKey: account.qrExpiresAt, required: true, disabled: busy,
+            maxLength: 8, pattern: '[0-9]{4,8}', autoComplete: 'one-time-code', inputMode: 'numeric' }),
           button('Verify', { type: 'submit', disabled: busy })) : null,
         h('div', { className: 'bt-ps-actions' },
           button('Start WeChat sign-in', { disabled: busy, onClick: async () => { setQr(null); setQr(await run('qr-start')) } }),
@@ -171,8 +201,10 @@ function AccountSettings({ account, busy, clock, run }) {
             onClick: () => { setQr(null); void run('qr-cancel') } }) : null))
         : h('form', { autoComplete: 'off', onSubmit: credentialForm, className: 'bt-ps-content' },
           h('p', { className: 'bt-ps-description' }, t(setup[account.platform])),
-          account.fields.map(field => h(FieldRow, { key: field.name, label: t(field.label), layout: 'stack',
-            control: h('input', { name: field.name, type: field.secret ? 'password' : 'text', className: 'bt-bs-input',
-              required: true, maxLength: 2048, disabled: busy, autoComplete: field.secret ? 'new-password' : 'off', spellCheck: false }) })),
+          account.fields.map(field => field.secret
+            ? h(SensitiveField, { key: field.name, name: field.name, label: t(field.label), layout: 'stack', required: true, maxLength: 2048, disabled: busy })
+            : h(FieldRow, { key: field.name, label: t(field.label), layout: 'stack',
+              control: h('input', { name: field.name, className: 'bt-bs-input', required: true, maxLength: 2048,
+                disabled: busy, autoComplete: 'off', spellCheck: false }) })),
           h('div', { className: 'bt-ps-actions' }, button('Connect', { type: 'submit', disabled: busy }))))
 }

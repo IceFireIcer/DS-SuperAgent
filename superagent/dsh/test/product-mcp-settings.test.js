@@ -40,7 +40,8 @@ test('product MCP settings use local scoped commands and retry the original unce
     const call = async (endpoint, payload) => {
       calls.push({ endpoint, payload })
       if (endpoint === 'mcp-status') return { ...state }
-      if (endpoint === 'resource-list') return { items: [{ id: 'resource-one', label: 'Fixture MCP', status: 'active', revision: 1 }] }
+      if (endpoint === 'resource-list') return { items: [{ id: 'resource-one', label: 'Fixture MCP', status: 'active', revision: 1,
+        grants: [{ purposes: ['tool'], scope: { role: 'worker', workItemId: 'receipt-check' } }] }] }
       if (receipts.has(payload.commandId)) return receipts.get(payload.commandId)
       if (endpoint === 'mcp-connect' && denyConnect) {
         denyConnect = false
@@ -72,9 +73,16 @@ test('product MCP settings use local scoped commands and retry the original unce
       const document = dom.window.document
       assert.equal(calls.some(entry => entry.endpoint === 'resource-delete'), false)
       assert.equal(dom.window.sessionStorage.getItem('product-mcp-command:personal'), null)
+      assert.equal(document.querySelector('select'), null)
+      assert.equal(calls.some(entry => entry.endpoint === 'resource-list'), false)
+      await click('Edit')
       const select = document.querySelector('select')
+      assert.equal(document.activeElement, select)
       await React.act(async () => { select.value = 'resource-one'; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+      assert.match(document.body.textContent, /Worker · Work item receipt-check/u)
       await click('Save MCP resource')
+      assert.equal(document.querySelector('select'), null)
+      assert.equal(document.activeElement.textContent, 'Edit')
       assert.equal(calls.find(entry => entry.endpoint === 'mcp-save').payload.resourceId, 'resource-one')
       await click('Approve tool')
       await click('Connect')

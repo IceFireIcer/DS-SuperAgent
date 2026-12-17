@@ -5,11 +5,23 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { capabilitySettingsZh, capabilitySettingsZhTW } from '../src/client/capability-settings-i18n.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
 const requireHarness = createRequire(join(harness, 'package.json'))
 const { JSDOM } = requireHarness('jsdom')
+
+test('capability translations preserve names and scope placeholders in both Chinese locales', () => {
+  const placeholders = text => text.match(/\{\w+\}/gu)?.sort() ?? []
+  for (const dictionary of [capabilitySettingsZh, capabilitySettingsZhTW]) {
+    for (const key of ['No capabilities yet.', 'Access for {name}', 'Approval · {approval} / Scope · {scope}',
+      'Save as new capability', 'New mode', 'Review on this computer']) assert.ok(dictionary[key], key)
+    for (const [key, value] of Object.entries(dictionary)) {
+      assert.deepEqual(placeholders(value), placeholders(key), key)
+    }
+  }
+})
 
 test('capability settings save scoped rules, select work and display the recorded turn', async () => {
   const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
@@ -36,11 +48,27 @@ test('capability settings save scoped rules, select work and display the recorde
       bindings: [{ role: 'worker', workItemId: 'work-1', environmentId: 'env-1' }], policies: [] }
     const calls = []
     let current = structuredClone(item)
+    let conflictOnSave = false
+    let savedPayload
     const call = async (endpoint, payload) => {
       calls.push({ endpoint, payload: structuredClone(payload) })
-      if (endpoint === 'capability-list') return { items: [structuredClone(current)] }
+      if (endpoint === 'capability-list') return { items: current ? [structuredClone(current)] : [] }
+      if (endpoint === 'mcp-status') return payload.instanceId === 'host-only'
+        ? { configured: true, serverName: 'Local', toolName: 'Inspect', resourceId: 'r1', revision: 1, state: 'off', approved: true }
+        : { configured: false }
       if (endpoint === 'resource-list') return { items: [], cursor: undefined }
       if (endpoint === 'workspace-list') return { projects: [{ id: 'project-1', name: 'Finance' }], workspaces: [] }
+      if (endpoint === 'capability-save') {
+        if (payload.id && !current) throw Object.assign(new Error('This capability was deleted.'), { code: 'NOT_FOUND' })
+        if (conflictOnSave) {
+          conflictOnSave = false
+          throw Object.assign(new Error('The capability changed.'), { code: 'CAPABILITY_REVISION_CONFLICT' })
+        }
+        savedPayload = structuredClone(payload)
+        current = { ...current, id: payload.id ?? 'new-capability', name: payload.name, definition: payload.definition,
+          revision: payload.expectedRevision + 1, approved: false }
+        return structuredClone(current)
+      }
       if (endpoint === 'capability-resolve') {
         const selected = current.selectedWorkItemIds?.includes(payload.scope.workItemId)
         return { statuses: [{ id: item.id, installed: true, enabled: true, authorized: true, loaded: false,
@@ -70,12 +98,21 @@ test('capability settings save scoped rules, select work and display the recorde
       input.value = value
       input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
     })
+    const changeText = async (selector, value) => React.act(async () => {
+      const input = dom.window.document.querySelector(selector)
+      assert.ok(input, `Missing ${selector}`)
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value)
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
     try {
       await React.act(async () => root.render(React.createElement(CapabilitySettings,
         { binding: { instanceId: 'personal' }, call, works: [{ id: 'work-1', goal: 'Review' }],
           environments: [{ id: 'env-1', label: 'Local' }] })))
       const document = dom.window.document
-      await change('select[aria-label="Capability"]', item.id)
+      assert.equal(document.querySelector('input, select, textarea'), null)
+      assert.match(document.body.textContent, /Worker · Work item work-1 · Execution environment env-1/u)
+      await click('Access')
+      assert.equal(document.activeElement.textContent, 'Back to library')
       const modes = document.querySelector('select[aria-label="Loading mode"]')
       assert.deepEqual([...modes.options].map(option => option.textContent),
         ['Automatic', 'Disabled', 'Always load', 'Manual only', 'Task only'])
@@ -104,6 +141,74 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.equal(calls.findLast(entry => entry.endpoint === 'capability-select').payload.enabled, false)
       await click('Remove policy')
       assert.equal(calls.findLast(entry => entry.endpoint === 'capability-policy').payload.enabled, false)
+      await click('Back to library')
+      assert.equal(document.activeElement.getAttribute('aria-label'), 'Access for Review receipts')
+      assert.equal(document.querySelector('select'), null)
+      await click('Add capability')
+      assert.equal(document.activeElement.getAttribute('aria-label'), 'Name')
+      await changeText('input[aria-label="Name"]', ' review receipts ')
+      await changeText('textarea[aria-label="Instructions"]', 'A new instruction.')
+      assert.match(document.body.textContent, /already exists/u)
+      assert.equal([...document.querySelectorAll('button')].find(button => button.textContent === 'Save capability').disabled, true)
+      await click('Cancel')
+      assert.equal(document.activeElement.textContent, 'Add capability')
+      assert.equal(document.querySelector('input, textarea'), null)
+
+      await click('Edit')
+      assert.equal(document.activeElement.getAttribute('aria-label'), 'Name')
+      await changeText('textarea[aria-label="Instructions"]', 'Keep my local revision.')
+      current = { ...current, revision: current.revision + 1,
+        definition: { ...current.definition, instructions: 'The saved revision.', description: 'Latest metadata.' } }
+      conflictOnSave = true
+      await click('Save capability')
+      assert.match(document.body.textContent, /Latest configuration/u)
+      assert.equal(document.querySelector('textarea[aria-label="Instructions"]').value, 'Keep my local revision.')
+      await click('Keep my changes')
+      assert.equal(document.querySelector('textarea[aria-label="Instructions"]').value, 'Keep my local revision.')
+      await click('Save capability')
+      assert.equal(savedPayload.expectedRevision, current.revision - 1)
+      assert.deepEqual(savedPayload.definition, { kind: 'skill', instructions: 'Keep my local revision.',
+        description: 'Latest metadata.' })
+      assert.equal(document.querySelector('textarea'), null)
+      assert.equal(document.activeElement.getAttribute('aria-label'), 'Edit Review receipts')
+
+      await click('Edit')
+      await changeText('textarea[aria-label="Instructions"]', 'Recover this draft.')
+      current = null
+      await click('Save capability')
+      assert.equal(document.querySelector('textarea').value, 'Recover this draft.')
+      assert.match(document.body.textContent, /This capability was deleted/u)
+      await click('Save as new capability')
+      assert.equal(savedPayload.expectedRevision, 0)
+      assert.equal(Object.hasOwn(savedPayload, 'id'), false)
+      assert.equal(savedPayload.definition.instructions, 'Recover this draft.')
+      assert.equal(document.querySelector('form'), null)
+
+      const openLibrary = (instanceId, readOnly = false) => React.act(async () => root.render(
+        React.createElement(CapabilitySettings, { binding: { instanceId }, call, readOnly })))
+      current = null
+      await openLibrary('empty')
+      assert.equal(document.querySelectorAll('.bt-ps-empty').length, 1)
+      assert.equal(document.querySelector('input, select, textarea, h3'), null)
+      assert.equal(document.querySelectorAll('button').length, 1)
+      await click('Add capability')
+      assert.equal(document.activeElement.getAttribute('aria-label'), 'Name')
+      await React.act(async () => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown',
+        { key: 'Escape', bubbles: true, cancelable: true })))
+      assert.equal(document.activeElement.textContent, 'Add capability')
+      assert.equal(document.querySelector('form'), null)
+
+      await openLibrary('host-only')
+      assert.equal(document.querySelector('.bt-ps-empty'), null)
+      assert.match(document.body.textContent, /Local \/ Inspect/u)
+      assert.equal(calls.filter(entry => entry.endpoint === 'mcp-status' && entry.payload.instanceId === 'host-only').length, 1)
+      await click('Edit')
+      assert.doesNotMatch(document.body.textContent, /Add capability/u)
+      await click('Cancel')
+      assert.equal(document.activeElement.getAttribute('aria-label'), 'Edit Local / Inspect')
+      await openLibrary('remote-empty', true)
+      assert.equal(document.querySelector('button, select, input, textarea'), null)
+      assert.deepEqual(calls.filter(entry => entry.payload.instanceId === 'remote-empty').map(entry => entry.endpoint), ['capability-list'])
     } finally { await React.act(async () => root.unmount()) }
   } finally {
     dom.window.close()

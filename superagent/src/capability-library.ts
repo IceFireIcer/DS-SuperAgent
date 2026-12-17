@@ -61,6 +61,10 @@ function text(value: unknown, label: string, limit: number) {
   return value.trim()
 }
 
+function capabilityNameKey(name: string) {
+  return name.trim().normalize('NFKC').toLowerCase()
+}
+
 function scopeOf(value: unknown, binding = true): CapabilityScope {
   const { role, workItemId, environmentId } = checkedObject(value, ['role', 'workItemId', 'environmentId'], 'capability scope')
   if (role !== 'main' && role !== 'router' && role !== 'worker') throw new CoreError('INVALID_INPUT', 'Choose Main, Router or Worker.')
@@ -494,8 +498,17 @@ export class CapabilityLibrary {
         if (definition.kind === 'mcp' && (await tx.get<CredentialResourceView>('resource-credential', definition.tool.resourceId))?.status !== 'active') {
           throw new CoreError('RESOURCE_UNAVAILABLE', 'Choose an active credential resource.')
         }
-        if (create && (await this.catalog(tx)).length >= catalogLimit) throw new CoreError('CAPABILITY_BUDGET', 'The capability library is full.')
-        result = { id: current?.id ?? randomUUID(), name: text(payload.name, 'a capability name', 128), revision: expectedRevision + 1,
+        const name = text(payload.name, 'a capability name', 128)
+        const key = capabilityNameKey(name)
+        // The instance write lock covers the scan and save. Legacy duplicates can still be edited in place.
+        if (!current || capabilityNameKey(current.name) !== key) {
+          const catalog = await this.catalog(tx)
+          if (create && catalog.length >= catalogLimit) throw new CoreError('CAPABILITY_BUDGET', 'The capability library is full.')
+          if (catalog.some(item => item.id !== current?.id && capabilityNameKey(item.name) === key)) {
+            throw new CoreError('INVALID_INPUT', 'A capability with this name already exists.')
+          }
+        }
+        result = { id: current?.id ?? randomUUID(), name, revision: expectedRevision + 1,
           definition, approved: false, bindings: current?.bindings ?? [], policies: current?.policies ?? [] }
       } else if (action === 'capability-delete') {
         await tx.remove('capability-definition', current!.id)

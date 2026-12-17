@@ -1,6 +1,7 @@
 import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
+import { DeviceInventory, DeviceSettings, HostConnectionSummary, deviceScopeKey, groupEnvironments, useDeviceCall } from './device-settings.js'
 import { FieldRow, InlineNotice, SectionCard } from './product-settings-components.js'
 import { linkedTarget, targetNotice, workDirectoryRoot, workspaceChanged } from './product-work-directory.js'
 
@@ -14,6 +15,22 @@ function sourceLabel(source) {
   const platform = source.kind === 'github' ? 'GitHub' : source.kind === 'feishu' ? t('Feishu') : 'IM'
   const thread = source.kind === 'im' ? source.threadId.slice(-10) : ''
   return [platform, source.name, thread, source.unavailable ? t('Unavailable') : ''].filter(Boolean).join(' · ')
+}
+
+function FolderChoices({ choices, links, setLinks, busy }) {
+  return h('div', { role: 'group', 'aria-label': t('Linked folders') },
+    groupEnvironments(choices).map(({ key, deviceId, deviceIncarnation, showIncarnation, environments }) => {
+      const first = environments[0]
+      const label = first.kind === 'local' ? t('This Host') : [first.label || t('Remote'), deviceId,
+        showIncarnation ? deviceIncarnation : null].filter(Boolean).join(' · ')
+      return h('div', { key, role: 'group', 'aria-label': label },
+        h('strong', { className: 'bt-ps-description' }, label),
+        environments.map(({ id, root, status }) => h(FieldRow, { key: id, label: root || id,
+          hint: [root && id, targetNotice(status, t)].filter(Boolean).join(' · '),
+          control: h('input', { type: 'checkbox', checked: links.includes(id),
+            disabled: busy || (['unavailable', 'changed'].includes(status) && !links.includes(id)),
+            onChange: event => setLinks(event.currentTarget.checked ? [...links, id] : links.filter(link => link !== id)) }) })))
+    }))
 }
 
 function SourceFields({ options, sources, setSources, busy }) {
@@ -67,8 +84,9 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
     }
   }
   const cancelOnEscape = event => {
-    if (event.key !== 'Escape') return
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
     event.preventDefault()
+    event.stopPropagation()
     if (!busy) onCancel()
   }
   const label = project ? t('Project name') : t('Workspace name')
@@ -79,9 +97,10 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
     h(FieldRow, { label, control: h('input', { className: 'bt-bs-input', 'aria-label': label,
       autoFocus: true, required: true, maxLength: 128, value: name, disabled: busy,
       onChange: event => setName(event.currentTarget.value) }) }),
-    choices.length ? h('div', { role: 'group', 'aria-label': project ? t('Linked folders') : t('Linked projects') },
-      choices.map(({ id, label, hint, unavailable }) => h(FieldRow, { key: id, label, hint,
-        control: h('input', { type: 'checkbox', checked: links.includes(id), disabled: busy || unavailable && !links.includes(id),
+    choices.length && project ? h(FolderChoices, { choices, links, setLinks, busy }) : null,
+    choices.length && !project ? h('div', { role: 'group', 'aria-label': t('Linked projects') },
+      choices.map(({ id, label, hint }) => h(FieldRow, { key: id, label, hint,
+        control: h('input', { type: 'checkbox', checked: links.includes(id), disabled: busy,
           onChange: event => {
             if (!event.currentTarget.checked && id === defaultProjectId) setDefaultProjectId('')
             setLinks(event.currentTarget.checked ? [...links, id] : links.filter(link => link !== id))
@@ -102,14 +121,15 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onCancel }, t('Cancel'))))
 }
 
-function WorkspaceRegistry({ instanceId, call, directories }) {
+function WorkspaceRegistry({ instanceId, call: request, directories }) {
+  const call = useDeviceCall(request)
   const [registry, setRegistry] = useState(null)
   const [editor, setEditor] = useState(null)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const launcher = useRef(null)
   // Finish an open edit before refreshing newly registered folders.
-  const directoryIds = editor?.directoryIds ?? JSON.stringify(directories.map(directory => directory.id))
+  const directoryIds = editor?.directoryIds ?? JSON.stringify(directories.map(directory => [directory.id, directory.root]))
   useEffect(() => {
     let active = true
     setRegistry(null)
@@ -131,7 +151,8 @@ function WorkspaceRegistry({ instanceId, call, directories }) {
   if (error) return h(InlineNotice, { tone: 'danger', action: reload }, t(error))
   if (!registry) return h(InlineNotice, { tone: 'neutral' }, t('Loading…'))
   const projects = new Map(registry.projects.map(project => [project.id, project]))
-  const folders = new Map(directories.map(directory => [directory.id, { ...directory, kind: 'local', status: 'available' }]))
+  const folders = new Map(directories.map(directory => [directory.id, { ...directory, kind: 'local',
+    status: directory.unavailable ? 'unavailable' : 'available' }]))
   for (const target of registry.targets ?? []) folders.set(target.id, target)
   const summary = item => {
     const sources = (item.sources ?? []).map(sourceLabel)
@@ -169,10 +190,7 @@ function WorkspaceRegistry({ instanceId, call, directories }) {
   const form = project => {
     if (editor?.project !== project) return null
     const choices = project ? [...new Set([...folders.keys(), ...(editor.item?.environmentIds ?? [])])]
-      .map(id => {
-        const target = linkedTarget(folders, editor.item, id)
-        return { id, label: targetLabel(target, t), unavailable: ['unavailable', 'changed'].includes(target.status) }
-      })
+      .map(id => linkedTarget(folders, editor.item, id))
       : registry.projects.map(item => ({ id: item.id, label: item.name, hint: summary(item) }))
     return h(WorkspaceEditor, { project, item: editor.item, choices, sourceOptions: registry.sourceOptions ?? [],
       onSave: save, onCancel: () => setEditor(null), reload })
@@ -188,12 +206,16 @@ function WorkspaceRegistry({ instanceId, call, directories }) {
         onClick: event => edit(event, project, null) }, project ? t('New project') : t('New workspace')),
       !project && !editor ? reload : null),
     form(project))
-  return h(Fragment, null, section(false), section(true))
+  return h(Fragment, null, section(false), section(true),
+    h(DeviceInventory, { instanceId, call: request, targets: [...folders.values()] }))
 }
 
-export function ProductWorkspacesSettings({ binding, call, directories = [], defaultDirectory }) {
+export function ProductWorkspacesSettings(props) {
+  const { binding, directories = [], defaultDirectory, connection, readOnly, runtime, openConnection } = props
+  if (readOnly || connection !== undefined && connection?.connected !== false) return h(DeviceSettings, props)
   return h('div', { className: 'bt-ps-content' },
     !workDirectoryRoot(defaultDirectory) ? h(InlineNotice, { tone: 'warn' },
       t('Choose an authorized default work folder to start a new conversation.')) : null,
-    h(WorkspaceRegistry, { key: binding.instanceId, instanceId: binding.instanceId, call, directories }))
+    h(HostConnectionSummary, { instanceId: binding.instanceId, connection, runtime, openConnection }),
+    h(WorkspaceRegistry, { ...props, key: deviceScopeKey(props), instanceId: binding.instanceId, directories }))
 }

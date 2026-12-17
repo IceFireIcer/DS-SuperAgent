@@ -1,36 +1,79 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
-import { Card, Row } from './product-card.js'
-import { t } from './i18n.js'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
+import { hostText, t } from './i18n.js'
+import { useSettingsEdit } from './settings-edits.js'
+import { roleName } from './roles.js'
 
-export function ProductMcpSettings({ binding, call }) {
+export function McpResourceField({ instanceId, call, resourceId, disabled, onChange, autoFocus }) {
+  const [resources, setResources] = useState(null)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let live = true
+    setError('')
+    void (async () => {
+      const items = []
+      let after
+      for (let page = 0; page < 10; page++) {
+        const result = await call('resource-list', { instanceId, limit: 100, ...(after ? { after } : {}) })
+        if (!live) return
+        items.push(...result.items.filter(item => item.status === 'active'))
+        if (!result.cursor) return setResources(items)
+        after = result.cursor
+      }
+      throw new Error(t('The credential resource list exceeds its bounded limit.'))
+    })().catch(failure => { if (live) setError(failure.message) })
+    return () => { live = false }
+  }, [call, instanceId, attempt])
+  if (error) return h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft',
+    onClick: () => setAttempt(value => value + 1) }, t('Retry')) }, hostText(error))
+  if (!resources) return h('p', { role: 'status' }, t('Loading…'))
+  const resource = resources.find(item => item.id === resourceId)
+  const grants = resource?.grants?.filter(grant => grant.scope.role === 'worker' && grant.purposes.includes('tool'))
+  const scope = grants?.map(({ scope }) => [roleName(scope.role), scope.workItemId && `${t('Work item')} ${scope.workItemId}`,
+    scope.environmentId && `${t('Execution environment')} ${scope.environmentId}`,
+    scope.sourceInstanceId && `${t('Source')} ${scope.sourceInstanceId}`].filter(Boolean).join(' · '))
+  return h(Fragment, null,
+    h(FieldRow, { label: t('MCP credential resource'), control: h('select', { className: 'bt-bs-input',
+      value: resource ? resourceId : '', autoFocus, required: true, disabled, 'aria-label': t('MCP credential resource'),
+      onChange: event => onChange(event.target.value) },
+    h('option', { value: '' }, t(resources.length ? 'Choose a resource' : 'No credential resources yet.')),
+    resources.map(item => h('option', { key: item.id, value: item.id }, item.label))) }),
+    scope ? h(FieldRow, { label: t('Credential grant'), control: scope.join(' / ') || t('No matching credential grant') }) : null)
+}
+
+export function ProductMcpSettings(props) {
+  return props.readOnly ? null : h(HostMcpTool, { ...props, key: props.binding.instanceId })
+}
+
+function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy }) {
   const instanceId = binding.instanceId
   const [status, setStatus] = useState(null)
-  const [resources, setResources] = useState([])
-  const [resourceId, setResourceId] = useState('')
+  const [resourceId, setResourceId] = useState(null)
   const [pending, setPending] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
+  const [attempt, setAttempt] = useState(0)
   const inFlight = useRef(null)
+  const edit = useRef(null)
+  const restore = useRef(false)
   const storageKey = `product-mcp-command:${instanceId}`
+  const editing = resourceId !== null
+  const dirty = editing && (resourceId !== status?.resourceId || status?.error === 'CONFIG_CHANGED')
 
-  const refresh = async () => {
-    const next = await call('mcp-status', { instanceId })
-    setStatus(next)
-    if (!next.configured) return next
-    const items = []
-    let after
-    for (let page = 0; page < 10; page++) {
-      const result = await call('resource-list', { instanceId, limit: 100, ...(after ? { after } : {}) })
-      items.push(...result.items.filter(item => item.status === 'active'))
-      if (!result.cursor) {
-        setResources(items)
-        setResourceId(current => current || next.resourceId)
-        return next
-      }
-      after = result.cursor
+  useLayoutEffect(() => {
+    if (restore.current && !editing && !busy) {
+      restore.current = false
+      edit.current?.focus()
     }
-    throw new Error(t('The credential resource list exceeds its bounded limit.'))
+  }, [editing, busy])
+
+  const close = () => {
+    restore.current = true
+    setResourceId(null)
+    onEditing?.(false)
+    setError(null)
   }
 
   useEffect(() => {
@@ -50,9 +93,18 @@ export function ProductMcpSettings({ binding, call }) {
         window.sessionStorage.removeItem(storageKey)
       }
     } catch { /* An unavailable session store does not affect the Host receipt. */ }
-    void refresh().catch(failure => { if (live) setError(failure.message) })
+    setError(null)
+    void call('mcp-status', { instanceId }).then(next => {
+      if (!live) return
+      setStatus(next)
+      onConfigured?.(next.configured)
+    }, failure => {
+      if (!live) return
+      setError(failure.message)
+      onConfigured?.(undefined)
+    })
     return () => { live = false }
-  }, [call, instanceId])
+  }, [call, instanceId, attempt, onConfigured])
 
   const remember = attempt => {
     inFlight.current = attempt
@@ -64,54 +116,80 @@ export function ProductMcpSettings({ binding, call }) {
   }
 
   const execute = async (endpoint, extra = {}, retry = false) => {
-    if (busy || !status?.configured || inFlight.current && !retry) return
+    if (busy || !status?.configured || inFlight.current && !retry) return false
     const attempt = retry ? inFlight.current : { endpoint, commandId: crypto.randomUUID(), expectedRevision: status.revision,
       ...extra }
-    if (!attempt) return
+    if (!attempt) return false
     remember(attempt)
+    onBusy?.(true)
     setBusy(true); setError(null); setNotice(null)
     try {
-      await call(attempt.endpoint, { instanceId, commandId: attempt.commandId,
+      const saved = await call(attempt.endpoint, { instanceId, commandId: attempt.commandId,
         expectedRevision: attempt.expectedRevision, ...(attempt.resourceId ? { resourceId: attempt.resourceId } : {}),
         ...(typeof attempt.approved === 'boolean' ? { approved: attempt.approved } : {}) })
       remember(null)
-      await refresh()
+      setStatus(saved)
+      if (attempt.endpoint === 'mcp-save') close()
       setNotice(t('MCP setting saved.'))
+      return true
     } catch (failure) {
       if (['GRANT_DENIED', 'MCP_NOT_APPROVED', 'RESOURCE_UNAVAILABLE', 'CONFIG_CHANGED',
-        'MCP_REVISION_CONFLICT', 'INVALID_CONFIG', 'IDENTITY_CONFLICT'].includes(failure.code)) remember(null)
+        'MCP_REVISION_CONFLICT', 'INVALID_CONFIG', 'IDENTITY_CONFLICT', 'SOURCE_NOT_AUTHORIZED'].includes(failure.code)) remember(null)
+      if (failure.code === 'SOURCE_NOT_AUTHORIZED') {
+        close()
+        setStatus(null)
+        onConfigured?.(undefined)
+        setError(failure.message)
+        return false
+      }
       setError(failure.message)
-      await refresh().catch(() => { /* Preserve the original error and command ID. */ })
-    } finally { setBusy(false) }
+      try {
+        const latest = await call('mcp-status', { instanceId })
+        setStatus(latest)
+        onConfigured?.(latest.configured)
+        if (!latest.configured) close()
+      } catch { /* Keep the draft and command error. */ }
+      return false
+    } finally { setBusy(false); onBusy?.(false) }
   }
 
-  return h(Card, { title: t('MCP tools') },
-    !status ? h('p', { role: 'status' }, t('Loading…')) : !status.configured
-      ? h('p', { className: 'bt-product-resource-note' }, t('No trusted Host MCP tool is configured.'))
-      : h('div', { className: 'bt-product-resource-selected' },
-        h('p', { className: 'bt-product-resource-note' }, `${status.serverName} / ${status.toolName} · ${t('Host only; remote execution unsupported.')}`),
-        h('p', { className: 'bt-product-resource-note' }, t('Grant Worker/tool for the intended work item or Environment in Credential resources. The MCP endpoint is checked when work calls it.')),
-        h('p', { role: 'status' }, `${t('MCP state')}: ${t(status.state)}${status.error ? ` · ${status.error}` : ''} · v${status.revision}`),
-        h(Row, { label: t('MCP credential resource') }, h('select', { className: 'bt-bs-input', value: resourceId,
-          disabled: busy || Boolean(pending), onChange: event => setResourceId(event.target.value) },
-        h('option', { value: '' }, t('Choose a resource')),
-        resources.map(item => h('option', { key: item.id, value: item.id }, item.label)))),
-        h('div', { className: 'bt-product-resource-row' },
-          h('button', { type: 'button', className: 'bt-soft', disabled: busy || Boolean(pending) || !resourceId,
-            onClick: () => void execute('mcp-save', { resourceId }) }, t('Save MCP resource')),
-          h('button', { type: 'button', className: 'bt-soft', disabled: busy || Boolean(pending) || status.state === 'error',
-            onClick: () => void execute('mcp-approve', { approved: !status.approved }) },
-          t(status.approved ? 'Revoke tool approval' : 'Approve tool')),
-          status.connected ? h('button', { type: 'button', className: 'bt-soft', disabled: busy || Boolean(pending),
-            onClick: () => void execute('mcp-disconnect') }, t('Disconnect'))
-            : h('button', { type: 'button', className: 'bt-soft', disabled: busy || Boolean(pending) || !status.approved || status.state === 'error',
-              onClick: () => void execute('mcp-connect') }, t('Connect')),
-          h('button', { type: 'button', className: 'bt-soft', disabled: busy || Boolean(pending) || !status.approved || status.state === 'error',
-            onClick: () => void execute('mcp-retry') }, t('Try again'))),
-        pending ? h('div', { className: 'bt-product-resource-row', role: 'status' },
-          h('span', null, t('MCP change pending confirmation. Retry the same command.')),
-          h('button', { type: 'button', className: 'bt-soft', disabled: busy,
-            onClick: () => void execute(pending.endpoint, {}, true) }, t('Retry pending change'))) : null,
-        error ? h('p', { className: 'bt-main-error', role: 'alert' }, error) : null,
-        notice ? h('p', { className: 'bt-main-status', role: 'status' }, notice) : null))
+  const save = () => dirty && resourceId && execute('mcp-save', { resourceId })
+  useSettingsEdit({ dirty, saving: () => busy, save, discard: close })
+  if (!status) return error ? h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft',
+    onClick: () => setAttempt(value => value + 1) }, t('Retry')) }, hostText(error)) : h('p', { role: 'status' }, t('Loading…'))
+  if (!status.configured) return null
+  const name = `${status.serverName} / ${status.toolName}`
+  const locked = busy || Boolean(pending)
+  const canConnect = status.approved && status.state !== 'error'
+  return h(SectionCard, { title: editing ? t('Edit {name}', { name }) : undefined },
+    error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null,
+    notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
+    pending && !busy ? h(InlineNotice, { tone: 'warn', action: h('button', { className: 'bt-soft', type: 'button',
+      onClick: () => void execute(pending.endpoint, {}, true) }, t('Retry pending change')) },
+    t('MCP change pending confirmation. Retry the same command.')) : null,
+    h(FieldRow, { label: editing ? t('Current credential resource') : name,
+      hint: editing ? status.resourceId : `${t('MCP tool')} · ${roleName('worker')} · ${t('Host only; remote execution unsupported.')}`,
+      control: h(Fragment, null,
+        h(StatusChip, { tone: status.approved ? 'success' : 'neutral' }, t(status.approved ? 'Approved' : 'Needs approval')),
+        h('span', { role: 'status' }, `${t('MCP state')}: ${t(status.state)} · v${status.revision}`),
+        editing ? null : h('button', { ref: edit, className: 'bt-soft', type: 'button', disabled: locked,
+          'aria-label': t('Edit {name}', { name }), onClick: () => {
+            setResourceId(status.resourceId); setNotice(null); setError(null); onEditing?.(true)
+          } }, t('Edit'))) }),
+    editing ? h(Fragment, null,
+      h('p', { className: 'bt-ps-description' }, t('Grant Worker/tool for the intended work item or Environment in Credential resources. The MCP endpoint is checked when work calls it.')),
+      h(McpResourceField, { instanceId, call, resourceId, disabled: locked, onChange: setResourceId, autoFocus: true }),
+      h('div', { className: 'bt-settings-save' },
+        dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
+        h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: close }, t('Cancel')),
+        h('button', { type: 'button', className: 'bt-soft bt-send', disabled: locked || !dirty || !resourceId,
+          onClick: () => void save() }, t('Save MCP resource'))))
+      : h('div', { className: 'bt-ps-actions' },
+        h('button', { type: 'button', className: 'bt-soft', disabled: locked || status.state === 'error' && !status.approved,
+          onClick: () => void execute('mcp-approve', { approved: !status.approved }) },
+        t(status.approved ? 'Revoke tool approval' : 'Approve tool')),
+        h('button', { type: 'button', className: 'bt-soft', disabled: locked || !status.connected && !canConnect,
+          onClick: () => void execute(status.connected ? 'mcp-disconnect' : 'mcp-connect') }, t(status.connected ? 'Disconnect' : 'Connect')),
+        h('button', { type: 'button', className: 'bt-soft', disabled: locked || !canConnect,
+          onClick: () => void execute('mcp-retry') }, t('Try again'))))
 }

@@ -1,15 +1,21 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DetailList, EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
+import { McpResourceField, ProductMcpSettings } from './product-mcp-settings.js'
+import { useSettingsEdit } from './settings-edits.js'
+import { CopyText } from './copy-text.js'
+
+export { CAPABILITY_SETTINGS_CSS } from './capability-settings-styles.js'
 
 const blank = { name: '', kind: 'skill', instructions: '', serverName: '', toolName: '', url: '', resourceId: '', members: [] }
 const kindLabels = { skill: 'Skill', mcp: 'MCP tool', bundle: 'Capability bundle' }
 const blankScope = { role: 'worker', workItemId: '', environmentId: '' }
 const row = (label, control, layout) => h(FieldRow, { label: t(label), control, layout })
-const scopeLabel = scope => [roleName(scope.role), scope.workItemId, scope.environmentId].filter(Boolean).join(' · ')
+const scopeLabel = scope => [roleName(scope.role), scope.workItemId && `${t('Work item')} ${scope.workItemId}`,
+  scope.environmentId && `${t('Execution environment')} ${scope.environmentId}`].filter(Boolean).join(' · ')
 const modes = { auto: 'Automatic', disabled: 'Disabled', always: 'Always load', manual: 'Manual only', task: 'Task only' }
-const levels = { global: 'Global', workspace: 'Workspace', project: 'Project', role: 'Role', work: 'Work item' }
+const levels = { global: 'Global', workspace: 'Workspace scope', project: 'Project', role: 'Role', work: 'Work item' }
 const reasons = {
   disabled: 'Disabled by policy', 'different-work': 'Restricted to another work item', manual: 'Select this capability for the work item',
   approval: 'Needs approval', binding: 'No matching binding', environment: 'Requires a local Worker environment',
@@ -66,7 +72,7 @@ function LoadingPolicy({ current, call, instanceId, scope, works, run, action, b
   const yesNo = value => t(value ? 'Yes' : 'No')
   const names = (ids, items) => ids?.map(id => items.find(item => item.id === id)?.name ?? id).join(', ')
   const details = status && [
-    { label: t('Workspace'), value: names(resolved.workspaceIds, registry.workspaces) },
+    { label: t('Workspace scope'), value: names(resolved.workspaceIds, registry.workspaces) },
     { label: t('Project'), value: names(resolved.projectIds, registry.projects) },
     { label: t('Execution environment'), value: resolved.environmentId },
     { label: t('Installed'), value: yesNo(status.installed) },
@@ -84,7 +90,7 @@ function LoadingPolicy({ current, call, instanceId, scope, works, run, action, b
   ].filter(item => item.value)
   return h(SectionCard, { title: t('Loading policy') },
     (current.policies ?? []).map(item => h('div', { key: JSON.stringify(item) },
-      row(policyLabel(item, choices), action('Remove policy', () => update(item, false))))),
+      h(FieldRow, { label: policyLabel(item, choices), control: action('Remove policy', () => update(item, false)) }))),
     select('Policy scope', level, value => { setLevel(value); setTarget('') }, options(levels)),
     level !== 'global' && level !== 'work' ? select('Policy target', targetId, setTarget, choices[level], 'Choose a target') : null,
     select('Loading mode', mode, setMode, options(modes)),
@@ -101,12 +107,52 @@ function readDraft(item) {
     instructions: item.definition.instructions ?? '', ...item.definition.tool, members: item.definition.members ?? [] }
 }
 
-export function CapabilitySettings({ binding, call, works, environments }) {
+function mergeDraft(original, current, draft) {
+  const previous = readDraft(original)
+  const merged = readDraft(current)
+  // A different kind has a different set of fields. Keep the edited definition together.
+  const changed = Object.keys(blank).filter(key => JSON.stringify(previous[key]) !== JSON.stringify(draft[key]))
+  if (draft.kind !== previous.kind || (merged.kind !== previous.kind && changed.some(key => key !== 'name'))) {
+    return { ...draft, revision: current.revision, name: draft.name === previous.name ? current.name : draft.name }
+  }
+  for (const key of changed) merged[key] = draft[key]
+  return merged
+}
+
+function definitionFor(draft, current) {
+  if (draft.kind === 'skill') {
+    const original = current?.definition.kind === 'skill' ? current.definition : {}
+    return { ...original, kind: 'skill', instructions: draft.instructions }
+  }
+  if (draft.kind === 'mcp') return { kind: 'mcp', tool: { serverName: draft.serverName,
+    toolName: draft.toolName, url: draft.url, resourceId: draft.resourceId } }
+  return { kind: 'bundle', members: draft.members }
+}
+
+function canSave(draft) {
+  if (!draft.name.trim()) return false
+  if (draft.kind === 'skill') return Boolean(draft.instructions.trim())
+  if (draft.kind === 'mcp') return Boolean(draft.resourceId && draft.url.trim() && draft.serverName.trim() && draft.toolName.trim())
+  return draft.members.length > 0 && draft.members.length <= 16
+}
+
+function capabilityName(value) {
+  return value.trim().normalize('NFKC').toLowerCase()
+}
+
+export function CapabilitySettings(props) {
+  return h(CapabilityLibrary, { ...props, key: `${props.binding.instanceId}:${Boolean(props.readOnly)}` })
+}
+
+function CapabilityLibrary({ binding, call, works, environments, readOnly = false }) {
   const instanceId = binding.instanceId
   const [items, setItems] = useState(null)
-  const [resources, setResources] = useState([])
+  const [page, setPage] = useState('list')
+  const [hasHostTool, setHasHostTool] = useState(null)
+  const [editingHost, setEditingHost] = useState(false)
+  const [hostBusy, setHostBusy] = useState(false)
   const [draft, setDraft] = useState(blank)
-  const [selected, select] = useState('')
+  const [original, setOriginal] = useState(null)
   const [scope, setScope] = useState(blankScope)
   const [board, setBoard] = useState([])
   const [busy, setBusy] = useState(false)
@@ -114,11 +160,31 @@ export function CapabilitySettings({ binding, call, works, environments }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const pending = useRef(null)
-  const current = items?.find(item => item.id === selected)
+  const container = useRef(null)
+  const restore = useRef(null)
+  const restricted = readOnly || items?.some(item => !item.definition)
+  const current = items?.find(item => item.id === original?.id)
+  const conflict = page === 'edit' && original && current?.revision !== original.revision
+  const dirty = page === 'edit' && JSON.stringify(draft) !== JSON.stringify(original ? readDraft(original) : blank)
+  const unchangedName = current && capabilityName(current.name) === capabilityName(draft.name)
+  const duplicateName = page === 'edit' && !unchangedName && items?.some(item => item.id !== original?.id
+    && capabilityName(item.name) === capabilityName(draft.name))
   const workOptions = (works ?? board).map(work => ({ id: work.id, name: work.goal || work.id }))
 
+  useLayoutEffect(() => {
+    if (page !== 'list' || !restore.current || busy || !container.current) return
+    const { trigger, top } = restore.current
+    restore.current = null
+    const box = container.current.closest('.bt-settings-scroll')
+    if (box) box.scrollTop = top
+    const target = [...container.current.querySelectorAll('[data-cap-trigger]')].find(node => node.dataset.capTrigger === trigger)
+    const button = target ?? container.current.querySelector('[data-cap-trigger="add"]')
+    button?.focus({ preventScroll: true })
+    button?.scrollIntoView?.({ block: 'nearest' })
+  }, [page, busy])
+
   useEffect(() => {
-    if (works || !current) return
+    if (works || page !== 'access' || !current || restricted) return
     let live = true
     void (async () => {
       const items = new Map()
@@ -131,7 +197,7 @@ export function CapabilitySettings({ binding, call, works, environments }) {
       if (live) setBoard([...items.values()])
     })().catch(failure => { if (live) setError(failure.message) })
     return () => { live = false }
-  }, [call, instanceId, binding.conversationId, works, current?.id])
+  }, [call, instanceId, binding.conversationId, works, current?.id, page, restricted])
 
   const refresh = async () => {
     const catalog = await call('capability-list', { instanceId })
@@ -144,30 +210,27 @@ export function CapabilitySettings({ binding, call, works, environments }) {
     void call('capability-list', { instanceId }).then(result => {
       if (live) setItems(result.items)
     }, failure => { if (live) setError(failure.message) })
-    void (async () => {
-      const options = []
-      let after
-      do {
-        const page = await call('resource-list', { instanceId, limit: 100, ...(after ? { after } : {}) })
-        options.push(...page.items.filter(item => item.status === 'active'))
-        after = page.cursor
-      } while (after && live)
-      if (live) setResources(options)
-    })().catch(() => { if (live) setResources([]) })
     return () => { live = false }
   }, [call, instanceId])
 
-  function choose(item) {
-    select(item?.id ?? '')
+  function choose(next, item) {
+    if (next !== 'list') {
+      const box = container.current.closest('.bt-settings-scroll')
+      restore.current = { trigger: item ? `${next}:${item.id}` : 'add', top: box?.scrollTop ?? 0 }
+      if (box) box.scrollTop = 0
+    }
+    setPage(next)
+    setOriginal(item ?? null)
     setDraft(item ? readDraft(item) : blank)
     setScope(blankScope)
     setConfirmDelete(false)
     setNotice('')
     setError('')
+    pending.current = null
   }
 
   async function run(endpoint, payload) {
-    if (pending.current?.running) return
+    if (pending.current?.running || restricted) return false
     const identity = JSON.stringify([endpoint, payload])
     const commandId = pending.current?.identity === identity ? pending.current.commandId : crypto.randomUUID()
     pending.current = { identity, commandId, running: true }
@@ -177,86 +240,143 @@ export function CapabilitySettings({ binding, call, works, environments }) {
       pending.current = null
       if (result.deleted) {
         setItems(previous => previous.filter(item => item.id !== result.id))
-        choose()
+        choose('list')
       } else {
         setItems(previous => [...previous.filter(item => item.id !== result.id), result])
-        select(result.id)
-        setDraft(readDraft(result))
+        if (endpoint === 'capability-save') choose('list')
+        else setOriginal(result)
       }
       setNotice(t(result.deleted ? 'Capability deleted.' : 'Capability saved.'))
+      return true
     } catch (failure) {
       pending.current = { identity, commandId, running: false }
       setError(failure.message)
-      if (failure.code === 'CAPABILITY_REVISION_CONFLICT') {
-        try {
-          const latest = (await refresh()).find(item => item.id === selected)
-          if (latest) setDraft(readDraft(latest))
-        } catch { /* Retain the command error. */ }
+      setConfirmDelete(false)
+      if (failure.code === 'SOURCE_NOT_AUTHORIZED') {
+        choose('list')
+        setItems(null)
+        setError(failure.message)
+        restore.current = null
+      } else if (failure.code === 'CAPABILITY_REVISION_CONFLICT' || failure.code === 'NOT_FOUND') {
+        try { await refresh() } catch { /* Keep the draft and the original command error. */ }
       }
+      return false
     } finally { setBusy(false) }
   }
 
-  const save = () => {
-    let definition
-    if (draft.kind === 'skill') definition = { kind: 'skill', instructions: draft.instructions }
-    else if (draft.kind === 'mcp') definition = { kind: 'mcp', tool: { serverName: draft.serverName,
-      toolName: draft.toolName, url: draft.url, resourceId: draft.resourceId } }
-    else definition = { kind: 'bundle', members: draft.members }
-    return run('capability-save', { ...(draft.id ? { id: draft.id } : {}), expectedRevision: draft.revision ?? 0,
-      name: draft.name, definition })
+  const save = (asNew = false) => {
+    if (duplicateName || !canSave(draft) || !dirty || (conflict && !asNew)) return false
+    return run('capability-save', { ...(asNew || !draft.id ? {} : { id: draft.id }), expectedRevision: asNew ? 0 : draft.revision ?? 0,
+      name: draft.name, definition: definitionFor(draft, current ?? original) })
   }
+  useSettingsEdit({ dirty: !restricted && dirty, saving: () => busy, save: () => save(), discard: () => choose('list') })
   const address = { id: current?.id, expectedRevision: current?.revision }
   const field = (label, key, input = 'input') => row(label, h(input, { className: 'bt-bs-input', value: draft[key], disabled: busy,
+    'aria-label': t(label), autoFocus: key === 'name', required: true, autoComplete: 'off',
+    maxLength: key === 'name' ? 128 : key === 'instructions' ? 16384 : undefined,
     onChange: event => setDraft(value => ({ ...value, [key]: event.target.value })) }), input === 'textarea' ? 'stack' : undefined)
   const scopeField = (label, key, choices) => row(label, h('select', { className: 'bt-bs-input', 'aria-label': t(label), value: scope[key], disabled: busy,
     onChange: event => setScope(value => ({ ...value, [key]: event.target.value })) },
   h('option', { value: '' }, t('Any')), choices.map(({ id, label: title, name }) => h('option', { key: id, value: id }, title ?? name ?? id))))
-  const action = (label, onClick, disabled = false) => h('button', { className: 'bt-soft', type: 'button', onClick, disabled: busy || disabled }, t(label))
+  const action = (label, onClick, disabled = false, props) => h('button', { className: 'bt-soft', type: 'button', onClick, disabled: busy || disabled, ...props }, t(label))
   const bind = () => run('capability-bind', { ...address, enabled: true, scope: { role: scope.role,
     ...(scope.role === 'worker' && scope.workItemId ? { workItemId: scope.workItemId } : {}),
     ...(scope.role === 'worker' && scope.environmentId ? { environmentId: scope.environmentId } : {}) } })
-  if (items?.some(item => !item.definition)) {
-    return h(SectionCard, { title: t('Capability library') }, items.map(item =>
-      h('div', { key: item.id }, row(item.name, h(StatusChip, null, t(item.approved ? 'Approved' : 'Needs approval'))))))
-  }
-  return h('div', { className: 'bt-product-resource-selected' },
+  const back = () => choose('list')
+  const retry = () => { setError(''); void refresh().catch(failure => setError(failure.message)) }
+  const messages = h(Fragment, null,
     error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null,
-    notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
-    h(SectionCard, { title: t('Capability library') },
-      !items ? h(EmptyState, { title: t(error ? 'Capabilities unavailable' : 'Loading…'), action: error
-        ? action('Retry', () => { setError(''); void refresh().catch(failure => setError(failure.message)) }) : undefined })
-        : row('Capability', h('select', { className: 'bt-bs-input', 'aria-label': t('Capability'), value: selected, disabled: busy,
-          onChange: event => choose(items.find(item => item.id === event.target.value)) },
-        h('option', { value: '' }, t('New capability')),
-        items.toSorted((left, right) => left.name.localeCompare(right.name)).map(item => h('option', { key: item.id, value: item.id }, item.name))))),
-    items ? h(SectionCard, { title: current?.name ?? t('New capability') },
+    notice ? h(InlineNotice, { tone: 'success' }, notice) : null)
+  if (!items) return h(SectionCard, null, messages, h(EmptyState, { title: t(error ? 'Capabilities unavailable' : 'Loading…'),
+    action: error ? action('Retry', retry) : null }))
+
+  const pageProps = { ref: container, className: 'bt-ps-content bt-capabilities', onKeyDown: event => {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing || page === 'list' || dirty) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!busy) back()
+  } }
+  if (page === 'list' || restricted) {
+    const add = restricted || (!items.length && hasHostTool === null) ? null : action('Add capability', () => choose('edit'), hostBusy,
+      { 'data-cap-trigger': 'add', className: 'bt-send bt-soft' })
+    const empty = !items.length && (restricted || hasHostTool === false)
+    return h('div', pageProps,
+      !editingHost ? h(Fragment, null, messages,
+        empty ? h(EmptyState, { title: t('No capabilities yet.'), action: add })
+          : add ? h('div', { className: 'bt-ps-actions' }, add) : null,
+        items.length ? h(SectionCard, null,
+          items.toSorted((a, b) => a.name.localeCompare(b.name)).map(item => {
+            const kind = kindLabels[item.kind ?? item.definition?.kind] ?? 'Capability'
+            const scope = restricted ? null : item.bindings?.map(scopeLabel).join(' / ') || t('No execution bindings')
+            return h(FieldRow, { key: item.id, label: item.name, hint: [t(kind), scope].filter(Boolean).join(' · '),
+              control: h(Fragment, null,
+                h(StatusChip, { tone: item.approved ? 'success' : 'neutral' }, t(item.approved ? 'Approved' : 'Needs approval')),
+                restricted ? null : action('Access', () => choose('access', item), hostBusy,
+                  { 'aria-label': t('Access for {name}', { name: item.name }), 'data-cap-trigger': `access:${item.id}` }),
+                restricted ? null : action('Edit', () => choose('edit', item), hostBusy,
+                  { 'aria-label': t('Edit {name}', { name: item.name }), 'data-cap-trigger': `edit:${item.id}` })) })
+          })) : null) : null,
+      restricted ? null : h(ProductMcpSettings, { binding, call, onConfigured: setHasHostTool, onEditing: setEditingHost,
+        onBusy: setHostBusy }))
+  }
+  if (page === 'edit') return h('div', pageProps, messages,
+    conflict && current ? h(SectionCard, { title: t('Latest configuration v{revision}', { revision: current.revision }) },
+      h(DetailList, { items: [
+        { label: t('Name'), value: current.name }, { label: t('Kind'), value: t(kindLabels[current.definition.kind]) },
+        ...(current.definition.kind === 'mcp' ? [
+          { label: t('MCP server name'), value: current.definition.tool.serverName },
+          { label: t('MCP tool name'), value: current.definition.tool.toolName },
+          { label: t('MCP endpoint'), value: current.definition.tool.url },
+          { label: t('MCP credential resource'), value: current.definition.tool.resourceId },
+        ] : current.definition.kind === 'bundle' ? [{ label: t('Bundle members'), value: current.definition.members.join(', ') }]
+          : [{ label: t('Instructions'), value: current.definition.instructions }]),
+      ] }),
+      h('div', { className: 'bt-ps-actions' },
+        action('Use latest values', () => { setDraft(readDraft(current)); setOriginal(current); setError('') }),
+        action('Keep my changes', () => {
+          setDraft(mergeDraft(original, current, draft))
+          setOriginal(current)
+          setError('')
+        }))) : null,
+    h('form', { onSubmit: event => { event.preventDefault(); void save() } },
+    h(SectionCard, { title: original ? t('Edit {name}', { name: original.name }) : t('New capability') },
       field('Name', 'name'),
-      row('Kind', h('select', { className: 'bt-bs-input', value: draft.kind, disabled: busy, onChange: event => {
+      row('Kind', h('select', { className: 'bt-bs-input', value: draft.kind, disabled: busy, 'aria-label': t('Kind'), onChange: event => {
         setDraft(value => ({ ...value, kind: event.target.value }))
       } }, Object.entries(kindLabels).map(([value, label]) => h('option', { key: value, value }, t(label))))),
       draft.kind === 'skill' ? field('Instructions', 'instructions', 'textarea') : null,
-      draft.kind === 'mcp' ? h('div', null, field('MCP server name', 'serverName'), field('MCP tool name', 'toolName'), field('MCP endpoint', 'url'),
-        row('MCP credential resource', h('select', { className: 'bt-bs-input', value: draft.resourceId, disabled: busy,
-          onChange: event => setDraft(value => ({ ...value, resourceId: event.target.value })) },
-        h('option', { value: '' }, t('Choose a resource')),
-        resources.map(item => h('option', { key: item.id, value: item.id }, item.label))))) : null,
+      draft.kind === 'mcp' ? h(Fragment, null, field('MCP server name', 'serverName'), field('MCP tool name', 'toolName'), field('MCP endpoint', 'url'),
+        h(McpResourceField, { call, instanceId, resourceId: draft.resourceId, disabled: busy,
+          onChange: resourceId => setDraft(value => ({ ...value, resourceId })) })) : null,
       draft.kind === 'bundle' ? row('Bundle members', h('select', { className: 'bt-bs-input', multiple: true, value: draft.members,
         disabled: busy, onChange: event => setDraft(value => ({ ...value, members: Array.from(event.target.selectedOptions, option => option.value) })) },
-      items.filter(item => item.id !== selected && item.definition.kind !== 'bundle')
+      items.filter(item => item.id !== original?.id && item.definition.kind !== 'bundle')
         .map(item => h('option', { key: item.id, value: item.id }, item.name))), 'stack') : null,
-      row('Actions', h('div', { className: 'bt-product-resource-row' },
-        action('Save capability', save, !draft.name.trim() || draft.kind === 'mcp' && !draft.resourceId),
-        current ? action(confirmDelete ? 'Confirm delete' : 'Delete', () => {
+      duplicateName ? h(InlineNotice, { tone: 'danger' }, t('A capability with this name already exists.')) : null,
+      current?.approved ? h('p', { className: 'bt-ps-description' }, t('Saving the definition requires a new approval.')) : null),
+      h('div', { className: 'bt-settings-save' },
+        dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
+        current && !conflict ? action(confirmDelete ? 'Confirm delete' : 'Delete', () => {
           if (!confirmDelete) { setConfirmDelete(true); return }
           setConfirmDelete(false)
           void run('capability-delete', address)
-        }) : null))) : null,
+        }, false, { className: 'bt-soft bt-danger' }) : null,
+        action('Cancel', back),
+        conflict && !current ? action('Save as new capability', () => save(true), !dirty || !canSave(draft) || duplicateName,
+          { className: 'bt-soft bt-send' })
+          : h('button', { type: 'submit', className: 'bt-soft bt-send', disabled: busy || Boolean(conflict) || Boolean(duplicateName)
+            || !dirty || !canSave(draft) }, t(busy ? 'Saving…' : 'Save capability')))))
+
+  return h('div', pageProps, messages,
+    h('div', { className: 'bt-ps-actions' }, action('Back to library', back, false, { autoFocus: true }),
+      h('strong', null, current?.name)),
     current ? h(SectionCard, { title: t('Execution bindings') },
+      h('details', null, h('summary', null, t('Capability ID')), h('code', null, current.id), h(CopyText, { text: current.id })),
       row('Approval', h('div', { className: 'bt-product-resource-row' }, h(StatusChip, { tone: current.approved ? 'success' : 'neutral' },
         t(current.approved ? 'Approved' : 'Needs approval')),
       action(current.approved ? 'Revoke approval' : 'Approve', () => run('capability-approve', { ...address, approved: !current.approved })))),
-      current.bindings.map(bindingScope => h('div', { key: JSON.stringify(bindingScope) },
-        row(scopeLabel(bindingScope), action('Unbind', () => run('capability-bind', { ...address, enabled: false, scope: bindingScope }))))),
+      current.bindings.map(bindingScope => h(FieldRow, { key: JSON.stringify(bindingScope), label: scopeLabel(bindingScope),
+        control: action('Unbind', () => run('capability-bind', { ...address, enabled: false, scope: bindingScope })) })),
       row('Role', h('select', { className: 'bt-bs-input', value: scope.role, disabled: busy,
         onChange: event => setScope({ ...blankScope, role: event.target.value }) },
       ROLE_IDS.map(role => h('option', { value: role, key: role }, roleName(role))))),
