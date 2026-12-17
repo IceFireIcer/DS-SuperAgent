@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryContextSettings } from '../src/client/product-memory-context.js'
 import { RoleContextMeter, RoleContextPage } from '../src/client/role-context.js'
 
 const main = { kind: 'actual', tokens: 300, windowTokens: 1000, previousWindowTokens: 2000,
@@ -26,6 +27,7 @@ function snapshot(active) {
 
 async function mount(context, call) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
+  dom.window.innerWidth = 1000
   const { document } = dom.window
   const globals = { window: dom.window, document, IS_REACT_ACT_ENVIRONMENT: true }
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
@@ -41,12 +43,16 @@ async function mount(context, call) {
     }
   })
   const opened = []
-  const render = navigation => act(async () => root.render(h(RoleContextPage, {
-    navigation, instanceId: 'fixture', conversationId: 'review', call, onOpenRole: target => opened.push(target),
+  const render = (navigation, options) => act(async () => root.render(h(RoleContextPage, {
+    navigation, instanceId: 'fixture', conversationId: 'review', call, onOpenRole: target => opened.push(target), ...options,
+  })))
+  const renderMemory = generation => act(async () => root.render(h(MemoryContextSettings, {
+    instanceId: 'fixture', conversationId: 'review', generation, call,
   })))
   const click = element => act(async () => element.click())
   const row = role => document.querySelector(`[data-context-row="${role}"]`)
-  return { document, render, click, row, opened }
+  const button = text => [...document.querySelectorAll('dialog button')].find(node => node.textContent === text)
+  return { document, render, renderMemory, click, row, opened, button }
 }
 
 test('the sidebar and the comparison use the same remaining scale, including zero, tiny balances and unknown windows', () => {
@@ -145,4 +151,78 @@ test('a pinned Main turn keeps generation zero and rejects a mismatched response
   assert.doesNotMatch(document.body.textContent, /mismatched/u)
   await render(null)
   assert.equal(document.querySelector('dialog'), null)
+})
+
+test('a pinned Worker compares in its original assignment and both detail sections follow the new selection', async context => {
+  const calls = []
+  const active = worker(3)
+  const current = { ...main, role: 'worker', generation: 'g1', current: true, id: active.remaining.turnId,
+    remaining: active.remaining, pressureHistory: [{ id: 'first', actions: [] }] }
+  const older = { ...current, id: 'preceding', startSeq: 1, endSeq: 9, model: 'worker-earlier',
+    pressureHistory: [{ id: 'older', actions: [{ id: 'action', kind: 'checkpoint', status: 'applied', at: 10 }] }] }
+  const { render, row, click, button, document } = await mount(context, async (method, payload) => {
+    calls.push({ method, payload })
+    return { role: 'worker', items: payload.turnId ? [current] : [current, older] }
+  })
+  await render(snapshot([active]))
+  const trigger = row('worker').querySelector('[aria-haspopup=dialog]')
+  await click(trigger)
+  assert.equal(calls.length, 1)
+  assert.equal(document.querySelectorAll('dialog .bt-usage-composition').length, 1)
+  assert.match(document.querySelector('dialog .bt-pressure').textContent, /Turn 10–16/u)
+  await click(button('Compare turns'))
+  await click(button('Previous turn'))
+  assert.deepEqual(calls[1], { method: 'observe-context', payload: { instanceId: 'fixture', conversationId: 'review',
+    observationId: active.observationId, generation: 'g1', limit: 20 } })
+  assert.match(document.querySelector('.bt-usage-details').textContent, /worker-earlier/u)
+  assert.match(document.querySelector('.bt-pressure').textContent, /Turn 1–9.*Checkpoint · Applied/u)
+  assert.equal(document.querySelector('dialog [role=alert]'), null)
+  await click(button('Back to Worker'))
+  assert.equal(document.activeElement, trigger)
+  assert.equal(calls.length, 2)
+})
+
+test('Router history binds the selected brief, cancels on a Host change and suppresses restricted evidence', async context => {
+  const delayed = Promise.withResolvers()
+  const calls = []
+  const page = { role: 'router', items: [{ ...router, role: 'router', id: router.turnId, current: true,
+    evidence: [{ id: 'original', available: true, source: 'private-tool' }], pressureHistory: [{ id: 'entry', actions: [
+      { id: 'checkpoint', kind: 'checkpoint', status: 'applied', notes: ['private-note'] }] }] }] }
+  const { render, row, click, document } = await mount(context, async (method, payload, signal) => {
+    calls.push({ method, payload, signal })
+    return calls.length === 1 ? delayed.promise : page
+  })
+  await render(snapshot([]), { scopeKey: 1 })
+  await click(row('router').querySelector('[data-context-role=router]'))
+  assert.deepEqual(calls[0].payload, { instanceId: 'fixture', conversationId: 'review', observationId: 'route', limit: 20 })
+  await render(snapshot([]), { scopeKey: 2, readOnly: true })
+  assert.equal(calls[0].signal.aborted, true)
+  await act(async () => delayed.resolve(page))
+  assert.equal(document.querySelector('dialog'), null)
+  await click(row('router').querySelector('[data-context-role=router]'))
+  const dialog = document.querySelector('dialog')
+  assert.match(dialog.textContent, /Checkpoint · Applied/u)
+  assert.doesNotMatch(dialog.textContent, /private-note|private-tool|View evidence/u)
+  assert.equal(calls.length, 2)
+})
+
+test('memory settings reuse their visible Main turn and policy without fetching context a second time', async context => {
+  const calls = []
+  const { renderMemory, document, click, button } = await mount(context, async (method, payload) => {
+    calls.push({ method, payload })
+    return { role: 'main', items: [{ ...main, id: main.turnId, role: 'main', current: true, remaining: main,
+      estimates: { results: 210 }, pressureHistory: [{ id: 'turn-zero', actions: [] }] }],
+    contextPolicy: { thresholds: { reduce: 0.4, externalize: 0.7, checkpoint: 0.8, compact: 0.9 } } }
+  })
+  await renderMemory(0)
+  const trigger = document.querySelector('[data-context-role=main]')
+  await click(trigger)
+  assert.match(document.querySelector('dialog [data-category=results]').textContent, /210 · Estimated/u)
+  assert.match(document.querySelector('dialog .bt-pressure').textContent, /Next request thresholds.*40%/u)
+  await click(button('Close'))
+  assert.equal(document.activeElement, trigger)
+  assert.deepEqual(calls, [{ method: 'observe-context', payload: { instanceId: 'fixture', conversationId: 'review',
+    generation: '0', limit: 1 } }])
+  await renderMemory(1)
+  assert.equal(document.querySelector('[data-context-role=main]'), null)
 })

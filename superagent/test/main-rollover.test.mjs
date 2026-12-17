@@ -226,9 +226,11 @@ test('Main rollover carries an input that was queued during the context-full tur
   const directory = await mkdtemp(join(tmpdir(), 'r5-main-rollover-queue-'))
   let started
   let release
+  let requests = 0
   const running = new Promise(resolve => { started = resolve })
   const finish = new Promise(resolve => { release = resolve })
   const native = await nativeContext(join(directory, 'sessions'), function respond(options) {
+    requests++
     const text = lastUserText(options)
     if (text === 'Fill the Main context.') {
       return { async *[Symbol.asyncIterator]() {
@@ -258,9 +260,191 @@ test('Main rollover carries an input that was queued during the context-full tur
   await queued
   const history = await engine.getMainConversation({ instanceId: 'personal' })
   assert.equal(history.mainRollover.unreadInputs.some(input => input.text === 'Keep this queued input after rollover.'), true)
+  const marker = history.messages.find(message => message.id === history.mainRollover.id)
+  assert.equal(marker.handoff.generation, history.generation)
+  assert.equal(marker.handoff.reason, 'context')
+  assert.equal(marker.handoff.queue, 1)
+  assert.ok(marker.handoff.preparedAt <= marker.handoff.checkpointAt)
+  assert.ok(marker.handoff.checkpointAt <= marker.handoff.successorAt)
+  assert.ok(marker.handoff.successorAt <= marker.handoff.switchedAt)
+  assert.equal(marker.handoff.firstReply.sequence, history.messages.find(message => message.role === 'main').sequence)
+  const before = requests
+  const reread = await engine.getRecentMainConversation({ instanceId: 'personal' })
+  assert.deepEqual(reread.messages.find(message => message.id === marker.id).handoff, marker.handoff)
+  assert.equal(requests, before)
   assert.equal(history.messages.some(message => message.text === 'Queued input continued in the new generation.'), true)
   assert.equal(history.mainId, old.mainId)
   assert.notEqual(history.mainSessionId, old.mainSessionId)
+})
+
+test('Main reopens a persisted prepared fork before binding switch and ignores a late parent callback', { timeout: 20_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'r5-main-prepared-reopen-'))
+  const address = { instanceId: 'personal' }
+  const source = { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }
+  const routes = { main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' },
+    worker: { provider: 'mock', model: 'worker' } }
+  const requests = []
+  function respond(options) {
+    const text = lastUserText(options)
+    requests.push([options.sessionId, text])
+    return text === 'Fill the context.' ? maxTokensResponse('Context full.') : textResponse(`Received ${text}`)
+  }
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  let native = await nativeContext(join(directory, 'sessions'), respond)
+  let sessions = new NativeSessions(native, routes)
+  const work = delegationFor(storage)
+  const first = new MainConversation(storage, 'personal', source, sessions, undefined, () => work)
+  let reopened, connection
+  t.after(async () => {
+    await first.close(); await reopened?.close(); await sessions.close(); await native.fiber.dispose()
+    await connection?.close(); await storage.close(); await rm(directory, { recursive: true, force: true })
+  })
+  const initial = await first.open(address)
+  const input = await first.send({ ...address, commandId: 'original', text: 'Preserve the work.' })
+  const createdAt = Date.now()
+  await storage.transaction('personal', async tx => {
+    await tx.insert('work-brief', 'brief', { version: 1, id: 'brief', instanceId: 'personal', mainId: initial.mainId,
+      mainSessionId: initial.mainSessionId, routerSessionId: initial.routerSessionId, mainMessageId: input.messageId,
+      originalUserText: 'Preserve the work.', goal: 'Preserve the work.', constraints: 'Use the same ticket.',
+      acceptanceCriteria: 'Keep the stop.', evidence: { kind: 'main-message', id: input.messageId },
+      authorization: { kind: 'authorized-main-actor', sourceInstanceId: source.sourceInstanceId, actorId: source.actorId },
+      environmentId: 'product-workspace', configurationRevision: 1, createdAt })
+    await tx.insert('work-receipt', 'brief', { version: 1, workBriefId: 'brief', status: 'accepted', ticketId: 'ticket',
+      nextStep: 'Wait for explicit resumption.', createdAt })
+    await tx.insert('ticket', 'ticket', { id: 'ticket', instanceId: 'personal', state: 'open', directionVersion: 1,
+      mandateId: 'mandate', constraint: { kind: 'stopped' } })
+    await tx.insert('mandate', 'mandate', { id: 'mandate', instanceId: 'personal' })
+  })
+  const expected = await work.handoff(initial.mainId)
+  assert.equal(expected.workIndex[0].status, 'stopped')
+  const run = t.mock.method(sessions, 'run')
+  const queued = []
+  // Work is read after the prepared fork commits and before the binding transaction starts.
+  t.mock.method(work, 'handoff', async () => {
+    queued.push(await first.queue({ ...address, commandId: 'first-queued', text: 'First queued input.' }))
+    queued.push(await first.queue({ ...address, commandId: 'second-queued', text: 'Second queued input.' }))
+    void first.close()
+    throw new Error('Host stopped before the binding switch.')
+  })
+  const full = { ...address, commandId: 'full', text: 'Fill the context.' }
+  await assert.rejects(first.send(full), { code: 'HOST_SHUTDOWN' })
+  await first.close()
+  const parentTurn = run.mock.calls[0].arguments[0]
+  await sessions.close()
+  await native.fiber.dispose()
+
+  connection = await storage.reconnect()
+  const prepared = await connection.transaction('personal', async tx => {
+    const state = await tx.get('main-state', 'main')
+    const pending = await tx.get('main-session-rollover', 'prepared')
+    assert.equal(state.mainSessionId, initial.mainSessionId)
+    assert.equal(state.generation, initial.generation)
+    assert.equal(state.activeCommand, pending.key)
+    assert.equal((await tx.get('main-command', pending.key)).status, 'running')
+    assert.equal(await tx.get('main-session-link', pending.sessionId), undefined)
+    assert.equal(await tx.get('main-session-rollover', `main-session-rollover:${pending.sessionId}`), undefined)
+    return pending
+  })
+  native = await nativeContext(join(directory, 'sessions'), respond)
+  sessions = new NativeSessions(native, routes)
+  const restoredWork = delegationFor(connection)
+  reopened = new MainConversation(connection, 'personal', source, sessions, undefined, () => restoredWork)
+  const binding = await reopened.open(address)
+  assert.equal(binding.mainId, initial.mainId)
+  assert.equal(binding.mainSessionId, prepared.sessionId)
+  assert.notEqual(binding.mainSessionId, initial.mainSessionId)
+  assert.equal(binding.generation, initial.generation + 1)
+  await parentTurn.onForkPrepared('late-parent-fork', prepared.throughSeq)
+  assert.deepEqual(await reopened.open(address), binding)
+  const waiting = await reopened.recentPage(address)
+  assert.deepEqual(waiting.mainRollover.workIndex, expected.workIndex)
+  assert.deepEqual(waiting.mainRollover.evidenceRefs, expected.evidenceRefs)
+  assert.deepEqual(waiting.mainRollover.unreadInputs.map(item => item.id), queued.map(item => item.messageId))
+  const marker = waiting.messages.find(message => message.id === waiting.mainRollover.id)
+  assert.equal(marker.handoff.reason, 'context')
+  assert.equal(marker.handoff.firstReply, undefined)
+  assert.equal(marker.handoff.throughMessage, queued[1].userSequence)
+  assert.deepEqual(marker.handoff.queuedSequences, queued.map(item => item.userSequence))
+  assert.equal(marker.handoff.checks[0].directionCurrent, true)
+  assert.equal(marker.handoff.checks[0].mandateCurrent, false)
+  for (const key of ['throughSeq', 'preparedAt', 'checkpointAt', 'successorAt']) {
+    assert.ok(Number.isSafeInteger(prepared[key]), key)
+    assert.equal(marker.handoff[key], prepared[key])
+  }
+  assert.equal(requests.length, 2)
+  assert.deepEqual(await reopened.resume(address), { resumed: 2 })
+  assert.deepEqual(await reopened.resume(address), { resumed: 0 })
+  const history = await reopened.page(address)
+  const ids = [input.messageId, parentTurn.messageId, ...queued.map(item => item.messageId)]
+  assert.deepEqual(history.messages.filter(message => message.role === 'user').map(message => message.id), ids)
+  assert.deepEqual(history.messages.filter(message => message.role === 'main').map(message => message.text),
+    ['Received Preserve the work.', 'Received First queued input.', 'Received Second queued input.'])
+  assert.equal((await reopened.inputReceipt(full)).status, 'interrupted')
+  assert.equal(history.health.queuedInputs, 0)
+  const markers = history.messages.filter(message => message.id.startsWith('main-session-rollover:'))
+  assert.deepEqual(markers.map(message => message.id), [marker.id])
+  const firstReply = history.messages.find(message => message.id === `reply:${queued[0].messageId}`)
+  assert.equal(markers[0].handoff.firstReply.sequence, firstReply.sequence)
+  const child = await sessions.readSessionEvents(binding.mainSessionId)
+  assert.deepEqual(child.filter(event => event.type === 'user/message').map(event => event.data.id), ids)
+  await connection.transaction('personal', async tx => {
+    const links = await tx.list('main-session-link', 10)
+    assert.equal(links.length, 2)
+    assert.deepEqual(links.filter(link => link.current).map(link => link.sessionId), [binding.mainSessionId])
+    assert.equal(links.find(link => link.sessionId === initial.mainSessionId).readableThroughSeq, prepared.throughSeq)
+    assert.deepEqual((await tx.list('main-session-rollover', 10)).map(record => record.id), [marker.id])
+  })
+  assert.deepEqual(requests, [[initial.mainSessionId, 'Preserve the work.'], [initial.mainSessionId, full.text],
+    [binding.mainSessionId, 'First queued input.'], [binding.mainSessionId, 'Second queued input.']])
+})
+
+test('Main handoff message numbers include the adopted native prefix exactly once across history pages', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'r5-main-adopted-handoff-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  const prefix = [
+    { type: 'user/message', seq: 1, data: { id: 'original', source: { kind: 'user' }, content: [{ type: 'text', text: 'Earlier input.' }] } },
+    { type: 'assistant/message', seq: 2, data: { message: { id: 'earlier-reply', content: [{ type: 'text', text: 'Earlier reply.' }] } } },
+    { type: 'turn/end', seq: 3, data: { reason: { kind: 'completed' } } },
+  ]
+  let child = [...prefix]
+  const sessions = {
+    mainRoute: { provider: 'mock', model: 'main' },
+    async readAdoptionEvents() { return prefix },
+    async readSessionEvents(id) { return id === 'original-session' ? prefix : child },
+    async hasMessage() { return { found: false } },
+    async settleAdoptedSession(id, signal, publish) {
+      assert.equal(id, 'original-session')
+      signal.throwIfAborted()
+      await publish('successor-session', prefix.at(-1).seq)
+    },
+    async run({ sessionId, messageId, text }) {
+      assert.equal(sessionId, 'successor-session')
+      child = [...prefix,
+        { type: 'user/message', seq: 4, data: { id: messageId, source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+        { type: 'assistant/message', seq: 5, data: { message: { id: 'new-reply', content: [{ type: 'text', text: 'New reply.' }] } } },
+        { type: 'turn/end', seq: 6, data: { reason: { kind: 'completed' } } },
+      ]
+      return { sessionId, status: 'idle', stepCount: 1, events: child }
+    },
+  }
+  const address = { instanceId: 'personal', conversationId: 'session:original-session' }
+  const source = { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] }
+  const main = new MainConversation(storage, 'personal', source, sessions).forConversation(address.conversationId)
+  t.after(async () => { await main.close(); await storage.close(); await rm(directory, { recursive: true, force: true }) })
+  await main.adopt({ ...address, sessionId: 'original-session' })
+  const sent = await main.send({ ...address, commandId: 'after-adoption', text: 'New input.' })
+  const history = await main.page(address)
+  const recent = await main.recentPage({ ...address, limit: 2 })
+  assert.deepEqual(history.messages.map(message => message.id),
+    ['original', 'earlier-reply', sent.messageId, history.mainRollover.id, `reply:${sent.messageId}`])
+  assert.deepEqual(recent.messages, history.messages.slice(-2))
+  const [input, marker, reply] = history.messages.slice(-3)
+  assert.equal(marker.handoff.reason, 'adoption')
+  assert.equal(marker.handoff.throughSeq, prefix.at(-1).seq)
+  assert.equal(history.mainRollover.unreadInputs[0].sequence, input.sequence)
+  assert.deepEqual({ throughMessage: marker.handoff.throughMessage, queuedSequences: marker.handoff.queuedSequences,
+    firstReply: marker.handoff.firstReply.sequence },
+  { throughMessage: input.sequence, queuedSequences: [input.sequence], firstReply: reply.sequence })
 })
 
 test('rollover reports when more than twenty queued inputs are retained outside the handoff excerpt', { timeout: 10_000 }, async t => {
@@ -339,7 +523,10 @@ test('work-update Main turns use the same durable generation rollover', { timeou
   assert.equal(runs, 2)
   assert.equal(history.generation, first.generation + 1)
   assert.equal(history.mainSessionId, 'main-session-update-child')
-  assert.equal(history.messages.some(message => message.text === 'Verified update.'), true)
+  const marker = history.messages.find(message => message.id === history.mainRollover.id)
+  const reply = history.messages.find(message => message.text === 'Verified update.')
+  assert.equal(marker.handoff.reason, 'update')
+  assert.equal(marker.handoff.firstReply.sequence, reply.sequence)
   updateCommand = await storage.transaction('personal', tx => tx.get('main-update-command', notification.update.id))
   assert.equal(updateCommand.state, 'completed')
   assert.equal(updateCommand.attempt, 1)

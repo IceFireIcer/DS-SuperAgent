@@ -4,6 +4,8 @@ import type { RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ContextCheckpointInput, ContextCompaction } from './context-compaction.js'
 import { contextPageLimit, contextReferenceBytes, type BoundContextEvidence, type ContextEvidenceRef, type ContextEvidenceScope } from './context-evidence.js'
+import type { ContextPressureInput } from './context-pressure.js'
+import { defaultContextThresholds as initialThresholds } from './context-pressure-policy.js'
 import { CoreError } from './model.js'
 import type { NativeTool } from './native-sessions.js'
 
@@ -15,7 +17,6 @@ const initialWeights: Record<ContextRole, ContextWeights> = {
   router: { system: 10, history: 15, task: 30, memory: 15, tools: 5, results: 10, output: 15 },
   worker: { system: 10, history: 15, task: 20, memory: 10, tools: 10, results: 20, output: 15 },
 }
-const initialThresholds = { reduce: 0.5, externalize: 0.7, checkpoint: 0.8, compact: 0.9 }
 export type ContextPressure = 'normal' | keyof typeof initialThresholds
 
 export interface ContextWindowPolicy {
@@ -224,6 +225,8 @@ export interface NativeContextInput extends RequestOptions {
   text: string
   compaction?: ContextCompaction
   checkpoint?: ContextCheckpointInput
+  /** Per execution, so a rejected preflight can still report the decisions it made. */
+  pressureTrace?: ContextPressureInput | undefined
   /** Optional recall in descending order of relevance. User instructions always belong in text. */
   injections?: readonly string[]
 }
@@ -231,7 +234,7 @@ export interface NativeContextInput extends RequestOptions {
 /** Use before registering the Session tools. Account for results before DSH appends them to its immutable log. */
 export async function prepareNativeContext(options: NativeContextInput) {
   checkEvidence(options)
-  const { role, evidence, policy, windowTokens, injections = [] } = options
+  const { role, evidence, policy, windowTokens, injections = [], pressureTrace: trace } = options
   let readerActive = !!evidence && await evidence.hasReferences()
   const readerCost = evidence ? toolTokens([evidence.tool]) : 0
   const base = (options.nextInputTokens ?? 0) + estimateContextTokens(options.system ?? '')
@@ -240,11 +243,17 @@ export async function prepareNativeContext(options: NativeContextInput) {
   const active = options.tools.filter(tool => !forecast.externalize || !lowFrequencyTool(tool, policy))
   let text = options.text
   let memory = 0
+  let included = 0
   for (const injection of injections) {
     const cost = estimateContextTokens(`\n\n${injection}`)
     if (forecast.reduce || memory + cost > forecast.budgets.memory) break
     memory += cost
+    included++
     text += `\n\n${injection}`
+  }
+  if (trace && included < injections.length) {
+    trace.omittedInjections = injections.length - included
+    trace.reducedAt = Date.now()
   }
   const predictedResult = options.nextToolTokens ?? 0
   const predictSpill = evidence && predictedResult * 3 > resultLimit(forecast, policy)
@@ -253,6 +262,10 @@ export async function prepareNativeContext(options: NativeContextInput) {
   const budget = { ...options, nextToolTokens,
     nextInputTokens: base + toolTokens(active) + (readerActive ? readerCost : 0) + estimateContextTokens(text) }
   const initial = planContextWindow(budget)
+  if (trace) {
+    trace.forecast = forecast
+    trace.initial = initial
+  }
   const { compaction, checkpoint, sessionId } = options
   const scope = evidence?.scope
   if (scope && (checkpoint?.generation !== undefined && checkpoint.generation !== scope.generation
@@ -260,12 +273,23 @@ export async function prepareNativeContext(options: NativeContextInput) {
     throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Bind the checkpoint to the current Session generation and Ticket.')
   }
   const prepared = compaction && sessionId && (initial.checkpoint || initial.exhausted)
-    ? await compaction.prepare({ ...scope, ...checkpoint, sessionId, role, text: options.text, plan: initial }) : undefined
+    ? await compaction.prepare({ ...scope, ...checkpoint, sessionId, role, text: options.text, plan: initial }).catch(error => {
+      if (trace) trace.failure = { kind: 'checkpoint', error, at: Date.now() }
+      throw error
+    }) : undefined
+  if (trace && prepared) {
+    trace.checkpoint = prepared.checkpoint
+    trace.checkpointPlan = initial
+    if (prepared.skipReason) {
+      trace.skipReason = prepared.skipReason
+      trace.skippedAt = Date.now()
+    }
+  }
   const plan = prepared?.applyCompaction ? planContextWindow({ ...budget, usedTokens: prepared.historyTokens }) : initial
   requireSpace(plan, undefined, prepared?.checkpoint.id)
   let occupied = plan.inputTokens - nextToolTokens
   let resultBytes = 0
-  const spills: { id: string; source: string; totalBytes: number }[] = []
+  const spills: { id: string; source: string; totalBytes: number; at: number; trigger: 'input-limit' | 'inline-limit' }[] = []
   let latest = plan
   let externalize = forecast.externalize
   const phase = !options.phase || options.phase === 'initial' ? 'followup' : options.phase
@@ -274,6 +298,12 @@ export async function prepareNativeContext(options: NativeContextInput) {
 
   let saved = prepared?.checkpoint
   let saving: Promise<void> | undefined
+  function failedToolAction(kind: 'checkpoint' | 'externalize', next: ContextWindowPlan, error: unknown) {
+    if (!trace) return
+    const failures = trace.toolFailures ??= []
+    const trigger = next.exhausted ? 'input-limit' : kind === 'checkpoint' ? 'threshold' : 'inline-limit'
+    if (failures.length < 64) failures.push({ kind, trigger, error, at: Date.now() })
+  }
   async function account(value: string, extraTokens = 0, reference?: ContextEvidenceRef) {
     const next = followup(estimateContextTokens(value) + extraTokens)
     latest = next
@@ -282,7 +312,19 @@ export async function prepareNativeContext(options: NativeContextInput) {
       const facts = { ...checkpoint?.facts }
       if (reference) facts.evidence = [...(facts.evidence ?? []), reference.id]
       saving = compaction.prepare({ ...scope, ...checkpoint, sessionId, role, text: options.text, plan: next,
-        facts, allowForward: false }).then(result => { saved = result.checkpoint })
+        facts, allowForward: false }).then(result => {
+        saved = result.checkpoint
+        if (!trace) return
+        trace.checkpointPlan = next
+        trace.checkpoint = saved
+        if (next.compact || next.exhausted) {
+          trace.skipReason = 'live-exchange'
+          trace.skippedAt = Date.now()
+        }
+      }, error => {
+        failedToolAction('checkpoint', next, error)
+        throw error
+      })
     }
     if (!next.exhausted) occupied = next.inputTokens
     resultBytes += Buffer.byteLength(value)
@@ -298,8 +340,12 @@ export async function prepareNativeContext(options: NativeContextInput) {
     externalize ||= next.externalize
     const inline = resultBytes + Buffer.byteLength(value) <= resultLimit(next, policy)
     if (!evidence || isRecallTool(tool.name) || isCapabilityResult(tool.name) || (!next.exhausted && inline)) return account(value)
-    const ref = await evidence.store(value, tool.name)
-    if (spills.length < 64) spills.push({ id: ref.id, source: tool.name, totalBytes: ref.totalBytes })
+    const ref = await evidence.store(value, tool.name).catch(error => {
+      failedToolAction('externalize', next, error)
+      throw error
+    })
+    if (spills.length < 64) spills.push({ id: ref.id, source: tool.name, totalBytes: ref.totalBytes,
+      at: Date.now(), trigger: next.exhausted ? 'input-limit' : 'inline-limit' })
     const charge = readerActive ? 0 : readerCost
     readerActive = true
     return account(JSON.stringify(ref), charge, ref)

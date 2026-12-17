@@ -47,7 +47,8 @@ function time(value) {
     h('small', null, instant.toLocaleTimeString(dateLocale())))
 }
 
-function ContextRow({ role, worker, reading, generation, sessionId, mainId, instanceId, conversationId, call, onOpenRole }) {
+function ContextRow({ role, worker, reading, generation, sessionId, mainId, instanceId, conversationId, call, onOpenRole,
+  scopeKey, readOnly }) {
   const [selected, setSelected] = useState(null)
   const main = role === 'main'
   const current = generation == null || reading?.generation == null || String(generation) === String(reading.generation)
@@ -57,12 +58,14 @@ function ContextRow({ role, worker, reading, generation, sessionId, mainId, inst
   const turnId = remaining?.turnId
   const label = roleName(role)
   const owner = worker?.title || remaining?.briefTitle
-  const address = { instanceId, conversationId, ...(observationId ? { observationId } : {}),
+  const history = { instanceId, conversationId, ...(observationId ? { observationId } : {}),
+    ...(worker && version != null ? { generation: String(version) } : {}) }
+  const address = { ...history,
     ...(version == null ? {} : { generation: String(version) }), ...(turnId ? { turnId } : {}) }
   const target = { ...address, role, mainId, workBriefId: worker?.workBriefId ?? remaining?.workBriefId,
     workItemId: worker?.workItemId, ticketId: worker?.ticketId, assignmentId: worker?.assignmentId,
     sessionId, startSeq: remaining?.startSeq, endSeq: remaining?.endSeq }
-  const canRead = call && instanceId && turnId && (main || observationId) && (!worker || version != null)
+  const canRead = call && instanceId && (main || turnId && observationId) && (!worker || version != null)
   const name = [label, owner].filter(Boolean).join(' · ')
   const model = [remaining?.provider, remaining?.model].filter(Boolean).join(' / ')
   const previous = remaining?.previousWindowTokens
@@ -84,12 +87,15 @@ function ContextRow({ role, worker, reading, generation, sessionId, mainId, inst
     h('td', null, quantity(remaining?.output)),
     h('td', null, number(remaining?.reserveTokens)),
     h('td', null, time(remaining?.observedAt),
-      canRead ? h('button', { type: 'button', className: 'bt-role-context-link', 'aria-haspopup': 'dialog',
+      canRead && turnId ? h('button', { type: 'button', className: 'bt-role-context-link', 'aria-haspopup': 'dialog',
         'aria-label': `${name} · ${t('Turn context')} #${remaining.startSeq}–${remaining.endSeq}`,
-        onClick: () => setSelected(address) }, `#${remaining.startSeq}–${remaining.endSeq}`) : null,
-      selected && canRead && selected.observationId === observationId && selected.generation === address.generation
-        ? h(ContextDialog, { role, call, address: selected,
-        owner: [owner, assignment].filter(Boolean).join(' · '), onClose: () => setSelected(null) }) : null))
+        onClick: event => setSelected({ address, opener: event.currentTarget }) }, `#${remaining.startSeq}–${remaining.endSeq}`) : null,
+      canRead ? h('button', { type: 'button', className: 'bt-role-context-link', 'aria-haspopup': 'dialog',
+        'data-context-role': role, 'aria-label': `${name} · ${t('Usage trend')}`,
+        onClick: event => setSelected({ address: history, opener: event.currentTarget }) }, t('Usage trend')) : null,
+      selected && canRead && selected.address.observationId === observationId
+        ? h(ContextDialog, { role, call, scopeKey, readOnly, ...selected, showTrend: !selected.address.turnId,
+          owner: [owner, assignment].filter(Boolean).join(' · '), onClose: () => setSelected(null) }) : null))
 }
 
 // Member polls return new objects even for untouched Workers. Compare only the compact row for this binding.
@@ -129,12 +135,12 @@ function ContextTable({ navigation, ...props }) {
           h('tr', null, h('th', { scope: 'rowgroup', colSpan: 7 }, t('Ended'))), history.map(workerRow)) : null)))
 }
 
-export function RoleContextPage({ navigation, instanceId, conversationId = 'main', call, onOpenRole }) {
+export function RoleContextPage({ navigation, instanceId, conversationId = 'main', call, onOpenRole, scopeKey, readOnly }) {
   if (!navigation || navigation.conversationId !== conversationId) {
     return h('p', { role: 'status' }, t('Context unavailable'))
   }
-  return h(ContextTable, { key: JSON.stringify([instanceId, conversationId, navigation.mainId]),
-    navigation, instanceId, conversationId, call, onOpenRole })
+  return h(ContextTable, { key: JSON.stringify([scopeKey, readOnly, instanceId, conversationId, navigation.mainId]),
+    navigation, instanceId, conversationId, call, onOpenRole, scopeKey, readOnly })
 }
 
 export const ROLE_CONTEXT_CSS = `

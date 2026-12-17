@@ -348,7 +348,7 @@ test('a failed source Main turn recovers with a new stable turn while keeping th
     allowedActorIds: ['github-receiver'], allowedThreadPrefixes: ['github:acme/repo#'], versionOrder: 'sequence',
     intake: { mode: 'auto', maxBatchSize: 5, maxAttempts: 1, timeoutMs: 5000, allowedRequesterIds: ['alice'], allowedBotActorIds: [], rules: [] } },
     githubEffects, sessions)
-  await desktop.openMain({ instanceId: 'private' })
+  const initial = await desktop.openMain({ instanceId: 'private' })
   const source = new core.GitHubSource(storage, 'private', github, { owner: 'acme', repo: 'repo', mainIntake: true })
   await source.receive({ deliveryId: 'recovery-created', cursor: '1', repo: 'acme/repo', kind: 'issue', action: 'created', number: 11,
     id: 'issue-11', authorId: 'alice', title: 'Recovery request', body: 'Run this once.', updatedAt: '2026-11-15T02:00:00Z' })
@@ -362,6 +362,14 @@ test('a failed source Main turn recovers with a new stable turn while keeping th
   assert.equal(sourceMessages.length, 1)
   assert.equal(sourceMessages[0].status, 'completed')
   assert.equal(page.messages.some(message => message.role === 'main' && message.text === 'Recovered the source request.'), true)
+  assert.equal(page.mainSessionId, initial.mainSessionId)
+  assert.equal(page.generation, initial.generation)
+  assert.equal(page.mainRollover, undefined)
+  assert.equal(page.messages.some(message => message.id.startsWith('main-session-rollover:')), false)
+  const command = await storage.transaction('private', tx => tx.get('main-source-command', `main-source:${handoff.id}`))
+  assert.equal(command.messageId, sourceMessages[0].id)
+  assert.equal(command.turnMessageId, `main-source-recovery:${handoff.id}:g${initial.generation}:2`)
+  assert.equal(command.state, 'completed')
   assert.equal(sourceTurns, 2)
 })
 
@@ -371,6 +379,7 @@ test('a context-full source Main turn rolls over durably and retries the same ha
   await mkdir(workspace)
   let storage, native, sessions, desktop, github
   const sourceTurns = []
+  let requests = 0
   t.after(async () => {
     const errors = []
     for (const dispose of [() => desktop?.effects.stop(), () => github?.effects.stop(), () => desktop?.shutdown(), () => github?.shutdown(),
@@ -381,11 +390,12 @@ test('a context-full source Main turn rolls over durably and retries the same ha
     if (errors.length) throw new AggregateError(errors, 'Main source rollover fixture cleanup failed.')
   })
   native = await nativeContext(join(directory, 'sessions'), function* (options) {
+    requests++
     const text = lastUserText(options)
     const completed = completedToolCount(options)
     if (options.model === 'main') {
       if (text.includes('[GitHub request')) {
-        if (completed === 0) sourceTurns.push({ sessionId: options.sessionId, recovery: text.includes('recovery') })
+        if (completed === 0) sourceTurns.push({ sessionId: options.sessionId, recovery: text.startsWith('[GitHub request recovery]') })
         if (sourceTurns.length === 1) {
           yield* maxTokensResponse('Main filled its context while reading the source.')
         } else if (completed === 0) {
@@ -426,7 +436,22 @@ test('a context-full source Main turn rolls over durably and retries the same ha
   const sourceMessages = page.messages.filter(message => message.source?.eventId === handoff.sourceEventId)
   assert.equal(sourceMessages.length, 1)
   assert.equal(sourceMessages[0].status, 'completed')
-  assert.equal(page.messages.some(message => message.role === 'main' && message.text === 'Main completed the source request in its child Session.'), true)
+  const replies = page.messages.filter(message => message.id === `source-reply:${handoff.id}`)
+  assert.equal(replies.length, 1)
+  assert.equal(replies[0].role, 'main')
+  assert.equal(replies[0].text, 'Main completed the source request in its child Session.')
+  const markers = page.messages.filter(message => message.id.startsWith('main-session-rollover:'))
+  assert.equal(markers.length, 1)
+  const [marker] = markers
+  assert.equal(marker.role, 'system')
+  assert.equal(marker.id, page.mainRollover.id)
+  assert.equal(marker.handoff.reason, 'source')
+  assert.equal(marker.handoff.generation, page.generation)
+  assert.equal(marker.handoff.throughMessage, sourceMessages[0].sequence)
+  assert.ok(sourceMessages[0].sequence < marker.sequence && marker.sequence < replies[0].sequence)
+  assert.equal(marker.handoff.firstReply.sequence, replies[0].sequence)
+  assert.ok(marker.handoff.firstReply.createdAt >= marker.handoff.switchedAt)
+  assert.equal(marker.handoff.failure, undefined)
   assert.equal(sourceTurns.length, 2)
   assert.deepEqual(sourceTurns.map(turn => turn.sessionId), [initial.mainSessionId, page.mainSessionId])
   assert.deepEqual(sourceTurns.map(turn => turn.recovery), [false, true])
@@ -438,12 +463,18 @@ test('a context-full source Main turn rolls over durably and retries the same ha
   const userIds = session => session.events.filter(event => event.type === 'user/message').map(event => event.data.id)
   const oldTurn = userIds(oldEvents).find(id => id.startsWith('main-source-message:'))
   const childRecovery = userIds(childEvents).find(id => id.startsWith('main-source-recovery:'))
-  assert.equal(typeof oldTurn, 'string')
-  assert.equal(typeof childRecovery, 'string')
-  assert.notEqual(oldTurn, childRecovery)
+  assert.equal(oldTurn, sourceMessages[0].id)
+  assert.equal(childRecovery, `main-source-recovery:${handoff.id}:g${page.generation}:2`)
+  assert.equal(marker.handoff.throughSeq, oldEvents.events.at(-1).seq)
+  assert.deepEqual(userIds(childEvents).filter(id => id === oldTurn || id === childRecovery), [oldTurn, childRecovery])
   const rollover = await storage.transaction('private', tx => tx.get('main-source-rollover',
     `${JSON.stringify(['main-source-rollover', handoff.id])}:${page.mainSessionId}`))
   assert.deepEqual([rollover.previousSessionId, rollover.sessionId, rollover.previousGeneration, rollover.sessionGeneration],
     [initial.mainSessionId, page.mainSessionId, initial.generation, page.generation])
   assert.deepEqual([rollover.handoffId, rollover.reason], [handoff.id, 'CONTEXT_WINDOW'])
+  assert.deepEqual([rollover.previousTurnMessageId, rollover.turnMessageId, rollover.attempt], [oldTurn, childRecovery, 2])
+  const before = requests
+  const reread = await desktop.getMainConversation({ instanceId: 'private' })
+  assert.deepEqual(reread.messages.find(message => message.id === marker.id).handoff, marker.handoff)
+  assert.equal(requests, before)
 })

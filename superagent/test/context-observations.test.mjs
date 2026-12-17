@@ -67,6 +67,9 @@ test('a retained turn measures the last provider request, distinguishes estimate
   assert.deepEqual(item.remaining, { kind: 'actual', tokens: 240 })
   assert.deepEqual(item.estimates, { history: 320, task: 30, memory: 22 })
   assert.equal(item.pressure, 'externalize')
+  assert.equal(item.usage.calls, 2)
+  assert.equal(item.usage.totalTokens, 1300)
+  assert.deepEqual(item.usage.budgets, plan.budgets)
   assert.deepEqual(item.called, ['read_file'])
   assert.deepEqual(item.loaded.map(entry => entry.name), ['review', 'lookup'])
   assert.deepEqual(page.currentCapabilities, access.currentCapabilities)
@@ -79,6 +82,7 @@ test('a retained turn measures the last provider request, distinguishes estimate
     const limited = await view.context(request, { ...access, ...mode })
     assert.doesNotMatch(JSON.stringify(limited), /review|new-skill|lookup|read_file|Internal text/u)
     assert.equal(limited.items[0].input.tokens, 740)
+    assert.equal(Object.hasOwn(limited.items[0], 'usage'), false)
   }
 })
 

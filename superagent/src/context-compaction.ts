@@ -8,6 +8,7 @@ import type { Attention } from './attention.js'
 import type { AuxiliaryAccess, AuxiliaryModels } from './auxiliary-models.js'
 import { canonicalJson, commandTransaction } from './commands.js'
 import type { ContextEvidenceScope } from './context-evidence.js'
+import type { CompressionSkipReason } from './context-pressure.js'
 import { estimateContextTokens, type ContextWindowPlan } from './context-window.js'
 import type { Assignment, ReadyReport } from './execution.js'
 import { CoreError, identifier, type Work } from './model.js'
@@ -321,7 +322,14 @@ export class ContextCompaction {
     const cost = (text: string) => estimateContextTokens(JSON.stringify(message(text)))
     const includeSummary = !!record.summary && cost(annotated) <= available && cost(annotated) < input.plan.usedTokens
     const tokens = cost(includeSummary ? annotated : local)
-    const compact = (input.plan.compact || input.plan.exhausted) && !!range && tokens <= available && tokens < input.plan.usedTokens
+    const requested = input.plan.compact || input.plan.exhausted
+    let skipReason: CompressionSkipReason | undefined
+    if (requested) {
+      if (!range) skipReason = 'unsettled'
+      else if (tokens > available) skipReason = 'does-not-fit'
+      else if (tokens >= input.plan.usedTokens) skipReason = 'no-reduction'
+    }
+    const compact = requested && !skipReason
 
     const applyCompaction = async (agent: Agent) => {
       if (!compact || !range) return false
@@ -349,6 +357,7 @@ export class ContextCompaction {
       })
     }
     return { checkpoint: structuredClone(record), historyTokens: compact ? tokens : input.plan.usedTokens,
+      ...(skipReason ? { skipReason } : {}),
       ...(compact ? { applyCompaction } : {}) }
   }
 }
