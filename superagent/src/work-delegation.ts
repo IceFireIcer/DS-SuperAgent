@@ -129,7 +129,8 @@ async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: stri
   return ticket?.id === ticketId && ticket.instanceId === tx.instanceId && !ticket.constraint
     && (ticket.state === 'open' || allowEnded && ticket.state === 'ended')
     && report?.id === reportId && report.ticketId === ticketId && report.kind === 'ready' && report.directionVersion === ticket.directionVersion
-    && assignment?.ticketId === ticketId && report.assignmentId === assignment.id && report.sessionId === assignment.sessionId
+    && assignment?.ticketId === ticketId && report.assignmentId === assignment.id
+    && !!assignment.sessionId && report.sessionId === assignment.sessionId
     && intent?.ticketId === ticketId && intent.state === 'ready' && intent.reason === 'ready-report'
 }
 
