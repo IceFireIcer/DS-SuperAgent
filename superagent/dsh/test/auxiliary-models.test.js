@@ -41,6 +41,15 @@ test('auxiliary settings expose no editing controls in read-only mode', () => {
   assert.doesNotMatch(markup, /<select|role="switch"|Save settings|Check with a safe sample/u)
 })
 
+test('a missing Main model opens role selection when a live model exists without sending an auxiliary request', async context => {
+  const { page, document, click, findButton, requests } = await openAuxiliarySettings(context, {
+    'auxiliary-models': () => ({ items: purposes.map(defaultItem), providers, main: null }),
+  })
+  await click(findButton('Choose a model for Main', page))
+  assert.ok(document.querySelector('[data-part="roles"] select[aria-label="Main model"]'))
+  assert.equal(requests.some(({ endpoint }) => ['auxiliary-model-check', 'auxiliary-model-save'].includes(endpoint)), false)
+})
+
 test('classification and summary follow Main by default with empty scopes and no Embedding settings', async context => {
   const { page, requests } = await openAuxiliarySettings(context, {
     'auxiliary-models': () => ({ items: purposes.map(defaultItem), providers, main }),

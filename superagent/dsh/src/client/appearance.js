@@ -110,6 +110,8 @@ function FontSizeRow({ service, size }) {
 
 export function AppearanceSettings({ ctx }) {
   const [hostTheme, hostSnapshot] = useHostTheme(ctx)
+  const locale = ctx.get('locale')
+  const languages = locale?.getLocale?.()
   const prefs = useSyncExternalStore(appearance.subscribe, appearance.getSnapshot)
   useSyncExternalStore(registry.subscribe, registry.getSnapshot)
   const themes = allThemes()
@@ -124,6 +126,10 @@ export function AppearanceSettings({ ctx }) {
   return h('section', { className: 'bt-set-section bt-appearance' },
     h('h3', null, t('Display appearance')),
     h('div', { className: 'bt-set-card' },
+      languages?.locales?.length && locale.setLocale ? h(AppearanceRow, { label: t('Language') }, h('select', {
+        className: 'bt-select', value: languages.active, 'aria-label': t('Language'),
+        onChange: event => locale.setLocale(event.target.value),
+      }, languages.locales.map(({ id, label }) => h('option', { key: id, value: id, lang: id }, label ?? id)))) : null,
       h(ChoiceRow, { label: t('Color mode'), value: hostSnapshot.preference, labels: MODE_LABELS, onChange: id => hostTheme.setTheme(id) }),
       h(AppearanceRow, { label: t('Theme') }, h('select', {
         className: 'bt-select', value: theme, 'aria-label': t('Theme'),

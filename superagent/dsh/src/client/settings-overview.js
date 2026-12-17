@@ -1,4 +1,5 @@
 import { createElement as h } from 'react'
+import { AccountModelOverview } from './account-settings.js'
 import { getAppearance } from './appearance.js'
 import {
   CalendarIcon, ChevronRightIcon, ConnectorIcon, FolderIcon, GaugeIcon, GearIcon, PeopleIcon,
@@ -37,7 +38,8 @@ export function SettingsOverview({ overview = {}, onNavigate, available = () => 
   const models = [...new Set(roles.map(role => role.model).filter(Boolean))]
   const folder = canEdit('general') ? overview.defaultDirectory : undefined
   const folderValue = folder?.unavailable ? t('Unavailable work directory') : folder?.root ?? (folder === null ? t('No folder') : undefined)
-  const attention = overview.needsModel && canEdit('providers') ? h('section', {
+  const showAccount = Object.hasOwn(overview, 'snapshot')
+  const attention = !showAccount && overview.needsModel && canEdit('providers') ? h('section', {
     className: 'bt-ov-attention', 'aria-label': t('Needs your attention'),
   }, h('div', { className: 'bt-ov-alert' },
     h('span', { className: 'bt-ov-alert-icon', 'aria-hidden': true }, h(GearIcon)),
@@ -45,7 +47,7 @@ export function SettingsOverview({ overview = {}, onNavigate, available = () => 
       h('span', { className: 'bt-ov-alert-title' }, t('Add a model provider')),
       h('span', { className: 'bt-ov-alert-meta' }, t('Add a provider to make its models available for selection.'))),
     h('button', { type: 'button', className: 'bt-send', onClick: () => onNavigate('providers') }, t('Set up')))) : null
-  const rolesSection = canEdit('roles') ? h('section', { className: 'bt-ov-section' },
+  const rolesSection = showAccount ? h(AccountModelOverview, { overview, onNavigate, canEdit }) : canEdit('roles') ? h('section', { className: 'bt-ov-section' },
     h('div', { className: 'bt-ov-head' },
       h('h3', null, t('Roles')),
       h('button', { type: 'button', className: 'bt-ov-link', onClick: () => onNavigate('roles') },
@@ -57,7 +59,7 @@ export function SettingsOverview({ overview = {}, onNavigate, available = () => 
   const tiles = [
     canEdit('general') && h(Tile, { key: 'general', icon: FolderIcon, title: t('Default work folder'),
       value: folderValue, wrapValue: true, onOpen: () => onNavigate('general') }, t('Choose a folder for new work. You can override it for one request.')),
-    canEdit('providers') && h(Tile, { key: 'providers', icon: SlidersIcon, title: t('Models and providers'),
+    !showAccount && canEdit('providers') && h(Tile, { key: 'providers', icon: SlidersIcon, title: t('Models and providers'),
       onOpen: () => onNavigate('providers'), value: overview.loading ? t('Loading…') : overview.modelCount,
       unit: overview.loading ? null : overview.modelCount === 1 ? t('model') : t('models') },
     models.slice(0, 3).map(model => h('span', { key: model, className: 'bt-ov-chip' }, model))),

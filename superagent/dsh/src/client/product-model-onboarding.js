@@ -2,26 +2,24 @@ import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { MAIN_LOOK } from './characters.js'
 import { t } from './i18n.js'
 import { BotMark as MainMark } from './mark.js'
+import { modelReadiness } from './model-readiness.js'
 import { SPRING_POP } from './motion.js'
 
 export const DEEPSEEK_SIGN_IN_SLOT = 'settings.models.sign-in'
 
-// DSH publishes only eligible account models. An account sign-in never needs an API-key reference.
-const hasModelCredential = provider => provider.id === 'deepseek-account' || provider.key?.configured !== false
-  || (provider.key.optional ?? provider.id !== 'deepseek-official')
-
-export function mainModelSetup({ roles, providers }) {
-  const model = roles.main?.model
-  const selected = providers.find(provider => provider.id === model?.provider)
-  if (selected?.models.some(candidate => candidate.model === model.model) && hasModelCredential(selected)) return null
-  const official = providers.find(provider => provider.id === 'deepseek-official')
-  return {
-    keyProvider: official?.key?.writable && !official.key.configured ? official.id : null,
-    canChooseModel: providers.some(provider => provider.models.length > 0 && hasModelCredential(provider)),
-  }
+export function mainModelSetup(snapshot) {
+  const state = modelReadiness(snapshot)
+  if (state.roles.some(item => item.role === 'main' && item.ready)) return null
+  return { keyProvider: state.keyProvider, canChooseModel: state.modelCount > 0,
+    ...(state.catalog === 'failed' ? { catalogFailed: true } : {}),
+    ...(state.signedIn ? { signedIn: true } : {}) }
 }
 
-export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openModels, openCustomModels, openRoles, initialExpanded = false }) {
+export function SuperagentModelChoice(props) {
+  return h(ModelChoice, { ...props, key: props.instanceId })
+}
+
+function ModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openModels, openCustomModels, openRoles, initialExpanded = false }) {
   const [expanded, setExpanded] = useState(initialExpanded)
   const [editingKey, setEditingKey] = useState(false)
   const [visibleKey, setVisibleKey] = useState(false)
@@ -34,8 +32,13 @@ export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, f
   const restoreKeyTrigger = useRef(false)
   const editedProvider = useRef(null)
   const pending = useRef(false)
+  const live = useRef(true)
   const methodsId = useId()
-  const busy = progress === 'saving' || progress === 'refreshing'
+  const busy = progress === 'saving' || progress === 'refreshing' || progress === 'checking'
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
   useEffect(() => {
     if (!editingKey && restoreKeyTrigger.current) {
       restoreKeyTrigger.current = false
@@ -47,25 +50,32 @@ export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, f
     setKey('')
     setVisibleKey(false)
     setError(null)
+    editedProvider.current = null
+    pending.current = false
+    setProgress('idle')
     setEditingKey(false)
   }, [editingKey, setup.keyProvider])
   const cancelKey = () => {
+    editedProvider.current = null
     setKey('')
     setVisibleKey(false)
     setError(null)
     restoreKeyTrigger.current = true
     setEditingKey(false)
   }
-  const refresh = async () => {
-    setProgress('refreshing')
-    try { setProgress(await refreshModels() ? 'saved' : 'retry') }
+  const refresh = async (afterSave = true) => {
+    setProgress(afterSave ? 'refreshing' : 'checking')
+    let refreshed = false
+    try { refreshed = await refreshModels() }
+    catch { /* A failed read can be retried without writing a key. */ }
     finally { pending.current = false }
+    if (live.current) setProgress(afterSave ? (refreshed ? 'saved' : 'retry') : 'idle')
   }
   const retry = () => {
     if (pending.current) return
     pending.current = true
     if (retryButton.current?.matches(':focus')) focusMain()
-    void refresh()
+    void refresh(progress === 'retry' || progress === 'saved')
   }
   const submit = async event => {
     event.preventDefault()
@@ -80,11 +90,13 @@ export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, f
     try {
       await saveKey(setup.keyProvider, key)
     } catch {
+      if (!live.current || editedProvider.current !== setup.keyProvider) return
       pending.current = false
       setProgress('idle')
-      setError(t('Could not save the API key. Enter it again to retry.'))
+      setError('Could not save the API key. Enter it again to retry.')
       return
     }
+    if (!live.current || editedProvider.current !== setup.keyProvider) return
     if (form.contains(form.ownerDocument.activeElement)) focusMain()
     setEditingKey(false)
     setExpanded(false)
@@ -94,17 +106,21 @@ export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, f
   const toggleMethods = primary => h('button', { className: primary ? 'bt-model-chip bt-model-primary' : 'bt-model-chip', type: 'button',
     'aria-expanded': expanded, 'aria-controls': methodsId, onClick: () => setExpanded(!expanded) },
   t(primary ? 'Set up a model' : 'Set up another model'))
-  const showActions = !editingKey && progress !== 'retry' && progress !== 'refreshing'
+  const showActions = !editingKey && progress !== 'retry' && !busy
   return h('div', { className: 'bt-superagent-model-dock' },
     h('div', { className: 'bt-astack', 'data-lead': '' }, h('div', { className: 'bt-msg' },
       h('div', { className: 'bt-msg-line' }, h(MainMark, { look: MAIN_LOOK, size: 22 }),
         h('div', { className: 'bt-bubble' }, t('I need a model before I can reply.'))))),
+    showActions && setup.catalogFailed ? h('div', { className: 'bt-model-chips' },
+      h('p', { role: 'alert', className: 'bt-main-error' }, t('Could not check which models are available.')),
+      choice('Retry', retry, retryButton)) : null,
     showActions ? h('div', { className: 'bt-model-chips' },
+      setup.signedIn && h('span', { className: 'bt-main-status' }, t('Signed in to DeepSeek')),
       setup.canChooseModel ? h('button', { className: 'bt-model-chip bt-model-primary', type: 'button', onClick: openRoles }, t('Choose a model')) : null,
       toggleMethods(!setup.canChooseModel)) : null,
     h('div', { id: methodsId, className: 'bt-model-chips', role: 'group', 'aria-label': t('Model setup methods'), hidden: !showActions || !expanded },
-      signIn ? choice('Sign in to DeepSeek', signIn) : null,
-      setup.keyProvider ? choice('Enter a DeepSeek API key', () => {
+      signIn && !setup.signedIn ? choice('Sign in to DeepSeek', signIn) : null,
+      setup.keyProvider && progress !== 'saved' ? choice('Enter a DeepSeek API key', () => {
         editedProvider.current = setup.keyProvider
         setProgress('idle')
         setEditingKey(true)
@@ -120,13 +136,14 @@ export function SuperagentModelChoice({ setup, signIn, saveKey, refreshModels, f
       h('label', { className: 'bt-q-field' }, t('{provider} API key', { provider: 'DeepSeek' }),
         h('input', { ref: keyInput, type: visibleKey ? 'text' : 'password', autoComplete: 'new-password', autoFocus: true, value: key, readOnly: busy,
           maxLength: 16384, onChange: event => setKey(event.target.value) })),
-      error ? h('p', { role: 'alert', className: 'bt-main-error' }, error) : null,
+      error ? h('p', { role: 'alert', className: 'bt-main-error' }, t(error)) : null,
       h('div', { className: 'bt-q-foot' },
         h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: () => setVisibleKey(!visibleKey) },
           t(visibleKey ? 'Hide API key' : 'Show API key')),
         h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: cancelKey }, t('Cancel')),
         h('button', { type: 'submit', className: 'bt-q-submit', disabled: busy || !key.trim() }, t(busy ? 'Saving…' : 'Save key')))) : null,
-    progress === 'refreshing' ? h('p', { role: 'status', className: 'bt-main-status' }, t('Provider key saved. Checking model setup…')) : null,
+    progress === 'refreshing' || progress === 'checking' ? h('p', { role: 'status', className: 'bt-main-status' },
+      t(progress === 'refreshing' ? 'Provider key saved. Checking model setup…' : 'Loading model catalog…')) : null,
     progress === 'saved' ? h('p', { role: 'status', className: 'bt-main-status' }, t('Provider key saved.')) : null,
     progress === 'retry' ? h('div', { className: 'bt-model-chips' },
       h('p', { role: 'status', className: 'bt-main-status' }, t('Provider key saved. Could not refresh model settings.')),

@@ -22,6 +22,53 @@ test('the initial guide exposes one setup action before showing available method
   assert.ok(!product.findButton('Sign in to DeepSeek'))
 })
 
+test('first use keeps one Main draft through a rejected write, language change and failed refresh, then sends it once', async context => {
+  const dictionaries = new Map()
+  let active = 'en'
+  const locale = {
+    register(_namespace, id, dictionary) { dictionaries.set(id, dictionary) },
+    getLocale: () => ({ active, locales: [] }),
+    bind: () => key => dictionaries.get(active)?.[key] ?? key,
+  }
+  const product = await mountProduct(context, { remotes: { locale }, responses: {
+    send: request => ({ ...request, messageId: 'first-input', status: 'queued' }),
+  } })
+  const { click, document, fill, findButton, requests, responses, setWide, snapshot } = product
+  const draft = document.querySelector('#main-message')
+  const message = '请继续处理第一条消息'
+  await fill(draft, message)
+  await showMethods(product)
+  await click(findButton('Enter a DeepSeek API key'))
+  const input = document.querySelector('.bt-main-model-key input')
+  responses['provider-key'] = () => { throw new Error('Fixture rejected') }
+  await fill(input, 'fixture-rejected')
+  await click(findButton('Save key'))
+  assert.equal(input.value, '')
+  active = 'zh'
+  await setWide(true)
+  assert.match(input.form.querySelector('[role=alert]').textContent, /请重新输入后重试/u)
+  assert.equal(draft.value, message)
+  responses['provider-key'] = () => {
+    snapshot.providers[0].key = { ...official.key, configured: true }
+    return { provider: official.id, configured: true }
+  }
+  responses.settings = () => { throw new Error('Unavailable catalog') }
+  await fill(input, 'fixture-accepted')
+  await click(input.form.querySelector('[type=submit]'))
+  assert.match(document.querySelector('.bt-superagent-model-dock').textContent, /无法刷新模型设置/u)
+  assert.equal(requests.some(item => item.endpoint === 'send'), false)
+  responses.settings = () => snapshot
+  await click(findButton(dictionaries.get(active).Retry))
+  assert.equal(document.querySelector('.bt-superagent-model-dock'), null)
+  assert.equal(document.activeElement, draft)
+  assert.equal(draft.value, message)
+  await product.key(draft, 'Enter')
+  assert.equal(requests.filter(item => item.endpoint === 'provider-key').length, 2)
+  assert.equal(requests.filter(item => item.endpoint === 'open').length, 1)
+  assert.deepEqual(requests.filter(item => item.endpoint === 'send').map(({ payload }) => payload.text), [message])
+  assert.equal(locale.getLocale().active, 'zh')
+})
+
 test('a saved key with an unreadable catalog can retry the read without resubmitting the key', async context => {
   const product = await mountProduct(context)
   const { click, document, fill, findButton, requests, responses, snapshot } = product
@@ -33,7 +80,7 @@ test('a saved key with an unreadable catalog can retry the read without resubmit
   await fill(keyField, 'fixture-refresh-value')
   responses['provider-key'] = () => {
     snapshot.providers[0].key = { ...official.key, configured: true }
-    return { configured: true }
+    return { provider: official.id, configured: true }
   }
   responses.settings = () => { throw new Error('Catalog is unavailable') }
   await click(findButton('Save key'))
@@ -57,7 +104,7 @@ test('Models reloads a saved key without repeating the write after a failed refr
   await fill(dialog.querySelector('input[type=password]'), 'fixture-provider-value')
   responses['provider-key'] = () => {
     snapshot.providers[0].key = { ...official.key, configured: true }
-    return { configured: true }
+    return { provider: official.id, configured: true }
   }
   responses.settings = () => { throw new Error('Catalog is unavailable') }
   await click(findButton('Save key', dialog))
@@ -335,14 +382,15 @@ test('the mounted account menu opens existing settings and returns focus to its 
   assert.ok(document.activeElement === connectors)
 })
 
-test('a paired viewer keeps Connect to Host controls without access to local setup', async context => {
+test('a paired viewer can open settings and connection details without access to local setup', async context => {
   const connection = { connected: true, address: 'https://fixture.invalid', instanceId: 'fixture', client: { id: 'viewer', label: 'Viewer' },
     capabilities: ['read'] }
   const { act, click, document, findButton, requests, window } = await mountProduct(context, { connection })
-  assert.ok(!document.querySelector('.bt-product-footer'))
-  assert.ok(!findButton('Connectors'))
+  const footer = document.querySelector('.bt-product-footer')
+  assert.ok(findButton('Settings', footer))
+  assert.ok(findButton('Connectors', footer))
   assert.ok(!findButton('Enter a DeepSeek API key'))
-  assert.ok(document.querySelector('textarea').disabled)
+  assert.ok(document.querySelector('#main-message').disabled)
   window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
   window.HTMLDialogElement.prototype.close ??= function () { this.open = false }
   await click(findButton('Search', document.querySelector('.bt-product-side')))
@@ -359,5 +407,5 @@ test('Main follows the signed-in account catalog independently of the official A
   assert.deepEqual(mainModelSetup({ roles, providers: [official, { ...account, models: [] }] }),
     { keyProvider: official.id, canChooseModel: false })
   assert.deepEqual(mainModelSetup({ roles, providers: [{ ...account, models: [{ model: 'deepseek-v4-pro' }] }] }),
-    { keyProvider: null, canChooseModel: true })
+    { keyProvider: null, canChooseModel: true, signedIn: true })
 })

@@ -114,8 +114,13 @@ test('the settings selectors write through the DSH theme service and follow its 
     setTheme: preference => publish({ preference }),
     setFontSize: (role, size) => publish({ fontSizes: { ...snapshot.fontSizes, [role]: size } }),
   }
+  const locale = {
+    getLocale: () => ({ active: locale.active, locales: [{ id: 'en', label: 'English' }, { id: 'zh-TW', label: '繁體中文' }] }),
+    active: 'en',
+    setLocale(id) { locale.active = id },
+  }
   const ctx = {
-    get: (id) => { assert.equal(id, 'theme'); return service },
+    get: id => ({ theme: service, locale })[id],
     on: (event, listener) => {
       assert.equal(event, 'theme/change')
       listeners.add(listener)
@@ -125,6 +130,13 @@ test('the settings selectors write through the DSH theme service and follow its 
   try {
     await act(() => root.render(createElement(AppearanceSettings, { ctx })))
     const { document } = window
+    const language = document.querySelector('select[aria-label="Language"]')
+    assert.deepEqual([...language.options].map(option => option.text), ['English', '繁體中文'])
+    await act(() => {
+      language.value = 'zh-TW'
+      language.dispatchEvent(new window.Event('change', { bubbles: true }))
+    })
+    assert.equal(locale.active, 'zh-TW')
     const modeButton = label => [...document.querySelectorAll('button')].find(button => button.textContent === label)
     assert.equal(modeButton('Follow system').getAttribute('aria-pressed'), 'true')
     await act(() => modeButton('Dark mode').click())

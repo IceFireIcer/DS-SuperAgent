@@ -1,8 +1,10 @@
 import { useSettingsEdit } from './settings-edits.js'
-import { createElement as h, useEffect, useMemo, useState } from 'react'
+import { createElement as h, useContext, useEffect, useMemo, useState } from 'react'
 import { InlineNotice, SectionCard, StatusChip, FieldRow } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
 import { roleName } from './roles.js'
+import { selectableModels } from './model-readiness.js'
+import { SettingsSectionContext } from './settings-sections.js'
 
 const purposes = [
   { id: 'classification', title: 'Event classification', detail: 'Classify ambiguous events from the sources you allow. Clear requests and follow-ups go directly to Main.' },
@@ -65,6 +67,7 @@ export function AuxiliaryModelSettings({ binding, call, readOnly }) {
 }
 
 function ModelSettings({ instanceId, call }) {
+  const settings = useContext(SettingsSectionContext)
   const [view, setView] = useState(null)
   const [drafts, setDrafts] = useState({})
   const [busy, setBusy] = useState('')
@@ -128,11 +131,18 @@ function ModelSettings({ instanceId, call }) {
     disabled: !!busy, onClick: () => setVersion(current => current + 1) }, t('Reload')) }, error)
   if (!view) return problem || h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading settings…'))
 
+  const needsMain = !modelRef(view.main) && Object.values(drafts).some(draft => draft.supported && draft.source === 'main')
+  const nextPage = providers.some(provider => selectableModels(provider).length) ? 'roles' : 'providers'
+  const destination = settings?.sections?.[nextPage]
   return h('div', { className: 'bt-ps-content bt-auxiliary-model-settings' },
     problem,
     notice ? h(InlineNotice, { tone: 'accent' }, notice) : null,
     h(InlineNotice, { tone: 'accent' },
       t('Both tasks are off by default. Choose which data each model can receive, then save and check it with a sample.')),
+    needsMain && destination && !settings.readOnly && !destination.readOnly && h(InlineNotice, { tone: 'warn',
+      action: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !!busy,
+        onClick: () => settings.navigate(nextPage) }, t(nextPage === 'roles' ? 'Choose a model for Main' : 'Set up a model')) },
+    t('Set a model for Main in Roles or choose a custom model.')),
     purposes.map(purpose => {
       const draft = drafts[purpose.id]
       const custom = draft.source === 'custom'

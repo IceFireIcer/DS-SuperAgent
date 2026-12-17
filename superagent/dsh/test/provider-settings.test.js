@@ -72,6 +72,62 @@ test('model check failures point to the correct field without displaying raw ups
   }
 })
 
+test('a saved provider key with a failed directory refresh allows only a read retry', async context => {
+  let reads = 0
+  const { page, click, fill, findButton, requests } = await openProviders(context, {
+    providers: () => {
+      if (++reads === 2) throw new Error('Directory unavailable')
+      return view
+    },
+    'provider-key': ({ provider }) => ({ provider, configured: true }),
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  const input = page.querySelector('.bt-provider-key-row input')
+  await fill(input, 'fixture-only')
+  await click(findButton('Save key', page))
+  assert.equal(input.value, '')
+  assert.equal(page.querySelector('fieldset').disabled, true)
+  assert.match(page.textContent, /Saved\. Refresh to see the latest values\./u)
+  await click(findButton('Retry', page))
+  assert.equal(page.querySelector('fieldset').disabled, false)
+  assert.equal(reads, 3)
+  assert.equal(requests.filter(item => item.endpoint === 'provider-key').length, 1)
+})
+
+test('rejected changes clear credential input and revocation removes the editor', async context => {
+  let revoked = false
+  const { page, document, click, fill, findButton } = await openProviders(context, {
+    'provider-key': () => { throw Object.assign(new Error('private-upstream-text'), { code: revoked ? 'CLIENT_REVOKED' : 'INVALID_CONFIG' }) },
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  const input = page.querySelector('.bt-provider-key-row input')
+  await fill(input, 'fixture-only')
+  await click(findButton('Save key', page))
+  assert.equal(input.value, '')
+  assert.match(page.textContent, /The provider key could not be changed/u)
+  assert.doesNotMatch(page.textContent, /private-upstream-text/u)
+  revoked = true
+  await fill(input, 'fixture-retry')
+  await click(findButton('Save key', page))
+  assert.equal(document.querySelector('.bt-provider-key-row'), null)
+})
+
+test('changing provider kind drops the previous form and its sensitive input', async context => {
+  const { page, click, fill, select, findButton } = await openProviders(context, {
+    providers: () => ({ ...view, addable: [{ id: 'other', name: 'Other' }] }),
+  })
+  await click(findButton('Add a provider', page))
+  await select('Provider', 'other')
+  const input = () => page.querySelector('.bt-provider-add input[aria-label="API key"]')
+  await fill(input(), 'fixture-only')
+  await click(findButton('Custom API', page))
+  assert.equal(input().value, '')
+  await fill(input(), 'fixture-custom')
+  await click(findButton('Known provider', page))
+  assert.equal(input().value, '')
+  assert.equal(page.querySelectorAll('.bt-provider-add input[aria-label="API key"]').length, 1)
+})
+
 test('changing a custom endpoint or protocol discards old discovery results and saves only the selected model IDs', async context => {
   const pending = Promise.withResolvers()
   const { act, click, fill, findButton, page, requests, select } = await openProviders(context, {
@@ -84,12 +140,16 @@ test('changing a custom endpoint or protocol discards old discovery results and 
   const input = (label, value) => fill(form.querySelector(`input[aria-label="${label}"]`), value)
   await input('Provider ID', 'relay')
   await input('Endpoint', 'https://old.example/v1')
+  await input('API key', 'fixture-only')
   await click(findButton('Fetch models', form))
   await select('Protocol', 'openai-responses')
+  assert.equal(form.querySelector('input[aria-label="API key"]').value, '')
+  await input('API key', 'fixture-custom')
   await click(findButton('Fetch models', form))
   await click(findButton('family/reply', form))
   assert.equal(findButton('Add', form).disabled, false)
   await input('Endpoint', 'https://relay.example/v1')
+  assert.equal(form.querySelector('input[aria-label="API key"]').value, '')
   assert.equal(findButton('Add', form).disabled, true)
   await act(async () => { pending.resolve([{ id: 'old-model' }]) })
   assert.doesNotMatch(form.textContent, /old-model|family\/reply/u)
