@@ -12,6 +12,24 @@ import { CONNECTOR_ZH } from './connector-settings-zh.js'
 import { IM_ZH } from './im-settings-zh.js'
 import { workerObservationZh, workerObservationZhTW } from './worker-observation-i18n.js'
 import { routerObservationZh, routerObservationZhTw } from './router-observation-locales.js'
+import { workDirectionZh, workDirectionZhTW } from './work-direction-i18n.js'
+import { workControlZh, workControlZhTw } from './work-control-locales.js'
+import { workMigrationZh, workMigrationZhTW } from './work-migration-i18n.js'
+import { resultReviewZh, resultReviewZhTW } from './result-review-i18n.js'
+import { deliveryReviewZh, deliveryReviewZhTW } from './delivery-review-i18n.js'
+import { roleSettingsZh, roleSettingsZhTw } from './role-settings-locales.js'
+import { accountSettingsZh, accountSettingsZhTw } from './account-settings-locales.js'
+import { capabilitySettingsZh, capabilitySettingsZhTW } from './capability-settings-i18n.js'
+import { productMemoryZh, productMemoryZhTW } from './product-memory-i18n.js'
+import { automationSettingsZh, automationSettingsZhTW } from './automation-settings-i18n.js'
+import { deviceSettingsZh, deviceSettingsZhTW } from './device-settings-i18n.js'
+import { mainHandoffZh, mainHandoffZhTW } from './main-handoff-i18n.js'
+import { collaborationOverviewZh, collaborationOverviewZhTw } from './collaboration-overview-locales.js'
+import { contextPressureZh, contextPressureZhTW } from './context-pressure-i18n.js'
+import { contextUsageZh, contextUsageZhTW } from './context-usage-i18n.js'
+import { workGraphZh, workGraphZhTW } from './work-graph-i18n.js'
+import { channelReceiptsZh, channelReceiptsZhTW } from './channel-receipts-i18n.js'
+import { workTimelineZh, workTimelineZhTW } from './work-timeline-i18n.js'
 import { searchBoardZh, searchBoardZhTW } from './search-board-i18n.js'
 
 export const NAMESPACE = 'ds-superagent'
@@ -511,7 +529,7 @@ const ZH = {
   'Could not load this setting.': '无法加载此设置。',
   'No built-in plugins are listed.': '暂无内置插件。',
   Active: '运行中', Inactive: '未运行', Disabled: '已禁用', Unloading: '正在卸载',
-  'Content font size': '内容字号', 'Display appearance': '显示外观', 'Color mode': '颜色模式',
+  'Content font size': '内容字号', 'Display appearance': '显示外观', 'Color mode': '颜色模式', 'Language': '语言',
   'Light mode': '浅色模式', 'Dark mode': '深色模式', 'Follow system': '跟随系统',
   'View activity': '查看活动', 'Open Main': '打开主对话', 'Search commands': '搜索命令', 'Close search': '关闭搜索',
   'Execution process': '执行过程',
@@ -2962,10 +2980,18 @@ Object.assign(ZH, HOST_ZH, workerObservationZh, routerObservationZh, searchBoard
 })
 Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhTW, {
   'Context by role': '各角色上下文',
+  'Language': '語言',
   'Last observed': '最近觀測',
   'Window changed from {before} to {after}': '視窗從 {before} 調整為 {after}',
   'Input includes cached tokens. Estimates use the output reserve when output is unknown.': '輸入包含快取的詞元。輸出未知時，按預留的輸出量估算。',
 })
+
+Object.assign(ZH, mainHandoffZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
+  roleSettingsZh, accountSettingsZh, capabilitySettingsZh, productMemoryZh, automationSettingsZh, deviceSettingsZh,
+  collaborationOverviewZh, contextPressureZh, contextUsageZh, workGraphZh, workTimelineZh, channelReceiptsZh)
+Object.assign(zhTW, mainHandoffZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
+  roleSettingsZhTw, accountSettingsZhTw, capabilitySettingsZhTW, productMemoryZhTW, automationSettingsZhTW, deviceSettingsZhTW,
+  collaborationOverviewZhTw, contextPressureZhTW, contextUsageZhTW, workGraphZhTW, workTimelineZhTW, channelReceiptsZhTW)
 
 const ADDITIONAL_LANGUAGES = [
   { id: 'ko', label: '한국어', fallback: 'en' },

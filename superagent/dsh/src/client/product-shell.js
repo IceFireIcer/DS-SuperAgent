@@ -58,10 +58,10 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
 }
 
 function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer, reportError, WorkDirectory, RoleCards, ConversationNav, positions }) {
-  const { activity, work, runtimeHealth, inSettings, roleActive, roleNavigation, mainGeneration, markState, preview, pending, unread,
+  const { activity, work, collaboration, runtimeHealth, inSettings, roleActive, roleNavigation, mainGeneration, markState, preview, pending, unread,
     notificationScope, canCreateConversation, connectLabel, modalOpen, settingsAvailable } = useShell()
   const [creating, setCreating] = useState(false)
-  const mainSelected = !inSettings && !activity && !work && !runtimeHealth && !roleActive
+  const mainSelected = !inSettings && !activity && !work && !collaboration && !runtimeHealth && !roleActive
   const create = async () => {
     if (creating || canCreateConversation === false) return
     setCreating(true)
@@ -130,7 +130,8 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   }
   const Header = props => {
     const state = useShell()
-    const current = state.runtimeHealth ? 'health' : state.work ? 'work' : state.observing || state.activity ? 'activity' : 'main'
+    const current = state.collaboration ? 'collaboration' : state.runtimeHealth ? 'health' : state.work ? 'work'
+      : state.observing || state.activity ? 'activity' : 'main'
     return h(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen, actions, ...props })
   }
   const Overlays = ({ renderSlot }) => {

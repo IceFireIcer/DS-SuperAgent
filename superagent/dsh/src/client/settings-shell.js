@@ -301,7 +301,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
       if (fromPalette) setPalette(false)
       if (part !== activePart) {
         positions.current.set(activePart, scroll.current.scrollTop)
-        onNavigate?.(activePart)
+        onNavigate?.(activePart, part)
         setDestination(part)
       }
     }

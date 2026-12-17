@@ -59,7 +59,7 @@ test('settings search reaches the saved folder, role model and tool approval in 
       if (saved) return saved
       const provider = initial.providers[0]
       const extra = { name: 'Alternate', model: 'alternate', ref: alternateModel }
-      saved = { ...initial, providers: [{ ...provider, models: [...provider.models, extra] }] }
+      saved = { ...initial, providers: [{ ...provider, key: { ...provider.key, configured: true }, models: [...provider.models, extra] }] }
       return saved
     },
     responses: {
@@ -121,13 +121,14 @@ test('settings search reaches the saved folder, role model and tool approval in 
   assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
 
   const tools = await openResult('工具授权', 'capabilities')
-  await select(tools.querySelector('select[aria-label="Capability"]'), 'notes')
+  await click(tools.querySelector('[data-cap-trigger="access:notes"]'))
   assert.ok(findButton('Approve', tools))
   assert.match(tools.textContent, /Needs approval/u)
   assert.equal(requests.some(request => request.endpoint === 'capability-approve'), false)
   await click(dialog.querySelector('[data-group=account]'))
   assert.equal(dialog.querySelector('.bt-ov-tile .bt-ov-value').textContent, folders[1].root)
-  assert.equal(dialog.querySelector('.bt-ov-bot-model').textContent, alternateModel)
+  const roleModels = [...dialog.querySelectorAll('.bt-ps-row')].find(row => row.querySelector('.bt-ps-label').textContent === 'Role models')
+  assert.equal(roleModels.querySelector('.bt-ps-hint').textContent.split(' / ')[0], 'Main · ' + alternateModel)
   await key(document.activeElement, 'Escape')
   await act(async () => delay(30))
   assertFocused(document, launcher)
@@ -221,9 +222,13 @@ test('credential settings offer manual entry when the desktop file picker is una
 test('a read-only paired client cannot open local workspace or import settings', async context => {
   const connection = { connected: true, address: 'https://fixture.invalid', instanceId: 'fixture',
     client: { id: 'viewer', label: 'Viewer' }, capabilities: ['read'] }
-  const { act, click, document, findButton, requests, window } = await mountProduct(context, { connection })
-  assert.ok(findButton('Settings') === undefined)
-  assert.ok(document.querySelector('.bt-product-footer') === null)
+  const { act, click, document, findButton, key, requests, window } = await mountProduct(context, { connection })
+  await click(findButton('Settings', document.querySelector('.bt-product-footer')))
+  const settings = document.querySelector('.bt-superagent-settings')
+  assert.ok(settings)
+  assert.ok(!settings.querySelector('[data-part="workspaces"], [data-part="credential-import"]'))
+  assert.ok(!findButton('New workspace', settings))
+  await key(settings, 'Escape')
   assert.ok(document.querySelector('[aria-label^="Workspace target:"]') === null)
   window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
   window.HTMLDialogElement.prototype.close ??= function () { this.open = false }
