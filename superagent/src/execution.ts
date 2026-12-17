@@ -87,6 +87,7 @@ export interface Assignment {
   state: 'pending' | 'running' | 'stopping' | 'ended'
   generation: string
   createdAt: number
+  endedAt?: number
   configurationRevision?: number
   sessionStartSeq?: number
   sessionEndSeq?: number
@@ -2901,6 +2902,13 @@ export class Execution {
 
   private async saveAssignment(transaction: AsyncTx, assignment: Assignment) {
     const current = await transaction.get<Assignment>('assignment', assignment.ticketId)
+    // A successor may be copied from its predecessor. Only the same ended binding keeps its end time.
+    assignment = { ...assignment }
+    if (assignment.state === 'ended') {
+      const same = current?.id === assignment.id && current.generation === assignment.generation && current.state === 'ended'
+      if (!same) assignment.endedAt = Date.now()
+      else if (current.endedAt !== undefined) assignment.endedAt = current.endedAt
+    } else delete assignment.endedAt
     const prefix = JSON.stringify(['assignment-history', assignment.ticketId])
     if (current) {
       const key = `${prefix}:${current.id}`

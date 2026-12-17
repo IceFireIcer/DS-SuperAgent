@@ -302,6 +302,24 @@ function canRead(access: ContextObservationAccess) {
   return !access.readOnly && !access.remote && typeof access.authorizeEvidence === 'function'
 }
 
+/** A sidebar read is limited to the last recorded request for this exact binding. */
+export async function remainingContextIn(tx: AsyncTx, target: ContextObservationTarget, routerSessionId?: string): Promise<Measurement> {
+  const range = target.ranges[0]
+  if (!range?.current) return { kind: 'unavailable' }
+  const prefix = prefixOf(target.role, range.sessionId)
+  const [row] = (await tx.scan<RecordedTurn>('context-observation', { after: prefix, limit: 1 })).items
+  if (!row?.id.startsWith(prefix) || row.id !== row.value.id) return { kind: 'unavailable' }
+  if (target.role === 'router') {
+    const { workBriefId, startSeq, endSeq } = row.value
+    const brief = workBriefId && await tx.get<MainWorkBrief>('work-brief', workBriefId)
+    if (!brief || brief.id !== workBriefId || brief.mainId !== target.mainId || brief.instanceId !== tx.instanceId
+      || brief.routerSessionId !== routerSessionId || !matches(row.value, target, { ...range, startSeq, endSeq })) return { kind: 'unavailable' }
+  } else if (!matches(row.value, target, range) || !await matchesBrief(tx, row.value, target)) return { kind: 'unavailable' }
+  const reading = row.value.remaining
+  return (reading?.kind === 'actual' || reading?.kind === 'estimated') && count(reading.tokens)
+    ? { kind: reading.kind, tokens: reading.tokens } : { kind: 'unavailable' }
+}
+
 const addressFields = ['instanceId', 'conversationId', 'observationId', 'generation', 'after']
 export const contextObservationFields = {
   'observe-context': [...addressFields, 'limit'],

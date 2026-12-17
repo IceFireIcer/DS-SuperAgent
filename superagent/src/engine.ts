@@ -66,6 +66,7 @@ import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, ta
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
 import { compareWorkCopy, WorkCopyUnsupported, workCopyGaps,
   uniqueBlockers, type HandoffCopyView, type WorkCopyBlocker, type WorkCopyComparison, type WorkCopyFile, type WorkCopySnapshot } from './work-copy.js'
+import { healthWorkIn, type HealthRequest } from './runtime-health.js'
 import { sanitizeSecrets } from './sanitize.js'
 import { exportMessages, exportTarget, exportWork, type ConversationExportQuery, type ConversationTarget } from './conversation-export.js'
 import { organizedPage, organizeIn, type OrganizationCommand, type OrganizationEndpoint } from './conversation-organization.js'
@@ -73,9 +74,11 @@ import { conversationView, navigationScope, needsTitleUpgrade, renameConversatio
   type ConversationQuery, type MainConversationIndex, type RenameConversation } from './main-navigation.js'
 import { forkConversation, visibleFork, type ForkConversation } from './conversation-fork.js'
 import { MainConversation, mainPrefix, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainInputAddress, type MainSend, type MainSessionLink } from './main-conversation.js'
+import { mainWorkDetail, type MainWorkDetailRequest } from './main-work-detail.js'
 import { WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
+import { roleNavigation } from './role-navigation.js'
 import { MainSourceHandoffs, type MainSourceDeliveryPage, type MainSourceDeliveryView, type MainSourceHandoff, type MainSourceView } from './main-source.js'
 import { ProductSchedules, authorizedScheduleEvent, scheduledOccurrenceKey, type ScheduleFamily,
   type ProductSchedule, type ScheduleCreate, type ScheduleTarget, type ScheduledOccurrence } from './product-schedules.js'
@@ -2943,6 +2946,60 @@ export class Engine {
     return this.mainFor(request).directWork(request)
   }
 
+  async getMainWorkDetail(request: MainWorkDetailRequest, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    if (!this.workDelegation) throw new CoreError('DELEGATION_UNAVAILABLE', 'No authorized local workspace is configured.')
+    const authorize = async (tx: AsyncTx) => {
+      await navigationScope(tx, this.source.actorId, clientId)
+      const { binding } = await this.conversationIndexIn(tx, request.conversationId)
+      return binding
+    }
+    const binding = await this.storage.transaction(this.instanceId, authorize)
+    const { card, briefGoal } = await this.workDelegation.detail(binding.mainId, request.workItemId)
+    return this.storage.transaction(this.instanceId, async tx => {
+      const current = await authorize(tx)
+      if (current.mainId !== binding.mainId) throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
+      return mainWorkDetail(tx, request, current, card, briefGoal, clientId !== undefined)
+    })
+  }
+
+  async runtimeWorkPage(mainId: string, request: HealthRequest) {
+    this.assertProductStatusAccess(request.instanceId)
+    const conversationId = request.conversationId ?? 'main'
+    const position = await this.storage.transaction(this.instanceId, async tx => {
+      const { binding } = await this.conversationIndexIn(tx, conversationId)
+      if (binding.mainId !== mainId) throw new CoreError('NOT_FOUND', 'The Main conversation changed.')
+      return String((await tx.get<{ seq: number }>('client-journal', 'head'))?.seq ?? 0)
+    })
+    const page = await this.workDelegation?.boardPage(mainId, { limit: request.limit ?? 25,
+      ...(request.after === undefined ? {} : { after: request.after }) })
+    const main = await this.mainFor(request).runtimeHealth()
+    const work = await this.storage.transaction(this.instanceId, async tx => {
+      const rows = []
+      for (const item of page?.items ?? []) rows.push(await healthWorkIn(tx, item, this.jobs, this.deliveries))
+      return rows
+    })
+    return { position, main, work, cursor: page?.cursor }
+  }
+
+  async recoverRuntimeDevices(online: (id: string) => Promise<boolean>) {
+    if (!this.jobs || !this.execution) return
+    const pending = await this.storage.transaction(this.instanceId, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      return (await this.jobs!.remoteRecords(tx)).filter(job => !this.jobs!.hasLiveRange(job.id))
+    })
+    const devices = new Map<string, boolean>()
+    const tickets = new Set<string>()
+    for (const job of pending) {
+      if (tickets.has(job.ticketId) || this.jobs.hasLiveRange(job.id)) continue
+      if (!devices.has(job.environmentId)) devices.set(job.environmentId, await online(job.environmentId))
+      if (!devices.get(job.environmentId)) continue
+      await this.assertHostAdmission()
+      await this.execution.reconcileRemoteWork(job.ticketId)
+      tickets.add(job.ticketId)
+    }
+  }
+
   async listMainWork(request: MainAddress & { after?: string; limit?: number }) {
     const { instanceId, after, limit } = request
     const binding = await this.mainFor(request).open(request)
@@ -2966,7 +3023,8 @@ export class Engine {
         const assignment = card.control?.assignment
         const detail = assignment?.state === 'stopping' || card.control?.stop?.state === 'stopping' ? 'stopping'
           : result?.state === 'unknown' || result?.state === 'dropped' ? result.state : card.status
-        records.push({ id: card.brief.workItemId, goal: card.brief.goal, createdAt: card.brief.createdAt,
+        records.push({ id: card.brief.workItemId, workBriefId: card.brief.id, goal: card.brief.goal, createdAt: card.brief.createdAt,
+          ...(card.control ? { directionVersion: card.control.ticketVersion } : {}),
           summary: card.update?.summary ?? card.outcome?.summary ?? card.receipt.nextStep, state, detail, status: card.status,
           ...(ticketId ? { ticketId } : {}),
           ...(card.control?.attention ? { question: { workItemId: card.control.workItemId, ticketId: card.control.ticketId,
@@ -2984,30 +3042,7 @@ export class Engine {
 
   async mainWorkMembers(request: MainAddress) {
     const binding = await this.mainFor(request).open(request)
-    return this.storage.transaction(this.instanceId, async tx => {
-      const members = new Map<string, { sessionId: string; state: string; item?: { id: string; ticketId: string; goal: string;
-        stop: { expectedTicketVersion: number; expectedGeneration: string } } }>()
-      let after: string | undefined
-      do {
-        const page = await tx.scan<Assignment>('assignment', { limit: 100, ...(after ? { after } : {}) })
-        for (const { value: assignment } of page.items) {
-          if (assignment.state !== 'running' && assignment.state !== 'stopping') continue
-          const worker = { sessionId: assignment.sessionId, state: assignment.state }
-          const link = await tx.get<{ workBriefId: string; workItemId: string }>('work-ticket', assignment.ticketId)
-          const brief = link && await tx.get<MainWorkBrief>('work-brief', link.workBriefId)
-          const item = link && await tx.get<MainWorkItem>('work-item', link.workItemId)
-          const ticket = item && await tx.get<Work['ticket']>('ticket', assignment.ticketId)
-          const target = assignment.state === 'running' && brief?.mainId === binding.mainId
-            && item && ticket?.state === 'open' && !ticket.constraint ? {
-              id: item.id, goal: item.goal, ticketId: assignment.ticketId,
-              stop: { expectedTicketVersion: ticket.directionVersion ?? 1, expectedGeneration: assignment.generation },
-            } : undefined
-          if (!members.has(worker.sessionId) || target) members.set(worker.sessionId, { ...worker, ...(target ? { item: target } : {}) })
-        }
-        after = page.cursor
-      } while (after)
-      return { workers: [...members.values()] }
-    })
+    return this.storage.transaction(this.instanceId, tx => roleNavigation(tx, binding, trigger => this.canReadTicket(trigger)))
   }
 
   async getMainConversation(request: MainAddress & { limit?: number; after?: number }, localDetails = false) {

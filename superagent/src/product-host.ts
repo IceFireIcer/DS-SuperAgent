@@ -59,6 +59,7 @@ import { localDeliveryChannel, type DeliveryChannel } from './deliveries.js'
 import { effectiveMainModel, type RoleConfig, type RoleModel } from './config.js'
 import type { LegacyPresetCopy, PresetRole } from './role-presets.js'
 import { productStatusPublisher, productWatchdogProbe } from './product-watchdog.js'
+import { createRuntimeHealth, type HealthRequest } from './runtime-health.js'
 import { createProductSupervision } from './product-supervision.js'
 import { createProductProviders } from './product-providers.js'
 import { ProductWorkspaces, workspaceFields } from './product-workspaces.js'
@@ -178,7 +179,9 @@ const workBoardFields: Record<string, string[]> = {
   'work-question-read': questionTarget,
   'work-answer': [...answerTarget, 'text'],
   'work-answer-view': [...answerTarget, 'action', 'values'],
+  'runtime-health': ['instanceId', 'conversationId', 'after', 'limit'],
   'work-board': ['instanceId', 'conversationId', 'after', 'limit'],
+  'work-detail': ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId'],
   'work-members': ['instanceId', 'conversationId'],
   'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text'],
 }
@@ -324,6 +327,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
   let selectedMcpTool: WorkerMcpConfig | undefined
   let statusPublisher: ReturnType<typeof productStatusPublisher> | undefined
   let statusTimer: ReturnType<typeof setInterval> | undefined
+  let runtimeHealth: ReturnType<typeof createRuntimeHealth> | undefined
   let supervision: ReturnType<typeof createProductSupervision> | undefined
   let closing: Promise<void> | undefined
   let backgroundResume: Promise<void> | undefined
@@ -437,7 +441,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     if (statusTimer) clearInterval(statusTimer)
     engine?.abortProactiveRuns(); feishuEngine?.abortProactiveRuns(); githubEngine?.abortProactiveRuns()
     const failures: unknown[] = []
-    for (const close of [() => supervision?.close(), () => statusPublisher?.close(), () => gateway?.close(),
+    for (const close of [() => runtimeHealth?.close(), () => supervision?.close(), () => statusPublisher?.close(), () => gateway?.close(),
       () => connectors?.close(), () => phone?.close(), () => computer?.close(), () => imAccounts?.close(),
       () => backgroundResume, () => feishuRuntime?.stop(), () => githubRuntime?.stop(), () => engine?.effects.stop(),
       () => feishuEngine?.effects.stop(), () => githubEngine?.effects.stop(), () => imEngine?.effects.stop(),
@@ -762,6 +766,19 @@ export async function createProductHost(context: Context, config: ProductHostCon
       /* Source health reports setup failures; the Host and other sources stay available. */
     })
     await engine.schedulePendingMainInputs().catch(() => { /* A failed recovery scan leaves the durable inputs for retry. */ })
+    runtimeHealth = createRuntimeHealth({ instanceId, actorId, engine, storage, remote: remoteEnvironments,
+      unavailable: remoteLoadErrors, database: config.postgres ? 'postgres' : 'sqlite', providers: providerCatalog,
+      watchdogConfigured: Boolean(config.watchdogStatusPath),
+      channelErrors: { feishu: Boolean(config.feishuConfigurationError || feishuLegacyConflict), github: false, im: false },
+      channels: () => {
+        const accounts = imAccounts?.statusSummary().accounts.filter(account => account.configured) ?? []
+        const connected = accounts.every(account => account.state === 'connected')
+        return {
+          ...(accounts.length ? { im: { id: imSource, health: { state: connected ? 'polling' as const : 'failed' as const, passes: 0 } } } : {}),
+          ...(githubRuntime ? { github: { id: githubRuntime.sourceBinding.sourceInstanceId, health: githubRuntime.health() } } : {}),
+          ...(feishuRuntime ? { feishu: { id: feishuRuntime.sourceBinding.sourceInstanceId, health: feishuRuntime.health() } } : {}),
+        }
+      } })
     const clients = engine.createClientAccess()
     const product: ProductHost = {
       clients,
@@ -1847,6 +1864,16 @@ export async function createProductHost(context: Context, config: ProductHostCon
         }
         if (endpoint === 'stop-main') return engine!.stopMainTurn({ instanceId, commandId, messageId: payload.messageId as string,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, authorizeInput)
+        if (endpoint === 'work-detail') {
+          if (client && (client.revokedAt !== undefined || !client.grants.some(grant => grant.instanceId === instanceId
+            && grant.capabilities.includes('read')))) throw new CoreError('INSTANCE_NOT_AUTHORIZED', 'This client cannot read work details.')
+          return engine!.getMainWorkDetail({ instanceId, conversationId: payload.conversationId as string,
+            workItemId: payload.workItemId as string,
+            ...(payload.mainId === undefined ? {} : { mainId: payload.mainId as string }),
+            ...(payload.workBriefId === undefined ? {} : { workBriefId: payload.workBriefId as string }),
+            ...(payload.ticketId === undefined ? {} : { ticketId: payload.ticketId as string }) }, client?.id)
+        }
+        if (endpoint === 'runtime-health') return runtimeHealth!.read(payload as unknown as HealthRequest, client?.id)
         if (endpoint === 'work-board') {
           const page = await engine!.listMainWork({ instanceId,
             ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),

@@ -564,6 +564,10 @@ export class MainConversation {
     } else await tx.remove('main-reconcile-command', id)
   }
 
+  async runtimeHealth() {
+    return this.storage.transaction(this.instanceId, async tx => this.health(tx, await this.state(tx)))
+  }
+
   private async health(tx: AsyncTx, state: MainState): Promise<MainHealth> {
     const head = await this.healthHead(tx)
     return {

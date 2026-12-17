@@ -1979,6 +1979,25 @@ export class WorkDelegation {
     return { ...card, facts, factsBytes: boundedBytes, factsTruncated: true }
   }
 
+  async detail(mainId: string, workItemId: string) {
+    identifier(workItemId, 'workItemId')
+    const { brief, item } = await this.options.storage.transaction(this.options.instanceId, async tx => {
+      const record = await tx.get<MainWorkItem>('work-item', workItemId)
+      const briefId = record?.workBriefId ?? workItemId
+      const brief = await tx.get<MainWorkBrief>('work-brief', briefId)
+      const split = await tx.get<MainWorkSplit>('work-split', briefId)
+      if (!brief || brief.id !== briefId || brief.instanceId !== tx.instanceId || brief.mainId !== mainId
+        || split && (split.workBriefId !== briefId || !split.itemIds.includes(workItemId) || record?.id !== workItemId)
+        || !split && workItemId !== brief.id) {
+        throw new CoreError('NOT_FOUND', 'This work item is unavailable in the selected conversation.')
+      }
+      return { brief, item: record ?? this.legacyItem(brief) }
+    })
+    const card = await this.card(brief, item)
+    if (!card) throw new CoreError('NOT_FOUND', 'This work item is unavailable in the selected conversation.')
+    return { card, briefGoal: brief.goal }
+  }
+
   async query(mainId: string, selector: { workBriefId?: string; workItemId?: string }) {
     identifier(mainId, 'mainId')
     if (!selector.workBriefId && !selector.workItemId || selector.workBriefId && selector.workItemId) {

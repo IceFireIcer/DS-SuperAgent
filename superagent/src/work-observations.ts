@@ -253,7 +253,7 @@ interface ObservationCursor {
   id: string
 }
 
-const observationId = (address: ObservationAddress) => Buffer.from(JSON.stringify(address)).toString('base64url')
+export const observationId = (address: ObservationAddress) => Buffer.from(JSON.stringify(address)).toString('base64url')
 const encodeCursor = (cursor: ObservationCursor) => Buffer.from(JSON.stringify(cursor)).toString('base64url')
 const encodeDetailId = (locator: WorkObservationDetailLocator) => Buffer.from(JSON.stringify(locator)).toString('base64url')
 const messageText = (content: unknown) => Array.isArray(content) ? content

@@ -24,8 +24,8 @@ const commandRoutes = new Map<string, (engine: Engine, body: Record<string, unkn
   ['retry', (engine, body) => engine.retryTicket(body as never)],
   ['status', (engine, body) => engine.requestStatus(body as never)],
 ])
-const productReads = new Set(['open', 'main-conversations', 'conversation-reading', 'main-conversation-export', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
-  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members', 'work-question-read',
+const productReads = new Set(['open', 'main-conversations', 'runtime-health', 'conversation-reading', 'main-conversation-export', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
+  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-detail', 'work-members', 'work-question-read',
   'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
 const productCommands = new Set(['send', 'main-conversation-rename', 'conversation-group', 'conversation-organize', 'main-conversation-fork', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view',
@@ -135,7 +135,7 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
             const conversationId = endpoint === 'send' || endpoint === 'stop-main' ? String(body.conversationId ?? 'main') : undefined
             try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true, conversationId) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
-          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'work-board', 'work-question-read', 'evidence'].includes(endpoint)) {
+          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health', 'work-board', 'work-detail', 'work-question-read', 'evidence'].includes(endpoint)) {
             await authorize(request, 'read')
           }
           response.end(JSON.stringify(result))
