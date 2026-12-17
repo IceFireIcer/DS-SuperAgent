@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { access, realpath, stat } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { lstat, opendir, realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 
 const requestType = 'ds-superagent:conversation-directory'
@@ -13,31 +12,45 @@ export function resolveConversationDirectory(message, product, send) {
   return true
 }
 
-function requestDirectory(host, target) {
+async function requestDirectory(host, target) {
   const id = randomUUID()
-  return new Promise(resolve => {
-    const finish = path => { clearTimeout(timer); unlisten(); resolve(path) }
-    const timer = setTimeout(() => finish(null), 5000)
-    const unlisten = host.onMessage(message => {
-      if (message?.type === resultType && message.id === id) finish(message.path)
-    })
-    try { host.send({ type: requestType, id, target }) }
-    catch { finish(null) }
+  const reply = Promise.withResolvers()
+  const unlisten = host.onMessage(message => {
+    if (message?.type === resultType && message.id === id) reply.resolve(message.path)
   })
+  const timer = setTimeout(() => reply.resolve(null), 5000)
+  try {
+    host.send({ type: requestType, id, target })
+    return await reply.promise
+  } finally {
+    clearTimeout(timer)
+    unlisten()
+  }
 }
 
 // Only the Host can supply a path. The renderer identifies a logical conversation, even for a second click.
 export async function conversationDirectory({ host, target, open, current, shell }) {
-  if (!host || !current() || !target || typeof open !== 'boolean') return false
+  const connected = () => current() && host.isRunning?.() !== false
+  if (!host || !connected() || !target || typeof open !== 'boolean') return false
   const { instanceId, conversationId, mainId, scope } = target
   if (Object.keys(target).length !== 4 || ![instanceId, conversationId, mainId, scope].every(value =>
     typeof value === 'string' && value && value.length <= 512)) return false
-  const path = await requestDirectory(host, { instanceId, conversationId, mainId, scope })
-  if (!current() || typeof path !== 'string' || !isAbsolute(path)) return false
+  const identity = { instanceId, conversationId, mainId, scope }
   try {
-    if (await realpath(path) !== path || !(await stat(path)).isDirectory()) return false
-    await access(path, constants.R_OK)
-    if (!current()) return false
-    return !open || await shell.openPath(path) === ''
+    const path = await requestDirectory(host, identity)
+    if (!connected() || typeof path !== 'string' || !isAbsolute(path) || await realpath(path) !== path) return false
+    const checked = await lstat(path, { bigint: true })
+    if (!checked.isDirectory()) return false
+    // On Windows access(R_OK) does not check the directory's ACL.
+    const directory = await opendir(path)
+    await directory.close()
+    if (!connected()) return false
+    if (!open) return true
+    // Access or the Main binding can change while the filesystem check is in flight.
+    if (await requestDirectory(host, identity) !== path || !connected()) return false
+    const latest = await lstat(path, { bigint: true })
+    if (!connected() || !latest.isDirectory() || checked.dev !== latest.dev
+      || checked.ino !== latest.ino || checked.birthtimeNs !== latest.birthtimeNs) return false
+    return await shell.openPath(path) === ''
   } catch { return false }
 }

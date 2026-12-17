@@ -113,6 +113,7 @@ let failed = false
 // What the Host is doing, for the tray: a hidden window never looks like a stopped service.
 const HOST_STATE = { starting: 'starting', running: 'running', stopped: 'stopped', failed: 'failed' }
 let hostState = HOST_STATE.starting
+let productConnectionRevision = 0
 // A Host that failed while the computer slept is replaced when it wakes, not before.
 let suspended = false
 let deferredFailure
@@ -653,19 +654,25 @@ async function start() {
   ipcMain.handle(IPC.conversationDirectory, (event, target, open) => {
     assertLocalWindow(event)
     const instance = host
+    const revision = productConnectionRevision
     return conversationDirectory({ host: instance, target, open, shell: electronShell,
-      current: () => instance === host && hostState === HOST_STATE.running && fromWindow(event)
+      current: () => revision === productConnectionRevision && instance === host && hostState === HOST_STATE.running && fromWindow(event)
         && !remoteProduct.status().connected && !busyWithData() })
   })
   classicAgent.install(session.defaultSession)
   ipcMain.handle(IPC.classicAgent, (event, endpoint, payload) => { assertWindow(event); return classicAgent.call(event.sender, endpoint, payload) })
   ipcMain.handle(IPC.productConnect, (event, connection) => {
     assertWindow(event)
+    productConnectionRevision++
     clearComputer(true)
     classicAgent.revoke()
     return remoteProduct.connect(connection)
   })
-  ipcMain.handle(IPC.productDisconnect, (event) => { assertWindow(event); return remoteProduct.disconnect() })
+  ipcMain.handle(IPC.productDisconnect, (event) => {
+    assertWindow(event)
+    productConnectionRevision++
+    return remoteProduct.disconnect()
+  })
   ipcMain.handle(IPC.productStatus, (event) => { assertWindow(event); return remoteProduct.status() })
   ipcMain.handle(IPC.productCall, (event, endpoint, payload) => { assertWindow(event); return remoteProduct.call(endpoint, payload) })
   ipcMain.handle(IPC.productEvents, (event) => { assertWindow(event); return remoteProduct.events() })
