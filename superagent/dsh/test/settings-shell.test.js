@@ -5,11 +5,13 @@ import { runInNewContext } from 'node:vm'
 import { JSDOM } from 'jsdom'
 import { createElement as h, act } from 'react'
 import { createPortal } from 'react-dom'
-import { createRoot } from 'react-dom/client'
 import { DICTIONARY, installLocale } from '../src/client/i18n.js'
+import { useSettingsDraft, useSettingsEdit, useSettingsForm } from '../src/client/settings-edits.js'
+import { FeedbackSettings } from '../src/client/settings-feedback.js'
 import { installSettingsSections, SETTINGS_CHILDREN, SettingsShell } from '../src/client/settings-shell.js'
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS, searchSettings, settingsTarget } from '../src/client/settings-navigation.js'
 import { openSettingsPart } from '../../../app/scripts/packed-settings.mjs'
+import { mountProduct } from './helpers/mount-product.js'
 
 const readySections = () => Object.fromEntries(SETTINGS_SECTIONS.map(({ id }) => [id, {
   render: () => h('p', { 'data-section': id }, `Section ${id}`),
@@ -25,6 +27,7 @@ async function withShell(run) {
   window.HTMLElement.prototype.attachEvent = () => {}
   window.HTMLElement.prototype.detachEvent = () => {}
   const errors = []
+  const { createRoot } = await import('react-dom/client')
   const root = createRoot(document.querySelector('#root'), { onCaughtError: error => errors.push(error) })
   const clickLabel = async (label, within = '.bt-superagent-settings') => {
     const button = [...document.querySelectorAll(`${within} button`)].find(item => (item.getAttribute('aria-label') ?? item.textContent) === label)
@@ -42,14 +45,13 @@ async function withShell(run) {
   const clickAnchor = async label => clickLabel(label, '.bt-settings-anchors')
   const keyDown = (element, key, init = {}) => act(async () =>
     element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })))
-  const search = value => act(async () => {
-    const input = document.querySelector('.bt-set-palette .bt-set-search-input')
-    assert.ok(input, 'settings search is open')
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+  const fill = (input, value) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value)
     input.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
+  const search = value => fill(document.querySelector('.bt-set-palette .bt-set-search-input'), value)
   try {
-    await run({ document, window, errors, clickLabel, clickNav, clickAnchor, keyDown, search,
+    await run({ document, window, errors, clickLabel, clickNav, clickAnchor, keyDown, search, fill,
       render: props => act(async () => root.render(h(SettingsShell, { onClose: () => {}, ...props }))),
       resize: width => act(async () => { window.innerWidth = width; window.dispatchEvent(new window.Event('resize')) }),
     })
@@ -63,6 +65,47 @@ async function withShell(run) {
   }
 }
 
+test('all 33 destinations resolve and rank first by ID and by their English and Chinese titles', () => {
+  const groups = {
+    account: ['overview', 'general', 'appearance'], models: ['providers', 'auxiliary-models'], roles: ['roles', 'presets'],
+    tools: ['capabilities', 'built-in-plugins', 'browser-resources', 'browser-plugin', 'computer'],
+    workspaces: ['workspaces', 'execution', 'remote-clients'], connect: ['connectors', 'im', 'phone'],
+    work: ['calendar', 'scheduled-tasks', 'execution-pauses', 'source-classification', 'preparations', 'supervision'],
+    memory: ['memory'], privacy: ['operation-policy', 'chat-secrets', 'credential-resources'],
+    usage: ['usage-overview', 'usage-budgets'], advanced: ['status', 'feedback', 'about'],
+  }
+  assert.deepEqual(SETTINGS_GROUPS.map(group => group.id), Object.keys(groups))
+  assert.deepEqual(SETTINGS_SECTIONS.map(section => section.id), Object.values(groups).flat())
+  for (const [group, ids] of Object.entries(groups)) {
+    for (const id of ids) {
+      const target = settingsTarget(id)
+      assert.equal(target.group.id, group)
+      assert.equal(target.section.id, id)
+      const { label } = target.section
+      for (const query of [id, label, DICTIONARY.zh[label], DICTIONARY['zh-TW'][label]]) {
+        assert.ok(query, `Missing translation for ${label}`)
+        assert.equal(searchSettings(query)[0]?.id, id, query)
+      }
+    }
+  }
+})
+
+test('legacy group and tab links keep their original landing pages and permitted fallbacks', () => {
+  for (const [link, id] of Object.entries({ models: 'providers', tools: 'capabilities', remote: 'execution',
+    connect: 'connectors', work: 'calendar', privacy: 'operation-policy', usage: 'usage-overview', advanced: 'status',
+    browser: 'browser-resources', schedules: 'calendar', secrets: 'chat-secrets' })) {
+    assert.equal(settingsTarget(link).section.id, id, link)
+    assert.equal(searchSettings(link)[0]?.id, id, link)
+  }
+  const only = id => entry => entry.id === id
+  assert.equal(settingsTarget('remote', only('remote-clients')).section.id, 'remote-clients')
+  assert.equal(searchSettings('remote', only('remote-clients'))[0]?.id, 'remote-clients')
+  assert.equal(settingsTarget('remote', only('workspaces')), null)
+  assert.equal(settingsTarget('schedules', only('scheduled-tasks')).section.id, 'scheduled-tasks')
+  assert.equal(settingsTarget('secrets', only('credential-resources')).section.id, 'credential-resources')
+  assert.equal(settingsTarget('chat-secrets', only('credential-resources')), null)
+})
+
 test('search matches the task in either language and prioritizes exact matches over group names', () => {
   const ids = SETTINGS_SECTIONS.map(section => section.id)
   assert.equal(new Set(ids).size, ids.length)
@@ -72,6 +115,11 @@ test('search matches the task in either language and prioritizes exact matches o
     ['记忆检索', 'memory'], ['memory retrieval', 'memory'],
     ['项目', 'workspaces'], ['设备配对', 'execution'], ['飞书', 'connectors'], ['自动化', 'scheduled-tasks'],
     ['遗忘', 'memory'], ['操作授权', 'operation-policy'], ['预算', 'usage-budgets'], ['backup', 'status'],
+    ['設定', 'overview'], ['預設工作目錄', 'general'], ['工具授權', 'capabilities'], ['裝置配對', 'execution'],
+    ['進階設定', 'status'], ['遠端用戶端', 'remote-clients'], ['瀏覽器擴充功能', 'browser-plugin'],
+    ['模型與 API 金鑰', 'providers'], ['模型与 API Key', 'providers'], ['自動化任務', 'scheduled-tasks'],
+    ['打开角色设置', 'roles'], ['選擇模型', 'roles'], ['Choose a model', 'roles'], ['連接 Host', 'remote-clients'],
+    ['配置模型', 'providers'], ['開啟模型設定', 'providers'], ['Open Models settings', 'providers'],
   ]) assert.equal(searchSettings(query)[0]?.id, id, query)
   assert.deepEqual(searchSettings('  --__ '), [])
   assert.deepEqual(searchSettings('工具授权', entry => entry.id !== 'capabilities'), [])
@@ -81,6 +129,30 @@ test('search matches the task in either language and prioritizes exact matches o
   assert.equal(settingsTarget('browser-resources', only('browser-plugin')), null)
   assert.equal(settingsTarget('providers', only('auxiliary-models')), null)
   assert.equal(settingsTarget('unknown'), null)
+})
+
+test('a Traditional Chinese shortcut opens the translated entry and Back restores the launcher', async () => {
+  const tw = DICTIONARY['zh-TW']
+  const dispose = installLocale({ register: () => {}, getLocale: () => ({ active: 'zh-TW' }), bind: () => key => tw[key] ?? key })
+  try {
+    await withShell(async ({ document, render, search, clickLabel, keyDown, resize }) => {
+      const launcher = document.getElementById('launcher')
+      launcher.focus()
+      let closed = 0
+      await resize(1000)
+      await render({ sections: readySections(), onClose: () => { closed++ } })
+      for (const { id, label } of SETTINGS_GROUPS) assert.equal(document.querySelector(`[data-group="${id}"]`).title, tw[label])
+      await clickLabel(tw.Search, '.bt-settings-rail')
+      await search(tw['Models and API keys'])
+      assert.equal(document.querySelector('[aria-selected=true]').textContent, `${tw['Models and providers']} › ${tw.Providers}`)
+      await keyDown(document.activeElement, 'Enter')
+      assert.equal(document.activeElement.dataset.part, 'providers')
+      await clickLabel(tw['Back to workbench'])
+      assert.equal(closed, 1)
+      await render({ open: false })
+      assert.equal(document.activeElement, launcher)
+    })
+  } finally { dispose() }
 })
 
 test('the Chinese rail and results use the translated path even for an English query', async () => {
@@ -320,6 +392,254 @@ test('opening a preset from search protects pending role changes and restores th
   assert.equal(document.querySelector('[data-section=presets]').closest('[hidden]'), null)
 }))
 
+test('a fallback tab keeps its editor when the preferred target appears, and discard clears its draft', async () => withShell(async ({ document, render, clickLabel, clickAnchor, fill, search, keyDown }) => {
+  const submitted = []
+  function Editor() {
+    const [value, setValue] = useSettingsDraft('name', '')
+    const form = useSettingsForm({ submit: () => { submitted.push(value); return true } })
+    return h('form', form, h('input', { required: true, value, onChange: event => setValue(event.target.value) }),
+      h('button', { type: 'submit' }, 'Apply'))
+  }
+  const sections = { 'auxiliary-models': { render: () => h(Editor) } }
+  const field = () => document.querySelector('form input')
+  await render({ sections, initialPage: 'models' })
+  await fill(field(), 'pending')
+  await render({ sections: { ...sections, providers: readySections().providers }, initialPage: 'models' })
+  assert.equal(field()?.value, 'pending')
+  await clickAnchor('Providers')
+  await clickLabel('Keep editing')
+  assert.equal(field().value, 'pending')
+  await fill(field(), '')
+  await clickAnchor('Providers')
+  await clickLabel('Save and continue')
+  assert.deepEqual(submitted, [])
+  assert.equal(document.activeElement, field())
+  await fill(field(), 'discard me')
+  await clickAnchor('Providers')
+  await clickLabel('Discard changes')
+  await clickLabel('Search', '.bt-settings-rail')
+  await search('Auxiliary models')
+  await keyDown(document.activeElement, 'Enter')
+  assert.equal(document.activeElement.dataset.part, 'auxiliary-models')
+  assert.equal(field().value, '')
+  await fill(field(), 'saved')
+  await clickLabel('Apply')
+  await clickAnchor('Providers')
+  assert.deepEqual(submitted, ['saved'])
+  assert.ok(document.querySelector('[data-part=providers]'))
+}))
+
+test('removing a linked knowledge base alone is guarded and saves the removal once', async context => {
+  const workspace = { id: 'team', name: 'Team', revision: 1, projectIds: [],
+    sources: [{ id: 'guide', kind: 'knowledge', name: 'Runbook', reference: 'guide' }] }
+  const { click, document, findButton, requests } = await mountProduct(context, { responses: {
+    'workspace-list': () => ({ projects: [], workspaces: [workspace] }),
+    'workspace-save': ({ sources }) => ({ ...workspace, sources, revision: 2 }),
+  } })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=workspaces]'))
+  await click(findButton('Edit workspace Team'))
+  await click(findButton('Remove knowledge base'))
+  await click(document.querySelector('[data-target=execution]'))
+  await click(findButton('Keep editing'))
+  assert.equal(findButton('Remove knowledge base'), undefined)
+  await click(document.querySelector('[data-target=execution]'))
+  await click(findButton('Save and continue'))
+  assert.ok(document.querySelector('[data-part=execution]'))
+  const writes = requests.filter(request => request.endpoint === 'workspace-save')
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].payload.sources, [])
+  assert.equal(writes[0].payload.expectedRevision, 1)
+})
+
+test('a direct form save can retry after rejection and cannot clear edits made during the retry', async () => withShell(async ({ document, render, fill, clickLabel, clickNav }) => {
+  const retry = Promise.withResolvers()
+  const submitted = []
+  function Editor() {
+    const [value, setValue] = useSettingsDraft('name', '')
+    const form = useSettingsForm({ submit: async () => {
+      submitted.push(value)
+      if (submitted.length === 1) throw new Error('private failure detail')
+      return retry.promise
+    } })
+    return h('form', form, h('input', { value, onChange: event => setValue(event.target.value) }),
+      h('button', { type: 'submit' }, 'Apply'))
+  }
+  await render({ sections: { general: { render: () => h(Editor) } }, initialPage: 'general' })
+  const field = document.querySelector('form input')
+  await fill(field, 'first')
+  await clickLabel('Apply')
+  assert.equal(document.querySelector('[role=alert]').textContent, 'Request failed')
+  assert.equal(field.value, 'first')
+  await clickLabel('Apply')
+  await clickLabel('Apply')
+  await clickNav('Advanced and about')
+  assert.equal(document.querySelector('[role=alert], [role=alertdialog]'), null)
+  await fill(field, 'later')
+  await act(async () => retry.resolve(true))
+  await clickNav('Advanced and about')
+  await clickLabel('Save and continue')
+  assert.deepEqual(submitted, ['first', 'first', 'later'])
+  assert.ok(document.querySelector('[data-part=about]'))
+}))
+
+test('save and continue uses the live editor, handles failure and blocks duplicate navigation', async () => withShell(async ({ document, render, clickLabel, clickNav, keyDown, search }) => {
+  const saves = []
+  const leaveRequest = { current: null }
+  const deferred = Promise.withResolvers()
+  let closed = 0
+  const show = save => render({ sections: readySections(), initialPage: 'roles', leaveRequest,
+    roleDraft: { dirty: true, save }, onClose: () => { closed++ } })
+  await show(() => { saves.push('obsolete'); return true })
+  await clickLabel('Search', '.bt-settings-rail')
+  await search('backup')
+  await keyDown(document.activeElement, 'Enter')
+  await keyDown(document.activeElement, 'Escape', { isComposing: true })
+  await show(() => { saves.push('current'); return deferred.promise })
+  await clickLabel('Save and continue')
+  assert.deepEqual(saves, ['current'])
+  const confirm = document.querySelector('[role=alertdialog]')
+  assert.equal(document.activeElement, confirm)
+  await keyDown(confirm, 'Escape')
+  await act(async () => { leaveRequest.current(() => { closed++ }) })
+  assert.equal(closed, 0)
+  await act(async () => deferred.reject(new Error('private failure detail')))
+  assert.equal(document.querySelector('[role=alertdialog], .bt-set-palette'), null)
+  assert.equal(document.activeElement.dataset.part, 'roles')
+  assert.doesNotMatch(document.body.textContent, /private failure detail/u)
+  assert.ok(document.querySelector('[role=alert]'))
+  await show(async () => { saves.push('refused'); return false })
+  await clickNav('Advanced and about')
+  await clickLabel('Save and continue')
+  assert.equal(document.activeElement.dataset.part, 'roles')
+  await show(async () => { saves.push('saved'); return true })
+  await clickLabel('Back to workbench')
+  await clickLabel('Save and continue')
+  assert.equal(closed, 1)
+  assert.deepEqual(saves, ['current', 'refused', 'saved'])
+}))
+
+test('revoking the destination during a save releases the workspace and ignores late completion', async () => withShell(async ({ document, render, clickNav, clickLabel, keyDown, search }) => {
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const calls = []
+  function Editor({ name }) {
+    useSettingsEdit({ dirty: true, save: () => {
+      calls.push(name)
+      return name === 'first' ? first.promise : second.promise
+    } })
+    return null
+  }
+  const sections = { ...readySections(), roles: { render: () => h('div', null, h(Editor, { name: 'first' }), h(Editor, { name: 'second' })) } }
+  await render({ sections, initialPage: 'roles' })
+  await clickLabel('Search', '.bt-settings-rail')
+  await search('backup')
+  await keyDown(document.activeElement, 'Enter')
+  await clickLabel('Save and continue')
+  await render({ sections: { ...sections, status: { status: 'unavailable' } } })
+  assert.equal(document.querySelector('[role=alertdialog]'), null)
+  assert.ok(document.activeElement.matches('[role=combobox]'))
+  await keyDown(document.activeElement, 'Escape')
+  await clickNav('General and account')
+  assert.equal(document.activeElement.textContent, 'Keep editing')
+  await act(async () => first.resolve(true))
+  assert.deepEqual(calls, ['first'])
+  assert.equal(document.activeElement.textContent, 'Keep editing')
+  await clickLabel('Discard changes')
+  assert.ok(document.querySelector('[data-part=overview]'))
+}))
+
+test('revoking a source during save cannot run the old action or take focus from a new search', async () => withShell(async ({ document, render, clickLabel, search }) => {
+  const deferred = Promise.withResolvers()
+  let closed = 0
+  const props = { sections: readySections(), initialPage: 'roles', onClose: () => { closed++ },
+    roleDraft: { dirty: true, save: () => deferred.promise } }
+  await render(props)
+  await clickLabel('Back to workbench')
+  await clickLabel('Save and continue')
+  await render({ ...props, readOnly: true })
+  await clickLabel('Search', '.bt-settings-rail')
+  await search('roles')
+  const input = document.activeElement
+  await act(async () => deferred.resolve(true))
+  assert.equal(closed, 0)
+  assert.equal(document.activeElement, input)
+  assert.equal(input.value, 'roles')
+  assert.equal(document.querySelector('[role=option]'), null)
+}))
+
+test('a sidebar shortcut checks access again before continuing, including a downgrade to read-only', async () => withShell(async ({ document, render, clickLabel }) => {
+  const leaveRequest = { current: null }
+  const deferred = Promise.withResolvers()
+  const roles = readySections().roles
+  const show = readOnly => render({ initialPage: 'roles', leaveRequest, roleDraft: { dirty: true, save: () => deferred.promise },
+    sections: { roles, providers: { ...readySections().providers, readOnly, renderReadOnly: () => h('p', null, 'Summary') } } })
+  const shortcut = () => act(async () => leaveRequest.current('models', document.getElementById('launcher')))
+  await show(false)
+  await shortcut()
+  await clickLabel('Save and continue')
+  await show(true)
+  assert.equal(document.querySelector('[role=alertdialog]'), null)
+  await act(async () => deferred.resolve(true))
+  assert.ok(document.querySelector('[data-part=roles]'))
+  await shortcut()
+  await clickLabel('Discard changes')
+  assert.match(document.querySelector('[data-part=providers]').textContent, /Read-only.*Summary/u)
+}))
+
+test('feedback notes survive tab changes and are cleared when access is lost or the visit ends', async () => withShell(async ({ document, render, clickLabel, clickAnchor, fill }) => {
+  const call = async () => ({ processingPaused: false })
+  const leaveRequest = { current: null }
+  const feedback = { render: ({ navigate }) => h(FeedbackSettings, { binding: { instanceId: 'fixture' }, call, onNavigate: navigate }) }
+  const sections = { ...readySections(), feedback }
+  const field = () => document.querySelector('[data-part=feedback] textarea:not([readonly])')
+  await render({ sections, initialPage: 'feedback', leaveRequest })
+  await fill(field(), 'ordinary draft')
+  await act(async () => leaveRequest.current('connectors', document.getElementById('launcher')))
+  assert.ok(document.querySelector('[data-part=connectors]'))
+  await act(async () => leaveRequest.current('feedback'))
+  assert.equal(field().value, 'ordinary draft')
+  await clickLabel('Open product status')
+  assert.equal(field(), null)
+  await clickAnchor('Feedback')
+  assert.equal(field().value, 'ordinary draft')
+  await clickAnchor('Status')
+  await render({ sections: { ...sections, feedback: { status: 'unavailable' } } })
+  await render({ sections })
+  await clickAnchor('Feedback')
+  assert.equal(field().value, '')
+  await fill(field(), 'second note')
+  await render({ open: false })
+  await render({ sections, initialPage: 'feedback' })
+  assert.equal(field().value, '')
+}))
+
+test('first-use role save stays on failed refresh and Retry only reads before restoring Main', async context => {
+  const { act, click, document, fill, findButton, requests, responses, snapshot, window } = await mountProduct(context)
+  await fill(document.querySelector('#main-message'), 'Keep this Main draft')
+  await click(findButton('Set up a model'))
+  await click(findButton('Open Models settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  await fill(document.querySelector('[aria-label="Main instructions"]'), 'Save this role edit')
+  responses['settings-save'] = ({ roles }) => {
+    Object.assign(snapshot, { roles, revision: snapshot.revision + 1 })
+    responses.settings = () => { throw new Error('Temporary refresh failure') }
+    return snapshot
+  }
+  await click(findButton('Back to workbench'))
+  await click(findButton('Save and continue'))
+  const roles = document.querySelector('[data-part=roles]')
+  assert.match(roles.textContent, /Configuration saved. Could not refresh model settings/u)
+  assert.equal(findButton('Save configuration', roles).disabled, true)
+  responses.settings = () => snapshot
+  await click(findButton('Retry', roles))
+  await click(findButton('Back to workbench'))
+  await act(async () => new Promise(resolve => window.requestAnimationFrame(resolve)))
+  assert.equal(document.querySelector('#main-message').value, 'Keep this Main draft')
+  assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
+  assert.equal(snapshot.roles.main.instructions, 'Save this role edit')
+})
+
 test('unavailable destinations are absent from the rail, overview, search and deep links', async () => withShell(async ({ document, render, clickLabel, search }) => {
   let calls = 0
   const unavailable = { status: 'unavailable', render: () => { calls++ } }
@@ -431,6 +751,34 @@ test('a directory dialog opened from a settings section owns its keyboard shortc
   assert.equal(closed, false)
   await keyDown(document.querySelector('.bt-settings-close'), 'Escape')
   assert.equal(closed, true)
+}))
+
+test('modal Tab and return focus skip collapsed, inert and visually hidden controls', async () => withShell(async ({ document, render, keyDown }) => {
+  const sections = { general: { render: () => h('div', null,
+    h('details', { open: true }, h('summary', null, 'Details'), h('button', { id: 'inside' }, 'Edit')),
+    h('div', { role: 'dialog', 'aria-modal': true },
+      h('div', { style: { display: 'none' } }, h('button', null, 'Hidden')),
+      h('button', { id: 'visible' }, 'Visible'),
+      h('div', { inert: true }, h('button', null, 'Inactive')),
+      h('div', { 'aria-hidden': true }, h('button', null, 'Unavailable')),
+      h('button', { id: 'other' }, 'Other'),
+      h('button', { style: { visibility: 'hidden' } }, 'Invisible'))) } }
+  await render({ initialPage: 'general', sections })
+  const button = document.getElementById('visible')
+  const other = document.getElementById('other')
+  button.focus()
+  for (const shiftKey of [false, true]) {
+    assert.equal(await keyDown(button, 'Tab', { shiftKey }), false)
+    assert.equal(document.activeElement, other)
+    assert.equal(await keyDown(other, 'Tab', { shiftKey }), false)
+    assert.equal(document.activeElement, button)
+  }
+  const trigger = document.getElementById('inside')
+  trigger.focus()
+  await keyDown(trigger, 'k', { ctrlKey: true })
+  trigger.closest('details').open = false
+  await keyDown(document.activeElement, 'Escape')
+  assert.equal(document.activeElement, document.querySelector('.bt-set-search'))
 }))
 
 test('browser primitives register one dynamic module for the root and /client spellings', async () => withShell(({ window }) => {

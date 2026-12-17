@@ -1,5 +1,5 @@
 import { createElement as h, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { SettingsEdits } from './settings-edits.js'
+import { SettingsEdits, useSettingsEdit } from './settings-edits.js'
 import {
   CalendarIcon, ChevronLeftIcon, CloseIcon, ConnectorIcon, FolderIcon, GaugeIcon,
   GearIcon, GlobeIcon, InfoIcon, MemoryIcon, PeopleIcon, PlugIcon, SearchIcon, SideIcon, SlidersIcon,
@@ -38,25 +38,35 @@ const sectionIcons = {
   'source-classification': SlidersIcon, 'execution-pauses': CalendarIcon, workspaces: FolderIcon,
 }
 
+function canFocus(node) {
+  if (!node?.isConnected || node.matches(':disabled, input[type=hidden]') || node.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+  for (let details = node.closest('details:not([open])'); details; details = details.parentElement?.closest('details:not([open])')) {
+    if (!details.querySelector(':scope > summary')?.contains(node)) return false
+  }
+  if (node.checkVisibility) return node.checkVisibility({ visibilityProperty: true })
+  const view = node.ownerDocument.defaultView
+  for (let parent = node; parent; parent = parent.parentElement) {
+    const style = view.getComputedStyle(parent)
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false
+  }
+  return true
+}
+
 function keepFocusInDialog(event) {
   const dialog = event.target.closest('[role=alertdialog], [role=dialog]') ?? event.currentTarget
   const candidates = [...dialog.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
-    .filter(node => node.tabIndex >= 0 && !node.matches(':disabled, input[type=hidden]') && !node.closest('[hidden], [inert]')
-      && (!node.closest('details:not([open])') || node.matches('summary')))
-  const first = candidates[0]
-  const last = candidates.at(-1)
-  const active = dialog.ownerDocument.activeElement
-  const atEdge = event.shiftKey ? active === first || active === dialog : active === last || !dialog.contains(active)
-  if (atEdge || active?.matches('.bt-set-search-hit')) {
-    event.preventDefault()
-    const next = event.shiftKey ? last : first
-    next?.focus()
-  }
+    .filter(node => node.tabIndex >= 0)
+  if (event.shiftKey) candidates.reverse()
+  const current = candidates.indexOf(dialog.ownerDocument.activeElement)
+  if (current >= 0 && canFocus(candidates[current + 1])) return
+  event.preventDefault()
+  const next = candidates.slice(current + 1).find(canFocus) ?? candidates.find(canFocus)
+  next?.focus()
 }
 
 function moveFocus(event, previous, next) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-  const buttons = [...event.currentTarget.querySelectorAll('button:not(:disabled)')]
+  const buttons = [...event.currentTarget.querySelectorAll('button')].filter(canFocus)
   const current = buttons.indexOf(event.target)
   if (current < 0) return
   let index
@@ -75,13 +85,15 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     && settingsSectionAvailable(sections[entry.id], readOnly))
   const isReadOnly = id => readOnly || Boolean(sections[id]?.readOnly)
   const resolveTarget = targetId => settingsTarget(targetId, available)
-  const [destination, setDestination] = useState(initialPage ?? 'overview')
+  // Resolve a group shortcut once. Newly available siblings must not replace the active editor.
+  const [destination, setDestination] = useState(() => resolveTarget(initialPage)?.section.id ?? initialPage ?? 'overview')
   const requested = resolveTarget(destination)
   const target = requested ?? resolveTarget('overview')
   const [unavailable, setUnavailable] = useState(false)
   const positions = useRef(new Map())
   const drafts = useRef(new Map())
   const [savingLeave, setSavingLeave] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
   const savingRequest = useRef(null)
   const [palette, setPalette] = useState(false)
   const [keptPalette, paletteLeaving] = useLinger(palette, 120)
@@ -96,6 +108,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   const paletteInput = useRef(null)
   const paletteTrigger = useRef(null)
   const keepEditing = useRef(null)
+  const confirmDialog = useRef(null)
   const restoredFocus = useRef(null)
   const focusPart = useRef(false)
   const focusNav = useRef(true)
@@ -108,18 +121,19 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   const hits = palette && query.trim() ? searchSettings(query, available) : []
   const selectedHit = Math.max(0, Math.min(hitAt, hits.length - 1))
   const hitId = hits[selectedHit] && `${id}-hit-${hits[selectedHit].id}`
-  const edits = useMemo(() => ({ edits: new Set(), drafts: drafts.current, target: activePart }), [activePart, readOnly])
-  const editable = requested && !isReadOnly(activePart)
-  const confirmation = editable && pendingLeave?.from === activePart && (!pendingLeave.targetId || resolveTarget(pendingLeave.targetId))
-    ? pendingLeave : null
+  const editable = Boolean(requested && !isReadOnly(activePart))
+  const edits = useMemo(() => ({ edits: new Set(), drafts: drafts.current, target: activePart, setSaveFailed }), [activePart, editable])
+  useSettingsEdit(editable && activePart === 'roles' ? roleDraft : null, edits)
+  const pendingTarget = pendingLeave?.targetId
+  const targetAllowed = !pendingTarget || (resolveTarget(pendingTarget) && (pendingLeave.targetReadOnly || !isReadOnly(pendingTarget)))
+  const confirmation = editable && pendingLeave?.from === activePart && targetAllowed ? pendingLeave : null
   const section = sections[activePart]
   const partId = `${id}-part-${activePart}`
-  const currentRequest = useRef(null)
   useLayoutEffect(() => {
-    currentRequest.current = confirmation
-    return () => { currentRequest.current = null }
-  }, [confirmation])
-  useLayoutEffect(() => {
+    if (!requested) {
+      setDestination('overview')
+      setUnavailable(true)
+    }
     for (const key of drafts.current.keys()) {
       const part = key.split(':')[0]
       if (!resolveTarget(part) || isReadOnly(part)) drafts.current.delete(key)
@@ -130,21 +144,32 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     const previous = dialog.current.ownerDocument.activeElement
     return () => {
       if (returnFocus) returnFocus()
-      else if (previous?.isConnected) previous.focus()
+      else if (canFocus(previous)) previous.focus()
     }
   }, [])
   useLayoutEffect(() => {
     if (!pendingLeave) return
-    if (confirmation) keepEditing.current?.focus()
-    else {
+    if (confirmation) {
+      const control = savingLeave ? confirmDialog.current : keepEditing.current
+      control?.focus()
+    } else {
       restoredFocus.current = pendingLeave.source
+      setSavingLeave(false)
       setConfirmation(null)
     }
-  }, [confirmation, pendingLeave])
+  }, [confirmation, pendingLeave, savingLeave])
+  // A revoked target or an unmounted visit invalidates only its own in-flight continuation.
+  useLayoutEffect(() => () => { savingRequest.current = null }, [confirmation])
   useLayoutEffect(() => {
     if (confirmation || palette) return
     if (focusPart.current && requested) {
-      scroll.current?.querySelector(`[data-part="${activePart}"]`)?.focus({ preventScroll: true })
+      const part = scroll.current.querySelector(`[data-part="${activePart}"]`)
+      const invalid = focusPart.current === 'validation'
+        && [...part.querySelectorAll('input:invalid, select:invalid, textarea:invalid')].find(canFocus)
+      if (invalid) {
+        invalid.focus()
+        invalid.reportValidity()
+      } else part.focus({ preventScroll: true })
     } else if (focusNav.current || document.activeElement === document.body) {
       const control = selectedGroup.current
       control?.focus({ preventScroll: true })
@@ -184,7 +209,10 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   }, [activePart])
   useLayoutEffect(() => {
     if (!leaveRequest) return
-    leaveRequest.current = requestLeave
+    // Sidebar shortcuts can switch sections within the visit. Callbacks leave the workspace.
+    leaveRequest.current = (action, trigger, targetId) => typeof action === 'string'
+      ? navigateTo(action, { trigger, fromRail: true, fromPalette: palette })
+      : requestLeave(action, trigger, targetId)
     return () => { leaveRequest.current = null }
   })
   useLayoutEffect(() => {
@@ -192,19 +220,19 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     if (!restored) return
     restoredFocus.current = null
     const fallback = palette ? paletteInput.current : searchButton.current
-    const control = restored.isConnected && !restored.matches(':disabled') && !restored.closest('[hidden], [inert]') ? restored : fallback
+    const control = canFocus(restored) ? restored : fallback
     control?.focus({ preventScroll: true })
   }, [confirmation, pendingLeave, palette])
 
   const requestLeave = (action, trigger = dialog.current.ownerDocument.activeElement, targetId) => {
     if (confirmation || savingRequest.current) return
-    const pending = [...edits.edits].map(ref => ref.current)
-    if (activePart === 'roles' && roleDraft) pending.push(roleDraft)
-    if (pending.some(edit => edit.saving?.())) return
-    const dirty = pending.filter(edit => edit.dirty)
+    const pending = [...edits.edits]
+    if (pending.some(ref => ref.current.saving?.())) return
+    const dirty = pending.filter(ref => ref.current.dirty)
     if (!editable || !dirty.length) return action()
+    setSaveFailed(false)
     const source = dialog.current.contains(trigger) ? trigger : selectedGroup.current
-    setConfirmation({ action, source, targetId, from: activePart, dirty })
+    setConfirmation({ action, source, targetId, targetReadOnly: targetId && isReadOnly(targetId), from: activePart, dirty })
   }
   const keep = () => {
     if (savingRequest.current) return
@@ -213,7 +241,13 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   }
   const discard = () => {
     if (savingRequest.current) return
-    for (const edit of confirmation.dirty) edit.discard?.()
+    if ([...edits.edits].some(ref => !confirmation.dirty.includes(ref) || ref.current.saving?.())) return keep()
+    for (const ref of edits.edits) {
+      if (ref.current.dirty) ref.current.discard?.()
+    }
+    for (const key of drafts.current.keys()) {
+      if (key.startsWith(`${activePart}:`)) drafts.current.delete(key)
+    }
     setConfirmation(null)
     confirmation.action()
   }
@@ -221,20 +255,27 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     if (savingRequest.current) return
     savingRequest.current = confirmation
     setSavingLeave(true)
+    let saved = false
     try {
-      for (const edit of confirmation.dirty) {
-        if (!await edit.save() || currentRequest.current !== confirmation) {
+      for (const ref of confirmation.dirty) {
+        if (!edits.edits.has(ref) || ref.current.saving?.() || !ref.current.dirty) return
+        if (!await ref.current.save?.() || savingRequest.current !== confirmation) return
+      }
+      saved = ![...edits.edits].some(ref => ref.current.dirty && !confirmation.dirty.includes(ref))
+    } catch {
+      if (savingRequest.current === confirmation) setSaveFailed(true)
+    } finally {
+      if (savingRequest.current === confirmation) {
+        savingRequest.current = null
+        setSavingLeave(false)
+        setConfirmation(null)
+        if (!saved) {
           setPalette(false)
-          focusPart.current = true
-          return
+          focusPart.current = 'validation'
         }
       }
-      confirmation.action()
-    } finally {
-      savingRequest.current = null
-      setSavingLeave(false)
-      setConfirmation(null)
     }
+    if (saved) confirmation.action()
   }
   const closePalette = () => {
     restoredFocus.current = paletteTrigger.current ?? searchButton.current
@@ -247,14 +288,15 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     setQuery('')
     setHitAt(0)
   }
-  const navigateTo = (targetId, { fromPalette = false, fromRail = false } = {}) => {
+  const navigateTo = (targetId, { fromPalette = false, fromRail = false, trigger } = {}) => {
     if (confirmation) return
     const next = resolveTarget(targetId)
     setUnavailable(!next)
     if (!next) return
     const part = next.section.id
     const move = () => {
-      focusPart.current = fromPalette
+      setSaveFailed(false)
+      focusPart.current = fromPalette && 'page'
       focusNav.current = !fromPalette && (next.group !== group || fromRail)
       if (fromPalette) setPalette(false)
       if (part !== activePart) {
@@ -263,7 +305,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
         setDestination(part)
       }
     }
-    if (part !== activePart) requestLeave(move, undefined, part)
+    if (part !== activePart) requestLeave(move, trigger, part)
     else move()
   }
   const pickHit = hit => {
@@ -283,9 +325,9 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
   }
   const onKeyDown = event => {
     if (event.defaultPrevented || confirmation || event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Tab' && event.target.closest('[role=dialog]')) return keepFocusInDialog(event)
     // A section can open its own dialog, including through a portal outside the list item.
     const owner = event.target.closest('[role=alertdialog], [role=dialog]')
+    if (event.key === 'Tab' && owner) return keepFocusInDialog(event)
     if (owner && owner !== event.currentTarget && !palette) return
     const modifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
     if (modifier && !event.altKey && !event.shiftKey && String(event.key).toLowerCase() === 'k') {
@@ -305,7 +347,8 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     tabIndex: -1, 'aria-label': t(target.section.label) },
   h('div', { id: partId, className: 'bt-set-part-body' },
     activePart === 'overview' ? h(SettingsOverview, { overview, available, isReadOnly, onNavigate: navigateTo })
-      : h(SettingsEdits.Provider, { value: edits },
+      : h(SettingsEdits.Provider, { value: editable ? edits : null },
+        saveFailed && editable ? h('p', { role: 'alert', className: 'bt-main-error' }, t('Request failed')) : null,
         !readOnly && section.readOnly ? h(StatusChip, null, t('Read-only')) : null,
         editable && (!section.status || section.status === 'ready') ? h(SettingsGuidance, { id: activePart, overview }) : null,
         h(SettingsSectionOutlet, { id: activePart, section, readOnly, renderSlot,
@@ -351,7 +394,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
         actions: readOnly ? h(StatusChip, null, t('Read-only')) : null,
         scrollRef: scroll,
         tabs: anchors,
-      }, unavailable || !requested || groups.length === 1 ? h(SettingsSectionState) : null, pageBody)),
+      }, unavailable || !requested || groups.length === 1 && parts.length === 1 ? h(SettingsSectionState) : null, pageBody)),
       keptPalette && !(paletteLeaving && reducedMotion()) ? h('div', { className: 'bt-set-palette-layer',
         inert: paletteLeaving || !!confirmation, 'data-leaving': paletteLeaving || undefined },
         h('div', { className: 'bt-set-palette-scrim', onMouseDown: event => event.preventDefault(), onClick: closePalette }),
@@ -376,8 +419,10 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
           !hits.length && query.trim() ? h('p', { className: 'bt-set-search-empty', role: 'status' }, t('No matching settings')) : null)) : null,
       confirmation ? h('div', { className: 'bt-settings-confirm-layer' },
         h('div', { className: 'bt-scrim', onClick: keep }),
-        h('div', { className: 'bt-settings-confirm', role: 'alertdialog', 'aria-modal': true,
+        h('div', { ref: confirmDialog, tabIndex: -1, className: 'bt-settings-confirm', role: 'alertdialog', 'aria-modal': true,
+          'aria-busy': savingLeave,
           'aria-labelledby': `${id}-unsaved`, 'aria-describedby': `${id}-discard`, onKeyDown: event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
             if (event.key === 'Tab') keepFocusInDialog(event)
             if (event.key !== 'Escape') return
             event.preventDefault()
@@ -389,7 +434,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
         h('div', { className: 'bt-actions' },
           h('button', { ref: keepEditing, type: 'button', className: 'bt-soft', disabled: savingLeave, onClick: keep }, t('Keep editing')),
           h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: savingLeave, onClick: discard }, t('Discard changes')),
-          confirmation.dirty.every(edit => edit.save) ? h('button', { type: 'button', className: 'bt-send bt-soft', disabled: savingLeave,
+          confirmation.dirty.every(ref => ref.current?.save) ? h('button', { type: 'button', className: 'bt-send bt-soft', disabled: savingLeave,
             onClick: saveAndLeave }, t(savingLeave ? 'Saving…' : 'Save and continue')) : null))) : null))
 }
 

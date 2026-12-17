@@ -68,13 +68,24 @@ export const SETTINGS_GROUPS = [
 const pages = SETTINGS_GROUPS.flatMap(group => group.pages)
 export const SETTINGS_SECTIONS = pages.flatMap(page => page.tabs ?? [page])
 
+const entryLabels = {
+  overview: ['Settings', 'Account', 'Classic Agent mode', 'Sign in to DeepSeek'],
+  general: ['General'], appearance: ['Look and feel'],
+  providers: ['Models and API keys', 'Models', 'Open Models settings', 'Configure models', 'Set up a model',
+    'Open settings to set up a custom model'],
+  roles: ['Open role settings', 'Choose a model'], capabilities: ['Tool permissions'],
+  execution: ['Remote environments'], 'remote-clients': ['Connect to Host'],
+  connectors: ['Message channels'], 'scheduled-tasks': ['Automation tasks'],
+  status: ['Advanced settings', 'Open product status'], feedback: ['Report a problem'],
+}
+
 const searchTerms = {
-  overview: ['settings', 'home', 'account', 'login', 'sign in', 'Classic Agent', '概览', '设置', '首页', '登录', '账户', '經典模式', '登入', '帳戶', '首頁'],
-  general: ['general', '通用', '預設工作目錄', '工作資料夾', 'default folder', 'working directory', 'default directory', 'default work directory', '默认工作文件夹', '默认文件夹', '默认目录', '默认工作目录', '預設資料夾'],
+  overview: ['home', 'login', 'sign in', 'Classic Agent', '首页', '登录', '账户', '經典模式', '登入', '帳戶', '首頁'],
+  general: ['一般', '預設工作目錄', '工作資料夾', 'default folder', 'working directory', 'default directory', 'default work directory', '默认工作文件夹', '默认文件夹', '默认目录', '默认工作目录', '預設資料夾'],
   appearance: ['language', 'locale', '语言', '語言', '字型', '主題', '動畫', 'look and feel', 'theme', 'accent', 'dark mode', 'font size', 'motion', '主题', '配色', '深色模式', '字体', '动画'],
-  providers: ['models and API keys', '金鑰', '供應商', '模型供應商', '反向代理', 'API key', 'model provider', 'endpoint', 'reverse proxy', 'protocol', '密钥', '模型供应商', '反代', '协议'],
+  providers: ['金鑰', '供應商', '模型供應商', '反向代理', '開啟模型設定', '設定模型', 'API key', 'model provider', 'endpoint', 'reverse proxy', 'protocol', '密钥', '供应商', '模型供应商', '反代', '协议'],
   'auxiliary-models': ['輔助模型', '摘要模型', '分類模型', 'classifier', 'classification', 'summary', 'auxiliary model', '辅助模型', '分类模型', '摘要模型'],
-  roles: ['team', '角色設定', '角色指令', '推理強度', '提示詞', 'agents', 'role model', 'role models', 'instructions', 'prompt', 'thinking effort', 'provider default', '智能体', '角色模型', '角色指令', '提示词', '推理强度', ...ROLE_IDS.map(roleName)],
+  roles: ['team', '角色設定', '選擇模型', '角色指令', '推理強度', '提示詞', 'agents', 'role model', 'role models', 'instructions', 'prompt', 'thinking effort', 'provider default', '智能体', '角色模型', '角色指令', '提示词', '推理强度', ...ROLE_IDS.map(roleName)],
   presets: ['角色預設', '智能體預設', 'role preset', '角色预设', '智能体预设'],
   capabilities: ['工具授權', '工具權限', '工具核准', '技能庫', '能力庫', 'skill', 'MCP', 'tool permissions', 'tool authorization', 'tool approval', 'tool access', 'bundle', 'loading policy', '工具授权', '工具权限', '工具审批', '技能', '能力包', '加载策略'],
   'built-in-plugins': ['agent plugins', '插件', '內建外掛', '內置插件'],
@@ -82,13 +93,13 @@ const searchTerms = {
   'browser-plugin': ['browser extension', '浏览器插件', '浏览器扩展', '瀏覽器外掛', '瀏覽器擴充功能'],
   computer: ['desktop control', 'computer use', '电脑操控', '电脑控制', '電腦操控', '電腦控制'],
   workspaces: ['工作空間', '專案', '儲存庫', 'projects', 'linked folders', 'repository', 'source links', '工作空间', '项目', '仓库', '关联目录', '关联来源'],
-  execution: ['remote environments', '遠端環境', '裝置配對', '執行目標', 'remote host', 'device', 'pairing', 'execution target', '远程环境', '远端', '执行目标', '设备配对'],
-  'remote-clients': ['client access', 'connect to host', '客户端授权', '用戶端授權', '連線主機'],
-  connectors: ['connect', 'message channels', '消息渠道', '訊息管道', '飛書', '信箱', '授權', 'OAuth', 'authorization', 'mailbox', 'GitHub', 'Feishu', '飞书', '授权', '邮箱'],
+  execution: ['remote', '遠端環境', '裝置配對', '執行目標', 'remote host', 'device', 'pairing', 'execution target', '远端', '执行目标', '设备配对'],
+  'remote-clients': ['client access', '客户端授权', '遠端用戶端', '用戶端授權', '連線主機'],
+  connectors: ['訊息管道', '飛書', '信箱', '授權', 'OAuth', 'authorization', 'mailbox', 'GitHub', 'Feishu', '飞书', '授权', '邮箱'],
   im: ['即時訊息', '即時通訊', 'messaging', 'chat', '即时消息', '即时通讯'],
   phone: ['call', 'pair phone', '电话', '通话', '電話', '通話'],
   calendar: ['agenda', '日程', '行事曆', '日曆'],
-  'scheduled-tasks': ['automation tasks', '定時任務', '排程', '自動化', 'schedule', 'automation', '定时', '自动化'],
+  'scheduled-tasks': ['定時任務', '排程', '自動化', 'schedule', 'automation', '定时', '自动化'],
   'execution-pauses': ['暫停', '恢復執行', 'pause', 'resume', 'background', '暂停', '恢复执行', '后台'],
   'source-classification': ['事件過濾', '來源分類', '事件分類', 'filter', 'event rules', '事件过滤', '来源分类', '消息过滤'],
   supervision: ['monitor', 'oversight', '监督', '監督', '監控'],
@@ -98,9 +109,9 @@ const searchTerms = {
   'credential-resources': ['匯入憑證', '憑據資源', '憑證資源', 'import', 'credentials', '凭据导入', '凭证'],
   'usage-overview': ['費用', '用量統計', 'tokens', 'costs', 'pricing', '费用', '开销', '用量统计'],
   'usage-budgets': ['預算', '額度', '限額', 'quota', 'limits', 'foreground reserve', 'concurrency', '额度', '限额', '预算', '前台预留', '并发'],
-  feedback: ['report a problem', 'bug report', '反馈', '回饋', '意見反應'],
+  feedback: ['bug report', '反馈', '回饋', '意見反應'],
   about: ['version', 'release', '版本', '关于', '關於'],
-  status: ['advanced settings', '高级设置', '進階設定', '備份', '還原', '診斷', 'backup', 'restore', 'diagnostics', 'update', '备份', '恢复', '诊断', '更新'],
+  status: ['進階設定', '備份', '還原', '診斷', 'backup', 'restore', 'diagnostics', 'update', '备份', '恢复', '诊断', '更新'],
   'chat-secrets': ['chat credentials', 'API key', '凭据', '对话凭据', '對話憑據', '對話憑證'],
 }
 
@@ -113,19 +124,22 @@ export function searchSettings(query, available = () => true) {
   if (!phrase) return []
   const words = phrase.split(' ')
   const exact = []
+  const aliases = []
   const partial = []
   for (const group of SETTINGS_GROUPS) {
     for (const entry of settingsParts(group, available)) {
       const path = [...new Set([group.label, entry.page.label, entry.label])]
-      const labels = [group.label, entry.page.label].filter(Boolean).flatMap(searchLabels)
-      const terms = [...searchLabels(entry.label), entry.id, ...(searchTerms[entry.id] ?? [])]
-      const text = normalizeSearch([...labels, ...terms].join(' '))
+      const names = [entry.id, ...searchLabels(entry.label)].map(normalizeSearch)
+      const terms = [group.id, entry.page.id, ...(entryLabels[entry.id] ?? []).flatMap(searchLabels),
+        ...(searchTerms[entry.id] ?? [])].map(normalizeSearch)
+      const parents = path.slice(0, -1).flatMap(searchLabels).map(normalizeSearch)
+      const text = [...parents, ...names, ...terms].join(' ')
       if (!words.every(word => text.includes(word))) continue
-      const hits = terms.some(term => normalizeSearch(term) === phrase) ? exact : partial
+      const hits = names.includes(phrase) ? exact : terms.includes(phrase) ? aliases : partial
       hits.push({ id: entry.id, group: group.id, label: path.map(label => t(label)).join(' › ') })
     }
   }
-  return [...exact, ...partial]
+  return [...exact, ...aliases, ...partial]
 }
 
 export function settingsTarget(id, available = () => true) {

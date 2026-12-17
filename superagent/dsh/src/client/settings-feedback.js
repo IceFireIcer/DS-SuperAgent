@@ -1,5 +1,5 @@
 // Adapts the preview, copy, download and issue actions from DS Bot 0.3.8 ds-bot/src/client/feedback.js (see NOTICE).
-import { createElement as h, useEffect, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
 import { useSettingsDraft } from './settings-edits.js'
 import metadata from '../../../package.json' with { type: 'json' }
 import { dateLocale, t } from './i18n.js'
@@ -44,16 +44,26 @@ function download(report) {
 
 export function FeedbackSettings({ binding, call, onNavigate, app = globalThis.window?.dsSuperagentApp }) {
   const instanceId = binding?.instanceId
-  const [description, setDescription] = useSettingsDraft('description', '')
+  return h(FeedbackForm, { key: instanceId, instanceId, call, onNavigate, app })
+}
+
+function FeedbackForm({ instanceId, call, onNavigate, app }) {
+  const [description, setDescription] = useSettingsDraft(`description:${instanceId}`, '')
   const [summary, setSummary] = useState(null)
   const [refresh, setRefresh] = useState(0)
+  const copyRequest = useRef(0)
   const [copyFallback, setCopyFallback] = useState(null)
   const [notice, setNotice] = useState('')
+  const clearCopy = () => {
+    copyRequest.current++
+    setNotice('')
+    setCopyFallback(null)
+  }
   useEffect(() => {
     const controller = new AbortController()
     const desktop = typeof app?.diagnostics === 'function'
     setSummary(null)
-    setCopyFallback(null)
+    clearCopy()
     void Promise.allSettled([
       instanceId ? Promise.resolve().then(() => call('product-status', { instanceId }, controller.signal)) : null,
       desktop ? Promise.resolve().then(() => app.diagnostics()) : null,
@@ -69,19 +79,21 @@ export function FeedbackSettings({ binding, call, onNavigate, app = globalThis.w
   const text = summary ? `${JSON.stringify(summary.report, null, 2)}\n` : ''
   const copy = async (content, label, message) => {
     if (!content.trim()) return
-    setNotice(''); setCopyFallback(null)
+    clearCopy()
+    const request = copyRequest.current
     try {
       await navigator.clipboard.writeText(content)
-      setNotice(t(message))
+      if (copyRequest.current === request) setNotice(message)
     } catch {
+      if (copyRequest.current !== request) return
       setCopyFallback({ label, content })
-      setNotice(t('Could not copy. Select the text below and copy it.'))
+      setNotice('Could not copy. Select the text below and copy it.')
     }
   }
   return h('div', { className: 'bt-ps-content' },
     h(SectionCard, { title: t('Report a problem') },
       h(FieldRow, { label: t('What happened?'), layout: 'stack', control: h('textarea', { className: 'bt-bs-input', rows: 4,
-        maxLength: 4000, value: description, onChange: event => setDescription(event.target.value) }) }),
+        maxLength: 4000, value: description, onChange: event => { clearCopy(); setDescription(event.target.value) } }) }),
       h(FieldRow, { label: t('GitHub issue'), hint: t('The issue opens blank. Paste only what you want to share.'),
         control: h('div', { className: 'bt-ps-actions' },
           h('button', { type: 'button', className: 'bt-soft', disabled: !description.trim(),
@@ -105,12 +117,12 @@ export function FeedbackSettings({ binding, call, onNavigate, app = globalThis.w
         h('button', { type: 'button', className: 'bt-soft', disabled: !text,
           onClick: () => download(text) }, t('Download diagnostic summary')),
         h('button', { type: 'button', className: 'bt-soft', disabled: !summary,
-          onClick: () => { setNotice(''); setRefresh(value => value + 1) } }, t('Refresh diagnostics')),
+          onClick: () => setRefresh(value => value + 1) }, t('Refresh diagnostics')),
         onNavigate ? h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('status') }, t('Open product status')) : null) }),
       summary?.report.events.length ? h('details', null, h('summary', null, t('Recent operational events')),
         h('ul', null, summary.report.events.map((event, index) => h('li', { key: `${event.at}:${index}` },
           `${new Date(event.at).toLocaleString(dateLocale())} · ${event.area} · ${event.code}`)))) : null,
-      notice ? h(InlineNotice, { tone: copyFallback ? 'warn' : 'success' }, notice) : null,
+      notice ? h(InlineNotice, { tone: copyFallback ? 'warn' : 'success' }, t(notice)) : null,
       copyFallback ? h(FieldRow, { label: t(copyFallback.label), layout: 'stack',
         control: h('textarea', { className: 'bt-bs-input', value: copyFallback.content, readOnly: true, rows: 5 }) }) : null))
 }
