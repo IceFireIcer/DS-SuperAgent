@@ -135,7 +135,8 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
             const conversationId = endpoint === 'send' || endpoint === 'stop-main' ? String(body.conversationId ?? 'main') : undefined
             try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true, conversationId) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
-          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health', 'work-board', 'work-detail', 'work-question-read', 'evidence'].includes(endpoint)) {
+          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health',
+            'work-board', 'work-detail', 'work-members', 'work-question-read', 'evidence'].includes(endpoint)) {
             await authorize(request, 'read')
           }
           response.end(JSON.stringify(result))
