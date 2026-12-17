@@ -12,6 +12,7 @@ import { CONNECTOR_ZH } from './connector-settings-zh.js'
 import { IM_ZH } from './im-settings-zh.js'
 import { workerObservationZh, workerObservationZhTW } from './worker-observation-i18n.js'
 import { routerObservationZh, routerObservationZhTw } from './router-observation-locales.js'
+import { searchBoardZh, searchBoardZhTW } from './search-board-i18n.js'
 
 export const NAMESPACE = 'ds-superagent'
 
@@ -2953,13 +2954,13 @@ const HOST_ZH = {
   'The old appearance is invalid; choose a new one.': '旧形象无效，请重新选择。',
   'Review the prompt requirements for the selected role.': '请检查目标角色的指令要求。',
 }
-Object.assign(ZH, HOST_ZH, workerObservationZh, routerObservationZh, {
+Object.assign(ZH, HOST_ZH, workerObservationZh, routerObservationZh, searchBoardZh, {
   'Context by role': '各角色上下文',
   'Last observed': '最近观测',
   'Window changed from {before} to {after}': '窗口从 {before} 调整为 {after}',
   'Input includes cached tokens. Estimates use the output reserve when output is unknown.': '输入包含缓存的词元。输出未知时，按预留的输出量估算。',
 })
-Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, {
+Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhTW, {
   'Context by role': '各角色上下文',
   'Last observed': '最近觀測',
   'Window changed from {before} to {after}': '視窗從 {before} 調整為 {after}',

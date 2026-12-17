@@ -325,6 +325,7 @@ test('reload removes legacy plaintext and checks the original command before req
 test('a replacement draft cannot supersede an uncertain send or reuse its command, even when both were edited offline', async context => {
   const attempts = []
   const { click, document, fill, findButton, key, requests, window } = await mountProduct(context, { responses: {
+    'main-conversations': list,
     history: query => query.commandId ? { ...query, receipt: null } : history(query.conversationId),
     send: input => {
       attempts.push(input)
@@ -613,6 +614,7 @@ test('two windows recover independent command identities in one Main without cle
       }
     },
     responses: {
+      'main-conversations': list,
       history: query => {
         if (!query.commandId) return history('main')
         if (query.commandId === names[1]) return later.promise

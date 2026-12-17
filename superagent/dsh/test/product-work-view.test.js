@@ -93,7 +93,7 @@ test('Main work cards keep an answerable view separate from a read-only result v
       require: id => id === 'react' ? React : id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : requireHarness(id),
       window: dom.window, document: dom.window.document, navigator: dom.window.navigator, fetch,
       crypto: globalThis.crypto, sessionStorage: dom.window.sessionStorage, setTimeout, clearTimeout,
-      setInterval, clearInterval, structuredClone, Blob, URL, console, MutationObserver: dom.window.MutationObserver })
+      setInterval, clearInterval, structuredClone, AbortController, Blob, URL, console, MutationObserver: dom.window.MutationObserver })
     let surface
     module.exports.applyProduct({ get: name => name === 'locale' ? 'en-US' : undefined, effect: (effect, label) => {
       if (['superagent: follow the shared Main', 'superagent: active surface'].includes(label)) cleanups.push(effect())

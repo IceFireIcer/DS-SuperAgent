@@ -2895,6 +2895,85 @@ var routerObservationZhTw = {
   "This delegation is unavailable in the selected conversation.": "無法在目前對話中查看此委託。"
 };
 
+// src/client/search-board-i18n.js
+var copy2 = {
+  "Main": ["Main", "Main"],
+  "Search conversations": ["搜索对话", "搜尋對話"],
+  "This search result is no longer available.": ["此搜索结果已不可用。", "此搜尋結果已無法使用。"],
+  "The conversation list changed. Search again.": ["对话列表已更新，请重新搜索。", "對話清單已更新，請重新搜尋。"],
+  "Conversation search is unavailable on this Host.": ["此 Host 无法搜索对话。", "此 Host 無法搜尋對話。"],
+  "Could not load search results.": ["无法加载搜索结果。", "無法載入搜尋結果。"],
+  "Back to search results": ["返回搜索结果", "返回搜尋結果"],
+  "Search titles, messages and work": ["搜索标题、消息和工作", "搜尋標題、訊息與工作"],
+  "Search in": ["搜索范围", "搜尋範圍"],
+  "All fields": ["全部字段", "所有欄位"],
+  "Include archived": ["包含已归档对话", "包含已封存對話"],
+  "Group": ["分组", "群組"],
+  "All groups": ["全部分组", "所有群組"],
+  "Through": ["截至", "截至"],
+  "Results shown: {count}": ["已显示 {count} 条结果", "已顯示 {count} 筆結果"],
+  "Title": ["标题", "標題"],
+  "Original message": ["原始消息", "原始訊息"],
+  "Search work": ["搜索工作", "搜尋工作"],
+  "Work view": ["工作视图", "工作檢視"],
+  "Work scope": ["工作范围", "工作範圍"],
+  "List": ["列表", "清單"],
+  "Board": ["看板", "看板"],
+  "Filters": ["筛选", "篩選"],
+  "Awaiting assignment": ["待分配", "待指派"],
+  "In progress": ["进行中", "進行中"],
+  "Waiting": ["等待中", "等待中"],
+  "Current conversation": ["当前对话", "目前對話"],
+  "Current project": ["当前项目", "目前專案"],
+  "All authorized projects": ["全部已授权项目", "所有已授權專案"],
+  "All projects": ["全部项目", "所有專案"],
+  "All conversations": ["全部对话", "所有對話"],
+  "All sources": ["全部来源", "所有來源"],
+  "All devices": ["全部设备", "所有裝置"],
+  "This Host only supports work in the current conversation.": ["此 Host 仅支持查看当前对话的工作。", "此 Host 僅支援檢視目前對話的工作。"],
+  "{start}–{end} of {count} work items": ["第 {start}–{end} 项，共 {count} 项工作", "第 {start}–{end} 項，共 {count} 項工作"],
+  "Show 1 new work item": ["显示 1 项新工作", "顯示 1 項新工作"],
+  "Show {count} new work items": ["显示 {count} 项新工作", "顯示 {count} 項新工作"],
+  "Previous page": ["上一页", "上一頁"],
+  "Next page": ["下一页", "下一頁"],
+  "This conversation has no current project.": ["当前对话尚未关联项目。", "目前對話尚未關聯專案。"],
+  "No work in this project yet.": ["此项目暂无工作。", "此專案尚無工作。"],
+  "No work yet.": ["暂无工作。", "尚無工作。"],
+  "View all projects": ["查看全部项目", "檢視所有專案"],
+  "Go to Main": ["前往 Main", "前往 Main"],
+  "Latest evidence": ["最新证据", "最新證據"],
+  "Waiting for": ["正在等待", "正在等待"],
+  "Main review": ["Main 复核", "Main 複核"],
+  "Device handoff": ["设备交接", "裝置交接"],
+  "Execution slot": ["执行名额", "執行名額"],
+  "Recovery": ["恢复执行", "恢復執行"],
+  "Worker setup": ["Worker 配置", "Worker 設定"],
+  "Workspace setup": ["工作空间准备", "工作區準備"],
+  "Background job": ["后台任务", "背景工作"],
+  "External operation": ["外部操作", "外部操作"],
+  "Session handoff": ["会话交接", "工作階段交接"],
+  "Worker follow-up": ["Worker 跟进", "Worker 跟進"],
+  "Stop confirmation": ["停止确认", "停止確認"],
+  "Resume decision": ["是否恢复的决定", "是否恢復的決定"],
+  "Wait for Router": ["等待 Router 调度", "等待 Router 調度"],
+  "Wait for assignment": ["等待分配", "等待指派"],
+  "Wait for Worker to start": ["等待 Worker 启动", "等待 Worker 啟動"],
+  "Wait for the next update": ["等待下次更新", "等待下次更新"],
+  "Wait for stop confirmation": ["等待停止确认", "等待停止確認"],
+  "Review the stop record": ["查看停止记录", "檢視停止紀錄"],
+  "Review the question": ["查看待答问题", "檢視待答問題"],
+  "Review the pause": ["查看暂停原因", "檢視暫停原因"],
+  "Check the blocker": ["检查阻塞原因", "檢查阻塞原因"],
+  "Verify the outcome": ["核实执行结果", "核實執行結果"],
+  "Review the result": ["核对成果", "核對成果"],
+  "Review the failure": ["查看失败原因", "檢視失敗原因"],
+  "Review the reason": ["查看原因", "檢視原因"],
+  "Review work history": ["查看工作历史", "檢視工作歷程"],
+  "Check the latest status": ["检查最新状态", "檢查最新狀態"]
+};
+var searchBoardZh = Object.fromEntries(Object.entries(copy2).map(([key, [zh]]) => [key, zh]));
+var searchBoardZhTW = Object.fromEntries(Object.entries(copy2).map(([key, [, zhTW]]) => [key, zhTW]));
+
 // src/client/i18n.js
 var NAMESPACE = "ds-superagent";
 var ZH = {
@@ -6082,13 +6161,13 @@ var HOST_ZH = {
   "The old appearance is invalid; choose a new one.": "旧形象无效，请重新选择。",
   "Review the prompt requirements for the selected role.": "请检查目标角色的指令要求。"
 };
-Object.assign(ZH, HOST_ZH, workerObservationZh, routerObservationZh, {
+Object.assign(ZH, HOST_ZH, workerObservationZh, routerObservationZh, searchBoardZh, {
   "Context by role": "各角色上下文",
   "Last observed": "最近观测",
   "Window changed from {before} to {after}": "窗口从 {before} 调整为 {after}",
   "Input includes cached tokens. Estimates use the output reserve when output is unknown.": "输入包含缓存的词元。输出未知时，按预留的输出量估算。"
 });
-Object.assign(zh_tw_default, workerObservationZhTW, routerObservationZhTw, {
+Object.assign(zh_tw_default, workerObservationZhTW, routerObservationZhTw, searchBoardZhTW, {
   "Context by role": "各角色上下文",
   "Last observed": "最近觀測",
   "Window changed from {before} to {after}": "視窗從 {before} 調整為 {after}",
@@ -11261,7 +11340,7 @@ var CONVERSATION_SEARCH_CSS = `
 .bt-search-result{border-top:1px solid var(--bt-line);padding:4px 0}
 .bt-search-result .bt-search-hit{display:grid;flex:1;justify-content:stretch;gap:3px;text-align:start;padding:10px;overflow-wrap:anywhere;font-size:14px;font-weight:400}
 .bt-search-result .bt-search-hit[aria-current],.bt-search-original article[aria-current]{background:var(--bt-active)}
-.bt-conversation-search mark{background:color-mix(in srgb,var(--bt-accent) 20%,transparent);color:inherit;border-radius:3px}
+.bt-conversation-search mark{background:color-mix(in srgb,var(--bt-accent) 20%,transparent);color:inherit;border-radius:4px}
 .bt-search-result .bt-search-hit+button,.bt-search-notice button,.bt-search-back{color:var(--bt-accent-text)}
 .bt-search-back{align-self:flex-start}.bt-search-more{width:100%}
 .bt-search-original article{padding:12px;border-radius:10px;overflow-wrap:anywhere}
@@ -16746,10 +16825,10 @@ var INLINE = ["fill", "stroke", "stroke-width", "stroke-dasharray", "opacity", "
 function saveImage(svg, name2) {
   const clone = svg.cloneNode(true);
   const live = [svg, ...svg.querySelectorAll("*")];
-  const copy2 = [clone, ...clone.querySelectorAll("*")];
+  const copy3 = [clone, ...clone.querySelectorAll("*")];
   live.forEach((node, index) => {
     const style = getComputedStyle(node);
-    copy2[index].setAttribute("style", INLINE.map((prop) => `${prop}:${style.getPropertyValue(prop)}`).join(";"));
+    copy3[index].setAttribute("style", INLINE.map((prop) => `${prop}:${style.getPropertyValue(prop)}`).join(";"));
   });
   const width = Number(svg.getAttribute("width"));
   const height = Number(svg.getAttribute("height"));
@@ -16846,7 +16925,7 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
   const point = active2 === null ? null : drawn.points[active2];
   const share = (at) => unit === "%" ? withUnit(drawn.values[at], unit) : `${withUnit(drawn.values[at], unit)} · ${drawn.total > 0 ? Math.round(drawn.values[at] / drawn.total * 100) : 0}%`;
   const tipRows = active2 === null || isDonut ? [] : series.filter((_, index) => shown[index]).map((item) => ({ color: item.color, name: item.name, value: withUnit(item.values[active2], unit) }));
-  const copy2 = () => {
+  const copy3 = () => {
     void navigator.clipboard?.writeText(chartCsv(data, ui.t)).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1200);
@@ -16858,7 +16937,7 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
   };
   const menuLabel = typeof node.caption === "string" && node.caption !== "" ? node.caption : null;
   const action = (0, import_react29.useRef)(null);
-  action.current = { label: menuLabel, copy: copy2, save: () => {
+  action.current = { label: menuLabel, copy: copy3, save: () => {
     if (svg.current) saveImage(svg.current, "chart.png");
   }, toggleTable };
   (0, import_react29.useEffect)(() => registerChart?.(menuKey, {
@@ -24927,7 +25006,7 @@ function FeedbackForm({ instanceId, call: call2, onNavigate, app }) {
   }, [instanceId, call2, app, refresh]);
   const text = summary2 ? `${JSON.stringify(summary2.report, null, 2)}
 ` : "";
-  const copy2 = async (content, label, message) => {
+  const copy3 = async (content, label, message) => {
     if (!content.trim()) return;
     clearCopy();
     const request = copyRequest.current;
@@ -24966,7 +25045,7 @@ function FeedbackForm({ instanceId, call: call2, onNavigate, app }) {
             type: "button",
             className: "bt-soft",
             disabled: !description.trim(),
-            onClick: () => void copy2(description, "Feedback draft", "Feedback draft copied.")
+            onClick: () => void copy3(description, "Feedback draft", "Feedback draft copied.")
           }, t("Copy draft")),
           (0, import_react50.createElement)("a", { href: issueLink, target: "_blank", rel: "noopener noreferrer" }, t("Report on GitHub"))
         )
@@ -24996,7 +25075,7 @@ function FeedbackForm({ instanceId, call: call2, onNavigate, app }) {
           type: "button",
           className: "bt-soft",
           disabled: !text,
-          onClick: () => void copy2(text, "Diagnostics", "Copied the diagnostics.")
+          onClick: () => void copy3(text, "Diagnostics", "Copied the diagnostics.")
         }, t("Copy")),
         (0, import_react50.createElement)("button", {
           type: "button",
@@ -25570,7 +25649,7 @@ var ROLE_CONTEXT_CSS = `
 .bt-role-meter{display:grid;gap:5px;min-width:0;width:100%;color:var(--bt-ink-2);font:400 12px/16px var(--bt-font);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .bt-role-meter-line{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:0 6px}
 .bt-role-meter-line b{font-weight:600;color:var(--bt-ink)}
-.bt-role-meter-track{display:block;position:relative;overflow:hidden;height:6px;border-radius:3px;background:var(--bt-line)}
+.bt-role-meter-track{display:block;position:relative;overflow:hidden;height:6px;border-radius:999px;background:var(--bt-line)}
 .bt-role-meter-track>span{display:block;height:100%;background:var(--bt-accent)}
 .bt-role-meter-track::after{content:'';position:absolute;inset:0;background:linear-gradient(to right,transparent calc(100% - 1px),var(--bt-card) 0) 0 0/25% 100%}
 .bt-role-meter[data-kind=estimated] .bt-role-meter-track>span{background:repeating-linear-gradient(115deg,var(--bt-accent) 0 4px,transparent 4px 6px)}
@@ -29800,7 +29879,7 @@ function ProductPhoneSettings({ binding, call: call2 }) {
   const button2 = (label, onClick, disabled) => (0, import_react72.createElement)("button", { className: "bt-soft bt-soft-sm", type: "button", onClick, disabled: busy || disabled }, t(label));
   const online = phone?.status === "online";
   const pair = phone?.pairing?.expiresAt > Date.now() ? phone.pairing : null;
-  const copy2 = async () => {
+  const copy3 = async () => {
     if (!pair?.uri || pair.expiresAt <= Date.now()) return;
     try {
       await navigator.clipboard.writeText(pair.uri);
@@ -29851,7 +29930,7 @@ function ProductPhoneSettings({ binding, call: call2 }) {
         null,
         (0, import_react72.createElement)("img", { src: pair.qrImage, alt: t("Pairing QR code"), width: 192, height: 192 }),
         (0, import_react72.createElement)("p", { className: "bt-set-hint" }, t("The code works once. It stops working in {count} min.", { count: Math.ceil((pair.expiresAt - Date.now()) / 6e4) })),
-        button2(copied ? "Pairing link copied" : "Copy pairing link", () => void copy2(), !navigator.clipboard?.writeText),
+        button2(copied ? "Pairing link copied" : "Copy pairing link", () => void copy3(), !navigator.clipboard?.writeText),
         button2("Cancel", () => run2("phone-pair-cancel"))
       )) : (0, import_react72.createElement)(
         "div",
@@ -36478,7 +36557,7 @@ function applyProduct(ctx) {
   function MainWorkHandoffPanel({ handoff, busy, canHandoff, onRun }) {
     const [targetId, setTargetId] = (0, import_react87.useState)("");
     const targets2 = handoff.targets ?? [];
-    const copy2 = handoff.copy;
+    const copy3 = handoff.copy;
     const record = handoff.record;
     const selectedTarget = targets2.find((target) => target.id === targetId) ?? targets2[0];
     const active2 = ["requested", "flushing", "switching"].includes(handoff.status);
@@ -36498,13 +36577,13 @@ function applyProduct(ctx) {
         { key: `${blocker.code}:${blocker.message}` },
         `${handoffBlockerCopy(blocker)} · ${t("Responsible")}: ${handoffOwnerCopy(blocker.nextOwner)}`
       ))) : null,
-      copy2 ? (0, import_react87.createElement)(
+      copy3 ? (0, import_react87.createElement)(
         "div",
         { className: "bt-main-work-handoff-copy" },
-        (0, import_react87.createElement)("p", null, `${t("Source")}: ${copy2.source.id} · ${copy2.source.root}`),
-        (0, import_react87.createElement)("p", null, `${t("Target")}: ${copy2.target.id} · ${copy2.target.root}`),
-        (0, import_react87.createElement)("p", null, `${t("Base version")}: ${copy2.baseCommit.slice(0, 12)} · ${t("Changed files")}: ${copy2.files.length} · ${copy2.totalBytes} ${t("bytes")}`),
-        (0, import_react87.createElement)("ul", { "aria-label": t("Prepared work-copy files") }, copy2.files.map((file) => (0, import_react87.createElement)("li", { key: file.path }, (0, import_react87.createElement)("code", null, file.path), ` · ${t(file.state)} · ${file.bytes} ${t("bytes")}`)))
+        (0, import_react87.createElement)("p", null, `${t("Source")}: ${copy3.source.id} · ${copy3.source.root}`),
+        (0, import_react87.createElement)("p", null, `${t("Target")}: ${copy3.target.id} · ${copy3.target.root}`),
+        (0, import_react87.createElement)("p", null, `${t("Base version")}: ${copy3.baseCommit.slice(0, 12)} · ${t("Changed files")}: ${copy3.files.length} · ${copy3.totalBytes} ${t("bytes")}`),
+        (0, import_react87.createElement)("ul", { "aria-label": t("Prepared work-copy files") }, copy3.files.map((file) => (0, import_react87.createElement)("li", { key: file.path }, (0, import_react87.createElement)("code", null, file.path), ` · ${t(file.state)} · ${file.bytes} ${t("bytes")}`)))
       ) : null,
       canHandoff ? (0, import_react87.createElement)(
         "div",
@@ -36530,7 +36609,7 @@ function applyProduct(ctx) {
           },
           busy === "work-handoff-prepare" ? t("Preparing handoff…") : t("Prepare handoff")
         ),
-        copy2 && !active2 && !completed ? (0, import_react87.createElement)(
+        copy3 && !active2 && !completed ? (0, import_react87.createElement)(
           "button",
           {
             type: "button",
@@ -36540,7 +36619,7 @@ function applyProduct(ctx) {
           },
           busy === "work-handoff-verify" ? t("Verifying handoff copy…") : t("Verify handoff copy")
         ) : null,
-        copy2?.status === "verified" && !active2 && !completed ? (0, import_react87.createElement)("button", {
+        copy3?.status === "verified" && !active2 && !completed ? (0, import_react87.createElement)("button", {
           type: "button",
           className: "bt-soft",
           disabled: busy,
@@ -37387,7 +37466,7 @@ function applyProduct(ctx) {
         void loadObservationDetail(state.binding, state.selectedObservation, detailId, { append });
       }
     };
-    const copy2 = async () => {
+    const copy3 = async () => {
       if (!observation || !state.binding) return;
       try {
         await navigator.clipboard.writeText(JSON.stringify({ ...observation, instanceId: state.binding.instanceId }, null, 2));
@@ -37460,7 +37539,7 @@ function applyProduct(ctx) {
               { className: "bt-observation-actions" },
               (0, import_react87.createElement)(
                 "button",
-                { type: "button", className: "bt-soft", onClick: copy2 },
+                { type: "button", className: "bt-soft", onClick: copy3 },
                 copyState === "copied" ? t("Copied") : copyState === "failed" ? t("Copy failed") : t("Copy details")
               )
             )

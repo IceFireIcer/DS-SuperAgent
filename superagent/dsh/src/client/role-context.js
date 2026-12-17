@@ -141,7 +141,7 @@ export const ROLE_CONTEXT_CSS = `
 .bt-role-meter{display:grid;gap:5px;min-width:0;width:100%;color:var(--bt-ink-2);font:400 12px/16px var(--bt-font);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .bt-role-meter-line{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:0 6px}
 .bt-role-meter-line b{font-weight:600;color:var(--bt-ink)}
-.bt-role-meter-track{display:block;position:relative;overflow:hidden;height:6px;border-radius:3px;background:var(--bt-line)}
+.bt-role-meter-track{display:block;position:relative;overflow:hidden;height:6px;border-radius:999px;background:var(--bt-line)}
 .bt-role-meter-track>span{display:block;height:100%;background:var(--bt-accent)}
 .bt-role-meter-track::after{content:'';position:absolute;inset:0;background:linear-gradient(to right,transparent calc(100% - 1px),var(--bt-card) 0) 0 0/25% 100%}
 .bt-role-meter[data-kind=estimated] .bt-role-meter-track>span{background:repeating-linear-gradient(115deg,var(--bt-accent) 0 4px,transparent 4px 6px)}

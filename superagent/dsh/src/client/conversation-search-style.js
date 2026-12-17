@@ -26,7 +26,7 @@ export const CONVERSATION_SEARCH_CSS = `
 .bt-search-result{border-top:1px solid var(--bt-line);padding:4px 0}
 .bt-search-result .bt-search-hit{display:grid;flex:1;justify-content:stretch;gap:3px;text-align:start;padding:10px;overflow-wrap:anywhere;font-size:14px;font-weight:400}
 .bt-search-result .bt-search-hit[aria-current],.bt-search-original article[aria-current]{background:var(--bt-active)}
-.bt-conversation-search mark{background:color-mix(in srgb,var(--bt-accent) 20%,transparent);color:inherit;border-radius:3px}
+.bt-conversation-search mark{background:color-mix(in srgb,var(--bt-accent) 20%,transparent);color:inherit;border-radius:4px}
 .bt-search-result .bt-search-hit+button,.bt-search-notice button,.bt-search-back{color:var(--bt-accent-text)}
 .bt-search-back{align-self:flex-start}.bt-search-more{width:100%}
 .bt-search-original article{padding:12px;border-radius:10px;overflow-wrap:anywhere}
