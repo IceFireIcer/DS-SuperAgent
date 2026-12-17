@@ -66,9 +66,13 @@ import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, ta
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
 import { compareWorkCopy, WorkCopyUnsupported, workCopyGaps,
   uniqueBlockers, type HandoffCopyView, type WorkCopyBlocker, type WorkCopyComparison, type WorkCopyFile, type WorkCopySnapshot } from './work-copy.js'
-import { conversationPage, conversationView, navigationScope, needsTitleUpgrade, renameConversationIn,
+import { sanitizeSecrets } from './sanitize.js'
+import { exportMessages, exportTarget, exportWork, type ConversationExportQuery, type ConversationTarget } from './conversation-export.js'
+import { organizedPage, organizeIn, type OrganizationCommand, type OrganizationEndpoint } from './conversation-organization.js'
+import { conversationView, navigationScope, needsTitleUpgrade, renameConversationIn,
   type ConversationQuery, type MainConversationIndex, type RenameConversation } from './main-navigation.js'
-import { MainConversation, mainPrefix, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainSend, type MainSessionLink } from './main-conversation.js'
+import { forkConversation, visibleFork, type ForkConversation } from './conversation-fork.js'
+import { MainConversation, mainPrefix, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainInputAddress, type MainSend, type MainSessionLink } from './main-conversation.js'
 import { WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
@@ -2007,6 +2011,30 @@ export class Engine {
     return this.withMainRegistry(() => this.createMain())
   }
 
+  async forkMainConversation(request: ForkConversation, clientId?: string) {
+    this.checkNavigation(request?.instanceId)
+    const sessions = this.sessions
+    if (!sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
+    return this.withMainRegistry(() => forkConversation(this.storage, sessions, request, {
+      authorize: async tx => {
+        await this.assertHostAdmissionIn(tx)
+        const scope = await navigationScope(tx, this.source.actorId, clientId, true)
+        const root = await this.authorizedWorkDirectoryIn(tx)
+        if (!root || scope !== request.scope) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This conversation is outside the authorized scope.')
+        const { binding } = await this.conversationIndexIn(tx, request.conversationId)
+        return { binding, root }
+      },
+      readable: async binding => {
+        const session = await this.getMainSession({ instanceId: this.instanceId, sessionId: binding.mainSessionId })
+        if (!session || session.mainId !== binding.mainId) return
+        if ('readableSessionId' in session) return { sessionId: session.readableSessionId, throughSeq: session.readableThroughSeq }
+        if (session.mainSessionMode !== 'native') return
+        return { sessionId: session.mainSessionId,
+          ...(session.readableThroughSeq === undefined ? {} : { throughSeq: session.readableThroughSeq }) }
+      },
+    }))
+  }
+
   private async createMain() {
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
     const conversationId = randomUUID()
@@ -2052,7 +2080,7 @@ export class Engine {
     const indexes = new Map((await this.scanAll<MainConversationIndex>('main-conversation')).map(row => [row.id, row.value]))
     const states = await this.scanAll<MainBinding>('main-state')
     const bindings = new Map<string, MainBinding>()
-    const candidates = []
+    const candidates: MainConversationIndex[] = []
     for (const { id, value } of states) {
       const conversationId = value.conversationId ?? 'main'
       if (value.instanceId !== this.instanceId || id !== `${mainPrefix(conversationId)}main` || bindings.has(value.mainId)) continue
@@ -2063,9 +2091,9 @@ export class Engine {
       candidates.push(index)
       bindings.set(binding.mainId, binding)
     }
-    candidates.sort((left, right) => right.updatedAt - left.updatedAt
-      || (left.conversationId === right.conversationId ? 0 : left.conversationId < right.conversationId ? -1 : 1))
-    const page = query ? conversationPage(candidates, scope, query) : { items: candidates }
+    const page = query ? await this.storage.transaction(this.instanceId,
+      tx => organizedPage(tx, scope, candidates, query, !clientId)) : { items: candidates.sort((a, b) => b.updatedAt - a.updatedAt
+        || (a.conversationId === b.conversationId ? 0 : a.conversationId < b.conversationId ? -1 : 1)) }
     for (const index of page.items) {
       const binding = bindings.get(index.mainId)!
       if (needsTitleUpgrade(index)) await this.mainFor(binding).upgradeTitle(binding, index)
@@ -2078,7 +2106,10 @@ export class Engine {
       const visible = []
       for (const item of page.items) {
         const index = await tx.get<MainConversationIndex>('main-conversation', item.conversationId)
-        if (index?.mainId === item.mainId) visible.push(await conversationView(tx, index, scope))
+        if (index?.mainId === item.mainId) {
+          const row = await visibleFork(index, id => this.conversationBindingIn(tx, id))
+          visible.push(await conversationView(tx, row, scope))
+        }
       }
       return visible
     })
@@ -2095,6 +2126,15 @@ export class Engine {
     return page
   }
 
+  async organizeConversations(endpoint: OrganizationEndpoint, command: OrganizationCommand, clientId?: string) {
+    this.checkNavigation(command?.instanceId)
+    return commandTransaction(this.storage, this.instanceId, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      const scope = await navigationScope(tx, this.source.actorId, clientId, endpoint !== 'conversation-reading')
+      return organizeIn(tx, scope, endpoint, command, async id => (await this.conversationIndexIn(tx, id)).index)
+    })
+  }
+
   async renameMainConversation(request: RenameConversation, clientId?: string) {
     this.checkNavigation(request?.instanceId)
     return commandTransaction(this.storage, this.instanceId, async tx => {
@@ -2105,7 +2145,7 @@ export class Engine {
     })
   }
 
-  private async conversationIndexIn(tx: AsyncTx, conversationId: string, repair = false) {
+  private async conversationBindingIn(tx: AsyncTx, conversationId: string) {
     identifier(conversationId, 'conversationId')
     const state = await tx.get<MainBinding>('main-state', `${mainPrefix(conversationId)}main`)
     if (!state || state.instanceId !== tx.instanceId || (state.conversationId ?? 'main') !== conversationId) {
@@ -2123,11 +2163,51 @@ export class Engine {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Session is outside the authorized work directory.')
       }
     }
+    return binding
+  }
+
+  private async conversationIndexIn(tx: AsyncTx, conversationId: string, repair = false) {
+    const binding = await this.conversationBindingIn(tx, conversationId)
     const index = repair ? await this.ensureMainIndexIn(tx, binding) : await tx.get<MainConversationIndex>('main-conversation', conversationId)
     if (!index || index.conversationId !== conversationId || index.mainId !== binding.mainId) {
       throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
     }
-    return { binding, index }
+    return { binding, index: await visibleFork(index, id => this.conversationBindingIn(tx, id)) }
+  }
+
+  private async conversationTargetIn(tx: AsyncTx, request: ConversationTarget, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    const scope = await navigationScope(tx, this.source.actorId, clientId)
+    const { index, binding } = await this.conversationIndexIn(tx, request.conversationId)
+    const target = exportTarget(request, scope, binding.mainId)
+    return { target, binding, index }
+  }
+
+  async exportMainConversation(request: ConversationExportQuery, clientId?: string) {
+    if (!['identity', 'messages', 'work'].includes(request.part)) throw new CoreError('INVALID_INPUT', 'Invalid export section.')
+    const check = (tx: AsyncTx) => this.conversationTargetIn(tx, request, clientId)
+    let history: Awaited<ReturnType<typeof exportMessages>> | undefined
+    if (request.part === 'messages') {
+      await this.storage.transaction(this.instanceId, check)
+      history = await exportMessages(this.mainFor(request), request)
+    }
+    return this.storage.transaction(this.instanceId, async tx => {
+      const { target, index, binding } = await check(tx)
+      const { title } = await conversationView(tx, index, target.scope)
+      const data = request.part === 'work' ? await exportWork(tx, request, this.source, binding) : history
+      return { ...target, title: sanitizeSecrets(title), part: request.part, ...data }
+    })
+  }
+
+  async mainConversationDirectory(request: ConversationTarget) {
+    const { binding } = await this.storage.transaction(this.instanceId, tx => this.conversationTargetIn(tx, request))
+    const session = await this.sessions?.persistedSession(binding.mainSessionId)
+    const root = session?.cwd
+    if (!root || !inMainDirectory(session, root)) return null
+    const current = await this.storage.transaction(this.instanceId, tx => this.conversationTargetIn(tx, request))
+    if (current.binding.mainSessionId !== binding.mainSessionId) return null
+    return this.listEnvironments().find(environment => environment.kind === 'local' && environment.root === root
+      && environment.permissions.includes('read'))?.root ?? null
   }
 
   async mainConversationMetadata(request: MainAddress, clientId?: string) {
@@ -2787,6 +2867,10 @@ export class Engine {
     return this.dispatchMainMessage(request, authorize, true)
   }
 
+  getMainInputReceipt(request: MainInputAddress, authorize?: (tx: AsyncTx) => Promise<void>) {
+    return this.mainFor(request).inputReceipt(request, authorize)
+  }
+
   private dispatchMainMessage(request: MainSend, authorize: ((tx: AsyncTx) => Promise<void>) | undefined, queued: boolean) {
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
@@ -2808,7 +2892,9 @@ export class Engine {
     const accepted = { ...request, ...(target === undefined ? {} : { target }) }
     return queued ? main.queue(accepted, authorize) : main.send(accepted, authorize)
   }
-  stopMainTurn(request: MainAddress & { commandId: string; messageId: string }) { return this.mainFor(request).stop(request) }
+  stopMainTurn(request: MainAddress & { commandId: string; messageId: string }, authorize?: (tx: AsyncTx) => Promise<void>) {
+    return this.mainFor(request).stop(request, authorize)
+  }
   async stopMainSessionTurn(request: { instanceId: string; sessionId: string }) {
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Main conversations are outside the authorized Instance.')
@@ -2829,8 +2915,23 @@ export class Engine {
   }
   resumeMainInputs(request: MainAddress) { return this.mainFor(request).resume(request) }
   async schedulePendingMainInputs() {
-    const pending = await this.scanAll<MainActiveCommand>('main-active-command')
-    for (const conversationId of new Set(pending.map(pendingMainConversationId))) {
+    const conversations = await this.storage.transaction(this.instanceId, async tx => {
+      const found = new Set<string>()
+      let after: string | undefined
+      while (true) {
+        const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100,
+          ...(after === undefined ? {} : { after }) })
+        for (const record of page.items) {
+          const conversationId = pendingMainConversationId(record)
+          if (conversationId) found.add(conversationId)
+        }
+        if (!page.cursor) break
+        if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main recovery cursor did not advance.')
+        after = page.cursor
+      }
+      return found
+    })
+    for (const conversationId of conversations) {
       if (!conversationId) continue
       const address = { instanceId: this.instanceId, conversationId }
       try { await this.mainFor(address).schedulePendingInputs(address) }

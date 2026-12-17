@@ -358,13 +358,25 @@ export class NativeSessions {
     } finally { await parent.close() }
   }
 
+  async createConversationFork(parent: string, sessionId: string, cwd: string, createdAt: number, events: readonly SessionEvent[]) {
+    const parentSession = SessionId(parent)
+    const source = await this.context.sessionPersistence.stat(parentSession)
+    if (!source || source.formatStatus === 'migration-required' || !events.length) {
+      throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'The source conversation is unavailable.')
+    }
+    const header = { id: SessionId(sessionId), version: source.header.version, createdAt, cwd, parentSession, isSeeded: true }
+    const seed = buildForkSeed(events, events.at(-1)!.seq)
+    await this.persistMainFork(header, SessionLogOffset(events.length), seed)
+  }
+
   private async persistMainFork(header: SessionHeader, inheritedEventCount: SessionLogOffset,
-    seed: readonly SessionEvent[], publish: PublishFork) {
+    seed: readonly SessionEvent[], publish?: PublishFork) {
     const persistence = this.context.sessionPersistence
     const existing = await persistence.stat(header.id)
     const child = existing ? await persistence.open(header.id, 'write')
       : await persistence.create(header, { inheritedEventCount,
-        ...(header.parentSession && seed.length ? { parentSource: {
+        // A manually selected transcript is a projection, not a byte-for-byte prefix of its parent.
+        ...(publish && header.parentSession && seed.length ? { parentSource: {
           sessionId: header.parentSession, endSeq: inheritedEventCount, events: seed,
         } } : {}) })
     try {
@@ -378,7 +390,7 @@ export class NativeSessions {
       }
       if (saved.length < seed.length) await child.append(seed.slice(saved.length))
       await child.flush()
-      await publish(header.id, Number(inheritedEventCount) - 1)
+      await publish?.(header.id, Number(inheritedEventCount) - 1)
     } finally { await child.close() }
   }
 

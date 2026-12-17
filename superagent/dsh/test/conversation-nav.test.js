@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { createElement as h, act } from 'react'
+import { JSDOM } from 'jsdom'
 import { test } from 'node:test'
-import { conversationTitle } from '../src/client/conversation-nav.js'
+import { ConversationNav, conversationTitle } from '../src/client/conversation-nav.js'
 import { DICTIONARY, installLocale } from '../src/client/i18n.js'
 import { mountProduct } from './helpers/mount-product.js'
 
@@ -22,6 +24,29 @@ const selection = ui => ui.document.querySelector('.bt-conversation-row[aria-cur
 const mounts = (context, overrides, options) => mountProduct(context, { ...options, responses: {
   'main-conversations': () => ({ scope, items: conversations() }), ...overrides,
 } })
+
+async function mountConversationNav(context, props) {
+  const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
+  const { window } = dom
+  const { document } = window
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true }
+  const previous = Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
+  Object.assign(globalThis, globals)
+  window.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)' })
+  document.body.dataset.btMotion = 'quiet'
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.querySelector('main'))
+  context.after(async () => {
+    await act(async () => root.unmount())
+    window.close()
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else delete globalThis[name]
+    }
+  })
+  await act(async () => root.render(h(ConversationNav, props)))
+  return { document, window, root }
+}
 
 for (const language of ['zh', 'zh-TW']) {
   test(`${language} localizes only default titles, including legacy placeholders`, t => {
@@ -46,12 +71,15 @@ test('right click, More, and keyboard show one action set at the trigger and res
   assert.equal(selection(ui), first)
   assert.equal(ui.findButton('New conversation', ui.document.querySelector('.bt-conversation-nav')), undefined)
   const verify = async target => {
-    assert.deepEqual([...menu(ui).querySelectorAll('[role="menuitem"]')].map(button => button.textContent), ['Rename'])
+    assert.deepEqual([...menu(ui).querySelectorAll('[role="menuitem"]')].map(button => button.textContent),
+      ['Rename', 'Branch from last complete turn', 'Export as Markdown', 'Export as JSON', 'Copy conversation ID'])
     const action = ui.findButton('Rename')
     assert.equal(ui.document.activeElement, action)
     await ui.key(action, 'ArrowDown')
-    assert.equal(ui.document.activeElement, action)
-    await ui.key(action, 'Escape')
+    assert.equal(ui.document.activeElement, ui.findButton('Branch from last complete turn'))
+    await ui.key(ui.document.activeElement, 'ArrowDown')
+    assert.equal(ui.document.activeElement, ui.findButton('Export as Markdown'))
+    await ui.key(ui.document.activeElement, 'Escape')
     assert.equal(menu(ui), null)
     assert.equal(ui.document.activeElement, target)
     assert.equal(selection(ui), first)
@@ -112,6 +140,81 @@ test('the native navigation drawer keeps all three menus and focus inside the di
     assert.ok(selection(ui) === selected)
   }
   assert.equal(ui.requests.some(request => request.endpoint === 'main-conversation-rename'), false)
+})
+
+test('context menu gestures stay suppressed while a navigation write is pending', async context => {
+  let finishWrite
+  const write = new Promise(resolve => { finishWrite = resolve })
+  const item = { conversationId: 'pending', mainId: 'main-pending', title: 'Pending', titleSource: 'manual', revision: 1,
+    placement: { groupId: 'ungrouped', pinned: false, unread: false, through: 0, readingRevision: 0 } }
+  const ui = await mountConversationNav(context, { wide: true, items: [item], selected: item.conversationId,
+    organization: { revision: 0, view: 'grouped', groups: [
+      { id: 'ungrouped', name: '', count: 1, visibleCount: 1, manual: false, collapsed: false },
+    ] }, onSelect() {}, onRename: async () => ({ status: 'saved' }), onOrganize: () => write })
+  const row = ui.document.querySelector('.bt-conversation-row')
+  await act(async () => {
+    row.focus()
+    row.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
+  })
+  const pin = [...ui.document.querySelectorAll('[role="menuitem"]')].find(node => node.textContent === 'Pin')
+  assert.ok(pin)
+  await act(async () => pin.click())
+  const contextMenu = new ui.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })
+  row.dispatchEvent(contextMenu)
+  assert.equal(contextMenu.defaultPrevented, true)
+  assert.equal(ui.document.querySelector('.bt-conversation-menu:not([inert])'), null)
+  finishWrite({ status: 'saved', savedRevision: 1 })
+  await act(async () => { await write })
+})
+
+test('additional row actions keep their insertion order and receive the exact row from every menu trigger', async context => {
+  const selected = []
+  const items = [
+    { conversationId: 'first', mainId: 'main-first', title: 'First', titleSource: 'manual', revision: 1,
+      placement: { groupId: 'ungrouped', pinned: false, unread: false, through: 0, readingRevision: 0 } },
+    { conversationId: 'target', mainId: 'main-target', title: 'Target', titleSource: 'manual', revision: 2,
+      placement: { groupId: 'ungrouped', pinned: false, unread: false, through: 3, readingRevision: 1 } },
+  ]
+  const organization = { revision: 5, view: 'grouped', groups: [
+    { id: 'ungrouped', name: '', count: 2, visibleCount: 2, manual: false, collapsed: false },
+  ] }
+  const ui = await mountConversationNav(context, { wide: true, items, selected: 'first', organization,
+    onSelect() {}, onRename: async () => ({ status: 'saved' }), onOrganize: async () => ({ status: 'saved', savedRevision: 6 }),
+    extraActions: () => [
+      { id: 'branch', label: 'Create branch', onSelect: item => selected.push({ action: 'branch', item }) },
+      { id: 'copy-id', label: 'Copy conversation ID', onSelect: item => selected.push({ action: 'copy', item }) },
+    ] })
+  const row = ui.document.querySelectorAll('.bt-conversation-row')[1]
+  const moreButton = row.closest('.bt-conversation-tools').querySelector('.bt-conversation-more')
+  const expected = ['Rename', 'Pin', 'Move to group', 'Mark as unread', 'Move up', 'Create branch', 'Copy conversation ID']
+  const open = async method => act(async () => {
+    if (method === 'more') moreButton.click()
+    else if (method === 'pointer') row.dispatchEvent(new ui.window.MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, button: 2, clientX: 32, clientY: 64,
+    }))
+    else {
+      row.focus()
+      row.dispatchEvent(new ui.window.KeyboardEvent('keydown', {
+        key: 'F10', shiftKey: true, bubbles: true, cancelable: true,
+      }))
+    }
+  })
+  for (const method of ['more', 'keyboard', 'pointer']) {
+    await open(method)
+    const popup = ui.document.querySelector('.bt-conversation-menu:not([inert])')
+    assert.deepEqual([...popup.querySelectorAll('[role="menuitem"]')].map(item => item.textContent), expected)
+    const target = method === 'more' ? moreButton : row
+    await act(async () => ui.document.activeElement.dispatchEvent(new ui.window.KeyboardEvent('keydown', {
+      key: 'Escape', bubbles: true, cancelable: true,
+    })))
+    assert.equal(ui.document.querySelector('.bt-conversation-menu:not([inert])'), null)
+    assert.equal(ui.document.activeElement, target)
+  }
+  await open('keyboard')
+  const branch = [...ui.document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === 'Create branch')
+  await act(async () => branch.click())
+  assert.deepEqual(selected, [{ action: 'branch', item: items[1] }])
+  assert.equal(ui.document.activeElement, row)
 })
 
 test('rename targets the unselected same-name row and preserves the draft through conflict review', async context => {
@@ -188,7 +291,12 @@ test('navigation isolates the selected logical Main from other users, stale hist
     },
   })
   assert.equal(selection(ui), rows(ui)[0])
-  assert.equal(more(ui).length, 0)
+  assert.equal(more(ui).length, 2)
+  await ui.click(more(ui)[1])
+  assert.equal(ui.findButton('Rename'), undefined)
+  assert.equal(ui.document.activeElement, ui.findButton('Export as Markdown'))
+  assert.match(menu(ui).textContent, /remote Host/u)
+  await ui.key(ui.document.activeElement, 'Escape')
   assert.doesNotMatch(ui.document.body.textContent, /Mismatched history/u)
   await ui.click(rows(ui)[1])
   assert.equal(selection(ui).textContent, 'Same name')

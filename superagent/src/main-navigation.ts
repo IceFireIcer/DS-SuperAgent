@@ -10,8 +10,11 @@ export interface MainConversationIndex {
   title: string
   titleSource?: 'placeholder' | 'automatic' | 'manual'
   revision?: number
+  fork?: { conversationId: string; mainId: string; messageId: string; replyId: string; sequence: number }
   createdAt: number
   updatedAt: number
+  lastReplySequence?: number
+  projectId?: string
 }
 
 export interface ConversationQuery { instanceId: string; after?: string; limit?: number }
@@ -33,24 +36,29 @@ const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(
 const invalidPage = () => new CoreError('INVALID_INPUT', 'Refresh the conversation list and try again.')
 
 // A name is editable and may be shared by many conversations. Page by activity and durable identity.
-export function conversationPage(items: MainConversationIndex[], scope: string, query: ConversationQuery) {
+export type ConversationPosition = [section: number, position: number, time: number, id: string]
+export function conversationPage(items: MainConversationIndex[], scope: string, query: ConversationQuery,
+  position: (item: MainConversationIndex) => ConversationPosition) {
   const { after, limit = 100 } = query
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw invalidPage()
-  let start = 0
+  const compare = (a: ConversationPosition, b: ConversationPosition) => a[0] - b[0] || a[1] - b[1] || b[2] - a[2]
+    || (a[3] === b[3] ? 0 : a[3] < b[3] ? -1 : 1)
+  let cursor: ConversationPosition | undefined
   if (after !== undefined) {
     if (typeof after !== 'string' || after.length > 2048) throw invalidPage()
-    let cursor: unknown
-    try { cursor = JSON.parse(Buffer.from(after, 'base64url').toString('utf8')) } catch { throw invalidPage() }
-    if (!Array.isArray(cursor) || cursor.length !== 3 || cursor[0] !== scope || !Number.isSafeInteger(cursor[1])
-      || typeof cursor[2] !== 'string') throw invalidPage()
-    const [, updatedAt, conversationId] = cursor
-    start = items.findIndex(item => item.updatedAt < updatedAt || item.updatedAt === updatedAt && item.conversationId > conversationId)
-    if (start < 0) return { items: [] }
+    let value: unknown
+    try { value = JSON.parse(Buffer.from(after, 'base64url').toString('utf8')) } catch { throw invalidPage() }
+    if (!Array.isArray(value) || value[0] !== scope) throw invalidPage()
+    const key = value.length === 3 ? [0, 0, value[1], value[2]] : value.slice(1)
+    if (key.length !== 4 || !key.slice(0, 3).every(Number.isSafeInteger) || typeof key[3] !== 'string') throw invalidPage()
+    cursor = key as ConversationPosition
   }
-  const page = items.slice(start, start + limit)
+  const sorted = items.map(item => ({ item, key: position(item) }))
+    .filter(row => !cursor || compare(row.key, cursor) > 0).sort((a, b) => compare(a.key, b.key))
+  const page = sorted.slice(0, limit)
   const last = page.at(-1)
-  return { items: page, ...(last && start + limit < items.length ? {
-    cursor: Buffer.from(JSON.stringify([scope, last.updatedAt, last.conversationId])).toString('base64url'),
+  return { items: page.map(row => row.item), ...(last && limit < sorted.length ? {
+    cursor: Buffer.from(JSON.stringify([scope, ...last.key])).toString('base64url'),
   } : {}) }
 }
 
@@ -82,12 +90,19 @@ export function needsTitleUpgrade(index: MainConversationIndex) {
 
 // The shared index only contains the original name or a title derived from authorized history.
 // A personal rename lives separately, so a late input or upgrade cannot overwrite it.
-export async function recordMainInput(tx: AsyncTx, binding: MainBinding, text: string, updatedAt: number) {
+export async function recordMainInput(tx: AsyncTx, binding: MainBinding, text: string, updatedAt: number, projectId?: string) {
   const index = await tx.get<MainConversationIndex>('main-conversation', binding.conversationId)
   if (!index || index.mainId !== binding.mainId) return
   const title = index.titleSource === 'placeholder' ? automaticTitle(text) : undefined
-  await tx.replace('main-conversation', binding.conversationId, { ...index, updatedAt,
+  await tx.replace('main-conversation', binding.conversationId, { ...index, updatedAt, ...(projectId ? { projectId } : {}),
     ...(title ? { title, titleSource: 'automatic', revision: (index.revision ?? 0) + 1 } : {}) })
+}
+
+export async function recordMainActivity(tx: AsyncTx, binding: MainBinding, replySequence?: number) {
+  const index = await tx.get<MainConversationIndex>('main-conversation', binding.conversationId)
+  if (!index || index.mainId !== binding.mainId) return
+  await tx.replace('main-conversation', binding.conversationId, { ...index, updatedAt: Date.now(),
+    ...(replySequence === undefined ? {} : { lastReplySequence: replySequence }) })
 }
 
 export async function navigationScope(tx: AsyncTx, actorId: string, clientId?: string, write = false) {
@@ -107,7 +122,8 @@ interface PersonalTitle { title: string; revision: number }
 export async function conversationView(tx: AsyncTx, index: MainConversationIndex, scope: string) {
   const personal = await tx.get<PersonalTitle>('main-conversation-title', digest([scope, index.mainId]))
   const titleSource = personal ? 'manual' as const : index.titleSource ?? (placeholder(index.title) ? 'placeholder' as const : 'manual' as const)
-  return { ...index, title: personal?.title ?? index.title, titleSource, revision: personal?.revision ?? index.revision ?? 0 }
+  const { projectId: _project, lastReplySequence: _sequence, ...metadata } = index
+  return { ...metadata, title: personal?.title ?? index.title, titleSource, revision: personal?.revision ?? index.revision ?? 0 }
 }
 
 export async function renameConversationIn(tx: AsyncTx, request: RenameConversation, scope: string, index: MainConversationIndex) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { nativeWorkReply, groupDelegations, linkedMessages, mergeWorkHistory, readMainHistory, workPhase } from '../src/client/delegation-state.js'
+import { nativeWorkReply, groupDelegations, linkedMessages, mergeWorkHistory, workPhase } from '../src/client/delegation-state.js'
+import { refreshInputWindow } from '../src/client/main-inputs.js'
 import { projectRoleCards } from '../src/client/product-state.js'
 import { mountProduct } from './helpers/mount-product.js'
 
@@ -80,18 +81,20 @@ test('one split survives duplicate, out-of-order and old-generation reports, pag
   assert.deepEqual(roles.history.map(card => card.id), ['worker:ticket-2'])
   assert.equal(roles.active[1].observation, null)
   const calls = []
-  const page = await readMainHistory(async before => {
+  const read = async before => {
     calls.push(before)
     const cursor = (before ?? 305) - 100
     const messages = Array.from({ length: 100 }, (_, index) => ({ id: `message-${cursor + index}`, sequence: cursor + index }))
     return { cursor, messages, works: before ? [reported(0)] : late }
-  }, 4, () => true)
+  }
+  const page = await refreshInputWindow(await read(), [{ sequence: 4 }], read)
   assert.deepEqual(calls, [undefined, 205, 105])
   assert.deepEqual(page.messages.map(message => message.sequence), Array.from({ length: 300 }, (_, index) => 5 + index))
   assert.deepEqual(page.works.map(workPhase), ['running', 'running', 'reported'])
   const unlinked = { ...item(0), receipt: { status: 'accepted' }, control: undefined, progress: undefined }
   assert.deepEqual(mergeWorkHistory(late, [unlinked, item(2)]).map(workPhase), ['running', 'running', 'reported'])
-  await assert.rejects(readMainHistory(async () => ({ cursor: 20 }), 1, () => true), /did not advance/u)
+  const stale = { messages: [], cursor: 20 }
+  await assert.rejects(refreshInputWindow(stale, [{ sequence: 1 }], async () => stale), /did not advance/u)
   assert.deepEqual(mergeWorkHistory(late, []), [])
 })
 

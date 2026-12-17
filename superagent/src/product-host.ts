@@ -1,3 +1,4 @@
+import { isOrganizationEndpoint, organizationFields, type OrganizationCommand } from './conversation-organization.js'
 import { contextObservationFields, type ContextObservationRequest, type ContextObservationEvidenceRequest } from './context-observations.js'
 import { ExecutionPauses, executionPauseFields } from './execution-pauses.js'
 import { SourceClassificationSettings, sourceClassificationFields } from './source-classification.js'
@@ -19,7 +20,7 @@ import { createClientGateway, type ClientGatewayOptions } from './client-gateway
 import type { ClientAccess, ClientCapability, ClientIdentity } from './client-access.js'
 import type { ContextWindowPolicy } from './context-window.js'
 import { NativeSessions } from './native-sessions.js'
-import { SqliteStorage } from './storage.js'
+import { SqliteStorage, type AsyncTx } from './storage.js'
 import { PostgresStorage, type PostgresOptions } from './postgres-storage.js'
 import { LocalEnvironment } from './local-environment.js'
 import type { ExecutionEnvironment } from './environment.js'
@@ -789,6 +790,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ? contextObservationFields[endpoint as keyof typeof contextObservationFields] : undefined)
           ?? (capabilityEndpoint ? capabilityFields[capabilityEndpoint] : undefined)
           ?? (indexEndpoint ? projectIndexFields[indexEndpoint] : undefined)
+          ?? (isOrganizationEndpoint(endpoint) ? organizationFields(endpoint, payload.action) : undefined)
           ?? (workspaceEndpoint ? workspaceFields[workspaceEndpoint] : undefined)
           ?? (pauseEndpoint ? executionPauseFields[pauseEndpoint] : undefined)
           ?? (budgetEndpoint ? usageBudgetFields[budgetEndpoint] : undefined)
@@ -816,13 +818,16 @@ export async function createProductHost(context: Context, config: ProductHostCon
             : endpoint === 'schedule-read' ? ['instanceId', 'ruleId']
               : endpoint === 'schedule-create' ? ['instanceId', 'commandId', 'title', 'text', 'timezone', 'when', 'target']
                 : endpoint === 'schedule-cancel' ? ['instanceId', 'commandId', 'ruleId']
+                : endpoint === 'main-conversation-fork' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'commandId', 'messageId']
                 : endpoint === 'main-conversation-rename' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'commandId', 'title', 'expectedRevision']
+                : endpoint === 'main-conversation-export' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'part', 'after', 'limit']
+                : endpoint === 'main-conversation-directory' ? ['instanceId', 'conversationId', 'mainId', 'scope']
                 : endpoint === 'main-conversations' ? ['instanceId', 'after', 'limit']
                   : endpoint === 'main-conversation-create' ? ['instanceId']
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
-                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments', 'workspaceId', 'projectId']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor']
                   : endpoint === 'session-main-send' ? ['instanceId', 'sessionId', 'commandId', 'text', 'nativeRequestId', 'environmentId', 'attachments', 'mode']
                     : endpoint === 'session-main-stop' ? ['instanceId', 'sessionId']
                   : endpoint === 'execution-options' ? ['instanceId']
@@ -845,7 +850,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                       : endpoint === 'directory-default-save' ? ['instanceId', 'commandId', 'expectedRevision', 'environmentId']
                         : endpoint === 'feishu-status' || endpoint === 'feishu-start' || endpoint === 'feishu-stop'
                           || endpoint === 'github-status' || endpoint === 'github-start' || endpoint === 'github-stop' ? ['instanceId']
-          : endpoint === 'stop-main' ? ['instanceId', 'commandId', 'messageId']
+          : endpoint === 'stop-main' ? ['instanceId', 'conversationId', 'commandId', 'messageId']
             : endpoint === 'work-stop'
               ? ['instanceId', 'commandId', 'workItemId', 'ticketId', 'expectedGeneration', 'expectedTicketVersion', 'reason']
             : endpoint === 'work-reconcile-stop' ? ['instanceId', 'commandId', 'workItemId', 'ticketId']
@@ -886,7 +891,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                                 : endpoint === 'observe-read' ? ['instanceId', 'conversationId', 'observationId', 'generation', 'after', 'limit']
                                   : endpoint === 'observe-detail' ? ['instanceId', 'conversationId', 'observationId', 'generation', 'detailId', 'offset', 'limit']
                                     : endpoint === 'evidence' ? ['instanceId', 'conversationId', 'workItemId', 'ref', 'after', 'maxBytes']
-                                      : endpoint === 'history' ? ['instanceId', 'conversationId', 'after', 'before', 'limit']
+                                      : endpoint === 'history' ? ['instanceId', 'conversationId', 'after', 'before', 'limit', 'commandId']
                                         : undefined)
         if (!fields) throw new CoreError('UNAVAILABLE', 'This product capability is not connected yet.')
         if (Object.keys(payload).some(key => !fields.includes(key))) throw new CoreError('INVALID_INPUT', 'The product request contains unsupported fields.')
@@ -1016,9 +1021,25 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const commandId = client && payload.commandId !== undefined
           ? (() => { identifier(payload.commandId, 'commandId'); return `client:${client.id}:${createHash('sha256').update(payload.commandId).digest('hex')}` })()
           : payload.commandId as string
+        if (isOrganizationEndpoint(endpoint)) return engine!.organizeConversations(endpoint,
+          { ...payload, instanceId, commandId } as OrganizationCommand, client?.id)
+        if (endpoint === 'main-conversation-export') return engine!.exportMainConversation({ instanceId,
+          conversationId: payload.conversationId as string, mainId: payload.mainId as string, scope: payload.scope as string,
+          part: payload.part as import('./conversation-export.js').ConversationExportQuery['part'],
+          ...(payload.after === undefined ? {} : { after: payload.after as string | number }),
+          ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, client?.id)
+        if (endpoint === 'main-conversation-directory') {
+          if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Work directories require the local product window.')
+          const root = await engine!.mainConversationDirectory({ instanceId, conversationId: payload.conversationId as string,
+            mainId: payload.mainId as string, scope: payload.scope as string })
+          return root && await directoryRoot(root) === root ? root : null
+        }
         if (endpoint === 'main-conversations') return engine!.listMainConversations({ instanceId,
           ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, client?.id)
+        if (endpoint === 'main-conversation-fork') return engine!.forkMainConversation({ instanceId, commandId,
+          conversationId: payload.conversationId as string, mainId: payload.mainId as string, scope: payload.scope as string,
+          ...(payload.messageId === undefined ? {} : { messageId: payload.messageId as string }) }, client?.id)
         if (endpoint === 'main-conversation-rename') return engine!.renameMainConversation({ instanceId,
           conversationId: payload.conversationId as string, mainId: payload.mainId as string, scope: payload.scope as string,
           commandId, title: payload.title as string, expectedRevision: payload.expectedRevision as number }, client?.id)
@@ -1034,6 +1055,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
           const item = await engine!.mainConversationMetadata(binding)
           return { ...binding, title: item.titleSource === 'placeholder' ? null : item.title }
         }
+        const authorizeInput = authorizeMainSend ?? (client ? async (tx: AsyncTx) => {
+          const current = await tx.get<ClientIdentity>('client', client.id)
+          const capability = endpoint === 'history' ? 'read' : 'command'
+          if (!current || current.revokedAt !== undefined || !current.grants.some(grant => grant.instanceId === instanceId
+            && grant.capabilities.includes(capability))) {
+            throw new CoreError('CLIENT_UNAUTHORIZED', 'This client can no longer access Main inputs.')
+          }
+        } : undefined)
         if (endpoint === 'session-main-send') {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Main commands require the local authorized product window.')
           const binding = await engine!.getMainSession({ instanceId, sessionId: payload.sessionId as string })
@@ -1457,6 +1486,13 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'history') {
           if (payload.after !== undefined && payload.before !== undefined) throw new CoreError('INVALID_INPUT', 'Main history accepts one direction cursor.')
           const address = { instanceId, ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }
+          if (payload.commandId !== undefined) {
+            if (payload.after !== undefined || payload.before !== undefined || payload.limit !== undefined) {
+              throw new CoreError('INVALID_INPUT', 'A Main input receipt is independent of history pagination.')
+            }
+            const receipt = await engine!.getMainInputReceipt({ ...address, commandId, ...(client ? { clientId: client.id } : {}) }, authorizeInput)
+            return { instanceId, conversationId: address.conversationId ?? 'main', commandId: payload.commandId, receipt }
+          }
           const conversation = await engine!.mainConversationMetadata(address, client?.id)
           const page = payload.after !== undefined ? await engine!.getMainConversation({ ...address, after: payload.after as number,
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, !client)
@@ -1469,7 +1505,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           const rules = await engine!.getProactiveRules()
           const current = new Map(rules.rules.filter(rule => rule.enabled && rule.communication === 'notify').map(rule => [rule.id, rule]))
           const runs = current.size ? await engine!.getRecentProactiveNotices() : []
-          return { ...page, conversation, mainSessionMode: await sessions.mainSessionMode(page.mainSessionId),
+          const inputScope = createHash('sha256').update(JSON.stringify([instanceId, actorId, client?.id, page.mainId])).digest('hex')
+          return { ...page, conversation, inputScope, mainSessionMode: await sessions.mainSessionMode(page.mainSessionId),
             preparations: runs.filter(run => run.state === 'prepared' && run.ruleRevision === rules.revision
             && current.has(run.ruleId)).map(run => ({ id: run.id, ruleId: run.ruleId,
               sourceInstanceId: run.sourceInstanceId, eventId: run.eventId, summary: run.summary, createdAt: run.createdAt })) }
@@ -1790,15 +1827,26 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'send' && payload.conversationId !== undefined && payload.conversationId !== 'main') {
           await engine!.mainConversationMetadata({ instanceId, conversationId: payload.conversationId as string }, client?.id)
         }
-        if (endpoint === 'send') return engine!.sendMainMessage({ instanceId,
-          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), commandId, text: payload.text as string,
-          ...(payload.environmentId === undefined ? {} : { environmentId: payload.environmentId as string }),
-          ...(payload.workspaceId === undefined ? {} : { workspaceId: payload.workspaceId as string }),
-          ...(payload.projectId === undefined ? {} : { projectId: payload.projectId as string }),
-          ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),
-          ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
-          ...(client ? { clientId: client.id } : {}) }, authorizeMainSend)
-        if (endpoint === 'stop-main') return engine!.stopMainTurn({ instanceId, commandId, messageId: payload.messageId as string })
+        if (endpoint === 'send') {
+          if (payload.waitFor !== undefined && payload.waitFor !== 'accepted' && payload.waitFor !== 'reply') {
+            throw new CoreError('INVALID_INPUT', 'Choose accepted or reply for the Main send response.')
+          }
+          const input = { instanceId,
+            ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), commandId, text: payload.text as string,
+            ...(payload.environmentId === undefined ? {} : { environmentId: payload.environmentId as string }),
+            ...(payload.workspaceId === undefined ? {} : { workspaceId: payload.workspaceId as string }),
+            ...(payload.projectId === undefined ? {} : { projectId: payload.projectId as string }),
+            ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),
+            ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
+            ...(client ? { clientId: client.id } : {}) }
+          if (payload.waitFor === 'accepted') {
+            const receipt = await engine!.queueMainMessage(input, authorizeInput)
+            return { ...receipt, commandId: payload.commandId }
+          }
+          return engine!.sendMainMessage(input, authorizeInput)
+        }
+        if (endpoint === 'stop-main') return engine!.stopMainTurn({ instanceId, commandId, messageId: payload.messageId as string,
+          ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, authorizeInput)
         if (endpoint === 'work-board') {
           const page = await engine!.listMainWork({ instanceId,
             ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),

@@ -1,49 +1,18 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
-import { CheckIcon, CloseIcon, DotsIcon, PencilIcon } from './icons.js'
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, DotsIcon,
+  FolderIcon, PencilIcon, PinIcon, PlusIcon, TrashIcon, UnreadIcon } from './icons.js'
+import { GroupEditor, useOrganizationActions } from './conversation-group.js'
 import { t } from './i18n.js'
-import { productCall } from './api.js'
+import { conversationSections, groupName, groupPosition, rowIdentity, rowPosition, viewNames } from './conversation-organization.js'
+export { updateConversation, selectionKey, mergeConversationPage, readConversationList } from './conversation-organization.js'
+import { ConversationActions, CONVERSATION_ACTIONS_CSS } from './conversation-actions.js'
+import { ConversationForkAction } from './conversation-fork.js'
 
 export function conversationTitle(item) {
   const legacy = !item?.titleSource && ['Main conversation', 'New conversation'].includes(item?.title)
   return !item?.title || item.titleSource === 'placeholder' || legacy ? t('New conversation') : item.title
-}
-
-export function updateConversation(items, incoming) {
-  if (!incoming) return items
-  return items.map(item => {
-    if (item.conversationId !== incoming.conversationId || item.mainId !== incoming.mainId
-      || item.revision > incoming.revision) return item
-    return { ...item, ...incoming }
-  })
-}
-
-export const selectionKey = (instanceId, scope) => `ds-superagent-main-conversation:${instanceId}${scope ? `:${scope}` : ''}`
-
-export function mergeConversationPage(items, incoming) {
-  const rows = new Map(items.map(item => [item.conversationId, item]))
-  for (const item of incoming) {
-    const prior = rows.get(item.conversationId)
-    if (!prior || prior.mainId === item.mainId && !(prior.revision > item.revision)) rows.set(item.conversationId, item)
-  }
-  return [...rows.values()]
-}
-
-export async function readConversationList(instanceId, previous, isCurrent) {
-  let { items, cursor, scope } = await productCall('main-conversations', { instanceId })
-  if (!isCurrent()) return null
-  const selected = previous.conversationScope === scope && previous.conversationId
-    ? previous.conversationId : localStorage.getItem(selectionKey(instanceId, scope)) ?? 'main'
-  // Returning from Classic keeps the selected Main even when it is on a later page.
-  while (cursor && !items.some(item => item.conversationId === selected)) {
-    const page = await productCall('main-conversations', { instanceId, after: cursor })
-    if (!isCurrent() || scope !== page.scope || cursor === page.cursor) return null
-    items = mergeConversationPage(items, page.items)
-    cursor = page.cursor
-  }
-  const conversationId = items.some(item => item.conversationId === selected) ? selected : 'main'
-  return { conversations: items, conversationId, conversationScope: scope, conversationCursor: cursor, conversationsLoaded: true }
 }
 
 function RenameField({ item, onCancel, onSave }) {
@@ -95,26 +64,36 @@ function RenameField({ item, onCancel, onSave }) {
   error ? h('span', { id: feedback, role: 'alert' }, error) : null)
 }
 
-export function ConversationNav({ wide, items, selected, onSelect, onRename, onMore }) {
+export function ConversationNav({ wide, items, selected, onSelect, onRename, onMore, organization, onOrganize, access, onFork, extraActions }) {
   const id = useId()
+  const root = useRef(null)
   const [loading, setLoading] = useState(false)
   const [target, setTarget] = useState(null)
   const [editing, setEditing] = useState(null)
+  const [drop, setDrop] = useState(null)
+  const drag = useRef(null)
   const restore = useRef(null)
+  const controls = useOrganizationActions(organization, items, onOrganize, root)
+  const managed = Boolean(organization && onOrganize)
+  const writable = managed && Boolean(onRename)
+  const busy = Boolean(controls.blocked || controls.edit || editing || loading)
+  const sections = conversationSections(items, organization)
+  const names = viewNames()
   const { button, menu, open, close, isOpen, leaving, shownPlace } = useAnchoredMenu({
-    minWidth: 168, align: 'start', point: target?.point, dismiss: !wide || !onRename,
+    minWidth: 228, align: 'start', point: target?.point, dismiss: !wide || (!managed && !onRename && !access && !onFork),
   })
   useLayoutEffect(() => {
-    if (isOpen && shownPlace && !leaving) menu.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true })
+    if (isOpen && shownPlace && !leaving) menu.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
   }, [isOpen, Boolean(shownPlace), leaving, target])
   useLayoutEffect(() => {
     if (editing || !restore.current) return
     restore.current.focus({ preventScroll: true })
     restore.current = null
   }, [editing])
-  const showMenu = (event, item) => {
+  const showMenu = (event, entry) => {
     event.preventDefault()
     event.stopPropagation()
+    if (busy) return
     const trigger = event.currentTarget
     const { clientX: x, clientY: y } = event
     const pointer = event.type === 'contextmenu' && (event.button === 2 || x || y)
@@ -122,59 +101,225 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
     button.current = trigger
     // The Web sidebar drawer traps focus and covers portals mounted outside its dialog.
     const container = trigger.closest('[role="dialog"][aria-modal="true"]') ?? document.body
-    setTarget({ item, point, container })
-    if (!isOpen) open()
+    setTarget({ ...entry, revision: organization?.revision, point, container })
+    open()
+  }
+  const menuProps = entry => {
+    const expanded = isOpen && target?.key === entry.key
+    return { 'aria-haspopup': 'menu', 'aria-expanded': expanded, 'aria-controls': expanded ? id : undefined,
+      onContextMenu: event => showMenu(event, entry),
+      onKeyDown: event => {
+        if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!busy) showMenu(event, entry)
+        }
+      } }
+  }
+  const moreButton = entry => {
+    const more = t('More actions for {name}', { name: entry.name })
+    return h('button', { ...menuProps(entry), type: 'button', className: 'bt-conversation-tool bt-conversation-more',
+      disabled: busy, 'aria-label': more, title: more,
+      onClick: event => isOpen && target?.key === entry.key ? close() : showMenu(event, entry) }, h(DotsIcon))
   }
   const canEdit = item => onRename && item?.mainId && Number.isSafeInteger(item.revision)
-  const active = target && items.find(item => item.mainId === target.item.mainId && item.conversationId === target.item.conversationId)
+  const makeAction = (label, icon, run, options) => ({ id: label, label, icon, run, ...options })
+  const moves = (entries, current, move) => {
+    const index = entries.indexOf(current)
+    const result = []
+    if (index > 0) result.push(makeAction(t('Move up'), ArrowUpIcon, () => move(entries[index - 1], 'before', t('Move up'))))
+    if (index >= 0 && index + 1 < entries.length) result.push(makeAction(t('Move down'), ArrowDownIcon,
+      () => move(entries[index + 1], 'after', t('Move down'))))
+    return result
+  }
+  const groupActions = group => {
+    const { revision, container } = target
+    const node = button.current
+    const back = { node, key: group.id }
+    const actions = []
+    const custom = group.id !== 'ungrouped'
+    if (custom) actions.push(makeAction(t('Rename conversation group'), PencilIcon, () => controls.editGroup(group, node, revision)))
+    const toggle = group.collapsed ? t('Expand group') : t('Collapse group')
+    actions.push(makeAction(toggle, group.collapsed ? ChevronRightIcon : ChevronDownIcon,
+      () => controls.groupChange({ action: 'collapse', groupId: group.id, collapsed: !group.collapsed }, back, toggle, revision)))
+    if (group.manual) actions.push(makeAction(t('Sort by recent activity'), ClockIcon, () => controls.groupChange(
+      { action: 'automatic', groupId: group.id }, back, t('Sort by recent activity'), revision)))
+    if (custom) {
+      actions.push(...moves(organization.groups.filter(entry => entry.id !== 'ungrouped'), group, (anchor, side, label) =>
+        controls.groupChange(groupPosition(group, anchor, side), back, label, revision)))
+      actions.push(makeAction(t('Delete conversation group'), TrashIcon,
+        () => controls.setDeleting({ group, node, revision, container }), { danger: true }))
+    }
+    return actions
+  }
+  const rowActions = item => {
+    const entry = item.placement
+    const actions = []
+    const back = { node: button.current, key: item.mainId, groupId: entry?.groupId }
+    const organize = (payload, label) => controls.change('conversation-organize', { ...rowIdentity(item), ...payload },
+      { ...back, groupId: payload.groupId ?? entry.groupId }, label, target.revision)
+    if (target.moving) {
+      return [makeAction(t('Back'), ChevronLeftIcon, () => setTarget({ ...target, moving: false }), { keep: true }),
+        ...organization.groups.map(group => makeAction(groupName(group), group.id === entry.groupId ? CheckIcon : FolderIcon,
+          () => organize({ action: 'move', groupId: group.id }, t('Move to {name}', { name: groupName(group) })),
+          { id: group.id, disabled: group.id === entry.groupId }))]
+    }
+    if (canEdit(item)) actions.push(makeAction(t('Rename'), PencilIcon, () => {
+      restore.current = button.current
+      setEditing(item)
+    }))
+    if (writable && entry) {
+      const label = entry.pinned ? t('Unpin') : t('Pin')
+      actions.push(makeAction(label, PinIcon, () => organize({ action: entry.pinned ? 'unpin' : 'pin' }, label)),
+        makeAction(t('Move to group'), FolderIcon, () => setTarget({ ...target, moving: true }), { keep: true, submenu: true }))
+    }
+    if (managed && entry) {
+      const label = entry.unread ? t('Mark as read') : t('Mark as unread')
+      actions.push(makeAction(label, entry.unread ? CheckIcon : UnreadIcon,
+        () => controls.change('conversation-reading', { ...rowIdentity(item), action: entry.unread ? 'read' : 'unread',
+          through: entry.through }, back, label, entry.readingRevision)))
+    }
+    if (writable && entry && (entry.pinned || organization.view === 'grouped')) {
+      const section = sections.find(part => part.items.includes(item))
+      if (section) actions.push(...moves(section.items, item, (anchor, side, label) =>
+        organize(rowPosition(item, section.id, anchor, side), label)))
+    }
+    for (const action of extraActions?.(item) ?? []) {
+      actions.push({ ...action, run: () => action.onSelect(item) })
+    }
+    return actions
+  }
+  const active = target?.item && items.find(item => item.mainId === target.key && item.conversationId === target.item.conversationId)
+  const menuActions = () => {
+    if (!target) return []
+    if (target.key === 'view') return Object.entries(names).map(([view, label]) => makeAction(label,
+      view === organization.view ? CheckIcon : null, () => {
+        if (view !== organization.view) controls.change('conversation-organize', { action: 'view', view }, { key: 'view' }, label, target.revision)
+      }, { id: view }))
+    if (target.group) {
+      const group = organization?.groups.find(entry => entry.id === target.key)
+      return group && writable ? groupActions(group) : []
+    }
+    return active ? rowActions(active) : []
+  }
+  const actions = shownPlace ? menuActions() : []
+  const rowMenu = shownPlace && active && !target.moving && (access || onFork)
+  const buttons = actions.map(action => h('button', { type: 'button', key: action.id, role: 'menuitem', tabIndex: -1,
+    disabled: action.disabled, className: action.danger ? 'bt-danger' : undefined, 'aria-haspopup': action.submenu ? 'menu' : undefined,
+    onClick: () => {
+      if (!action.keep) close()
+      action.run()
+    } }, action.icon ? h(action.icon) : null, action.label, action.submenu ? h(ChevronRightIcon) : null))
+  const popup = actions.length || rowMenu ? createPortal(h('div', {
+    id, ref: menu, role: 'menu', 'aria-label': target.moving ? t('Move to group') : t('More actions for {name}', { name: target.name }),
+    className: `bt-menu bt-conversation-menu${shownPlace.bottom === undefined ? '' : ' bt-menu-up'}`,
+    style: shownPlace, inert: leaving, 'aria-hidden': leaving || undefined, 'data-leaving': leaving || undefined,
+    // Export replaces its button before the outside-click listener sees the event.
+    onClick: event => event.stopPropagation(),
+    onKeyDown: event => {
+      event.stopPropagation()
+      if (event.nativeEvent.isComposing) return
+      if (target.moving && ['ArrowLeft', 'Escape'].includes(event.key)) { event.preventDefault(); setTarget({ ...target, moving: false }) }
+      else if (event.key === 'ArrowRight' && event.target.hasAttribute('aria-haspopup')) { event.preventDefault(); event.target.click() }
+      else if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); close() }
+      else focusMenuItem(event, menu.current)
+    },
+  }, rowMenu ? h(ConversationActions, { key: active.mainId, item: active, access, open: isOpen, close }, buttons,
+    onFork ? h(ConversationForkAction, { item: active, onFork, close }) : null) : buttons), target.container) : null
+
+  const dragProps = (entry, section) => {
+    if (!writable || busy || !(organization.view === 'grouped' || section.id === 'pinned')) return {}
+    const draggable = entry.group ? entry.group.id !== 'ungrouped' : Boolean(entry.item?.placement)
+    const sideOf = event => {
+      const box = event.currentTarget.getBoundingClientRect()
+      return event.clientY < box.top + box.height / 2 ? 'before' : 'after'
+    }
+    const accepts = () => drag.current && drag.current.key !== entry.key && (drag.current.group
+      ? entry.group && entry.group.id !== 'ungrouped' : entry.group || entry.item?.placement)
+    return { draggable, 'data-drop': drop?.key === entry.key ? drop.side : undefined,
+      onDragStart: event => {
+        if (!draggable) return
+        if (isOpen) close()
+        drag.current = { ...entry, revision: organization.revision }
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('application/x-conversation-navigation', 'move')
+      },
+      onDragOver: event => {
+        if (!accepts()) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const side = drag.current.item && entry.group ? 'inside' : sideOf(event)
+        if (drop?.key !== entry.key || drop.side !== side) setDrop({ key: entry.key, side })
+      },
+      onDragEnd: () => { drag.current = null; setDrop(null) },
+      onDrop: event => {
+        if (!accepts()) return
+        event.preventDefault()
+        const { item, group, revision, key } = drag.current
+        drag.current = null
+        setDrop(null)
+        const side = sideOf(event)
+        const label = t('Move to {name}', { name: entry.name })
+        if (group) controls.groupChange(groupPosition(group, entry.group, side), { key }, label, revision)
+        else controls.change('conversation-organize', entry.group
+          ? { ...rowIdentity(item), action: 'move', groupId: section.id }
+          : rowPosition(item, section.id, entry.item, side), { key, groupId: section.id }, label, revision)
+      } }
+  }
+  const renderRow = (item, section) => {
+    const name = conversationTitle(item)
+    const entry = { item, key: item.mainId, name }
+    const current = item.conversationId === selected
+    const editHere = editing && editing.mainId === item.mainId && editing.conversationId === item.conversationId
+    const options = canEdit(item) || managed && item.placement || extraActions || (access || onFork) && item.mainId && item.conversationId
+    return h('div', { key: item.conversationId, className: 'bt-conversation-item' },
+      h('div', { ...dragProps(entry, section), className: 'bt-conversation-tools', hidden: Boolean(editHere), 'data-selected': current || undefined },
+        h('button', { ...(options ? menuProps(entry) : {}), type: 'button', className: `bt-conversation-row${current ? ' is-selected' : ''}`,
+          'data-nav-key': item.mainId, 'aria-current': current ? 'page' : undefined, title: name,
+          onClick: () => { if (isOpen) close(); onSelect(item.conversationId) } },
+        item.placement?.unread ? h('span', { className: 'bt-conversation-unread', role: 'img', 'aria-label': t('Unread') }) : null, name),
+        options ? moreButton(entry) : null),
+      editHere ? h(RenameField, { item: editing, onSave: onRename, onCancel: () => setEditing(null) }) : null)
+  }
+  const groupEditor = () => h(GroupEditor, { group: controls.edit.group, onSave: controls.saveEdit,
+    onCancel: controls.cancelEdit, disabled: controls.blocked })
+  const sectionHeader = section => {
+    const { group, name } = section
+    if (!group) return name ? h('div', { className: 'bt-conversation-heading bt-conversation-section-title' },
+      h(section.id === 'pinned' ? PinIcon : FolderIcon), h('span', { title: name }, name)) : null
+    if (controls.edit?.group?.id === group.id) return groupEditor()
+    const entry = { name, group, key: group.id }
+    const toggle = () => controls.groupChange({ action: 'collapse', groupId: group.id, collapsed: !group.collapsed }, { key: group.id }, name)
+    return h('div', { ...dragProps(entry, section), className: 'bt-conversation-tools bt-conversation-folder' },
+      h('button', { ...(writable ? menuProps(entry) : {}), type: 'button', 'data-nav-key': group.id, className: 'bt-conversation-toggle',
+        disabled: !writable || busy, 'aria-expanded': !group.collapsed, title: name, onClick: toggle },
+      writable ? h(group.collapsed ? ChevronRightIcon : ChevronDownIcon) : h(FolderIcon),
+      h('span', null, name), h('small', null, group.visibleCount)), writable ? moreButton(entry) : null)
+  }
   if (!wide) return null
-  return h('section', { className: 'bt-conversation-nav', 'aria-label': t('Conversations') },
-    h('div', { className: 'bt-conversation-heading' }, t('Conversations')),
-    items.map(item => {
-      const name = conversationTitle(item)
-      const current = item.conversationId === selected
-      const openHere = active === item && isOpen
-      const editHere = editing && editing.mainId === item.mainId && editing.conversationId === item.conversationId
-      const menuProps = canEdit(item) && !editing ? {
-        'aria-haspopup': 'menu', 'aria-expanded': openHere, 'aria-controls': openHere ? id : undefined,
-        onContextMenu: event => showMenu(event, item),
-        onKeyDown: event => {
-          if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') showMenu(event, item)
-        },
-      } : null
-      const more = t('More actions for {name}', { name })
-      return h('div', { key: item.conversationId, className: 'bt-conversation-item' },
-        h('div', { className: 'bt-conversation-tools', hidden: Boolean(editHere), 'data-selected': current || undefined },
-          h('button', { ...menuProps, type: 'button', className: `bt-conversation-row${current ? ' is-selected' : ''}`,
-            'aria-current': current ? 'page' : undefined, title: name,
-            onClick: () => { if (isOpen) close(); onSelect(item.conversationId) } }, name),
-          canEdit(item) ? h('button', { ...menuProps, type: 'button', className: 'bt-conversation-tool bt-conversation-more',
-            disabled: Boolean(editing), 'aria-label': more, title: more,
-            onClick: event => openHere ? close() : showMenu(event, item) }, h(DotsIcon)) : null),
-        editHere ? h(RenameField, { item: editing, onSave: onRename, onCancel: () => setEditing(null) }) : null)
-    }),
-    onMore ? h('button', { type: 'button', className: 'bt-conversation-load', disabled: loading,
+  const viewEntry = { key: 'view', name: t('Conversation view') }
+  return h('section', { ref: root, className: 'bt-conversation-nav', 'aria-label': t('Conversations'), 'aria-busy': controls.pending },
+    h('div', { className: 'bt-conversation-heading bt-conversation-bar' }, h('span', null, t('Conversations')),
+      writable ? h('button', { ...menuProps(viewEntry), type: 'button', 'data-nav-key': 'view', className: 'bt-conversation-view',
+        'aria-label': viewEntry.name, title: viewEntry.name, disabled: busy,
+        onClick: event => isOpen && target?.key === 'view' ? close() : showMenu(event, viewEntry) },
+      h('span', null, names[organization.view]), h(ChevronDownIcon)) : null,
+      writable ? h('button', { type: 'button', 'data-nav-key': 'create', className: 'bt-conversation-tool',
+        'aria-label': t('New conversation group'), title: t('New conversation group'), disabled: busy,
+        onClick: event => controls.editGroup(null, event.currentTarget) }, h(PlusIcon)) : null),
+    controls.feedbackView,
+    controls.edit && !controls.edit.group ? groupEditor() : null,
+    sections.map(section => h('div', { key: section.id, className: 'bt-conversation-section' }, sectionHeader(section),
+      section.group?.collapsed ? null : section.items.map(item => renderRow(item, section)))),
+    onMore ? h('button', { type: 'button', className: 'bt-conversation-load', disabled: busy,
       onClick: async () => {
         setLoading(true)
         try { await onMore() } finally { setLoading(false) }
       } }, t('Load more')) : null,
-    active && shownPlace && canEdit(active) ? createPortal(h('div', {
-      id, ref: menu, role: 'menu', 'aria-label': t('More actions for {name}', { name: conversationTitle(active) }),
-      className: `bt-menu bt-conversation-menu${shownPlace.bottom === undefined ? '' : ' bt-menu-up'}`,
-      style: shownPlace, inert: leaving, 'aria-hidden': leaving || undefined, 'data-leaving': leaving || undefined,
-      onKeyDown: event => {
-        event.stopPropagation()
-        if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); close() }
-        else focusMenuItem(event, menu.current)
-      },
-    }, h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => {
-      restore.current = button.current
-      close()
-      setEditing(active)
-    } }, h(PencilIcon), t('Rename'))), target.container) : null)
+    popup, controls.dialog)
 }
 
-export const CONVERSATION_NAV_CSS = `
+export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}
 .bt-conversation-nav{display:flex;flex-direction:column;min-width:0;gap:4px;padding:4px;box-sizing:border-box}
 .bt-conversation-heading{padding:4px 8px;color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:600;line-height:18px}
 .bt-conversation-item{min-width:0}
@@ -197,6 +342,38 @@ export const CONVERSATION_NAV_CSS = `
 .bt-conversation-menu.bt-menu{min-width:0;overflow:auto}
 .bt-conversation-menu.bt-menu button{min-height:34px;gap:8px;overflow-wrap:anywhere}
 .bt-conversation-nav :is(button,input):focus-visible,.bt-conversation-menu button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view{display:flex;align-items:center;min-width:0;gap:6px}
+.bt-conversation-bar{padding:0 0 0 8px;min-height:32px}
+.bt-conversation-bar>span{margin-inline-end:auto}
+:is(.bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view)>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-conversation-toggle,.bt-conversation-view{box-sizing:border-box;min-height:32px;border:0;padding:4px 8px;background:transparent;color:var(--bt-ink-2);border-radius:8px;font:inherit;font-size:12px;line-height:18px;cursor:pointer}
+.bt-conversation-toggle{font-weight:600;text-align:start}
+.bt-conversation-toggle:disabled{cursor:default}
+.bt-conversation-toggle small{margin-inline-start:auto;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+.bt-conversation-view{font-weight:400;max-width:50%}
+.bt-conversation-view:hover,.bt-conversation-view[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-conversation-section{min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-conversation-section-title{min-height:24px}
+:is(.bt-conversation-toggle,.bt-conversation-view,.bt-conversation-section-title) svg{width:14px;height:14px;flex:none}
+.bt-conversation-nav .bt-conversation-folder{min-height:32px}
+.bt-conversation-section:has(.bt-conversation-folder,.bt-conversation-section-title) .bt-conversation-tools .bt-conversation-row{padding-inline-start:28px}
+.bt-conversation-unread{display:inline-block;width:7px;height:7px;border-radius:50%;margin-inline:-14px 7px;vertical-align:middle;background:var(--bt-accent)}
+.bt-conversation-row:has(.bt-conversation-unread){font-weight:600}
+.bt-conversation-section:not(:has(.bt-conversation-folder,.bt-conversation-section-title)) .bt-conversation-unread{margin-inline:0 7px}
+.bt-conversation-tools[data-drop=before]{box-shadow:inset 0 2px var(--bt-accent)}
+.bt-conversation-tools[data-drop=after]{box-shadow:inset 0 -2px var(--bt-accent)}
+.bt-conversation-tools[data-drop=inside]{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-conversation-review,.bt-conversation-confirm{font:400 13px/20px var(--bt-font);color:var(--bt-ink);background:var(--bt-main);overflow-wrap:anywhere;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-card);padding:12px}
+.bt-conversation-review{position:sticky;top:0;z-index:1}
+.bt-conversation-confirm{box-sizing:border-box;width:min(360px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px}
+.bt-conversation-confirm::backdrop{background:color-mix(in srgb,var(--bt-shadow-ink) 32%,transparent)}
+.bt-conversation-confirm strong{font-size:15px}
+.bt-conversation-confirm .bt-danger{color:var(--bt-danger)}
+:is(.bt-conversation-review,.bt-conversation-confirm)>div{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px}
+.bt-conversation-menu.bt-menu button{flex:none;text-align:start}
+.bt-conversation-menu.bt-menu button:disabled{opacity:.6;cursor:default}
+.bt-conversation-menu.bt-menu button[aria-haspopup] svg:last-child{margin-inline-start:auto}
+@media (pointer:coarse){.bt-conversation-menu.bt-menu button{min-height:44px}.bt-conversation-nav .bt-conversation-edit input{font-size:16px}}
 @media (hover:hover){.bt-conversation-tools:not(:hover,:focus-within) .bt-conversation-more:not([aria-expanded=true]){opacity:0}}
 body[data-bt-motion=quiet] :is(.bt-conversation-tools,.bt-conversation-menu){animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){:is(.bt-conversation-tools,.bt-conversation-menu){animation:none!important;transition:none!important}}

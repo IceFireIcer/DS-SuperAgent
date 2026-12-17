@@ -1,5 +1,3 @@
-import { t } from './i18n.js'
-
 const itemId = work => work.brief.workItemId ?? work.brief.id
 
 function newerWork(previous, incoming) {
@@ -47,23 +45,6 @@ export function mergeWorkHistory(previous, incoming, { earlier = false, retained
     || visible.has(`reply:${brief.mainMessageId}`) || retained.has(brief.id)
     || brief.sourceHandoffId && visible.has(`source-reply:${brief.sourceHandoffId}`))
   return groupDelegations(earlier ? [...incoming, ...prior] : [...prior, ...incoming]).flatMap(group => group.rows)
-}
-
-export async function readMainHistory(read, lastSequence, isCurrent) {
-  const page = await read()
-  if (!lastSequence || !page.cursor || page.cursor <= lastSequence + 1) return page
-  // Reconnect can skip more than one page. Keep the latest snapshot authoritative for overlapping items.
-  const pages = [page]
-  let cursor = page.cursor
-  while (cursor > lastSequence + 1 && isCurrent()) {
-    const earlier = await read(cursor)
-    if (earlier.cursor >= cursor) throw new Error(t('Main history did not advance.'))
-    pages.push(earlier)
-    cursor = earlier.cursor
-  }
-  pages.reverse()
-  return { ...page, cursor, messages: pages.flatMap(item => item.messages),
-    works: groupDelegations(pages.flatMap(item => item.works ?? [])).flatMap(group => group.rows) }
 }
 
 export function currentAssignment(work) {

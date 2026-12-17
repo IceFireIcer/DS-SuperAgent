@@ -190,6 +190,23 @@ test('conversation titles and retry identities stay with their authorized remote
   assert.notEqual((await product.dispatch('main-conversations', { instanceId })).items[0].title, edit.title)
   assert.equal((await direct(address, readOnly.token, 'product/main-conversation-rename', { ...edit, scope: second.scope })).status, 403)
   assert.equal(JSON.stringify(await product.clients.readProductEvents()).includes('Private title'), false)
+  const create = { instanceId, scope, commandId: 'personal-group', action: 'create', expectedRevision: 0, name: 'Private folder' }
+  const created = await client.call('conversation-group', create)
+  assert.equal(created.status, 'saved')
+  const pin = { instanceId, scope, commandId: 'personal-pin', action: 'pin', expectedRevision: 1,
+    mainId: row.mainId, conversationId: row.conversationId }
+  assert.equal((await client.call('conversation-organize', pin)).status, 'saved')
+  assert.equal((await client.call('main-conversations', { instanceId })).organization.placements[0].pinned, true)
+  assert.equal((await direct(address, readOnly.token, 'product/conversation-group', { ...create, scope: second.scope })).status, 403)
+  assert.equal((await direct(address, readOnly.token, 'product/conversation-organize', { ...pin, scope: second.scope })).status, 403)
+  const marker = { ...pin, scope: second.scope, action: 'unread', through: second.organization.placements[0].through, expectedRevision: 0 }
+  assert.equal((await reader.call('conversation-reading', marker)).status, 'saved')
+  assert.equal((await reader.call('main-conversations', { instanceId })).organization.placements[0].unread, true)
+  assert.equal((await client.call('main-conversations', { instanceId })).organization.placements[0].readingRevision, 0)
+  assert.equal((await direct(address, readOnly.token, 'product/conversation-reading', { ...marker, action: 'pin' })).status, 400)
+  assert.equal((await product.dispatch('main-conversations', { instanceId })).organization.revision, 0)
+  assert.equal(JSON.stringify(await product.clients.readProductEvents()).includes('Private folder'), false)
   await product.clients.revoke({ commandId: 'revoke-writer', clientId: enrollment.client.id, reason: 'Finished' })
+  await assert.rejects(product.dispatch('conversation-organize', pin, enrollment.client), { code: 'CLIENT_REVOKED' })
   await assert.rejects(product.dispatch('main-conversation-rename', edit, enrollment.client), { code: 'CLIENT_REVOKED' })
 })

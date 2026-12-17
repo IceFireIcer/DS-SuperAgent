@@ -3,7 +3,7 @@
 // origin as the address the browser comes back to, and accepts only a loopback one.
 import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { release } from 'node:os'
@@ -24,6 +24,7 @@ import { parseCookieFile } from './cookie-parse.mjs'
 import { userDshHome, userDshHomes } from './dsh-home.mjs'
 import { real, within } from './copy-tree.mjs'
 import { downloadSaver } from './downloads.mjs'
+import { conversationDirectory } from './conversation-directory.mjs'
 import { canonicalExecPath } from './canonical-path.mjs'
 import { chooseLocations, localeText, placeProblem, programFolder, saveLocations, text } from './first-run.mjs'
 import { hostPort } from './host-port.mjs'
@@ -47,6 +48,7 @@ const IPC = {
   caption: 'ds-superagent:caption-colors', nativeTheme: 'ds-superagent:native-theme', fullscreen: 'ds-superagent:fullscreen',
   dataLocation: 'ds-superagent:data-location', moveData: 'ds-superagent:move-data', teamWorkspace: 'ds-superagent:team-workspace',
   directoryPick: 'ds-superagent:directory-pick',
+  conversationDirectory: 'ds-superagent:conversation-directory',
   browserAcquire: 'ds-superagent:browser-acquire', browserRelease: 'ds-superagent:browser-release', browserForget: 'ds-superagent:browser-forget',
   browserViewChanged: 'ds-superagent:browser-view-changed', browserViewCreate: 'ds-superagent:browser-view-create',
   browserViewSync: 'ds-superagent:browser-view-sync', browserViewPlace: 'ds-superagent:browser-view-place',
@@ -648,6 +650,13 @@ async function start() {
     return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
   })
   ipcMain.handle(IPC.directoryPick, pickWorkspace)
+  ipcMain.handle(IPC.conversationDirectory, (event, target, open) => {
+    assertLocalWindow(event)
+    const instance = host
+    return conversationDirectory({ host: instance, target, open, shell: electronShell,
+      current: () => instance === host && hostState === HOST_STATE.running && fromWindow(event)
+        && !remoteProduct.status().connected && !busyWithData() })
+  })
   classicAgent.install(session.defaultSession)
   ipcMain.handle(IPC.classicAgent, (event, endpoint, payload) => { assertWindow(event); return classicAgent.call(event.sender, endpoint, payload) })
   ipcMain.handle(IPC.productConnect, (event, connection) => {

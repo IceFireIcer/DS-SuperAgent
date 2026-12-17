@@ -18,6 +18,7 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   const { act, click, document, fill, findButton, key, setWide, window } = await mountProduct(context, {
     responses: {
       'directory-options': directoryOptions,
+      history: query => query.commandId ? { ...query, receipt: null } : { mainSessionId: 'main-fixture', messages: [] },
       'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [first, second]
         .map(entry => ({ ...entry, kind: 'local', eligible: true })) }),
       'directory-register': input => {
@@ -222,10 +223,16 @@ test('the desktop composer is ready when the authorized execution options arrive
   assert.equal(requests.find(request => request.endpoint === 'send').payload.environmentId, first.id)
 })
 
-test('an unconfirmed receipt can be retried with the original command and a failed reply stays accepted', async context => {
+test('retry checks a lost receipt and keeps an accepted provider failure without sending the command twice', async context => {
   const admitted = new Map()
   const submitted = []
+  const checked = []
   const { click, document, fill, findButton, key } = await mountProduct(context, { responses: {
+    history: query => {
+      if (!query.commandId) return { mainSessionId: 'main-fixture', messages: [] }
+      checked.push(query.commandId)
+      return { ...query, receipt: admitted.get(query.commandId) ?? null }
+    },
     'directory-options': () => ({ default: { environmentId: first.id, root: first.root }, directories: [first] }),
     'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [{ ...first, kind: 'local', eligible: true }] }),
     send: input => {
@@ -244,8 +251,8 @@ test('an unconfirmed receipt can be retried with the original command and a fail
   assert.equal(draft.value, 'Keep my original message.')
   await click(findButton('Send again'))
   assert.equal(admitted.size, 1)
-  assert.equal(submitted.length, 2)
-  assert.deepEqual(submitted[0], submitted[1])
+  assert.equal(submitted.length, 1)
+  assert.deepEqual(checked, [submitted[0].commandId])
   assert.equal(draft.value, '')
   assert.match(document.querySelector('.bt-main-composer [role=alert]').textContent, /Your message is saved/u)
 })

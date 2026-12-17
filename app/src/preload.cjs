@@ -12,6 +12,7 @@ if (process.isMainFrame && host !== undefined && location.origin === host) {
     dataLocation: () => ipcRenderer.invoke('ds-superagent:data-location'),
     moveData: (workspace) => ipcRenderer.invoke('ds-superagent:move-data', typeof workspace === 'string' ? workspace : undefined),
     pickDirectory: () => ipcRenderer.invoke('ds-superagent:directory-pick'),
+    conversationDirectory: (target, open = false) => ipcRenderer.invoke('ds-superagent:conversation-directory', target, open),
     teamWorkspaceChanged: (path) => { ipcRenderer.send('ds-superagent:team-workspace', String(path)) },
     // Product browsers, in the shape of DSH Desktop's browser bridge so the same client works in both
     // alike; `forget` clears a key's storage, which here outlives the app.

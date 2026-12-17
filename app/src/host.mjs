@@ -6,6 +6,7 @@ import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfilePatches, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from './profile.mjs'
 import { sessionInventory } from './product-backups.mjs'
 import { createDesktopComputer } from './computer-bridge.mjs'
+import { resolveConversationDirectory } from './conversation-directory.mjs'
 
 const send = message => new Promise((resolve, reject) => {
   if (!process.connected || process.send === undefined) { resolve(); return }
@@ -69,6 +70,7 @@ async function main() {
   const desktopGate = ctx.get('superagentDesktopSessionGate')
   if (desktop && !desktopGate) throw new Error('The profile did not start the desktop Session gate.')
   process.on('message', message => {
+    if (desktop && resolveConversationDirectory(message, product, send)) return
     if (message?.type === 'ds-superagent:classic-bind') {
       const { id, cookie, proof } = message
       if (typeof id !== 'string' || typeof cookie !== 'string' || typeof proof !== 'string' || !/^[\da-f-]{36}$/u.test(proof)) return

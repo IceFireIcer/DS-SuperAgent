@@ -11,7 +11,7 @@ import type { RoleProfile } from './config.js'
 import type { ContextRef } from './context.js'
 import type { MainWorkCard, MainWorkFollowUpView, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
-import { automaticTitle, initialConversation, needsTitleUpgrade, recordMainInput, type MainConversationIndex } from './main-navigation.js'
+import { automaticTitle, initialConversation, needsTitleUpgrade, recordMainActivity, recordMainInput, type MainConversationIndex } from './main-navigation.js'
 import { mainSourceText } from './main-source-text.js'
 import type { ProductAttachments, ProductAttachmentView } from './product-attachments.js'
 import { resolveProductAttachments } from './product-attachments.js'
@@ -52,7 +52,7 @@ export interface MainMessage {
   attachments?: ProductAttachmentView[]
   nativeAttachments?: Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>[]
 }
-interface MainMessageRecord extends MainMessage {
+export interface MainMessageRecord extends MainMessage {
   inputFrom?: string
   directionCommand?: string
   replyFrom?: { sessionId: string; messageId: string }
@@ -72,6 +72,7 @@ export interface MainTurnStop {
 export interface MainTurnView { messageId: string; status: 'running' | 'stopping' | 'stopped'; stop?: MainTurnStop }
 interface MainCommand {
   fingerprint: string
+  asyncAcceptance?: true
   messageId: string
   userSequence: number
   text?: string
@@ -132,7 +133,7 @@ interface MainSourceRollover {
 export interface MainActiveCommand {
   key: string
   userSequence: number
-  status: 'queued' | 'running'
+  status: 'queued' | 'running' | 'stopping'
 }
 interface MainHealthHead {
   queuedInputs: number
@@ -151,7 +152,8 @@ export interface MainHealth {
   errorMessage?: string
 }
 export interface MainAddress { instanceId: string; conversationId?: string }
-export interface MainSend extends MainAddress { workspaceId?: string; projectId?: string; commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string;
+export interface MainInputAddress extends MainAddress { commandId: string; clientId?: string }
+export interface MainSend extends MainInputAddress { workspaceId?: string; projectId?: string; text: string; environmentId?: string; target?: ExecutionTarget;
   attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
@@ -208,7 +210,7 @@ const eventAttachments = (content: readonly MainEventBlock[] | undefined) =>
     ? [{ type: block.type, attachment: block.attachment } as Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>]
     : [])
 
-const internalInput = /^(?:main-input-|main-update:|main-continue:|main-source-message:|main-source-recovery:)/u
+export const internalInput = /^(?:main-input-|main-update:|main-continue:|main-source-message:|main-source-recovery:)/u
 
 function adoptedTitle(sessionId: string, events: readonly MainEvent[]) {
   const named = events.findLast(event => event.type === 'session/title' && event.data.source?.kind === 'user')
@@ -319,7 +321,7 @@ const delegationParameters: NativeTool['parameters'] = {
     },
   },
 }
-const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
+export const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
 export const mainPrefix = (conversationId: string) => conversationId === 'main' ? '' : `main-conversation:${conversationId}:`
 const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt: number) =>
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
@@ -544,14 +546,8 @@ export class MainConversation {
     await this.saveHealthHead(tx, next)
   }
 
-  private async activeCommand(tx: AsyncTx, command: MainCommand & { key: string }) {
-    const active: MainActiveCommand = { key: command.key, userSequence: command.userSequence, status: 'queued' }
-    const id = activeCommandKey(command.userSequence, command.key)
-    if (!await tx.replace('main-active-command', id, active)) await tx.insert('main-active-command', id, active)
-  }
-
-  private async runningCommand(tx: AsyncTx, command: MainCommand & { key: string }) {
-    const active: MainActiveCommand = { key: command.key, userSequence: command.userSequence, status: 'running' }
+  private async activeCommand(tx: AsyncTx, command: MainCommand & { key: string }, status: MainActiveCommand['status']) {
+    const active: MainActiveCommand = { key: command.key, userSequence: command.userSequence, status }
     const id = activeCommandKey(command.userSequence, command.key)
     if (!await tx.replace('main-active-command', id, active)) await tx.insert('main-active-command', id, active)
   }
@@ -733,13 +729,18 @@ export class MainConversation {
   }
 
   async page(request: MainAddress & { after?: number; limit?: number }, localDetails = false): Promise<MainPage> {
+    return (await this.transcriptPage(request, undefined, localDetails)).page
+  }
+
+  async transcriptPage(request: MainAddress & { after?: number; limit?: number },
+    visibleSession?: (tx: AsyncTx, binding: MainBinding, id: string) => Promise<boolean>, localDetails = false) {
     this.authorize(request)
     const limit = request.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || request.after !== undefined && (!Number.isSafeInteger(request.after) || request.after < 0)) {
       throw new CoreError('INVALID_INPUT', 'Main history needs a bounded page and non-negative cursor.')
     }
-    const state = await this.reconcileHistory()
-    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
+    const state = visibleSession ? await this.storage.transaction(this.instanceId, tx => this.state(tx)) : await this.reconcileHistory()
+    const { messages: adopted, missingPrefix } = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
     const after = request.after ?? 0
     const prefix = adopted.slice(after, after + limit + 1)
     const offset = adopted.length
@@ -753,9 +754,22 @@ export class MainConversation {
       const last = messages.at(-1)
       const hasMore = prefix.length > limit || (last?.sequence ?? Math.max(0, after - offset)) < current.sequence
       const cursor = last ? last.sequence + offset : prefix[limit - 1]?.sequence
-      return this.historyPage(tx, current, messages, hasMore ? cursor : undefined)
+      // Advance over missing or foreign records without using their native transcript as a fallback.
+      const visible = []
+      if (visibleSession) {
+        const allowed = new Map<string, boolean>()
+        for (const message of messages) {
+          const id = message.replyFrom?.sessionId ?? message.inputFrom ?? current.mainSessionId
+          if (!allowed.has(id)) allowed.set(id, await visibleSession(tx, current, id))
+          if (allowed.get(id)) visible.push(message)
+        }
+      }
+      const history = await this.historyPage(tx, current, visibleSession ? visible : messages, hasMore ? cursor : undefined)
+      if (visibleSession) history.unread = []
+      return { history, through: current.sequence + offset }
     })
-    return this.withTranscript(page, prefix.slice(0, limit), offset, localDetails)
+    return { page: await this.withTranscript(page.history, prefix.slice(0, limit), offset, localDetails), through: page.through,
+      prefixLength: offset, missingPrefix }
   }
 
   async recentPage(request: MainAddress & { before?: number; limit?: number }, localDetails = false): Promise<MainPage> {
@@ -766,7 +780,7 @@ export class MainConversation {
       throw new CoreError('INVALID_INPUT', 'Recent Main history needs a bounded page and a positive before cursor.')
     }
     const state = await this.reconcileHistory()
-    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
+    const { messages: adopted } = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
     const offset = adopted.length
     const snapshot = await commandTransaction(this.storage, this.instanceId, async tx => {
       const current = await this.state(tx)
@@ -868,16 +882,16 @@ export class MainConversation {
   }
 
   private async adoptedMessages(mainSessionId: string, mainId: string, localDetails = false) {
-    if (!this.sessions) return []
+    const messages: MainMessage[] = []
+    if (!this.sessions) return { messages, missingPrefix: false }
     const sourceSessionId = this.conversationId.startsWith('session:') ? this.conversationId.slice('session:'.length) : mainSessionId
     const link = await this.storage.transaction(this.instanceId, tx =>
       tx.get<MainSessionLink>('main-session-link', sourceSessionId))
-    if (!link?.adopted || link.mainId !== mainId) return []
-    const sourceEvents = await this.sessions.readSessionEvents(sourceSessionId, link.readableThroughSeq) ?? []
+    if (!link?.adopted || link.mainId !== mainId) return { messages, missingPrefix: false }
+    const sourceEvents = await this.sessions.readSessionEvents(sourceSessionId, link.readableThroughSeq)
     const currentEvents = mainSessionId === sourceSessionId ? [] : await this.sessions.readSessionEvents(mainSessionId) ?? []
-    const messages: MainMessage[] = []
     const seen = new Set<string>()
-    for (const events of [sourceEvents, currentEvents] as readonly (readonly MainEvent[])[]) {
+    for (const events of [sourceEvents ?? [], currentEvents] as readonly (readonly MainEvent[])[]) {
       let visibleTurn = false
       const tools = localDetails ? visibleTools(events) : undefined
       let start = 0
@@ -911,7 +925,7 @@ export class MainConversation {
         } else if (event.type === 'turn/end') visibleTurn = false
       }
     }
-    return messages
+    return { messages, missingPrefix: sourceEvents === undefined && !currentEvents.length }
   }
 
   private async transcriptFallbackTexts(messages: MainMessageRecord[]) {
@@ -938,28 +952,46 @@ export class MainConversation {
     })
   }
 
+  private inputKey(request: MainInputAddress) {
+    identifier(request.commandId, 'commandId')
+    if (request.clientId !== undefined) identifier(request.clientId, 'clientId')
+    return createHash('sha256').update(canonicalJson(request.clientId
+      ? [this.source.sourceInstanceId, this.source.actorId, request.clientId, request.commandId]
+      : [this.source.sourceInstanceId, this.source.actorId, request.commandId])).digest('hex')
+  }
+
+  async inputReceipt(request: MainInputAddress, authorize?: (tx: AsyncTx) => Promise<void>) {
+    this.authorize(request)
+    const key = this.inputKey(request)
+    return this.storage.transaction(this.instanceId, async tx => {
+      await authorize?.(tx)
+      const command = await tx.get<MainCommand>('main-command', key)
+      return command ? { messageId: command.messageId, status: command.status, userSequence: command.userSequence } : null
+    })
+  }
+
   async send(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
-    const accepted = await this.accept(request, authorize)
-    const run = this.enqueue(accepted.binding, accepted.key, request.text, accepted.userSequence, request.mode, false)
-    void run.catch(() => {})
-    try {
-      if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
-    } finally {
-      this.scheduleQueuedRuns()
-    }
-    return run
+    const { run, receipt } = await this.submit(request, true, authorize)
+    return run ?? receipt
   }
 
   async queue(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
-    const accepted = await this.accept(request, authorize)
-    const run = this.enqueue(accepted.binding, accepted.key, request.text, accepted.userSequence, request.mode, false)
+    const { receipt, userSequence } = await this.submit(request, false, authorize)
+    return { ...receipt, userSequence }
+  }
+
+  private async submit(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>) {
+    const accepted = await this.accept(request, retryFailed, authorize)
+    const { binding, key, messageId, status, userSequence } = accepted
+    const receipt = { ...binding, messageId, status }
+    if (status !== 'queued' && status !== 'running' && status !== 'stopping') return { receipt, userSequence }
+    const run = this.enqueue(binding, key, request.text, userSequence, request.mode, false)
     try {
-      if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
+      if (request.mode === 'steer' && accepted.fresh) await this.stopActiveForSteer(accepted)
     } finally {
       this.scheduleQueuedRuns()
     }
-    void run.catch(() => {})
-    return { ...accepted.binding, messageId: accepted.messageId, status: 'queued' as const }
+    return { run, receipt, userSequence }
   }
 
   private async stopActiveForSteer(accepted: { binding: MainBinding; key: string }) {
@@ -980,10 +1012,9 @@ export class MainConversation {
     }
   }
 
-  private async accept(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+  private async accept(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>) {
     this.authorize(request)
-    identifier(request.commandId, 'commandId')
-    if (request.clientId !== undefined) identifier(request.clientId, 'clientId')
+    const key = this.inputKey(request)
     if (request.nativeRequestId !== undefined) identifier(request.nativeRequestId, 'nativeRequestId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
     if (request.workspaceId !== undefined || request.projectId !== undefined) {
@@ -1003,10 +1034,6 @@ export class MainConversation {
       || !request.text.trim() && !request.attachments?.length) throw new CoreError('INVALID_INPUT', 'Send text or an authorized attachment within the Main message limit.')
     if (request.attachments !== undefined && (!Array.isArray(request.attachments) || request.attachments.length > 10
       || request.attachments.some(id => typeof id !== 'string'))) throw new CoreError('INVALID_INPUT', 'Choose at most ten attachment references.')
-    const binding = await this.open(request)
-    const key = createHash('sha256').update(canonicalJson(request.clientId
-      ? [this.source.sourceInstanceId, this.source.actorId, request.clientId, request.commandId]
-      : [this.source.sourceInstanceId, this.source.actorId, request.commandId])).digest('hex')
     const fingerprint = createHash('sha256').update(canonicalJson([request.instanceId, request.text, request.attachments ?? [],
       ...(request.environmentId === undefined ? [] : [request.environmentId]),
       ...(request.target === undefined ? [] : [request.target]),
@@ -1014,19 +1041,23 @@ export class MainConversation {
       ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
       ...(request.workspaceId ? [{ workspaceId: request.workspaceId, projectId: request.projectId ?? null }] : []),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
-    const accepted = await commandTransaction(this.storage, this.instanceId, async tx => {
+    return commandTransaction(this.storage, this.instanceId, async tx => {
       await authorize?.(tx)
+      if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
+      const state = await this.state(tx)
+      const binding = this.binding(state)
       const prior = await tx.get<MainCommand>('main-command', key)
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This Main message identity was already used for different text.')
-        if (prior.status === 'queued' || prior.status === 'running') await this.activeCommand(tx, { ...prior, key })
-        else if (prior.status === 'failed' || prior.status === 'interrupted') {
+        // A lost acceptance response must never turn a replay into a second model attempt.
+        const retry = retryFailed && !prior.asyncAcceptance && (prior.status === 'failed' || prior.status === 'interrupted')
+        if (retry) {
           const { error: _error, ...current } = prior
           await this.updateCommandIn(tx, key, { ...current, status: 'queued', updatedAt: Date.now() })
         }
-        return { messageId: prior.messageId, userSequence: prior.userSequence }
+        return { binding, key, messageId: prior.messageId, userSequence: prior.userSequence,
+          status: retry ? 'queued' as const : prior.status, fresh: retry }
       }
-      const state = await this.state(tx)
       const sequence = state.sequence + 1
       const messageId = `main-input-${randomUUID()}`
       const workspace = request.workspaceId ? await this.resolveWorkspace!(tx, { workspaceId: request.workspaceId,
@@ -1045,22 +1076,22 @@ export class MainConversation {
         createdAt: Date.now(), status: 'queued', ...(references ? { attachments: references.views } : {}),
         ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } as const } : {}) })
       const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text,
+        ...(retryFailed ? {} : { asyncAcceptance: true }),
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target, ...(workspace ? { workspace } : {}),
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
-      await recordMainInput(tx, state, request.text, Date.now())
+      await recordMainInput(tx, state, request.text, Date.now(), workspace?.projectId)
       await tx.insert<MainCommand>('main-command', key, command)
       await tx.insert('main-message-command', messageId, { commandKey: key })
-      await this.activeCommand(tx, { ...command, key })
+      await this.activeCommand(tx, { ...command, key }, 'queued')
       const health = await this.healthHead(tx)
       await this.saveHealthHead(tx, { ...health, queuedInputs: health.queuedInputs + 1, lastStatus: 'queued', updatedAt: Date.now() })
       await tx.replace('main-state', 'main', { ...state, sequence })
-      return { messageId, userSequence: sequence }
+      return { binding, key, messageId, userSequence: sequence, status: command.status, fresh: true }
     })
-    return { binding, key, ...accepted }
   }
 
   async directWork(request: MainWorkDirection) {
@@ -1095,6 +1126,7 @@ export class MainConversation {
         mainSessionId: state.mainSessionId, mainMessageId: messageId, originalUserText: text, workItemId: request.workItemId, text },
       { sequence, ticketId: request.ticketId })
       await tx.replace('main-message', messageKey(sequence), { ...message, text: '' })
+      await recordMainActivity(tx, state)
       await tx.insert('main-work-direction', key, { fingerprint, receipt })
       await tx.replace('main-state', 'main', { ...state, sequence })
       return receipt
@@ -1112,14 +1144,14 @@ export class MainConversation {
     const commands: { key: string; command: MainCommand; text: string }[] = []
     await commandTransaction(this.storage, this.instanceId, async tx => {
       let after: string | undefined
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
+      while (true) {
         const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
         for (const item of page.items) {
           // Unscoped queue keys start with '[' and sort before every named conversation's prefix.
           if (this.conversationId === 'main' && item.id.startsWith('main-conversation:')) return
           if (item.id !== activeCommandKey(item.value.userSequence, item.value.key)) continue
           const command = await tx.get<MainCommand>('main-command', item.value.key)
-          if (!command || command.status !== 'queued' && command.status !== 'running') {
+          if (!command || command.status !== 'queued' && command.status !== 'running' && command.status !== 'stopping') {
             await tx.remove('main-active-command', item.id)
             continue
           }
@@ -1127,8 +1159,8 @@ export class MainConversation {
           if (message?.role === 'user') commands.push({ key: item.value.key, command, text: command.text ?? message.text })
         }
         if (!page.cursor) break
+        if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main input recovery cursor did not advance.')
         after = page.cursor
-        if (pageCount === 9) throw new CoreError('MAIN_QUEUE_BUDGET', 'The Main active input queue exceeds its 1000-command budget.')
       }
     })
     commands.sort((left, right) => left.command.userSequence - right.command.userSequence)
@@ -1152,17 +1184,19 @@ export class MainConversation {
     const commands: { key: string; command: MainCommand }[] = []
     await commandTransaction(this.storage, this.instanceId, async tx => {
       let after: string | undefined
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
+      while (true) {
         const page = await tx.scan<{ key: string; userSequence: number }>('main-reconcile-command', { limit: 100,
           ...(after === undefined ? {} : { after }) })
         for (const item of page.items) {
+          // The default Main shares the physical index with named conversations.
+          if (item.id !== reconcileCommandKey(item.value.key)) continue
           const command = await tx.get<MainCommand>('main-command', item.value.key)
           if (command?.status === 'failed') commands.push({ key: item.value.key, command })
           else await tx.remove('main-reconcile-command', item.id)
         }
         if (!page.cursor) break
+        if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main receipt recovery cursor did not advance.')
         after = page.cursor
-        if (pageCount === 9) throw new CoreError('MAIN_RECONCILE_BUDGET', 'The Main recovery index exceeds its 1000-command budget.')
       }
     })
     for (const entry of commands.sort((left, right) => left.command.userSequence - right.command.userSequence)) {
@@ -1181,6 +1215,8 @@ export class MainConversation {
       reject = rejectRun
     })
     this.scheduled.set(key, tracked)
+    // Both early receipts and startup recovery detach from the final result. Waiting callers still receive the rejection.
+    void tracked.catch(() => {})
     this.queuedRuns.push({ binding, key, text, userSequence, ...(mode ? { mode } : {}), resolve, reject })
     if (schedule) this.scheduleQueuedRuns()
     return tracked
@@ -1214,7 +1250,7 @@ export class MainConversation {
     })
   }
 
-  async stop(request: MainAddress & { commandId: string; messageId: string }) {
+  async stop(request: MainAddress & { commandId: string; messageId: string }, authorize?: (tx: AsyncTx) => Promise<void>) {
     this.authorize(request)
     identifier(request.commandId, 'commandId')
     identifier(request.messageId, 'messageId')
@@ -1222,6 +1258,7 @@ export class MainConversation {
       'main-turn-stop-v1', this.source.sourceInstanceId, this.source.actorId, request.commandId,
     ])).digest('hex')
     const stop = await commandTransaction(this.storage, this.instanceId, async tx => {
+      await authorize?.(tx)
       const prior = await tx.get<{ fingerprint: string; messageId: string }>('main-turn-stop-command', stopCommandKey)
       if (prior) {
         if (prior.messageId !== request.messageId) {
@@ -1478,6 +1515,7 @@ export class MainConversation {
         const sequence = state.sequence + 1
         const messageId = `main-source-message:${handoff.id}`
         const admitted = await this.sourceAttachments(tx, handoff)
+        await recordMainActivity(tx, state)
         await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '', inputFrom: sessionId,
           createdAt: Date.now(), status: 'running', ...(admitted ? { attachments: admitted.views } : {}),
           source: { kind: fromIm ? 'im' : handoff.sourceInstanceId.startsWith('schedule:') ? 'schedule'
@@ -1595,6 +1633,7 @@ export class MainConversation {
         if (!command || command.state === 'completed') return
         const state = await this.state(tx)
         const sequence = state.sequence + 1
+        await recordMainActivity(tx, state, sequence)
         await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `source-reply:${handoff.id}`, sequence, role: 'main',
           text: '', createdAt: Date.now(), status: 'completed',
           replyFrom: { sessionId: prepared.sessionId, messageId: prepared.turnMessageId } })
@@ -1655,7 +1694,11 @@ export class MainConversation {
     if (current.mainId !== binding.mainId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The durable Main input belongs to another conversation.')
     const command = await commandTransaction(this.storage, this.instanceId, tx => tx.get<MainCommand>('main-command', key))
     if (!command) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing.')
-    if (command.status === 'completed') return { ...current, messageId: command.messageId, status: command.status }
+    if (command.status === 'stopping') {
+      await this.confirmStopped(key, command.messageId, 'host-restart')
+      return { ...current, messageId: command.messageId, status: 'stopped' as const }
+    }
+    if (command.status !== 'queued' && command.status !== 'running') return { ...current, messageId: command.messageId, status: command.status }
     const controller = new AbortController()
     this.controllers.add(controller)
     try {
@@ -1801,17 +1844,18 @@ export class MainConversation {
       if (canCommit && !await canCommit(tx, state)) return undefined
       const unreadInputs: MainSessionRolloverRecord['unreadInputs'] = []
       let after: string | undefined
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
+      while (true) {
         const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
         for (const entry of page.items) {
+          if (entry.id !== activeCommandKey(entry.value.userSequence, entry.value.key)) continue
           if (activeAfterSequence && messageKey(entry.value.userSequence) <= activeAfterSequence) continue
           const message = await tx.get<MainMessage>('main-message', messageKey(entry.value.userSequence))
           if (message?.role !== 'user') continue
           unreadInputs.push({ id: message.id, sequence: message.sequence })
         }
         if (!page.cursor) break
+        if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main rollover cursor did not advance.')
         after = page.cursor
-        if (pageCount === 9) throw new CoreError('MAIN_QUEUE_BUDGET', 'The Main input queue exceeds its 1000-command budget.')
       }
       const record: MainSessionRolloverRecord = {
         id: rolloverId,
@@ -1964,6 +2008,7 @@ export class MainConversation {
       const state = await this.state(tx)
       const live = current && (!prior?.run || prior.run.sessionId === state.mainSessionId && prior.run.generation === state.generation)
       const sequence = state.sequence + 1
+      if (live) await recordMainActivity(tx, state, sequence)
       if (live) await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${messageId}`, sequence,
         role: 'main', text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: state.mainSessionId, messageId } })
       const next: MainUpdateCommand = { messageId, sequence, attempt, state: live ? 'completed' : 'discarded', updatedAt: Date.now(),
@@ -2050,6 +2095,7 @@ export class MainConversation {
         return false
       }
       const sequence = state.sequence + 1
+      await recordMainActivity(tx, state, sequence)
       await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${prior.messageId}`, sequence, role: 'main',
         text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: run.sessionId, messageId: run.messageId } })
       await tx.replace('main-state', 'main', { ...state, sequence })
@@ -2074,9 +2120,9 @@ export class MainConversation {
         ...(inputFrom ? { inputFrom } : {}),
         ...(error ? { error } : {}), ...(errorMessage ? { errorMessage } : {}) })
     }
-    if (command.status === 'queued') await this.activeCommand(tx, { ...command, key })
-    else if (command.status === 'running') await this.runningCommand(tx, { ...command, key })
-    else await this.removeActiveCommand(tx, command, key)
+    if (command.status === 'queued' || command.status === 'running' || command.status === 'stopping') {
+      await this.activeCommand(tx, { ...command, key }, command.status)
+    } else await this.removeActiveCommand(tx, command, key)
     await this.reconcileIndex(tx, command, key, command.status === 'failed')
     await this.updateHealthTransition(tx, before?.status, command.status, error, errorMessage)
     const state = await this.state(tx)
