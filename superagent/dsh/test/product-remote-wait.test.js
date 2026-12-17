@@ -11,7 +11,7 @@ const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
 const { JSDOM } = requireHarness('jsdom')
 
 test('Main submits remote-only work and keeps a restarted device stop pending', async () => {
-  const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
+  const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/', pretendToBeVisual: true })
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
     HTMLElement: globalThis.HTMLElement, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
   globalThis.window = dom.window
@@ -37,8 +37,7 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
       external: ['react', 'react-dom', '@deepseek-ai/*'] })
     const module = { exports: {} }
     const requests = []
-    let handoffCopyStatus = 'prepared'
-    let handoffState = 'blocked'
+    const handoffState = 'blocked'
     const fetch = async (_url, options) => {
       const { endpoint, payload } = JSON.parse(options.body)
       requests.push([endpoint, payload])
@@ -63,7 +62,7 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
                 blockers: handoffState === 'blocked' ? [{ code: 'target-ineligible',
                   message: 'The target Environment is not eligible for this handoff.', nextOwner: 'operator' }] : [],
                 targets: [{ id: 'remote-work', kind: 'remote', root: '/remote', deviceId: 'device' }],
-                copy: { id: 'copy', status: handoffCopyStatus, assignmentId: 'old-assignment',
+                copy: { id: 'copy', status: 'prepared', assignmentId: 'old-assignment',
                   source: { id: 'local-work', kind: 'local', root: '/work' },
                   target: { id: 'remote-work', kind: 'remote', root: '/remote', deviceId: 'device' },
                   baseCommit: 'a'.repeat(40), files: [{ path: 'tracked.txt', state: 'modified', bytes: 12, executable: false,
@@ -85,10 +84,9 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
               : endpoint === 'observe-list' ? { items: [] }
               : endpoint === 'send' ? { commandId: payload.commandId, messageId: 'remote-input', status: 'completed' }
                 : endpoint === 'work-reconcile-stop' ? { ticketId: 'ticket' }
-                  : endpoint === 'work-handoff-prepare' ? { status: 'prepared' }
-                    : endpoint === 'work-handoff-verify' ? (handoffCopyStatus = 'verified', { status: 'verified' })
-                      : endpoint === 'work-handoff' ? (handoffState = 'completed', { state: 'completed' })
-                  : null
+                  : endpoint === 'work-detail' ? { ...payload, directionVersion: 1, intake: 'accepted', status: 'running',
+                    assignment: { id: 'old-assignment', generation: 'old-generation', sessionId: 'session', state: 'running' } }
+                    : null
       if (value === null) throw new Error(`Unexpected endpoint: ${endpoint}`)
       return { ok: true, json: async () => ({ ok: true, value }) }
     }
@@ -96,7 +94,9 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
       require: id => id === 'react' ? React : id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : requireHarness(id),
       window: dom.window, document: dom.window.document,
       navigator: dom.window.navigator, fetch, crypto: globalThis.crypto, sessionStorage: dom.window.sessionStorage,
-      setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, Blob, URL, console,
+      setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, Blob, URL, console, AbortController,
+      requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+      cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
       MutationObserver: dom.window.MutationObserver })
     let surface
     module.exports.applyProduct({ get: name => name === 'locale' ? 'en-US' : undefined, effect: (effect, label) => {
@@ -165,28 +165,16 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
     assert.match(handoffCard.textContent, originalLocation)
     assert.match(handoffCard.textContent, /Responsible: Operator/u)
     assert.match(handoffCard.textContent, /The target Environment is not eligible for this handoff\./u)
-    assert.equal(handoffCard.querySelector('select[aria-label="Handoff target"]').value, 'remote-work')
-    const prepare = [...handoffCard.querySelectorAll('button')].find(button => button.textContent === 'Prepare handoff')
-    assert.ok(prepare)
-    await React.act(async () => { prepare.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-    assert.deepEqual(requests.find(([endpoint]) => endpoint === 'work-handoff-prepare')?.[1], {
-      instanceId: 'private', commandId: requests.find(([endpoint]) => endpoint === 'work-handoff-prepare')?.[1].commandId,
-      workItemId: 'handoff-item', ticketId: 'handoff-ticket', expectedGeneration: 'old-generation',
-      targetEnvironmentId: 'remote-work',
+    assert.equal(handoffCard.querySelector('select[aria-label="Handoff target"]'), null)
+    const review = handoffCard.querySelector('.bt-main-work-handoff [data-open-work]')
+    assert.ok(review)
+    await React.act(async () => { review.click() })
+    assert.deepEqual(requests.find(([endpoint]) => endpoint === 'work-detail')?.[1], {
+      instanceId: 'private', conversationId: 'main', workBriefId: 'handoff-brief',
+      workItemId: 'handoff-item', ticketId: 'handoff-ticket', migration: true,
     })
-    const verify = [...currentHandoffCard().querySelectorAll('button')].find(button =>
-      button.textContent === 'Verify handoff copy')
-    assert.ok(verify)
-    await React.act(async () => { verify.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-    const handoff = [...currentHandoffCard().querySelectorAll('button')].find(button =>
-      button.textContent === 'Hand off work')
-    assert.ok(handoff)
-    await React.act(async () => { handoff.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-    assert.deepEqual(requests.find(([endpoint]) => endpoint === 'work-handoff')?.[1], {
-      instanceId: 'private', commandId: requests.find(([endpoint]) => endpoint === 'work-handoff')?.[1].commandId,
-      workItemId: 'handoff-item', ticketId: 'handoff-ticket', expectedGeneration: 'old-generation',
-      targetEnvironmentId: 'remote-work', reason: 'Hand off from the Main work card.',
-    })
+    assert.equal(requests.some(([endpoint]) => endpoint.startsWith('work-handoff')), false)
+    assert.ok(document.querySelector('[data-work-section="migration"][aria-expanded="true"]'))
   } finally {
     await requireHarness('react').act(async () => {
       root?.unmount()

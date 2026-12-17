@@ -49,6 +49,8 @@ export interface HandoffCopyView {
   assignmentId: string
   source: EnvironmentLocation
   target: EnvironmentLocation
+  sourcePairedAt?: number
+  targetPairedAt?: number
   baseCommit: string
   branch?: string
   files: WorkCopyFile[]

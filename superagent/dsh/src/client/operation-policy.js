@@ -75,7 +75,13 @@ function RuleRow({ rule, edit, busy, save }) {
       submit: () => save('operation-policy-delete', { id: rule.id, expectedRevision: rule.revision }) })) })
 }
 
-function ApprovalRow({ approval, busy, save }) {
+function ApprovalRow({ approval, busy, save, focus }) {
+  const row = useRef(null)
+  useEffect(() => {
+    if (!focus) return
+    row.current?.focus({ preventScroll: true })
+    row.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [focus])
   const { request, rules = [], status, stale } = approval
   const pending = !stale && status === 'pending' && approval.decision !== 'deny'
   const decide = (approved, reusable = false) => save('operation-approval-decide', { approvalId: approval.id, approved, reusable })
@@ -85,7 +91,7 @@ function ApprovalRow({ approval, busy, save }) {
     { label: t('Device ID'), value: request.deviceId }, { label: t('Generation'), value: request.generation },
     { label: t('Parameter digest'), value: approval.parameterDigest, mono: true },
   ].filter(item => item.value)
-  return h('div', null,
+  return h('div', { ref: row, tabIndex: -1, 'data-approval': approval.id },
     h('div', { className: 'bt-ps-actions' }, h('strong', null, summary(request)),
       h(StatusChip, { tone: stale ? 'neutral' : tone(approval.decision ?? 'confirm') }, stale ? t('Out of date') : name(status)),
       approval.reusable ? h(StatusChip, null, t('Project reuse')) : null),
@@ -132,7 +138,7 @@ function ReceiptRow({ receipt, busy, save }) {
         submit: () => decide('stop') })) : null)
 }
 
-function PolicySettings({ instanceId, call }) {
+function PolicySettings({ instanceId, call, approvalId }) {
   const [data, setData] = useState(null)
   const [editor, setEditor] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -172,7 +178,7 @@ function PolicySettings({ instanceId, call }) {
     receipts.length ? h(SectionCard, { title: t('Operation receipts') },
       receipts.map(receipt => h(ReceiptRow, { key: receipt.operationId, receipt, busy: busy || !!editor, save }))) : null,
     h(SectionCard, { title: t('Operation requests'), description: t('Review the operation and its rules. After approval, retry the same operation to apply the decision.') },
-      approvals.length ? approvals.map(approval => h(ApprovalRow, { key: approval.id, approval, busy: busy || !!editor, save }))
+      approvals.length ? approvals.map(approval => h(ApprovalRow, { key: approval.id, approval, focus: approval.id === approvalId, busy: busy || !!editor, save }))
         : h(EmptyState, { title: t('No operation requests.') }),
       !editor && !error ? retry : null),
     h(SectionCard, { title: t('Operation policies'),
@@ -186,6 +192,6 @@ function PolicySettings({ instanceId, call }) {
         : h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: busy, onClick: () => setEditor(blank) }, t('Add policy'))))
 }
 
-export function OperationPolicySettings({ binding, call }) {
-  return h(PolicySettings, { key: binding.instanceId, instanceId: binding.instanceId, call })
+export function OperationPolicySettings({ binding, call, approvalId }) {
+  return h(PolicySettings, { key: binding.instanceId, instanceId: binding.instanceId, call, approvalId })
 }
