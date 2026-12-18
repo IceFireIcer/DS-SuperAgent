@@ -154,7 +154,7 @@ export const FOUNDATION_TOKENS_CSS = `
   --bt-corner:superellipse(1.55);
   --bt-duration-fast:120ms;
   --bt-duration-base:190ms;
-  --bt-duration-enter:260ms;
+  --bt-duration-enter:240ms;
   --bt-ease-out:cubic-bezier(.18,.76,.23,1);
   --bt-radius-pill:999px;
   --bt-radius-round:50%;

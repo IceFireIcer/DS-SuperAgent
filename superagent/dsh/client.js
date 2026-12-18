@@ -6598,7 +6598,7 @@ var ZH = {
   "New preset": "新建预设",
   "Preset": "预设",
   "Preset profile": "预设配置",
-  "Preset appearance": "预设外观",
+  "Preset appearance": "预设形象",
   "Preset created.": "预设已创建。",
   "Create preset": "创建预设",
   "Apply preset": "应用预设",
@@ -8544,9 +8544,7 @@ var HOST_ZH = {
   "Model provider": "模型服务商",
   "Model ID": "模型 ID",
   "Comma-separated skill names": "用逗号分隔技能名称",
-  "Appearance": "形象",
   "The appearance stays with the preset, not role permissions.": "形象仅保存在预设中，不改变角色权限。",
-  "Preset appearance": "预设形象",
   "Choose character": "选择形象",
   "Upload image": "上传图片",
   "Remove photo": "移除图片",
@@ -10617,7 +10615,7 @@ var FOUNDATION_TOKENS_CSS = `
   --bt-corner:superellipse(1.55);
   --bt-duration-fast:120ms;
   --bt-duration-base:190ms;
-  --bt-duration-enter:260ms;
+  --bt-duration-enter:240ms;
   --bt-ease-out:cubic-bezier(.18,.76,.23,1);
   --bt-radius-pill:999px;
   --bt-radius-round:50%;
@@ -24075,7 +24073,7 @@ var fields = [
   ["Thinking effort", (profile) => effortLabel(profile.model)],
   ["Instructions", (profile) => profile.instructions || t("Built-in instructions")],
   ["Skills", skillLabel],
-  ["Appearance", (profile) => [
+  ["Preset appearance", (profile) => [
     profile.appearance?.shape,
     profile.appearance?.color,
     profile.appearance?.image && t("Uploaded image")
@@ -24103,7 +24101,7 @@ function RoleChangeReview({ snapshot, review, facts, blocked: blocked2, busy, on
   (0, import_react40.useEffect)(() => {
     heading.current?.focus();
   }, [review]);
-  const changed10 = fields.filter(([name2, read]) => !current || read(current) !== read(profile) || name2 === "Appearance" && current.appearance?.image !== profile.appearance?.image);
+  const changed10 = fields.filter(([name2, read]) => !current || read(current) !== read(profile) || name2 === "Preset appearance" && current.appearance?.image !== profile.appearance?.image);
   const affectsFollowers = role === "main" && modelLabel(current?.model) !== modelLabel(profile.model);
   return (0, import_react40.createElement)(
     "section",
@@ -24293,7 +24291,7 @@ function DraftFields({ draft, onChange, onUploading, busy }) {
       (0, import_react41.createElement)(
         "span",
         { className: "bt-set-copy" },
-        (0, import_react41.createElement)("span", { className: "bt-bs-label" }, t("Appearance")),
+        (0, import_react41.createElement)("span", { className: "bt-bs-label" }, t("Preset appearance")),
         (0, import_react41.createElement)("span", { className: "bt-set-hint" }, t("The appearance stays with the preset, not role permissions."))
       ),
       (0, import_react41.createElement)(BotMark, { look: appearanceOf(draft), size: 36, label: t("Preset appearance") }),

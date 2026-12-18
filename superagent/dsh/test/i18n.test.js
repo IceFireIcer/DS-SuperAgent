@@ -68,6 +68,8 @@ test('copy follows the DSH language and stays English without a locale service',
     assert.equal(language(), 'zh')
     assert.equal(t('Message {name}', { name: 'Chief' }), '给 Chief 发消息')
     assert.equal(t('Model'), '模型')
+    assert.equal(t('Appearance'), '外观')
+    assert.equal(t('Preset appearance'), '预设形象')
     assert.equal(t('This conversation is outside the authorized workspace.'), '这个对话不在已授权的工作区内。')
     assert.equal(t('The product Host is closed.'), '产品 Host 已关闭。')
     assert.equal(hostText('A Bot named Writer already exists'), '已经有叫 Writer 的 Bot 了')

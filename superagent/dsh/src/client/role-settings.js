@@ -161,7 +161,7 @@ const fields = [
   ['Thinking effort', profile => effortLabel(profile.model)],
   ['Instructions', profile => profile.instructions || t('Built-in instructions')],
   ['Skills', skillLabel],
-  ['Appearance', profile => [profile.appearance?.shape, profile.appearance?.color,
+  ['Preset appearance', profile => [profile.appearance?.shape, profile.appearance?.color,
     profile.appearance?.image && t('Uploaded image')].filter(Boolean).join(' · ') || t('Default')],
 ]
 
@@ -191,7 +191,7 @@ export function RoleChangeReview({ snapshot, review, facts, blocked, busy, onCan
   const heading = useRef(null)
   useEffect(() => { heading.current?.focus() }, [review])
   const changed = fields.filter(([name, read]) => !current || read(current) !== read(profile)
-    || name === 'Appearance' && current.appearance?.image !== profile.appearance?.image)
+    || name === 'Preset appearance' && current.appearance?.image !== profile.appearance?.image)
   const affectsFollowers = role === 'main' && modelLabel(current?.model) !== modelLabel(profile.model)
   return h('section', { className: 'bt-role-review', 'aria-label': t('Review changes') },
     h('h3', { ref: heading, tabIndex: -1 }, `${restore ? configLabel(source) : source} → ${roleName(role)}`),

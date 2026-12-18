@@ -105,7 +105,7 @@ function DraftFields({ draft, onChange, onUploading, busy }) {
     field('Instructions', 'instructions', { maxLength: 16384 }),
     field('Skills', 'skills', { placeholder: t('Comma-separated skill names') }),
     h('div', { className: 'bt-set-row bt-product-preset-appearance' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Appearance')),
+      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Preset appearance')),
         h('span', { className: 'bt-set-hint' }, t('The appearance stays with the preset, not role permissions.'))),
       h(BotMark, { look: appearanceOf(draft), size: 36, label: t('Preset appearance') }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
