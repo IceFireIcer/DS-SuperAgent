@@ -11,7 +11,9 @@ const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
 const { JSDOM } = requireHarness('jsdom')
 
 test('Main work cards keep an answerable view separate from a read-only result view', async () => {
-  const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
+  const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', {
+    url: 'http://localhost/', pretendToBeVisual: true,
+  })
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
     HTMLElement: globalThis.HTMLElement, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
   globalThis.window = dom.window
@@ -92,6 +94,7 @@ test('Main work cards keep an answerable view separate from a read-only result v
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : requireHarness(id),
       window: dom.window, document: dom.window.document, navigator: dom.window.navigator, fetch,
+      requestAnimationFrame: dom.window.requestAnimationFrame, cancelAnimationFrame: dom.window.cancelAnimationFrame,
       crypto: globalThis.crypto, sessionStorage: dom.window.sessionStorage, setTimeout, clearTimeout,
       setInterval, clearInterval, structuredClone, AbortController, Blob, URL, console, MutationObserver: dom.window.MutationObserver })
     let surface
