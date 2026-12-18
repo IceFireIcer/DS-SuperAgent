@@ -2311,7 +2311,8 @@ export class Execution {
       const skills = await library?.skills?.list() ?? []
       const configuredCapabilities = [
         ...skills.map(item => ({ kind: 'skill' as const, name: item.name })),
-        ...[...bindings, ...(library?.available ?? [])].map(item => ({ kind: 'mcp' as const, name: workerMcpName(item.config) })),
+        ...bindings.map(item => ({ kind: 'mcp' as const, name: workerMcpName(item.config) })),
+        ...(library?.available ?? []).map(item => ({ kind: 'mcp' as const, name: item.name })),
       ]
       outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause, configuredCapabilities, workLinks,
         directionVersion: input?.directionVersion ?? point?.directionVersion,

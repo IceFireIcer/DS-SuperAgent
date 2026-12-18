@@ -391,7 +391,7 @@ export class CapabilityLibrary {
       const credentials = this.credentials
       const id = item.id
       const authorize = () => this.storage.transaction(this.instanceId, tx => check(tx, id))
-      return [{ id, config: tool, revalidate: (tx: AsyncTx) => check(tx, id), credentials: { use: async <Result>(use: CredentialUse,
+      return [{ id, name: item.name, config: tool, revalidate: (tx: AsyncTx) => check(tx, id), credentials: { use: async <Result>(use: CredentialUse,
         consume: (secret: string) => Promise<Result>) => {
         if (use.instanceId !== this.instanceId || use.resourceId !== tool.resourceId || use.purpose !== 'tool'
           || use.sourceInstanceId !== undefined || !matches(turn, use) || !mcpScope(use)) {
