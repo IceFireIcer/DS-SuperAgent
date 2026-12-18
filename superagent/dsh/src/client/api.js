@@ -7,7 +7,9 @@ const productEndpoints = new Set(`
   main-conversations main-conversation-create main-conversation-rename main-conversation-export main-conversation-fork
   conversation-group conversation-organize conversation-reading
   work-stop work-reconcile-stop work-handoff-prepare work-handoff-verify work-handoff work-retry work-resume
-  work-control-read work-control-command delivery-review delivery-review-check
+  work-control-read work-control-command delivery-review delivery-review-check work-review work-adjustment work-adjustment-receipt
+  return-summary activity-cursor work-history decision-center source-center context-evidence-chain result-preview
+  preparation-review preparation-review-list preparation-review-command preparation-review-preview
   work-answer work-answer-view work-question-read work-board collaboration-summary work-timeline work-detail work-members work-follow-up supervision supervision-inspect supervision-decide
   router-observation worker-observation main-conversation-search
   settings settings-save settings-efforts providers provider-key provider-check provider-models provider-add provider-models-save

@@ -7,6 +7,8 @@ import { WorkDirection, WORK_DIRECTION_CSS } from './work-direction.js'
 import { WorkControl, WORK_CONTROL_CSS } from './work-control.js'
 import { WorkMigration } from './work-migration.js'
 import { ResultReview, RESULT_REVIEW_CSS } from './result-review.js'
+import { ResultReviewWithPreview, RESULT_PREVIEW_CSS } from './result-preview.js'
+import { ResultAdjustment, RESULT_ADJUSTMENT_CSS } from './result-adjustment.js'
 import { DeliveryReview, DELIVERY_REVIEW_CSS } from './delivery-review.js'
 import { BoardPosition } from './work-board.js'
 import { detailKind, detailTabId } from './work-detail-state.js'
@@ -45,9 +47,15 @@ function WorkSections({ selection, details }) {
   if (!controls) return null
   const panels = [
     accepted && ['direction', t('Direction history'), h(WorkDirection, { detail, call, scope, readOnly: !canCommand, onRefresh: changedWork })],
-    ['control', t('Work controls'), h(WorkControl, { detail, call, scope, remote, canCommand, onChanged: changedWork, onRevoked: revoked })],
+    ['control', t('Work controls'), h(WorkControl, { detail, call, scope, remote, canCommand, onChanged: changedWork, onRevoked: revoked,
+      onOpenDecision: details.openDecision, onOpenEvidence: evidence => details.showSection('resultReview', evidence) })],
     accepted && ['migration', t('Execution Environment handoff'), h(WorkMigration, { detail, call, scope, canCommand, refresh: changedWork, revoke: revoked })],
-    accepted && ['resultReview', t('Result review'), h(ResultReview, { detail })],
+    accepted && ['resultReview', t('Result review'), h('div', null,
+      h(ResultReviewWithPreview, { detail, call, scopeKey: scope, onRevoked: revoked },
+        onPreview => h(ResultReview, { detail, call, onPreview, onRefresh: changedWork, onRevoked: revoked,
+          canConfirm: !remote && canCommand, previous: selection.previousReview, evidence: selection.evidence })),
+      !remote && canCommand ? h(ResultAdjustment, { review: detail.resultReview, call, scope, onRefresh: changedWork,
+        onRevoked: revoked, onOpenMain: details.openAdjustment, onOpenWork: details.openWork }) : null)],
     accepted && ['delivery', t('Delivery review'), h(DeliveryReview, { detail, call, scope, canCommand, onRevoked: revoked })],
   ]
   return h('div', { className: 'bt-detail-sections' }, panels.map(panel => {
@@ -80,6 +88,9 @@ function WorkFacts({ selection, details }) {
     h('h2', null, detail.goal || t('Work item')),
     detail.intake === 'missing' ? h('p', null, t('Work receipt unavailable.')) : null,
     detail.reason ? h('p', null, hostText(detail.reason)) : null,
+    detail.adjustmentOrigin && details.openWork ? h('button', { type: 'button', className: 'bt-soft bt-detail-original',
+      onClick: () => details.openWork(detail.adjustmentOrigin) }, t('Open original result'), ' · ',
+      t('Direction v{version}', { version: detail.adjustmentOrigin.directionVersion }), h(ChevronRightIcon)) : null,
     h(WorkSections, { selection, details }),
     h('dl', null,
       fact('Work brief', detail.briefGoal),
@@ -88,6 +99,8 @@ function WorkFacts({ selection, details }) {
       fact('Execution by', actor), fact('Execution location', place.filter(Boolean).join(' · ')),
       project ? fact('Original project', [project.workspaceName, project.projectName].filter(Boolean).join(' / ')) : null,
       fact('Next step', detail.nextStep && hostText(detail.nextStep))),
+    detail.ticketId && details.openSource ? h('button', { type: 'button', className: 'bt-soft bt-detail-original',
+      onClick: event => details.openSource({ ticketId: detail.ticketId }, event.currentTarget) }, t('Sources'), h(ChevronRightIcon)) : null,
     detail.messageId ? h('button', { type: 'button', className: 'bt-soft bt-detail-original', onClick: details.openOriginal },
       t('Open original message'), h(ChevronRightIcon)) : h('p', null, t('Original message link unavailable.')),
     h('details', null, h('summary', null, t('Technical details')), h('pre', null, technical),
@@ -203,7 +216,7 @@ export function installWorkDetails(ctx, details) {
   return () => { dispose(); removeOriginal(); remove(); unregister() }
 }
 
-export const WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CSS + RESULT_REVIEW_CSS + `
+export const WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CSS + RESULT_REVIEW_CSS + RESULT_PREVIEW_CSS + RESULT_ADJUSTMENT_CSS + `
 .bt-detail-sections{margin:12px 0;min-width:0;overflow-wrap:anywhere}
 .bt-detail-sections>div{border-top:1px solid var(--bt-line)}
 .bt-detail-sections>div>button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;padding:10px 4px;background:transparent;border:0;color:var(--bt-ink);font:500 13px/20px var(--bt-font);text-align:start;cursor:pointer}

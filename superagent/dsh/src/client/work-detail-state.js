@@ -57,13 +57,14 @@ function capture(node, workItemId, route, position) {
 }
 
 function restore(anchor, missing) {
-  const list = anchor.route === 'collaboration' ? '.bt-collab-list' : anchor.route === 'work' ? '.bt-work-results' : '.bt-delegation'
+  const list = anchor.route === 'collaboration' ? '.bt-workbench-panel' : anchor.route === 'work' ? '.bt-work-results' : '.bt-delegation'
   const buttons = `${list} [data-open-work]`
   const matches = button => button.dataset.openWork === anchor.workItemId && button.dataset.collabAction === anchor.action
     && !button.closest('[inert],[hidden]')
-  const node = anchor.node.isConnected && matches(anchor.node) ? anchor.node : [...document.querySelectorAll(buttons)].find(matches)
+  const node = anchor.node.isConnected && (matches(anchor.node) || anchor.route === 'collaboration' && !anchor.node.closest('[inert],[hidden]'))
+    ? anchor.node : [...document.querySelectorAll(buttons)].find(matches)
   if (missing || !node) {
-    const fallback = anchor.route === 'collaboration' ? '.bt-collab-head select' : anchor.route === 'work' ? '.bt-work-filter' : '#main-message'
+    const fallback = anchor.route === 'collaboration' ? '.bt-collab-head select, .bt-collab-nav [aria-current]' : anchor.route === 'work' ? '.bt-work-filter' : '#main-message'
     document.querySelector(fallback)?.focus({ preventScroll: true })
     return false
   }
@@ -125,7 +126,7 @@ function currentVersion(current, detail) {
   return true
 }
 
-export function createWorkDetails({ view, call, revoke, report, navigate, earlier, refreshWork }) {
+export function createWorkDetails({ view, call, revoke, report, navigate, earlier, refreshWork, openDecision, openSource, openWork }) {
   const selection = createSource(null)
   const selected = createSource(null)
   const origin = createSource(null)
@@ -179,7 +180,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
       if (ticket !== visit || active || anchor.route !== view.getSnapshot().route) return
       if (!restore(anchor, missing) && !missing) {
         selected.set(null)
-        report(new Error(t(unavailable)))
+        if (anchor.route !== 'collaboration') report(new Error(t(unavailable)))
       }
     })
   }
@@ -219,12 +220,12 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     return true
   }
 
-  function showSection(section) {
+  function showSection(section, evidence) {
     if (!active) return
     active.section = active.section === section ? undefined : section
     const expanded = active.section
     const loading = expanded === 'resultReview' || expanded === 'migration'
-    selection.set(state => ({ ...state, section: expanded, loading }))
+    selection.set(state => ({ ...state, section: expanded, loading, evidence }))
     if (loading) void read()
   }
 
@@ -260,7 +261,16 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
         selection.set(state => ({ ...state, detail: null, error: changed }))
         return
       }
-      selection.set(state => ({ ...state, detail, loading: false, error: '' }))
+      if (section === 'resultReview' && detail.resultReview?.summary && !detail.resultReview.summary.restricted) {
+        const version = detail.resultReview.version
+        const prior = current.reviewVersion
+        if (prior && (prior.directionVersion !== detail.directionVersion || prior.reportId !== version?.reportId
+          || prior.resultVersion !== version?.resultVersion)) current.previousReview = prior
+        if (version) current.reviewVersion = version
+      } else {
+        current.reviewVersion = current.previousReview = undefined
+      }
+      selection.set(state => ({ ...state, detail, previousReview: current.previousReview, loading: false, error: '' }))
       return detail
     } catch (error) {
       if (flight !== request || current !== active || revoked(error)) return
@@ -332,7 +342,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     active.route = view.getSnapshot().route
     active.settingsOpen = view.getSnapshot().settingsOpen
     next = undefined
-    selection.set({ target: current.target, pinned: false, native: false, detail: null, error: '', section: current.section })
+    selection.set({ target: current.target, pinned: false, native: false, detail: null, error: '', section: current.section, evidence: current.evidence })
     present(true)
     void read()
   }
@@ -351,6 +361,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
       ...(item.ticketId ? { ticketId: item.ticketId } : {}) }
     const snapshot = workSnapshot(state, target)
     const current = { target, scope, snapshot, section: item.section, anchor: capture(node, item.workItemId, state.route, position),
+      evidence: item.reportId ? { reportId: item.reportId, resultVersion: item.resultVersion } : undefined,
       version: Math.max(item.directionVersion ?? 0, snapshot.version), revision: snapshot.assignment?.revision ?? 0 }
     visit++
     origin.set(null)
@@ -396,7 +407,7 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     const entry = origin.getSnapshot()
     if (entry) {
       if (state.route !== 'main') return reset()
-      if (refreshed && (!updateSnapshot(entry.current, state) || entry.current.snapshot.card?.brief.mainMessageId
+      if (refreshed && (!updateSnapshot(entry.current, state) || !entry.adjustment && entry.current.snapshot.card?.brief.mainMessageId
         && entry.current.snapshot.card.brief.mainMessageId !== entry.messageId)) {
         reset()
         if (entry.anchor.route !== state.route) navigate(entry.anchor.route)
@@ -427,23 +438,30 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
     const previous = active.snapshot
     if (!updateSnapshot(active, state)) return gone()
     if (previous.key !== active.snapshot.key) {
-      selection.set(snapshot => ({ ...snapshot, detail: null, error: '' }))
+      // Preserve the editor while refreshing. It invalidates the selection on a changed result.
+      if (active.section !== 'resultReview') selection.set(snapshot => ({ ...snapshot, detail: null, error: '' }))
       void read()
     }
   }
 
-  async function openOriginal() {
+  function openOriginal() { return openMessage() }
+
+  function openAdjustment({ messageId }) { return openMessage(messageId) }
+
+  async function openMessage(adjustment) {
     const current = active
     const visitId = visit
-    const previous = selection.getSnapshot()?.detail
+    const message = detail => adjustment ? detail?.resultReview?.adjustment?.history?.find(row => row.messageId === adjustment) : detail
+    const previous = message(selection.getSnapshot()?.detail)
     if (!previous?.messageId) return
-    const detail = await read()
-    if (!detail?.messageId || visitId !== visit || current !== active) return
+    const detail = message(await read())
+    if (visitId !== visit || current !== active) return
+    if (!detail?.messageId) return report(new Error(t('Original message link unavailable.')))
     if (detail.messageId !== previous.messageId || detail.messageSequence !== previous.messageSequence) return gone()
     close(false)
     if (view.getSnapshot().route !== 'main') navigate('main')
     if (visitId !== visit || scope !== current.scope) return
-    const entry = { anchor: current.anchor, current, messageId: detail.messageId, messageSequence: detail.messageSequence }
+    const entry = { anchor: current.anchor, current, adjustment, messageId: detail.messageId, messageSequence: detail.messageSequence }
     origin.set(entry)
     const valid = () => visit === visitId && origin.getSnapshot()?.current === current && !view.getSnapshot().settingsOpen
     while (valid() && !originalRow(view.getSnapshot(), entry)) {
@@ -551,9 +569,9 @@ export function createWorkDetails({ view, call, revoke, report, navigate, earlie
 
   function poll() {
     if (!active || flight || Date.now() < nextRead || view.getSnapshot().settingsOpen) return
-    if (active.route === 'work' || active.route === 'main' && (!mode || tab?.visible)) void read()
+    if (active.route === 'work' || active.route === 'collaboration' || active.route === 'main' && (!mode || tab?.visible)) void read()
   }
 
-  return { selection, selected, origin, open, close, pin, read, openOriginal, back, bindTab, install, reset, poll,
-    showSection, permissions, call, revoked, changedWork }
+  return { selection, selected, origin, open, close, pin, read, openOriginal, openAdjustment, back, bindTab, install, reset, poll,
+    showSection, permissions, call, revoked, changedWork, openDecision, openSource, openWork }
 }

@@ -16,6 +16,7 @@ import { workDirectionZh, workDirectionZhTW } from './work-direction-i18n.js'
 import { workControlZh, workControlZhTw } from './work-control-locales.js'
 import { workMigrationZh, workMigrationZhTW } from './work-migration-i18n.js'
 import { resultReviewZh, resultReviewZhTW } from './result-review-i18n.js'
+import { resultAdjustmentZh, resultAdjustmentZhTW } from './result-adjustment-i18n.js'
 import { deliveryReviewZh, deliveryReviewZhTW } from './delivery-review-i18n.js'
 import { roleSettingsZh, roleSettingsZhTw } from './role-settings-locales.js'
 import { accountSettingsZh, accountSettingsZhTw } from './account-settings-locales.js'
@@ -25,6 +26,14 @@ import { automationSettingsZh, automationSettingsZhTW } from './automation-setti
 import { deviceSettingsZh, deviceSettingsZhTW } from './device-settings-i18n.js'
 import { mainHandoffZh, mainHandoffZhTW } from './main-handoff-i18n.js'
 import { collaborationOverviewZh, collaborationOverviewZhTw } from './collaboration-overview-locales.js'
+import { returnSummaryZh, returnSummaryZhTw } from './return-summary-locales.js'
+import { workHistoryZh, workHistoryZhTw } from './work-history-locales.js'
+import { routerHandoffZh, routerHandoffZhTW } from './router-handoff-i18n.js'
+import { sourceCenterZh, sourceCenterZhTW } from './source-center-i18n.js'
+import { decisionCenterZh, decisionCenterZhTW } from './decision-center-i18n.js'
+import { supervisionDiagnosticsZh, supervisionDiagnosticsZhTW } from './supervision-diagnostics-i18n.js'
+import { preparationReviewZh, preparationReviewZhTW } from './preparation-review-i18n.js'
+import { resultPreviewZh, resultPreviewZhTW } from './result-preview-i18n.js'
 import { contextPressureZh, contextPressureZhTW } from './context-pressure-i18n.js'
 import { contextUsageZh, contextUsageZhTW } from './context-usage-i18n.js'
 import { workGraphZh, workGraphZhTW } from './work-graph-i18n.js'
@@ -2986,10 +2995,12 @@ Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhT
   'Input includes cached tokens. Estimates use the output reserve when output is unknown.': '輸入包含快取的詞元。輸出未知時，按預留的輸出量估算。',
 })
 
-Object.assign(ZH, mainHandoffZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
+Object.assign(ZH, resultAdjustmentZh, mainHandoffZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
+  returnSummaryZh, workHistoryZh, routerHandoffZh, sourceCenterZh, decisionCenterZh, supervisionDiagnosticsZh, preparationReviewZh, resultPreviewZh,
   roleSettingsZh, accountSettingsZh, capabilitySettingsZh, productMemoryZh, automationSettingsZh, deviceSettingsZh,
   collaborationOverviewZh, contextPressureZh, contextUsageZh, workGraphZh, workTimelineZh, channelReceiptsZh)
-Object.assign(zhTW, mainHandoffZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
+Object.assign(zhTW, resultAdjustmentZhTW, mainHandoffZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
+  returnSummaryZhTw, workHistoryZhTw, routerHandoffZhTW, sourceCenterZhTW, decisionCenterZhTW, supervisionDiagnosticsZhTW, preparationReviewZhTW, resultPreviewZhTW,
   roleSettingsZhTw, accountSettingsZhTw, capabilitySettingsZhTW, productMemoryZhTW, automationSettingsZhTW, deviceSettingsZhTW,
   collaborationOverviewZhTw, contextPressureZhTW, contextUsageZhTW, workGraphZhTW, workTimelineZhTW, channelReceiptsZhTW)
 

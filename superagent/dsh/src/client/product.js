@@ -21,7 +21,10 @@ import { readProductArtifact, readProductAttachment } from './product-attachment
 import { FeishuSourceStatus } from './product-feishu.js'
 import { Card, Row } from './product-card.js'
 import { PRODUCT_SCHEDULE_CSS } from './product-schedules.js'
-import { ProactiveReview, PRODUCT_PROACTIVE_CSS } from './product-proactive.js'
+import { PRODUCT_PROACTIVE_CSS } from './product-proactive.js'
+import { PreparationReview, PREPARATION_REVIEW_CSS } from './preparation-review.js'
+import { SourceCenter, SOURCE_CENTER_CSS } from './source-center.js'
+import { DecisionCenter, DECISION_CENTER_CSS } from './decision-center.js'
 import { ProductPresetSettings, PRODUCT_PRESET_CSS } from './product-presets.js'
 import { PRODUCT_CREDENTIAL_CSS } from './product-credentials.js'
 import { ChatSecrets, CHAT_SECRET_CSS } from './chat-secrets.js'
@@ -214,12 +217,9 @@ export function applyProduct(ctx) {
   const inputs = new Map()
   const useMainInput = input => useSyncExternalStore(input.subscribe, input.getSnapshot)
   const workDetails = createWorkDetails({ view, call: productCall, revoke: clearRevokedRead,
+    openSource, openDecision, openWork: target => locateWork(target).catch(reportError),
     report: error => reportError(error), navigate: route => navigate({ ...noObservationState(), route }),
-    async refreshWork(binding) {
-      const epoch = conversationEpoch
-      if (boardFlight) await boardFlight
-      if (epoch === conversationEpoch) await Promise.all([refreshMain(binding), refreshBoard(binding), refreshMembers(binding)])
-    },
+    refreshWork,
     earlier: () => loadEarlierMessages(view.getSnapshot().binding) })
   const monitor = createRuntimeMonitor({ view, epoch: () => conversationEpoch, active: () => !stopped, revoke: clearRevokedRead })
 
@@ -228,6 +228,7 @@ export function applyProduct(ctx) {
     observationDetail: null, observationDetailLoading: false, observationDetailError: null })
 
   function resetConversation() {
+    invalidateEvidence()
     // A -> B -> A must also discard reads started during the first visit to A.
     conversationEpoch++
     organizer.invalidate()
@@ -243,7 +244,8 @@ export function applyProduct(ctx) {
     memberRequest++
     nextMemberPoll = nextMainPoll = nextObservationPoll = nextRoleObservationPoll = 0
     boardFlight = undefined
-    return { ...monitor.reset(), ...noObservationState(), route: 'main', messages: [], works: [], collaborationSummary: null, journalPosition: null, boardItems: null, boardError: '',
+    return { ...monitor.reset(), ...noObservationState(), route: 'main', messages: [], works: [], collaborationSummary: null,
+      collaborationPage: null, journalPosition: null, boardItems: null, boardError: '',
       messageBefore: null, messagesComplete: false, messagesLoading: false, activeTurn: null, mainInput: null, health: null,
       workerMembers: [], roleNavigation: null,
       sources: [], preparations: [], mainEvidence: null, mainEvidenceWorkItemId: null, mainEvidenceLoading: false,
@@ -328,6 +330,7 @@ export function applyProduct(ctx) {
     } : undefined
     return h(WorkBoard, { key: conversationEpoch, position: boardPosition, items: state.boardItems, error: state.boardError,
       details: workDetails, instanceId, scopeKey: workScope(state), call: productCall, onOpenRole: openWorkRole,
+      historyEnabled: true, onHistoryChange: locked => { if (locked) workDetails.close(false) },
       onRevoked: clearRevokedRead, onOpenWork: workDetails.open,
       execute, onOpenMain: shellActions.openMain, onRetry: () => refreshBoard(state.binding),
       renderDetails: item => h(WorkDetailButton, { details: workDetails, item: { ...item, workItemId: item.id } }),
@@ -1159,10 +1162,7 @@ export function applyProduct(ctx) {
       h('p', { className: 'bt-main-work-detail' }, preparation.summary),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': expanded,
         onClick: () => setExpanded(value => !value) }, t(expanded ? 'Hide review' : 'Review')),
-      expanded ? h(ProactiveReview, { runId: preparation.id, instanceId: state.binding.instanceId,
-        call: productCall, remote: Boolean(state.connection?.connected),
-        canStop: !state.connection?.connected || state.connection.capabilities.includes('command'),
-        onStopped: () => { void refreshMain(state.binding) } }) : null)
+      expanded ? h(PreparationPage, { runId: preparation.id, state }) : null)
   }
 
   function MainSourceCard({ source, instanceId, onRefresh, canCommand }) {
@@ -1677,6 +1677,7 @@ export function applyProduct(ctx) {
       try {
         await productCall('client-revoke', { instanceId: binding.instanceId,
           commandId: `revoke-client:${client.id}`, clientId: client.id, reason: 'Revoked from the product settings.' })
+        invalidateEvidence()
         await load()
       } catch (failure) { setError(failure.message) }
       finally { setBusy(false) }
@@ -1860,6 +1861,7 @@ export function applyProduct(ctx) {
       try {
         const value = await productCall('settings-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
           expectedRevision: baseRevision, roles: submitted })
+        invalidateEvidence()
         const editedDuringSave = draftVersion.current !== submittedVersion
         const nextDraft = editedDuringSave ? rebaseRoleDraft(submitted, draftRef.current, value.roles) : clone(value.roles)
         setSnapshot(current => ({ ...current, ...value, providers: current.providers, history: current.history }))
@@ -2112,6 +2114,18 @@ export function applyProduct(ctx) {
         openSettings: state.binding && !state.connection?.connected ? shellActions.openSettings : null }))
   }
 
+  function invalidateEvidence() {
+    if (window.Event) window.dispatchEvent(new window.Event('bt-context-evidence-invalidated'))
+  }
+
+  async function refreshWork(binding) {
+    const epoch = conversationEpoch
+    if (boardFlight) await boardFlight
+    if (stopped || epoch !== conversationEpoch || binding?.instanceId !== view.getSnapshot().binding?.instanceId) return
+    view.set(state => ({ ...state, collaborationSummary: null, workRefresh: (state.workRefresh ?? 0) + 1 }))
+    await Promise.all([refreshMain(binding), refreshBoard(binding), refreshMembers(binding)])
+  }
+
   function workScope(state) {
     return JSON.stringify([state.connectionGeneration, state.binding?.instanceId, state.conversationId, state.binding?.mainId])
   }
@@ -2151,27 +2165,82 @@ export function applyProduct(ctx) {
     reportError(t('This work item is no longer available.'))
   }
 
+  function openCenter(page, target, trigger) {
+    const state = view.getSnapshot()
+    const origin = trigger && { route: state.route, page: state.collaborationPage, card: state.roleTarget,
+      action: trigger.dataset.collabAction, item: trigger.closest('[data-collab-item]')?.dataset.collabItem,
+      detail: workDetails.selection.getSnapshot()?.target, section: workDetails.selection.getSnapshot()?.section }
+    workDetails.close(false)
+    navigate({ ...noObservationState(), route: 'collaboration', collaborationPage: { page, target, origin } })
+  }
+
+  function openSource(target, trigger) { openCenter('sources', target, trigger) }
+  function openDecision(target, trigger) { openCenter('decisions', target, trigger) }
+
+  function backFromCenter(origin) {
+    workDetails.close(false)
+    if (origin.card) return shellActions.openRoleCard(origin.card)
+    navigate({ route: origin.route, collaborationPage: origin.page })
+    const visit = navigationId
+    requestAnimationFrame(() => {
+      if (stopped || visit !== navigationId) return
+      const buttons = [...document.querySelectorAll('[data-collab-action], [data-open-work]')]
+      const button = buttons.find(node => origin.item && node.closest('[data-collab-item]')?.dataset.collabItem === origin.item
+        && node.dataset.collabAction === origin.action) ?? buttons.find(node => origin.detail && node.dataset.openWork === origin.detail.workItemId)
+      const anchor = button ?? document.querySelector('.bt-collab-nav [aria-current], .bt-work-filter, #main-message')
+      if (origin.detail && anchor) workDetails.open(anchor, { ...origin.detail, section: origin.section })
+      else anchor?.focus()
+    })
+  }
+
+  function PreparationPage({ state, runId }) {
+    const remote = Boolean(state.connection?.connected)
+    const canStop = !remote || state.connection.capabilities.includes('command')
+    return h(PreparationReview, { runId, instanceId: state.binding.instanceId, scopeKey: workScope(state),
+      call: productCall, remote, canStop, readOnly: !canStop, onRevoked: clearRevokedRead,
+      onViewWork: target => locateWork(target).catch(reportError), onViewSource: openSource,
+      onChanged: () => refreshWork(state.binding) })
+  }
+
   function CollaborationPage() {
     const state = useView()
-    const [preparation, setPreparation] = useState(null)
     if (!state.binding || !state.conversationId) return h(Header)
     const binding = { ...state.binding, conversationId: state.conversationId }
+    const { page = 'overview', target = {}, origin } = state.collaborationPage ?? {}
+    const common = { binding, scopeKey: workScope(state), call: productCall, onRevoked: clearRevokedRead }
     const open = (target, trigger) => {
       if (target.kind === 'conversation') return selectConversation(target.conversationId)
-      if (target.kind === 'approval') return shellActions.openSettings('operation-policy', { trigger, approvalId: target.approvalId })
-      if (target.kind === 'preparation') return setPreparation(target.runId)
-      if (target.kind === 'question') return showWorkRow(target.workItemId, target.conversationId)
+      if (target.kind === 'preparation') return openCenter('preparations', target, trigger)
+      if (target.kind === 'approval' || target.kind === 'question') {
+        return openDecision({ kind: target.kind, focusId: target.kind + ':' + (target.approvalId ?? target.attentionId) }, trigger)
+      }
       workDetails.open(trigger, { ...target, section: target.kind === 'result' ? 'resultReview' : undefined })
+    }
+    const sections = [['overview', t('Overview')], ['decisions', t('Pending decisions')], ['sources', t('Sources')], ['preparations', t('Preparations')]]
+    let content
+    if (page === 'decisions') {
+      content = h(DecisionCenter, { ...common, state, edits: questionEdits, redact: redactObservationText,
+        position: state.journalPosition,
+        initialKind: target.kind, focusId: target.focusId, onOpen: open, onSettled: async () => {
+          await refreshWork(binding)
+          await workDetails.read()
+        } })
+    } else if (page === 'sources') {
+      content = h('div', { className: 'bt-work-results' }, h(SourceCenter, { ...common, ticketId: target.ticketId,
+        eventId: target.eventId, refreshKey: state.journalPosition, onOpenWork: open,
+        onOpenMain: item => selectConversation(item.conversationId) }))
+    } else if (page === 'preparations') {
+      content = h('div', { className: 'bt-work-results' }, h(PreparationPage, { state, runId: target.runId }))
+    } else {
+      content = h(CollaborationOverview, { ...common, initialScope: 'all', returnSummary: true, refreshKey: state.workRefresh,
+        initialSummary: state.collaborationSummary, position: state.journalPosition, onOpen: open })
     }
     return h(WorkDetailFrame, { details: workDetails, work: true },
       h('section', { className: 'bt-workbench-panel', 'aria-label': t('Collaboration overview') }, h(Header),
-        preparation ? h('div', { className: 'bt-work-results' },
-          h('button', { type: 'button', className: 'bt-soft', onClick: () => setPreparation(null) }, t('Collaboration overview')),
-          h(ProactiveReview, { runId: preparation, instanceId: binding.instanceId, call: productCall,
-            remote: Boolean(state.connection?.connected), canStop: !state.connection?.connected || state.connection.capabilities.includes('command'),
-            onStopped: () => { setPreparation(null); void refreshMain(binding) } }))
-          : h(CollaborationOverview, { binding, scopeKey: workScope(state), initialScope: 'all', call: productCall,
-            initialSummary: state.collaborationSummary, position: state.journalPosition, onOpen: open, onRevoked: clearRevokedRead })))
+        h('nav', { className: 'bt-collab-nav', 'aria-label': t('Collaboration overview') },
+          origin && h('button', { type: 'button', className: 'bt-soft', onClick: () => backFromCenter(origin) }, t('Back')),
+          sections.map(([key, label]) => h('button', { key, type: 'button', className: 'bt-soft', 'data-center': key,
+            'aria-current': page === key ? 'page' : undefined, onClick: () => openCenter(key) }, label))), content))
   }
 
   function WorkPage() {
@@ -2504,7 +2573,7 @@ export function applyProduct(ctx) {
     const panel = panelIds[change.route] ?? null
     if (state.settingsOpen && change.settingsOpen === false) view.set({ ...state, settingsOpen: false, settingsPage: null })
     ctx.layout?.selectPanel?.(panel)
-    view.set(current => ({ ...current, collaborationSummary: null, ...change, restoreMainFocus: !panel }))
+    view.set(current => ({ ...current, collaborationSummary: null, collaborationPage: null, ...change, restoreMainFocus: !panel }))
   }
   const observationView = (item, returnTo = null) => ({ ...noObservationState(), route: 'observe',
     selectedObservation: item ?? null, observationReturn: returnTo, observationGeneration: item?.generation ?? null })
@@ -2766,6 +2835,7 @@ export function applyProduct(ctx) {
     const overview = card.role === 'router' ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null
     return h(RoleConversation, { key: `${card.id}:${card.workBriefId ?? ''}:${state.observationGeneration ?? ''}`, card,
       mainId, onMain: shellActions.openMain, onRevoked: clearRevokedRead, localDetails: !state.connection?.connected,
+      onOpenSource: openSource,
       call: productCall, instanceId: state.binding?.instanceId, conversationId,
       observation: state.observation, overview: foreign ? null : overview, loading: state.observationLoading, error: state.observationError,
       onBrief: item => shellActions.openRoleCard({ ...item, conversationId, mainId, role: 'router', id: 'router',
@@ -2936,7 +3006,11 @@ function redactObservationText(value) {
     .replace(/\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s,;]+/giu, '$1$2[redacted]')
 }
 
-const PRODUCT_CSS = MAIN_HANDOFF_CSS + WORK_DETAIL_CSS + `
+const PRODUCT_CSS = MAIN_HANDOFF_CSS + WORK_DETAIL_CSS + PREPARATION_REVIEW_CSS + SOURCE_CENTER_CSS + DECISION_CENTER_CSS + `
+.bt-collab-nav{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:8px clamp(12px,2vw,32px);border-bottom:1px solid var(--bt-line)}
+.bt-collab-nav .bt-soft{font-weight:500;background:transparent;color:var(--bt-ink-2)}
+.bt-collab-nav .bt-soft:hover{background:var(--bt-hover)}
+.bt-collab-nav [aria-current].bt-soft{color:var(--bt-accent-text);background:color-mix(in srgb,var(--bt-accent-text) 9%,transparent)}
 ${DELEGATION_CSS}
 ${CONVERSATION_FORK_CSS}
 .bt-native-main-input{width:100%}.bt-native-turn-cards{display:flex;flex-direction:column;gap:var(--bt-font-small);width:100%}.bt-native-main-actions{display:flex;align-items:center;gap:8px}
