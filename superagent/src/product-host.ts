@@ -1,5 +1,10 @@
 import { isOrganizationEndpoint, organizationFields, type OrganizationCommand } from './conversation-organization.js'
 import { contextObservationFields, type ContextObservationRequest, type ContextObservationEvidenceRequest } from './context-observations.js'
+import { contextEvidenceChainFields, type ContextEvidenceChainRequest } from './context-evidence-chain.js'
+import { dispatchPreparationReview, preparationReviewFields } from './preparation-review.js'
+import { dispatchResultPreview, resultPreviewFields } from './result-preview.js'
+import type { SourceCenterChannels } from './source-center-access.js'
+import type { SourceCenterRequest } from './source-center.js'
 import { workerObservationFields, type WorkerObservationRequest } from './worker-observation.js'
 import { searchConversations, type ConversationSearchQuery } from './conversation-search.js'
 import type { WorkBoardRequest } from './work-board.js'
@@ -186,6 +191,17 @@ const answerTarget = [...questionTarget, 'commandId', 'expectedGeneration', 'exp
 const workAddress = ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId']
 const workBoardFields: Record<string, readonly string[]> = {
   ...workControlFields,
+  ...preparationReviewFields,
+  ...resultPreviewFields,
+  'context-evidence-chain': contextEvidenceChainFields,
+  'decision-center': ['instanceId', 'kind', 'after', 'limit', 'focusId'],
+  'source-center': ['instanceId', 'sourceInstanceId', 'ticketId', 'eventId', 'after', 'limit'],
+  'return-summary': ['instanceId', 'conversationId', 'scope', 'filter', 'timeZone', 'snapshot', 'after', 'limit'],
+  'activity-cursor': ['instanceId', 'conversationId', 'scope', 'snapshot', 'commandId', 'receipts'],
+  'work-history': ['instanceId', 'items', 'at'],
+  'work-review': [...workAddress, 'directionVersion', 'reportId', 'resultVersion', 'commandId'],
+  'work-adjustment': [...workAddress, 'directionVersion', 'reportId', 'resultVersion', 'commandId', 'route', 'request', 'referenceIds'],
+  'work-adjustment-receipt': [...workAddress, 'commandId'],
   'delivery-review': [...workAddress, 'after', 'limit'],
   'delivery-review-check': [...workAddress, 'commandId', 'deliveryId', 'sequence', 'attemptKey', 'expectedDirectionVersion'],
   'work-question-read': questionTarget,
@@ -1897,36 +1913,86 @@ export async function createProductHost(context: Context, config: ProductHostCon
           return endpoint === 'delivery-review' ? readDeliveryReview(options, payload as unknown as DeliveryReviewRequest)
             : checkDeliveryReceipt(options, payload as unknown as DeliveryReviewCommand)
         }
+        if (Object.hasOwn(preparationReviewFields, endpoint)) {
+          return dispatchPreparationReview(endpoint, payload, { instanceId, actorId, storage, proactive, sourceOwner,
+            workRouter: workRouter!, sessions, prices: config.usagePrices, client,
+            commands: {
+              approve: (sourceId, command, ownerId, guard) => sourceOwner(sourceId)!.approveProactiveRun(command, ownerId, guard),
+              stop: (sourceId, command, guard) => sourceOwner(sourceId)!.stopProactiveRun(command, guard),
+            } })
+        }
+        if (endpoint === 'result-preview') {
+          return dispatchResultPreview(endpoint, payload, { instanceId, storage, client, access: engine!.resultAccess(client?.id),
+            readAsset: async (reference, options, signal) => {
+              assertReferenceShape(reference)
+              const owner = environments.find(environment => environment.config.id === reference.environmentId)
+              if (!owner) throw new CoreError('ENVIRONMENT_DENIED', 'This artifact belongs to an unavailable work directory.')
+              const bound = await owner.prepare({ instanceId, actorId })
+              if (!bound.readProductAsset) throw new CoreError('ENVIRONMENT_UNSUPPORTED', 'This Environment cannot download the reported artifact.')
+              return bound.readProductAsset(reference, options, signal)
+            } })
+        }
+        if (endpoint === 'work-review') {
+          return engine!.confirmResult(payload as unknown as Parameters<Engine['confirmResult']>[0], client?.id)
+        }
+        if (endpoint === 'work-adjustment' || endpoint === 'work-adjustment-receipt') {
+          return engine!.adjustResult(payload as unknown as Parameters<Engine['adjustResult']>[0], endpoint === 'work-adjustment', client?.id)
+        }
         if (endpoint === 'work-detail') {
           if (client && (client.revokedAt !== undefined || !client.grants.some(grant => grant.instanceId === instanceId
             && grant.capabilities.includes('read')))) throw new CoreError('INSTANCE_NOT_AUTHORIZED', 'This client cannot read work details.')
           return engine!.getMainWorkDetail(payload as unknown as Parameters<Engine['getMainWorkDetail']>[0], client?.id)
         }
         if (endpoint === 'runtime-health') return runtimeHealth!.read(payload as unknown as HealthRequest, client?.id)
-        if (endpoint === 'collaboration-summary') {
+        if (endpoint === 'return-summary') {
+          // Local windows can open the overview before any gateway event subscriber exists.
+          if (payload.snapshot === undefined) await clients.reconcile(engine!)
+          return engine!.returnSummary(payload as unknown as Parameters<Engine['returnSummary']>[0], client?.id)
+        }
+        if (endpoint === 'activity-cursor') {
+          return engine!.activityCursor(payload as unknown as Parameters<Engine['activityCursor']>[0], client?.id)
+        }
+        if (endpoint === 'work-history') {
+          return engine!.workHistory(payload as unknown as Parameters<Engine['workHistory']>[0], client?.id)
+        }
+        if (endpoint === 'collaboration-summary' || endpoint === 'decision-center') {
           const local = client ? undefined : await operations.dispatch('operation-approval-list', { instanceId }) as {
             approvals: Parameters<Engine['collaborationSummary']>[2] }
+          if (endpoint === 'decision-center') {
+            return engine!.decisionCenter(payload as unknown as Parameters<Engine['decisionCenter']>[0], client, local?.approvals)
+          }
           return engine!.collaborationSummary(payload as unknown as Parameters<Engine['collaborationSummary']>[0], client?.id,
             local?.approvals)
         }
         if (endpoint === 'work-timeline') {
           return engine!.workTimeline(payload as unknown as Parameters<Engine['workTimeline']>[0], client?.id)
         }
-        if (endpoint === 'work-board') {
-          const page = payload.scope === undefined
-            ? await engine!.listMainWork({ instanceId,
-              ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
-              ...(payload.after === undefined ? {} : { after: payload.after as string }),
-              ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
-            : await engine!.workBoard(payload as unknown as WorkBoardRequest, client?.id)
-          if (page.items.some(item => item.question) && !client?.id.startsWith('phone:')) {
-            await storage.transaction(instanceId, tx => projectQuestionAccess(tx, page.items.map(item => item.question), actorId, client))
+        if (endpoint === 'source-center' || endpoint === 'router-observation' || endpoint === 'work-board') {
+          const channels: SourceCenterChannels = {
+            connectors, vault: resourceManager && records ? new ProductCredentialVault(records) : undefined,
+            github: githubRuntime && config.github ? { binding: githubRuntime.sourceBinding, owner: config.github.owner,
+              repo: config.github.repo, trusted: Boolean(config.github.transport), available: () => !githubSelectionActive } : undefined,
+            feishu: feishuRuntime && config.feishu ? { binding: feishuRuntime.sourceBinding, appId: config.feishu.api.appId,
+              tenantKey: config.feishu.tenantKey, legacy: Boolean(config.feishu.api.appSecret),
+              available: () => !feishuSelectionActive && !feishuLegacyConflict } : undefined,
+            authorizeIm: imMain ? (tx, threadId, objectId) => imMain!.authorizedIn(tx, threadId, objectId) : undefined,
           }
-          return page
+          if (endpoint === 'work-board') {
+            const page = payload.scope === undefined
+              ? await engine!.listMainWork({ instanceId,
+                ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
+                ...(payload.after === undefined ? {} : { after: payload.after as string }),
+                ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
+              : await engine!.workBoard(payload as unknown as WorkBoardRequest, client?.id, channels)
+            if (page.items.some(item => item.question) && !client?.id.startsWith('phone:')) {
+              await storage.transaction(instanceId, tx => projectQuestionAccess(tx, page.items.map(item => item.question), actorId, client))
+            }
+            return page
+          }
+          if (endpoint === 'source-center') return engine!.sourceCenter(payload as unknown as SourceCenterRequest, channels, client?.id)
+          return engine!.observeRouter({ instanceId, conversationId: (payload.conversationId ?? 'main') as string,
+            ...(payload.workBriefId === undefined ? {} : { workBriefId: payload.workBriefId as string }) }, client?.id, channels)
         }
-        if (endpoint === 'router-observation') return engine!.observeRouter({ instanceId,
-          conversationId: (payload.conversationId ?? 'main') as string,
-          ...(payload.workBriefId === undefined ? {} : { workBriefId: payload.workBriefId as string }) }, client?.id)
         if (endpoint === 'worker-observation') return engine!.observeWorker(payload as unknown as WorkerObservationRequest, client?.id)
         if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, client?.id)
@@ -2053,6 +2119,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
         if (endpoint === 'observe-context') return engine!.observeContext(payload as unknown as ContextObservationRequest, Boolean(client))
         if (endpoint === 'observe-context-evidence') return engine!.observeContextEvidence(payload as unknown as ContextObservationEvidenceRequest, Boolean(client))
+        if (endpoint === 'context-evidence-chain') return engine!.observeContextEvidenceChain(payload as unknown as ContextEvidenceChainRequest, Boolean(client))
         if (endpoint === 'observe-list') return engine!.getWorkObservations({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           ...(payload.after === undefined ? {} : { after: payload.after as string }),

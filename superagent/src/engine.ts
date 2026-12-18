@@ -14,7 +14,7 @@ import { capabilityLocations, validateHostCapabilities, validateRequiredCapabili
 import type { AsyncTx, Storage } from './storage.js'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { Effects, type EffectsOptions } from './effects.js'
-import { Execution, type Assignment } from './execution.js'
+import { Execution, type Assignment, type StopState } from './execution.js'
 import { handoffDirectoryIn, handoffPairingIn, isEnvironmentHandoffActive, loadEnvironmentHandoff, sameHandoffLocation,
   visibleEnvironmentHandoff, withHandoffOwners } from './environment-handoff.js'
 import type { EnvironmentHandoffCommand, EnvironmentHandoffRevalidation, EnvironmentHandoffView, HandoffBlocker } from './environment-handoff.js'
@@ -77,10 +77,13 @@ import { conversationView, navigationScope, needsTitleUpgrade, renameConversatio
 import { forkConversation, visibleFork, type ForkConversation } from './conversation-fork.js'
 import { MainConversation, mainPrefix, pendingMainConversationId, type MainActiveCommand, type MainAddress, type MainBinding, type MainInputAddress, type MainSend, type MainSessionLink } from './main-conversation.js'
 import { mainWorkDetail } from './main-work-detail.js'
-import { dispatchWorkControl } from './work-control.js'
+import { currentSupervisionProposalIn } from './supervision-diagnostics.js'
+import { dispatchWorkControl, supervisionWorkAvailableIn } from './work-control.js'
 import { workDirectionIn, type WorkDirectionCommand, type WorkDirectionRequest } from './work-direction.js'
 import { assertWorkMigration, migrationOperationsIn, readWorkMigration, type MainMigrationCommand } from './work-migration.js'
-import { readResultReview } from './result-review.js'
+import { confirmResultIn, personalReviews, type ConfirmResultRequest } from './result-review.js'
+import { adjustmentOrigin, adjustmentReceipt, prepareAdjustment, recordAdjustment, reviewWithAdjustments,
+  type AdjustmentLookup, type AdjustmentRequest } from './result-adjustment.js'
 import { assertExpectedPairingIn, WorkDelegation, type MainEvidenceCard, type MainWorkCard, type MainWorkControl,
   type MainWorkHandoffProjection, type MainWorkBrief, type MainWorkItem } from './work-delegation.js'
 import { WorkObservations } from './work-observations.js'
@@ -88,7 +91,14 @@ import { roleNavigation } from './role-navigation.js'
 import { routerObservation } from './router-observation.js'
 import { readWorkerObservation, type WorkerObservationRequest } from './worker-observation.js'
 import { readCollaborationOverview, type CollaborationOverviewOptions, type CollaborationOverviewRequest } from './collaboration-overview.js'
-import { readWorkTimeline, type WorkTimelineRequest } from './work-timeline.js'
+import { readWorkTimeline, resolveTimelineAddress, type WorkTimelineRequest } from './work-timeline.js'
+import { readWorkHistory, type WorkHistoryRequest } from './work-history.js'
+import { readReturnSummary, markReturnSummaryRead, type ReturnSummaryRequest, type ActivityCursorRequest } from './return-summary.js'
+import { readDecisionCenter, type DecisionCenterOptions, type DecisionCenterRequest } from './decision-center.js'
+import { readSourceCenter, type SourceCenterRequest } from './source-center.js'
+import { createSourceCenterAccess, type SourceCenterChannels } from './source-center-access.js'
+import { preparationReviewNotices, type PreparationReviewGuard } from './preparation-review.js'
+import { readContextEvidenceChain, type ContextEvidenceChainRequest } from './context-evidence-chain.js'
 import { readWorkBoard, type WorkBoardRequest } from './work-board.js'
 import { MainSourceHandoffs, type MainSourceDeliveryPage, type MainSourceDeliveryView, type MainSourceHandoff, type MainSourceView } from './main-source.js'
 import { ProductSchedules, authorizedScheduleEvent, scheduledOccurrenceKey, type ScheduleFamily,
@@ -2985,7 +2995,8 @@ export class Engine {
     return this.mainFor(request).inputReceipt(request, authorize)
   }
 
-  private dispatchMainMessage(request: MainSend, authorize: ((tx: AsyncTx) => Promise<void>) | undefined, queued: boolean) {
+  private dispatchMainMessage(request: MainSend, authorize: ((tx: AsyncTx) => Promise<void>) | undefined, queued: boolean,
+    record?: Parameters<MainConversation['queue']>[2]) {
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
@@ -3004,7 +3015,7 @@ export class Engine {
     }
     const main = this.mainFor(request)
     const accepted = { ...request, ...(target === undefined ? {} : { target }) }
-    return queued ? main.queue(accepted, authorize) : main.send(accepted, authorize)
+    return queued ? main.queue(accepted, authorize, record) : main.send(accepted, authorize)
   }
   stopMainTurn(request: MainAddress & { commandId: string; messageId: string }, authorize?: (tx: AsyncTx) => Promise<void>) {
     return this.mainFor(request).stop(request, authorize)
@@ -3075,6 +3086,52 @@ export class Engine {
     return this.storage.transaction(this.instanceId, readIn)
   }
 
+  resultAccess(clientId?: string) {
+    return { remote: clientId !== undefined, canReadTicket: (trigger: Work['trigger']) => this.canReadTicket(trigger),
+      deliveries: this.deliveries, personal: personalReviews(this.source.sourceInstanceId, this.source.actorId) }
+  }
+
+  async confirmResult(request: ConfirmResultRequest, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    return commandTransaction(this.storage, this.instanceId, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      await navigationScope(tx, this.source.actorId, clientId, true)
+      const { binding } = await this.conversationIndexIn(tx, request.conversationId)
+      if (binding.mainId !== request.mainId) throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
+      return confirmResultIn(tx, request, this.resultAccess(clientId))
+    })
+  }
+
+  async adjustResult(request: AdjustmentLookup | AdjustmentRequest, submit: boolean, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    const access = this.resultAccess(clientId)
+    const authorize = async (tx: AsyncTx, write = false) => {
+      if (write) await this.assertHostAdmissionIn(tx)
+      await navigationScope(tx, this.source.actorId, clientId, write)
+      const { binding } = await this.conversationIndexIn(tx, request.conversationId)
+      if (binding.mainId !== request.mainId) throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
+      await this.assertTicketReadableIn(tx, request.ticketId)
+    }
+    const lookup = () => this.storage.transaction(this.instanceId, async tx => {
+      await authorize(tx)
+      return adjustmentReceipt(tx, request, access)
+    })
+    const prior = await lookup()
+    if (!submit || prior.status === 'accepted') return prior
+    if (!('route' in request)) throw new CoreError('INVALID_INPUT', 'Choose where to send the adjustment.')
+    const prepared = await this.storage.transaction(this.instanceId, async tx => {
+      await authorize(tx, true)
+      return prepareAdjustment(tx, request, access)
+    })
+    const record = async (tx: AsyncTx, messageId: string, sequence: number) => {
+      await authorize(tx, true)
+      await recordAdjustment(tx, prepared, request, access, messageId, sequence)
+    }
+    if (request.route === 'direction') await this.mainFor(request).directWork(prepared.direction, record)
+    else await this.dispatchMainMessage(prepared.input, undefined, true, record)
+    return lookup()
+  }
+
   private migrationAccess(clientId?: string) {
     return { environments: this.environments, actorId: this.source.actorId, sourceInstanceId: this.source.sourceInstanceId,
       clientId, jobs: this.jobs, subagents: this.subagents, previews: this.previews, effects: this.effects,
@@ -3099,13 +3156,13 @@ export class Engine {
       const current = await authorize(tx)
       if (current.mainId !== binding.mainId) throw new CoreError('NOT_FOUND', 'The Main conversation is unavailable.')
       const detail = await mainWorkDetail(tx, request, current, card, briefGoal, clientId !== undefined)
-      const remote = clientId !== undefined
       if (detail.ticketId) await this.assertTicketReadableIn(tx, detail.ticketId)
       const migration = request.migration === true ? await readWorkMigration(tx, card.control,
         { ...this.migrationAccess(clientId), migrationCommandId: request.migrationCommandId }) : undefined
-      const resultReview = request.resultReview === true ? await readResultReview(tx, detail, {
-        remote, canReadTicket: trigger => this.canReadTicket(trigger), deliveries: this.deliveries }) : undefined
-      return { ...detail, ...(migration ? { migration } : {}), ...(resultReview ? { resultReview } : {}),
+      const access = this.resultAccess(clientId)
+      const resultReview = request.resultReview === true ? await reviewWithAdjustments(tx, detail, access) : undefined
+      const origin = await adjustmentOrigin(tx, detail, access)
+      return { ...detail, ...(origin ? { adjustmentOrigin: origin } : {}), ...(migration ? { migration } : {}), ...(resultReview ? { resultReview } : {}),
         ...(request.directionHistory === true
           ? { directionHistory: await workDirectionIn(tx, detail, request, this.source, clientId) } : {}) }
     }
@@ -3229,12 +3286,13 @@ export class Engine {
     return { storage: this.storage, actorId: this.source.actorId,
       sourceInstanceId: this.source.sourceInstanceId, deliveries: this.deliveries, clientId,
       canAnswer: !clientId?.startsWith('phone:'), conversationIn: (tx, id) => this.conversationIndexIn(tx, id),
-      canReadTicket: trigger => this.canReadTicket(trigger) }
+      canReadTicket: trigger => this.canReadTicket(trigger), personal: personalReviews(this.source.sourceInstanceId, this.source.actorId) }
   }
 
-  async workBoard(request: WorkBoardRequest, clientId?: string) {
+  async workBoard(request: WorkBoardRequest, clientId?: string, channels: SourceCenterChannels = {}) {
     this.checkNavigation(request.instanceId)
-    return readWorkBoard(request, this.workBoardOptions(clientId))
+    const options = { ...this.workBoardOptions(clientId), sourceAccess: this.sourceCenterOptions(channels, clientId) }
+    return readWorkBoard(request, options)
   }
 
   async workTimeline(request: WorkTimelineRequest, clientId?: string) {
@@ -3242,10 +3300,43 @@ export class Engine {
     return readWorkTimeline(request, this.workBoardOptions(clientId))
   }
 
+  async workHistory(request: WorkHistoryRequest, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    return readWorkHistory(request, this.workBoardOptions(clientId))
+  }
+
+  async returnSummary(request: ReturnSummaryRequest, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    return readReturnSummary(request, this.workBoardOptions(clientId))
+  }
+
+  async activityCursor(request: ActivityCursorRequest, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    return markReturnSummaryRead(request, this.workBoardOptions(clientId))
+  }
+
+  async decisionCenter(request: DecisionCenterRequest, client?: ClientIdentity, approvals?: DecisionCenterOptions['approvals']) {
+    this.checkNavigation(request.instanceId)
+    const proposals = client ? undefined : await this.getMainSupervisorProposals({ instanceId: request.instanceId })
+    return readDecisionCenter(request, { ...this.workBoardOptions(client?.id), client, approvals, proposals })
+  }
+
+  private sourceCenterOptions(channels: SourceCenterChannels, clientId?: string) {
+    return createSourceCenterAccess({ storage: this.storage, source: this.source, clientId, deliveries: this.deliveries,
+      conversationIn: (tx, id) => this.conversationIndexIn(tx, id), canReadTicket: trigger => this.canReadTicket(trigger) }, channels)
+  }
+
+  async sourceCenter(request: SourceCenterRequest, channels: SourceCenterChannels, clientId?: string) {
+    this.checkNavigation(request.instanceId)
+    return readSourceCenter(request, this.sourceCenterOptions(channels, clientId))
+  }
+
   async collaborationSummary(request: CollaborationOverviewRequest, clientId?: string,
     approvals?: CollaborationOverviewOptions['approvals']) {
     this.checkNavigation(request.instanceId)
-    const preparations = this.proactive && request.scope === 'all' && !clientId ? await this.proactive.recentNotices() : []
+    const proactive = this.proactiveOptions
+    const preparations = proactive && request.scope === 'all' && !clientId
+      ? await this.storage.transaction(this.instanceId, tx => preparationReviewNotices(tx, { actorId: this.source.actorId, proactive })) : []
     return readCollaborationOverview(request, { ...this.workBoardOptions(clientId), preparations,
       ...(!clientId && approvals ? { approvals } : {}) })
   }
@@ -3263,10 +3354,11 @@ export class Engine {
     })
   }
 
-  async observeRouter(request: MainAddress & { workBriefId?: string }, clientId?: string) {
+  async observeRouter(request: MainAddress & { workBriefId?: string }, clientId?: string, channels?: SourceCenterChannels) {
     return this.storage.transaction(this.instanceId, async tx => {
       const binding = await this.roleBindingIn(tx, request, clientId)
-      return routerObservation(tx, binding, trigger => this.canReadTicket(trigger), request.workBriefId)
+      return routerObservation(tx, binding, trigger => this.canReadTicket(trigger), request.workBriefId, this.source,
+        channels && this.sourceCenterOptions(channels, clientId))
     })
   }
 
@@ -3501,6 +3593,12 @@ export class Engine {
   async observeContextEvidence(request: ContextObservationEvidenceRequest, remote = false) {
     const access = await this.observationAccess(request, remote)
     return this.workObservations!.contextEvidence(request, access)
+  }
+
+  async observeContextEvidenceChain(request: ContextEvidenceChainRequest, remote = false) {
+    const access = await this.observationAccess(request, remote)
+    return readContextEvidenceChain(request, { storage: this.storage, observations: this.workObservations!, access,
+      originalInput: (mainId, messageId, sequence) => this.mainFor(request).originalInput(mainId, messageId, sequence) })
   }
 
   async getWorkObservations(request: MainAddress & { limit?: number; after?: string; query?: string }) {
@@ -4050,16 +4148,16 @@ export class Engine {
     return this.proactive.readArtifact(runId, path, offset, maxBytes)
   }
 
-  async approveProactiveRun(command: import('./proactive-actions.js').ProactiveApproval, ownerId: string) {
+  async approveProactiveRun(command: import('./proactive-actions.js').ProactiveApproval, ownerId: string, guard?: PreparationReviewGuard) {
     await this.assertHostAdmission()
     if (!this.proactive) throw new CoreError('UNAVAILABLE', 'Proactive work is unavailable.')
-    return this.proactive.approve(command, ownerId)
+    return this.proactive.approve(command, ownerId, guard)
   }
 
-  async stopProactiveRun(command: { commandId: string; runId: string; reason: string }): Promise<ProactiveRun> {
+  async stopProactiveRun(command: { commandId: string; runId: string; reason: string }, guard?: PreparationReviewGuard): Promise<ProactiveRun> {
     if (!this.proactive) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Configure a proactive root directory before stopping runs.')
     if (!this.source.allowedActorIds.includes(this.source.actorId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This actor cannot stop a preparation.')
-    return this.proactive.stop(command)
+    return this.proactive.stop(command, guard)
   }
 
   async assertProactiveRunCurrent(candidate: ProactiveCandidate, revision: number, runId: string) {
@@ -4278,19 +4376,77 @@ export class Engine {
     if (!command || Object.keys(command).some(key => !['instanceId', 'commandId', 'proposalId', 'decision', 'fingerprint', 'reason'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A supervision decision needs its proposal, fingerprint and choice.')
     }
-    this.requireProductScheduleActor()
     if (command.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The proposal belongs to another Instance.')
-    identifier(command.commandId, 'commandId'); identifier(command.proposalId, 'proposalId')
-    const proposal = await this.createSupervisor().getProposal(command.proposalId)
-    if (!proposal || proposal.instanceId !== this.instanceId) throw new CoreError('PROPOSAL_NOT_FOUND', 'The proposal does not exist.')
-    if (proposal.fingerprint !== command.fingerprint) throw new CoreError('PROPOSAL_STALE', 'The proposal evidence changed; reload the current proposal.')
-    if (!proposal.evidence.snapshot.assignmentId || !proposal.evidence.snapshot.generation
-      || !Number.isSafeInteger(proposal.evidence.snapshot.directionVersion) || proposal.evidence.snapshot.stage !== 'running') {
-      throw new CoreError('PROPOSAL_STALE', 'A supervision decision requires a current running Assignment and Ticket version.')
+    const { commandId, proposalId, fingerprint, decision, reason } = command
+    identifier(commandId, 'commandId'); identifier(proposalId, 'proposalId')
+    const { actorId, sourceInstanceId } = this.source
+    const decisionKey = JSON.stringify(['supervisor-decision', commandId])
+    const proposalKey = JSON.stringify(['supervisor-proposal', proposalId])
+    const stale = () => new CoreError('PROPOSAL_STALE', 'The work or proposal evidence changed. Review the current proposal.')
+    const unavailable = () => new CoreError('NOT_FOUND', 'This proposal does not belong to an established Main work card.')
+
+    const admitIn = async (tx: AsyncTx) => {
+      this.requireProductScheduleActor()
+      const prior = await tx.get<{ proposalId: string; proposal: SupervisorProposal }>('work-command', decisionKey)
+      if (prior) {
+        // Supervisor validates the original choice and reason. Its own action may already have stopped or redirected the Ticket.
+        if (prior.proposalId !== proposalId) return
+        const saved = prior.proposal
+        if (saved.instanceId !== this.instanceId || saved.decidedBy !== actorId || saved.id !== proposalId || saved.decisionCommandId !== commandId) {
+          throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This decision receipt belongs to another actor or proposal.')
+        }
+        if (saved.fingerprint !== fingerprint) throw stale()
+        return this.assertTicketReadableIn(tx, saved.ticketId)
+      }
+      const proposal = await tx.get<SupervisorProposal>('supervisor-proposal', proposalKey)
+      if (!proposal || proposal.id !== proposalId || proposal.instanceId !== this.instanceId) {
+        throw new CoreError('PROPOSAL_NOT_FOUND', 'The proposal does not exist.')
+      }
+      if (proposal.fingerprint !== fingerprint) throw stale()
+      if (proposal.status !== 'proposed') return
+      await this.assertHostAdmissionIn(tx)
+      if (!this.execution) throw new CoreError('WORKER_NOT_ENABLED', 'Work controls require a configured native runtime.')
+      const grant = await sourceHumanGrant(tx, this.source, sourceInstanceId)
+      if (!grant.allowedRequesterIds.includes(actorId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This actor cannot decide supervision proposals.')
+
+      const { ticketId } = proposal
+      const link = await tx.get<{ workBriefId: string; workItemId?: string }>('work-ticket', ticketId)
+      if (!link?.workBriefId) throw unavailable()
+      const { workBriefId, workItemId = workBriefId } = link
+      const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
+      const origin = brief?.mainSessionId ? await tx.get<MainSessionLink>('main-session-link', brief.mainSessionId) : undefined
+      const conversationId = origin?.conversationId ?? 'main'
+      const { binding, index } = await this.conversationIndexIn(tx, conversationId)
+      const scope = await navigationScope(tx, actorId)
+      if (!(await activeConversations(tx, scope, [index])).length) throw unavailable()
+      const { work, receipt } = await resolveTimelineAddress(tx, { conversationId, mainId: binding.mainId,
+        workBriefId, workItemId, ticketId }, this.workBoardOptions())
+      if (!work.ticket || !work.trigger || receipt?.status !== 'accepted') throw unavailable()
+
+      const assignment = await tx.get<Assignment>('assignment', ticketId)
+      const head = await tx.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticketId]))
+      const stop = head?.stopId ? await tx.get<StopState>('stop-state', head.stopId) : undefined
+      if (head && (!stop || stop.id !== head.stopId || stop.instanceId !== this.instanceId || stop.ticketId !== ticketId
+        || stop.resumedAt === undefined)) throw stale()
+      if (this.processingPaused || (await tx.get<ProcessingState>('processing-state', this.processingKey()))?.paused
+        || await isExecutionPaused(tx, { ticketId, workBriefId, workItemId }) || await operationBlockedIn(tx, ticketId)
+        || !assignment?.sessionId || !Number.isSafeInteger(proposal.evidence?.snapshot?.directionVersion)
+        || !await currentSupervisionProposalIn(tx, proposal, work.ticket, assignment)
+        || !await supervisionWorkAvailableIn(tx, assignment, actorId)) throw stale()
+      await assertExpectedPairingIn(tx, this.workspaces, work.trigger, assignment)
     }
-    await this.mainSupervisorTicket(proposal.ticketId)
-    return this.createSupervisor().decide({ commandId: command.commandId, proposalId: command.proposalId,
-      decision: command.decision, ...(command.reason === undefined ? {} : { reason: command.reason }) })
+
+    // Keep admission under the same Instance lock as the native claim, including a reconnect after an uncertain commit.
+    const guard = (storage: Storage): Storage => ({
+      transaction: (instanceId, operation) => storage.transaction(instanceId, async tx => {
+        await admitIn(tx)
+        return operation(tx)
+      }),
+      reconnect: async () => guard(await storage.reconnect()),
+      close: () => storage.close(),
+    })
+    const supervisor = new Supervisor({ engine: this, storage: guard(this.storage), instanceId: this.instanceId, actorId })
+    return supervisor.decide({ commandId, proposalId, decision, ...(reason === undefined ? {} : { reason }) })
   }
 
   async getWorkCheckpoints(ticketId: string, options: { limit?: number; cursor?: string } = {}): ReturnType<typeof readWorkCheckpoints> {
