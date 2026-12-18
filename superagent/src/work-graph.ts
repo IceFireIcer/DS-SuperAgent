@@ -6,12 +6,12 @@ import type { Assignment, ReadyReport } from './execution.js'
 import { navigationScope } from './main-navigation.js'
 import type { Work } from './model.js'
 import { memoryMainIn } from './project-index.js'
+import { readSourceWorkIndex, type SourceCenterAccess } from './source-center.js'
 import type { SourceProjection } from './source-events.js'
 import type { AsyncTx } from './storage.js'
 import { boardTicket } from './work-board-facts.js'
 import { changedTarget, checkpointBasis, latestWorkCheckpoint, type WorkCheckpoint } from './work-checkpoints.js'
 import type { MainWorkBrief, MainWorkNotification, MainWorkSplit, MainWorkUpdate } from './work-delegation.js'
-import type { ThreadSubscription } from './work-inputs.js'
 import { observationId } from './work-observations.js'
 
 interface BoardRow {
@@ -31,29 +31,8 @@ interface GraphAccess {
   actorId: string
   sourceInstanceId: string
   clientId?: string | undefined
+  sourceAccess?: SourceCenterAccess
   canReadTicket(trigger: Work['trigger']): boolean
-}
-
-async function directThreads(tx: AsyncTx, ticketId: string, trigger: Work['trigger']) {
-  const prefix = `${JSON.stringify(['ticket-thread-subscription', ticketId])}:`
-  const threads = new Set<string>()
-  let after = prefix
-  do {
-    const page = await tx.scan<ThreadSubscription>('ticket-thread-subscription', { after, limit: 100 })
-    for (const { id, value } of page.items) {
-      if (!id.startsWith(prefix)) return [...threads]
-      if (!value.id || value.ticketId !== ticketId || value.instanceId !== tx.instanceId || value.mode !== 'worker') continue
-      if (value.sourceInstanceId !== trigger.source.sourceInstanceId && (value.sourceInstanceId !== trigger.deliveryOrigin?.source.sourceInstanceId
-        || value.threadId !== trigger.deliveryOrigin?.threadId)) continue
-      const live = await tx.get<ThreadSubscription>('thread-subscription', value.id)
-      if (live?.id === value.id && live.ticketId === ticketId && live.instanceId === tx.instanceId && live.mode === 'worker'
-        && live.sourceInstanceId === value.sourceInstanceId && live.threadId && live.threadId === value.threadId) {
-        threads.add(redactObservationText(live.threadId))
-      }
-    }
-    after = page.cursor ?? ''
-  } while (after.startsWith(prefix))
-  return [...threads]
 }
 
 async function currentResult(tx: AsyncTx, row: BoardRow, ticket: Work['ticket'], assignment: Assignment) {
@@ -115,9 +94,8 @@ async function ticketFacts(tx: AsyncTx, row: BoardRow, access: GraphAccess) {
   const result = assignment && await currentResult(tx, row, work.ticket, assignment)
   const worker = assignment && { id: assignment.id, generation, state: assignment.state,
     observationId: observationId({ version: 1, role: 'worker', workBriefId, workItemId: id, ticketId }) }
-  const subscriptions = await directThreads(tx, ticketId, work.trigger)
-  const facts = { worker, subscriptions, result }
-  if (access.clientId !== undefined || !work.ticket.mandateId) return { row, facts }
+  const facts = { worker, result }
+  if (access.clientId !== undefined || !work.ticket.mandateId) return { row, facts, acceptedTicketId: ticketId }
   const saved = await latestWorkCheckpoint(tx, ticketId)
   const basis = await checkpointBasis(tx, ticketId)
   const checkpoint = basis && saved && !saved.invalidatedBy && !saved.requiresReplan && !changedTarget(saved, basis)
@@ -125,7 +103,7 @@ async function ticketFacts(tx: AsyncTx, row: BoardRow, access: GraphAccess) {
     && (!saved.assignmentId || saved.assignmentId === assignment?.id && saved.generation === generation) ? saved : undefined
   const available = !!result && row.status === 'reported' && (!saved || !!checkpoint)
     && await targetCurrent(tx, ticketId, work.trigger, checkpoint)
-  return { row, facts, checkpoint, targetVersion: basis?.targetVersion, available }
+  return { row, facts, acceptedTicketId: ticketId, checkpoint, targetVersion: basis?.targetVersion, available }
 }
 
 type TicketFacts = NonNullable<Awaited<ReturnType<typeof ticketFacts>>>
@@ -213,9 +191,17 @@ export async function readWorkGraph(tx: AsyncTx, items: readonly BoardRow[], acc
   }
   const ids = new Map(rows.map(({ branch }) => [branch.workItemId, branch.workBriefId]))
   const unresolved = await unresolvedOperations(tx, visible)
-  const branches = rows.map(({ branch, ticket, split, brief }) => ({ ...branch,
-    ...(!split || split.itemIds.every(id => ids.get(id) === brief.id) ? { briefTitle: redactObservationText(brief.goal ?? '').slice(0, 160) } : {}),
-    ...ticket?.facts, dependencies: ticket ? prerequisites(ticket, visible, unresolved) : [] }))
+  const reader = access.sourceAccess
+  const accepted = [...visible.values()].flatMap(ticket => ticket.acceptedTicketId ? [ticket.acceptedTicketId] : [])
+  const sources = reader && reader.actorId === access.actorId && reader.sourceInstanceId === access.sourceInstanceId
+    && reader.clientId === access.clientId ? await readSourceWorkIndex(tx, accepted, reader) : undefined
+  const branches = rows.map(({ branch, ticket, split, brief }) => {
+    const source = branch.ticketId ? sources?.get(branch.ticketId) : undefined
+    const subscriptions = source?.subscriptions.filter(stream => stream.mode === 'worker').map(stream => redactObservationText(stream.threadId)) ?? []
+    return { ...branch,
+      ...(!split || split.itemIds.every(id => ids.get(id) === brief.id) ? { briefTitle: redactObservationText(brief.goal ?? '').slice(0, 160) } : {}),
+      ...ticket?.facts, ...source, subscriptions, dependencies: ticket ? prerequisites(ticket, visible, unresolved) : [] }
+  })
   if (access.clientId !== undefined) await navigationScope(tx, access.actorId, access.clientId)
   return { instanceId: tx.instanceId, dependenciesAvailable: access.clientId === undefined, branches }
 }

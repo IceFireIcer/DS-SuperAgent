@@ -74,6 +74,20 @@ function Dependency({ link, source, item, actions }) {
     link.requiredReportId ? h('small', null, t('Required report · {id}', { id: link.requiredReportId })) : null)
 }
 
+function SourceLinks({ item, facts, open }) {
+  if (!item.ticketId || !open || !Number.isSafeInteger(facts?.sourceEventCount) || facts.sourceEventCount < 0
+    || !Array.isArray(facts.sourceEvents)) return null
+  return h('div', { className: 'bt-graph-link' },
+    h('button', { type: 'button', className: 'bt-graph-jump', 'data-graph-source': item.ticketId,
+      onClick: event => open(event.currentTarget, item) }, t('Source events · {count}', { count: facts.sourceEventCount })),
+    facts.sourceEvents.slice(0, 3).map(source => source?.eventId && source.version && h('button', { type: 'button', key: source.eventId,
+      className: 'bt-graph-jump', 'data-graph-source-event': source.eventId,
+      onClick: event => open(event.currentTarget, item, source.eventId) },
+    source.sourceInstanceId, ' · ', t('Version {version}', { version: source.version.value }), ' · ',
+    t(source.type === 'deleted' ? 'Withdrawn' : source.current ? 'Current' : 'Historical version'))),
+    facts.sourceIncomplete ? h('small', { role: 'status' }, t('Some history is outside this query. Counts may be incomplete.')) : null)
+}
+
 function Branch({ row, byId, actions, selected }) {
   const { item, facts } = row
   const { id, goal, ticketId, directionVersion, status } = item
@@ -94,6 +108,7 @@ function Branch({ row, byId, actions, selected }) {
   facts?.dependencies?.map(link => h(Dependency, { key: link.ticketId, link, source: byId.get(link.workItemId)?.item, item, actions })),
   facts?.subscriptions?.map(thread => h('div', { key: thread, className: 'bt-graph-link' },
     h('span', null, thread), edge('subscription', 'Direct subscription'), h('span', null, t('Ticket {id}', { id: ticketId })))),
+  h(SourceLinks, { item, facts, open: actions.source }),
   result ? h('div', { className: 'bt-graph-link' }, roleName('worker'), edge('result', 'Returns result'),
     h('span', null, result.updateId ? roleName('main') : t('Ticket {id}', { id: ticketId })),
     h('button', { type: 'button', className: 'bt-graph-jump', 'data-open-work': id,
@@ -195,6 +210,11 @@ export function WorkGraph({ items, graph, instanceId, position, details, onOpenR
       if (evidence && active?.target?.workItemId === item.id && active.target.ticketId === item.ticketId
         && active.section !== 'resultReview') details.showSection('resultReview')
     },
+    source: details.openSource && ((node, item, eventId) => {
+      exit(false)
+      details.selected.set(item.id)
+      details.openSource({ ticketId: item.ticketId, ...(eventId ? { eventId } : {}) }, node)
+    }),
     role: onOpenRole && ((card, item) => {
       exit(false)
       details.selected.set(item.id)

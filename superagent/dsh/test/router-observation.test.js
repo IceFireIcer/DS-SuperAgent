@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mountProduct } from './helpers/mount-product.js'
+import { routerHandoffZh, routerHandoffZhTW } from '../src/client/router-handoff-i18n.js'
 import { routerObservationZh, routerObservationZhTw } from '../src/client/router-observation-locales.js'
 
 const tasks = [
@@ -179,10 +180,101 @@ test('an out-of-scope Router response is discarded and refresh uses the same del
     .map(item => item.payload.workBriefId), ['review', 'review'])
 })
 
+function handoffs(request) {
+  const page = overview(request)
+  const { selected: detail } = page
+  if (!detail) return page
+  const workBriefId = detail.workBriefId
+  const [item] = detail.items
+  detail.turns.push({ generation: 0, current: false, late: true, status: 'failed', phase: 'update', createdAt: 109 })
+  detail.handoff = { routerSessionId: 'logical-router', workBriefId, currentGeneration: 2, entries: [
+    { generation: 2, fromGeneration: 1, reason: 'MAX_TOKENS', status: 'confirming', checkpointAt: 110,
+      switchedAt: 111, fromSessionId: 'first-successor', sessionId: 'second-successor', throughSeq: 22,
+      saved: { planning: false, items: [{ workItemId: item.workItemId, ticketId: item.ticketId, status: 'accepted',
+        directionVersion: 1, assigned: false, dependencies: [] }] } },
+    { generation: 1, fromGeneration: 0, reason: 'CONTEXT_WINDOW', status: 'resumed', checkpointAt: 100,
+      switchedAt: 101, fromSessionId: 'logical-router', sessionId: 'first-successor', throughSeq: 18,
+      successorSeen: true, progress: { phase: 'route', at: 103, throughSeq: 5 }, saved: { planning: true, items: [] } },
+  ] }
+  return page
+}
+
+test('the Router handoff tab compares saved and current coordination and expands history without more requests', async context => {
+  const { act, click, document, requests, findButton, window } = await mountProduct(context, {
+    extensions: win => Object.defineProperty(win, 'innerWidth', { value: 1000 }),
+    responses: { ...responses(), 'router-observation': request => {
+      const data = handoffs(request)
+      if (data.selected?.workBriefId === 'review') {
+        Object.assign(data.selected.items[0], { status: 'reported', dependencies: [], awaitingUpdate: true })
+        data.selected.handoff.entries[0].status = 'unconfirmed'
+      }
+      return data
+    } },
+  })
+  await settle(act)
+  assert.equal(window.innerWidth, 1000)
+  await click(router(document))
+  await click(brief(document, 'review'))
+  const detail = selected(document)
+  const reads = requests.length
+  const tab = findButton('Automatic handoffs', detail)
+  await click(tab)
+  assert.equal(tab.getAttribute('aria-pressed'), 'true')
+  const [latest, first] = detail.querySelectorAll('[data-router-handoff]')
+  assert.equal(latest.open, true)
+  assert.equal(first.open, false)
+  assert.match(latest.textContent, /Generation 2 → 3.*Coordination unconfirmed.*Output limit reached.*durable coordination receipt is still missing.*Saved through event 22/su)
+  assert.match(latest.querySelector('[data-router-coordination="checkpoint"]').textContent, /Goal review.*Direction v1/su)
+  assert.doesNotMatch(latest.querySelector('summary').textContent, /logical-router|first-successor|second-successor/u)
+  const current = detail.querySelector('[data-router-coordination="current"]')
+  assert.match(current.textContent, /Still to coordinate.*Direction v2.*Awaiting Router update to Main/su)
+  assert.doesNotMatch(current.textContent, /Arrangements recorded/u)
+  assert.equal(current.querySelectorAll('[data-coordination-item]').length, 1)
+  await click(first.querySelector('summary'))
+  assert.equal(first.open, true)
+  assert.match(first.textContent, /Generation 1 → 2.*Recovery confirmed.*First successor progress.*Initial routing.*Work breakdown pending.*Late turns/su)
+  await click(first.querySelector('.bt-router-technical summary'))
+  assert.match(first.querySelector('pre').textContent, /routerSessionId: logical-router.*sessionId: first-successor/su)
+  await click(findButton('Events and subscriptions', detail))
+  assert.match(detail.textContent, /Historical generation · 1 · Late turn/u)
+  await click(tab)
+  assert.equal(requests.length, reads)
+  await click(document.querySelector('.bt-router-switch summary'))
+  await click(brief(document, 'build'))
+  assert.equal(findButton('Automatic handoffs', selected(document)).getAttribute('aria-pressed'), 'true')
+  assert.doesNotMatch(selected(document).textContent, /Goal review|ticket-review|assignment-review/u)
+  assert.equal(document.querySelector('#main-message, .bt-work-stop, .bt-work-retry'), null)
+  await click(findButton('Back to Router'))
+  assert.equal(document.activeElement, brief(document, 'build'))
+})
+
+test('handoff navigation focuses the requested generation and rejects a mismatched delegation', async context => {
+  const { act, click, document, findButton } = await mountProduct(context, { responses: {
+    ...responses(), 'router-observation': request => {
+      const data = handoffs(request)
+      data.items = data.items.map(item => ({ ...item, routerHandoffGeneration: 1 }))
+      if (request.workBriefId === 'review') data.selected.handoff.workBriefId = 'export'
+      return data
+    },
+  } })
+  await settle(act)
+  await click(router(document))
+  await click(brief(document, 'build'))
+  const target = document.querySelector('[data-router-handoff="1"]')
+  assert.equal(target.open, true)
+  assert.equal(document.activeElement, target.querySelector('summary'))
+  assert.equal(document.querySelector('[data-router-handoff="2"]').open, false)
+  await click(findButton('Back to Router'))
+  await click(brief(document, 'review'))
+  assert.ok(document.querySelector('.bt-router-observation [role="alert"]'))
+  assert.equal(document.querySelector('[data-router-handoff]'), null)
+})
+
 test('Router locale pairs retain each interpolation and the three role names', () => {
   assert.deepEqual(Object.keys(routerObservationZhTw).sort(), Object.keys(routerObservationZh).sort())
+  assert.deepEqual(Object.keys(routerHandoffZhTW).sort(), Object.keys(routerHandoffZh).sort())
   const tokens = value => (value.match(/\{\w+\}|\b(?:Main|Worker|Router)\b/gu) ?? []).sort()
-  for (const dictionary of [routerObservationZh, routerObservationZhTw]) {
+  for (const dictionary of [routerObservationZh, routerObservationZhTw, routerHandoffZh, routerHandoffZhTW]) {
     for (const [key, translation] of Object.entries(dictionary)) {
       assert.ok(translation.trim())
       assert.deepEqual(tokens(translation), tokens(key), key)

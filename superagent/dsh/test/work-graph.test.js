@@ -47,10 +47,12 @@ async function mount(t, snapshot, props = {}) {
   await position.refresh(context)
   const roles = []
   const opened = []
+  const sources = []
   const sections = []
   const selected = createSource(null)
   const selection = createSource(null)
-  const details = { selected, selection, showSection: section => sections.push(section) }
+  const details = { selected, selection, showSection: section => sections.push(section),
+    openSource: (target, node) => sources.push({ target, node }) }
   function onOpenWork(node, item, source) {
     opened.push({ node, item, source })
     selected.set(item.workItemId)
@@ -61,7 +63,7 @@ async function mount(t, snapshot, props = {}) {
   const button = text => [...document.querySelectorAll('button')].find(node => node.textContent === text)
   const click = target => act(async () => (typeof target === 'string' ? button(target) : target).click())
   const row = id => document.querySelector(`[data-work-item-id="${id}"]`)
-  return { window, document, position, context, published, roles, opened, sections, selected, selection, row, button, click }
+  return { window, document, position, context, published, roles, opened, sources, sections, selected, selection, row, button, click }
 }
 
 test('the real board switches between four views on the same page, opens evidence and preserves selection, filters and focus', async t => {
@@ -119,6 +121,36 @@ test('the real board switches between four views on the same page, opens evidenc
   assert.equal(selected.getSnapshot(), '2')
   assert.equal(position.criteria.getSnapshot(), criteria)
   assert.equal(published.length, 1)
+})
+
+test('graph links preserve the authorized Ticket and version, exit full screen and disappear with the source grant', async t => {
+  const snapshot = page(2)
+  const sourceEvents = [4, 3, 2, 1].map(version => ({ eventId: 'comment-' + version, sourceInstanceId: 'github:acme/demo',
+    version: { value: String(version) }, type: version === 4 ? 'deleted' : 'edited', current: false }))
+  Object.assign(snapshot.graph.branches[0], { sourceEvents, sourceEventCount: 4, sourceIncomplete: true })
+  const { document, position, click, row, sources, selected } = await mount(t, snapshot)
+  await click('Graph')
+  const list = () => row('1').querySelector('[data-graph-source]')
+  assert.equal(list().textContent, 'Source events · 4')
+  assert.equal(row('2').querySelector('[data-graph-source]'), null)
+  assert.match(row('1').textContent, /Counts may be incomplete/u)
+  const versions = row('1').querySelectorAll('[data-graph-source-event]')
+  assert.equal(versions.length, 3)
+  assert.equal(versions[0].textContent, 'github:acme/demo · Version 4 · Withdrawn')
+  assert.match(versions[1].textContent, /Version 3 · Historical version/u)
+  await click(versions[1])
+  assert.deepEqual(sources[0].target, { ticketId: 'ticket-1', eventId: 'comment-3' })
+  assert.equal(sources[0].node, versions[1])
+  assert.equal(selected.getSnapshot(), '1')
+  await click('Full screen')
+  const anchor = list()
+  await click(anchor)
+  assert.equal(document.querySelector('dialog'), null)
+  assert.deepEqual(sources[1].target, { ticketId: 'ticket-1' })
+  assert.equal(sources[1].node, anchor)
+  await act(async () => position.page.set(page(2)))
+  assert.equal(list(), null)
+  assert.doesNotMatch(document.body.textContent, /github:acme|Version 3|Counts may be incomplete/u)
 })
 
 test('seven assignments collapse into keyboard-operable groups, cross-branch links restore focus and ordered reading is equivalent', async t => {

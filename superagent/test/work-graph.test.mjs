@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -9,13 +8,18 @@ const compiled = await build({ stdin: { resolveDir: fileURLToPath(new URL('../sr
   export { readWorkBoard } from './work-board.ts'
   export { readWorkGraph } from './work-graph.ts'
   export { recordWorkCheckpoint } from './work-checkpoints.ts'
+  export { Engine } from './engine.ts'
+  export { SourceEvents } from './source-events.ts'
+  export { WorkInputs } from './work-inputs.ts'
+  export { ignoredSourceIntake } from './source-intake.ts'
 ` }, platform: 'node', target: 'node24', bundle: true, format: 'esm', packages: 'external', write: false })
 const entry = new URL('?work-graph', import.meta.url).href
 const loader = registerHooks({ load(url, context, next) {
   if (url === entry) return { format: 'module', shortCircuit: true, source: compiled.outputFiles[0].contents }
   return next(url, context)
 } })
-const { readWorkBoard, readWorkGraph, recordWorkCheckpoint } = await import(entry).finally(() => loader.deregister())
+const { readWorkBoard, readWorkGraph, recordWorkCheckpoint, Engine, SourceEvents, WorkInputs, ignoredSourceIntake } =
+  await import(entry).finally(() => loader.deregister())
 
 const instanceId = 'personal'
 const actorId = 'owner'
@@ -36,6 +40,11 @@ function fixture() {
     async insert(kind, id, value) {
       assert.equal(records[kind]?.[id], undefined)
       put(kind, id, structuredClone(value))
+    },
+    async replace(kind, id, value) {
+      if (records[kind]?.[id] === undefined) return false
+      put(kind, id, structuredClone(value))
+      return true
     },
     async scan(kind, { after, limit }) {
       const keys = Object.keys(records[kind] ?? {}).filter(id => !after || id > after).sort()
@@ -160,22 +169,88 @@ test('failures, retries, changed directions, stale reports and invalid plans nev
   assert.equal(await status(), undefined)
 })
 
-test('subscriptions require both live worker-mode records and the original source', async () => {
-  const { add, read, put, records } = fixture()
-  const { ticketId } = add('a')
-  const id = 'subscription'
-  const reverseId = `${JSON.stringify(['ticket-thread-subscription', ticketId])}:${createHash('sha256').update(id).digest('hex')}`
-  const reverse = put('ticket-thread-subscription', reverseId, { id, instanceId, sourceInstanceId, ticketId, threadId: 'review', mode: 'worker' })
-  const live = put('thread-subscription', id, { ...reverse, mode: 'context' })
-  const subscriptions = async () => (await read()).graph.branches[0].subscriptions
-  assert.deepEqual(await subscriptions(), [])
+test('one authorized graph read agrees with Router and Sources across replay, edits, withdrawal and changes to the audience', async () => {
+  const { add, read, records, tx, options } = fixture()
+  const source = { actorId, sourceInstanceId, allowedActorIds: [actorId] }
+  const github = { kind: 'github', sourceInstanceId: 'github:acme/demo', actorId: 'adapter', allowedActorIds: ['adapter'],
+    allowedThreadPrefixes: ['topic:'], versionOrder: 'sequence', intake: { allowedRequesterIds: ['reader'] } }
+  const channels = { github: { binding: github, owner: 'acme', repo: 'demo', trusted: true, available: () => true } }
+  const engine = Object.assign(Object.create(Engine.prototype), { instanceId, source, storage: options.storage,
+    deliveries: options.deliveries, conversationIndexIn: options.conversationIn, canReadTicket: options.canReadTicket })
+  const board = async (request = {}, clientId) => (await engine.workBoard({ instanceId, scope: 'conversation', sort: 'oldest',
+    ...request }, clientId, channels)).graph.branches
+  const receiver = new SourceEvents(options.storage, instanceId, github)
+  const inputs = new WorkInputs(options.storage, instanceId, github, receiver, async () => {})
+  const threadId = 'topic:review'
+  async function receive(commandId, changes = {}, fanout = false) {
+    const result = await receiver.receive({ commandId, threadId, objectId: 'comment', authorId: 'reader', version: '1',
+      type: 'created', addressing: 'direct', authorKind: 'human',
+      ...(changes.type === 'deleted' ? {} : { text: 'Private review content' }), ...changes }, async (transaction, event) => {
+      if (fanout) await inputs.recordFanout(transaction, event)
+      return ignoredSourceIntake(event, event.type === 'deleted' ? 'DELETED' : 'OBSERVE_ONLY')
+    })
+    assert.equal(result.status, 'recorded')
+    return records['source-event'][result.eventId]
+  }
+  const original = await receive('original', { objectId: 'origin' })
+  const a = add('a')
+  const b = add('b')
+  for (const { trigger } of [a, b]) {
+    trigger.deliveryOrigin = { sourceEventId: original.id, source: original.source, authorId: original.authorId,
+      eventId: original.objectId, threadId, nativeVersion: original.version, reference: 'original' }
+  }
+  const subscribe = (ticket, thread, mode) => inputs.addSubscription(tx, ticket, thread, 'trigger', true, mode, 'Review', actorId)
+  const sub = await subscribe(a.ticketId, threadId, 'worker')
+  await subscribe(b.ticketId, threadId, 'context')
+  await subscribe(a.ticketId, 'topic:second', 'worker')
+  const first = await receive('follow', {}, true)
+  await receive('replay', {}, true)
+  const edit = await receive('edit', { version: '2', type: 'edited' })
+  const withdrawal = await receive('withdraw', { version: '3', type: 'deleted', deletionEvidence: 'recall' })
+  const other = await receive('other', { threadId: 'topic:second', objectId: 'other' }, true)
+  const scans = []
+  const scan = tx.scan
+  tx.scan = async (kind, page) => {
+    scans.push(kind)
+    return scan(kind, page)
+  }
+  const snapshot = structuredClone(records)
+  const branches = await board()
+  assert.deepEqual(records, snapshot)
+  assert.equal(scans.filter(kind => kind === 'source-event').length, 1)
+  assert.ok(!scans.includes('ticket-thread-subscription'))
+  assert.deepEqual(branches[0].subscriptions.toSorted(), [threadId, 'topic:second'])
+  assert.deepEqual(branches[1].subscriptions, [])
+  assert.deepEqual(branches.map(branch => branch.sourceEventCount), [4, 3])
+  assert.deepEqual(branches[0].sourceEvents.map(event => event.eventId).sort(), [first.id, edit.id, withdrawal.id, other.id].sort())
+  assert.doesNotMatch(JSON.stringify(branches), /Private review content|recall|reception/u)
+  const router = (await engine.observeRouter({ instanceId, conversationId: 'main', workBriefId }, undefined, channels)).selected
+  for (const branch of branches) {
+    const item = router.items.find(item => item.ticketId === branch.ticketId)
+    const center = await engine.sourceCenter({ instanceId, ticketId: branch.ticketId }, channels)
+    assert.equal(branch.sourceEventCount, center.total)
+    assert.equal(branch.sourceEventCount, item.sourceEventCount)
+    assert.deepEqual(branch.sourceEvents, item.sourceEvents)
+    assert.deepEqual(branch.sourceEvents.map(row => [row.eventId, row.version]), center.items.map(row => [row.eventId, row.version]))
+  }
+  assert.doesNotMatch(JSON.stringify(await board({ query: 'Check b' })), /topic:second|ticket-a/u)
+  assert.equal((await board({}, 'reader'))[0].sourceEventCount, 4)
+  const withoutReader = await read()
+  assert.equal(withoutReader.graph.branches[0].sourceEventCount, undefined)
+  const mismatched = await readWorkGraph(tx, withoutReader.items, { ...options, clientId: 'reader', sourceAccess: engine.sourceCenterOptions(channels) })
+  assert.doesNotMatch(JSON.stringify(mismatched), /topic:review|sourceEventCount/u)
+  const live = records['thread-subscription'][sub.id]
+  const reverse = Object.values(records['ticket-thread-subscription']).find(row => row.id === sub.id)
+  live.mode = 'context'
+  assert.deepEqual((await board())[0].subscriptions, ['topic:second'])
   live.mode = 'worker'
-  assert.deepEqual(await subscriptions(), ['review'])
   live.sourceInstanceId = reverse.sourceInstanceId = 'elsewhere'
-  assert.deepEqual(await subscriptions(), [])
-  live.sourceInstanceId = reverse.sourceInstanceId = sourceInstanceId
-  delete records['thread-subscription'][id]
-  assert.deepEqual(await subscriptions(), [])
+  assert.deepEqual((await board())[0].subscriptions, ['topic:second'])
+  live.sourceInstanceId = reverse.sourceInstanceId = github.sourceInstanceId
+  delete records['thread-subscription'][sub.id]
+  assert.deepEqual((await board())[0].subscriptions, ['topic:second'])
+  channels.github.available = () => false
+  assert.doesNotMatch(JSON.stringify(await board()), /github:acme|topic:|sourceEvents|sourceEventCount/u)
 })
 
 test('filters, pagination, read-only access and revocation remove inaccessible titles, counts, versions and edges', async () => {

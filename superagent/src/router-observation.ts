@@ -2,20 +2,17 @@ import { redactObservationText } from './context-observations.js'
 import type { Assignment, ReadyReport, StopState } from './execution.js'
 import type { MainBinding } from './main-conversation.js'
 import { CoreError, identifier, type Work } from './model.js'
+import { routerHandoffHistory } from './router-handoff-history.js'
+import { readSourceWorkIndex, type SourceCenterAccess } from './source-center.js'
 import type { AsyncTx } from './storage.js'
 import { changedTarget, checkpointBasis, latestWorkCheckpoint, type WorkCheckpoint } from './work-checkpoints.js'
-import type { MainWorkBrief, MainWorkIntent, MainWorkItem, MainWorkOutcome, MainWorkReceipt, MainWorkSplit,
-  WorkRouterSessionState } from './work-delegation.js'
+import type { MainWorkBrief, MainWorkIntent, MainWorkItem, MainWorkOutcome, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
 import type { ThreadSubscription } from './work-inputs.js'
 import { observationId } from './work-observations.js'
 
 type CanRead = (trigger: Work['trigger']) => boolean
+type RouterSource = Pick<Work['trigger']['source'], 'actorId' | 'sourceInstanceId'>
 type TicketLink = { workBriefId: string; workItemId?: string; ticketId?: string }
-type RouterTurn = {
-  workBriefId: string; routerSessionId?: string; sessionId: string; generation?: number
-  phase: 'route' | 'update'; status: 'pending' | 'completed' | 'failed'; createdAt: number
-  startSeq?: number; endSeq?: number
-}
 
 const unavailable = () => new CoreError('NOT_FOUND', 'This delegation is unavailable in the selected conversation.')
 const text = (value?: string) => redactObservationText(value ?? '').trim()
@@ -23,47 +20,34 @@ const requirements = ({ goal, constraints, acceptanceCriteria }: MainWorkIntent)
   goal: text(goal), constraints: text(constraints), acceptanceCriteria: text(acceptanceCriteria),
 })
 
-function belongs(brief: MainWorkBrief | undefined, id: string, binding: MainBinding): brief is MainWorkBrief {
+function belongs(brief: MainWorkBrief | undefined, id: string, binding: MainBinding, source?: RouterSource): brief is MainWorkBrief {
   return !!brief && brief.id === id && brief.instanceId === binding.instanceId && brief.mainId === binding.mainId
     && brief.routerSessionId === binding.routerSessionId && (!brief.workspace || brief.workspace.instanceId === binding.instanceId)
-}
-
-async function scopedRows<T>(tx: AsyncTx, kind: 'work-router-turn' | 'ticket-thread-subscription', owner: string) {
-  const prefix = `${JSON.stringify([kind, owner])}:`
-  const rows: T[] = []
-  let after = prefix
-  for (;;) {
-    const page = await tx.scan<T>(kind, { after, limit: 100 })
-    for (const entry of page.items) {
-      if (!entry.id.startsWith(prefix)) return rows
-      rows.push(entry.value)
-    }
-    if (!page.cursor?.startsWith(prefix)) return rows
-    after = page.cursor
-  }
-}
-
-async function routerTurns(tx: AsyncTx, brief: MainWorkBrief) {
-  const head = await tx.get<WorkRouterSessionState>('work-router-state', brief.routerSessionId)
-  const turns = await scopedRows<RouterTurn>(tx, 'work-router-turn', brief.id)
-  return turns.filter(turn => turn.workBriefId === brief.id && turn.sessionId
-    && (turn.routerSessionId ? turn.routerSessionId === brief.routerSessionId : turn.sessionId === brief.routerSessionId))
-    .sort((left, right) => right.createdAt - left.createdAt)
-    .map(turn => ({ phase: turn.phase, status: turn.status, createdAt: turn.createdAt, generation: turn.generation,
-      current: head ? head.routerSessionId === brief.routerSessionId && head.sessionId === turn.sessionId
-        && head.generation === turn.generation : turn.sessionId === brief.routerSessionId,
-      hasContext: turn.status !== 'pending' && turn.startSeq !== undefined && turn.endSeq !== undefined }))
+    && (!brief.authorization || brief.authorization.kind === 'authorized-main-actor'
+      && brief.authorization.actorId === source?.actorId && brief.authorization.sourceInstanceId === source?.sourceInstanceId)
 }
 
 async function subscriptions(tx: AsyncTx, ticketId: string) {
-  const rows = await scopedRows<ThreadSubscription>(tx, 'ticket-thread-subscription', ticketId)
+  const kind = 'ticket-thread-subscription'
+  const prefix = `${JSON.stringify([kind, ticketId])}:`
+  const rows: ThreadSubscription[] = []
+  let after = prefix
+  do {
+    const page = await tx.scan<ThreadSubscription>(kind, { after, limit: 100 })
+    for (const entry of page.items) {
+      if (!entry.id.startsWith(prefix)) break
+      rows.push(entry.value)
+    }
+    if (!page.cursor?.startsWith(prefix)) break
+    after = page.cursor
+  } while (after)
   const result = []
   const seen = new Set<string>()
   for (const row of rows) {
     if (row.instanceId !== tx.instanceId || row.ticketId !== ticketId || !row.id || seen.has(row.id)) continue
     const live = await tx.get<ThreadSubscription>('thread-subscription', row.id)
     if (!live || live.id !== row.id || live.instanceId !== tx.instanceId || live.ticketId !== ticketId
-      || live.threadId !== row.threadId || live.sourceInstanceId !== row.sourceInstanceId) continue
+      || live.threadId !== row.threadId || live.mode !== row.mode || live.sourceInstanceId !== row.sourceInstanceId) continue
     seen.add(row.id)
     result.push({ threadId: text(live.threadId), mode: live.mode, required: live.required })
   }
@@ -78,7 +62,10 @@ async function ticketFacts(tx: AsyncTx, brief: MainWorkBrief, item: MainWorkItem
   const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
   if (ticket?.id !== ticketId || ticket.instanceId !== tx.instanceId) return
   const trigger = await tx.get<Work['trigger']>('trigger', ticket.triggerId)
-  if (!trigger || trigger.id !== ticket.triggerId || trigger.instanceId !== tx.instanceId || !canRead(trigger)) return
+  if (!trigger || trigger.id !== ticket.triggerId || trigger.instanceId !== tx.instanceId || !canRead(trigger)
+    || brief.authorization && (trigger.source.actorId !== brief.authorization.actorId
+      || trigger.source.sourceInstanceId !== brief.authorization.sourceInstanceId)
+    || brief.sourceEventId && trigger.eventId && brief.sourceEventId !== trigger.eventId) return
 
   const head = await tx.get<Assignment>('assignment', ticketId)
   const assignment = head?.ticketId === ticketId && head.id && head.generation && head.sessionId ? head : undefined
@@ -124,7 +111,7 @@ function executionStatus({ ticket, assignment, intent, ready, result, stopped }:
 async function prerequisite(tx: AsyncTx, dependency: WorkCheckpoint['dependencies'][number], tickets: Map<string, TicketFacts>) {
   // A reference to another conversation is not a grant to read its Ticket or report.
   const facts = tickets.get(dependency.ticketId)
-  if (!facts) return { status: 'unverified' }
+  if (!facts) return { status: 'unverified' } as const
   const { ticket, goal, ready } = facts
   const target = { ticketId: ticket.id, goal, requiredVersion: dependency.directionVersion, currentVersion: ticket.directionVersion ?? 1 }
   const basis = await checkpointBasis(tx, ticket.id)
@@ -162,7 +149,7 @@ async function planFor(tx: AsyncTx, brief: MainWorkBrief, canRead: CanRead, tick
 
 type Plan = NonNullable<Awaited<ReturnType<typeof planFor>>>
 
-async function projectItem(tx: AsyncTx, brief: MainWorkBrief, row: Plan['rows'][number], tickets: Map<string, TicketFacts>, selected: boolean) {
+export async function projectRouterItem(tx: AsyncTx, brief: MainWorkBrief, row: Plan['rows'][number], tickets: Map<string, TicketFacts>, selected: boolean) {
   const { id, item, receipt, facts } = row
   const intake = receipt?.status ?? 'routing'
   const status = facts && (facts.assignment || intake === 'accepted') ? executionStatus(facts) : intake === 'accepted' ? 'unlinked' : intake
@@ -179,6 +166,7 @@ async function projectItem(tx: AsyncTx, brief: MainWorkBrief, row: Plan['rows'][
   const ticketId = facts?.ticket.id
   const nextStep = text(facts?.result?.nextStep ?? checkpoint?.nextStep ?? receipt?.nextStep)
   return { workItemId: id, ...requirements(item ?? brief), intake, status, nextStep, dependencies,
+    ...(facts?.ready && facts.result?.reportId !== facts.ready.id ? { awaitingUpdate: true } : {}),
     ...(receipt?.reason ? { reason: text(receipt.reason) } : {}),
     ...(checkpoint ? { plan: text(checkpoint.plan), requiresReplan: checkpoint.requiresReplan } : {}),
     ...(facts ? { ticketId: facts.ticket.id, directionVersion: facts.ticket.directionVersion ?? 1 } : {}),
@@ -187,9 +175,10 @@ async function projectItem(tx: AsyncTx, brief: MainWorkBrief, row: Plan['rows'][
     subscriptions: selected && ticketId ? await subscriptions(tx, ticketId) : [] }
 }
 
-function summarize(plan: Plan, items: Awaited<ReturnType<typeof projectItem>>[]) {
+function summarize(plan: Plan, items: Awaited<ReturnType<typeof projectRouterItem>>[]) {
   const { brief, parent } = plan
-  const active = items.filter(item => !['rejected', 'ended', 'reported', 'success', 'stopped', 'failed'].includes(item.status))
+  const active = items.filter(item => item.awaitingUpdate
+    || !['rejected', 'ended', 'reported', 'success', 'stopped', 'failed'].includes(item.status))
   const blocked = active.find(item => item.dependencies.some(dependency => dependency.status !== 'satisfied'))
   const pending = active.find(item => !item.assignment)
   const focus = blocked ?? pending ?? active[0] ?? items.find(item => item.status === 'rejected') ?? items[0]
@@ -202,39 +191,50 @@ function summarize(plan: Plan, items: Awaited<ReturnType<typeof projectItem>>[])
     nextStep: (focus?.nextStep || text(parent?.nextStep)).slice(0, 256) }
 }
 
-export async function routerObservation(tx: AsyncTx, binding: MainBinding, canRead: CanRead, workBriefId?: string) {
-  if (binding.instanceId !== tx.instanceId) throw unavailable()
-  if (workBriefId !== undefined) {
-    identifier(workBriefId, 'workBriefId')
-    if (!belongs(await tx.get<MainWorkBrief>('work-brief', workBriefId), workBriefId, binding)) throw unavailable()
-  }
+export async function readRouterPlans(tx: AsyncTx, include: (brief: MainWorkBrief, id: string) => boolean, canRead: CanRead, workBriefId?: string) {
   const tickets = new Map<string, TicketFacts>()
   const plans: Plan[] = []
   let after: string | undefined
   do {
     const page = await tx.scan<MainWorkBrief>('work-brief', { limit: 100, ...(after ? { after } : {}) })
     for (const { id, value } of page.items) {
-      if (!belongs(value, id, binding)) continue
+      if (!include(value, id)) continue
       const plan = await planFor(tx, value, canRead, tickets)
       if (plan) plans.push(plan)
       else if (id === workBriefId) throw unavailable()
     }
     after = page.cursor
   } while (after)
+  return { plans, tickets }
+}
 
+export async function routerObservation(tx: AsyncTx, binding: MainBinding, canRead: CanRead, workBriefId?: string,
+  source?: RouterSource, access?: SourceCenterAccess) {
+  if (binding.instanceId !== tx.instanceId) throw unavailable()
+  if (workBriefId !== undefined) {
+    identifier(workBriefId, 'workBriefId')
+    if (!belongs(await tx.get<MainWorkBrief>('work-brief', workBriefId), workBriefId, binding, source)) throw unavailable()
+  }
+  const { plans, tickets } = await readRouterPlans(tx, (brief, id) => belongs(brief, id, binding, source), canRead, workBriefId)
   const items = []
   const counts = { pending: 0, coordinating: 0, waiting: 0 }
   let selected
   for (const plan of plans) {
     const { brief, rows } = plan
     const chosen = brief.id === workBriefId
-    const details = await Promise.all(rows.map(row => projectItem(tx, brief, row, tickets, chosen)))
+    const details = await Promise.all(rows.map(row => projectRouterItem(tx, brief, row, tickets, chosen && !access)))
     const summary = summarize(plan, details)
     items.push(summary)
     const { status } = summary
     if (status === 'pending' || status === 'coordinating' || status === 'waiting') counts[status]++
     if (chosen) {
-      selected = { ...summary, ...requirements(brief), items: details, turns: await routerTurns(tx, brief),
+      const history = await routerHandoffHistory(tx, brief, details, tickets)
+      const index = access && await readSourceWorkIndex(tx, details.flatMap(item => item.ticketId ? [item.ticketId] : []), access)
+      const workItems = details.map(item => {
+        const sources = item.ticketId && index?.get(item.ticketId)
+        return sources ? { ...item, ...sources } : item
+      })
+      selected = { ...summary, ...requirements(brief), items: workItems, ...history,
         requestedItems: details.length ? [] : (brief.requestedItems ?? []).map(requirements) }
     }
   }

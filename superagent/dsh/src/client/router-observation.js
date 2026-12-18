@@ -3,13 +3,14 @@ import { ContextObserver } from './context-observations.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { CopyText } from './copy-text.js'
 import { roleName } from './roles.js'
+import { RouterHandoffs, ROUTER_HANDOFF_CSS } from './router-handoff.js'
 import { workStatusCopy } from './work-feedback.js'
 
 const buckets = { pending: 'Pending dispatch', coordinating: 'Coordinating', waiting: 'Waiting for dependencies' }
 const dependencyLabels = { pending: 'Awaiting result', changed: 'Prerequisite changed', satisfied: 'Result verified',
   unverified: 'Prerequisite unverified' }
 const turnLabels = { pending: 'Pending', completed: 'Completed', failed: 'Failed' }
-const pages = ['Work breakdown', 'Events and subscriptions', 'Turn context']
+const pages = ['Work breakdown', 'Automatic handoffs', 'Events and subscriptions', 'Turn context']
 
 function briefStatus(status) {
   return Object.hasOwn(buckets, status) ? t(buckets[status]) : workStatusCopy(status)
@@ -23,7 +24,7 @@ function useRouterObservation({ instanceId, mainId, conversationId, call, card, 
   const [response, setResponse] = useState(null)
   const [revision, setRevision] = useState(0)
   const hasWork = Boolean(overview?.items.length || card.workBriefId || card.routerList?.items.length)
-  const observationId = workBriefId && card.observation?.id
+  const observationId = workBriefId && (card.observation?.id ?? card.observationId)
   const activity = JSON.stringify(overview?.items.map(item => [item.workBriefId, item.status, item.updatedAt]))
   useEffect(() => {
     if (!hasWork || !instanceId) return
@@ -37,6 +38,7 @@ function useRouterObservation({ instanceId, mainId, conversationId, call, card, 
         if (signal.aborted) return
         if (!sameScope(data, { instanceId, mainId, conversationId }) || !Array.isArray(data.items) || !data.counts
           || data.selected?.workBriefId !== workBriefId || observationId && data.selected?.observationId !== observationId
+          || data.selected?.handoff && data.selected.handoff.workBriefId !== workBriefId
           || workBriefId && !data.items.some(item => item.workBriefId === workBriefId && item.observationId === data.selected.observationId)) {
           setResponse({ failed: true })
           return
@@ -45,7 +47,9 @@ function useRouterObservation({ instanceId, mainId, conversationId, call, card, 
         // Worker assignments and dependencies can change without a new Router turn.
         if (data.items.length) timer = setTimeout(refresh, 10000)
       } catch (error) {
-        if (!signal.aborted && !onRevoked?.(error)) setResponse({ failed: true })
+        if (signal.aborted) return
+        setResponse({ failed: true })
+        onRevoked?.(error)
       }
     }
     void refresh()
@@ -157,13 +161,26 @@ function EventDetails({ brief, observation, localDetails, onDetails }) {
   onDetails ? h('button', { type: 'button', className: 'bt-soft', onClick: onDetails }, t('Activity')) : null)
 }
 
-function Events({ brief, observation, error, localDetails, onDetails }) {
+function SourceLinks({ item, onOpenSource }) {
+  if (!item.ticketId || !onOpenSource || item.sourceEventCount == null) return null
+  const open = eventId => event => onOpenSource({ ticketId: item.ticketId, ...(eventId ? { eventId } : {}) }, event.currentTarget)
+  return h('div', { className: 'bt-router-sources' },
+    h('button', { type: 'button', className: 'bt-soft', onClick: open(), 'data-router-source': item.ticketId },
+      t('Source events · {count}', { count: item.sourceEventCount })),
+    item.sourceEvents?.slice(0, 3).map(event => h('button', { key: event.eventId, type: 'button', className: 'bt-soft',
+      onClick: open(event.eventId) }, event.sourceInstanceId, ' · ', t('Version {version}', { version: event.version.value }),
+    ' · ', t(event.type === 'deleted' ? 'Withdrawn' : event.current ? 'Current' : 'Historical version'))),
+    item.sourceIncomplete ? h('span', { role: 'status' }, t('Some history is outside this query. Counts may be incomplete.')) : null)
+}
+
+function Events({ brief, observation, error, localDetails, onDetails, onOpenSource }) {
   const date = new Intl.DateTimeFormat(dateLocale(), { dateStyle: 'short', timeStyle: 'medium' })
-  const subscribed = brief.items.filter(item => item.subscriptions.length)
+  const subscribed = brief.items.filter(item => item.subscriptions.length || onOpenSource && item.sourceEventCount != null)
   return h('section', { 'aria-label': t('Events and subscriptions') }, h('h3', null, t('Router turns')),
     brief.turns.length ? brief.turns.map((turn, index) => h('div', { key: index, className: 'bt-router-line bt-router-turn' },
       h('span', null, t(turn.phase === 'route' ? 'Initial routing' : 'Routing update'), ' · ', t(turnLabels[turn.status])),
-      h('span', null, generationName(turn)), h('time', null, date.format(turn.createdAt)))) : h('p', null, t('Not recorded')),
+      h('span', null, generationName(turn), turn.late ? ` · ${t('Late turn')}` : null),
+      h('time', null, date.format(turn.createdAt)))) : h('p', null, t('Not recorded')),
     error ? h('p', { role: 'alert' }, t('Router activity is unavailable.')) : null,
     observation?.id === brief.observationId && observation.historyStatus === 'missing'
       ? h('p', null, t('The Session history is missing. Durable work facts remain available.')) : null,
@@ -173,32 +190,43 @@ function Events({ brief, observation, error, localDetails, onDetails }) {
       h('strong', null, item.goal), item.subscriptions.map((subscription, index) => h('div', { key: index },
         h('span', null, t(subscription.mode === 'worker' ? 'Forward to Worker' : 'Context only'), ' · ',
           t(subscription.required ? 'Required subscription' : 'Optional subscription')),
-        h(TechnicalDetails, { values: { threadId: subscription.threadId, ticketId: item.ticketId } })))))
+        h(TechnicalDetails, { values: { sourceInstanceId: subscription.sourceInstanceId, threadId: subscription.threadId, ticketId: item.ticketId } }))),
+      h(SourceLinks, { item, onOpenSource })))
       : h('p', null, t('No subscriptions recorded.')))
 }
 
-function SelectedBrief({ brief, ...props }) {
-  const [page, setPage] = useState(pages[0])
+function SelectedBrief({ brief, page, setPage, ...props }) {
+  const generation = props.card.routerHandoffGeneration
+  const content = () => {
+    if (page === 'Automatic handoffs') return h(RouterHandoffs, { brief, generation, Dependencies, TechnicalDetails })
+    if (page === 'Events and subscriptions') return h(Events, { brief, ...props })
+    if (page === 'Turn context') return h(Contexts, { brief, ...props })
+    return h(Breakdown, { brief })
+  }
   return h('section', { 'data-router-selected': brief.workBriefId },
     h('div', { className: 'bt-router-line' }, h('h2', null, brief.title), h('strong', null, briefStatus(brief.status))),
     h('div', { role: 'group', 'aria-label': t('Work brief'), className: 'bt-router-tabs' }, pages.map(label =>
       h('button', { type: 'button', key: label, 'aria-pressed': page === label, onClick: () => setPage(label) }, t(label)))),
-    page === 'Work breakdown' ? h(Breakdown, { brief }) : page === 'Events and subscriptions' ? h(Events, { brief, ...props })
-      : h(Contexts, { brief, ...props }))
+    content())
 }
 
 function RouterPage(props) {
   const { card, workBriefId, onBrief, onMain, instanceId, mainId, conversationId } = props
   const { data, failed, hasWork, retry } = useRouterObservation(props, workBriefId)
+  const [page, setPage] = useState(card.routerHandoffs || card.routerHandoffGeneration != null ? 'Automatic handoffs' : pages[0])
+  useLayoutEffect(() => {
+    if (card.routerHandoffGeneration != null) setPage('Automatic handoffs')
+  }, [card.routerHandoffGeneration])
   // Only the conversation's overview survives a selection change. Never carry over detail or session events.
   const list = data ? { instanceId, mainId, conversationId, items: data.items, counts: data.counts }
     : !failed && sameScope(card.routerList, props) ? card.routerList : null
   const idle = !hasWork || list?.items.length === 0
   const back = useRef(null)
-  useLayoutEffect(() => { back.current?.focus() }, [workBriefId])
+  useLayoutEffect(() => { if (card.routerHandoffGeneration == null) back.current?.focus() }, [workBriefId, card.routerHandoffGeneration])
   function choose(item) {
     if (item.workBriefId === workBriefId) return
-    onBrief({ ...item, routerList: list, routerSelected: true, observation: { id: item.observationId, role: 'router',
+    onBrief({ ...item, routerList: list, routerSelected: true, routerHandoffs: page === 'Automatic handoffs',
+      observation: { id: item.observationId, role: 'router',
       workBriefId: item.workBriefId, title: item.title, status: item.status, current: true, createdAt: item.createdAt } })
   }
   return h('section', { className: 'bt-main-conversation bt-observation bt-role-conversation bt-router-overview bt-router-observation',
@@ -215,7 +243,7 @@ function RouterPage(props) {
     failed ? h('div', { role: 'alert' }, t('Router activity is unavailable.'), ' ',
       h('button', { type: 'button', className: 'bt-soft', onClick: retry }, t('Refresh'))) : null,
     !idle && !failed && !data ? h('p', { role: 'status' }, t('Loading…')) : null,
-    data?.selected ? h(SelectedBrief, { ...props, brief: data.selected }) : null)))
+    data?.selected ? h(SelectedBrief, { ...props, brief: data.selected, page, setPage }) : null)))
 }
 
 export function RouterObservation(props) {
@@ -225,6 +253,7 @@ export function RouterObservation(props) {
 }
 
 export const ROUTER_OBSERVATION_CSS = `
+${ROUTER_HANDOFF_CSS}
 .bt-router-observation .bt-main-header{height:auto;min-height:56px;flex-wrap:wrap}
 .bt-router-observation .bt-main-header button{margin-inline-start:auto}
 .bt-router-content{max-width:880px;margin:0 auto;overflow-wrap:anywhere;font:400 14px/1.55 var(--bt-font)}
@@ -234,6 +263,8 @@ export const ROUTER_OBSERVATION_CSS = `
 .bt-router-content summary{width:fit-content;cursor:pointer;padding:6px 0}
 .bt-router-content pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0;font-size:var(--bt-font-small);user-select:text}
 .bt-router-content dd{margin:0;white-space:pre-wrap;min-width:0}
+.bt-router-sources{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:8px}
+.bt-router-sources button{white-space:normal;overflow-wrap:anywhere;text-align:start;max-width:100%}
 .bt-router-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 24px}
 .bt-router-counts>div+div{border-inline-start:1px solid var(--bt-line);padding-inline-start:18px}
 .bt-router-counts dd{font:600 24px/1.3 var(--bt-font);font-variant-numeric:tabular-nums}

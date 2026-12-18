@@ -6,6 +6,9 @@ import { build } from 'esbuild'
 
 const compiled = await build({ stdin: { resolveDir: fileURLToPath(new URL('../src/', import.meta.url)), contents: `
   export { Engine } from './engine.ts'
+  export { captureRouterCoordination } from './router-handoff.ts'
+  export { routerObservation } from './router-observation.ts'
+  export { WorkDelegation } from './work-delegation.ts'
   export { recordWorkCheckpoint } from './work-checkpoints.ts'
   export { mainPrefix } from './main-conversation.ts'
   export { observationId } from './work-observations.ts'
@@ -15,7 +18,8 @@ const loader = registerHooks({ load(url, context, next) {
   if (url === entry) return { format: 'module', shortCircuit: true, source: compiled.outputFiles[0].contents }
   return next(url, context)
 } })
-const { Engine, recordWorkCheckpoint, mainPrefix, observationId } = await import(entry).finally(() => loader.deregister())
+const { Engine, WorkDelegation, captureRouterCoordination, routerObservation, recordWorkCheckpoint,
+  mainPrefix, observationId } = await import(entry).finally(() => loader.deregister())
 
 const instanceId = 'fixture'
 const source = { sourceInstanceId: 'product-desktop', actorId: 'owner', allowedActorIds: ['owner'] }
@@ -93,7 +97,7 @@ function fixture() {
     return ticketId
   }
   const read = (workBriefId, conversationId = 'main') => engine.observeRouter({ instanceId, conversationId, workBriefId })
-  return { records, reads, tx, put, brief, ticket, read, calls: () => modelCalls }
+  return { records, reads, storage, tx, put, brief, ticket, read, calls: () => modelCalls }
 }
 
 test('the Router counts each delegation once, isolates Main conversations and only reads selected routing history', async () => {
@@ -202,4 +206,222 @@ test('a committed assignment stays distinct from intake and a stop request waits
   put('stop-state', 'stop', { instanceId, ticketId: id, state: 'stopped', assignmentId: 'assignment-file', cancellationConfirmedAt: 12 })
   assert.equal((await read('pending')).selected.items[0].status, 'stopped')
   assert.deepEqual((await read()).counts, empty)
+})
+
+const routerSessionId = 'router-main'
+const handoffKey = generation => `${JSON.stringify(['work-router-handoff', routerSessionId])}:${String(generation).padStart(10, '0')}`
+
+function turn(put, workBriefId, name, generation, fields = {}) {
+  const id = `${JSON.stringify(['work-router-turn', workBriefId])}:${name}`
+  const createdAt = generation * 10 + 2
+  const value = { id, workBriefId, routerSessionId, generation, sessionId: generation ? `physical-${generation}` : routerSessionId,
+    phase: 'route', status: 'completed', createdAt, updatedAt: createdAt + 1, startSeq: 1, endSeq: 9, ...fields }
+  put('work-router-turn', id, value)
+  return value
+}
+
+function prepared(put, sourceTurn, coordination) {
+  const generation = sourceTurn.generation + 1
+  const id = handoffKey(generation)
+  const record = { version: 1, id, routerSessionId, sourceTurnId: sourceTurn.id, reason: 'CONTEXT_WINDOW',
+    fromSessionId: sourceTurn.sessionId, fromGeneration: sourceTurn.generation, generation, sessionId: `physical-${generation}`,
+    phase: 'prepared', createdAt: generation * 10, updatedAt: generation * 10, context: 'Private mixed checkpoint', coordination }
+  put('work-router-handoff', id, record)
+  put('work-router-state', routerSessionId, { version: 1, routerSessionId, sessionId: record.fromSessionId,
+    generation: record.fromGeneration, pendingHandoffId: id, updatedAt: record.createdAt })
+  return record
+}
+
+test('preparation saves the selected Router coordination before activation and recovery keeps the original checkpoint', async () => {
+  const { storage, put, brief, records, read } = fixture()
+  brief('new')
+  const request = Object.assign(records['work-brief'].new, {
+    mainSessionId: 'session-main', mainMessageId: 'message', evidence: { id: 'source' }, target: 'local-only',
+    authorization: { kind: 'authorized-main-actor', sourceInstanceId: source.sourceInstanceId, actorId: source.actorId },
+  })
+  const binding = { routerSessionId, sessionId: routerSessionId, generation: 0 }
+  put('work-router-state', routerSessionId, { ...binding, updatedAt: 1, version: 1 })
+  const start = turn(put, 'new', 'start', 0, { handoffReason: 'CONTEXT_WINDOW' })
+  const options = { instanceId, storage, source, now: () => 10, effects: { enqueue() {} } }
+  const interrupted = new WorkDelegation(options)
+  interrupted.activateRouterHandoff = async () => { throw new Error('Power interruption') }
+  await assert.rejects(interrupted.rotateRouter(request, binding, start, 'CONTEXT_WINDOW'), /Power interruption/u)
+  const saved = records['work-router-handoff'][handoffKey(1)]
+  assert.equal(saved.phase, 'prepared')
+  assert.equal(saved.consumedThroughSeq, 9)
+  assert.deepEqual(saved.coordination, [{ workBriefId: 'new', mainId: 'main-main', sourceEventId: 'event-new', planning: true, items: [] }])
+  assert.equal((await read('new')).selected.handoff.entries[0].status, 'prepared')
+  const restarted = new WorkDelegation(options)
+  await restarted.recoverContextHandoffs()
+  await restarted.recoverContextHandoffs()
+  assert.equal(records['work-router-state'][routerSessionId].sessionId, saved.sessionId)
+  assert.deepEqual(records['work-router-handoff'][saved.id].coordination, saved.coordination)
+  assert.equal((await read('new')).selected.handoff.currentGeneration, 1)
+})
+
+test('a restart between save and switch reuses one plan and one ticket, keeping a late callback in the old generation', async () => {
+  const { tx, storage, put, brief, ticket, records, read, calls } = fixture()
+  brief('plan')
+  brief('ongoing', ['compile', 'compile', 'ship'])
+  const compile = ticket('compile', 'running')
+  const ship = ticket('ship')
+  await recordWorkCheckpoint(tx, { ticketId: ship, stage: 'plan', dependencies: [compile] })
+  const trigger = turn(put, 'plan', 'trigger', 0, { handoffReason: 'CONTEXT_WINDOW' })
+  const old = turn(put, 'plan', 'late', 0, { status: 'pending', createdAt: 5 })
+  const saved = await captureRouterCoordination(tx, routerSessionId)
+  assert.doesNotMatch(JSON.stringify(saved), /Goal |Request |Verify output|Local files/u)
+  const record = prepared(put, trigger, saved)
+  const before = await read('plan')
+  const checkpoint = before.selected.handoff.entries[0]
+  assert.equal(checkpoint.status, 'prepared')
+  assert.equal(checkpoint.throughSeq, 9, 'the source receipt retains the boundary when the checkpoint omitted it')
+  assert.equal(checkpoint.saved.planning, true)
+  assert.equal(before.selected.handoff.currentGeneration, 0)
+  assert.ok(before.selected.turns.every(turn => !turn.current), 'pending switch suspends scheduling')
+  assert.equal(records['work-router-state'][routerSessionId].pendingHandoffId, record.id)
+
+  let now = 10
+  let dispatches = 0
+  let runs = 0
+  const options = { instanceId, storage, source, now: () => ++now, effects: { enqueue() {} },
+    routerProfile: async () => ({ revision: 1, roles: { router: { model: 'mock' } } }),
+    sessions: { resolveContextWindow: async () => 1000, async run(request) {
+      runs++
+      assert.equal(request.sessionId, 'physical-1')
+      assert.match(request.text, /Private mixed checkpoint/u)
+      const plan = { items: [{ goal: 'Build once', constraints: 'Local', acceptanceCriteria: 'Check once' }] }
+      await request.tools[0].execute(plan, request.signal)
+      await request.tools[0].execute(plan, request.signal)
+      return { status: 'completed', sessionId: request.sessionId, turnStartSeq: 1, turnEndSeq: 8, events: [] }
+    } },
+    async createTicket(_brief, item) {
+      dispatches++
+      return { ticketId: ticket(item.id, 'running') }
+    } }
+  const restarted = new WorkDelegation(options)
+  await restarted.recoverContextHandoffs()
+  await restarted.recoverContextHandoffs()
+  const switched = (await read('plan')).selected.handoff
+  assert.equal(switched.currentGeneration, 1)
+  assert.equal(switched.entries[0].switchedAt, 12)
+  assert.equal(switched.entries[0].status, 'confirming')
+  assert.equal(runs, 0)
+  const signal = new AbortController().signal
+  await restarted.route('plan', signal)
+  await restarted.route('plan', signal)
+  await restarted.finishRouterTurn(old, { status: 'completed', turnStartSeq: 10, turnEndSeq: 12 })
+  assert.equal(records['work-router-turn'][old.id].errorCode, 'STALE_ROUTER')
+  assert.equal(dispatches, 1)
+  assert.equal(Object.keys(records['work-update']).length, 1)
+  const snapshot = structuredClone(records)
+  const page = await read('plan')
+  const { selected } = page
+  assert.equal(selected.observationId, before.selected.observationId)
+  assert.deepEqual(page.counts, { pending: 0, waiting: 1, coordinating: 1 })
+  assert.deepEqual([selected.total, selected.accepted, selected.assigned], [1, 1, 1])
+  assert.equal(selected.handoff.entries[0].status, 'resumed')
+  assert.equal(selected.handoff.entries[0].progress.throughSeq, 8)
+  assert.equal(selected.handoff.entries[0].saved.planning, true)
+  assert.deepEqual(selected.turns.filter(turn => turn.current).map(turn => turn.generation), [1])
+  assert.equal(selected.turns.find(turn => turn.late).generation, 0)
+  assert.doesNotMatch(JSON.stringify(selected), /Private mixed|ongoing|ticket-ship|ticket-compile/u)
+  const second = (await read('ongoing')).selected
+  assert.equal(second.handoff.entries[0].status, 'waiting', 'another delegation cannot confirm recovery')
+  assert.equal(second.handoff.entries[0].saved.items.length, 2)
+  assert.equal(second.handoff.entries[0].saved.items[1].dependencies[0].status, 'pending')
+  assert.deepEqual(records, snapshot)
+  assert.equal(runs, 1)
+  assert.equal(calls(), 0)
+})
+
+test('saved dependencies use current authorization but retain their historical status and exclude foreign sources', async () => {
+  const { tx, records, put, brief, ticket } = fixture()
+  brief('release', ['ship'])
+  brief('check', ['tests'])
+  brief('unplanned')
+  const tests = ticket('tests', 'running')
+  const ship = ticket('ship')
+  const authorization = { kind: 'authorized-main-actor', actorId: source.actorId, sourceInstanceId: source.sourceInstanceId }
+  for (const value of Object.values(records['work-brief'])) value.authorization = { ...authorization }
+  const read = id => routerObservation(tx, records['main-state'].main, trigger => trigger.source.actorId === source.actorId, id, source)
+  await recordWorkCheckpoint(tx, { ticketId: ship, stage: 'plan', dependencies: [tests] })
+  const saved = await captureRouterCoordination(tx, routerSessionId)
+  const trigger = turn(put, 'check', 'trigger', 0)
+  const record = prepared(put, trigger, saved)
+  records.ticket[tests].directionVersion = 2
+  const release = (await read('release')).selected
+  assert.equal(release.items[0].dependencies[0].status, 'changed')
+  assert.equal(release.handoff.entries[0].saved.items[0].dependencies[0].status, 'pending')
+  assert.equal(release.handoff.entries[0].throughSeq, undefined)
+  records['work-brief'].unplanned.authorization.sourceInstanceId = 'elsewhere'
+  records.trigger.tests.source.actorId = 'elsewhere'
+  assert.doesNotMatch(JSON.stringify(await read('release')), /tests|unplanned|Private mixed|elsewhere/u)
+  await assert.rejects(read('unplanned'), { code: 'NOT_FOUND' })
+  await assert.rejects(read('check'), { code: 'NOT_FOUND' })
+  records['work-router-handoff'][record.id].coordination.find(row => row.workBriefId === 'release').items[0].ticketId = tests
+  assert.deepEqual((await read('release')).selected.handoff.entries, [])
+})
+
+test('only linked switches and successful successor receipts confirm recovery, even with partial legacy history', async () => {
+  const { records, put, brief, read, tx } = fixture()
+  brief('build')
+  const start = turn(put, 'build', 'start', 0, { handoffReason: 'MAX_TOKENS' })
+  put('work-router-state', routerSessionId, { routerSessionId, generation: 0, sessionId: routerSessionId })
+  const history = async () => (await read('build')).selected.handoff
+  assert.equal((await history()).entries[0].status, 'preparing')
+  const first = prepared(put, start)
+  Object.assign(records['work-router-handoff'][first.id], { phase: 'active', reason: 'MAX_TOKENS', updatedAt: 11 })
+  put('work-router-state', routerSessionId, { routerSessionId, generation: 1, sessionId: first.sessionId })
+  turn(put, 'build', 'wrong-owner', 1, { sessionId: 'rogue' })
+  turn(put, 'build', 'wrong-brief', 1, { workBriefId: 'elsewhere' })
+  turn(put, 'build', 'wrong-id', 1, { id: 'other' })
+  turn(put, 'build', 'failure', 1, { status: 'failed', errorCode: 'PRIVATE_DIAGNOSTICS' })
+  const failed = (await history()).entries[0]
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.saved, undefined)
+  assert.doesNotMatch(JSON.stringify(await read('build')), /PRIVATE_DIAGNOSTICS|rogue|elsewhere|Private mixed/u)
+  turn(put, 'build', 'no-plan', 1, { createdAt: 13, updatedAt: 14, startSeq: 10, endSeq: 12 })
+  const unconfirmed = (await history()).entries[0]
+  assert.equal(unconfirmed.status, 'unconfirmed')
+  assert.equal(unconfirmed.progress, undefined, 'a finished model turn cannot replace a durable plan receipt')
+  turn(put, 'build', 'retry', 1, { phase: 'update', createdAt: 14, updatedAt: 15, startSeq: 10, endSeq: 15 })
+  const follow = turn(put, 'build', 'next', 1, { createdAt: 16, updatedAt: 17, startSeq: 16, endSeq: 20 })
+  const second = prepared(put, follow, await captureRouterCoordination(tx, routerSessionId))
+  records['work-router-handoff'][second.id].phase = 'active'
+  put('work-router-state', routerSessionId, { routerSessionId, generation: 2, sessionId: second.sessionId })
+  turn(put, 'build', 'old', 1, { createdAt: 22, updatedAt: 23, startSeq: 0, endSeq: 1 })
+  assert.deepEqual((await history()).entries.map(entry => [entry.generation, entry.status, entry.progress?.throughSeq]),
+    [[2, 'waiting', undefined], [1, 'resumed', 15]])
+  records['work-router-handoff'][first.id].sessionId = 'wrong-session'
+  const broken = await history()
+  assert.equal(broken.incomplete, true)
+  assert.deepEqual(broken.entries.map(entry => entry.generation), [2])
+  assert.doesNotMatch(JSON.stringify(broken), /wrong-session/u)
+})
+
+test('a current Worker report stays in coordination until its matching update to Main is recorded', async () => {
+  const { tx, records, put, brief, ticket, read } = fixture()
+  brief('release', ['publish'])
+  const ticketId = ticket('publish', 'running')
+  Object.assign(records.intent[ticketId], { state: 'ready', reason: 'ready-report' })
+  put('report', ticketId, { id: 'result', ticketId, kind: 'ready', assignmentId: 'assignment-publish',
+    sessionId: 'worker-publish', directionVersion: 1 })
+  const before = await read('release')
+  assert.equal(before.selected.items[0].status, 'reported')
+  assert.equal(before.selected.items[0].awaitingUpdate, true)
+  assert.deepEqual(before.counts, { ...empty, coordinating: 1 })
+  const saved = await captureRouterCoordination(tx, routerSessionId)
+  assert.equal(saved[0].items[0].awaitingUpdate, true)
+  prepared(put, turn(put, 'release', 'checkpoint', 0), saved)
+  put('work-outcome', 'publish', { version: 1, workBriefId: 'release', workItemId: 'publish', ticketId,
+    status: 'success', reportId: 'result', summary: 'Published report', evidence: 'Recorded update', artifacts: [],
+    nextStep: 'Review with Main', updatedAt: 2 })
+  assert.equal((await read('release')).selected.items[0].awaitingUpdate, true, 'an older assignment outcome is insufficient')
+  Object.assign(records['work-outcome'].publish, { updatedAt: 12, reportId: 'old-result' })
+  assert.equal((await read('release')).selected.items[0].awaitingUpdate, true, 'the update must reference the current report')
+  records['work-outcome'].publish.reportId = 'result'
+  const published = await read('release')
+  assert.equal(published.selected.items[0].awaitingUpdate, undefined)
+  assert.deepEqual(published.counts, empty)
+  assert.equal(published.selected.handoff.entries[0].saved.items[0].awaitingUpdate, true, 'the checkpoint keeps the earlier coordination state')
 })
