@@ -121,32 +121,36 @@ test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verifi
   await mkdir(root, { recursive: true })
   const sessionRoot = join(directory, 'main-work-sessions')
   const source = { sourceInstanceId: 'product-work', actorId: 'alice', allowedActorIds: ['alice'] }
+  const alphaGoal = 'Create postgres-alpha.txt.'
   let environment, native, sessions, engine
+  let followUpWorkItemId
   const roles = []
   function* respond(options) {
     roles.push(options.model)
     if (options.model === 'main') {
       const user = options.messages.filter(message => message.role === 'user').at(-1)
       const text = user.content.filter(block => block.type === 'text').map(block => block.text).join('')
+      const calls = completedToolCount(options)
       if (text.startsWith('[Work update]')) { yield* textResponse('The Router work update is recorded.'); return }
-      if (text === 'Create two checked files independently.' && completedToolCount(options) === 0) yield* toolResponse('delegate_work', {
+      if (text === 'Create two checked files independently.' && calls === 0) yield* toolResponse('delegate_work', {
         items: [
-          { goal: 'Create postgres-alpha.txt.', constraints: 'Write only inside the configured workspace.', acceptanceCriteria: 'Read back postgres-alpha.txt before success.' },
+          { goal: alphaGoal, constraints: 'Write only inside the configured workspace.', acceptanceCriteria: 'Read back postgres-alpha.txt before success.' },
           { goal: 'Create postgres-beta.txt.', constraints: 'Write only inside the configured workspace.', acceptanceCriteria: 'Read back postgres-beta.txt before success.' },
         ],
       })
-      else if (text === 'Revise the PostgreSQL alpha result.' && completedToolCount(options) === 0) {
-        const item = options.messages.flatMap(message => {
-          const content = message.content.filter(block => block.type === 'text').map(block => block.text).join('')
-          try {
-            const value = message.role === 'user' && content.startsWith('[Work update]')
-              ? JSON.parse(content.split('\n').at(-1)) : message.role === 'tool' ? JSON.parse(content) : undefined
-            const workItemId = value?.receipt?.workItemId ?? value?.brief?.workItemId
-            return workItemId ? [{ workItemId, text: content }] : []
-          } catch { return [] }
-        }).find(value => value.text.includes('postgres-alpha'))
-        if (!item) throw new Error('PostgreSQL Main did not retain the alpha work identity.')
-        yield* toolResponse('follow_up_work', { workItemId: item.workItemId, text: 'Also update postgres-alpha.txt.' })
+      else if (text === 'Revise the PostgreSQL alpha result.' && calls < 2) {
+        const tool = options.messages.findLast(message => message.role === 'tool')
+        const result = JSON.parse(tool.content.filter(block => block.type === 'text').map(block => block.text).join(''))
+        if (calls === 0) {
+          // The initial routing receipt can predate the split and mention both files.
+          const workBriefId = result.workBriefId ?? result.brief?.id
+          yield* toolResponse('query_work', { workBriefId }, 'postgres-query-plan')
+          return
+        }
+        const item = result.items.find(item => item.goal === alphaGoal)
+        if (!item) throw new Error('The PostgreSQL WorkPlan is missing the alpha item.')
+        followUpWorkItemId = item.id
+        yield* toolResponse('follow_up_work', { workItemId: item.id, text: 'Also update postgres-alpha.txt.' }, 'postgres-follow-up')
       }
       else yield* textResponse('The local work result is available.')
       return
@@ -229,10 +233,11 @@ test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verifi
   assert.deepEqual((await engine.getMainWorkPlan({ instanceId: 'postgres-work', workBriefId: plan.workBriefId })).items.map(item => [item.id, item.ticketId]), identities)
   assert.equal((await engine.listTickets()).items.length, 2)
 
-  const alpha = restored.works.find(work => work.brief.goal === 'Create postgres-alpha.txt.')
+  const alpha = restored.works.find(work => work.brief.goal === alphaGoal)
   assert.ok(alpha?.receipt.ticketId)
   const alphaSession = (await engine.conversation(alpha.receipt.ticketId)).assignments[0].sessionId
   await engine.sendMainMessage({ instanceId: 'postgres-work', commandId: 'postgres-followup', text: 'Revise the PostgreSQL alpha result.' })
+  assert.equal(followUpWorkItemId, alpha.brief.workItemId)
   const followed = await waitForWork(works => {
     const followUp = works.find(work => work.brief.workItemId === alpha.brief.workItemId)?.followUps?.at(-1)
     return followUp?.status === 'ready' && followUp.persisted

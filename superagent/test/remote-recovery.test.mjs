@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import * as core from '../dist/index.js'
 import { operationForQuestionIn } from '../dist/operation-receipts.js'
 import { SqliteStorage } from '../dist/storage.js'
-import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 const hasLinuxProcStat = process.platform === 'linux' && existsSync('/proc/self/stat')
 
@@ -519,7 +519,7 @@ test('a late remote start answer after a stop stays unknown and cannot clear the
       if (workerCalls++ === 0) return toolResponse('start_command', { name: 'hold' }, 'delayed-stop-start')
       return textResponse('The delayed device job returned late.')
     }
-    return toolResponse('assign_worker', {}, 'delayed-stop-assign')
+    return routerResponse(options)
   })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
@@ -530,11 +530,11 @@ test('a late remote start answer after a stop stays unknown and cannot clear the
     text: 'Start the delayed device job.', environmentId: 'remote-project' })
   await until(async () => (await engine.listJobs(receipt.ticketId)).some(job => job.state === 'starting'),
     'the pending remote start', 10000)
-  const stopping = engine.stopTicket({ commandId: 'stop-delayed-device', ticketId: receipt.ticketId,
+  const stopping = await engine.stopTicket({ commandId: 'stop-delayed-device', ticketId: receipt.ticketId,
     reason: 'Stop before the start response.' })
-  await sleep(50)
+  assert.equal(stopping.stop.state, 'stopping')
+  assert.equal(stopping.stop.pendingDeviceConfirmation, true)
   delayed.release()
-  await stopping
   for (let index = 0; index < 10; index++) await engine.effects.drain()
   await until(async () => (await engine.listJobs(receipt.ticketId))[0]?.state !== 'running',
     'the late remote start to remain cancelled', 10000)

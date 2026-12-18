@@ -73,9 +73,12 @@ test('an authorized desktop reconnects to the same Main and catches up without r
   error => error.code === 'NOT_FOUND')
   await assert.rejects(client.call('work-reconcile-stop', { instanceId: 'personal', commandId: 'reconcile-guessed',
     workItemId: 'guessed', ticketId: 'guessed' }), error => error.code === 'NOT_FOUND')
-  await assert.rejects(client.call('work-handoff-prepare', { instanceId: 'personal', commandId: 'handoff-guessed',
-    workItemId: 'guessed', ticketId: 'guessed', expectedGeneration: 'guessed',
-    targetEnvironmentId: 'guessed' }), error => error.code === 'NOT_FOUND')
+  const guessedHandoff = { instanceId: 'personal', workItemId: 'guessed', ticketId: 'guessed',
+    expectedGeneration: 'guessed', targetEnvironmentId: 'guessed' }
+  await assert.rejects(client.call('work-handoff-prepare', { ...guessedHandoff, commandId: 'handoff-missing-version' }),
+    { code: 'INVALID_INPUT', message: /expectedMigration/u })
+  await assert.rejects(client.call('work-handoff-prepare', { ...guessedHandoff, commandId: 'handoff-guessed',
+    expectedMigration: 'guessed' }), error => error.code === 'NOT_FOUND')
   await assert.rejects(client.call('work-answer', { instanceId: 'personal', commandId: 'answer-guessed',
     workItemId: 'guessed', ticketId: 'guessed', expectedGeneration: 'guessed', attentionId: 'guessed',
     attentionVersion: 1, text: 'No.' }), error => error.code === 'NOT_FOUND')
