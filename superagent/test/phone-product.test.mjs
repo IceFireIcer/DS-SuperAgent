@@ -84,6 +84,9 @@ test('a paired phone reaches Main through encrypted link, with explicit send per
   const reader = await connect(false)
   assert.deepEqual(await rpc(reader.client, 'open'), { instanceId, canSend: false })
   assert.equal((await local('phone-status')).phones.find(item => item.id === reader.id).command, false)
+  const initialHistory = await rpc(reader.client, 'history', { instanceId })
+  assert.deepEqual(initialHistory.messages, [])
+  assert.deepEqual(Object.keys(initialHistory).sort(), ['mainState', 'messages'])
   const send = { instanceId, commandId: 'from-phone', text: 'Please acknowledge this phone message.' }
   await assert.rejects(rpc(reader.client, 'send', send), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(rpc(reader.client, 'phone-status', { instanceId }), { code: 'SOURCE_NOT_AUTHORIZED' })

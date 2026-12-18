@@ -53,7 +53,7 @@ export class ProductPhone {
 
   constructor(private readonly storage: Storage, private readonly instanceId: string,
     private readonly vault: ProductCredentialVault, private readonly call: (endpoint: string, payload: Record<string, unknown>,
-      client: ClientIdentity, authorizeSend?: (tx: AsyncTx) => Promise<void>) => Promise<unknown>) {}
+      client: ClientIdentity, authorizeMainAccess?: (tx: AsyncTx) => Promise<void>) => Promise<unknown>) {}
 
   private serial<Result>(action: () => Promise<Result>) {
     const task = this.tail.then(action)
@@ -133,12 +133,12 @@ export class ProductPhone {
     await this.storage.transaction(this.instanceId, async () => {})
     signal.throwIfAborted()
     if (!this.state.on || !this.state.phones.includes(device)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone was revoked.')
-    const authorizeSend = async (tx: AsyncTx) => {
+    const authorizeMainAccess = async (tx: AsyncTx) => {
       signal.throwIfAborted()
       const current = await tx.get<PhoneSettings>('phone-link-settings', 'link')
       if (!current?.on || !current.phones.some(phone => phone.deviceId === id && phone.identityKey === device.identityKey
-        && phone.pairedAt === device.pairedAt && phone.command)) {
-        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone no longer has permission to send messages.')
+        && phone.pairedAt === device.pairedAt && (endpoint === 'history' || phone.command))) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The phone is no longer authorized for this operation.')
       }
       signal.throwIfAborted()
     }
@@ -150,7 +150,7 @@ export class ProductPhone {
       }
       const result = await this.call(endpoint, request, { id: `phone:${id}`, label: device.name,
         grants: [{ instanceId: this.instanceId, capabilities: device.command ? ['read', 'command'] : ['read'] }], createdAt: device.pairedAt },
-      endpoint === 'send' ? authorizeSend : undefined)
+      endpoint === 'send' || endpoint === 'history' ? authorizeMainAccess : undefined)
       signal.throwIfAborted()
       return phoneProjection(endpoint, result, device.command)
     } catch (error) {

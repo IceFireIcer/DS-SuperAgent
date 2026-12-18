@@ -105,7 +105,7 @@ export interface ProductHostConfig { databasePath?: string; postgres?: PostgresO
   githubConfigurationError?: 'INVALID_CONFIG' }
 export interface ProductHost {
   dispatch(endpoint: string, payload?: Record<string, unknown>, client?: ClientIdentity,
-    authorizeMainSend?: (tx: import('./storage.js').AsyncTx) => Promise<void>): Promise<unknown>
+    authorizeMainAccess?: (tx: import('./storage.js').AsyncTx) => Promise<void>): Promise<unknown>
   clients: ClientAccess
   clientGateway?: { url: string; secure: boolean }
   close(): Promise<void>
@@ -819,7 +819,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     const clients = engine.createClientAccess()
     const product: ProductHost = {
       clients,
-      async dispatch(endpoint, payload = {}, client, authorizeMainSend) {
+      async dispatch(endpoint, payload = {}, client, authorizeMainAccess) {
         if (closing) throw new CoreError('RUNTIME_CLOSED', 'The product Host is closed.')
         // The Host supplies identity; a window can only address this authorization scope.
         if (endpoint === 'open') {
@@ -1111,7 +1111,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           const item = await engine!.mainConversationMetadata(binding)
           return { ...binding, title: item.titleSource === 'placeholder' ? null : item.title }
         }
-        const authorizeInput = authorizeMainSend ?? (client ? async (tx: AsyncTx) => {
+        const authorizeInput = authorizeMainAccess ?? (client ? async (tx: AsyncTx) => {
           const current = await tx.get<ClientIdentity>('client', client.id)
           const capability = endpoint === 'history' ? 'read' : 'command'
           if (!current || current.revokedAt !== undefined || !current.grants.some(grant => grant.instanceId === instanceId
@@ -1549,13 +1549,19 @@ export async function createProductHost(context: Context, config: ProductHostCon
             const receipt = await engine!.getMainInputReceipt({ ...address, commandId, ...(client ? { clientId: client.id } : {}) }, authorizeInput)
             return { instanceId, conversationId: address.conversationId ?? 'main', commandId: payload.commandId, receipt }
           }
-          const conversation = await engine!.mainConversationMetadata(address, client?.id)
+          // Paired phones use the link registry and receive no personal navigation metadata.
+          const authorizePhoneHistory = client?.id.startsWith('phone:') ? authorizeMainAccess : undefined
+          const conversation = authorizePhoneHistory ? undefined : await engine!.mainConversationMetadata(address, client?.id)
           const page = payload.after !== undefined ? await engine!.getMainConversation({ ...address, after: payload.after as number,
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, !client)
             : await engine!.getRecentMainConversation({ ...address,
             ...(payload.before === undefined ? {} : { before: payload.before as number }),
             ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) }, !client)
-          if (page.works.some(work => work.control?.attention) && !client?.id.startsWith('phone:')) {
+          if (authorizePhoneHistory) {
+            await extensionStorage.transaction(instanceId, authorizePhoneHistory)
+            return page
+          }
+          if (page.works.some(work => work.control?.attention)) {
             await storage.transaction(instanceId, tx => projectQuestionAccess(tx, page.works.map(work => work.control), actorId, client))
           }
           const rules = await engine!.getProactiveRules()
