@@ -23,6 +23,8 @@ export const WORK_BOARD_CSS = `
 .bt-work-board-item{display:grid;align-items:start;grid-template-columns:minmax(0,1fr);gap:12px;padding:16px 12px;overflow-wrap:anywhere;scroll-margin-block:8px}
 .bt-work-board-item>*{min-width:0}
 .bt-board-list .bt-work-board-item{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) minmax(150px,.56fr);column-gap:20px}
+:where([data-history-version]) .bt-board-list .bt-work-board-item{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)}
+.bt-work-board-item[data-selected=true]{background:var(--bt-active);box-shadow:inset 3px 0 var(--bt-accent)}
 .bt-board-list .bt-work-board-item+.bt-work-board-item{border-top:1px solid var(--bt-line)}
 .bt-board-summary{display:grid;gap:4px}
 .bt-board-summary h3,.bt-work-group h2{margin:0;font-size:var(--bt-font-body);font-weight:600;line-height:1.5}

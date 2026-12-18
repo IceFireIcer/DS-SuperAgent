@@ -35,7 +35,7 @@ function description(event, row, format) {
   return [roleName(event.role), row.goal, eventName(event), eventTime(event, format), event.historical && t('Historical event'),
     event.directionVersion && t('Direction v{version}', { version: event.directionVersion }),
     event.generation !== undefined && t('Generation {generation}', { generation: event.generation }),
-    t('Current status · {status}', { status: statusOf(row) })].filter(Boolean).join(' · ')
+    t(row.history ? 'Historical status · {status}' : 'Current status · {status}', { status: statusOf(row) })].filter(Boolean).join(' · ')
 }
 
 // The common scale only uses known boundaries. Unknown instants have their own column, outside the time scale.
@@ -100,7 +100,7 @@ function Sequence({ page, rows, action, format }) {
     return h('li', { key: event.id }, h('button', { ...action(event), 'data-role': event.role },
       h('span', null, h('strong', null, roleName(event.role)), ' · ', row.goal),
       h('span', null, eventName(event), event.historical ? ` · ${t('Historical event')}` : ''),
-      h('span', null, eventTime(event, format)), h('small', null, t('Current status · {status}', { status: statusOf(row) }))))
+      h('span', null, eventTime(event, format)), h('small', null, t(row.history ? 'Historical status · {status}' : 'Current status · {status}', { status: statusOf(row) }))))
   }))
 }
 
@@ -121,10 +121,10 @@ function restoreFocus(frame, id) {
   button?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
 }
 
-function TimelinePage({ items, position, instanceId, call, details, revoke, onEvidence, identity }) {
+function TimelinePage({ items, position, instanceId, call, details, revoke, onEvidence, identity, frozenPage }) {
   const [memory] = useState(() => remembered(position, identity))
   const [mode, setMode] = useState(memory.mode)
-  const [page, setPage] = useState(null)
+  const [page, setPage] = useState(frozenPage ?? null)
   const [error, setError] = useState('')
   const [request, setRequest] = useState({})
   const [focused, setFocused] = useState(memory.event)
@@ -135,6 +135,7 @@ function TimelinePage({ items, position, instanceId, call, details, revoke, onEv
   useLayoutEffect(() => { callbacks.current = { call, revoke } })
   useLayoutEffect(() => {
     if (position) positions.set(position, memory)
+    if (frozenPage) { setPage(frozenPage); return }
     const controller = new AbortController()
     const { signal } = controller
     const payload = { instanceId, items: items.map(address), limit: 50 }
@@ -189,7 +190,7 @@ function TimelinePage({ items, position, instanceId, call, details, revoke, onEv
       }
     })
     return () => controller.abort()
-  }, [instanceId, items, position, memory, request])
+  }, [instanceId, items, position, memory, request, frozenPage])
 
   useLayoutEffect(() => {
     if (!page || !frame.current) return
@@ -273,6 +274,6 @@ export function WorkTimeline({ items, scopeKey, ...props }) {
     return h('p', { role: 'status' }, t('This Host does not provide a work timeline.'))
   }
   const scope = scopeKey ?? props.details?.permissions?.().scope
-  const identity = JSON.stringify([props.instanceId, scope, items.map(row => JSON.stringify(address(row))).sort()])
+  const identity = JSON.stringify([props.instanceId, scope, props.frozenPage?.version, items.map(row => JSON.stringify(address(row))).sort()])
   return h(TimelinePage, { key: identity, identity, items, ...props })
 }

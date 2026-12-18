@@ -20,7 +20,7 @@ import { mainResultReply, type MainWorkBrief, type MainWorkFollowUp, type MainWo
 import { observationId } from './work-observations.js'
 import type { WorkerMcpCall } from './worker-mcp-calls.js'
 
-interface Address {
+export interface Address {
   conversationId: string
   mainId: string
   workBriefId: string
@@ -36,7 +36,7 @@ export interface WorkTimelineRequest {
   focusEvent?: string
 }
 
-type Options = Parameters<typeof readWorkBoard>[1] & {
+export type WorkTimelineOptions = Parameters<typeof readWorkBoard>[1] & {
   canReadDelivery?: (row: DeliveryView, tx: AsyncTx) => boolean | Promise<boolean>
 }
 type Role = 'main' | 'router' | 'worker'
@@ -63,7 +63,7 @@ const prefix = (kind: string, owner: string) => `${JSON.stringify([kind, owner])
 const time = (value?: number) => value !== undefined && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : null
 const addressKey = (item: Address) => JSON.stringify([item.conversationId, item.mainId, item.workBriefId, item.workItemId, item.ticketId])
 
-function addresses(request: WorkTimelineRequest) {
+export function workTimelineAddresses(request: WorkTimelineRequest) {
   if (!request || !Array.isArray(request.items) || !request.items.length || request.items.length > 50
     || request.limit !== undefined && (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 100)
     || request.after !== undefined && (typeof request.after !== 'string' || !request.after || request.after.length > 1024 || request.focusEvent !== undefined)
@@ -83,7 +83,7 @@ function addresses(request: WorkTimelineRequest) {
   return [...items.values()]
 }
 
-async function resolveWork(tx: AsyncTx, item: Address, options: Options) {
+export async function resolveTimelineAddress(tx: AsyncTx, item: Address, options: WorkTimelineOptions) {
   const { workBriefId, workItemId, mainId } = item
   const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
   if (!brief || brief.id !== workBriefId || brief.mainId !== mainId || brief.instanceId !== tx.instanceId
@@ -100,6 +100,17 @@ async function resolveWork(tx: AsyncTx, item: Address, options: Options) {
   const work = await boardTicket(tx, workBriefId, workItemId, options.canReadTicket)
   if (!work || !brief.authorization && !work.trigger || work.ticket?.id !== item.ticketId
     || work.trigger?.workspace && work.trigger.workspace.instanceId !== tx.instanceId) throw missing()
+  const origin = brief.mainSessionId && await tx.get<{ mainId: string; conversationId: string; sessionId: string }>('main-session-link', brief.mainSessionId)
+  if (origin && (origin.mainId !== item.mainId || origin.conversationId !== item.conversationId || origin.sessionId !== brief.mainSessionId)) throw missing()
+  if (work.trigger && (brief.sourceEventId && work.trigger.eventId && work.trigger.eventId !== brief.sourceEventId
+    || brief.authorization && (work.trigger.source.actorId !== brief.authorization.actorId
+      || work.trigger.source.sourceInstanceId !== brief.authorization.sourceInstanceId))) throw missing()
+  return { brief, work, receipt: work.receipt }
+}
+
+export async function resolveTimelineWork(tx: AsyncTx, item: Address, options: WorkTimelineOptions) {
+  const { brief, work } = await resolveTimelineAddress(tx, item, options)
+  const { workItemId } = item
   const deliveries: DeliveryView[] = []
   if (work.ticket && work.trigger) {
     const { source, threadId } = triggerDeliveryTarget(work.trigger)
@@ -119,7 +130,7 @@ async function resolveWork(tx: AsyncTx, item: Address, options: Options) {
   }
   const facts = await boardFacts(tx, brief, workItemId, work, { actorId: options.actorId, sourceInstanceId: options.sourceInstanceId,
     writable: false, canAnswer: false, deliveries: { list: async () => deliveries } })
-  return { brief, facts, receipt: work.receipt, deliveries }
+  return { brief, facts, receipt: work.receipt, deliveries, work }
 }
 
 // Shared physical sessions can contain other work. Only emit turns with a matching owner and sequence range.
@@ -198,8 +209,6 @@ class Timeline {
 async function mainEvents(tx: AsyncTx, timeline: Timeline, item: Address, binding: MainBinding, brief: MainWorkBrief) {
   const lane = timeline.lane(item, 'main')
   const owner = mainPrefix(item.conversationId)
-  const origin = brief.mainSessionId && await tx.get<{ mainId: string; conversationId: string; sessionId: string }>('main-session-link', brief.mainSessionId)
-  if (origin && (origin.mainId !== item.mainId || origin.conversationId !== item.conversationId || origin.sessionId !== brief.mainSessionId)) throw missing()
   const link = brief.mainMessageId && await tx.get<{ commandKey: string }>('main-message-command', owner + brief.mainMessageId)
   const command = link && await tx.get<MainCommand>('main-command', owner + link.commandKey)
   if (command && command.messageId === brief.mainMessageId && Number.isSafeInteger(command.userSequence)) {
@@ -363,19 +372,23 @@ async function waits(tx: AsyncTx, timeline: Timeline, item: TicketAddress, facts
   return jobs
 }
 
+export function timelineDirection(id: string, note: MainWorkFollowUp, item: Address, brief: MainWorkBrief, options: WorkTimelineOptions) {
+  return Boolean(note.id && id === prefix('work-follow-up', item.workItemId) + hash(note.id) && note.instanceId === brief.instanceId
+    && note.workBriefId === brief.id && note.workItemId === item.workItemId && note.ticketId === item.ticketId && note.mainId === brief.mainId
+    && (!brief.sourceEventId || note.originalSourceEventId === brief.sourceEventId)
+    && (!note.authorization || note.authorization.kind === 'authorized-main-actor' && note.authorization.actorId === options.actorId
+      && note.authorization.sourceInstanceId === options.sourceInstanceId))
+}
+
 async function directionAndValidation(tx: AsyncTx, timeline: Timeline, item: TicketAddress, facts: Facts, brief: MainWorkBrief,
-  options: Options, assignments: Assignments, jobs: Map<string, JobRecord>) {
+  options: WorkTimelineOptions, assignments: Assignments, jobs: Map<string, JobRecord>) {
   const { workItemId, ticketId } = item
   const main = timeline.lane(item, 'main')
   const worker = timeline.lane(item, 'worker')
   const directions = new Set<number>()
   const start = prefix('work-follow-up', workItemId)
   for (const { id, value: note } of await timeline.history<MainWorkFollowUp>(tx, 'work-follow-up', start)) {
-    if (!note.id || id !== start + hash(note.id) || note.instanceId !== tx.instanceId || note.workBriefId !== brief.id
-      || note.workItemId !== workItemId || note.ticketId !== ticketId || note.mainId !== brief.mainId
-      || brief.sourceEventId && note.originalSourceEventId !== brief.sourceEventId || note.authorization && (
-        note.authorization.kind !== 'authorized-main-actor' || note.authorization.actorId !== options.actorId
-        || note.authorization.sourceInstanceId !== options.sourceInstanceId)) continue
+    if (!timelineDirection(id, note, item, brief, options)) continue
     directions.add(note.directionVersion)
     main.point('direction', note.id, note.createdAt, { directionVersion: note.directionVersion, historical: note.directionVersion !== facts.directionVersion })
   }
@@ -493,8 +506,8 @@ function pageOf(timeline: Timeline, request: WorkTimelineRequest, scope: string)
     ...(first && start ? { previous: token(first, 'previous') } : {}), ...(last && end < events.length ? { cursor: token(last, 'next') } : {}) }
 }
 
-export async function readWorkTimeline(request: WorkTimelineRequest, options: Options) {
-  const items = addresses(request)
+export async function readWorkTimeline(request: WorkTimelineRequest, options: WorkTimelineOptions) {
+  const items = workTimelineAddresses(request)
   const { actorId, clientId, sourceInstanceId } = options
   return options.storage.transaction(request.instanceId, async tx => {
     const scope = await navigationScope(tx, actorId, clientId)
@@ -513,7 +526,7 @@ export async function readWorkTimeline(request: WorkTimelineRequest, options: Op
     for (const item of items) {
       const binding = bindings.get(item.conversationId)
       if (!binding || binding.mainId !== item.mainId) throw missing()
-      const { brief, facts, receipt, deliveries } = await resolveWork(tx, item, options)
+      const { brief, facts, receipt, deliveries } = await resolveTimelineWork(tx, item, options)
       const { id, state, status, reason, directionVersion, generation, reportId } = facts
       work.push({ id, state, status, reason, directionVersion, generation, reportId })
       await mainEvents(tx, timeline, item, binding, brief)

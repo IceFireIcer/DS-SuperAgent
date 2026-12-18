@@ -15,6 +15,7 @@ const copy = {
   'End unknown': ['结束时间未知', '結束時間未知'],
   'In progress': ['进行中', '進行中'],
   'Historical event': ['历史事件', '歷史事件'],
+  'Historical status · {status}': ['当时状态 · {status}', '當時狀態 · {status}'],
   'Current status · {status}': ['当前状态 · {status}', '目前狀態 · {status}'],
   'Generation {generation}': ['代次 {generation}', '代次 {generation}'],
   'Main turn': ['Main 回合', 'Main 回合'],

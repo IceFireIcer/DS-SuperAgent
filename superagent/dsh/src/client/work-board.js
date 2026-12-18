@@ -8,9 +8,11 @@ import { createBoardPosition } from './work-board-state.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
 import { WorkGraph } from './work-graph.js'
 import { WorkTimeline } from './work-timeline.js'
+import { sourceTarget, useWorkHistory, WorkHistoryControls, WorkHistoryFacts, WORK_HISTORY_CSS } from './work-history.js'
+import { WORK_BOARD_CSS as BOARD_CSS } from './work-board-styles.js'
 
 export { createBoardPosition }
-export { WORK_BOARD_CSS } from './work-board-styles.js'
+export const WORK_BOARD_CSS = BOARD_CSS + WORK_HISTORY_CSS
 export const BoardPosition = createContext(null)
 
 const useSource = source => useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
@@ -47,29 +49,32 @@ function Facts({ item, status }) {
     delivery ? h('dt', null, t('Delivery')) : null, delivery ? h('dd', null, t(delivery)) : null)
 }
 
-function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion }) {
+function WorkRow({ item, position, draft, execute, renderDetails, renderQuestion, history, selected, onSelect, onHistoryEvidence, record }) {
   const status = item.detail === 'stopping' ? 'stopping' : item.status ?? item.detail ?? 'unconfirmed'
   const origin = [item.projectName || item.projectId || (item.conversationId && t('No project')),
     item.conversationTitle || item.conversationId, sourceName(item.source), item.deviceId].filter(Boolean)
   return h('article', { className: 'bt-work-board-item', tabIndex: -1, 'data-ticket-id': item.ticketId,
-    'data-work-item-id': item.id, 'data-direction-version': item.directionVersion },
+    'data-work-item-id': item.id, 'data-direction-version': item.directionVersion, 'data-selected': history && selected === item.id || undefined },
   h('div', { className: 'bt-board-summary' },
     h('div', { className: 'bt-board-status' },
       h('span', { role: 'status', 'data-mark': status === 'paused' ? 'waiting' : workStatusMark(status) },
         status === 'paused' ? t('Paused') : workStatusCopy(status)),
       item.directionVersion ? h('span', null, t('Direction v{version}', { version: item.directionVersion })) : null),
-    h('h3', null, item.goal), h(ResultReviewSummary, { summary: item.resultReview }),
-    origin.length ? h('p', { className: 'bt-board-origin' }, origin.join(' · ')) : null),
-  h(Facts, { item, status }),
-  h('div', { className: 'bt-board-row-actions' }, renderDetails?.(item), h(BoardActions, { item, position, draft, execute })),
-  item.question ? renderQuestion?.(item) : null,
-  item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null)
+    h('h3', null, item.goal || (history ? t('Goal unavailable at this time') : '')),
+    !history ? h(ResultReviewSummary, { summary: item.resultReview }) : null,
+    !history && origin.length ? h('p', { className: 'bt-board-origin' }, origin.join(' · ')) : null),
+  history ? h(WorkHistoryFacts, { item, snapshot: history, selected, onSelect, onEvidence: onHistoryEvidence, record }) : h(Facts, { item, status }),
+  !history ? h('div', { className: 'bt-board-row-actions' }, renderDetails?.(item), h(BoardActions, { item, position, draft, execute })) : null,
+  !history && item.question ? renderQuestion?.(item) : null,
+  !history && item.notes?.length ? h('ul', null, item.notes.map(note => h('li', { key: note.id }, note.text))) : null)
 }
 
 function Results({ rows, mode, drafts, graph, details, instanceId, scopeKey, call, onOpenRole, onRevoked, ...props }) {
   const { position } = props
-  if (mode === 'graph') return h(WorkGraph, { key: scopeKey, items: rows, graph, instanceId, position, details, onOpenRole })
+  if (mode === 'graph') return h(WorkGraph, { key: scopeKey, items: rows, graph, instanceId, position, details,
+    onOpenRole: props.history ? undefined : onOpenRole })
   if (mode === 'timeline') return h(WorkTimeline, { items: rows, position, instanceId, call, details, scopeKey,
+    frozenPage: props.history?.timeline, onEvidence: props.history ? props.onTimelineEvidence : undefined,
     revoke: error => position.revoke(error, onRevoked) })
   const row = item => h(WorkRow, { key: item.id, item, draft: drafts[item.id], ...props })
   if (mode === 'list') return h('section', { className: 'bt-work-group bt-board-list', 'aria-label': t('Work') }, rows.map(row))
@@ -129,39 +134,108 @@ function useBoardScroll(list, position, rows, mode) {
   }, [list, position, rows, mode])
 }
 
-export function WorkBoard({ items, error, execute, renderQuestion, renderDetails, position, onRetry, onOpenMain,
-  details, instanceId, scopeKey, call, onOpenRole, onRevoked, onOpenWork }) {
+export function WorkBoard(props) {
+  return h(WorkBoardSession, { key: JSON.stringify([props.instanceId, props.scopeKey]), ...props })
+}
+
+function WorkBoardSession({ items, error, execute, renderQuestion, renderDetails, position, onRetry, onOpenMain,
+  details, instanceId, scopeKey, call, onOpenRole, onRevoked, onOpenWork, historyEnabled = false, onHistoryChange,
+  onOpenHistoryEvidence, onReturnToPresent }) {
   const [initial] = useState(() => position ?? createBoardPosition())
   const [localSelection] = useState(() => createSource(null))
   const selected = details?.selected ?? localSelection
+  const [pastSelection] = useState(() => createSource(null))
+  const [record, setRecord] = useState(null)
+  const [pastPosition] = useState(() => ({ scrollTop: 0, scrollLeft: 0, showInList(id) {
+    pastPosition.focusItem = id
+    initial.mode.set('list')
+  } }))
   const open = onOpenWork ?? details?.open ?? ((node, item) => { selected.set(item.id); initial.showInList(item.id) })
-  const workDetails = { ...details, selected, open }
   const drafts = useSource(initial.drafts)
   const criteria = useSource(initial.criteria)
   const result = useSource(initial.page)
   const mode = useSource(initial.mode)
   const list = useRef(null)
   const select = useRef(null)
-  const page = Object.hasOwn(result, 'items') ? result : { ...result, items, legacy: Boolean(items) }
-  const rows = page.legacy ? legacyRows(page.items, criteria) : page.items
-  const message = page.error ?? error
+  const livePage = Object.hasOwn(result, 'items') ? result : { ...result, items, legacy: Boolean(items) }
+  const liveRows = livePage.legacy ? legacyRows(livePage.items, criteria) : livePage.items
+  const history = useWorkHistory({ enabled: historyEnabled, instanceId, scopeKey, rows: liveRows, page: livePage, call,
+    position: initial, onRevoked, onReturnToPresent })
+  const snapshot = history.snapshot
+  const page = snapshot ?? livePage
+  const rows = history.pending && !snapshot ? null : snapshot?.items ?? liveRows
+  const selection = useSource(snapshot ? pastSelection : selected)
+  const viewPosition = snapshot ? pastPosition : initial
+  const notify = useRef(onHistoryChange)
+  useLayoutEffect(() => { notify.current = onHistoryChange })
+  useLayoutEffect(() => {
+    if (!history.locked) return
+    notify.current?.(true)
+    return () => { notify.current?.(false) }
+  }, [history.locked])
+  useLayoutEffect(() => {
+    if (!history.locked) return
+    details?.close?.(false)
+    return details?.selection?.subscribe(() => {
+      if (details.selection.getSnapshot()) details.close?.(false)
+    })
+  }, [history.locked, details])
+  useLayoutEffect(() => {
+    setRecord(null)
+    if (!snapshot || !snapshot.items.some(item => item.id === pastSelection.getSnapshot())) pastSelection.set(null)
+  }, [snapshot, pastSelection])
+  function selectHistorical(id, locate) {
+    setRecord(null)
+    pastSelection.set(id)
+    if (!locate) return
+    const target = [...list.current.querySelectorAll('[data-work-item-id]')].find(node => node.dataset.workItemId === id)
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+  function showEvidence(item, source, node) {
+    pastSelection.set(item.id)
+    setRecord({ item, source })
+    if (source) onOpenHistoryEvidence?.(sourceTarget(item, snapshot, source), node)
+  }
+  function timelineEvidence({ event, node }) {
+    const item = snapshot.items.find(row => row.id === event.workItemId)
+    const source = item.history.evidence.find(entry => entry.id === event.evidenceId && entry.kind === event.evidenceKind)
+      ?? item.history.reports.find(report => report.source?.id === event.evidenceId && report.source.kind === event.evidenceKind)?.source
+    showEvidence(item, source, node)
+  }
+  const workDetails = snapshot ? { selected: pastSelection, open(node, row) {
+    if (mode === 'timeline') return
+    const item = snapshot.items.find(entry => entry.id === row.id)
+    const report = item.history.reports.find(entry => entry.applicable)
+    const source = node.classList.contains('bt-graph-jump') ? report?.source : item.history.evidence[0]
+    showEvidence(item, source, node)
+  } } : { ...details, selected, open }
+  const historicalItem = snapshot?.items.find(item => item.id === selection)
+  const message = history.locked ? '' : page.error ?? error
   const clear = () => {
     initial.clear()
     select.current.focus({ preventScroll: true })
   }
   useLayoutEffect(() => { select.current.focus({ preventScroll: true }) }, [initial])
-  useBoardScroll(list, initial, rows, mode)
+  useBoardScroll(list, viewPosition, rows, mode)
   return h(BoardPosition.Provider, { value: initial },
     h('div', { className: 'bt-work-board', 'aria-label': t('Work'), 'data-work-view': mode,
+      'data-history-version': snapshot?.version, 'data-history-locked': history.locked || undefined,
       'data-workbench-ready': rows && !page.loading && !message ? 'work' : undefined },
-      h(BoardControls, { position: initial, criteria, mode, page, select, switchMode: initial.mode.set, clear, empty: rows?.length === 0 }),
+      h(BoardControls, { position: initial, criteria, mode, page, select, switchMode: initial.mode.set, clear,
+        empty: rows?.length === 0, readOnlyHistory: history.locked }),
+      h(WorkHistoryControls, { history }),
       h('div', { className: 'bt-work-results', ref: list, 'aria-busy': Boolean(page.loading),
-        onScroll: event => { if (rows) rememberScroll(event.currentTarget, initial) } },
+        onScroll: event => { if (rows) rememberScroll(event.currentTarget, viewPosition) } },
       message ? h('div', { role: 'alert', className: 'bt-main-error' }, message,
         h('button', { type: 'button', className: 'bt-soft', onClick: onRetry ?? (() => initial.refresh()) }, t('Retry'))) : null,
       !rows && !message ? h('p', { role: 'status', className: 'bt-empty' }, t('Loading…')) : null,
-      rows?.length === 0 && !message ? h(EmptyBoard, { criteria, page, position: initial, clear, onOpenMain }) : null,
-      rows?.length ? h(Results, { rows, mode, drafts, position: initial, execute, renderDetails, renderQuestion,
-        graph: page.graph, details: workDetails, instanceId, scopeKey, call, onOpenRole, onRevoked }) : null),
-      rows ? h(BoardFooter, { page, position: initial, count: rows.length }) : null))
+      rows?.length === 0 && !message ? snapshot ? h('p', { role: 'status' }, t('No selected work existed at this time.'))
+        : h(EmptyBoard, { criteria, page, position: initial, clear, onOpenMain }) : null,
+      rows?.length ? h(Results, { rows, mode, drafts, position: viewPosition, execute, renderDetails, renderQuestion,
+        graph: page.graph, details: workDetails, instanceId, scopeKey, call, onOpenRole, onRevoked, history: snapshot,
+        selected: selection, onSelect: selectHistorical, onHistoryEvidence: showEvidence, onTimelineEvidence: timelineEvidence, record }) : null,
+      historicalItem && ['graph', 'timeline'].includes(mode) ? h(WorkHistoryFacts, { item: historicalItem, snapshot,
+        selected: selection, onSelect: selectHistorical, onEvidence: showEvidence, record }) : null),
+      rows && !history.locked ? h(BoardFooter, { page, position: initial, count: rows.length }) : null))
 }

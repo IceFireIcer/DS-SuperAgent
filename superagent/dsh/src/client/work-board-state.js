@@ -1,11 +1,9 @@
 import { t } from './i18n.js'
+import { activityAccessError } from './return-summary.js'
 import { createSource } from './sources.js'
 
 const defaults = { scope: 'conversation', sort: 'recent', filter: '', query: '', projectId: '', originConversationId: '',
   source: '', deviceId: '', after: '' }
-
-const revoked = error => ['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
-  'HTTP_401', 'HTTP_403'].includes(error.code)
 
 function requestFor({ instanceId, conversationId }, criteria, focusItem) {
   const { scope, filter, query, sort, projectId, originConversationId, source, deviceId, after } = criteria
@@ -75,8 +73,10 @@ export function createBoardPosition() {
         settingAnchor = false
       }
       if (request.focusItem && !items.some(item => item.id === request.focusItem)) focusItem = undefined
-      page.set({ ...metadata, items, loading: false })
+      const current = { ...metadata, items, loading: false }
+      page.set(current)
       publish(items, '')
+      return current
     } catch (error) {
       if (flight !== request) return
       if (position.revoke(error, revoke)) return
@@ -88,12 +88,12 @@ export function createBoardPosition() {
     }
   }
 
-  function refresh(context = owner, changed = false) {
+  function refresh(context = owner, changed = false, force = false) {
     if (!context) return
     if (owner && (owner.instanceId !== context.instanceId || owner.conversationId !== context.conversationId)) position.reset()
     owner = context
     const payload = requestFor(context, criteria.getSnapshot(), focusItem)
-    if (flight && !changed && flight.focusItem === focusItem) return flight.promise
+    if (flight && !changed && !force && flight.focusItem === focusItem) return flight.promise
     flight?.abort()
     const request = new AbortController()
     flight = request
@@ -120,7 +120,8 @@ export function createBoardPosition() {
     },
     revoke(error, notify) {
       const publish = owner?.publish
-      if (!notify?.(error) && !revoked(error)) return false
+      const denied = activityAccessError(error)
+      if (!notify?.(denied ?? error) && !denied) return false
       position.reset()
       publish?.(null, '')
       return true

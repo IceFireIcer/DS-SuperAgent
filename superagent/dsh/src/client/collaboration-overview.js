@@ -1,15 +1,16 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
+import { COLLABORATION_OVERVIEW_CSS as overviewStyles } from './collaboration-overview-styles.js'
 import { dateLocale, t } from './i18n.js'
+import { activityAccessError, ReturnSummary, RETURN_SUMMARY_CSS } from './return-summary.js'
 import { roleName } from './roles.js'
 
-export { COLLABORATION_OVERVIEW_CSS } from './collaboration-overview-styles.js'
+export const COLLABORATION_OVERVIEW_CSS = overviewStyles + RETURN_SUMMARY_CSS
 
 const headings = {
   decisions: 'Needs your decision', review: 'Ready for acceptance', blocked: 'Blocked work',
   active: 'In progress', preparations: 'Background preparations',
 }
 const scopes = { project: 'Current project', conversation: 'Current conversation', all: 'All projects' }
-const revoked = new Set(['CLIENT_REVOKED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED', 'NOT_FOUND'])
 
 export function collaborationLanding({ reason, target, summary }) {
   if (target) return { route: 'target', target }
@@ -83,7 +84,7 @@ function appendSection(previous, next) {
   return { ...next, items: [...items.values()] }
 }
 
-function Overview({ binding, call, position, onOpen, onRevoked, initialScope, initialSummary }) {
+function Overview({ binding, call, position, onOpen, onRevoked, initialScope, initialSummary, returnSummary, refreshKey }) {
   const instanceId = binding.instanceId
   const conversationId = binding.conversationId ?? 'main'
   const [scope, setScope] = useState(initialScope ?? 'project')
@@ -97,12 +98,30 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
   const [expanded, setExpanded] = useState(() => summary?.sections[0]?.items[0]?.id ?? null)
   const [loading, setLoading] = useState(!summary)
   const [failure, setFailure] = useState(null)
+  const [refresh, setRefresh] = useState(0)
   const serial = useRef(0)
+  const mounted = useRef(false)
   const list = useRef(null)
   const selector = useRef(null)
   const restore = useRef(null)
+  const lastRefresh = useRef(refreshKey)
+  const refreshPending = useRef(false)
+  const accessLost = useRef(false)
 
-  async function load(requested, section) {
+  function clearAccess(error) {
+    serial.current++
+    accessLost.current = error.code !== 'RETURN_SCOPE_CHANGED'
+    refreshPending.current = false
+    restore.current = null
+    setSummary(null)
+    setExpanded(null)
+    setLoading(false)
+    setFailure({ revoked: error.code !== 'RETURN_SCOPE_CHANGED' })
+    onRevoked?.(error)
+  }
+
+  async function load(requested, section, background = false) {
+    if (accessLost.current) return
     const request = ++serial.current
     setLoading(true)
     setFailure(null)
@@ -134,24 +153,52 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
         setExpanded(current => rows.some(item => item.id === current) ? current : rows[0]?.id ?? null)
         setScope(response.scope)
         setSummary(response)
+        if (!background) setRefresh(value => value + 1)
       }
     } catch (error) {
+      if (!mounted.current) return
+      const denied = activityAccessError(error)
+      if (denied && denied.code !== 'RETURN_SCOPE_CHANGED') return clearAccess(denied)
       if (serial.current !== request) return
-      if (revoked.has(error?.code)) {
-        setSummary(null)
-        setExpanded(null)
-        setFailure({ revoked: true })
-        onRevoked?.(error)
-      } else setFailure({ section: error?.code === 'WORK_VERSION_CHANGED' ? undefined : section })
+      if (denied || error?.code === 'NOT_FOUND') clearAccess(denied ?? error)
+      else setFailure({ section: error?.code === 'WORK_VERSION_CHANGED' ? undefined : section, background })
     } finally {
       if (serial.current === request) setLoading(false)
     }
   }
 
   useLayoutEffect(() => {
+    mounted.current = true
     if (!summary) void load(scope)
-    return () => { serial.current++ }
+    return () => {
+      mounted.current = false
+      serial.current++
+    }
   }, [])
+  useLayoutEffect(() => {
+    const owner = selector.current.ownerDocument
+    const foreground = () => {
+      if (owner.hidden || accessLost.current) return
+      if (loading) {
+        refreshPending.current = true
+        return
+      }
+      refreshPending.current = false
+      // Review confirmations change personal counts without advancing the shared journal.
+      void load(scope, undefined, true)
+    }
+    if (!Object.is(lastRefresh.current, refreshKey)) {
+      lastRefresh.current = refreshKey
+      refreshPending.current = true
+    }
+    if (refreshPending.current && !loading) foreground()
+    owner.defaultView?.addEventListener('focus', foreground)
+    owner.addEventListener('visibilitychange', foreground)
+    return () => {
+      owner.defaultView?.removeEventListener('focus', foreground)
+      owner.removeEventListener('visibilitychange', foreground)
+    }
+  }, [refreshKey, loading, scope, call])
   useLayoutEffect(() => {
     const pending = restore.current
     restore.current = null
@@ -165,6 +212,7 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
   }, [summary])
 
   const updates = summary && Number.isSafeInteger(position) && position > summary.position
+  const activity = returnSummary && summary
   return h('div', { className: 'bt-collab', 'data-workbench-ready': summary && !loading && !failure ? 'collaboration' : undefined },
     h('div', { className: 'bt-collab-head' },
       h('h1', null, t('Collaboration overview')),
@@ -178,8 +226,10 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     h('div', { role: 'status', className: 'bt-collab-notice' }, loading ? t('Loading…') : updates ? t('New changes available') : null),
     failure ? h('div', { role: 'alert', className: 'bt-main-error' }, failure.revoked ? t('This overview is no longer available.')
       : t('Could not load the collaboration overview.'), failure.revoked ? null : h('button', { className: 'bt-soft', type: 'button',
-        onClick: () => void load(scope, failure.section) }, t('Retry'))) : null,
-    h('div', { className: 'bt-collab-list', ref: list, 'aria-busy': loading },
+        onClick: () => void load(scope, failure.section, failure.background) }, t('Retry'))) : null,
+    h(activity ? ReturnSummary : 'div', activity ? {
+      key: JSON.stringify([scope, summary.projectId]), summary, call, onOpen, onRevoked: clearAccess, list, loading, refresh,
+    } : { className: 'bt-collab-list', ref: list, 'aria-busy': loading },
       summary?.sections.length === 0 && h('p', { className: 'bt-empty' }, t('No pending work in this scope.')),
       summary?.sections.map(section => h('section', { key: section.id, 'data-collab-section': section.id,
         'aria-label': t(headings[section.id]) },

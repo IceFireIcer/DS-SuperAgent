@@ -21,10 +21,10 @@ export function sourceName(value) {
   return value
 }
 
-function filterSelect(label, name, criteria, position, entries, empty, className, ref) {
+function filterSelect(label, name, criteria, position, entries, empty, className, ref, disabled) {
   const values = criteria[name] && !entries.some(([id]) => id === criteria[name])
     ? [...entries, [criteria[name], t('Unavailable')]] : entries
-  return h('select', { className: `bt-select ${className ?? ''}`, 'aria-label': t(label), value: criteria[name], ref,
+  return h('select', { className: `bt-select ${className ?? ''}`, 'aria-label': t(label), value: criteria[name], ref, disabled,
     onChange(event) {
       const value = event.currentTarget.value
       if (name === 'scope') position.change({ scope: value, projectId: '', originConversationId: '', source: '', deviceId: '' })
@@ -33,11 +33,11 @@ function filterSelect(label, name, criteria, position, entries, empty, className
   values.map(([id, text]) => h('option', { value: id, key: id }, text)))
 }
 
-function Search({ position, query }) {
+function Search({ position, query, disabled }) {
   const [text, setText] = useState(query)
   useEffect(() => setText(query), [query])
   return h('input', { className: 'bt-input bt-work-search', type: 'search', 'aria-label': t('Search work'),
-    placeholder: t('Search work'), maxLength: 256, value: text,
+    placeholder: t('Search work'), maxLength: 256, value: text, disabled,
     onCompositionEnd: event => position.change({ query: event.currentTarget.value }),
     onChange(event) {
       const value = event.currentTarget.value
@@ -50,28 +50,28 @@ export function hasFilters({ query, filter, source, deviceId, originConversation
   return Boolean(query || filter || source || deviceId || originConversationId || projectId)
 }
 
-export function BoardControls({ position, criteria, mode, page, select, switchMode, clear, empty }) {
+export function BoardControls({ position, criteria, mode, page, select, switchMode, clear, empty, readOnlyHistory = false }) {
   const { filters = {}, legacy } = page
   const [more, setMore] = useState(Boolean(criteria.source || criteria.deviceId || criteria.originConversationId || criteria.projectId))
-  const field = (label, name, values, empty, className, ref) => filterSelect(label, name, criteria, position, values, empty, className, ref)
+  const field = (label, name, values, empty, className, ref) => filterSelect(label, name, criteria, position, values, empty, className, ref, readOnlyHistory)
   const translated = rows => rows.map(([id, label]) => [id, t(label)])
   const states = legacy ? legacyStates : [...boardGroups, ...detailStates]
   const active = [criteria.source, criteria.deviceId, criteria.originConversationId, criteria.projectId].filter(Boolean).length
   return h('div', { className: 'bt-work-toolbar' },
     h('div', { className: 'bt-board-heading' }, h('h1', null, t('Work')),
-      !legacy ? field('Work scope', 'scope', translated(scopes), null, 'bt-board-scope') : null,
+      !legacy && !readOnlyHistory ? field('Work scope', 'scope', translated(scopes), null, 'bt-board-scope') : null,
       h('div', { className: 'bt-board-modes', role: 'group', 'aria-label': t('Work view') },
         views.map(([id, label]) => h('button', { type: 'button', key: id,
           'aria-pressed': id === mode, onClick: () => switchMode(id) }, t(label))))),
-    h('div', { className: 'bt-board-filters' },
-      h(Search, { position, query: criteria.query }),
+    !readOnlyHistory ? h('div', { className: 'bt-board-filters' },
+      h(Search, { position, query: criteria.query, disabled: readOnlyHistory }),
       field('Filter work', 'filter', translated(states), 'All work', 'bt-work-filter', select),
       field('Sort work', 'sort', translated([['recent', 'Newest first'], ['oldest', 'Oldest first']]), null, 'bt-work-sort'),
       !legacy ? h('button', { type: 'button', className: 'bt-soft', 'aria-expanded': more, onClick: () => setMore(!more) },
         t('Filters'), active ? ` (${active})` : '') : null,
-      !empty && hasFilters(criteria) ? h('button', { type: 'button', className: 'bt-soft', onClick: clear }, t('Clear filter')) : null),
-    legacy ? h('p', { className: 'bt-board-message' }, t('This Host only supports work in the current conversation.')) : null,
-    !legacy && more ? h('div', { className: 'bt-board-more' },
+      !empty && hasFilters(criteria) ? h('button', { type: 'button', className: 'bt-soft', onClick: clear }, t('Clear filter')) : null) : null,
+    legacy && !readOnlyHistory ? h('p', { className: 'bt-board-message' }, t('This Host only supports work in the current conversation.')) : null,
+    !legacy && more && !readOnlyHistory ? h('div', { className: 'bt-board-more' },
       field('Project', 'projectId', filters.projects ?? [], 'All projects'),
       field('Conversation', 'originConversationId', filters.conversations ?? [], 'All conversations'),
       field('Source', 'source', (filters.sources ?? []).map(id => [id, sourceName(id)]), 'All sources'),
