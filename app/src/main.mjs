@@ -64,7 +64,7 @@ const IPC = {
   appUpdateChanged: 'ds-superagent:app-update-changed',
   backupList: 'ds-superagent:backup-list', backupCreate: 'ds-superagent:backup-create',
   backupRestore: 'ds-superagent:backup-restore', diagnosticsRead: 'ds-superagent:diagnostics-read',
-  notify: 'ds-superagent:notify', setBadge: 'ds-superagent:badge',
+  notify: 'ds-superagent:notify', notificationClear: 'ds-superagent:notification-clear', setBadge: 'ds-superagent:badge',
   notificationTake: 'ds-superagent:notification-take', notificationOpen: 'ds-superagent:notification-open',
   productConnect: 'ds-superagent:client-connect', productDisconnect: 'ds-superagent:client-disconnect',
   productStatus: 'ds-superagent:client-status', productCall: 'ds-superagent:client-call', productEvents: 'ds-superagent:client-events',
@@ -167,8 +167,21 @@ const computerApprovals = new Map()
 const computerControlId = value => typeof value === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u.test(value)
 const notifications = createNativeNotifications({ Notification, icon: iconFile, onOpen: () => {
   shell.open()
-  if (loadedWindows.has(mainWindow)) mainWindow.webContents.send(IPC.notificationOpen)
+  signalNotificationOpen()
 } })
+
+function signalNotificationOpen() {
+  const win = mainWindow
+  if (notifications.hasPending() && loadedWindows.has(win) && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send(IPC.notificationOpen)
+  }
+}
+
+function clearHostNotifications() {
+  notifications.clear()
+  const contents = mainWindow?.webContents
+  if (contents && !contents.isDestroyed()) contents.send(IPC.notificationClear)
+}
 
 function assertBackupLocation() {
   const problem = placeProblem(text(), productBackupRoot)
@@ -666,11 +679,18 @@ async function start() {
     productConnectionRevision++
     clearComputer(true)
     classicAgent.revoke()
-    return remoteProduct.connect(connection)
+    const previous = remoteProduct.status()
+    return remoteProduct.connect(connection).then(result => {
+      if (previous.address !== result.address || previous.instanceId !== result.instanceId || previous.client?.id !== result.client.id) {
+        clearHostNotifications()
+      }
+      return result
+    })
   })
   ipcMain.handle(IPC.productDisconnect, (event) => {
     assertWindow(event)
     productConnectionRevision++
+    clearHostNotifications()
     return remoteProduct.disconnect()
   })
   ipcMain.handle(IPC.productStatus, (event) => { assertWindow(event); return remoteProduct.status() })
@@ -796,7 +816,11 @@ async function start() {
       hostState, backupsAvailable: !managed(), events: (await operationsLog.read()).slice(-50).reverse() }
   })
   ipcMain.handle(IPC.notify, (event, notice) => { assertWindow(event); notifications.show(notice) })
-  ipcMain.handle(IPC.notificationTake, event => { assertWindow(event); return notifications.takeOpen() })
+  ipcMain.handle(IPC.notificationClear, event => { assertWindow(event); notifications.clear() })
+  ipcMain.handle(IPC.notificationTake, event => {
+    assertWindow(event)
+    return loadedWindows.has(mainWindow) ? notifications.takeOpen() : null
+  })
   ipcMain.on(IPC.setBadge, (event, count) => {
     if (!fromWindow(event) || count !== 0 && count !== 1) return
     badge = count === 1
@@ -1136,6 +1160,7 @@ function createWindow() {
   win.on('page-title-updated', (event) => { event.preventDefault() })
   win.on('closed', () => {
     if (mainWindow !== win) return
+    notifications.clear()
     classicAgent.revoke({ navigation: true })
     mainWindow = undefined
     // Browser resource tabs belonged to this window; they wait for the next one.
@@ -1147,10 +1172,17 @@ function createWindow() {
   // The tabs that outlived the last window join this one.
   botViews.attach(win)
   const contents = win.webContents
+  contents.once('destroyed', () => { if (mainWindow === win) notifications.clear() })
   contents.on('did-start-navigation', event => {
-    if (mainWindow === win && event.isMainFrame && !event.isSameDocument) classicAgent.revoke({ navigation: true })
+    if (mainWindow !== win || !event.isMainFrame || event.isSameDocument) return
+    if (!trustedPage(event.url)) notifications.clear()
+    classicAgent.revoke({ navigation: true })
   })
-  contents.on('render-process-gone', () => { if (mainWindow === win) classicAgent.revoke({ navigation: true }) })
+  contents.on('render-process-gone', () => {
+    if (mainWindow !== win) return
+    notifications.clear()
+    classicAgent.revoke({ navigation: true })
+  })
   // The session is the same for every window of the app, so the handler is bound once.
   if (!downloadsBound) {
     downloadsBound = true
@@ -1245,6 +1277,7 @@ async function loadProductPage(win, url) {
   }
   startupScreen.close()
   updateBadge(win)
+  signalNotificationOpen()
   if (start) void flushDeferredUpdate().catch(error => console.error(error))
   return true
 }

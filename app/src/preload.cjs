@@ -7,6 +7,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 const host = process.argv.find(value => value.startsWith('--ds-superagent-origin='))?.slice('--ds-superagent-origin='.length)
 if (process.isMainFrame && host !== undefined && location.origin === host) {
+  const notifications = notificationBridge()
   // Product settings show and move the app's data location through this.
   contextBridge.exposeInMainWorld('dsSuperagentApp', {
     dataLocation: () => ipcRenderer.invoke('ds-superagent:data-location'),
@@ -34,18 +35,9 @@ if (process.isMainFrame && host !== undefined && location.origin === host) {
     },
     diagnostics: () => ipcRenderer.invoke('ds-superagent:diagnostics-read'),
     notify: notice => ipcRenderer.invoke('ds-superagent:notify', notice),
+    clearNotifications: notifications.clear,
     setBadge: count => ipcRenderer.send('ds-superagent:badge', count),
-    onOpenSession(listener) {
-      let active = true
-      const open = () => {
-        void ipcRenderer.invoke('ds-superagent:notification-take').then(id => {
-          if (active && id === 'main') listener(id)
-        }).catch(() => {})
-      }
-      ipcRenderer.on('ds-superagent:notification-open', open)
-      open()
-      return () => { active = false; ipcRenderer.removeListener('ds-superagent:notification-open', open) }
-    },
+    onOpenSession: notifications.subscribe,
   })
   const caption = process.argv.find(value => value.startsWith('--ds-superagent-caption='))
   if (caption !== undefined) {
@@ -59,6 +51,54 @@ if (process.isMainFrame && host !== undefined && location.origin === host) {
     // A preload runs before the document root exists.
     if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', start, { once: true })
     else start()
+  }
+}
+
+function notificationBridge() {
+  const listeners = new Set()
+  const newBatch = () => ({ draining: false, requested: false, held: null })
+  let batch = newBatch()
+  ipcRenderer.on('ds-superagent:notification-clear', () => { batch = newBatch() })
+  // A wake-up may arrive during an empty take. Keep polling until that wake-up and
+  // every earlier click have been handed off, including clicks from before mount.
+  const open = async () => {
+    const current = batch
+    current.requested = true
+    if (current.draining) return
+    current.draining = true
+    try {
+      while (current === batch && current.requested && listeners.size) {
+        current.requested = false
+        const target = current.held ?? await ipcRenderer.invoke('ds-superagent:notification-take')
+        if (current !== batch || target == null) continue
+        if (!listeners.size) {
+          current.held = target
+          return
+        }
+        current.held = null
+        current.requested = true
+        for (const listener of [...listeners]) {
+          if (current !== batch || !listeners.has(listener)) continue
+          try { await listener(target) } catch { /* A failed lookup must not block later clicks. */ }
+        }
+      }
+    } catch { /* The owning window may have gone away. */ }
+    finally { current.draining = false }
+  }
+  return {
+    subscribe(listener) {
+      if (!listeners.size) ipcRenderer.on('ds-superagent:notification-open', open)
+      listeners.add(listener)
+      void open()
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) ipcRenderer.removeListener('ds-superagent:notification-open', open)
+      }
+    },
+    clear() {
+      batch = newBatch()
+      return ipcRenderer.invoke('ds-superagent:notification-clear')
+    },
   }
 }
 
