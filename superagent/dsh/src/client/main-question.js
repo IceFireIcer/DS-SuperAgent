@@ -101,7 +101,7 @@ function plainAnswer(draft) {
 function AnswerForm({ attention, draft, change, submit, busy }) {
   const answer = plainAnswer(draft)
   const canSubmit = !busy && answer && (attention.freeText !== false || attention.options.includes(answer))
-  return h('form', { className: 'bt-question-stack', onSubmit(event) {
+  return h('form', { className: 'bt-question-stack bt-question-compose', onSubmit(event) {
     event.preventDefault()
     if (canSubmit) submit({ text: answer })
   } },
@@ -113,7 +113,7 @@ function AnswerForm({ attention, draft, change, submit, busy }) {
       selected ? h(CheckIcon) : null, option)
     })) : null,
   attention.freeText !== false ? h('textarea', { className: 'bt-input', value: draft.text ?? '', readOnly: busy,
-    rows: 2, maxLength: 65536, 'aria-label': t('Answer this work question'),
+    rows: 1, maxLength: 65536, 'aria-label': t('Answer this work question'),
     placeholder: t(draft.choice ? 'Add details (optional)' : 'Type an answer…'),
     onChange: event => change({ text: event.target.value }), onKeyDown(event) {
       if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
@@ -129,8 +129,8 @@ function DraftReview({ edit }) {
   const values = edit.attempt?.answer.values ?? { ...draft.inputs, ...draft.choices, ...draft.forms }
   if (!answer && !Object.keys(values).length) return null
   return h('details', { className: 'bt-question-review' },
-    h('summary', null, t('Review your local answer · v{version}', { version: edit.version })),
-    h('pre', null, answer || JSON.stringify(values, null, 2)))
+    h('summary', null, t('Review your local answer · v{version}', { version: edit.version }), h(ChevronDownIcon)),
+    h('pre', { tabIndex: 0 }, answer || JSON.stringify(values, null, 2)))
 }
 
 function Evidence({ load, onFailure, redact }) {
@@ -149,8 +149,8 @@ function Evidence({ load, onFailure, redact }) {
     } finally { setBusy(false) }
   }
   return h('details', { onToggle: event => { if (event.currentTarget.open && !page && !busy) void more() } },
-    h('summary', null, t('Original evidence')),
-    page ? h('pre', null, redact(page.text)) : null,
+    h('summary', null, t('Original evidence'), h(ChevronDownIcon)),
+    page ? h('pre', { tabIndex: 0 }, redact(page.text)) : null,
     busy ? h('span', { role: 'status' }, t('Loading…')) : null,
     error ? h('p', { role: 'alert' }, t('Evidence is no longer available.')) : null,
     error || page?.pagination?.truncated ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
@@ -230,77 +230,141 @@ export function MainQuestion({ control, goal, state, edits, expanded, call, onSe
     } },
   h('button', { type: 'button', ref: header, className: 'bt-question-header', 'aria-expanded': open,
     'aria-controls': panelId, onClick: toggle },
-    h('span', { className: 'bt-question-source' }, roleName('worker'), ' · ', goal),
+    h('span', { id: titleId, className: 'bt-question-title' }, title),
+    !open || reason ? h('span', { className: 'bt-question-source', title: goal }, roleName('worker'), ' · ', goal) : null,
     h('span', { className: 'bt-question-state', role: 'status' }, !read ? h('span', { className: 'bt-question-unread', 'aria-label': t('Unread') }) : null,
-      reason === 'answered' ? h(CheckIcon) : null, statusText(reason), h(ChevronDownIcon)),
-    h('span', { id: titleId, className: 'bt-question-title' }, title)),
+      reason === 'answered' ? h(CheckIcon) : null, statusText(reason)),
+    h(ChevronDownIcon, { className: 'bt-question-caret' })),
   h('div', { id: panelId, hidden: !open, className: 'bt-question-panel' }, open ? [
-    attention.reason ? h('p', { key: 'reason' }, attention.reason) : null,
+    attention.reason && attention.reason !== title ? h('p', { key: 'reason' }, attention.reason) : null,
     attention.impact ? h('p', { key: 'impact' }, h('strong', null, t('Impact')), ' · ', attention.impact) : null,
     attention.evidence ? h('p', { key: 'evidence' }, h('strong', null, t('Evidence')), ' · ', attention.evidence) : null,
-    h('div', { key: 'context', className: 'bt-question-context' },
-      h('span', null, t('Answer goes to {role} · {goal}', { role: roleName('worker'), goal })),
-      h(Evidence, { onFailure, redact, load: after => call('evidence', { instanceId: target.instanceId,
-        conversationId: target.conversationId, workItemId: target.workItemId, ref: { kind: 'trigger' }, maxBytes: 4096, after }) }),
-      h('details', { className: 'bt-question-note' }, h('summary', null, `${t('Question version')} ${version}`),
-        h('pre', null, [control.workItemId, control.ticketId, attention.assignmentId, assignment?.generation, id].filter(Boolean).join('\n'))),
-      read ? h('span', null, t('Question read')) : h('button', { className: 'bt-question-link', type: 'button',
-        disabled: edit.reading, onClick: markRead }, t('Mark as read'))),
-    edit.readError ? h('p', { key: 'read-error', role: 'alert' }, t('Could not mark this question as read.')) : null,
+    !reason ? h('p', { key: 'destination', className: 'bt-question-source bt-question-note' },
+      t('Answer goes to {role} · {goal}', { role: roleName('worker'), goal })) : null,
     reason === 'permission' ? h('p', { key: 'permission' }, t('You can view this question, but only an authorized user can answer.')) : null,
     reason && view ? h(ProductWorkView, { key: 'result', title: '', view: view.view, answer: answer?.answerView ?? null }) : null,
     reason && !view && attention.options?.length ? h('p', { key: 'options', className: 'bt-question-note' }, attention.options.join(' · ')) : null,
-    answer && !view ? h('p', { key: 'answer' }, answer.answeredBy ? `${t('Answered by')} ${answer.answeredBy} · ` : '', answer.answerText) : null,
+    answer && !view ? h('p', { key: 'answer', className: 'bt-question-answer' }, answer.answeredBy ? `${t('Answered by')} ${answer.answeredBy} · ` : '', answer.answerText) : null,
     ...Object.entries(records).filter(([id]) => id !== key || reason).map(([id, value]) => h(DraftReview, { key: id, edit: value })),
     !reason ? h('div', { key: 'fields', className: 'bt-question-fields', 'aria-busy': !!edit.busy,
       onFocus: () => void markRead() }, view ? h(WorkAnswerFields, { ...controls, view: view.view }) : h(AnswerForm, { ...controls, attention })) : null,
     edit.error && !reason ? h('p', { key: 'error', role: 'alert', className: 'bt-main-error' }, t(edit.error)) : null,
+    h('div', { key: 'context', className: 'bt-question-context' },
+      h(Evidence, { onFailure, redact, load: after => call('evidence', { instanceId: target.instanceId,
+        conversationId: target.conversationId, workItemId: target.workItemId, ref: { kind: 'trigger' }, maxBytes: 4096, after }) }),
+      h('details', null, h('summary', null, `${t('Question version')} ${version}`, h(ChevronDownIcon)),
+        h('pre', { tabIndex: 0 }, [control.workItemId, control.ticketId, attention.assignmentId, assignment?.generation, id].filter(Boolean).join('\n'))),
+      read ? h('span', null, t('Question read')) : h('button', { className: 'bt-question-link', type: 'button',
+        disabled: edit.reading, onClick: event => {
+          if (event.detail === 0) header.current?.focus()
+          void markRead()
+        } }, t('Mark as read'))),
+    edit.readError ? h('p', { key: 'read-error', role: 'alert' }, t('Could not mark this question as read.')) : null,
   ] : null))
 }
 
 export const MAIN_QUESTION_CSS = `
-.bt-main-questions{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;width:min(100%,880px);margin:8px auto}
-.bt-native-main-input .bt-main-questions{max-height:min(52vh,max(152px,100vh - 300px));overflow:auto;overscroll-behavior:contain;padding:4px;box-sizing:border-box}
-.bt-question{min-width:0;background:var(--bt-card);color:var(--bt-ink);border:1px solid var(--bt-line-2);border-radius:16px;overflow-wrap:anywhere;font:400 14px/1.5 var(--bt-font);text-align:start;container-type:inline-size}
-.bt-question[data-state=waiting]{border-color:color-mix(in srgb,var(--bt-accent) 32%,var(--bt-line-2))}
+.bt-main-questions{
+  display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;align-content:start;
+  box-sizing:border-box;width:min(100%,880px);margin:8px auto;background:var(--bt-surface-raised);
+  border:1px solid var(--bt-line);border-radius:var(--bt-radius-card)
+}
+.bt-native-main-input .bt-main-questions{
+  width:min(880px,100% - 32px);margin:8px auto 4px;min-height:72px;max-height:min(46vh,max(152px,100vh - 320px));
+  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding:8px
+}
+.bt-question{
+  container:bt-question/inline-size;min-width:0;box-sizing:border-box;overflow-wrap:anywhere;text-align:start;
+  background:var(--bt-surface-raised);color:var(--bt-ink);border-radius:var(--bt-radius-card);font:400 14px/1.55 var(--bt-font)
+}
+.bt-main-questions>.bt-question{background:transparent;border-radius:0}
+.bt-main-questions>.bt-question+.bt-question{border-block-start:1px solid var(--bt-line)}
 .bt-question :is(p,pre){margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.bt-question pre{font:400 13px/1.5 ui-monospace,Consolas,monospace;max-height:16em;overflow:auto;margin-block:8px}
+.bt-question strong{font-weight:600}
+.bt-question pre{font:400 13px/1.55 ui-monospace,Consolas,monospace;max-height:16em;overflow:auto;scrollbar-width:thin;margin-block:4px 8px;padding:12px;border-radius:var(--bt-radius-input);background:var(--bt-surface-soft);color:var(--bt-ink)}
 .bt-question button,.bt-question summary{font:inherit;color:inherit;cursor:pointer;overflow-wrap:anywhere;white-space:normal;min-width:0;max-width:100%;height:auto}
-.bt-question button{box-sizing:border-box;min-height:36px;border-radius:8px;border:0;transition:background-color .12s ease}
-.bt-question button:disabled{opacity:.55;cursor:default}
-.bt-question :is(button,input,textarea,select,summary):focus-visible{outline:2px solid color-mix(in srgb,var(--bt-accent) 45%,var(--bt-ink));outline-offset:2px}
-.bt-question .bt-question-header{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:12px 16px;text-align:start;border-radius:16px;background:transparent}
+.bt-question button{box-sizing:border-box;min-height:36px;border-radius:var(--bt-radius-input);border:0}
+.bt-question button:disabled{opacity:.6;cursor:default}
+.bt-question :is(button,input,textarea,select,summary,pre):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-question .bt-question-header{
+  width:100%;display:grid;grid-template-columns:minmax(0,1fr) fit-content(44%) 16px;gap:4px 12px;
+  align-items:center;padding:12px 16px;text-align:start;border-radius:var(--bt-radius-card);background:transparent
+}
 .bt-question .bt-question-header:focus-visible{outline-offset:-3px}
-.bt-question :is(.bt-question-header,.bt-question-link,.bt-question-option:not([aria-pressed=true])):enabled:hover{background:var(--bt-hover)}
-.bt-question .bt-question-source,.bt-question .bt-question-note,.bt-question-context,.bt-question-state{font-size:13px;color:color-mix(in srgb,var(--bt-ink) 74%,var(--bt-card))}
-.bt-question-source{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-question-title{grid-column:1/-1;font-weight:600;white-space:pre-wrap;font-size:var(--dsh-content-font-size,14px)}
-.bt-question-header[aria-expanded=false] .bt-question-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-question-state,.bt-question-check{display:flex;align-items:center;gap:8px}
-.bt-question-state svg,.bt-question-option svg{flex:none;width:16px;height:16px}
-.bt-question-header[aria-expanded=true] .bt-question-state svg:last-child{transform:rotate(180deg)}
-.bt-question-unread{width:8px;height:8px;background:var(--bt-accent);border-radius:50%;corner-shape:round}
-.bt-question-panel:not([hidden]),.bt-question-stack,.bt-question-fields,.bt-question-field{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
-.bt-question-panel:not([hidden]){padding:0 16px 12px}
-.bt-question-row,.bt-question-context{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.bt-question-context{border-block:1px solid var(--bt-line);padding-block:4px;gap:4px 12px}
-.bt-question-context>*{min-width:0;max-width:100%}.bt-question-context>span:first-child{flex:1 1 200px}
+.bt-question .bt-question-header:hover{background:var(--bt-surface-hover)}
+.bt-question-title{grid-area:1/1;min-width:0;font-weight:600;white-space:pre-wrap;line-height:1.45;font-size:var(--dsh-content-font-size,15px)}
+.bt-question-header .bt-question-source{grid-area:2/1;min-width:0;font-size:12px;line-height:18px;color:var(--bt-ink-2)}
+.bt-question-header[aria-expanded=false] :is(.bt-question-title,.bt-question-source){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-question-state,.bt-question-check{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-question-state{grid-area:1/2;justify-self:end;color:var(--bt-ink-2);font-size:12px;line-height:18px;font-weight:500}
+.bt-question[data-state=waiting] .bt-question-state{color:var(--bt-accent-text)}
+.bt-question-state svg,.bt-question-option svg,.bt-question-caret{flex:none;width:16px;height:16px}
+.bt-question-caret{grid-area:1/3;color:var(--bt-ink-2)}
+.bt-question-source~:is(.bt-question-state,.bt-question-caret){grid-row:1 / span 2}
+.bt-question-header[aria-expanded=true] .bt-question-caret{transform:rotate(180deg)}
+.bt-question-unread{flex:none;width:8px;height:8px;background:var(--bt-accent);border-radius:var(--bt-radius-round);corner-shape:round}
+.bt-question-panel:not([hidden]),.bt-question-stack,.bt-question-fields,.bt-question-field{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:8px}
+.bt-question-panel:not([hidden]){padding:0 16px 8px}
+.bt-question-panel>[role=alert]{color:var(--bt-danger);font-size:13px}
+.bt-question .bt-question-note{font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-question .bt-question-answer{padding:8px 12px;border-radius:var(--bt-radius-input);background:var(--bt-surface-soft)}
+.bt-question-row,.bt-question-context{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.bt-question-context{gap:4px 16px;color:var(--bt-ink-2);font-size:12px;line-height:18px}
+.bt-question-context>*{min-width:0;max-width:100%}
+.bt-question-context>:last-child{margin-inline-start:auto}
 .bt-question-context details[open]{flex-basis:100%}
-.bt-question summary{line-height:1.5;min-height:32px;box-sizing:border-box;padding-block:6px}
-.bt-question .bt-question-link{background:transparent;padding:4px 8px;text-decoration:underline;text-underline-offset:4px}
-.bt-question-field{font-size:13px;flex:1 1 160px;min-width:0;gap:4px}
-.bt-question-check{min-height:36px;accent-color:var(--bt-accent)}
-.bt-question :is(.bt-input,.bt-select),.bt-question .bt-question-option{width:100%;box-sizing:border-box;background:var(--bt-card);color:var(--bt-ink);font:inherit;min-height:36px;height:auto;min-width:0;border:1px solid color-mix(in srgb,var(--bt-ink) 55%,var(--bt-card));border-radius:8px;padding:8px 12px}
-.bt-question textarea.bt-input{resize:vertical;min-height:60px}
-.bt-question .bt-question-option{display:flex;align-items:center;gap:8px;text-align:start;flex-wrap:wrap;width:auto;justify-content:flex-start}
-.bt-question-option>.bt-question-note{flex-basis:100%}
-.bt-question .bt-question-option[aria-pressed=true]{border-color:color-mix(in srgb,var(--bt-accent) 45%,var(--bt-ink));background:color-mix(in srgb,var(--bt-accent) 12%,var(--bt-card));font-weight:600}
-.bt-question .bt-question-send{justify-self:end;padding:8px 16px;font-weight:500;color:var(--bt-accent-ink);background:var(--bt-accent);position:relative;isolation:isolate}
-/* Increase contrast in either theme when the accent is close to the ink crossover. */
-.bt-question .bt-question-send::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--bt-accent-ink);filter:invert(1);opacity:.08}
-.bt-question .bt-question-send:enabled:hover::before{opacity:.16}
-.bt-question-review{background:var(--bt-hover);border-radius:8px;padding:4px 12px;font-size:13px}
+.bt-question-context summary,.bt-question-review summary{display:flex;align-items:center;gap:4px;width:fit-content;min-height:32px;box-sizing:border-box;list-style:none;border-radius:var(--bt-radius-tag)}
+.bt-question :is(.bt-question-context,.bt-question-review) summary:hover{color:var(--bt-ink)}
+.bt-question :is(.bt-question-context,.bt-question-review) summary svg{width:14px;height:14px;flex:none}
+.bt-question :is(.bt-question-context details,.bt-question-review)[open]>summary svg{transform:rotate(180deg)}
+.bt-question .bt-question-link{min-height:32px;background:transparent;color:var(--bt-accent-text);padding:4px 8px}
+.bt-question .bt-question-link:enabled:hover{background:var(--bt-accent-soft)}
+.bt-question-review{padding:4px 12px;border-radius:var(--bt-radius-input);background:var(--bt-surface-soft);font-size:13px}
 .bt-question .bt-main-work-view{min-width:0;max-width:100%;overflow:auto}
-@container (max-width:420px){.bt-question .bt-question-header{grid-template-columns:minmax(0,1fr);padding:12px}.bt-question-state svg:last-child{margin-inline-start:auto}.bt-question-panel:not([hidden]){padding:0 12px 12px}}
-@media(prefers-reduced-motion:reduce){.bt-question button{transition:none}}
+
+.bt-question-field{font-size:13px;flex:1 1 160px;gap:4px}
+.bt-question-check{min-height:36px;accent-color:var(--bt-accent)}
+.bt-question :is(.bt-input,.bt-select),.bt-question .bt-question-option{
+  width:100%;box-sizing:border-box;background:var(--bt-surface-raised);color:var(--bt-ink);font:400 14px/22px var(--bt-font);
+  min-height:36px;height:auto;min-width:0;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-input);padding:8px 12px
+}
+.bt-question :is(.bt-input,.bt-select):hover{border-color:var(--bt-control-edge)}
+.bt-question :is(.bt-input,.bt-select):focus{border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft)}
+.bt-question :is(.bt-input,.bt-select):focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
+.bt-question textarea.bt-input{resize:vertical;field-sizing:content;min-height:40px;max-height:160px;scrollbar-width:thin;overflow-wrap:anywhere}
+.bt-question textarea.bt-input::placeholder{color:var(--bt-ink-3);opacity:1}
+.bt-question .bt-question-option{display:flex;align-items:center;gap:4px 8px;text-align:start;flex-wrap:wrap;width:auto;justify-content:flex-start;padding-block:6px;background:var(--bt-surface-soft);border-color:transparent}
+.bt-question .bt-question-option:enabled:hover{background:var(--bt-surface-hover);border-color:var(--bt-line-2)}
+.bt-question-option>.bt-question-note{flex-basis:100%}
+.bt-question .bt-question-option[aria-pressed]{position:relative;padding-inline-start:36px}
+.bt-question-option[aria-pressed]::before,.bt-question-option[aria-pressed]>svg{position:absolute;inset-inline-start:12px;top:10px;width:16px;height:16px;box-sizing:border-box}
+.bt-question-option[aria-pressed]::before{content:'';border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-tag);background:var(--bt-surface-raised)}
+.bt-question-compose .bt-question-option[aria-pressed]::before{border-radius:var(--bt-radius-round);corner-shape:round}
+.bt-question .bt-question-option[aria-pressed=true],.bt-question .bt-question-option[aria-pressed=true]:enabled:hover{border-color:var(--bt-focus);background:var(--bt-accent-soft)}
+.bt-question-option[aria-pressed=true]::before{background:var(--bt-accent);border-color:transparent}
+.bt-question-option[aria-pressed=true]>svg{color:var(--bt-accent-ink)}
+.bt-question .bt-question-send{justify-self:end;align-self:end;padding:8px 16px;min-height:40px;font-size:14px;line-height:20px;font-weight:500;color:var(--bt-accent-ink);background:var(--bt-accent);position:relative;isolation:isolate}
+.bt-question .bt-question-send:disabled{opacity:1;background:var(--bt-surface-soft);color:var(--bt-ink-3)}
+.bt-question .bt-question-send:enabled::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--bt-accent-ink);filter:invert(1);opacity:.08}
+.bt-question .bt-question-send:enabled:hover::before{opacity:.16}
+@container bt-question (min-width:440px){
+  .bt-question-compose{grid-template-columns:minmax(0,1fr) fit-content(40%);align-items:end}
+  .bt-question-compose:has(>textarea)>.bt-question-row{grid-column:1/-1}
+  .bt-question-compose>.bt-question-send{grid-column:2}
+}
+@container bt-question (max-width:439px){
+  .bt-question .bt-question-header{grid-template-columns:minmax(0,1fr) 16px;padding:12px;gap:4px 8px}
+  .bt-question-header .bt-question-state{grid-area:auto/1;justify-self:start}
+  .bt-question-header .bt-question-caret{grid-area:1/2}
+  .bt-question-panel:not([hidden]){padding:0 12px 8px}
+  .bt-question-context{column-gap:12px}
+}
+@keyframes bt-question-select{from{opacity:0;scale:.72}to{opacity:1;scale:1}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-question :is(.bt-question-panel:not([hidden]),details[open]>pre){animation:bt-main-reveal var(--bt-duration-enter) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-question :is(.bt-question-caret,summary svg){transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-question :is(.bt-question-option[aria-pressed=true]>svg,.bt-question-state>svg){animation:bt-question-select var(--bt-duration-enter) var(--bt-ease-spring,var(--bt-ease-out))}
+  body:not([data-bt-motion=quiet]) .bt-question-option::before,
+  body:not([data-bt-motion=quiet]) .bt-question :is(.bt-question-option,.bt-input,.bt-question-header,.bt-question-send){transition:background-color var(--bt-duration-fast) var(--bt-ease-out),border-color var(--bt-duration-fast) var(--bt-ease-out),box-shadow var(--bt-duration-fast) var(--bt-ease-out)}
+}
 `

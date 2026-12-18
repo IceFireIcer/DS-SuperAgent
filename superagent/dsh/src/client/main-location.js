@@ -182,12 +182,13 @@ function locationRows({ model, selection, registry, canChange, readOnly, onManag
         const key = locationKey(choice)
         const active = key === currentKey && !current.blocked
         const label = [locationName(choice, choices), key === savedKey && t('Instance default')].filter(Boolean).join(' · ')
+        const detail = locationDetails(choice)
         return h('button', { type: 'button', key, role: 'menuitemradio', tabIndex: -1, 'aria-checked': active,
           title: choice.root, 'aria-disabled': readOnly || undefined,
           disabled: !readOnly && (!canChange || choice.blocked || loading || registry.loading),
           onClick: () => choose(key === savedKey ? null : choice) },
-        h('span', { className: 'bt-folder-copy' }, h('span', null, label),
-          h('span', { className: 'bt-location-detail' }, locationDetails(choice))),
+        h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-location-name' }, label),
+          detail ? h('span', { className: 'bt-location-detail' }, detail) : null),
         active ? h(CheckIcon) : null)
       }))),
     registry.loading && !loading ? h('div', { className: 'bt-model-none', role: 'status' }, t('Loading…')) : null,
@@ -208,8 +209,9 @@ function LocationControl({ state, input, compose, call, loadDirectories, onManag
   const renderTrigger = props => {
     const summary = h('span', { className: 'bt-model-name' }, name)
     const button = { ...props, className: 'bt-model-trigger bt-location', 'aria-label': label, 'aria-description': scope,
+      'data-info': unique || undefined,
       title: current.root || label }
-    return h(Fragment, null,
+    return h('div', { className: 'bt-location-picker' },
       unique ? h('span', { className: 'bt-location-static', title: current.root }, h(FolderIcon), summary) : null,
       h('button', button, unique ? h(InfoIcon) : h(Fragment, null, h(FolderIcon), summary,
         scope ? h('span', { className: 'bt-location-scope' }, scope) : null, h(ChevronDownIcon, { className: 'bt-model-caret' }))))
@@ -263,18 +265,37 @@ export function useMainLocation({ state, input, compose, canCommand, call, loadD
 }
 
 export const MAIN_LOCATION_CSS = `
-.bt-main-location{min-width:0;max-width:100%;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-.bt-main-location .bt-location,.bt-location-static{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;color:var(--bt-ink-2);background:transparent}
-.bt-location-static{max-width:calc(100% - 40px)}
+.bt-main-location{container:bt-location/inline-size;min-width:0;max-width:100%;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.bt-location-picker,.bt-main-location .bt-location,.bt-location-static{display:inline-flex;align-items:center;gap:8px;min-width:0;max-width:100%;box-sizing:border-box;color:var(--bt-ink-2);background:transparent}
+.bt-location-picker{gap:4px;max-width:min(100%,420px)}
+.bt-location-static{padding-inline-start:4px}
+.bt-main-location .bt-model-name{min-width:0;font-size:13px;line-height:20px;font-weight:500}
 .bt-main-location svg{flex:none;width:16px;height:16px}
-.bt-main-location .bt-location:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
-.bt-location-scope{font-size:var(--bt-font-small);color:var(--bt-accent);overflow-wrap:anywhere}
-.bt-main-location :is(.bt-main-error,.bt-main-directory-note){margin:0;overflow-wrap:anywhere}
+.bt-main-location .bt-location{height:auto;min-height:36px;padding:4px 8px;border-radius:var(--bt-radius-input)}
+.bt-location-picker .bt-location[data-info]{flex:none;justify-content:center;width:32px;min-width:32px;color:var(--bt-ink-3)}
+.bt-location-picker .bt-location:hover{background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-location-picker .bt-location[aria-expanded=true]{background:var(--bt-accent-soft);color:var(--bt-accent-text)}
+.bt-main-location .bt-location:focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
+.bt-location-scope{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-accent-text);white-space:nowrap}
+.bt-main-location :is(.bt-main-error,.bt-main-directory-note){flex-basis:100%;margin:0;padding-inline:4px;overflow-wrap:anywhere}
+@container bt-location (max-width:304px){
+  .bt-location-picker .bt-location:has(.bt-location-scope){display:grid;grid-template-columns:16px minmax(0,1fr) 16px;gap:0 8px}
+  .bt-location-picker .bt-location:has(.bt-location-scope)>svg{grid-row:1 / 3}
+  .bt-location-scope{grid-column:2;grid-row:2;white-space:normal;overflow-wrap:anywhere}
+}
 .bt-location-choices,.bt-location-choices .bt-folder-copy,.bt-location-choices .bt-model-group{min-width:0;overflow-wrap:anywhere;white-space:normal}
-.bt-menu .bt-location-choices button{height:auto;min-height:34px;overflow-wrap:anywhere;white-space:normal}
-.bt-location-choices .bt-location-detail{font-size:var(--bt-font-small);line-height:1.45;color:var(--bt-ink-2);user-select:text}
-.bt-location-choices button[aria-checked=true]{background:var(--bt-active)}
-.bt-location-choices button:disabled{color:var(--bt-ink-3);cursor:default}
+.bt-location-choices .bt-model-group{padding:8px 12px 4px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-location-choices>.bt-model-group{padding-block:8px;border-block-end:1px solid var(--bt-line);color:var(--bt-ink);font-weight:600}
+.bt-menu .bt-location-choices button{height:auto;min-height:36px;gap:8px;padding:8px 12px;overflow-wrap:anywhere;white-space:normal;border-radius:var(--bt-radius-input)}
+.bt-menu .bt-location-choices button:enabled:hover{background:var(--bt-surface-hover)}
+.bt-location-choices .bt-folder-copy{gap:4px}
+.bt-location-name{font-weight:500;line-height:20px}
+.bt-location-detail{font-size:12px;line-height:18px;color:var(--bt-ink-2);user-select:text}
+.bt-menu .bt-location-choices button[aria-checked=true]{background:var(--bt-accent-soft)}
+.bt-location-choices [aria-checked=true] :is(.bt-location-name,svg){color:var(--bt-accent-text)}
+.bt-menu .bt-location-choices button:disabled{background:none;color:var(--bt-ink-3);cursor:default}
 .bt-location-choices button[aria-disabled=true]{cursor:default}
-.bt-location-choices button:disabled:hover{background:none}
+.bt-menu .bt-location-choices button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
+.bt-main-location .bt-model-caret{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+.bt-location-picker .bt-location{transition:background-color var(--bt-duration-fast) var(--bt-ease-out),color var(--bt-duration-fast) var(--bt-ease-out)}
 `

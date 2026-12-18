@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUpIcon, MicIcon, PaperclipIcon, WaveIcon } from './icons.js'
+import { ArrowUpIcon, ChevronDownIcon, CloseIcon, MicIcon, PaperclipIcon, WaveIcon } from './icons.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
 import { t } from './i18n.js'
 import { VoiceMode } from './main-voice.js'
@@ -17,8 +17,9 @@ function InputProgress({ messages, receipts, pending, busy, draft, activeMessage
   const detail = message => message.text || message.attachments?.map(item => item.name).join(', ')
   const list = (items, showStatus) => h('ol', null, items.map(message => h('li', { key: message.id },
     showStatus ? h('span', { className: 'bt-main-receipt' }, mainInputStatus(message.status)) : null,
-    h('span', null, detail(message)), message.attachments?.length ? renderAttachments?.(message.attachments) : null)))
-  if (!draft && !pending && !activeMessageId && !queued.length && !recent.length) return null
+    message.text || !renderAttachments ? h('span', null, detail(message)) : null,
+    message.attachments?.length ? renderAttachments?.(message.attachments) : null)))
+  if (!draft && !busy && !pending && !activeMessageId && !queued.length && !recent.length) return null
   return h('div', { className: 'bt-main-progress' },
     h('div', { className: 'bt-main-progress-line', role: 'status' },
       activeMessageId ? h('span', { className: 'bt-main-current', id: 'bt-main-current' },
@@ -27,10 +28,10 @@ function InputProgress({ messages, receipts, pending, busy, draft, activeMessage
       busy ? h('span', null, t('Sending…')) : pending ? h('span', null, t('Awaiting confirmation'))
         : draft ? h('span', null, t('Draft')) : null),
     recent.length ? h('details', { className: 'bt-main-recent' },
-      h('summary', null, t('Recent inputs'), !activeMessageId && !queued.length ? ` · ${mainInputStatus(recent[0].status)}` : null),
+      h('summary', null, t('Recent inputs'), !activeMessageId && !queued.length ? ` · ${mainInputStatus(recent[0].status)}` : null, h(ChevronDownIcon)),
       list(recent, true)) : null,
     queued.length ? h('details', { className: 'bt-main-queue' },
-      h('summary', null, queued.length === 1 ? t('1 input queued') : t('{count} inputs queued', { count: queued.length })),
+      h('summary', null, queued.length === 1 ? t('1 input queued') : t('{count} inputs queued', { count: queued.length }), h(ChevronDownIcon)),
       list(queued, false)) : null)
 }
 
@@ -42,14 +43,19 @@ function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInpu
     textInput.current?.focus()
     onRetry(item)
   }
-  return h('div', { className: 'bt-main-attachment', 'data-phase': item.phase ?? 'ready' },
-    h('span', null, `${item.name} · ${item.bytes} ${t('bytes')}`),
+  return h('div', { className: 'bt-main-attachment', 'data-phase': item.phase ?? 'ready', 'data-error': Boolean(mismatch || item.error) || undefined },
+    h(PaperclipIcon),
+    h('span', { className: 'bt-main-file-name', title: item.name }, item.name),
+    h('span', null, `${item.bytes} ${t('bytes')}`),
     working ? h('progress', { 'aria-label': `${item.name} · ${status}` }) : null,
     h('span', { role: 'status' }, mismatch || item.error || status),
     item.error && onRetry && (!mismatch || item.id) ? h('button', { type: 'button', disabled,
       'aria-label': t('Retry {action}', { action: item.name }), onClick: retry }, t('Retry')) : null,
     onRemove && !working ? h('button', { type: 'button', disabled,
-      'aria-label': t('Remove {name}', { name: item.name }), onClick: () => onRemove(item) }, '×') : null)
+      'aria-label': t('Remove {name}', { name: item.name }), onClick: () => {
+        textInput.current?.focus({ preventScroll: true })
+        onRemove(item)
+      } }, h(CloseIcon)) : null)
 }
 
 export function MainComposer({ onSend, onStop, busy, stopping, ready = true, readOnly = false, error, value, onValueChange, directoryControl,
@@ -86,14 +92,14 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
     const range = selection ? selection.current : caret.current
     if (range && textInput.current && !composing.current) textInput.current.setSelectionRange(...range)
   }, [selection, voiceOpen, text])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const input = textInput.current
-    if (!input) return
+    if (!input || 'fieldSizing' in input.style) return
     input.style.height = '0px'
     const height = Math.max(32, Math.min(144, input.scrollHeight))
     input.style.height = `${height}px`
     input.style.overflowY = input.scrollHeight > 144 ? 'auto' : 'hidden'
-  }, [text])
+  }, [text, voiceOpen])
   const insertTranscript = words => {
     if (!words || !textInput.current || composing.current) return
     const current = latestText.current
@@ -191,6 +197,7 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   const submit = async event => {
     event.preventDefault()
     if (!canSubmit || composing.current || event.nativeEvent.isComposing) return
+    if (event.nativeEvent.submitter === document.activeElement) textInput.current?.focus({ preventScroll: true })
     if (await onSend(text) && !onValueChange) setDraft(current => current === text ? '' : current)
   }
   if (voiceOpen) return h(VoiceMode, { state: voice, error, errorAction, onPause: onVoicePause, onResume: onVoiceResume,
@@ -221,25 +228,25 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
         disabled: readOnly || busy || directoryBusy || Boolean(pending), onRetry: item.id || onFiles ? onRetryAttachment : undefined,
         onRemove: onRemoveAttachment, textInput }))) : null,
     h('div', { className: 'bt-main-send' },
-      h('div', { className: 'bt-main-tools' },
       directoryControl,
-      !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
-        'aria-pressed': voiceState === 'recording' || dictation.listening,
-        'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
-        title: t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)) : null,
-      onFiles && !readOnly ? h('span', null,
-        h('input', { type: 'file', ref: fileInput, multiple: true, hidden: true,
-          onChange: event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) onFiles(files) } }),
-        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy,
-          'aria-label': t('Add files'), title: t('Add files'), onClick: () => fileInput.current?.click() }, h(PaperclipIcon))) : null,
-      showVoiceStart ? h('button', { className: 'bt-soft bt-main-icon-btn bt-main-voice-toggle', type: 'button', ref: voiceStart,
-        disabled: !ready || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening,
-        'aria-label': t('Start voice chat'), title: t('Voice chat'), onClick: onVoiceStart }, h(WaveIcon)) : null),
-      onStop && !readOnly ? h('button', { className: 'bt-soft', type: 'button', 'data-action': 'stop-main',
-        'aria-describedby': activeMessageId ? 'bt-main-current' : undefined, disabled: stopping, onClick: onStop },
-        stopping ? t('Stopping…') : t('Stop reply')) : null,
-      h('button', { className: 'bt-main-submit', type: 'submit', disabled: !canSubmit,
-        'aria-label': sendLabel, title: sendLabel }, h(ArrowUpIcon)))
+      !readOnly ? h('div', { className: 'bt-main-tools' },
+        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
+          'aria-pressed': voiceState === 'recording' || dictation.listening,
+          'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
+          title: t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)),
+        onFiles ? h('input', { type: 'file', ref: fileInput, multiple: true, hidden: true,
+          onChange: event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) onFiles(files) } }) : null,
+        onFiles ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy,
+          'aria-label': t('Add files'), title: t('Add files'), onClick: () => fileInput.current?.click() }, h(PaperclipIcon)) : null,
+        showVoiceStart ? h('button', { className: 'bt-soft bt-main-icon-btn bt-main-voice-toggle', type: 'button', ref: voiceStart,
+          disabled: !ready || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening,
+          'aria-label': t('Start voice chat'), title: t('Voice chat'), onClick: onVoiceStart }, h(WaveIcon)) : null) : null,
+      h('div', { className: 'bt-main-submit-group' },
+        onStop && !readOnly ? h('button', { className: 'bt-soft', type: 'button', 'data-action': 'stop-main',
+          'aria-describedby': activeMessageId ? 'bt-main-current' : undefined, disabled: stopping, onClick: onStop },
+          stopping ? t('Stopping…') : t('Stop reply')) : null,
+        h('button', { className: 'bt-main-submit', type: 'submit', disabled: !canSubmit,
+          'aria-label': sendLabel, title: sendLabel }, h(ArrowUpIcon))))
   )
 }
 
@@ -310,41 +317,92 @@ export function useDictation(onText) {
 export const MAIN_INPUT_CSS = `
 .bt-main-above-input{display:flex;flex:1;flex-direction:column;min-height:0;overflow:auto}
 .bt-main-above-input .bt-main-history{min-height:80px}
-.bt-main-composer-form{container:bt-input/inline-size;box-sizing:border-box;max-height:76%;overflow:auto;flex:none}
-.bt-main-composer-form>.bt-main-send{flex:none}
-.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0}
+.bt-native-main-input{display:flex;flex-direction:column;min-width:0;max-height:calc(100vh - 160px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.bt-main-composer.bt-main-composer-form{
+  container:bt-input/inline-size;box-sizing:border-box;flex:none;gap:8px;margin:8px auto 16px;padding:12px;
+  max-height:min(50vh,448px);overflow:auto;scrollbar-width:thin;scroll-padding:8px;
+  border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-popover);background:var(--bt-surface-raised,var(--bt-card));
+  color:var(--bt-ink);box-shadow:var(--bt-shadow-sm,var(--bt-card-shadow))
+}
+.bt-main-composer-form:focus-within{outline:none}
+.bt-main-composer-form:has(>textarea:focus){border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft),var(--bt-shadow-sm,var(--bt-card-shadow))}
+.bt-main-composer-form>textarea{
+  flex:none;field-sizing:content;min-width:0;min-height:32px;max-height:144px;overflow-y:auto;scrollbar-width:thin;
+  padding:4px;font:400 var(--dsh-content-font-size,15px)/24px var(--bt-font);caret-color:var(--bt-accent-text);overflow-wrap:anywhere
+}
+.bt-main-composer-form>textarea::placeholder{color:var(--bt-ink-3);opacity:1}
+.bt-main-composer-form>textarea:disabled{color:var(--bt-ink-2);cursor:default}
+.bt-main-composer-form>.bt-main-error{flex:none;margin:0 4px;line-height:20px;overflow-wrap:anywhere}
+.bt-main-composer-form>.bt-main-error p{min-width:0;max-width:100%;margin:0}
+.bt-main-composer-form>.bt-main-error-action p{flex:1 1 200px}
+.bt-main-composer-form>.bt-main-send{flex:none;flex-wrap:wrap;gap:8px;margin:0;align-items:center}
+.bt-main-send>.bt-main-location,.bt-main-send>.bt-main-error{flex:1 1 144px;min-width:0;overflow-wrap:anywhere}
+.bt-main-send>.bt-main-tools,.bt-main-submit-group{display:flex;flex:0 0 auto;align-items:center;gap:4px;max-width:100%;margin-inline-start:auto}
+.bt-main-submit-group{gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.bt-main-tools+.bt-main-submit-group{margin-inline-start:0}
+.bt-main-composer-form .bt-main-send :is(.bt-main-icon-btn,.bt-main-submit){flex:none;border-radius:var(--bt-radius-row);box-sizing:border-box}
+.bt-main-composer-form .bt-main-icon-btn svg,.bt-main-submit svg{width:18px;height:18px}
+.bt-main-composer-form .bt-main-send .bt-main-icon-btn{background:transparent;color:var(--bt-ink-2)}
+.bt-main-composer-form .bt-main-icon-btn:hover:not(:disabled){background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-main-composer-form .bt-main-send .bt-main-icon-btn[aria-pressed=true]{background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-main-composer-form .bt-main-send .bt-main-voice-toggle:enabled{color:var(--bt-accent-text)}
+.bt-main-composer-form .bt-main-submit:enabled{box-shadow:var(--bt-shadow-sm)}
+.bt-main-composer-form .bt-main-submit:disabled{background:var(--bt-surface-soft);color:var(--bt-ink-3);opacity:1}
+.bt-main-submit-group [data-action=stop-main]{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;height:auto;padding:4px 12px;color:var(--bt-ink);font-size:13px;background:var(--bt-surface-soft)}
+.bt-main-submit-group [data-action=stop-main]::before{content:'';width:10px;height:10px;flex:none;background:currentColor;border-radius:var(--bt-radius-hairline)}
+.bt-main-submit-group [data-action=stop-main]:enabled:hover{background:var(--bt-surface-hover)}
+.bt-main-composer-form :is(button,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
+
+.bt-main-composer-form .bt-main-attachments{gap:8px;min-height:36px;max-height:min(18vh,136px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:0 4px}
+.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0;padding:4px 4px 4px 8px;gap:4px 8px;border:0;background:var(--bt-surface-soft);border-radius:var(--bt-radius-input);line-height:18px;font-variant-numeric:tabular-nums}
+.bt-main-file-name{min-width:0;max-width:min(40ch,100%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--bt-ink)}
 .bt-main-composer-form .bt-main-attachment progress{width:52px;accent-color:var(--bt-accent)}
-.bt-main-composer-form .bt-main-attachment button{min-width:24px;min-height:24px}
-.bt-main-composer-form .bt-main-attachment[data-phase=failed] [role=status]{color:var(--bt-danger)}
-.bt-main-composer-form:has(.bt-main-progress){gap:6px}
+.bt-main-composer-form .bt-main-attachment button{min-width:28px;min-height:28px;display:inline-grid;place-items:center;border-radius:var(--bt-radius-menu-item);color:var(--bt-ink-2)}
+.bt-main-attachment button:enabled:hover{background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-main-composer-form .bt-main-attachment[data-error] [role=status]{color:var(--bt-danger)}
+
 .bt-main-input-status,.bt-main-progress{font-size:12px;line-height:18px;color:var(--bt-ink-2)}
-.bt-main-input-status{display:block;text-align:end;margin:-6px 4px 0}
-.bt-main-progress{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;min-width:0;min-height:26px;overflow:auto;padding:0 6px}
-.bt-main-progress-line{display:flex;gap:8px;align-items:baseline;flex:1 1 135px;min-width:0;flex-wrap:wrap}
+.bt-main-input-status{display:block;text-align:end;margin:0 4px}
+.bt-main-progress{display:flex;align-items:baseline;justify-content:flex-end;gap:4px 8px;flex-wrap:wrap;min-width:0;min-height:28px;max-height:min(24vh,184px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.bt-main-progress-line{display:flex;gap:4px 8px;padding:4px;align-items:baseline;flex:1 1 144px;min-width:0;flex-wrap:wrap}
 .bt-main-progress-line:empty{display:none}
-.bt-main-current{display:flex;gap:8px;flex:1 1 144px;min-width:0;color:var(--bt-ink);overflow-wrap:anywhere}
-.bt-main-current>span,.bt-main-pending-text{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2)}
+.bt-main-progress:has(>.bt-main-progress-line:only-child){min-height:18px}
+.bt-main-progress-line:only-child{padding-block:0}
+.bt-main-current{display:flex;gap:8px;align-items:baseline;flex:1 1 144px;min-width:0;color:var(--bt-ink);font-weight:500;overflow-wrap:anywhere}
+.bt-main-current::before{content:'';width:6px;height:6px;align-self:center;flex:none;border-radius:var(--bt-radius-round);corner-shape:round;background:var(--bt-accent)}
+.bt-main-current>span,.bt-main-pending-text{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-weight:400}
 .bt-main-current>span{flex:1}
-.bt-main-progress details{max-width:100%;margin-inline-start:auto;overflow-wrap:anywhere}
+.bt-main-progress details{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .bt-main-progress details[open]{flex-basis:100%}
-.bt-main-progress summary{cursor:pointer;color:var(--bt-ink);padding:4px 0}
-.bt-main-progress summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-main-progress ol{margin:0;padding-inline-start:24px;overflow:auto;max-height:min(20vh,144px);overscroll-behavior:contain}
-.bt-main-progress li{padding:4px 0;color:var(--bt-ink)}
-.bt-main-receipt{color:var(--bt-ink-2);margin-inline-end:8px}
-.bt-main-recent ol{list-style:none;padding-inline-start:0}
+.bt-main-progress summary{display:flex;align-items:center;gap:4px;min-height:28px;box-sizing:border-box;cursor:pointer;color:var(--bt-ink-2);padding:4px 8px;width:fit-content;max-width:100%;list-style:none;border-radius:var(--bt-radius-menu-item)}
+.bt-main-progress summary:hover{color:var(--bt-ink);background:var(--bt-surface-hover)}
+.bt-main-progress summary:focus-visible{outline-offset:-2px}
+.bt-main-progress summary svg{flex:none;width:14px;height:14px}
+.bt-main-progress details[open] summary svg{transform:rotate(180deg)}
+.bt-main-queue summary{color:var(--bt-accent-text);font-weight:500}
+.bt-main-progress ol{margin:4px 0 0;padding:4px 12px 4px 32px;background:var(--bt-surface-soft);border-radius:var(--bt-radius-input)}
+.bt-main-progress li{padding:4px 0;color:var(--bt-ink);font-size:13px;line-height:20px}
+.bt-main-receipt{color:var(--bt-ink-2);margin-inline-end:8px;font-size:12px}
+.bt-main-recent ol{list-style:none;padding-inline-start:12px}
+.bt-main-progress .bt-main-message-attachments{margin:4px 0;gap:4px}
+.bt-main-progress .bt-main-message-attachments button{min-height:32px;font-size:13px;white-space:normal;text-align:start}
 @container bt-input (max-width:460px){
-  .bt-main-composer-form .bt-main-send{flex-wrap:wrap;gap:4px}
-  .bt-main-composer-form .bt-main-tools{display:contents}
-  .bt-main-composer-form .bt-main-tools>.bt-main-context{flex:1 0 100%}
-  .bt-main-composer-form [data-action=stop-main],.bt-main-composer-form .bt-main-submit{margin-inline-start:auto}
-  .bt-main-composer-form [data-action=stop-main]+.bt-main-submit{margin-inline-start:0}
+  .bt-main-composer-form>.bt-main-send{row-gap:4px}
+  .bt-main-send>.bt-main-location,.bt-main-send>.bt-main-error{flex-basis:100%}
+  .bt-main-send>.bt-main-tools{margin-inline-start:0}
+  .bt-main-tools+.bt-main-submit-group{margin-inline-start:auto}
 }
 @container bt-input (max-width:320px){
-  .bt-main-progress{gap:0 6px;padding-inline:0}
-  .bt-main-progress-line{flex-basis:100%;align-items:center;gap:4px}
-  .bt-main-progress summary{padding:0}
-  .bt-main-composer-form .bt-main-send button{height:32px}
-  .bt-main-composer-form .bt-main-context .bt-model-trigger{height:32px;max-width:100%}
+  .bt-main-progress{gap:0 4px;justify-content:flex-start}
+  .bt-main-progress-line{flex-basis:100%}
+  .bt-main-progress summary{padding-inline:4px}
+  .bt-main-submit-group [data-action=stop-main]{padding-inline:8px}
+}
+@keyframes bt-main-reveal{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-main-composer-form{transition:border-color var(--bt-duration-fast) var(--bt-ease-out),box-shadow var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) :is(.bt-main-progress summary svg,.bt-main-submit svg){transition:transform var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-main-submit:enabled:hover svg{transform:translateY(-2px)}
+  body:not([data-bt-motion=quiet]) :is(.bt-main-progress details[open]>ol,.bt-main-attachments>.bt-main-attachment){animation:bt-main-reveal var(--bt-duration-enter) var(--bt-ease-out)}
 }
 `

@@ -1,5 +1,6 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
 import { COLLABORATION_OVERVIEW_CSS as overviewStyles } from './collaboration-overview-styles.js'
+import { ChatsIcon, CheckIcon, ChevronRightIcon, ClockIcon, GaugeIcon, InfoIcon } from './icons.js'
 import { dateLocale, t } from './i18n.js'
 import { activityAccessError, ReturnSummary, RETURN_SUMMARY_CSS } from './return-summary.js'
 import { roleName } from './roles.js'
@@ -10,6 +11,7 @@ const headings = {
   decisions: 'Needs your decision', review: 'Ready for acceptance', blocked: 'Blocked work',
   active: 'In progress', preparations: 'Background preparations',
 }
+const sectionIcons = { decisions: ChatsIcon, review: CheckIcon, blocked: InfoIcon, active: GaugeIcon, preparations: ClockIcon }
 const scopes = { project: 'Current project', conversation: 'Current conversation', all: 'All projects' }
 
 export function collaborationLanding({ reason, target, summary }) {
@@ -27,14 +29,14 @@ function Totals({ counts }) {
     ['runningWorkers', t('Running {role} sessions', { role: roleName('worker') })],
   ]
   return h('dl', { className: 'bt-collab-totals' }, entries.map(([key, label]) =>
-    h('div', { key }, h('dt', null, label), h('dd', null, counts[key]))))
+    h('div', { key, hidden: !counts[key] }, h('dt', null, label), h('dd', null, counts[key]))))
 }
 
 function OverviewItem({ item, binding, expanded, onToggle, onOpen }) {
   const region = useId()
   const { work, result, decisions, blocked, runId } = item
   const otherConversation = work && work.conversationId !== (binding.conversationId ?? 'main')
-  const origin = work && [item.projectName || t('No project'), item.conversationTitle || work.conversationId].join(' · ')
+  const origin = work && [item.projectName, item.conversationTitle].filter(Boolean).join(' · ')
   const timestamp = item.createdAt > 0 && item.createdAt <= 8.64e15 ? new Date(item.createdAt) : null
   const actions = []
   for (const decision of decisions) {
@@ -48,24 +50,30 @@ function OverviewItem({ item, binding, expanded, onToggle, onOpen }) {
     address: { reportId: result.reportId, resultVersion: result.resultVersion } })
   if (work) actions.push({ key: 'work', kind: 'work', label: blocked ? t('Check the blocker') : t('Open work') })
   if (runId) actions.push({ key: 'preparation', kind: 'preparation', label: t('Review preparation'), address: { runId } })
-  const button = action => h('button', { type: 'button', className: 'bt-soft', 'data-collab-action': action.kind,
+  const [primary, ...others] = actions
+  const button = action => h('button', { key: action.key, type: 'button', className: 'bt-soft', 'data-collab-action': action.kind,
     'data-open-work': action.kind === 'work' || action.kind === 'result' ? work?.workItemId : undefined,
     'aria-label': `${action.label} · ${action.context || item.title}`,
     onClick: event => onOpen({ instanceId: binding.instanceId, ...work, kind: action.kind, ...action.address }, event.currentTarget),
-  }, action.label)
-  const [primary, ...others] = actions
+  }, action.label, action === primary && h(ChevronRightIcon))
   const title = item.title || (runId ? t('Background preparation') : t('Work item'))
+  const context = primary?.context !== title ? primary?.context : null
+  const evidence = blocked && item.evidence && item.evidence !== title && item.evidence !== context
+  const expandable = Boolean(context || evidence || item.delivery || others.length || otherConversation)
   return h('article', { className: 'bt-collab-item', 'data-collab-item': item.id, 'data-work-item-id': work?.workItemId },
     h('div', { className: 'bt-collab-lead' },
-      h('h3', null, h('button', { type: 'button', 'aria-expanded': expanded, 'aria-controls': region, onClick: onToggle }, title)),
+      h('div', { className: 'bt-collab-description' },
+        h('h3', null, expandable ? h('button', { type: 'button', 'aria-expanded': expanded, 'aria-controls': region,
+          onClick: onToggle }, h(ChevronRightIcon), title) : title),
+        h('div', { className: 'bt-collab-meta' }, origin && origin !== title && h('span', null, origin),
+          timestamp && h('time', { dateTime: timestamp.toISOString() }, timestamp.toLocaleString(dateLocale(), { dateStyle: 'short', timeStyle: 'short' })))),
       primary && button(primary)),
-    h('div', { className: 'bt-collab-meta' }, origin && h('span', null, origin),
-      timestamp && h('time', { dateTime: timestamp.toISOString() }, timestamp.toLocaleString(dateLocale(), { dateStyle: 'short', timeStyle: 'short' }))),
-    h('div', { id: region, hidden: !expanded, className: 'bt-collab-details' },
-      primary?.context && primary.context !== title ? h('p', null, primary.context) : null,
-      item.delivery && h('p', null, item.delivery === 'dropped' ? t('Delivery failed') : t('Delivery needs reconciliation')),
-      item.evidence && item.evidence !== primary?.context ? h('p', null, item.evidence) : null,
-      others.map(action => h('div', { key: action.key }, action.context && h('span', null, action.context), button(action))),
+    expandable && h('div', { id: region, hidden: !expanded, className: 'bt-collab-details' },
+      context && h('p', null, context),
+      item.delivery && h('p', { className: 'bt-collab-delivery' }, item.delivery === 'dropped' ? t('Delivery failed') : t('Delivery needs reconciliation')),
+      evidence && h('details', null, h('summary', null, t('Evidence')), h('p', null, item.evidence)),
+      others.map(action => action.context && action.context !== title
+        ? h('div', { key: action.key }, h('span', null, action.context), button(action)) : button(action)),
       otherConversation ? h('button', { type: 'button', className: 'bt-soft', 'data-collab-action': 'conversation',
         onClick: event => onOpen({ kind: 'conversation', instanceId: binding.instanceId, conversationId: work.conversationId,
           mainId: work.mainId }, event.currentTarget) }, t('Go to original conversation')) : null))
@@ -95,7 +103,12 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
       || !initialSummary.sections.every(section => section && Object.hasOwn(headings, section.id) && Array.isArray(section.items))) return null
     return initialSummary
   })
-  const [expanded, setExpanded] = useState(() => summary?.sections[0]?.items[0]?.id ?? null)
+  // An explicit collapse must survive foreground refreshes, including when the first work item changes.
+  const [selection, setSelection] = useState()
+  const first = summary?.sections[0]?.items[0]
+  const prompt = first?.decisions[0]?.title
+  const initial = first?.delivery || (prompt && prompt !== first.title) ? first.id : null
+  const expanded = selection === undefined ? initial : selection
   const [loading, setLoading] = useState(!summary)
   const [failure, setFailure] = useState(null)
   const [refresh, setRefresh] = useState(0)
@@ -114,7 +127,7 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     refreshPending.current = false
     restore.current = null
     setSummary(null)
-    setExpanded(null)
+    setSelection(undefined)
     setLoading(false)
     setFailure({ revoked: error.code !== 'RETURN_SCOPE_CHANGED' })
     onRevoked?.(error)
@@ -128,7 +141,7 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     if (requested !== scope) {
       setScope(requested)
       setSummary(null)
-      setExpanded(null)
+      setSelection(undefined)
       list.current.scrollTop = 0
     }
     try {
@@ -145,12 +158,12 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
         const merged = appendSection(section, page)
         const previous = new Set(section.items.map(item => item.id))
         const added = page.items.find(item => !previous.has(item.id))
-        if (!added && page.items.length) setExpanded(page.items[0].id)
+        if (!added && page.items.length) setSelection(page.items[0].id)
         restore.current = { id: added?.id ?? page.items[0]?.id, trigger: section.id }
         setSummary({ ...summary, sections: summary.sections.map(item => item.id === section.id ? merged : item) })
       } else {
         const rows = response.sections.flatMap(group => group.items)
-        setExpanded(current => rows.some(item => item.id === current) ? current : rows[0]?.id ?? null)
+        setSelection(current => current && !rows.some(item => item.id === current) ? undefined : current)
         setScope(response.scope)
         setSummary(response)
         if (!background) setRefresh(value => value + 1)
@@ -206,7 +219,7 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     const active = list.current.ownerDocument.activeElement
     if (active !== list.current.ownerDocument.body && active?.dataset?.collabMore !== pending.trigger) return
     const row = [...list.current.querySelectorAll('[data-collab-item]')].find(node => node.dataset.collabItem === pending.id)
-    const target = row?.querySelector('[aria-expanded]') ?? selector.current
+    const target = row?.querySelector('[aria-expanded], [data-collab-action]') ?? selector.current
     target.focus({ preventScroll: true })
     row?.scrollIntoView?.({ block: 'nearest' })
   }, [summary])
@@ -216,28 +229,28 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
   return h('div', { className: 'bt-collab', 'data-workbench-ready': summary && !loading && !failure ? 'collaboration' : undefined },
     h('div', { className: 'bt-collab-head' },
       h('h1', null, t('Collaboration overview')),
+      summary && h(Totals, { counts: summary.counts }),
       h('select', { ref: selector, className: 'bt-select', value: scope, 'aria-label': t('Collaboration scope'),
         disabled: Boolean(failure?.revoked), onChange: event => void load(event.target.value) },
       Object.entries(scopes).map(([key, label]) => h('option', { key, value: key,
         disabled: key === 'project' && summary?.hasProject === false }, t(label)))),
       h('button', { type: 'button', className: 'bt-soft', 'aria-disabled': loading, disabled: Boolean(failure?.revoked),
         onClick: () => { if (!loading) void load(scope) } }, t('Refresh'))),
-    summary && h(Totals, { counts: summary.counts }),
-    h('div', { role: 'status', className: 'bt-collab-notice' }, loading ? t('Loading…') : updates ? t('New changes available') : null),
+    !activity && h('div', { role: 'status', className: 'bt-collab-notice' }, loading ? t('Loading…') : updates ? t('New changes available') : null),
     failure ? h('div', { role: 'alert', className: 'bt-main-error' }, failure.revoked ? t('This overview is no longer available.')
       : t('Could not load the collaboration overview.'), failure.revoked ? null : h('button', { className: 'bt-soft', type: 'button',
         onClick: () => void load(scope, failure.section, failure.background) }, t('Retry'))) : null,
     h(activity ? ReturnSummary : 'div', activity ? {
-      key: JSON.stringify([scope, summary.projectId]), summary, call, onOpen, onRevoked: clearAccess, list, loading, refresh,
+      key: JSON.stringify([scope, summary.projectId]), summary, call, onOpen, onRevoked: clearAccess, list, loading, refresh, updates,
     } : { className: 'bt-collab-list', ref: list, 'aria-busy': loading },
       summary?.sections.length === 0 && h('p', { className: 'bt-empty' }, t('No pending work in this scope.')),
-      summary?.sections.map(section => h('section', { key: section.id, 'data-collab-section': section.id,
-        'aria-label': t(headings[section.id]) },
-      h('h2', null, t(headings[section.id])),
-      section.items.map(item => h(OverviewItem, { key: item.id, item, binding, expanded: expanded === item.id,
-        onToggle: () => setExpanded(expanded === item.id ? null : item.id), onOpen })),
-      section.cursor ? h('button', { type: 'button', className: 'bt-soft', 'data-collab-more': section.id,
-        'aria-disabled': loading, onClick: () => { if (!loading) void load(scope, section) } }, t('Load more')) : null))))
+      summary?.sections.length > 0 && h('div', { className: 'bt-collab-groups' }, summary.sections.map(section =>
+        h('section', { key: section.id, 'data-collab-section': section.id, 'aria-label': t(headings[section.id]) },
+          h('h2', null, h(sectionIcons[section.id]), t(headings[section.id])),
+          section.items.map(item => h(OverviewItem, { key: item.id, item, binding, expanded: expanded === item.id,
+            onToggle: () => setSelection(expanded === item.id ? null : item.id), onOpen })),
+          section.cursor ? h('button', { type: 'button', className: 'bt-soft', 'data-collab-more': section.id,
+            'aria-disabled': loading, onClick: () => { if (!loading) void load(scope, section) } }, t('Load more')) : null)))))
 }
 
 export function CollaborationOverview(props) {

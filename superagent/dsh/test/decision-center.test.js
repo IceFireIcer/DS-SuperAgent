@@ -297,6 +297,56 @@ test('revocation cancels decision verification and late completion cannot restor
   assert.equal(app.button('Approve once'), undefined)
 })
 
+test('a notification stays pinned to its revision across reconnect, archival and revocation', async context => {
+  const item = question('alpha')
+  const notification = { instanceId, audience: 'owner', kind: item.kind, focusId: item.id, revision: item.revision, key: 'first' }
+  let status = 'current'
+  const app = await mount(context, (endpoint, payload) => {
+    assert.equal(endpoint, 'decision-center')
+    assert.deepEqual(payload, { instanceId, kind: item.kind, focusId: item.id, notice: notification })
+    if (status === 'revoked') throw Object.assign(new Error(), { code: 'CLIENT_REVOKED' })
+    if (status === 'old') return response([item], payload)
+    if (status === 'changed') return response([{ ...item, revision: 'new' }], payload, { noticeStatus: 'current' })
+    if (status === 'current') return response([item], payload, { noticeStatus: status })
+    return response([], payload, { noticeStatus: status, resolved: { status: 'answered', answerText: 'Kept both files' } })
+  }, { notification, initialKind: item.kind, focusId: item.id })
+  assert.ok(app.card('alpha'))
+  assert.equal(app.filter('question'), null)
+  const reconnect = async next => {
+    status = next
+    await act(async () => window.dispatchEvent(new window.Event('online')))
+  }
+  await reconnect('changed')
+  assert.equal(app.card('alpha'), null)
+  assert.match(app.document.body.textContent, /Could not refresh/u)
+  await reconnect('old')
+  assert.equal(app.card('alpha'), null)
+  assert.match(app.document.body.textContent, /does not support/u)
+  await reconnect('resolved')
+  assert.match(app.document.body.textContent, /Kept both files/u)
+  await reconnect('archived')
+  assert.match(app.document.body.textContent, /Archived conversation/u)
+  assert.equal(app.card('alpha'), null)
+  await reconnect('revoked')
+  assert.deepEqual(app.revoked, ['CLIENT_REVOKED'])
+  assert.doesNotMatch(app.document.body.textContent, /Kept both files|Choose alpha/u)
+})
+
+test('a paused proposal can be reconsidered once the same version is actionable again', async context => {
+  let paused = true
+  const app = await mount(context, (endpoint, payload) => {
+    if (endpoint === 'decision-center') return response([proposal], payload)
+    if (paused) throw Object.assign(new Error(), { code: 'PROPOSAL_STALE' })
+    return { status: 'rejected' }
+  })
+  await app.click(app.button('Approve proposal'))
+  paused = false
+  await app.click(app.button('Reject proposal'))
+  const decisions = app.sent('supervision-decide')
+  assert.deepEqual(decisions.map(command => command.decision), ['approve', 'reject'])
+  assert.notEqual(decisions[0].commandId, decisions[1].commandId)
+})
+
 test('late reads cannot cross scopes, revoked clients lose the old rows, and older Hosts report capability gaps', async context => {
   const delayed = Promise.withResolvers()
   let mode = 'slow'

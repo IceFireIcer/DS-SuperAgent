@@ -1,7 +1,8 @@
-import { createElement as h, useCallback, useSyncExternalStore } from 'react'
+import { createElement as h, useCallback, useState, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
 import { ACCENT_INKS, INKS, inkFill, isHex } from './inks.js'
 import { MOTION_LEVELS, Segmented } from './motion.js'
+import { notificationPreferences, saveNotificationPreference, subscribeNotifications } from './notification-preferences.js'
 import { createSource } from './sources.js'
 import { installStyles } from './styles.js'
 import { allThemes, registry, shellTokens, themeCss } from './themes.js'
@@ -108,6 +109,19 @@ function FontSizeRow({ service, size }) {
     h('output', null, `${size}px`)))
 }
 
+function NotificationSettings() {
+  const enabled = useSyncExternalStore(subscribeNotifications, () => notificationPreferences().enabled)
+  const results = useSyncExternalStore(subscribeNotifications, () => notificationPreferences().importantResults)
+  const [failed, setFailed] = useState(false)
+  const toggle = (name, label, checked, disabled = false) => h(AppearanceRow, { label },
+    h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled,
+      onChange: event => setFailed(!saveNotificationPreference(name, event.target.checked)) }))
+  return h('div', { className: 'bt-set-card' },
+    toggle('enabled', t('Decision and authorization notifications'), enabled),
+    toggle('importantResults', t('Notify me about results awaiting my review'), results, !enabled),
+    failed && h('p', { role: 'alert' }, t('Could not save notification preferences.')))
+}
+
 export function AppearanceSettings({ ctx }) {
   const [hostTheme, hostSnapshot] = useHostTheme(ctx)
   const locale = ctx.get('locale')
@@ -145,5 +159,6 @@ export function AppearanceSettings({ ctx }) {
           h('input', { type: 'color', value: prefs.accent ?? themes[theme].light.accent, 'aria-label': t('Custom accent'),
             onChange: event => setAppearance({ accent: event.target.value }) })))),
       h(ChoiceRow, { label: t('Animation'), value: prefs.motion, labels: MOTION_LABELS, onChange: motion => setAppearance({ motion }) }),
-      h(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text })))
+      h(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text })),
+    h(NotificationSettings))
 }

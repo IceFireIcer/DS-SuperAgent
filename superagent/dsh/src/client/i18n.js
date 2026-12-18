@@ -31,6 +31,7 @@ import { workHistoryZh, workHistoryZhTw } from './work-history-locales.js'
 import { routerHandoffZh, routerHandoffZhTW } from './router-handoff-i18n.js'
 import { sourceCenterZh, sourceCenterZhTW } from './source-center-i18n.js'
 import { decisionCenterZh, decisionCenterZhTW } from './decision-center-i18n.js'
+import { shellNotificationZh, shellNotificationZhTw } from './shell-notification-i18n.js'
 import { supervisionDiagnosticsZh, supervisionDiagnosticsZhTW } from './supervision-diagnostics-i18n.js'
 import { preparationReviewZh, preparationReviewZhTW } from './preparation-review-i18n.js'
 import { resultPreviewZh, resultPreviewZhTW } from './result-preview-i18n.js'
@@ -543,6 +544,9 @@ const ZH = {
   'View activity': '查看活动', 'Open Main': '打开主对话', 'Search commands': '搜索命令', 'Close search': '关闭搜索',
   'Execution process': '执行过程',
   'A new reply is waiting': '有一条新回复',
+  'Decision and authorization notifications': '决策与授权提醒',
+  'Notify me about results awaiting my review': '提醒我验收待审成果',
+  'Could not save notification preferences.': '无法保存提醒偏好。',
   'Proactive preparation': '主动准备',
   'Pause proactive preparation': '暂停主动准备',
   'Paused preparations cannot submit a result. Existing work continues.': '暂停后准备结果无法提交，已有工作继续。',
@@ -2990,6 +2994,9 @@ Object.assign(ZH, HOST_ZH, workerObservationZh, routerObservationZh, searchBoard
 Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhTW, {
   'Context by role': '各角色上下文',
   'Language': '語言',
+  'Decision and authorization notifications': '決策與授權提醒',
+  'Notify me about results awaiting my review': '提醒我驗收待審成果',
+  'Could not save notification preferences.': '無法儲存提醒偏好。',
   'Last observed': '最近觀測',
   'Window changed from {before} to {after}': '視窗從 {before} 調整為 {after}',
   'Input includes cached tokens. Estimates use the output reserve when output is unknown.': '輸入包含快取的詞元。輸出未知時，按預留的輸出量估算。',
@@ -2997,11 +3004,11 @@ Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhT
 
 Object.assign(ZH, resultAdjustmentZh, mainHandoffZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
   returnSummaryZh, workHistoryZh, routerHandoffZh, sourceCenterZh, decisionCenterZh, supervisionDiagnosticsZh, preparationReviewZh, resultPreviewZh,
-  roleSettingsZh, accountSettingsZh, capabilitySettingsZh, productMemoryZh, automationSettingsZh, deviceSettingsZh,
+  roleSettingsZh, accountSettingsZh, capabilitySettingsZh, productMemoryZh, automationSettingsZh, deviceSettingsZh, shellNotificationZh,
   collaborationOverviewZh, contextPressureZh, contextUsageZh, workGraphZh, workTimelineZh, channelReceiptsZh)
 Object.assign(zhTW, resultAdjustmentZhTW, mainHandoffZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
   returnSummaryZhTw, workHistoryZhTw, routerHandoffZhTW, sourceCenterZhTW, decisionCenterZhTW, supervisionDiagnosticsZhTW, preparationReviewZhTW, resultPreviewZhTW,
-  roleSettingsZhTw, accountSettingsZhTw, capabilitySettingsZhTW, productMemoryZhTW, automationSettingsZhTW, deviceSettingsZhTW,
+  roleSettingsZhTw, accountSettingsZhTw, capabilitySettingsZhTW, productMemoryZhTW, automationSettingsZhTW, deviceSettingsZhTW, shellNotificationZhTw,
   collaborationOverviewZhTw, contextPressureZhTW, contextUsageZhTW, workGraphZhTW, workTimelineZhTW, channelReceiptsZhTW)
 
 const ADDITIONAL_LANGUAGES = [

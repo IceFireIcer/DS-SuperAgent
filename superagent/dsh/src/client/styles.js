@@ -12,6 +12,7 @@ import { SPRING_SHAPE, SPRING_TAP, SPRING_STRETCH, SPRING_POP, spring } from './
 // the conversation renders.
 export const SHELL_CSS = `
 ${FOUNDATION_TOKENS_CSS}
+:root{--bt-ease-spring:${SPRING_SHAPE.easing}}
 body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,var(--bt-font-fallback))}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-tool,.bt-uaction,.bt-menu button,.bt-menu-item,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-fb-btn){touch-action:manipulation}
@@ -379,10 +380,15 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 @keyframes bt-foot-in{from{opacity:0;transform:translateY(6px)}}
 @keyframes bt-foot-out{to{opacity:0;transform:translateY(6px)}}
 @media (prefers-reduced-motion:reduce){.bt-exchange,.bt-exchange .bt-dialog-foot{animation-duration:.01s}}
-.bt-soft{min-height:34px;max-width:100%;box-sizing:border-box;border-radius:var(--bt-radius-input);border:1px solid transparent;background:var(--bt-hover);color:var(--bt-ink);padding:6px 12px;font:500 var(--bt-font-control)/var(--bt-line-heading) var(--bt-font);cursor:pointer;overflow-wrap:anywhere;transition:background-color .12s}
+.bt-soft{min-height:34px;max-width:100%;box-sizing:border-box;border-radius:var(--bt-radius-input);border:1px solid var(--bt-line);background:var(--bt-surface-raised);color:var(--bt-ink);padding:6px 12px;font:500 var(--bt-font-control)/var(--bt-line-heading) var(--bt-font);cursor:pointer;overflow-wrap:anywhere;transition:background-color var(--bt-duration-fast),border-color var(--bt-duration-fast),color var(--bt-duration-fast),box-shadow var(--bt-duration-base),scale var(--bt-duration-base) var(--bt-ease-spring)}
 :is(.bt-soft,.bt-input,.bt-select,.bt-icon-btn,.bt-model-trigger,.bt-main-icon-btn,.bt-main-submit):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-soft:disabled{opacity:.6;cursor:default}
-.bt-soft:hover{background:var(--bt-active)}
+.bt-soft:where(:enabled:hover){background:var(--bt-surface-hover);border-color:var(--bt-line-2)}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) :is(.bt-soft,.bt-icon-btn,.bt-main-submit,.bt-pages button,.bt-pages-menu button,.bt-settings-item):enabled:active{scale:.968;transition-duration:80ms}
+}
+@keyframes bt-surface-enter{from{opacity:0;translate:0 5px}}
+@keyframes bt-menu-enter{from{opacity:0;translate:0 -3px;scale:.98}}
 .bt-time{display:block;text-align:center;font-size:var(--bt-font-small);line-height:16px;color:var(--bt-ink-2);padding:6px 0}
 
 .bt-panel{position:fixed;top:var(--dsh-frame-chrome-top,0px);right:0;bottom:0;width:var(--bt-panel-w,320px);pointer-events:auto;z-index:40;background:var(--bt-main);border-left:.5px solid var(--bt-line-2);display:flex;flex-direction:column;color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box;animation:bt-pane-in .3s cubic-bezier(.2,0,0,1);transition:width ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
@@ -1099,6 +1105,14 @@ function compileFragmentSelectors(text, names) {
 }
 
 export function installCompiledStyles(text, tag) {
+  // Apply the curve to our own radius declarations, including pseudo-elements.
+  // Keep circular marks, knobs and status dots geometrically round.
+  if (globalThis.CSS?.supports?.('corner-shape', 'superellipse(1.55)')) {
+    text = text.replace(/\bborder(?:-[a-z]+-[a-z]+)?-radius\s*:\s*([^;}]+)/gu, (declaration, radius) => {
+      const circle = /^(?:50%|var\(--bt-radius-round\))$/u.test(radius.trim())
+      return declaration + ';corner-shape:' + (circle ? 'round' : 'var(--bt-corner)')
+    })
+  }
   const style = installStyles('', tag)
   let disposed = false
   const cache = new WeakMap()

@@ -1,4 +1,5 @@
 import { createElement as h, Fragment, useId, useLayoutEffect, useRef, useState } from 'react'
+import { CheckIcon, ClockIcon } from './icons.js'
 import { dateLocale, t } from './i18n.js'
 
 const periods = { since: 'Since last visit', today: 'Today', '24h': 'Last 24 hours', all: 'All changes' }
@@ -48,18 +49,19 @@ function Change({ item, onOpen, onRead, selected, busy, saving, failed }) {
   const action = item.read ? t('Read') : saving ? t('Saving…') : failed ? t('Retry marking as read') : t('Mark as read')
   return h('article', { className: 'bt-return-row', 'data-change-id': item.id, 'data-read': item.read },
     h('div', { className: 'bt-return-fact' }, h('strong', null, label),
-      h('time', { dateTime: new Date(item.at).toISOString() }, formatTime(item.at)),
-      h('span', null, item.conversationTitle || item.work.conversationId)),
-    h('h3', null, h('button', { type: 'button', 'data-collab-action': `activity:${item.id}`,
-      'data-open-work': item.work.workItemId, 'aria-label': `${t('Open work')} · ${title} · ${label}`,
-      'aria-current': selected || undefined, onClick: event => onOpen(item, event.currentTarget) }, title)),
-    item.detail && h('p', null, item.detail),
+      h('time', { dateTime: new Date(item.at).toISOString() }, formatTime(item.at))),
+    h('div', { className: 'bt-return-body' },
+      h('h3', null, h('button', { type: 'button', 'data-collab-action': `activity:${item.id}`,
+        'data-open-work': item.work.workItemId, 'aria-label': `${t('Open work')} · ${title} · ${label}`,
+        'aria-current': selected || undefined, onClick: event => onOpen(item, event.currentTarget) }, title)),
+      item.conversationTitle && item.conversationTitle !== title && h('span', null, item.conversationTitle),
+      item.detail && item.detail !== title && item.detail !== item.conversationTitle && h('p', null, item.detail)),
     h('button', { type: 'button', className: 'bt-soft', 'aria-disabled': item.read || busy,
-      'aria-label': `${action} · ${title} · ${label}`, onClick: () => { if (!item.read && !busy) void onRead(item) } }, action),
+      'aria-label': `${action} · ${title} · ${label}`, onClick: () => { if (!item.read && !busy) void onRead(item) } }, item.read && h(CheckIcon), action),
     failed && h('span', { role: 'alert', className: 'bt-return-error' }, t('Could not save your reading position.')))
 }
 
-export function ReturnSummary({ summary, call, onOpen, onRevoked, list, loading, refresh, children }) {
+export function ReturnSummary({ summary, call, onOpen, onRevoked, list, loading, refresh, updates, children }) {
   const { instanceId, conversationId, scope } = summary
   const address = { instanceId, conversationId, scope }
   const id = useId()
@@ -173,14 +175,14 @@ export function ReturnSummary({ summary, call, onOpen, onRevoked, list, loading,
   const unread = page?.items.some(item => !item.read)
   const status = pending ? t('Syncing changes…') : failure ? t('Changes unavailable')
     : visible?.gap ? t('Some changes are missing. Retry to continue.')
-      : page?.hasNewer || page && summary.position > page.position ? t('New changes available')
+      : updates || page?.hasNewer || page && summary.position > page.position ? t('New changes available')
         : visible?.cursor ? t('More history to check') : null
   return h(Fragment, null,
     h('div', { className: 'bt-return-head' },
       h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': !changes, 'aria-controls': `${id}-pending`,
         onClick: () => showChanges(false) }, t('Open items')),
       h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': changes, 'aria-controls': `${id}-changes`,
-        onClick: () => showChanges(true) }, t('Changes'), unread && h('span', { className: 'bt-return-unread' }, t('Unread'))),
+        onClick: () => showChanges(true) }, h(ClockIcon), t('Changes'), unread && h('span', { className: 'bt-return-unread' }, t('Unread'))),
       h('select', { ref: period, className: 'bt-select', 'aria-label': t('Change period'), hidden: !changes,
         disabled: !page, value: filter, onChange: event => void load(event.target.value, page.snapshot) },
       Object.entries(periods).map(([key, label]) => h('option', { key, value: key }, t(label)))),
@@ -206,23 +208,52 @@ export function ReturnSummary({ summary, call, onOpen, onRevoked, list, loading,
 }
 
 export const RETURN_SUMMARY_CSS = `
-.bt-return-head,.bt-return-head [role=status],.bt-return-fact,.bt-return-error{display:flex;align-items:center;flex-wrap:wrap;min-width:0;gap:6px 12px}
-.bt-return-head{padding:10px var(--collab-gutter);border-bottom:1px solid var(--bt-line)}
-.bt-return-head button[aria-pressed=true]{color:var(--bt-accent-text);background:var(--bt-active);font-weight:600}
-.bt-return-head .bt-select{min-width:0;width:auto;max-width:100%}
-.bt-return-head [role=status],.bt-return-fact,.bt-return-error{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
-.bt-return-head [role=status]{margin-inline-start:auto}
+.bt-return-head,.bt-return-head [role=status],.bt-return-error{display:flex;align-items:center;flex-wrap:wrap;min-width:0;gap:4px 12px}
+.bt-return-head{padding:4px var(--collab-inset) 12px;gap:4px 8px;background:var(--bt-surface-raised,var(--bt-main))}
+.bt-return-head .bt-soft{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border:0;background:transparent;color:var(--bt-ink-2);font-size:var(--bt-font-body);font-weight:500}
+.bt-return-head .bt-soft:hover{background:var(--bt-surface-hover,var(--bt-hover));color:var(--bt-ink)}
+.bt-return-head button[aria-pressed=true]{background:var(--bt-accent-soft,var(--bt-active));color:var(--bt-accent-text);font-weight:600}
+.bt-return-head button svg{width:16px;height:16px;color:var(--bt-ink-2)}
+.bt-return-head [role=status],.bt-return-fact time,.bt-return-body>span,.bt-return-error{font-size:var(--bt-font-small);color:var(--bt-ink-2)}
+.bt-return-head [role=status]{margin-inline-start:auto;padding-block:8px}
+.bt-return-head [role=status]:empty{display:none}
 .bt-return-head [role=status] span,.bt-return-unread,.bt-return-row[data-read=false] strong{color:var(--bt-accent-text)}
-.bt-return-unread{font-size:var(--bt-font-small);margin-inline-start:6px}
-.bt-return-row{padding:16px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px 12px;line-height:1.5}
-.bt-return-row+.bt-return-row{border-top:1px solid var(--bt-line)}
-.bt-return-row h3,.bt-return-row p{margin:0;grid-column:1;font-size:var(--bt-font-body)}
-.bt-return-row p{color:var(--bt-ink-2);white-space:pre-wrap}
-.bt-return-row h3 button{color:inherit;background:none;border:0;padding:4px 0;min-height:34px;cursor:pointer;text-align:start;overflow-wrap:anywhere;font:inherit}
+.bt-return-unread{display:inline-flex;gap:4px;align-items:center;font-size:var(--bt-font-small);font-weight:500}
+.bt-return-unread::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--bt-accent)}
 .bt-return-head time,.bt-return-fact time{font-variant-numeric:tabular-nums}
-.bt-return-row h3 button:is(:hover,[aria-current=true]){color:var(--bt-accent-text);text-decoration:underline;text-underline-offset:3px}
-.bt-return-row>.bt-soft{grid-column:2;grid-row:1/3;align-self:center}
+.bt-return-changes{max-width:1120px;margin-inline:auto;container:changes / inline-size}
+.bt-return-changes:has(.bt-return-row){padding-block:8px;background:var(--bt-surface-raised,var(--bt-main));box-shadow:var(--bt-shadow-sm);border-radius:var(--bt-radius-card)}
+.bt-return-row{display:grid;grid-template-columns:minmax(148px,21%) minmax(0,1fr) auto;position:relative;align-items:start;gap:4px 24px;padding:20px 24px 20px 52px}
+.bt-return-row::before,.bt-return-row::after{content:'';position:absolute}
+.bt-return-row::before{inset:0 auto 0 28px;border-inline-start:1px solid var(--bt-line-2)}
+.bt-return-row:first-child::before{top:30px}
+.bt-return-row:last-of-type::before{bottom:calc(100% - 30px)}
+.bt-return-row::after{inset:26px auto auto 24px;width:9px;height:9px;box-sizing:border-box;border-radius:50%;border:2px solid var(--bt-line-2);background:var(--bt-surface-raised,var(--bt-main))}
+.bt-return-row[data-read=false]::after{background:var(--bt-accent);border-color:transparent;box-shadow:0 0 0 4px var(--bt-accent-soft)}
+.bt-return-row:has([aria-current=true]){background:var(--bt-surface-soft,var(--bt-hover))}
+.bt-return-fact{display:flex;flex-direction:column;gap:4px;color:var(--bt-ink-2);font-size:13px}
+.bt-return-fact strong{font-weight:600}
+.bt-return-body h3,.bt-return-body p{margin:0}
+.bt-return-body h3{font-weight:600;font-size:var(--bt-font-heading);line-height:1.5}
+.bt-return-body p{max-width:72ch;white-space:pre-wrap;margin-top:8px;line-height:1.6}
+.bt-return-body>span{display:block;margin-top:4px}
+.bt-return-row h3 button{color:inherit;background:none;border:0;padding:4px 0;margin:-4px 0;min-height:32px;cursor:pointer;text-align:start;overflow-wrap:anywhere;font:inherit}
+.bt-return-row h3 button:is(:hover,[aria-current=true]){color:var(--bt-accent-text);text-decoration:underline;text-underline-offset:4px}
+.bt-return-row>.bt-soft{display:inline-flex;align-items:center;justify-content:center;gap:4px;max-width:156px;color:var(--bt-accent-text);font-size:13px;background:var(--bt-accent-soft,var(--bt-active))}
+.bt-return-row>.bt-soft:hover{background:var(--bt-active)}
 .bt-return-row[data-read=true]>.bt-soft{background:transparent;color:var(--bt-ink-2);cursor:default}
-.bt-return-error{grid-column:1/-1;padding-block:8px;color:var(--bt-danger,var(--bt-ink))}
+.bt-return-error{grid-column:1/-1;padding:8px 16px;color:var(--bt-danger,var(--bt-ink))}
+.bt-return-changes>[data-return-more]{display:block;margin:8px auto;background:transparent;color:var(--bt-accent-text)}
+.bt-return-changes>[data-return-more]:hover{background:var(--bt-surface-hover,var(--bt-hover))}
 .bt-collab-list[hidden],.bt-return-head [hidden]{display:none}
+@container changes (max-width:760px){
+  .bt-return-row{grid-template-columns:minmax(0,1fr) auto;padding-inline-end:16px;column-gap:12px}
+  .bt-return-fact{flex-flow:row wrap;align-items:baseline;gap:4px 12px}
+  .bt-return-body{grid-column:1}
+  .bt-return-row>.bt-soft{grid-row:1/3;grid-column:2;align-self:center}
+}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-return-row::after{transition:background-color var(--bt-duration-base) var(--bt-ease-out),box-shadow var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-return-row[data-read=true]>.bt-soft svg{animation:bt-collab-reveal var(--bt-duration-base) var(--bt-ease-spring)}
+}
 `

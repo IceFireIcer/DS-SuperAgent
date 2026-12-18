@@ -7,7 +7,7 @@ export { DECISION_CENTER_CSS } from './decision-center-styles.js'
 
 const filters = { all: 'All pending', question: 'Needs an answer', approval: 'Needs authorization',
   supervision: 'Supervision proposals', review: 'Ready for acceptance' }
-const outcomes = { answered: 'Answered', expired: 'This item has expired.', confirmed: 'Result accepted',
+const outcomes = { answered: 'Answered', expired: 'This item has expired.', confirmed: 'Result accepted', archived: 'Archived conversation',
   deciding: 'A decision is in progress.', approved: 'Approved', rejected: 'Proposal rejected', denied: 'Declined',
   'action-failed': 'The proposal was approved, but its action failed.',
   used: 'Approval used', revoked: 'Approval revoked', unavailable: 'This item is no longer available.' }
@@ -65,7 +65,8 @@ function attemptFor(attempts, state, item) {
     source.set(value)
     try {
       // A reload must reconcile an in-flight choice through the same native command.
-      window.sessionStorage.setItem(key, JSON.stringify({ ...value, status: value.status === 'sending' ? 'unknown' : value.status }))
+      if (!value) window.sessionStorage.removeItem(key)
+      else window.sessionStorage.setItem(key, JSON.stringify({ ...value, status: value.status === 'sending' ? 'unknown' : value.status }))
     } catch { /* Retry identity also survives row changes in memory. */ }
   } }
   attempts.set(key, record)
@@ -93,7 +94,9 @@ function NativeDecision({ item, decide, remote, attempt }) {
       await decide(item, choice)
       attempt.update({ ...choice, status: 'closed' })
     } catch (error) {
-      attempt.update({ ...choice, status: changed.has(error.code) || revoked.has(error.code) ? 'closed' : 'unknown' })
+      // A pause can temporarily block a proposal without changing its revision. An unclaimed choice can be made again.
+      if (!approval && (error.code === 'PROPOSAL_STALE' || error.code === 'WORK_VERSION_CHANGED')) attempt.update(null)
+      else attempt.update({ ...choice, status: changed.has(error.code) || revoked.has(error.code) ? 'closed' : 'unknown' })
     }
   }
   const disabled = status === 'sending' || status === 'closed'
@@ -133,9 +136,10 @@ function DecisionRow({ item, state, edits, call, onSettled, onFailure, onOpen, r
       attempt: attemptFor(attempts, state, item) }))
 }
 
-function Resolved({ resolved, dismiss }) {
+function Resolved({ resolved, dismiss, archived }) {
   return h('div', { className: 'bt-decision-resolved', role: 'status', tabIndex: -1 },
     h('div', null, h('strong', null, t(outcomes[resolved.status] ?? outcomes.unavailable)),
+      archived && resolved.status !== 'archived' && h('span', null, t('Archived conversation')),
       resolved.answeredAt && h(Timestamp, { value: resolved.answeredAt }),
       resolved.title && h('p', null, resolved.title), resolved.answerText && h('p', null, resolved.answerText)),
     h('button', { type: 'button', className: 'bt-soft', onClick: dismiss }, t('Dismiss')))
@@ -145,7 +149,8 @@ const rowButton = row => row?.querySelector('.bt-question-header') ?? row?.query
   ?? row?.querySelector('[data-open-work]')
 const rowsIn = list => [...list.querySelectorAll('[data-decision-id]')]
 
-function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focusId, initialKind, position, attempts }) {
+function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focusId, initialKind, position, attempts,
+  notification, onShowAll }) {
   const { instanceId } = state.binding
   const [kind, setKind] = useState(initialKind ?? 'all')
   const [page, setPage] = useState(null)
@@ -180,11 +185,23 @@ function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focu
 
   async function read({ kind, after, focusId }, signal) {
     const result = await call('decision-center', { instanceId, ...(kind !== 'all' ? { kind } : {}),
-      ...(after ? { after } : {}), ...(focusId ? { focusId } : {}) }, signal)
+      ...(after ? { after } : {}), ...(focusId ? { focusId } : {}), ...(notification ? { notice: notification } : {}) }, signal)
     if (result?.instanceId !== instanceId || result.kind !== kind || !result.counts || !Array.isArray(result.items)
       || result.items.some(item => !item.id || !item.revision || !Object.hasOwn(filters, item.kind)
         || kind !== 'all' && item.kind !== kind || item.work && item.work.instanceId !== instanceId)) {
       throw new Error('Invalid decision scope')
+    }
+    if (notification) {
+      const [item] = result.items
+      if (notification.instanceId !== instanceId || notification.kind !== kind || notification.focusId !== focusId
+        || !['current', 'archived', 'resolved', 'expired', 'unavailable'].includes(result.noticeStatus)) {
+        throw Object.assign(new Error('Cannot verify notification'), { code: 'UNSUPPORTED_ENDPOINT' })
+      }
+      if (result.noticeStatus === 'current') {
+        if (result.items.length !== 1 || item.id !== focusId || item.revision !== notification.revision) {
+          throw new Error('Invalid notification target')
+        }
+      } else if (result.items.length || !result.resolved) throw new Error('Invalid notification result')
     }
     return result
   }
@@ -218,10 +235,11 @@ function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focu
       const anchor = rows.find(row => row.getBoundingClientRect().bottom > top)
       restore.current = { index, focused, anchor, offset: anchor && anchor.getBoundingClientRect().top - top,
         select: mode === 'open' ? next.focusId : undefined, start: mode === 'page' || mode === 'filter' }
-      if (result.resolved && (mode === 'open' || mode === 'settle' || index >= 0 && focused.dataset.decisionId === next.focusId)) {
+      if (notification) setNotice(result.resolved ?? null)
+      else if (result.resolved && (mode === 'open' || mode === 'settle' || index >= 0 && focused.dataset.decisionId === next.focusId)) {
         setNotice(result.resolved)
       }
-      query.current = { kind: next.kind, focusId: result.items.find(item => item.id === next.focusId)?.id ?? result.items[0]?.id }
+      if (!notification) query.current = { kind: next.kind, focusId: result.items.find(item => item.id === next.focusId)?.id ?? result.items[0]?.id }
       setPage(result)
       if (newerPosition.current > result.position) {
         newerPosition.current = 0
@@ -287,7 +305,7 @@ function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focu
       button?.scrollIntoView?.({ block: 'nearest' })
     } else if (target.index >= 0 && !target.focused.isConnected || target.start && document.activeElement === document.body) {
       const index = Math.max(0, Math.min(rows.length - 1, target.index))
-      const control = rowButton(rows[index]) ?? selected.current
+      const control = rowButton(rows[index]) ?? list.current.querySelector('.bt-decision-resolved') ?? selected.current
       control?.focus()
     }
   }, [page])
@@ -348,21 +366,23 @@ function Center({ state, call, edits, redact, onOpen, onSettled, onRevoked, focu
     onClick: () => void load({ kind, after, anchor: page.items[0]?.id }, 'page') }, t(label))
   return h('section', { className: 'bt-decisions', 'aria-label': t('Decision center') },
     h('div', { className: 'bt-decision-filters', role: 'group', 'aria-label': t('Filter pending decisions') },
-      Object.entries(filters).map(([key, title]) => h('button', { key, type: 'button', className: 'bt-soft',
+      notification ? h('button', { type: 'button', className: 'bt-soft', ref: selected, onClick: onShowAll }, t('All pending'))
+        : Object.entries(filters).map(([key, title]) => h('button', { key, type: 'button', className: 'bt-soft',
         ref: key === kind ? selected : undefined, 'aria-pressed': key === kind, 'data-decision-filter': key,
         onClick: () => { if (key !== kind) void load({ kind: key }, 'filter') } },
       t(title), counts && h('span', null, counts[key === 'all' ? 'total' : key]))),
       h('button', { type: 'button', className: 'bt-soft', disabled: busy || !active.current && !!failure,
         onClick: () => void load(query.current) }, t('Refresh'))),
     h('div', { className: 'bt-decision-scroll', ref: list, onKeyDown: navigate, 'aria-busy': busy },
-      notice && h(Resolved, { resolved: notice, dismiss: () => { setNotice(null); selected.current?.focus() } }),
+      notice && h(Resolved, { resolved: notice, archived: page?.noticeStatus === 'archived',
+        dismiss: notification ? onShowAll : () => { setNotice(null); selected.current?.focus() } }),
       failure && h('p', { role: 'alert' }, t(failure)),
       !page && busy && h('p', { role: 'status' }, t('Loading…')),
-      page && !page.items.length && h('p', { role: 'status' }, t(counts.total ? 'No pending items match this filter.' : 'No pending decisions.')),
+      page && !notification && !page.items.length && h('p', { role: 'status' }, t(counts.total ? 'No pending items match this filter.' : 'No pending decisions.')),
       page?.items.length ? h('ul', null, page.items.map(item => h(DecisionRow, { key: item.revision,
         item, state, call, edits, onOpen, decide, onSettled: settled, onFailure: revoke, redact, attempts,
         expanded: item.id === focusId }))) : null),
-    page && (page.previous || page.cursor) && h('div', { className: 'bt-decision-pages' },
+    page && !notification && (page.previous || page.cursor) && h('div', { className: 'bt-decision-pages' },
       pageButton(page.previous, 'Previous'), h('span', null, t('{first}–{last} of {total}', {
         first: page.offset + 1, last: page.offset + page.items.length, total })), pageButton(page.cursor, 'Next')))
 }
@@ -373,6 +393,6 @@ export function DecisionCenter(props) {
   if (!state.binding) return null
   const { binding, connection } = state
   const key = JSON.stringify([scopeKey, binding.instanceId, binding.mainId, state.conversationId, connection?.address,
-    connection?.connected, connection?.client?.id, connection?.capabilities, initialKind, focusId])
+    connection?.connected, connection?.client?.id, connection?.capabilities, initialKind, focusId, props.notification?.key, props.visit])
   return h(Center, { ...props, key, attempts: attempts.current })
 }

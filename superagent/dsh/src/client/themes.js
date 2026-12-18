@@ -11,7 +11,7 @@ const THEME_KEYS = ['bg', 'sidebar', 'bubble', 'card', 'text', 'user', 'userText
 const THEMES = {
   deepseek: {
     label: 'DeepSeek',
-    light: { bg: '#ffffff', sidebar: '#f4f6f9', bubble: '#f4f6f9', card: '#ffffff', text: '#191c23', user: '#e8efff', userText: '#191c23', accent: '#406bff' },
+    light: { bg: '#fafbfd', sidebar: '#f1f4f9', bubble: '#f1f4f9', card: '#ffffff', text: '#192132', user: '#e8efff', userText: '#192132', accent: '#395fea' },
     dark: { bg: '#181b21', sidebar: '#12151a', bubble: '#242933', card: '#20242d', text: '#eef1f7', user: '#293959', userText: '#eef1f7', accent: '#91abff' },
   },
   mono: {
@@ -31,6 +31,13 @@ const THEMES = {
   },
 }
 const accentInk = accent => ((luminance(accent) + 0.05) ** 2 > 1.05 * 0.05 ? '#000000' : '#ffffff')
+function mix(base, tint, amount) {
+  return '#' + [1, 3, 5].map(index => {
+    const from = parseInt(base.slice(index, index + 2), 16)
+    const to = parseInt(tint.slice(index, index + 2), 16)
+    return Math.round(from + (to - from) * amount).toString(16).padStart(2, '0')
+  }).join('')
+}
 function readable(color, surfaces, ratio, fallback) {
   const values = surfaces.map(surface => luminance(surface) + 0.05)
   const passes = ink => {
@@ -38,24 +45,27 @@ function readable(color, surfaces, ratio, fallback) {
     return values.every(value => Math.max(light, value) / Math.min(light, value) >= ratio)
   }
   if (passes(color)) return color
-  const channels = [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16))
-  const target = [1, 3, 5].map(index => parseInt(fallback.slice(index, index + 2), 16))
   for (let step = 1; step < 20; step++) {
-    const mixed = channels.map((value, i) => Math.round(value + (target[i] - value) * step / 20))
-    const ink = '#' + mixed.map(value => value.toString(16).padStart(2, '0')).join('')
+    const ink = mix(color, fallback, step / 20)
     if (passes(ink)) return ink
   }
   return fallback
 }
 const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(',')},${alpha})`
 function themeVars(mode, dark, accent = mode.accent) {
-  const active = dark ? '#293959' : '#e8efff'
+  const active = mix(mode.card, accent, dark ? 0.2 : 0.1)
   const surfaces = [mode.bg, mode.sidebar, mode.card, active]
   const secondary = readable(dark ? '#b0b9ca' : '#626b79', surfaces, 4.5, mode.text)
   const focus = readable(accent, surfaces, 3, mode.text)
   return {
     '--bt-ink': mode.text, '--bt-ink-2': secondary, '--bt-ink-3': secondary,
     '--bt-bubble': mode.bubble, '--bt-sidebar': mode.sidebar, '--bt-main': mode.bg, '--bt-card': mode.card,
+    '--bt-surface-raised': mode.card,
+    '--bt-surface-soft': mix(mode.card, mode.text, dark ? 0.05 : 0.035),
+    '--bt-surface-hover': mix(mode.card, mode.text, dark ? 0.085 : 0.06),
+    '--bt-shadow-sm': dark ? '0 1px 3px rgba(0,0,0,.28)' : '0 1px 3px rgba(28,43,67,.07)',
+    '--bt-shadow-md': dark ? '0 4px 18px -4px rgba(0,0,0,.46)' : '0 4px 18px -5px rgba(28,43,67,.13),0 1px 3px rgba(28,43,67,.04)',
+    '--bt-shadow-lg': dark ? '0 16px 48px -8px rgba(0,0,0,.58)' : '0 16px 48px -8px rgba(28,43,67,.17),0 2px 6px rgba(28,43,67,.05)',
     '--bt-line': rgba(mode.text, 0.08), '--bt-line-2': rgba(mode.text, 0.15), '--bt-line-weak': rgba(mode.text, 0.1),
     '--bt-hover': dark ? 'rgba(160,160,160,.12)' : 'rgba(119,119,119,.09)',
     '--bt-active': active, '--bt-focus': focus,
@@ -132,21 +142,28 @@ export const FOUNDATION_TOKENS_CSS = `
   --bt-line-control:22px;
   --bt-radius-none:0;
   --bt-radius-hairline:1px;
-  --bt-radius-tag:4px;
-  --bt-radius-menu-item:6px;
-  --bt-radius-input:8px;
-  --bt-radius-row:10px;
-  --bt-radius-card:12px;
-  --bt-radius-popover:16px;
-  --bt-radius-bubble:18px;
-  --bt-radius-dialog:20px;
-  --bt-radius-composer:22px;
+  --bt-radius-tag:6px;
+  --bt-radius-menu-item:9px;
+  --bt-radius-input:11px;
+  --bt-radius-row:13px;
+  --bt-radius-card:17px;
+  --bt-radius-popover:20px;
+  --bt-radius-bubble:21px;
+  --bt-radius-dialog:26px;
+  --bt-radius-composer:28px;
+  --bt-corner:superellipse(1.55);
+  --bt-duration-fast:120ms;
+  --bt-duration-base:190ms;
+  --bt-duration-enter:260ms;
+  --bt-ease-out:cubic-bezier(.18,.76,.23,1);
   --bt-radius-pill:999px;
   --bt-radius-round:50%;
   --bt-msg-w:.8;
   --bt-flat-w:1;
 }
 ${DARK_ROOT}{--bt-scrim:rgba(0,0,0,.5)}
+body[data-bt-motion=quiet]{--bt-duration-fast:0ms;--bt-duration-base:0ms;--bt-duration-enter:0ms}
+@media(prefers-reduced-motion:reduce){:root{--bt-duration-fast:0ms;--bt-duration-base:0ms;--bt-duration-enter:0ms}}
 ${themeCss(THEMES.deepseek, undefined, { fallback: true })}`
 export const shellTokens = ({ light, dark }) => ({
   '--dsw-alias-bg-base': { light: light.bg, dark: dark.bg },

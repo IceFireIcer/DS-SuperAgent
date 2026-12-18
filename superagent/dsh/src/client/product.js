@@ -2,7 +2,7 @@ import { RoleInstructions, roleInstructionsProblem, ROLE_INSTRUCTIONS_CSS } from
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ConversationNav as ConversationList, CONVERSATION_NAV_CSS, conversationTitle, updateConversation,
   readConversationList, selectionKey } from './conversation-nav.js'
-import { MainMessageActions, ProductChatRow } from './product-chat.js'
+import { MAIN_CHAT_CSS, MainMessageActions, ProductChatRow } from './product-chat.js'
 import { DelegationCards, DELEGATION_CSS } from './delegation-card.js'
 import { nativeWorkReply, linkedMessages, mergeWorkHistory } from './delegation-state.js'
 import { conversationOrganizer } from './conversation-organization.js'
@@ -13,7 +13,7 @@ import { directoryMenuOptions, workDirectoryRoot } from './product-work-director
 import { MAIN_INPUT_CSS, MainComposer } from './composer.js'
 import { createMainInput, idleMainInput, mainInputError, mainInputKey, mainInputStatus, refreshInputWindow } from './main-inputs.js'
 import { clearInputRecovery } from './main-input-recovery.js'
-import { installMainCells } from './main-cells.js'
+import { MAIN_CELL_CSS, installMainCells } from './main-cells.js'
 import { createQuestionEdits, MainQuestion, MAIN_QUESTION_CSS, questionVersion } from './main-question.js'
 import { plainSpeech } from './product-speech.js'
 import { createMainVoice, MAIN_VOICE_CSS } from './main-voice.js'
@@ -45,12 +45,14 @@ import { settingsTarget } from './settings-navigation.js'
 import { SettingsSectionState } from './settings-sections.js'
 import { BuiltinPluginSettings } from './settings-builtin-plugins.js'
 import { installProductShell, leaveSidebarDrawer } from './product-shell.js'
+import { NOTIFICATION_CSS } from './shell-notifications.js'
 import { ClassicReturn, RETURN_CSS, surfaceGroups } from './product-surface.js'
 import { DEEPSEEK_SIGN_IN_SLOT, mainModelSetup, MODEL_ONBOARDING_CSS, SuperagentModelChoice } from './product-model-onboarding.js'
 import { SHELL_CSS, CONVERSATION_CSS, installCompiledStyles, installStyles } from './styles.js'
 import { createAutomationSections, AUTOMATION_SETTINGS_CSS } from './automation-settings.js'
 import { roleModelReady, selectableModels } from './model-readiness.js'
-import { RoleComparison, RoleUseHistory, ROLE_SETTINGS_CSS } from './role-settings.js'
+import { RoleComparison, ROLE_SETTINGS_CSS } from './role-settings.js'
+import { useGlide } from './motion.js'
 import { HostConnectionDialog } from './host-connection-dialog.js'
 import { DeviceSettings } from './device-settings.js'
 import { ProductPhoneConnectorSettings, ProductOperationPolicySettings, ProductChatSecretSettings,
@@ -1979,7 +1981,7 @@ export function applyProduct(ctx) {
               const ref = refOf(profile.model)
               const reasoning = efforts[ref]
               return h(Card, { key: role, title: label },
-                h(Row, { label: t('Model'), hint: t('The provider and model this role uses. New turns use the saved version.') },
+                h(Row, { label: t('Model') },
                   h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} model', { role: label }), value: ref,
                     ref: role === 'main' ? mainModelField : undefined,
                     disabled: saving,
@@ -1987,22 +1989,19 @@ export function applyProduct(ctx) {
                   !models.some(model => model.ref === ref) ? h('option', { value: ref }, ref) : null,
                   snapshot.providers.map(provider => h('optgroup', { key: provider.id, label: provider.name },
                     selectableModels(provider).map(model => h('option', { key: model.ref, value: model.ref }, model.name)))))),
-                reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort'), hint: t('Adjust how much effort this role spends on reasoning.') },
+                reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort') },
                   h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} thinking effort', { role: label }),
                     value: profile.model.effort ?? '', disabled: saving, onChange: event => updateEffort(role, event.target.value) },
                   h('option', { value: '' }, t('Provider default')),
                   reasoning.efforts.map(effort => h('option', { key: effort.id, value: effort.id }, effort.name)))) : null,
                 h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
-                  revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }),
-                h(Row, { label: t('Profile'), hint: `${profile.name} · ${profile.skills.length ? t('Skills: {skills}', { skills: profile.skills.join(', ') }) : t('No reserved skills')}` },
-                  h('span', { className: 'bt-main-settings-route' }, ref)))
+                  revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }))
             }),
             h('div', { className: 'bt-actions bt-main-settings-save bt-settings-save' },
               rolesDirty ? h('span', { role: 'status' }, t('Unsaved role changes')) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: close }, t('Cancel')),
               h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: saving || Boolean(conflict) || refreshFailed, onClick: () => { void save() } },
-                saving ? t('Saving…') : t('Save configuration'))),
-            h(RoleUseHistory, { snapshot })) : loadingSettings
+                saving ? t('Saving…') : t('Save configuration')))) : loadingSettings
     const providers = h(ProviderSettingsPage, {
       instanceId: binding.instanceId,
       roleRevision: snapshot?.revision,
@@ -2204,6 +2203,7 @@ export function applyProduct(ctx) {
 
   function CollaborationPage() {
     const state = useView()
+    const glide = useGlide(state.collaborationPage?.page ?? 'overview', { selector: '[aria-current=page]' })
     if (!state.binding || !state.conversationId) return h(Header)
     const binding = { ...state.binding, conversationId: state.conversationId }
     const { page = 'overview', target = {}, origin } = state.collaborationPage ?? {}
@@ -2221,7 +2221,9 @@ export function applyProduct(ctx) {
     if (page === 'decisions') {
       content = h(DecisionCenter, { ...common, state, edits: questionEdits, redact: redactObservationText,
         position: state.journalPosition,
-        initialKind: target.kind, focusId: target.focusId, onOpen: open, onSettled: async () => {
+        initialKind: target.kind, focusId: target.focusId, notification: target.notification,
+        visit: target.visit, onShowAll: () => openCenter('decisions'),
+        onOpen: open, onSettled: async () => {
           await refreshWork(binding)
           await workDetails.read()
         } })
@@ -2237,7 +2239,8 @@ export function applyProduct(ctx) {
     }
     return h(WorkDetailFrame, { details: workDetails, work: true },
       h('section', { className: 'bt-workbench-panel', 'aria-label': t('Collaboration overview') }, h(Header),
-        h('nav', { className: 'bt-collab-nav', 'aria-label': t('Collaboration overview') },
+        h('nav', { className: 'bt-collab-nav', ref: glide.box, 'aria-label': t('Collaboration overview') },
+          h('span', { ref: glide.thumb, className: 'bt-collab-indicator', 'aria-hidden': true }),
           origin && h('button', { type: 'button', className: 'bt-soft', onClick: () => backFromCenter(origin) }, t('Back')),
           sections.map(([key, label]) => h('button', { key, type: 'button', className: 'bt-soft', 'data-center': key,
             'aria-current': page === key ? 'page' : undefined, onClick: () => openCenter(key) }, label))), content))
@@ -2725,6 +2728,29 @@ export function applyProduct(ctx) {
   }
 
   const shellActions = {
+    async readNotices(instanceId, signal) {
+      try {
+        const page = await productCall('decision-center', { instanceId, notices: true }, signal)
+        return page.instanceId === instanceId ? page.notices : undefined
+      } catch (error) {
+        if (!signal?.aborted) clearRevokedRead(error)
+        throw error
+      }
+    },
+    openNotice(target) {
+      const epoch = conversationEpoch
+      return leaveSettingsFor(async () => {
+        if (view.getSnapshot().surface === 'classic') await setSurface('product')
+        if (stopped || epoch !== conversationEpoch) return
+        const state = view.getSnapshot()
+        if (!state.binding || target?.instanceId !== state.binding.instanceId) {
+          reportError(t('This item is no longer available.'))
+          return
+        }
+        closeOverlays()
+        openDecision({ focusId: target.focusId, kind: target.kind, notification: target, visit: navigationId + 1 })
+      })
+    },
     searchConversations() {
       if (!conversationAccess(view.getSnapshot())) return false
       search.open()
@@ -2870,6 +2896,9 @@ export function applyProduct(ctx) {
         markState: mainMarkState(state),
         preview: lastReply?.text, unread: lastReply?.id === state.readReplyId ? undefined : lastReply?.id, pending: question?.control?.attention?.id,
         notificationScope: state.binding?.instanceId,
+        notificationIdentity: state.binding && JSON.stringify([state.connectionGeneration, runtimeConnectionKey(state.connection),
+          state.connection?.capabilities, state.binding.instanceId, state.conversationScope]),
+        notificationPosition: JSON.stringify([state.journalPosition, state.workRefresh]),
         connectLabel: clientBridge() ? (state.connection?.connected ? t('Connection') : t('Connect to Host')) : null,
         settingsAvailable: Boolean(state.binding), signIn: !state.connection?.connected && canSignIn() ? openSignIn : undefined,
         classicAvailable: classicAvailable(state),
@@ -2878,7 +2907,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_INPUT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
   conversationSteps.push(() => installWorkDetails(ctx, workDetails))
   if (ctx.layout?.selectPanel) conversationSteps.push(
     () => register('main', SettingsPanel, { key: panelIds.settings, children: SETTINGS_CHILDREN }),
@@ -3007,10 +3036,12 @@ function redactObservationText(value) {
 }
 
 const PRODUCT_CSS = MAIN_HANDOFF_CSS + WORK_DETAIL_CSS + PREPARATION_REVIEW_CSS + SOURCE_CENTER_CSS + DECISION_CENTER_CSS + `
-.bt-collab-nav{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:8px clamp(12px,2vw,32px);border-bottom:1px solid var(--bt-line)}
-.bt-collab-nav .bt-soft{font-weight:500;background:transparent;color:var(--bt-ink-2)}
-.bt-collab-nav .bt-soft:hover{background:var(--bt-hover)}
-.bt-collab-nav [aria-current].bt-soft{color:var(--bt-accent-text);background:color-mix(in srgb,var(--bt-accent-text) 9%,transparent)}
+.bt-collab-nav{position:relative;display:flex;align-items:center;gap:clamp(4px,1vw,16px);padding:4px clamp(12px,2vw,32px);background:var(--bt-surface-raised);border-bottom:1px solid var(--bt-line);overflow-x:auto;flex:none}
+.bt-collab-nav .bt-soft{flex:none;border:0;padding-inline:9px;font-size:13px;font-weight:500;background:transparent;color:var(--bt-ink-2)}
+.bt-collab-nav .bt-soft:hover{background:var(--bt-surface-soft);color:var(--bt-ink)}
+.bt-collab-nav [aria-current].bt-soft{color:var(--bt-accent-text);font-weight:600}
+.bt-collab-indicator{position:absolute;inset:auto auto 0 0;height:2px;background:var(--bt-accent-text);border-radius:var(--bt-radius-pill);pointer-events:none}
+.bt-collab-indicator[data-hidden]{display:none}
 ${DELEGATION_CSS}
 ${CONVERSATION_FORK_CSS}
 .bt-native-main-input{width:100%}.bt-native-turn-cards{display:flex;flex-direction:column;gap:var(--bt-font-small);width:100%}.bt-native-main-actions{display:flex;align-items:center;gap:8px}
@@ -3160,7 +3191,6 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-settings-select{max-width:min(100%,360px)}
 .bt-main-settings-prompt{width:100%;min-height:120px;box-sizing:border-box;resize:vertical;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-main);color:var(--bt-ink);padding:9px;font:inherit;font-size:var(--bt-font-body);line-height:19px}
 .bt-main-settings-prompt:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-main-settings-route{max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-main-settings-save{justify-content:flex-end;gap:8px}
 .bt-main-settings-conflict{margin:0;padding:10px 12px;border:1px solid var(--bt-danger);border-radius:var(--bt-radius-row);background:color-mix(in srgb,var(--bt-danger) 7%,transparent);font-size:var(--bt-font-body);line-height:19px}
 .bt-main-settings-conflict p{margin:0 0 8px}

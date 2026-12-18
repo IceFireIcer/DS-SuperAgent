@@ -2,7 +2,7 @@ import { createElement as h, useId, useLayoutEffect, useRef, useState } from 're
 import { createPortal } from 'react-dom'
 import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
 import { ArchiveIcon, ArrowDownIcon, ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClockIcon, CloseIcon, DotsIcon,
-  FolderIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, TrashIcon, UnreadIcon } from './icons.js'
+  FolderIcon, PencilIcon, PinIcon, PlusIcon, SearchIcon, SlidersIcon, TrashIcon, UnreadIcon } from './icons.js'
 import { GroupEditor, useOrganizationActions } from './conversation-group.js'
 import { t } from './i18n.js'
 import { conversationSections, groupName, groupPosition, rowIdentity, rowPosition, viewNames } from './conversation-organization.js'
@@ -293,7 +293,8 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
         h('button', { ...(options ? menuProps(entry) : {}), type: 'button', className: `bt-conversation-row${current ? ' is-selected' : ''}`,
           'data-nav-key': item.mainId, 'aria-current': current ? 'page' : undefined, title: name,
           onClick: () => { if (isOpen) close(); onSelect(item.conversationId) } },
-        item.placement?.unread ? h('span', { className: 'bt-conversation-unread', role: 'img', 'aria-label': t('Unread') }) : null, name),
+        item.placement?.unread ? h('span', { className: 'bt-conversation-unread', role: 'img', 'aria-label': t('Unread') }) : null,
+        h('span', { className: 'bt-conversation-title' }, name)),
         options ? moreButton(entry) : null),
       editHere ? h(RenameField, { item: editing, onSave: onRename, onCancel: () => setEditing(null) }) : null)
   }
@@ -309,7 +310,7 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
     return h('div', { ...dragProps(entry, section), className: 'bt-conversation-tools bt-conversation-folder' },
       h('button', { ...(writable ? menuProps(entry) : {}), type: 'button', 'data-nav-key': group.id, className: 'bt-conversation-toggle',
         disabled: !writable || busy, 'aria-expanded': !group.collapsed, title: name, onClick: toggle },
-      writable ? h(group.collapsed ? ChevronRightIcon : ChevronDownIcon) : h(FolderIcon),
+      writable ? h(ChevronRightIcon) : h(FolderIcon),
       h('span', null, name), h('small', null, group.visibleCount)), writable ? moreButton(entry) : null)
   }
   if (!wide) return null
@@ -321,9 +322,9 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
         title: t('Search conversations'), disabled: busy,
         onClick: event => search.open(event.currentTarget) }, h(SearchIcon)) : null,
       writable ? h('button', { ...menuProps(viewEntry), type: 'button', 'data-nav-key': 'view', className: 'bt-conversation-view',
-        'aria-label': viewEntry.name, title: viewEntry.name, disabled: busy,
+        'aria-label': viewEntry.name, title: [viewEntry.name, names[organization.view]].join(' · '), disabled: busy,
         onClick: event => isOpen && target?.key === 'view' ? close() : showMenu(event, viewEntry) },
-      h('span', null, names[organization.view]), h(ChevronDownIcon)) : null,
+      h(SlidersIcon), h('span', null, names[organization.view]), h(ChevronDownIcon)) : null,
       writable ? h('button', { type: 'button', 'data-nav-key': 'create', className: 'bt-conversation-tool',
         'aria-label': t('New conversation group'), title: t('New conversation group'), disabled: busy,
         onClick: event => controls.editGroup(null, event.currentTarget) }, h(PlusIcon)) : null),
@@ -343,49 +344,61 @@ export function ConversationNav({ wide, items, selected, onSelect, onRename, onM
 }
 
 export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}${CONVERSATION_SEARCH_CSS}
-.bt-conversation-nav{display:flex;flex-direction:column;min-width:0;gap:4px;padding:4px;box-sizing:border-box}
-.bt-conversation-heading{padding:4px 8px;color:var(--bt-ink-2);font:inherit;font-size:12px;font-weight:600;line-height:18px}
+.bt-conversation-nav{display:flex;flex-direction:column;min-width:0;gap:4px;padding:4px 0;box-sizing:border-box;container:bt-chats/inline-size}
+.bt-conversation-heading{padding:4px 8px;color:var(--bt-ink-2);font:500 13px/18px var(--bt-font)}
 .bt-conversation-item{min-width:0}
-.bt-conversation-load{align-self:start;min-height:32px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:13px;cursor:pointer}
-.bt-conversation-load:hover{color:var(--bt-ink);background:var(--bt-hover)}
-.bt-conversation-tools:not([hidden]),.bt-conversation-edit{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0;min-height:36px;border-radius:8px;transition:background-color .12s ease}
-.bt-conversation-tools:hover,.bt-conversation-tools:focus-within{background:var(--bt-hover)}
-.bt-conversation-tools[data-selected]{background:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-sidebar))}
-.bt-conversation-tools .bt-conversation-row,.bt-conversation-tool{box-sizing:border-box;border:0;border-radius:8px;background:transparent;color:var(--bt-ink);font:inherit;font-size:13px;line-height:20px;cursor:pointer}
-.bt-conversation-tools .bt-conversation-row{min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:36px;padding:8px}
+.bt-conversation-load{align-self:start;min-height:32px;padding:4px 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:500 13px/18px var(--bt-font);cursor:pointer}
+.bt-conversation-load:hover{color:var(--bt-ink);background:var(--bt-surface-hover,var(--bt-hover))}
+.bt-conversation-tools:not([hidden]),.bt-conversation-edit{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0;min-height:36px;border-radius:var(--bt-radius-row)}
+.bt-conversation-tools:is(:hover,:focus-within,:has(>.bt-conversation-more[aria-expanded=true])){background:var(--bt-surface-hover,var(--bt-hover))}
+.bt-conversation-nav .bt-conversation-tools[data-selected]{background:var(--bt-accent-soft,var(--bt-active))}
+.bt-conversation-tools .bt-conversation-row,.bt-conversation-tool{box-sizing:border-box;min-width:0;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink);font:400 14px/20px var(--bt-font);cursor:pointer}
+.bt-conversation-tools .bt-conversation-row{display:flex;align-items:center;gap:8px;text-align:start;min-height:36px;padding:8px 12px}
+.bt-conversation-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bt-conversation-tools .bt-conversation-row.is-selected,.bt-conversation-tools .bt-conversation-row:hover{background:transparent}
-.bt-conversation-row.is-selected{font-weight:600}
-.bt-conversation-tool{display:grid;place-items:center;height:32px;width:32px;color:var(--bt-ink-2);padding:0}
+.bt-conversation-tools .bt-conversation-row.is-selected{color:var(--bt-accent-text);font-weight:600}
+.bt-conversation-tool{display:grid;place-items:center;height:32px;width:32px;color:var(--bt-ink-2);padding:0;flex:none}
 .bt-conversation-tool svg{width:16px;height:16px}
 .bt-conversation-tool:disabled{opacity:.5;cursor:default}
-.bt-conversation-tool:hover:enabled{color:var(--bt-ink);background:var(--bt-active)}
+.bt-conversation-tool:is(:hover:enabled,[aria-expanded=true]){color:var(--bt-ink);background:var(--bt-surface-hover,var(--bt-hover))}
+.bt-conversation-tools .bt-conversation-more{margin-inline-end:4px}
+.bt-conversation-more:is(:hover:enabled,[aria-expanded=true]){background:var(--bt-surface-raised,var(--bt-main));color:var(--bt-ink);box-shadow:var(--bt-shadow-sm)}
 .bt-conversation-edit{grid-template-columns:minmax(0,1fr) auto auto;gap:4px}
-.bt-conversation-edit input{width:100%;min-width:0;box-sizing:border-box;min-height:36px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;padding:4px 8px}
+.bt-conversation-edit input{width:100%;min-width:0;box-sizing:border-box;min-height:36px;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-input);background:var(--bt-main);color:var(--bt-ink);font:400 14px/20px var(--bt-font);padding:4px 8px}
 .bt-conversation-edit [role=alert]{grid-column:1/-1;color:var(--bt-ink);font-size:12px;line-height:18px;overflow-wrap:anywhere;padding:4px 8px;border-inline-start:2px solid var(--bt-danger)}
-.bt-conversation-menu.bt-menu{min-width:0;overflow:auto}
+.bt-conversation-menu.bt-menu{min-width:0;overflow:auto;overscroll-behavior:contain;background:var(--bt-surface-raised,var(--bt-card));box-shadow:var(--bt-shadow-md,var(--bt-glass-shadow))}
 .bt-conversation-menu.bt-menu button{min-height:34px;gap:8px;overflow-wrap:anywhere}
-.bt-conversation-nav :is(button,input):focus-visible,.bt-conversation-menu button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
-.bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view{display:flex;align-items:center;min-width:0;gap:6px}
-.bt-conversation-bar{padding:0 0 0 8px;min-height:32px;gap:2px}
+.bt-conversation-nav :is(button,input):focus-visible,.bt-conversation-menu button:focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:-2px}
+.bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view{display:flex;align-items:center;min-width:0;gap:8px}
+.bt-conversation-bar{padding:0 0 0 8px;min-height:32px;gap:4px;color:var(--bt-ink);font:600 14px/20px var(--bt-font)}
 .bt-conversation-bar>span{margin-inline-end:auto}
 :is(.bt-conversation-bar,.bt-conversation-section-title,.bt-conversation-toggle,.bt-conversation-view)>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-conversation-toggle,.bt-conversation-view{box-sizing:border-box;min-height:32px;border:0;padding:4px 8px;background:transparent;color:var(--bt-ink-2);border-radius:8px;font:inherit;font-size:12px;line-height:18px;cursor:pointer}
-.bt-conversation-toggle{font-weight:600;text-align:start}
+.bt-conversation-toggle,.bt-conversation-view{box-sizing:border-box;min-height:32px;border:0;padding:4px 8px;background:transparent;color:var(--bt-ink-2);border-radius:var(--bt-radius-input);font:500 13px/18px var(--bt-font);cursor:pointer}
+.bt-conversation-toggle{text-align:start}
 .bt-conversation-toggle:disabled{cursor:default}
-.bt-conversation-toggle small{margin-inline-start:auto;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
-.bt-conversation-view{font-weight:400;max-width:50%;gap:3px;padding-inline:4px}
-.bt-conversation-view:hover,.bt-conversation-view[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-conversation-toggle small{flex:none;color:var(--bt-ink-3);font:400 12px/16px var(--bt-font);font-variant-numeric:tabular-nums}
+.bt-conversation-view{max-width:40%;gap:4px;font-size:12px}
+.bt-conversation-view:is(:hover,[aria-expanded=true]){background:var(--bt-surface-hover,var(--bt-hover));color:var(--bt-ink)}
 .bt-conversation-section{min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-conversation-section+.bt-conversation-section{margin-block-start:8px}
 .bt-conversation-section-title{min-height:24px}
 :is(.bt-conversation-toggle,.bt-conversation-view,.bt-conversation-section-title) svg{width:14px;height:14px;flex:none}
+.bt-conversation-view>svg:first-child{display:none}
 .bt-conversation-nav .bt-conversation-folder{min-height:32px}
-.bt-conversation-section:has(.bt-conversation-folder,.bt-conversation-section-title) .bt-conversation-tools .bt-conversation-row{padding-inline-start:28px}
-.bt-conversation-unread{display:inline-block;width:7px;height:7px;border-radius:50%;margin-inline:-14px 7px;vertical-align:middle;background:var(--bt-accent)}
-.bt-conversation-row:has(.bt-conversation-unread){font-weight:600}
-.bt-conversation-section:not(:has(.bt-conversation-folder,.bt-conversation-section-title)) .bt-conversation-unread{margin-inline:0 7px}
+.bt-conversation-folder .bt-conversation-toggle[aria-expanded=true][aria-haspopup=menu]>svg{rotate:90deg}
+.bt-conversation-folder:hover .bt-conversation-toggle:enabled{color:var(--bt-ink)}
+.bt-conversation-section:has(.bt-conversation-folder,.bt-conversation-section-title) .bt-conversation-tools .bt-conversation-row{padding-inline-start:30px}
+.bt-conversation-unread{flex:none;width:6px;height:6px;border-radius:var(--bt-radius-round);corner-shape:round;background:var(--bt-accent)}
+.bt-conversation-tools .bt-conversation-row:has(.bt-conversation-unread){font-weight:600}
+.bt-conversation-section:has(.bt-conversation-folder,.bt-conversation-section-title) .bt-conversation-unread{margin-inline-start:-14px}
 .bt-conversation-tools[data-drop=before]{box-shadow:inset 0 2px var(--bt-accent)}
 .bt-conversation-tools[data-drop=after]{box-shadow:inset 0 -2px var(--bt-accent)}
 .bt-conversation-tools[data-drop=inside]{outline:2px solid var(--bt-accent);outline-offset:-2px}
+@container bt-chats (width < 264px){
+  .bt-conversation-view{flex:none;width:32px;justify-content:center;padding:0}
+  .bt-conversation-view>svg:first-child{display:block;width:16px;height:16px}
+  .bt-conversation-view>:not(:first-child){display:none}
+}
 .bt-conversation-review,.bt-conversation-confirm{font:400 13px/20px var(--bt-font);color:var(--bt-ink);background:var(--bt-main);overflow-wrap:anywhere;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-card);padding:12px}
 .bt-conversation-review{position:sticky;top:0;z-index:1}
 .bt-conversation-confirm{box-sizing:border-box;width:min(360px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:20px}
@@ -397,7 +410,18 @@ export const CONVERSATION_NAV_CSS = `${CONVERSATION_ACTIONS_CSS}${REMOVED_CSS}${
 .bt-conversation-menu.bt-menu button:disabled{opacity:.6;cursor:default}
 .bt-conversation-menu.bt-menu button[aria-haspopup] svg:last-child{margin-inline-start:auto}
 @media (pointer:coarse){.bt-conversation-menu.bt-menu button{min-height:44px}.bt-conversation-nav .bt-conversation-edit input{font-size:16px}}
-@media (hover:hover){.bt-conversation-tools:not(:hover,:focus-within) .bt-conversation-more:not([aria-expanded=true]){opacity:0}}
+@media (hover:hover) and (pointer:fine){
+  .bt-conversation-tools:has(>.bt-conversation-more){grid-template-columns:minmax(0,1fr)}
+  .bt-conversation-tools>.bt-conversation-more{position:absolute;inset-inline-end:0;inset-block:0;margin-block:auto}
+  .bt-conversation-tools:not(:hover,:focus-within)>.bt-conversation-more:not([aria-expanded=true]){opacity:0;pointer-events:none}
+  .bt-conversation-tools:is(:hover,:focus-within)>:first-child:has(+.bt-conversation-more),.bt-conversation-tools>:first-child:has(+.bt-conversation-more[aria-expanded=true]){padding-inline-end:40px}
+}
+@media (prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-conversation-nav :is(.bt-conversation-tools,.bt-conversation-tool,.bt-conversation-view){transition:background-color var(--bt-duration-fast) var(--bt-ease-out),color var(--bt-duration-fast) var(--bt-ease-out),opacity var(--bt-duration-fast) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-conversation-folder .bt-conversation-toggle>svg{transition:rotate var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-conversation-tools:is(:hover,:focus-within)>.bt-conversation-more:not([aria-expanded=true]) svg{animation:bt-conversation-more-in var(--bt-duration-base) var(--bt-ease-out)}
+}
+@keyframes bt-conversation-more-in{from{translate:4px 0}}
 body[data-bt-motion=quiet] :is(.bt-conversation-tools,.bt-conversation-menu){animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){:is(.bt-conversation-tools,.bt-conversation-menu){animation:none!important;transition:none!important}}
 `

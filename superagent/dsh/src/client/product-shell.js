@@ -158,7 +158,8 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
       return () => document.removeEventListener('keydown', onKeyDown)
     }, [modalOpen, searchOpen])
     return h(Fragment, null,
-      h(ShellNotificationWatcher, { useShell, onOpenMain: actions.openMain, showNotice }),
+      h(ShellNotificationWatcher, { useShell, onOpenMain: actions.openMain, showNotice,
+        readNotices: actions.readNotices, onOpenNotice: actions.openNotice }),
       Overlay ? createPortal(h(Overlay, { renderSlot }), document.body) : null,
       searchOpen && !modalOpen ? createPortal(h(ShellPalette, { actions, connectLabel, settingsAvailable,
         onClose: selected => {
