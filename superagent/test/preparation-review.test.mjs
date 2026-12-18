@@ -399,6 +399,17 @@ test('preparation review rejects foreign input, altered command identities and c
   await assert.rejects(f.decide(current, 'stop', 'ignored-guard'), { code: 'COMMIT_UNKNOWN' })
 })
 
+test('preparation counts separate calls in one turn and ignores replayed events without provider receipts', async () => {
+  const f = await fixture()
+  const calls = [2, 5, 8, 11].map(seq => ({ seq, messageId: 'one-request', provider: 'fixture', model: 'fixture',
+    usage: { calls: 1, reportedCalls: 1, totalTokens: 150 } }))
+  const sessions = { async readUsageSnapshot() {
+    return { status: 'available', usage: { calls: 4, reportedCalls: 4, totalTokens: 600 }, calls: [...calls, calls[1]] }
+  } }
+  assert.deepEqual(await preparationUsage({ ...f.run, modelSteps: 4 }, sessions),
+    { status: 'available', calls: 4, reported: 4, tokens: 600, unpriced: 4, charges: [] })
+})
+
 test('preparation usage counts actual observed calls once, separates currencies and preserves missing prices and observation gaps', async () => {
   const f = await fixture()
   const usage = { calls: 1, reportedCalls: 1, totalTokens: 12, inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 }

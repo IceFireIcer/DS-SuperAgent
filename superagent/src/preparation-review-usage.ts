@@ -16,7 +16,8 @@ export async function preparationUsage(run: ProactiveRun, sessions?: Pick<Native
   let tokens = 0
   let priced = 0
   for (const call of snapshot.calls ?? []) {
-    const id = JSON.stringify([call.provider, call.callId || call.messageId || call.seq])
+    // A single user message can drive several model calls during a tool loop.
+    const id = JSON.stringify([call.provider, call.callId || call.seq])
     if (seen.has(id)) continue
     seen.add(id)
     if (call.usage.reportedCalls) {
