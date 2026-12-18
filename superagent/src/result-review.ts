@@ -40,6 +40,17 @@ export interface ResultReviewVersion {
   resultVersion: string
 }
 
+export interface ResultConfirmation extends ResultReviewVersion {
+  userId: string
+  confirmedAt: number
+}
+
+export interface ConfirmResultRequest extends ResultReviewVersion {
+  conversationId: string
+  mainId: string
+  commandId: string
+}
+
 export interface ResultReviewAccess {
   remote: boolean
   canReadTicket(trigger: Work['trigger']): boolean
@@ -47,7 +58,7 @@ export interface ResultReviewAccess {
   canReadDelivery?(delivery: DeliveryView, tx: AsyncTx): boolean | Promise<boolean>
   personal?: {
     userId: string
-    read(tx: AsyncTx, version: ResultReviewVersion): Promise<(ResultReviewVersion & { userId: string; confirmedAt: number }) | undefined>
+    read(tx: AsyncTx, version: ResultReviewVersion): Promise<ResultConfirmation | undefined>
   }
 }
 
@@ -140,6 +151,38 @@ async function resolve(tx: AsyncTx, address: ResultReviewAddress, access: Pick<R
 }
 
 type Resolved = NonNullable<Awaited<ReturnType<typeof resolve>>>
+
+function reviewKey(userId: string, version: ResultReviewVersion) {
+  const { instanceId, workBriefId, workItemId, ticketId, directionVersion, reportId, resultVersion } = version
+  return digest(['work-review-v1', instanceId, userId, workBriefId, workItemId, ticketId, directionVersion, reportId, resultVersion])
+}
+
+export function personalReviews(sourceInstanceId: string, actorId: string) {
+  const userId = digest([sourceInstanceId, actorId])
+  return { userId, read: (tx: AsyncTx, version: ResultReviewVersion) =>
+    tx.get<ResultConfirmation>('work-review', reviewKey(userId, version)) }
+}
+
+// All readers of this exact version receive the same write identity for the same account.
+export async function confirmResultIn(tx: AsyncTx, request: ConfirmResultRequest,
+  access: Pick<ResultReviewAccess, 'canReadTicket' | 'remote'> & { personal: NonNullable<ResultReviewAccess['personal']> }) {
+  if (access.remote) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Open the report on the Host to confirm this result.')
+  for (const key of ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId', 'reportId', 'resultVersion', 'commandId'] as const) {
+    identifier(request[key], key)
+  }
+  if (!Number.isSafeInteger(request.directionVersion) || request.directionVersion < 1) throw changed()
+  const target = await resolve(tx, request, access)
+  if (!target?.version || !target.report) throw changed()
+  const { userId } = access.personal
+  const key = reviewKey(userId, target.version)
+  if (request.commandId !== key) throw changed()
+  const saved = await confirmation(tx, target.version, access.personal)
+  if (saved.status === 'confirmed') return saved
+  const confirmedAt = Date.now()
+  await tx.insert<ResultConfirmation>('work-review', key, { ...target.version, userId, confirmedAt })
+  return { status: 'confirmed' as const, confirmedAt }
+}
+
 type Checkpoint = WorkCheckpoint & { invalidated: boolean }
 type Verification = 'passed' | 'failed' | 'unverified' | 'expired'
 export interface ResultCheck {
@@ -501,9 +544,12 @@ async function checks(tx: AsyncTx, target: Resolved, remote: boolean, summaryOnl
 }
 
 export async function readResultReviewSummary(tx: AsyncTx, address: ResultReviewAddress,
-  access: Pick<ResultReviewAccess, 'remote' | 'canReadTicket'>) {
+  access: Pick<ResultReviewAccess, 'remote' | 'canReadTicket' | 'personal'>) {
   const target = await resolve(tx, address, access)
-  if (target && (target.report || target.criteria.items.length)) return (await checks(tx, target, access.remote !== false, true)).summary
+  if (!target || !target.report && !target.criteria.items.length) return
+  const { summary } = await checks(tx, target, access.remote !== false, true)
+  const personal = await confirmation(tx, target.version, access.personal)
+  return { ...summary, ...(personal.status === 'confirmed' ? { confirmedAt: personal.confirmedAt } : {}) }
 }
 
 function reportView(report: ReadyReport) {
@@ -515,7 +561,7 @@ function reportView(report: ReadyReport) {
     moreFiles: (report.artifacts?.length ?? 0) > 10 }
 }
 
-async function previousReports(tx: AsyncTx, target: Resolved) {
+async function readPreviousReports(tx: AsyncTx, target: Resolved) {
   const { ticketId } = target.identity
   const prefix = historyKey('report-history', ticketId)
   const page = await tx.scan<ReadyReport>('report-history', { after: prefix, limit: 21 })
@@ -560,8 +606,7 @@ async function deliveryStates(tx: AsyncTx, target: Resolved, access: ResultRevie
   return deliveries
 }
 
-async function confirmation(tx: AsyncTx, target: Resolved, personal: ResultReviewAccess['personal']) {
-  const { version } = target
+async function confirmation(tx: AsyncTx, version: ResultReviewVersion | undefined, personal: ResultReviewAccess['personal']) {
   if (!version || !personal) return { status: 'unavailable' as const }
   const saved = await personal.read(tx, version)
   if (saved && saved.userId === personal.userId && saved.instanceId === version.instanceId
@@ -601,10 +646,17 @@ export async function readResultReview(tx: AsyncTx, address: ResultReviewAddress
   if (!target) return
   const { summary, criteria, tests, records, missing, partial } = await checks(tx, target, access.remote !== false)
   const deliveries = await deliveryStates(tx, target, access)
-  const personal = await confirmation(tx, target, access.personal)
-  const base = { ...target.identity, goal: target.goal, generation: target.assignment?.generation, summary, criteria, tests, deliveries, personal }
+  const personal = await confirmation(tx, target.version, access.personal)
+  const base = { ...target.identity, goal: target.goal, generation: target.assignment?.generation,
+    summary: { ...summary, ...(personal.status === 'confirmed' ? { confirmedAt: personal.confirmedAt } : {}) },
+    criteria, tests, deliveries, personal }
   if (summary.restricted) return { ...base, history: 'restricted' as const }
-  const previous = await previousReports(tx, target)
+  const previous = await readPreviousReports(tx, target)
+  const previousReports = await Promise.all(previous.reports.map(async row => {
+    const version = { ...target.identity, directionVersion: row.directionVersion, reportId: row.reportId, resultVersion: row.resultVersion }
+    const prior = await confirmation(tx, version, access.personal)
+    return { ...row, ...(prior.status === 'confirmed' ? { confirmedAt: prior.confirmedAt } : {}) }
+  }))
   const active = records.find(row => !row.invalidated && !row.requiresReplan && (!row.assignmentId
     || row.assignmentId === target.assignment?.id && row.generation === target.assignment.generation))
   const dependencies = await prerequisites(tx, target, active, access)
@@ -614,5 +666,6 @@ export async function readResultReview(tx: AsyncTx, address: ResultReviewAddress
     || dependencies.length < (active?.dependencies.length ?? 0) ? 'partial'
     : previous.reports.length ? 'available' : 'none'
   return { ...base, history, version: target.version, report: target.report && reportView(target.report),
-    previousReports: previous.reports, dependencies }
+    ...(access.personal && target.version ? { confirmationId: reviewKey(access.personal.userId, target.version) } : {}),
+    previousReports, dependencies }
 }

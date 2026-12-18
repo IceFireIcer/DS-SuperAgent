@@ -343,30 +343,38 @@ const scopedMainKinds = new Set<RecordKind>(['main-state', 'main-message', 'main
   'main-turn-stop', 'main-turn-stop-command', 'main-update-command', 'main-active-command', 'main-reconcile-command',
   'main-health', 'main-source-command', 'main-session-rollover', 'main-work-direction'])
 
-function scopedMainStorage(storage: Storage, conversationId: string): Storage {
+type RecordMainInput = (tx: AsyncTx, messageId: string, sequence: number) => Promise<void>
+
+function scopedMainTransaction(transaction: AsyncTx, conversationId: string): AsyncTx {
+  if (conversationId === 'main') return transaction
   const prefix = mainPrefix(conversationId)
   const key = (kind: RecordKind, id: string) => scopedMainKinds.has(kind) ? `${prefix}${id}` : id
   return {
-    transaction: (instanceId, operation) => storage.transaction(instanceId, transaction => operation({
-      instanceId: transaction.instanceId,
-      get: (kind, id) => transaction.get(kind, key(kind, id)),
-      insert: (kind, id, value) => transaction.insert(kind, key(kind, id), value),
-      replace: (kind, id, value) => transaction.replace(kind, key(kind, id), value),
-      remove: (kind, id) => transaction.remove(kind, key(kind, id)),
-      list: async <T>(kind: RecordKind, limit: number): Promise<T[]> => {
-        if (!scopedMainKinds.has(kind)) return transaction.list(kind, limit)
-        const page = await transaction.scan(kind, { limit: Math.min(1000, Math.max(limit, 1)), after: prefix })
-        return page.items.filter(item => item.id.startsWith(prefix)).slice(0, limit).map(item => item.value as T)
-      },
-      scan: async <T>(kind: RecordKind, options: { limit: number; after?: string }): Promise<{ items: { id: string; value: T }[]; cursor?: string }> => {
-        if (!scopedMainKinds.has(kind)) return transaction.scan(kind, options)
-        const after = options.after === undefined ? prefix : key(kind, options.after)
-        const page = await transaction.scan(kind, { limit: Math.min(1000, options.limit + 1), after })
-        const items = page.items.filter(item => item.id.startsWith(prefix))
-        return { items: items.slice(0, options.limit).map(item => ({ id: item.id.slice(prefix.length), value: item.value as T })),
-          ...(items.length > options.limit ? { cursor: items[options.limit - 1]!.id.slice(prefix.length) } : {}) }
-      },
-    })),
+    instanceId: transaction.instanceId,
+    get: (kind, id) => transaction.get(kind, key(kind, id)),
+    insert: (kind, id, value) => transaction.insert(kind, key(kind, id), value),
+    replace: (kind, id, value) => transaction.replace(kind, key(kind, id), value),
+    remove: (kind, id) => transaction.remove(kind, key(kind, id)),
+    list: async <T>(kind: RecordKind, limit: number): Promise<T[]> => {
+      if (!scopedMainKinds.has(kind)) return transaction.list(kind, limit)
+      const page = await transaction.scan(kind, { limit: Math.min(1000, Math.max(limit, 1)), after: prefix })
+      return page.items.filter(item => item.id.startsWith(prefix)).slice(0, limit).map(item => item.value as T)
+    },
+    scan: async <T>(kind: RecordKind, options: { limit: number; after?: string }): Promise<{ items: { id: string; value: T }[]; cursor?: string }> => {
+      if (!scopedMainKinds.has(kind)) return transaction.scan(kind, options)
+      const after = options.after === undefined ? prefix : key(kind, options.after)
+      const page = await transaction.scan(kind, { limit: Math.min(1000, options.limit + 1), after })
+      const items = page.items.filter(item => item.id.startsWith(prefix))
+      return { items: items.slice(0, options.limit).map(item => ({ id: item.id.slice(prefix.length), value: item.value as T })),
+        ...(items.length > options.limit ? { cursor: items[options.limit - 1]!.id.slice(prefix.length) } : {}) }
+    },
+  }
+}
+
+function scopedMainStorage(storage: Storage, conversationId: string): Storage {
+  return {
+    transaction: (instanceId, operation) => storage.transaction(instanceId, transaction =>
+      operation(scopedMainTransaction(transaction, conversationId))),
     reconnect: async () => scopedMainStorage(await storage.reconnect(), conversationId),
     close: () => storage.close(),
     ...(storage.acquireWriterLease ? { acquireWriterLease: (leaseKey: string) => storage.acquireWriterLease!(leaseKey) } : {}),
@@ -857,6 +865,19 @@ export class MainConversation {
     return { ...page, health, messages: [...prefix, ...visible], mainRollover: { ...rollover, unreadInputs } }
   }
 
+  async originalInput(mainId: string, messageId: string, sequence: number) {
+    const snapshot = await this.storage.transaction(this.instanceId, async tx => {
+      const state = await this.state(tx)
+      const message = await tx.get<MainMessageRecord>('main-message', messageKey(sequence))
+      if (state.mainId !== mainId || message?.role !== 'user' || message.id !== messageId || message.sequence !== sequence
+        || message.source && message.source.kind !== 'client') return
+      return { binding: this.binding(state), message }
+    })
+    if (!snapshot) return
+    const { projected } = await this.projectTranscript(snapshot.binding, [snapshot.message])
+    return projected[0]?.text
+  }
+
   private async projectTranscript({ mainSessionId, generation }: MainBinding, messages: MainMessageRecord[], localDetails = false) {
     if (!this.sessions) return { projected: messages, unavailable: false }
     const fallback = await this.transcriptFallbackTexts(messages)
@@ -989,13 +1010,13 @@ export class MainConversation {
     return run ?? receipt
   }
 
-  async queue(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
-    const { receipt, userSequence } = await this.submit(request, false, authorize)
+  async queue(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>, record?: RecordMainInput) {
+    const { receipt, userSequence } = await this.submit(request, false, authorize, record)
     return { ...receipt, userSequence }
   }
 
-  private async submit(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>) {
-    const accepted = await this.accept(request, retryFailed, authorize)
+  private async submit(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>, record?: RecordMainInput) {
+    const accepted = await this.accept(request, retryFailed, authorize, record)
     const { binding, key, messageId, status, userSequence } = accepted
     const receipt = { ...binding, messageId, status }
     if (status !== 'queued' && status !== 'running' && status !== 'stopping') return { receipt, userSequence }
@@ -1026,7 +1047,7 @@ export class MainConversation {
     }
   }
 
-  private async accept(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>) {
+  private async accept(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>, record?: RecordMainInput) {
     this.authorize(request)
     const key = this.inputKey(request)
     if (request.nativeRequestId !== undefined) identifier(request.nativeRequestId, 'nativeRequestId')
@@ -1061,7 +1082,8 @@ export class MainConversation {
       ...(request.workspaceId ? [{ workspaceId: request.workspaceId, projectId: request.projectId ?? null }] : []),
       ...(expectedPairedAt === undefined ? [] : [{ expectedPairedAt }]),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
-    return commandTransaction(this.storage, this.instanceId, async tx => {
+    return commandTransaction(this.baseStorage, this.instanceId, async root => {
+      const tx = scopedMainTransaction(root, this.conversationId)
       await authorize?.(tx)
       if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
       const state = await this.state(tx)
@@ -1084,6 +1106,7 @@ export class MainConversation {
       }
       const sequence = state.sequence + 1
       const messageId = `main-input-${randomUUID()}`
+      await record?.(root, messageId, sequence)
       const workspace = request.workspaceId ? await this.resolveWorkspace!(tx, { workspaceId: request.workspaceId,
         ...(request.projectId ? { projectId: request.projectId } : {}), environmentId: request.environmentId! }) : undefined
       const target = request.target ?? workspace?.target ?? 'local-only'
@@ -1119,7 +1142,7 @@ export class MainConversation {
     })
   }
 
-  async directWork(request: WorkDirectionCommand) {
+  async directWork(request: WorkDirectionCommand, record?: RecordMainInput) {
     this.authorize(request)
     identifier(request.commandId, 'commandId')
     identifier(request.workItemId, 'workItemId')
@@ -1135,7 +1158,8 @@ export class MainConversation {
     const key = createHash('sha256').update(canonicalJson([this.source.actorId, request.clientId ?? null,
       request.commandId])).digest('hex')
     const fingerprint = workDirectionFingerprint(request)
-    return commandTransaction(this.storage, this.instanceId, async tx => {
+    return commandTransaction(this.baseStorage, this.instanceId, async root => {
+      const tx = scopedMainTransaction(root, this.conversationId)
       const prior = await tx.get<{ fingerprint: string; receipt: MainWorkFollowUpView }>('main-work-direction', key)
       if (prior) {
         if (request.clientId !== undefined) await navigationScope(tx, this.source.actorId, request.clientId, true)
@@ -1146,6 +1170,7 @@ export class MainConversation {
       await assertWorkDirectionIn(tx, request, state.mainId)
       const sequence = state.sequence + 1
       const messageId = `main-direction-${randomUUID()}`
+      await record?.(root, messageId, sequence)
       const message: MainMessageRecord = { id: messageId, sequence, role: 'user', text, directionCommand: key,
         createdAt: Date.now(), status: 'completed', ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } } : {}) }
       await tx.insert('main-message', messageKey(sequence), message)

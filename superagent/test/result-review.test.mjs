@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 
 const compiled = await build({ stdin: { resolveDir: fileURLToPath(new URL('../src/', import.meta.url)), contents: `
   export * from './result-review.ts'
+  export * from './result-adjustment.ts'
   export { Execution } from './execution.ts'
   export { recordWorkCheckpoint } from './work-checkpoints.ts'
 ` }, platform: 'node', target: 'node24', bundle: true, format: 'esm', packages: 'external', write: false })
@@ -14,7 +15,9 @@ const loader = registerHooks({ load(url, context, next) {
   if (url === entry) return { format: 'module', shortCircuit: true, source: compiled.outputFiles[0].contents }
   return next(url, context)
 } })
-const { Execution, readResultReview, readResultReviewSummary, recordResultCheck, resultCheckEvidence, resultCriteria, recordWorkCheckpoint } =
+const { Execution, readResultReview, readResultReviewSummary, recordResultCheck, resultCheckEvidence, resultCriteria,
+  recordWorkCheckpoint, personalReviews, confirmResultIn, reviewWithAdjustments, prepareAdjustment,
+  recordAdjustment, adjustmentReceipt, linkAdjustment, adjustmentOrigin } =
   await import(entry).finally(() => loader.deregister())
 
 const instanceId = 'product'
@@ -106,6 +109,60 @@ function fixture() {
   }
   return { tables, tx, access, deliveries, read, reads, summary, check, job, report, record }
 }
+
+test('adjustments use the live Ticket, recheck references on commit and recover the original receipt after a direction change', async () => {
+  const { tx, access, tables } = fixture()
+  access.personal = personalReviews('desktop', 'user')
+  const review = await reviewWithAdjustments(tx, address, access)
+  assert.equal(review.adjustment.route, 'direction')
+  const criterion = review.adjustment.references.find(row => row.kind === 'criterion')
+  const lookup = { ...main, ...link, commandId: 'adjust' }
+  const request = { ...lookup, ...review.version, request: 'Correct the title', route: 'direction', referenceIds: [criterion.id] }
+  const prepared = await prepareAdjustment(tx, request, access)
+  assert.equal(prepared.direction.expectedGeneration, 'g1')
+  assert.ok(prepared.direction.text.includes(criterion.label))
+  tables['work-item'].item.acceptanceCriteria = 'Different criteria'
+  await assert.rejects(recordAdjustment(tx, prepared, request, access, 'message', 2), { code: 'WORK_VERSION_CHANGED' })
+  assert.equal((await adjustmentReceipt(tx, lookup, access)).status, 'missing')
+  tables['work-item'].item.acceptanceCriteria = '- [x] Opens\n- [ ] Matches the manifest'
+  await recordAdjustment(tx, prepared, request, access, 'message', 2)
+  tables.ticket.ticket.directionVersion++
+  const saved = await adjustmentReceipt(tx, lookup, access)
+  assert.equal(saved.receipt.messageId, 'message')
+  assert.equal(saved.receipt.workBriefId, undefined)
+  assert.deepEqual((await reviewWithAdjustments(tx, address, access)).adjustment.history, [saved.receipt])
+  await assert.rejects(adjustmentReceipt(tx, { ...request, request: 'Other' }, access), { code: 'IDENTITY_CONFLICT' })
+  await assert.rejects(adjustmentReceipt(tx, lookup, { ...access, remote: true }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  tables.trigger.trigger.hidden = true
+  await assert.rejects(adjustmentReceipt(tx, lookup, access), { code: 'SOURCE_NOT_AUTHORIZED' })
+})
+
+test('completed work links in both directions only after Main creates the actual follow-up brief', async () => {
+  const { tx, tables, access } = fixture()
+  access.personal = personalReviews('desktop', 'user')
+  tables.ticket.ticket.state = 'ended'
+  const review = await reviewWithAdjustments(tx, address, access)
+  assert.equal(review.adjustment.route, 'main')
+  const evidence = review.adjustment.references.find(row => row.kind === 'evidence')
+  const request = { ...main, ...review.version, commandId: 'redo', request: 'Change the title', route: 'main', referenceIds: [evidence.id] }
+  await assert.rejects(prepareAdjustment(tx, { ...request, route: 'direction' }, access), { code: 'WORK_VERSION_CHANGED' })
+  const question = await prepareAdjustment(tx, { ...request, route: 'question' }, access)
+  assert.match(question.input.text, /without starting work/)
+  const prepared = await prepareAdjustment(tx, request, access)
+  assert.ok(prepared.input.text.includes(evidence.label))
+  await recordAdjustment(tx, prepared, request, access, 'msg', 7)
+  assert.equal((await adjustmentReceipt(tx, request, access)).receipt.workBriefId, undefined)
+  const brief = { ...tables['work-brief'].brief, id: 'next', mainMessageId: 'msg' }
+  tables['work-brief'].next = brief
+  await linkAdjustment(tx, brief)
+  assert.equal((await adjustmentReceipt(tx, request, access)).receipt.workBriefId, 'next')
+  const detail = { ...main, messageId: 'msg', workBriefId: 'next', workItemId: 'next' }
+  const origin = await adjustmentOrigin(tx, detail, access)
+  assert.equal(origin.workItemId, 'item')
+  assert.equal(origin.resultVersion, review.version.resultVersion)
+  tables.trigger.trigger.hidden = true
+  assert.equal(await adjustmentOrigin(tx, detail, access), undefined)
+})
 
 async function runReportTurn({ tables, tx }, prepared, submit) {
   delete tables.report.ticket
@@ -437,6 +494,36 @@ test('an attempt supersedes earlier measurements without treating job exits or c
   const missing = await read()
   assert.equal(missing.history, 'partial')
   assert.equal(missing.criteria[0].status, 'unverified')
+})
+
+test('personal review converges after a lost reply and rechecks the actor and the live report on each write', async () => {
+  const { read, summary, access, tables, tx, deliveries, report } = fixture()
+  access.personal = personalReviews('desktop', 'user')
+  const first = await read()
+  const request = { ...main, ...first.version, commandId: first.confirmationId }
+  const saved = await confirmResultIn(tx, request, access)
+  assert.equal(saved.status, 'confirmed')
+  assert.deepEqual(await confirmResultIn(tx, request, access), saved)
+  assert.equal(Object.keys(tables['work-review']).length, 1)
+  assert.deepEqual((await read()).personal, saved)
+  assert.equal((await summary()).confirmedAt, saved.confirmedAt)
+  assert.equal((await summary()).verification, first.summary.verification)
+  access.personal = personalReviews('desktop', 'another')
+  assert.equal((await read()).personal.status, 'pending')
+  await assert.rejects(confirmResultIn(tx, request, access), { code: 'WORK_VERSION_CHANGED' })
+  access.personal = personalReviews('desktop', 'user')
+  await assert.rejects(confirmResultIn(tx, request, { ...access, remote: true }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(confirmResultIn(tx, request, { ...access, canReadTicket: () => false }))
+  tables.ticket.ticket.directionVersion = 2
+  tables.report.ticket = { ...report, id: 'r2', result: 'Replacement', directionVersion: 2 }
+  tables['report-history'][key('report-history', 'r1')].createdAt = 500
+  await assert.rejects(confirmResultIn(tx, request, access), { code: 'WORK_VERSION_CHANGED' })
+  const latest = await read()
+  assert.equal(latest.personal.status, 'pending')
+  assert.equal(latest.previousReports[0].confirmedAt, saved.confirmedAt)
+  assert.equal((await summary()).confirmedAt, undefined)
+  assert.equal(Object.keys(tables['work-review']).length, 1)
+  assert.equal(deliveries.length, 0)
 })
 
 test('result changes and new directions expire old proof, even if a late report has a newer timestamp', async () => {

@@ -1,4 +1,7 @@
 export const RESULT_REVIEW_CSS = `
+.bt-confirm-version{padding:10px 12px;border:1px solid var(--bt-line);border-radius:var(--bt-radius,10px)}
+.bt-confirm-version>summary{font-weight:600;color:var(--bt-accent-text)}
+.bt-confirm-version button{margin-block:6px}
 .bt-result-review{min-width:0;container:bt-results / inline-size;overflow-wrap:anywhere;font:14px/1.5 var(--bt-font);color:var(--bt-ink);margin-block:18px}
 .bt-result-review h3,.bt-result-review h4{font-size:14px;line-height:1.5;font-weight:600;margin:16px 0 6px}
 .bt-result-review h3,.bt-result-condition,.bt-result-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}

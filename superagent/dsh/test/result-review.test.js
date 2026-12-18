@@ -31,7 +31,7 @@ function detailFor(reportId = 'r2') {
       { id: 'size', text: 'bytes(previous.zip) = 42', status: 'expired', history: [earlier] }] } }
 }
 
-function mount(context) {
+function mount(context, actions = {}) {
   const { window } = new JSDOM('<main class="bt-detail-body"></main>', { url: 'http://localhost/' })
   const { document } = window
   const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true }
@@ -51,7 +51,7 @@ function mount(context) {
   })
   const render = detail => act(async () => root.render(h('aside', { onKeyDown: event => escapes.push(event.key) },
     h('header', null, h(ResultReviewSummary, { summary: detail?.resultReview?.summary })),
-    h(ResultReview, { detail, onPreview: (request, button) => previews.push({ request, button }) }))))
+    h(ResultReview, { ...actions, detail, onPreview: (request, button) => previews.push({ request, button }) }))))
   const click = node => act(async () => node.click())
   return { render, click, window, document, scroll, previews, escapes }
 }
@@ -142,6 +142,33 @@ test('new versions, conflicting snapshots and restricted access clear previously
   assert.equal(document.querySelector('button'), null)
   await render(undefined)
   assert.equal(scroll.textContent, '')
+})
+
+test('review retries keep their identity until a fresh read confirms the version and revisions show the difference', async context => {
+  const calls = []
+  const detail = detailFor()
+  detail.resultReview.confirmationId = 'same-account-and-version'
+  const actions = { canConfirm: true, call: async (name, payload) => {
+    calls.push({ name, payload })
+    throw new Error('Reply lost')
+  }, onRefresh: async () => detail }
+  const { render, click, scroll } = mount(context, actions)
+  await render(detail)
+  const prompt = scroll.querySelector('.bt-confirm-version')
+  await click(prompt.querySelector('summary'))
+  assert.match(prompt.textContent, /Export.*Direction v2.*r2.*fingerprint-r2.*manifest/u)
+  await click(prompt.querySelector('.bt-send'))
+  assert.match(prompt.textContent, /could not be verified/u)
+  detail.resultReview.personal = { status: 'confirmed', confirmedAt: 1200 }
+  await click(prompt.querySelector('.bt-send'))
+  assert.deepEqual(calls[0], calls[1])
+  assert.equal(calls[0].name, 'work-review')
+  assert.equal(calls[0].payload.commandId, detail.resultReview.confirmationId)
+  await render(detail)
+  assert.equal(scroll.querySelector('.bt-confirm-version'), null)
+  actions.previous = detail.resultReview.version
+  await render(detailFor('r3'))
+  assert.match(scroll.querySelector('[role=alert]').textContent, /fingerprint-r2.*fingerprint-r3/u)
 })
 
 test('both translations preserve the parameters for counts, versions and evidence controls', () => {

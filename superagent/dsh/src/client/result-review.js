@@ -42,23 +42,28 @@ function measuredValue(kind, value) {
   return h('code', null, value)
 }
 
-export function ResultReviewSummary({ summary }) {
+export function ResultReviewSummary({ summary, showPersonal = true }) {
   if (!summary) return null
   if (summary.restricted) return h('span', null, t('Verification restricted'))
   return h('span', { className: 'bt-result-summary', 'data-result-report': summary.reportId },
     status(summary.verification), summary.total ? h('span', null,
-      t('{passed} of {total} passed', { passed: summary.passed, total: summary.total })) : null)
+      t('{passed} of {total} passed', { passed: summary.passed, total: summary.total })) : null,
+    showPersonal && Number.isFinite(summary.confirmedAt) ? h('span', null, t('Confirmed')) : null)
 }
 
 function Report({ report, onPreview, version, criterionId }) {
+  const selected = version && { ...version, reportId: report.reportId, directionVersion: report.directionVersion, resultVersion: report.resultVersion }
   return h('div', { className: 'bt-result-report' },
     h('p', null, report.result),
     h('dl', null, field('Report ID', report.reportId), field('Direction', direction(report.directionVersion)),
       field('Result fingerprint', h('code', null, report.resultVersion)), field('Reported by', report.assignmentId),
-      field('Reported at', time(report.at)), field('Worker evidence', report.evidence)),
+      field('Reported at', time(report.at)), field('Worker evidence', report.evidence),
+      Number.isFinite(report.confirmedAt) ? field('Personal confirmation', time(report.confirmedAt)) : null),
+    onPreview && selected && /https?:[/][/]/iu.test(report.result + ' ' + report.evidence)
+      ? h('button', { type: 'button', className: 'bt-soft', onClick: event => onPreview({ ...selected, criterionId }, event.currentTarget) }, t('Read report sources')) : null,
     report.artifacts.length ? h('ul', { 'aria-label': t('Reported files') }, report.artifacts.map((file, index) =>
       h('li', { key: index }, onPreview && version && file.sha256 ? h('button', { type: 'button', className: 'bt-soft',
-        onClick: event => onPreview({ ...version, criterionId, artifact: file }, event.currentTarget) }, file.path) : file.path,
+        onClick: event => onPreview({ ...selected, criterionId, artifact: file }, event.currentTarget) }, file.path) : file.path,
       Number.isSafeInteger(file.bytes) ? h('small', null, t('{bytes} bytes', { bytes: file.bytes })) : null,
       h('code', null, file.sha256 ? t('SHA-256 {sha256}', { sha256: file.sha256 }) : t('File fingerprint unavailable.'))))) : null,
     report.moreFiles ? h('p', null, t('Only the first 10 files are shown.')) : null,
@@ -151,25 +156,79 @@ function Condition({ criterion, review, onPreview }) {
         !attempt.current ? h('p', null, t('Earlier evidence · expired for this result'))
           : attempt.checkpointId !== latest?.checkpointId ? h('p', null, t('Earlier attempt')) : null,
         h(TestEvidence, { check: attempt }),
-        earlier ? h('details', null, h('summary', null, t('Report for this check')), h(Report, { report: earlier })) : null)
+        earlier ? h('details', null, h('summary', null, t('Report for this check')),
+          h(Report, { report: earlier, onPreview, version: review.version, criterionId: id })) : null)
     }),
     review.report ? h('details', { open: !history.length || undefined }, h('summary', null, t('Worker report')),
       h(Report, { report: review.report, onPreview, version: review.version, criterionId: id })) : null) : null)
 }
 
-function ReviewBody({ review, onPreview }) {
+function ConfirmVersion({ review, call, onRefresh, onRevoked, onCheck }) {
+  const [state, setState] = useState('idle')
+  const flight = useRef(null)
+  useLayoutEffect(() => () => { flight.current?.abort() }, [])
+  async function confirm() {
+    if (flight.current) return
+    const request = new AbortController()
+    flight.current = request
+    setState('saving')
+    try {
+      try {
+        await call('work-review', { ...review.version, mainId: review.mainId, conversationId: review.conversationId,
+          commandId: review.confirmationId }, request.signal)
+      } catch (error) {
+        if (request.signal.aborted || onRevoked?.(error)) return
+      }
+      if (request.signal.aborted) return
+      const fresh = (await onRefresh())?.resultReview
+      if (!request.signal.aborted && (!fresh || fresh.confirmationId === review.confirmationId)) {
+        setState(fresh?.personal?.status === 'confirmed' ? 'idle' : 'unknown')
+      }
+    } catch (error) {
+      if (!request.signal.aborted && !onRevoked?.(error)) setState('unknown')
+    } finally { flight.current = null }
+  }
+  const missing = review.criteria.filter(row => row.status !== 'passed')
+  return h('details', { className: 'bt-confirm-version' }, h('summary', null, t('Review this version')),
+    h('dl', null, field('Review target', review.goal), field('Direction', direction(review.directionVersion)),
+      field('Report ID', review.version.reportId), field('Result fingerprint', h('code', null, review.version.resultVersion))),
+    missing.length || !review.criteria.length || review.history === 'partial' ? h('div', null,
+      h('p', null, t('Review the missing or failed checks below before confirming.')),
+      missing.map(item => h('p', { key: item.id }, item.text, ' · ', status(item.status))),
+      h('button', { type: 'button', className: 'bt-soft', onClick: onCheck }, t('Check the evidence'))) : null,
+    h('button', { type: 'button', className: 'bt-soft bt-send', disabled: state === 'saving',
+      onClick: confirm }, t('Confirm this version')),
+    state === 'unknown' && h('p', { role: 'alert' }, t('Confirmation could not be verified. Refresh and try again.')))
+}
+
+function ReviewBody({ review, onPreview, evidence, canConfirm, ...actions }) {
   const { report, summary, deliveries, personal, criteria, tests, dependencies, previousReports } = review
+  const reportPanel = useRef(null)
+  const selected = row => evidence?.reportId && row?.reportId === evidence.reportId
+    && (!evidence.resultVersion || evidence.resultVersion === row.resultVersion)
+    && (!evidence.assignmentId || evidence.assignmentId === row.assignmentId)
+    && (!evidence.directionVersion || evidence.directionVersion === row.directionVersion)
+  const past = previousReports?.find(selected)
+  function check() {
+    const panel = reportPanel.current
+    if (!panel) return
+    panel.open = true
+    panel.querySelector('summary')?.focus()
+  }
   const confirmation = personal.status === 'confirmed' ? h('span', null, t('Confirmed'), ' · ', time(personal.confirmedAt))
     : t(personal.status === 'pending' ? 'Awaiting your review' : 'Confirmation unavailable')
   return h('section', { className: 'bt-result-review', 'aria-label': t('Result review'), 'data-result-review': review.workItemId },
     h('small', null, direction(review.directionVersion)),
     h('dl', { className: 'bt-result-facts' },
       field('Worker report', summary.reportId ? t('Report received') : t('Awaiting report')),
-      field('Verification', h(ResultReviewSummary, { summary })),
+      field('Verification', h(ResultReviewSummary, { summary, showPersonal: false })),
       field('Delivery', deliveries.length ? deliveries.map(row => h('div', { key: row.sequence },
         t(deliveryStates[row.state] ?? 'Receipt unknown'))) : t('No visible receipt')),
       field('Personal confirmation', confirmation)),
-    !summary.restricted && report ? h('details', null, h('summary', null, t('Report and files')),
+    evidence?.reportId && !selected(report) && !past ? h('p', { role: 'status' }, t('The selected report is unavailable.')) : null,
+    canConfirm && !summary.restricted && review.confirmationId && review.version && personal.status === 'pending'
+      ? h(ConfirmVersion, { ...actions, review, onCheck: check }) : null,
+    !summary.restricted && report ? h('details', { ref: reportPanel, open: selected(report) && evidence.assignmentId ? true : undefined }, h('summary', null, t('Report and files')),
       h(Report, { report, onPreview, version: review.version })) : null,
     summary.restricted ? h('p', null, t('Checkpoints, files and verification history are available on the host only.')) : null,
     !summary.restricted && dependencies?.length ? h('details', null, h('summary', null, t('Prerequisite results')),
@@ -184,9 +243,9 @@ function ReviewBody({ review, onPreview }) {
       tests.map(check => h('div', { key: JSON.stringify([check.checkpointId, check.measurement?.path]) },
         check.current === false ? h('p', null, t('Earlier evidence · expired for this result')) : null,
         h(TestEvidence, { check })))) : null,
-    !summary.restricted && previousReports?.length ? h('details', null, h('summary', null, t('Earlier reports')),
-      previousReports.map(row => h('details', { key: row.reportId }, h('summary', null, direction(row.directionVersion), ' · ', time(row.at)),
-        h(Report, { report: row })))) : null,
+    !summary.restricted && previousReports?.length ? h('details', { open: past ? true : undefined }, h('summary', null, t('Earlier reports')),
+      previousReports.map(row => h('details', { key: row.reportId, open: selected(row) || undefined }, h('summary', null, direction(row.directionVersion), ' · ', time(row.at)),
+        h(Report, { report: row, onPreview, version: review.version })))) : null,
     review.history === 'partial' ? h('p', null, t('Some checks, prerequisites or earlier reports are unavailable.')) : null,
     review.history === 'none' && (review.directionVersion > 1 || summary.verification === 'expired')
       ? h('p', null, t('No earlier report is available for comparison.')) : null)
@@ -204,7 +263,7 @@ function matchesReport(detail, review) {
     && ['instanceId', 'workBriefId', 'workItemId', 'ticketId', 'directionVersion'].every(key => version[key] === review[key])
 }
 
-export function ResultReview({ detail, onPreview }) {
+export function ResultReview({ detail, onPreview, previous, ...actions }) {
   if (!detail?.ticketId || detail.intake && detail.intake !== 'accepted') return null
   const review = detail.resultReview
   if (!review?.summary) return h('p', null, t('Result review unavailable.'))
@@ -215,5 +274,13 @@ export function ResultReview({ detail, onPreview }) {
   }
   const key = JSON.stringify([...identity.map(name => review[name]), review.generation, review.summary.reportId,
     review.version?.resultVersion, review.summary.restricted])
-  return h(ReviewBody, { key, review, onPreview })
+  return h('div', null,
+    !review.summary.restricted && previous?.workItemId === review.workItemId && previous.ticketId === review.ticketId
+      && (previous.reportId !== review.version?.reportId || previous.resultVersion !== review.version?.resultVersion
+        || previous.directionVersion !== review.directionVersion)
+      ? h('p', { role: 'alert' }, t('This result has changed. Review the current report and earlier versions.'), ' ',
+        direction(previous.directionVersion), ' · ', previous.reportId, ' · ', h('code', null, previous.resultVersion), ' → ',
+        direction(review.directionVersion), ' · ', review.version?.reportId ?? t('Awaiting report'), ' ',
+        h('code', null, review.version?.resultVersion)) : null,
+    h(ReviewBody, { ...actions, key, review, onPreview }))
 }

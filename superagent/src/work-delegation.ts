@@ -1,6 +1,8 @@
 import type { ProductWorkspaces, WorkspaceSnapshot } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
+import { linkAdjustment } from './result-adjustment.js'
 import { routerHandoffThreshold } from './context-pressure-policy.js'
+import { captureRouterCoordination, type RouterCoordination } from './router-handoff.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type PathGrant, type RecordKind, type Work } from './model.js'
@@ -422,6 +424,7 @@ export interface WorkRouterHandoff {
   phase: 'prepared' | 'active'
   consumedThroughSeq?: number
   sourceTurnId: string
+  coordination?: RouterCoordination[]
   context: string
   createdAt: number
   updatedAt: number
@@ -800,7 +803,8 @@ export class WorkDelegation {
       const prepared: WorkRouterHandoff = { version: 1, id: handoffId, routerSessionId: binding.routerSessionId,
         fromSessionId: binding.sessionId, sessionId: `router-${randomUUID()}`, fromGeneration: binding.generation,
         generation: binding.generation + 1, reason, phase: 'prepared', ...(turn.endSeq === undefined ? {} : { consumedThroughSeq: turn.endSeq }),
-        sourceTurnId: turn.id, context, createdAt: this.now(), updatedAt: this.now() }
+        sourceTurnId: turn.id, context, coordination: await captureRouterCoordination(transaction, brief.routerSessionId),
+        createdAt: this.now(), updatedAt: this.now() }
       await transaction.insert('work-router-handoff', prepared.id, prepared)
       await transaction.replace('work-router-state', binding.routerSessionId, { ...state, pendingHandoffId: prepared.id, updatedAt: this.now() })
       return prepared
@@ -1186,6 +1190,7 @@ export class WorkDelegation {
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, status: 'routing',
         nextStep: 'Router is deciding the independent work items.', createdAt: this.now() }
       await transaction.insert('work-brief', brief.id, brief)
+      await linkAdjustment(transaction, brief)
       if (sourceHandoff) await transaction.replace('main-source-handoff', sourceHandoff.id,
         { ...sourceHandoff, state: 'delegated', workBriefId: brief.id, updatedAt: this.now() })
       await transaction.insert('work-receipt', brief.id, receipt)
