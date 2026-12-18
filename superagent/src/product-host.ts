@@ -74,6 +74,7 @@ import type { LegacyPresetCopy, PresetRole } from './role-presets.js'
 import { productStatusPublisher, productWatchdogProbe } from './product-watchdog.js'
 import { createRuntimeHealth, type HealthRequest } from './runtime-health.js'
 import { createProductSupervision } from './product-supervision.js'
+import { otherMainSupervisionIn, supervisionGrantedIn } from './supervision-diagnostics.js'
 import { createProductProviders } from './product-providers.js'
 import { ProductWorkspaces, workspaceFields } from './product-workspaces.js'
 import type { ProductUsagePrice } from './product-usage.js'
@@ -739,6 +740,26 @@ export async function createProductHost(context: Context, config: ProductHostCon
     await recoverCredentials()
     supervision = createProductSupervision(engine, sessions, storage, instanceId,
       { watchdogConfigured: Boolean(config.watchdogStatusPath) })
+    const readSupervision = async (ticketId?: string) => {
+      if (ticketId !== undefined) identifier(ticketId, 'ticketId')
+      const groups = await extensionStorage.transaction(instanceId, tx => otherMainSupervisionIn(tx, [], ticketId))
+      const scoped = ticketId !== undefined && groups.length > 0
+      const state = await supervision!.state(scoped ? undefined : ticketId)
+      const proposals = scoped ? [] : state.proposals
+      for (const { target, proposals: rows } of groups) {
+        try {
+          // The original Main session may have rolled over. Recheck the current binding, source and accepted card.
+          await engine!.workControl('work-control-read', target)
+          proposals.push(...rows)
+        } catch (error) {
+          if (scoped || !(error instanceof CoreError) || !['NOT_FOUND', 'SOURCE_NOT_AUTHORIZED'].includes(error.code)) throw error
+        }
+      }
+      const observation = scoped ? await engine!.getSupervisorState(ticketId) : state.observation
+      const allowed = await extensionStorage.transaction(instanceId, tx => supervisionGrantedIn(tx, 'product-desktop', actorId))
+      return { ...state, observation: observation ?? null,
+        proposals: proposals.filter(row => allowed || row.status !== 'proposed').sort((a, b) => b.createdAt - a.createdAt) }
+    }
     if (config.watchdogStatusPath) {
       statusPublisher = productStatusPublisher(config.watchdogStatusPath, async () => {
         const source = feishuRuntime?.health()
@@ -1443,7 +1464,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           when: payload.when as import('./product-schedules.js').ScheduleWhen, target: { kind: 'main' } }, 'task')
         if (endpoint === 'scheduled-task-cancel') return engine!.cancelSchedule({ instanceId,
           commandId, ruleId: payload.ruleId as string }, 'task')
-        if (endpoint === 'supervision') return supervision!.state(payload.ticketId as string | undefined)
+        if (endpoint === 'supervision') return readSupervision(payload.ticketId as string | undefined)
         if (endpoint === 'supervision-inspect') {
           if (payload.restart !== undefined && payload.restart !== true) throw new CoreError('INVALID_INPUT', 'Restarting an inspection requires an explicit true value.')
           return supervision!.inspect(payload.restart === true)

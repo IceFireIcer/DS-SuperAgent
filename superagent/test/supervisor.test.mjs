@@ -307,6 +307,51 @@ test('an open proposal is deduplicated and the proposal budget stops repeated su
   assert.equal((await app.supervisor.listProposals()).length, 1)
 })
 
+test('only current evidence suppresses a proposal across a pause, configuration changes and concurrent inspections', async t => {
+  const assess = async () => ({ kind: 'deviation', reason: 'Wrong file', recommendation: 'Review the original file' })
+  const app = await open(t, { assess })
+  const [original] = (await app.supervisor.inspect()).proposals
+  app.setPaused(true)
+  assert.equal((await app.supervisor.inspect()).observations[0].finding, 'normal-wait')
+  app.setPaused(false)
+  assert.equal((await app.supervisor.inspect()).observations[0].finding, 'duplicate')
+  assert.deepEqual(await app.supervisor.getProposal(original.id), original)
+
+  // Older records only have the proposal fingerprint. A new assessor version can reach the same conclusion.
+  const key = JSON.stringify(['supervisor-observation', 't1'])
+  await app.storage.transaction('private', async tx => {
+    const record = await tx.get('supervisor-observation', key)
+    delete record.lastProposalId
+    record.lastProposalFingerprint = original.fingerprint
+    await tx.replace('supervisor-observation', key, record)
+  })
+  const revised = new Supervisor({ engine: app.engine, storage: app.storage, instanceId: 'private', actorId: 'user',
+    version: 'supervisor-r2', assess, now: () => 1_100 })
+  const results = await Promise.all([revised.inspect(), revised.inspect()])
+  assert.deepEqual(results.map(report => report.observations[0].finding).sort(), ['deviation', 'duplicate'])
+  const [current] = results.flatMap(report => report.proposals)
+  assert.notEqual(current.id, original.id)
+  assert.equal(current.version, 'supervisor-r2')
+  assert.deepEqual(await revised.getProposal(original.id), original)
+  assert.equal((await revised.getState('t1')).lastProposalId, current.id)
+  app.engine.getTicketDirection = async () => ({ directionVersion: 2 })
+  assert.equal((await revised.inspect()).observations[0].finding, 'budget-exhausted')
+  assert.equal((await revised.listProposals()).length, 2)
+})
+
+test('new direction, progress and execution generation retire the old suggestion without erasing it', async t => {
+  const app = await open(t, { maxProposals: 4, assess: async () => ({ kind: 'deviation', reason: 'Check scope' }) })
+  const original = (await app.supervisor.inspect()).proposals[0]
+  app.engine.getTicketDirection = async () => ({ directionVersion: 2 })
+  assert.equal((await app.supervisor.inspect()).proposals[0].evidence.snapshot.directionVersion, 2)
+  app.item().reports[0].result = 'Different findings from the same step'
+  assert.equal((await app.supervisor.inspect()).proposals.length, 1)
+  app.item().assignment.generation = 'g2'
+  assert.equal((await app.supervisor.inspect()).proposals[0].evidence.snapshot.generation, 'g2')
+  assert.deepEqual(await app.supervisor.getProposal(original.id), original)
+  assert.equal((await app.supervisor.inspect()).observations[0].finding, 'duplicate')
+})
+
 test('a rejected proposal can be proposed again only after the evidence changes', async t => {
   const app = await open(t)
   app.setItem({ ...base(), reports: [{ ...base().reports[0], toolFacts: [] }] })

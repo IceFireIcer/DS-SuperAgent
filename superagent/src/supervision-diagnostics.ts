@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto'
 import { redactObservationText } from './context-observations.js'
 import type { Assignment, ReadyReport, StatusReport, StopState } from './execution.js'
 import type { JobRecord } from './jobs.js'
+import type { MainSessionLink } from './main-conversation.js'
 import { CoreError, identifier, type Work } from './model.js'
+import { sourceHumanGrant } from './source-ownership.js'
 import type { AsyncTx } from './storage.js'
-import type { SupervisorFindingKind, SupervisorObservationRecord, SupervisorObservationResult, SupervisorProposal } from './supervisor.js'
+import { listSupervisorProposalsIn, sameSupervisionEvidence, type SupervisorFindingKind, type SupervisorObservationRecord,
+  type SupervisorObservationResult, type SupervisorProposal } from './supervisor.js'
 import type { WatchdogState } from './watchdog.js'
+import type { MainWorkBrief, MainWorkItem } from './work-delegation.js'
 
 const addressFields = ['instanceId', 'conversationId', 'mainId', 'workBriefId', 'workItemId', 'ticketId'] as const
 export type SupervisionDiagnosticsTarget = Record<typeof addressFields[number], string>
@@ -33,6 +37,45 @@ const clean = (value: unknown) => typeof value === 'string' ? redactObservationT
 const validTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 8.64e15
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url')
 const proposalKey = (id: string) => JSON.stringify(['supervisor-proposal', id])
+
+// The caller has already checked local access. A persisted policy can revoke that grant between reads.
+export async function supervisionGrantedIn(tx: AsyncTx, sourceInstanceId: string, actorId: string) {
+  const grant = await sourceHumanGrant(tx, { sourceInstanceId, actorId, allowedActorIds: [actorId] }, sourceInstanceId)
+  return Array.isArray(grant?.allowedRequesterIds) && grant.allowedRequesterIds.includes(actorId)
+}
+
+// Resolve the original physical Session even after Main has rolled over. Callers reauthorize the exact work card.
+async function otherMainSupervisionTargetIn(tx: AsyncTx, ticketId: string): Promise<SupervisionDiagnosticsTarget | undefined> {
+  const link = await tx.get<{ ticketId: string; workBriefId: string; workItemId: string }>('work-ticket', ticketId)
+  if (!link?.workItemId || !link.workBriefId || link.ticketId !== ticketId) return
+  const { workBriefId, workItemId } = link
+  const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
+  if (!brief?.mainSessionId || brief.id !== workBriefId || brief.instanceId !== tx.instanceId) return
+  const session = await tx.get<MainSessionLink>('main-session-link', brief.mainSessionId)
+  if (!session?.conversationId || session.conversationId === 'main' || session.sessionId !== brief.mainSessionId
+    || session.mainId !== brief.mainId) return
+  const item = await tx.get<MainWorkItem>('work-item', workItemId)
+  if (item?.id !== workItemId || item.workBriefId !== workBriefId) return
+  return { instanceId: tx.instanceId, conversationId: session.conversationId, mainId: brief.mainId, workBriefId, workItemId, ticketId }
+}
+
+export async function otherMainSupervisionIn(tx: AsyncTx, listed: readonly SupervisorProposal[], ticketId?: string) {
+  const known = new Set(listed.map(row => row.id))
+  const groups = new Map<string, SupervisorProposal[]>()
+  if (ticketId !== undefined) groups.set(ticketId, [])
+  for (const proposal of await listSupervisorProposalsIn(tx, ticketId)) {
+    if (known.has(proposal.id)) continue
+    const group = groups.get(proposal.ticketId) ?? []
+    group.push(proposal)
+    groups.set(proposal.ticketId, group)
+  }
+  const result = []
+  for (const [id, proposals] of groups) {
+    const target = await otherMainSupervisionTargetIn(tx, id)
+    if (target) result.push({ target, proposals })
+  }
+  return result
+}
 
 // Count distinct completed jobs. A repeated dispatch or a suppressed proposal says nothing about actual execution.
 function repeatedExecution(jobs: readonly JobRecord[], assignment: Assignment | undefined, remote: boolean) {
@@ -79,15 +122,13 @@ export async function currentSupervisionProposalIn(tx: AsyncTx, proposal: Superv
     || intent.reason !== snapshot.intentReason || !['worker-running', 'worker-background'].includes(intent.reason)) return false
   if (config && /^supervisor-r[0-9]+$/.test(proposal.version) && proposal.version !== `supervisor-r${config.revision}`) return false
   if (!record) return true
-  if (record.instanceId !== tx.instanceId || record.ticketId !== ticket.id) return false
+  if (record.instanceId !== tx.instanceId || record.ticketId !== ticket.id
+    || record.lastProposalId && record.lastProposalId !== proposal.id) return false
   const last = record.last
   if (!last || last.at < proposal.createdAt) return true
   const observed = last.snapshot
-  return last.ticketId === ticket.id && observed?.ticketId === ticket.id && observed.assignmentId === assignment.id
-    && observed.generation === assignment.generation && observed.directionVersion === snapshot.directionVersion
-    && observed.stage === snapshot.stage && observed.intentReason === snapshot.intentReason
-    && !observed.waiting && !observed.paused && !observed.unknownEffects && !observed.unknownJobs
-    && (!last.proposalId || last.proposalId === proposal.id) && observed.progressFingerprint === snapshot.progressFingerprint
+  return last.ticketId === ticket.id && !!observed && sameSupervisionEvidence(snapshot, observed)
+    && (!last.proposalId || last.proposalId === proposal.id)
 }
 
 async function latestProgress(tx: AsyncTx, assignment: Assignment, version: number, rows: SupervisorObservationResult[]) {

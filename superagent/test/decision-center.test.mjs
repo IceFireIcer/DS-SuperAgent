@@ -438,9 +438,9 @@ test('native operation policy retains the exact resource and permits a single de
   assert.equal((await read(openNotice(notice), list)).resolved.status, 'approved')
 })
 
-function supervisionDecision() {
+function supervisionDecision(conversationId = 'main') {
   const data = fixture()
-  const active = data.work('active')
+  const active = data.work('active', conversationId)
   active.trigger.source.kind = 'desktop'
   const proposal = active.propose()
   const sessions = { mainRoute: { provider: 'mock', model: 'ready' }, run: () => assert.fail('Unexpected model call') }
@@ -455,6 +455,50 @@ function supervisionDecision() {
     { configuration: { allowedRequesterIds: [] } })
   return { ...data, active, engine, proposal, command, decide, current, receipt, stop, revoke }
 }
+
+test('a proposal in a second Main survives session rollover and stays bound to the original card and notification', async () => {
+  const { read, active, put, table, remote, proposal, decide } = supervisionDecision('second')
+  const { mainId } = active.brief
+  active.brief.mainSessionId = 'previous'
+  table('main-state').get('main-conversation:second:main').mainSessionId = 'current'
+  const session = put('main-session-link', 'previous', { sessionId: 'previous', mainId, conversationId: 'second', current: false })
+  const local = { proposals: [] }
+  const focusId = 'supervision:active'
+  const center = () => read({ focusId }, local)
+  assert.equal((await center()).items[0].work.conversationId, 'second')
+  assert.equal((await read({}, { ...local, ...remote })).counts.supervision, 0)
+  assert.equal((await read()).counts.supervision, 0)
+  assert.equal((await read({}, { proposals: [{ ...proposal, fingerprint: 'changed' }] })).counts.supervision, 0)
+  const [notice] = (await read({ notices: true }, local)).notices.items
+  assert.equal((await read(openNotice(notice), local)).noticeStatus, 'current')
+  session.mainId = 'another'
+  assert.equal((await center()).resolved.status, 'unavailable')
+  assert.equal((await read(openNotice(notice), local)).noticeStatus, 'unavailable')
+  session.mainId = mainId
+  active.trigger.source.actorId = 'another'
+  assert.equal((await center()).counts.supervision, 0)
+  active.trigger.source.actorId = source.actorId
+  assert.equal((await decide({ decision: 'reject' })).status, 'rejected')
+  assert.equal((await center()).resolved.status, 'rejected')
+  assert.equal((await read(openNotice(notice), local)).resolved.status, 'rejected')
+})
+
+test('revocation removes a pending proposal and its old notice while decided receipts remain readable', async () => {
+  const { read, proposal, revoke, table, decide, current } = supervisionDecision()
+  const local = { proposals: [structuredClone(proposal)] }
+  const [notice] = (await read({ notices: true }, local)).notices.items
+  const center = () => read({ focusId: notice.focusId }, local)
+  revoke()
+  assert.equal((await center()).resolved.status, 'unavailable')
+  assert.deepEqual((await read({ notices: true }, local)).notices.items, [])
+  assert.equal((await read(openNotice(notice), local)).noticeStatus, 'unavailable')
+  assert.equal(current().status, 'proposed')
+  table('policy-state').clear()
+  assert.equal((await center()).counts.supervision, 1)
+  await decide({ decision: 'reject' })
+  revoke()
+  assert.equal((await center()).resolved.status, 'rejected')
+})
 
 test('Engine supervision denies both first decisions when the work, authority or live execution state changed', async () => {
   const { active, proposal, decide, current, receipt, put, table, stop, revoke } = supervisionDecision()

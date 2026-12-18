@@ -50,7 +50,7 @@ function fixture() {
   put('work-receipt', 'review', { ...link, status: 'accepted' })
   put('work-ticket', ticketId, link)
   put('work-item-ticket', 'review', link)
-  put('trigger', 'source', { instanceId, id: 'source', source: { actorId: 'owner', kind: 'desktop' } })
+  put('trigger', 'source', { instanceId, id: 'source', source: { actorId: 'owner', kind: 'desktop', sourceInstanceId: 'local' } })
   const ticket = put('ticket', ticketId, { id: ticketId, instanceId, triggerId: 'source', state: 'open', directionVersion: 2 })
   const intent = put('intent', ticketId, { instanceId, ticketId, state: 'running', reason: 'worker-running' })
   const assignment = put('assignment', ticketId, { id: 'a', sessionId: 'worker', ticketId, generation: 'g1', state: 'running',
@@ -160,6 +160,34 @@ test('supervision is scoped to a live proposal, current policy, version, executi
   proposal.evidence.snapshot.unknownEffects = 0
   observe('normal', { progressFingerprint: 'new evidence' }, 120)
   assert.equal((await read()).diagnostics.proposals[0].unavailable, 'stale')
+})
+
+test('a persisted requester revocation immediately removes the decision path even with local stop permission', async () => {
+  const { read, put, propose } = fixture()
+  propose()
+  const before = await read()
+  const policy = put('policy-state', key('policy-state', 'local'), { configuration: { allowedRequesterIds: ['someone-else'] } })
+  const { diagnostics, permissions } = await read()
+  assert.equal(permissions.stop, true)
+  assert.equal(diagnostics.canDecide, false)
+  assert.equal(diagnostics.blocked, 'permission')
+  assert.equal(diagnostics.proposals[0].unavailable, 'permission')
+  assert.equal(diagnostics.proposals[0].canDecide, false)
+  assert.notEqual(diagnostics.next, 'decision')
+  assert.notEqual(diagnostics.revision, before.diagnostics.revision)
+  policy.configuration.allowedRequesterIds.push('owner')
+  assert.equal((await read()).diagnostics.next, 'decision')
+  assert.equal((await read({ canCommand: false })).diagnostics.canDecide, false)
+})
+
+test('a superseded proposal stays historical after later observations repeat the original evidence', async () => {
+  const { read, propose, observe, observation } = fixture()
+  propose()
+  observation.lastProposalId = 'replacement'
+  observe('duplicate', {}, 120)
+  const { diagnostics } = await read()
+  assert.equal(diagnostics.proposals[0].unavailable, 'stale')
+  assert.equal(diagnostics.proposals[0].canDecide, false)
 })
 
 test('a decision from another window closes the original proposal without changing the work control revision', async () => {

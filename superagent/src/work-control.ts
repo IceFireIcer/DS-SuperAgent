@@ -16,7 +16,7 @@ import { CoreError, identifier, type RecordKind, type Work } from './model.js'
 import { listOperationsIn, operationBlockedIn, remoteOperationId } from './operation-receipts.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { SubagentRecord } from './subagents.js'
-import { readSupervisionDiagnosticsIn } from './supervision-diagnostics.js'
+import { readSupervisionDiagnosticsIn, supervisionGrantedIn } from './supervision-diagnostics.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
 import { mcpBlockIn } from './worker-mcp-calls.js'
 
@@ -270,7 +270,7 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
     confirmedAt: confirmed || previous?.resumedAt !== undefined ? previous?.cancellationConfirmedAt : undefined,
     lastReceiptAt: lastReceiptAt || undefined, lastVerifiedAt: lastVerifiedAt || undefined, at: Date.now(),
     inFlight: options.remote ? inFlight.map(({ kind, state }) => ({ kind, state })) : inFlight }
-  return { view, jobs }
+  return { view, jobs, source: trigger.source }
 }
 
 // Local pause commands have their own durable receipts. A newer layer alone does not identify its writer.
@@ -305,9 +305,11 @@ export async function dispatchWorkControl(endpoint: string, payload: Record<stri
   const targetHash = digest(target)
   const key = (id: string) => `work-control:${digest([actorId, options.clientId, id])}`
   const read = (pendingId?: string) => storage.transaction(instanceId, async tx => {
-    const { view, jobs } = await snapshot(tx, target, options)
+    const { view, jobs, source } = await snapshot(tx, target, options)
+    const canDecide = !options.remote && source.kind === 'desktop' && view.permissions.stop
+      && !view.inFlight.some(item => item.kind === 'handoff') && await supervisionGrantedIn(tx, source.sourceInstanceId, actorId)
     const diagnostics = await readSupervisionDiagnosticsIn(tx, view, {
-      remote: options.remote, canDecide: !options.remote && view.permissions.stop && !view.inFlight.some(item => item.kind === 'handoff'), jobs,
+      remote: options.remote, canDecide, jobs,
     })
     const prior = pendingId ? await tx.get<Receipt>('work-command', key(pendingId)) : undefined
     const pause = pendingId && view.canPause && !prior ? await pauseReceipt(tx, target, pendingId) : undefined

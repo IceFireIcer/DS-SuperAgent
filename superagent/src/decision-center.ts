@@ -12,7 +12,7 @@ import type { OperationApproval, OperationContext, OperationDecision } from './o
 import { operationForQuestionIn } from './operation-receipts.js'
 import { resultReviewVersion, type ResultReviewAccess, type ResultReviewVersion } from './result-review.js'
 import type { AsyncTx } from './storage.js'
-import { currentSupervisionProposalIn } from './supervision-diagnostics.js'
+import { currentSupervisionProposalIn, otherMainSupervisionIn, supervisionGrantedIn } from './supervision-diagnostics.js'
 import type { SupervisorProposal } from './supervisor.js'
 import type { readWorkBoard } from './work-board.js'
 import { boardFacts, boardTicket } from './work-board-facts.js'
@@ -174,7 +174,9 @@ async function resolveWork(tx: AsyncTx, ticketId: string, link: Link, origins: M
     ...(workspace?.projectName ? { projectName: clean(workspace.projectName) } : {}),
     work: { instanceId: tx.instanceId, mainId, conversationId, workBriefId, workItemId, ticketId,
       directionVersion: ticket.directionVersion ?? 1, ...(facts.generation ? { generation: facts.generation } : {}) } }
-  return { origin, workspace, assignment, ticket, facts, stopped, actorId: options.actorId, sourceInstanceId: trigger.source.sourceInstanceId }
+  return { origin, workspace, assignment, ticket, facts, stopped, actorId: options.actorId, sourceInstanceId: trigger.source.sourceInstanceId,
+    localActor: (trigger.source.kind ?? 'desktop') === 'desktop' && trigger.source.actorId === options.actorId
+      && trigger.source.sourceInstanceId === options.sourceInstanceId }
 }
 
 type Target = NonNullable<Awaited<ReturnType<typeof resolveWork>>>
@@ -278,6 +280,7 @@ async function proposalItem(tx: AsyncTx, listed: SupervisorProposal, target: Tar
     || proposal.fingerprint !== listed.fingerprint || !proposal.fingerprint || proposal.version !== listed.version) return
   const summary = archived ? { title: clean(proposal.recommendation) } : {}
   if (proposal.status !== 'proposed') return { status: proposal.action?.status === 'failed' ? 'action-failed' : proposal.status, ...summary }
+  if (!target.localActor || !await supervisionGrantedIn(tx, target.sourceInstanceId, target.actorId)) return
   if (listed.status !== 'proposed' || target.stopped || target.facts.status !== 'running' || !assignment
     || await workPausedIn(tx, origin.work, target.sourceInstanceId)
     || !await currentSupervisionProposalIn(tx, proposal, ticket, assignment)
@@ -363,7 +366,13 @@ async function noticeFact(tx: AsyncTx, notice: DecisionNotice, options: Decision
   if (!target) return
   const { ticket, origin } = target
   if (kind === 'supervision') {
-    const proposal = options.proposals?.find(entry => 'supervision:' + entry.id === focusId && entry.ticketId === ticket.id)
+    const listed = options.proposals
+    if (!listed) return
+    let proposal = listed.find(entry => 'supervision:' + entry.id === focusId && entry.ticketId === ticket.id)
+    if (!proposal && origin.work.conversationId !== 'main') {
+      const [group] = await otherMainSupervisionIn(tx, listed, ticket.id)
+      proposal = group?.proposals.find(entry => 'supervision:' + entry.id === focusId)
+    }
     return proposal && proposalItem(tx, proposal, target, match?.archived)
   }
   if (kind === 'question') {
@@ -420,7 +429,7 @@ async function noticePage(tx: AsyncTx, request: DecisionCenterRequest, notice: D
   return { ...page([row], request, audience), noticeStatus: 'current' as const }
 }
 
-async function candidates(tx: AsyncTx, options: DecisionCenterOptions, focus?: string) {
+async function candidates(tx: AsyncTx, options: DecisionCenterOptions, origins: Map<string, MainConversationIndex>, focus?: string) {
   const old = focus?.startsWith('question:') ? await tx.get<Attention>('attention', focus.slice('question:'.length)) : undefined
   const ids = new Set<string>()
   if (old?.ticketId && old.instanceId === tx.instanceId) ids.add(old.ticketId)
@@ -447,7 +456,11 @@ async function candidates(tx: AsyncTx, options: DecisionCenterOptions, focus?: s
       group.push(entry)
       approvals.set(id, group)
     }
-    for (const proposal of options.proposals ?? []) {
+    const listed = options.proposals
+    const additional = listed && [...origins.values()].some(origin => origin.conversationId !== 'main')
+      ? await otherMainSupervisionIn(tx, listed) : []
+    const visible = additional.filter(({ target }) => origins.get(target.mainId)?.conversationId === target.conversationId)
+    for (const proposal of [...(listed ?? []), ...visible.flatMap(group => group.proposals)]) {
       if (proposal.status !== 'proposed' && focus !== `supervision:${proposal.id}`) continue
       ids.add(proposal.ticketId)
       const group = proposals.get(proposal.ticketId) ?? []
@@ -489,7 +502,7 @@ async function decisionList(tx: AsyncTx, request: DecisionCenterRequest, options
   const items = new Map<string, Item>()
   const notices = new Map<string, DecisionNotice>()
   const focus = request.notices ? undefined : request.focusId
-  const { ids, old, standalone, approvals, proposals } = await candidates(tx, options, focus)
+  const { ids, old, standalone, approvals, proposals } = await candidates(tx, options, origins, focus)
   let resolved: Resolution | undefined
   function collect(id: string, row?: Item | Resolution, archivedWork = false) {
     if (!row) return
