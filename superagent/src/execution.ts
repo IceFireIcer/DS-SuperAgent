@@ -2294,6 +2294,7 @@ export class Execution {
         : `${continuation}\n\n${turnText ?? await this.turnTextFor(cause, assignment, trigger, input, job, subagent)}`
     }
     let outcome
+    let interruptedByStop = false
     try {
       const evidence = new ContextEvidence(this.storage, this.instanceId).bind({ role: 'worker', sessionId: assignment.sessionId,
         ticketId, generation: assignment.generation }, async tx => {
@@ -2536,8 +2537,7 @@ export class Execution {
     ] satisfies NativeTool[]).filter(tool => !trigger.proactive || ['read_context', 'read_proactive_source', 'read_file', 'write_file', 'glob', 'grep', 'report_ready'].includes(tool.name)) })
     } catch (error) {
       if (controller.signal.aborted || await this.storage.transaction(this.instanceId, async transaction => Boolean(await this.activeStop(transaction, ticketId)))) {
-        // The turn is quiet, but its background work may not be: the stop's own path cancels it and confirms.
-        if (!await this.hasLiveBackgroundWork(ticketId)) await this.confirmStop(assignment.id, ticketId)
+        interruptedByStop = true
         await this.releaseSlot(ticketId, assignment.id)
         return
       }
@@ -2553,6 +2553,7 @@ export class Execution {
     } finally {
       library?.lifecycle.close()
       this.clearWorkerTurn(assignment)
+      if (interruptedByStop || controller.signal.aborted) await this.confirmStop(assignment.id, ticketId)
     }
     assignment = {
       ...assignment,
@@ -3035,13 +3036,6 @@ export class Execution {
   private async previewCleanupPending(transaction: AsyncTx, ticketId: string): Promise<boolean> {
     if (!this.previews) return false
     return (await this.previews.pending(transaction, ticketId)).length > 0
-  }
-
-  /** The same check outside a caller-owned transaction, for the turn-abort path. */
-  private hasLiveBackgroundWork(ticketId: string) {
-    return this.storage.transaction(this.instanceId, async transaction =>
-      await this.hasBackgroundWork(transaction, ticketId) || await this.previewCleanupPending(transaction, ticketId)
-        || Boolean((await this.browser?.unconfirmed(transaction, ticketId))?.length))
   }
 
   /** Human reconciliation clears the browser blocker, but only a quiet current turn can confirm its stop. */
@@ -3805,7 +3799,7 @@ export class Execution {
 
   private async confirmSettledRangesIn(tx: AsyncTx, ticketId: string, snapshots: RemoteRecovery[]) {
     const first = snapshots[0]
-    if (!first?.stop || this.workerControllers.has(ticketId) || !isDeepStrictEqual(await this.activeStop(tx, ticketId), first.stop)) return
+    if (!first?.stop || !isDeepStrictEqual(await this.activeStop(tx, ticketId), first.stop)) return
     for (const snapshot of snapshots) {
       const { job } = snapshot
       const current = await this.jobs!.getRaw(tx, ticketId, job.id)
@@ -3819,7 +3813,13 @@ export class Execution {
     }
     const pending = (await jobSnapshotIn(tx, ticketId)).some(job => job.environmentKind === 'remote'
       && job.state !== 'exited' && job.state !== 'cancelled')
-    if (!pending) await this.confirmStop(first.assignment.id, ticketId, tx, true)
+    if (pending) return
+    // Terminal ranges leave the recovery index. Keep their proof while the aborted turn unwinds.
+    if (this.workerControllers.has(ticketId)) {
+      await tx.replace('stop-state', first.stop.id, { ...first.stop, pendingDeviceConfirmation: false })
+      return
+    }
+    await this.confirmStop(first.assignment.id, ticketId, tx, true)
   }
 
   async listJobs(ticketId: string): Promise<JobView[]> {

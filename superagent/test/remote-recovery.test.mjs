@@ -607,8 +607,10 @@ test('an offline stop remains pending and is confirmed after a daemon restart pr
 test('a foreground remote command keeps a durable start intent that an offline stop can reconcile by original ID', { timeout: 40000 }, async context => {
   const device = await fixture(context)
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-remote-foreground-recovery-'))
+  const releaseWorker = Promise.withResolvers()
   let native, storage, sessions, engine
   context.after(async () => {
+    releaseWorker.resolve()
     await engine?.shutdown()
     await engine?.effects.stop()
     await sessions?.close()
@@ -627,6 +629,12 @@ test('a foreground remote command keeps a durable start intent that an offline s
   })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  const run = sessions.run.bind(sessions)
+  sessions.run = async request => {
+    try { return await run(request) } finally {
+      if (request.role === 'worker') await releaseWorker.promise
+    }
+  }
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     { retryDelayMs: 10, scanIntervalMs: 20 }, sessions, [device.environment], {}, { waitMs: 60000 })
   const receipt = await engine.submit({ commandId: 'foreground-recovery', eventId: 'foreground-recovery',
@@ -654,6 +662,16 @@ test('a foreground remote command keeps a durable start intent that an offline s
   }, 'the foreground device process to exit')
   await device.restart()
   conversation = await engine.reconcileStop({ commandId: 'foreground-reconcile', ticketId: receipt.ticketId })
-  assert.equal(conversation.stop.state, 'stopped')
-  assert.equal(conversation.jobs.find(job => job.command === 'foreground').state, 'cancelled')
+  assert.equal(conversation.jobs.find(job => job.id === intent.id).state, 'cancelled')
+  assert.equal(conversation.stop.pendingDeviceConfirmation, false)
+  assert.equal(conversation.stop.state, 'stopping')
+  assert.equal(conversation.stop.cancellationConfirmedAt, undefined)
+  releaseWorker.resolve()
+  await until(async () => {
+    conversation = await engine.conversation(receipt.ticketId)
+    return conversation.stop.state === 'stopped'
+  }, 'the original Worker to finish stopping after device confirmation')
+  assert.equal(typeof conversation.stop.cancellationConfirmedAt, 'number')
+  assert.equal(conversation.stop.pendingDeviceConfirmation, false)
+  assert.equal(conversation.jobs.find(job => job.id === intent.id).state, 'cancelled')
 })
