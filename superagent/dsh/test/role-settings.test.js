@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { RoleComparisonTable, RoleUseHistory } from '../src/client/role-settings.js'
+import { RoleComparisonTable, RoleConfiguration } from '../src/client/role-settings.js'
 import { roleSettingsZh, roleSettingsZhTw } from '../src/client/role-settings-locales.js'
 
 const render = (component, props) => JSDOM.fragment(renderToStaticMarkup(h(component, props)))
@@ -35,12 +35,12 @@ test('role comparison separates saved, running, draft and concurrent revisions w
 })
 
 test('history uses the recorded route and exact instruction version, including sparse older records', () => {
-  const history = render(RoleUseHistory, { snapshot })
+  const history = render(RoleConfiguration, { snapshot, use })
   assert.match(history.textContent, /at-execution/u)
   assert.match(history.textContent, /Follow older/u)
   assert.doesNotMatch(history.textContent, /worker-current|other-route/u)
   const older = { ...snapshot, history: [], uses: [{ ...use, role: 'main' }], runningUseIds: undefined }
-  const sparse = render(RoleUseHistory, { snapshot: older })
+  const sparse = render(RoleConfiguration, { snapshot: older, use: older.uses[0] })
   assert.match(sparse.textContent, /Not recorded/u)
   assert.match(sparse.textContent, /Instructions for this version are unavailable/u)
   assert.doesNotMatch(sparse.textContent, /at-execution|other-route|main-current/u)

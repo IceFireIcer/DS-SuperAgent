@@ -104,7 +104,6 @@ function BrowserPlugin({ binding, call }) {
     setting ? h(FieldRow, { label: t('Worker browser mode'), hint: t('Requires a browser grant for each work item.'),
       control: h('div', { className: 'bt-ps-actions' },
       h(StatusChip, null, t(BROWSER_MODES[setting.mode] ?? 'Unavailable')),
-      h('span', null, `v${setting.revision}`),
       interactive && !editing ? h('button', { ref: edit, type: 'button', className: 'bt-soft', onClick: () => {
         setMode(pending.current?.mode ?? setting.mode); setNotice(null)
       } }, t('Edit')) : null) }) : null,
@@ -362,7 +361,7 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
           h('button', { type: 'button', className: 'bt-soft', disabled: Boolean(busy),
             'aria-pressed': selectedId === resource.id, onClick: () => setSelectedId(resource.id) }, resource.label),
           h(StatusChip, { tone: BROWSER_STATES[resource.state] ? 'neutral' : 'warn' },
-            `${t(BROWSER_STATES[resource.state] ?? 'Unavailable')} · v${resource.revision} · ${resource.environmentId}`)))),
+            `${t(BROWSER_STATES[resource.state] ?? 'Unavailable')} · ${directories.find(directory => directory.id === resource.environmentId)?.title ?? resource.environmentId}`)))),
       error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null,
       notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
       Object.values(pending).map(attempt => h('div', { key: attempt.commandId, className: 'bt-product-resource-row', role: 'status' },
@@ -392,7 +391,6 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
     page === 'list' && selected ? h(Card, { title: t('Browser work access') },
       h('div', { className: 'bt-product-resource-selected' },
         h('h3', null, selected.label),
-        h('p', { role: 'status' }, `${t(BROWSER_STATES[selected.state] ?? 'Unavailable')} · v${selected.revision}`),
         selected.owner ? h('p', { className: 'bt-product-resource-note' },
           `${t('Browser owner')}: ${selected.owner.ticketId} · ${selected.owner.generation}`) : null,
         selected.control ? h('div', { className: 'bt-product-browser-control', role: 'status' },

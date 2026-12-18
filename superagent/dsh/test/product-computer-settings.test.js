@@ -46,7 +46,8 @@ test('computer control mounts dependent controls only while enabled and restores
       if (endpoint === 'computer-policy' && payload.operation === 'enable') {
         status = payload.enabled ? { available: true, enabled: true, provider: 'ready',
           apps: [{ id: 'editor', name: 'Editor', level: 'view' }],
-          lease: { id: 'lease-one', state: 'human', level: 'view', app: { name: 'Editor' }, screenshot: null } } : off
+          lease: { id: 'lease-one', workItemId: 'internal-work-id', state: 'human', level: 'view',
+            app: { name: 'Editor' }, screenshot: null } } : off
         return structuredClone(status)
       }
       if (endpoint === 'computer-policy' && payload.operation === 'apps') {
@@ -75,6 +76,9 @@ test('computer control mounts dependent controls only while enabled and restores
       assert.match(document.body.textContent, /Allowed applications/u)
       assert.match(document.body.textContent, /Current computer session/u)
       assert.match(document.body.textContent, /Human control/u)
+      assert.doesNotMatch(document.body.textContent, /internal-work-id|No current computer session/u)
+      assert.match(document.body.textContent, /Release control.*Stop/u)
+      assert.match(document.body.textContent, /Editor.*View only.*Revoke/u)
       const appSelect = document.querySelector('select[aria-label="Running application"]')
       assert.equal(appSelect.disabled, true)
       await click('Refresh applications')
@@ -83,6 +87,13 @@ test('computer control mounts dependent controls only while enabled and restores
       Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(appSelect, 'editor')
       await React.act(async () => appSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true })))
       assert.equal(document.querySelector('select[aria-label="Access level"]').value, 'view')
+      status = { ...status, lease: null, pending: [{ appName: 'Editor', appId: 'editor', action: 'click',
+        operationId: 'internal-operation-id', recordedAt: 1234 }] }
+      await React.act(async () => scheduled.at(-1)())
+      assert.match(document.body.textContent, /No current computer session/u)
+      assert.match(document.body.textContent, /Pending computer actions.*Editor.*Click.*Review on this computer/u)
+      assert.doesNotMatch(document.body.textContent, /internal-operation-id|Release control/u)
+      assert.ok(![...document.querySelectorAll('h3')].some(title => title.textContent === 'Current computer session'))
       appSelect.focus()
       status = off
       assert.ok(scheduled.length)

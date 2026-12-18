@@ -2,7 +2,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { useSettingsDraft } from './settings-edits.js'
 import metadata from '../../../package.json' with { type: 'json' }
-import { dateLocale, t } from './i18n.js'
+import { t } from './i18n.js'
 import { DetailList, FieldRow, InlineNotice, SectionCard } from './product-settings-components.js'
 
 const issueLink = `${metadata.bugs.url}/new`
@@ -118,8 +118,8 @@ function FeedbackForm({ instanceId, identity, call, onNavigate, remote, app }) {
         ...(summary.report.appVersion ? [{ label: t('Installed version'), value: summary.report.appVersion }] : []),
         ...(summary.report.dshVersion ? [{ label: 'DSH', value: summary.report.dshVersion }] : []),
       ] }) : null,
-      text ? h(FieldRow, { label: t('Review diagnostic summary'), layout: 'stack',
-        control: h('textarea', { className: 'bt-bs-input', value: text, readOnly: true, rows: 7, spellCheck: false }) }) : null,
+      text ? h('details', null, h('summary', null, t('Review diagnostic summary')),
+        h('textarea', { 'aria-label': t('Review diagnostic summary'), className: 'bt-bs-input', value: text, readOnly: true, rows: 7, spellCheck: false })) : null,
       h(FieldRow, { label: t('Diagnostics'), control: h('div', { className: 'bt-ps-actions' },
         h('button', { type: 'button', className: 'bt-soft', disabled: !text,
           onClick: () => void copy(text, 'Diagnostics', 'Copied the diagnostics.') }, t('Copy')),
@@ -128,9 +128,6 @@ function FeedbackForm({ instanceId, identity, call, onNavigate, remote, app }) {
         h('button', { type: 'button', className: 'bt-soft', disabled: !summary,
           onClick: () => setRefresh(value => value + 1) }, t('Refresh diagnostics')),
         onNavigate ? h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('status') }, t('Open product status')) : null) }),
-      summary?.report.events.length ? h('details', null, h('summary', null, t('Recent operational events')),
-        h('ul', null, summary.report.events.map((event, index) => h('li', { key: `${event.at}:${index}` },
-          `${new Date(event.at).toLocaleString(dateLocale())} · ${event.area} · ${event.code}`)))) : null,
       notice ? h(InlineNotice, { tone: copyFallback ? 'warn' : 'success' }, t(notice)) : null,
       copyFallback ? h(FieldRow, { label: t(copyFallback.label), layout: 'stack',
         control: h('textarea', { className: 'bt-bs-input', value: copyFallback.content, readOnly: true, rows: 5 }) }) : null))

@@ -327,10 +327,6 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
           onClick: () => setConfirm(backup) }, t('Restore')))))
         : h(EmptyState, { title: t('No backups yet.') })) : null,
     h(Card, { title: t('Diagnostics') },
-      summary.events.length ? h('details', null, h('summary', null, t('Recent operational events')),
-        h('ul', { className: 'bt-product-operations-list' }, summary.events.map((event, index) => h('li', { key: index },
-          h('time', { dateTime: new Date(event.at).toISOString() }, new Date(event.at).toLocaleString()),
-          h('span', null, `${event.code}${event.version ? ` · ${event.version}` : ''}`))))) : null,
       h('button', { type: 'button', className: 'bt-soft', onClick: downloadDiagnostics }, t('Download diagnostic summary')),
       onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('feedback') }, t('Feedback')))) : null)
 }

@@ -472,7 +472,8 @@ export const PRODUCT_PRESET_CSS = `
 ${ROLE_SETTINGS_CSS}
 .bt-product-presets .bt-set-row{min-width:0;overflow-wrap:anywhere}
 .bt-product-preset-actions,.bt-product-preset-target,.bt-product-preset-appearance{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
-.bt-product-preset-target label{display:flex;align-items:center;gap:8px}
+.bt-product-preset-target label{display:flex;align-items:center;gap:8px;white-space:nowrap;max-width:100%}
+.bt-product-preset-target label>.bt-select{width:auto;min-width:0}
 .bt-product-preset-item .bt-set-copy{min-width:0}
 .bt-product-preset-form{display:flex;flex-direction:column;gap:12px}
 .bt-product-preset-form .bt-bs-input,.bt-product-preset-form .bt-select{min-width:0;max-width:100%}

@@ -35,13 +35,14 @@ test('product execution settings save a policy, pair a device and revoke it', as
     let revokeAttempts = 0
     let unknownPairCommand
     let revision = 0
+    let remoteLoadErrors = []
     let environments = [{ id: 'local-work', kind: 'local', root: '/work', permissions: ['read', 'write'],
       target: 'local-only', capabilities: { attachments: { supported: true }, skills: { supported: false } } }]
     let changes = 0
     const call = async (endpoint, payload) => {
       calls.push([endpoint, payload])
       if (endpoint === 'execution-options') return { policy: { revision, defaultTarget: 'local', requiredPermissions: ['read'] },
-        environments }
+        environments, remoteLoadErrors }
       if (endpoint === 'execution-policy-save') {
         revision++
         return { revision, ...payload.policy }
@@ -85,6 +86,10 @@ test('product execution settings save a policy, pair a device and revoke it', as
         { binding: { instanceId: 'private' }, call, onChanged: () => { changes++ } })) })
       const document = dom.window.document
       const defaultTarget = document.querySelectorAll('select')[0]
+      const preferred = document.querySelectorAll('select')[1]
+      assert.equal(preferred.options[1].value, 'local-work')
+      assert.equal(preferred.options[1].textContent, 'This Host · /work')
+      assert.doesNotMatch(preferred.options[1].textContent, /local-work/u)
       await change(defaultTarget, 'auto')
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Save execution policy'))
       assert.equal(calls.find(([endpoint]) => endpoint === 'execution-policy-save')[1].policy.defaultTarget, 'auto')
@@ -121,16 +126,42 @@ test('product execution settings save a policy, pair a device and revoke it', as
       assert.equal(paired.environmentId, 'remote-build')
       assert.equal(paired.expectedDeviceKey, 'a'.repeat(64))
       assert.equal(document.body.textContent.includes('Build device'), true)
+      assert.equal(preferred.options[2].value, 'remote-build')
+      assert.doesNotMatch(preferred.options[2].textContent, /remote-build|device-one/u)
       const revoke = [...document.querySelectorAll('button')].find(button => button.textContent === 'Revoke device')
       await click(revoke)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Confirm revoke device'))
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Confirm revoke device'))
+      assert.equal(document.body.textContent.match(/credential cleanup is pending/giu)?.length, 1)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Retry credential cleanup'))
       const revokeCalls = calls.filter(([endpoint]) => endpoint === 'remote-environment-revoke').map(([, payload]) => payload)
       assert.equal(revokeCalls.length, 3)
       assert.equal(new Set(revokeCalls.map(payload => payload.commandId)).size, 1)
       assert.equal(document.body.textContent.includes('Build device'), false)
       assert.equal(changes >= 3, true)
+      const refresh = () => click([...document.querySelectorAll('button')].find(button => button.textContent === 'Refresh devices'))
+      environments = [environments[0], { ...environments[0], id: 'other-work', online: false, reasons: [
+        'target remote-only excludes local Environments', 'Environment is offline: not probed because static eligibility failed',
+        'Environment capacity is unknown', 'missing capability: write',
+      ] }]
+      await refresh()
+      assert.notEqual(preferred.options[1].textContent, preferred.options[2].textContent)
+      assert.equal(preferred.options[2].value, 'other-work')
+      const other = document.querySelector('[data-environment-id="other-work"]')
+      assert.match(other.textContent, /excludes Local Environments/u)
+      assert.doesNotMatch(other.textContent, /static eligibility|capacity is unknown|Missing capability/u)
+      environments = []
+      remoteLoadErrors = ['internal-one', 'internal-two'].map(id => ({ id, reason: 'RESOURCE_UNAVAILABLE' }))
+      await refresh()
+      assert.equal(document.querySelector('.bt-device-groups'), null)
+      assert.equal(document.querySelectorAll('select').length, 1)
+      assert.doesNotMatch(document.body.textContent, /internal-one|internal-two|No execution environments/u)
+      assert.match(document.body.textContent, /Unavailable remote devices · 2/u)
+      assert.equal(document.body.textContent.match(/credential record is unavailable/gu)?.length, 1)
+      remoteLoadErrors = []
+      await refresh()
+      assert.match(document.body.textContent, /No execution environments\./u)
+      assert.ok([...document.querySelectorAll('button')].some(button => button.textContent === 'Pair a device' && !button.disabled))
     } finally { await React.act(async () => root.unmount()) }
   } finally {
     globalThis.window = previous.window

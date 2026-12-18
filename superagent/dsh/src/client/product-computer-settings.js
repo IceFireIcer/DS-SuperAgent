@@ -94,43 +94,63 @@ function ComputerControl({ binding, call }) {
   const enabled = model?.available && model.enabled
   const lease = enabled && model.lease
   const shot = preview && preview === lease?.id && lease.screenshot
+  const session = lease ? h(Card, { title: t('Current computer session') },
+    h(Row, { label: lease.app.name, hint: [t(leaseStates[lease.state]),
+      lease.level && t(levels[lease.level])].filter(Boolean).join(' · ') },
+      button(lease.state === 'human' ? 'Release control' : 'Take over', () => control(lease.state === 'human' ? 'return' : 'takeover')),
+      button('Stop', () => control('stop'))),
+    lease.screenshot ? h(Row, { label: t('Last window snapshot') }, button(shot ? 'Hide' : 'Show', () => setPreview(shot ? null : lease.id))) : null,
+    shot ? h('img', { src: `data:${shot.mimeType};base64,${shot.data}`, alt: t('Last window snapshot'), className: 'bt-computer-shot' }) : null) : null
   return h('div', { ref: container, className: 'bt-ps-content bt-computer-settings' },
     error || pollError ? h(InlineNotice, { tone: 'danger' }, hostText(error || pollError)) : null,
     h(Card, null,
       h(SwitchRow, { label: t('Enable computer control'), on: model?.enabled === true,
         hint: !model ? t('Loading…') : !model.available && !pollError ? t('A local desktop driver is required.') : undefined,
         disabled: busy || !model || !model.available && !model.enabled, onChange: enabled => void policy('enable', { enabled }) }),
-      enabled ? h(Row, { label: t('Native driver') }, h(StatusChip, { tone: model.provider === 'ready' ? 'success' : 'neutral' },
-        t(states[model.provider] ?? 'Unavailable')), button('Check permissions', () => policy('probe'))) : null),
+      enabled ? h(Row, { label: t('Native driver') }, h(StatusChip, { tone: model.provider === 'ready' ? 'success' : 'warn' },
+        t(states[model.provider] ?? 'Unavailable')), button('Check permissions', () => policy('probe'))) : null,
+      enabled && !lease ? h('div', { className: 'bt-computer-idle bt-ps-description' },
+        h('span', null, t('Current computer session')), h('span', null, t('No current computer session'))) : null),
     enabled ? h(Fragment, null,
-    h(Card, { title: t('Allowed applications') },
-      ...(model.apps ?? []).map(app => h(Row, { key: app.id, label: app.name, hint: t(levels[app.level]) },
-        button('Revoke', () => policy('revoke', { appId: app.id })))),
-      h(Row, { label: t('Running application') },
-        h('select', { className: 'bt-bs-input', 'aria-label': t('Running application'), value: selection,
-          disabled: busy || !apps.length, onChange: event => { setSelection(event.target.value); setLevel('view') } },
-        h('option', { value: '' }, t('Select an application')),
-        apps.map(app => h('option', { key: app.id, value: app.id }, app.name))),
-      button('Refresh applications', () => policy('apps'))),
-      h(Row, { label: t('Access level') },
-        h('select', { className: 'bt-bs-input', 'aria-label': t('Access level'), value: level, disabled: busy || !selection,
-          onChange: event => setLevel(event.target.value) }, Object.entries(levels).map(([id, label]) => h('option', { key: id, value: id }, t(label)))),
-      button('Allow application', () => policy('allow', { appId: selection, level }), !selection))),
-    model?.pending?.length ? h(Card, { title: t('Pending computer actions') },
-      model.pending.map(entry => h(Row, { key: entry.operationId,
-        label: entry.appName,
-        hint: `${t(actions[entry.action])} · ${new Date(entry.recordedAt).toLocaleString()}`,
-      }, button('Review on this computer', () => run('computer-control', {
-        operation: 'reconcile', appId: entry.appId, operationId: entry.operationId,
-      }))))) : null,
-    h(Card, { title: t('Current computer session') }, lease
-      ? h(Fragment, null, h(Row, { label: lease.app.name, hint: [t(leaseStates[lease.state]),
-        lease.level && t(levels[lease.level]), lease.workItemId].filter(Boolean).join(' · ') },
-        button(lease.state === 'human' ? 'Release control' : 'Take over', () => control(lease.state === 'human' ? 'return' : 'takeover')),
-        button('Stop', () => control('stop'))),
-      lease.screenshot ? h(Row, { label: t('Last window snapshot') }, button(shot ? 'Hide' : 'Show', () => setPreview(shot ? null : lease.id))) : null,
-      shot ? h('img', { src: `data:${shot.mimeType};base64,${shot.data}`, alt: t('Last window snapshot'), className: 'bt-computer-shot' }) : null)
-      : h(Row, { label: t('No current computer session') }))) : null)
+      h(Card, { title: t('Allowed applications') },
+        ...(model.apps ?? []).map(app => h(Row, { key: app.id, label: app.name, hint: t(levels[app.level]) },
+          button('Revoke', () => policy('revoke', { appId: app.id })))),
+        h('div', { className: 'bt-computer-grant' },
+          h(Row, { label: t('Running application') },
+            h('select', { className: 'bt-bs-input', 'aria-label': t('Running application'), value: selection,
+              disabled: busy || !apps.length, onChange: event => { setSelection(event.target.value); setLevel('view') } },
+            h('option', { value: '' }, t('Select an application')),
+            apps.map(app => h('option', { key: app.id, value: app.id }, app.name))),
+          button('Refresh applications', () => policy('apps'))),
+          h(Row, { label: t('Access level') },
+            h('select', { className: 'bt-bs-input', 'aria-label': t('Access level'), value: level, disabled: busy || !selection,
+              onChange: event => setLevel(event.target.value) }, Object.entries(levels).map(([id, label]) => h('option', { key: id, value: id }, t(label)))),
+          button('Allow application', () => policy('allow', { appId: selection, level }), !selection)))),
+      model?.pending?.length ? h(Card, { title: t('Pending computer actions') },
+        model.pending.map(entry => h(Row, { key: entry.operationId,
+          label: entry.appName,
+          hint: `${t(actions[entry.action])} · ${new Date(entry.recordedAt).toLocaleString()}`,
+        }, button('Review on this computer', () => run('computer-control', {
+          operation: 'reconcile', appId: entry.appId, operationId: entry.operationId,
+        }))))) : null,
+      session) : null)
 }
 
-export const PRODUCT_COMPUTER_CSS = `.bt-computer-shot{display:block;max-inline-size:100%;block-size:auto;object-fit:contain}`
+export const PRODUCT_COMPUTER_CSS = `
+.bt-computer-settings .bt-ps-card > .bt-computer-idle {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 4px 24px; padding-block: 8px;
+  background: var(--bt-surface-soft); border-end-start-radius: inherit; border-end-end-radius: inherit;
+}
+.bt-computer-settings .bt-ps-card > .bt-computer-grant { padding: 0; }
+.bt-computer-grant .bt-ps-row { container-type: inline-size; }
+.bt-computer-grant .bt-ps-row .bt-ps-control {
+  display: grid; grid-template-columns: minmax(0, 1fr) 11em; width: 100%; max-width: 100%;
+}
+.bt-computer-grant .bt-ps-control > :is(select, button) { width: 100%; min-width: 0; }
+.bt-computer-grant .bt-ps-control > button { white-space: normal; }
+@container (max-width: 348px) {
+  .bt-computer-grant .bt-ps-row .bt-ps-control { grid-template-columns: minmax(0, 1fr); }
+  .bt-computer-grant .bt-ps-control > button { width: fit-content; justify-self: end; }
+}
+.bt-computer-shot { display: block; max-inline-size: 100%; block-size: auto; object-fit: contain; }
+`

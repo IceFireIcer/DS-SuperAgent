@@ -32,26 +32,18 @@ function Profile({ profile }) {
     h('span', null, effortLabel(profile.model)), instructionSource(profile), h('span', null, skillLabel(profile)))
 }
 
-function Use({ snapshot, use, showTime = true }) {
+export function RoleConfiguration({ snapshot, use }) {
   // Other routes in the same receipt describe configuration, not other roles' turns.
   const version = snapshot.history?.find(entry => entry.revision === use.revision)
   const profile = version?.roles?.[use.role]
   const model = use[use.role]
   return h('details', { className: 'bt-role-use' },
     h('summary', null, `${configLabel(use.revision)} · ${modelLabel(model)}`),
-    h('div', { className: 'bt-role-values' }, h('span', null, use.sessionId),
-      showTime && use.createdAt != null ? h('time', null, timeLabel(use.createdAt)) : null,
+    h('div', { className: 'bt-role-values' },
+      use.createdAt != null ? h('time', null, timeLabel(use.createdAt)) : null,
       model ? h('span', null, effortLabel(model)) : null,
       profile ? instructionSource(profile) : h('span', null, t('Instructions for this version are unavailable.')),
       profile ? h('span', null, skillLabel(profile)) : null))
-}
-
-export function RoleUseHistory({ snapshot }) {
-  const uses = snapshot.uses ?? []
-  return h(Card, { title: t('Recent configuration uses') }, uses.length ? uses.map(use =>
-    h('div', { className: 'bt-set-row bt-role-history', key: use.id },
-      h('strong', null, roleName(use.role)), h(Use, { snapshot, use, showTime: false }), h('time', null, timeLabel(use.createdAt))))
-    : h('p', { className: 'bt-main-status' }, t('No role turn has recorded a configuration version yet.')))
 }
 
 function capabilityLabel(item) {
@@ -143,7 +135,7 @@ export function RoleComparisonTable({ snapshot, draft, conflict, facts }) {
   const running = role => {
     if (!Array.isArray(snapshot.runningUseIds)) return t('Activity unavailable')
     const uses = snapshot.uses?.filter(use => use.role === role && snapshot.runningUseIds.includes(use.id))
-    return uses?.length ? uses.map(use => h(Use, { key: use.id, snapshot, use })) : t('No running session observed')
+    return uses?.length ? uses.map(use => h(RoleConfiguration, { key: use.id, snapshot, use })) : t('No running session observed')
   }
   const changed = draft && ROLE_IDS.some(role => !sameProfile(snapshot.roles[role], draft[role]))
   return h(Card, { title: t('Compare roles'), description: t('New turns use the saved configuration. Running sessions show their latest recorded use.') },
@@ -153,13 +145,12 @@ export function RoleComparisonTable({ snapshot, draft, conflict, facts }) {
       h('tbody', null,
         row(t('Saved source'), role => roleSource(snapshot, role, facts)),
         row(t('Next turn · v{revision}', { revision: snapshot.revision }), role => h(Profile, { profile: snapshot.roles[role] })),
-        row(t('Running sessions'), running),
+        snapshot.runningUseIds?.length === 0 ? null : row(t('Running sessions'), running),
         row(t('Skills and tools'), role => h(Capabilities, { role, skills: snapshot.roles[role]?.skills, facts })),
         changed ? row(t('Current draft'), role => sameProfile(snapshot.roles[role], draft[role]) ? t('As saved') : h(Profile, { profile: draft[role] })) : null,
         conflict?.roles ? row(t('Latest configuration v{revision}', { revision: conflict.revision }),
           role => h(Profile, { profile: conflict.roles[role] })) : null)),
     h('div', { className: 'bt-role-footnote bt-set-hint' },
-      snapshot.activityObservedAt ? h('time', null, timeLabel(snapshot.activityObservedAt)) : null,
       t('Worker access also depends on the work item and environment.'),
       facts?.retry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: facts.retry }, t('Refresh capabilities')) : null))
 }
@@ -232,8 +223,7 @@ export const ROLE_SETTINGS_CSS = `
 .bt-role-review{padding:12px;gap:12px;border:1px solid var(--bt-line);border-radius:12px}
 .bt-role-review :is(h3,p){margin:0}
 .bt-role-review .bt-actions{justify-content:flex-end;gap:8px}
-.bt-role-history{display:grid;grid-template-columns:72px minmax(0,1fr) auto;align-items:baseline;gap:12px;overflow-wrap:anywhere}
 .bt-role-footnote{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px}
-:is(.bt-role-table,.bt-role-history,.bt-role-review) summary{cursor:pointer}
-:is(.bt-role-table,.bt-role-history,.bt-role-review) :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+:is(.bt-role-table,.bt-role-review) summary{cursor:pointer}
+:is(.bt-role-table,.bt-role-review) :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 `

@@ -2,20 +2,20 @@ import { DICTIONARY, t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
 
 export const SETTINGS_GROUPS = [
-  { id: 'account', label: 'General and account', icon: 'general', pages: [
+  { id: 'account', label: 'General and account', icon: 'general', cluster: 'setup', pages: [
     { id: 'overview', label: 'Overview' },
     { id: 'general', label: 'Default work folder' },
     { id: 'appearance', label: 'Appearance' },
   ] },
-  { id: 'models', label: 'Models and providers', icon: 'models', pages: [
+  { id: 'models', label: 'Models and providers', icon: 'models', cluster: 'setup', pages: [
     { id: 'providers', label: 'Providers' },
     { id: 'auxiliary-models', label: 'Auxiliary models' },
   ] },
-  { id: 'roles', label: 'Roles', icon: 'roles', pages: [
+  { id: 'roles', label: 'Roles', icon: 'roles', cluster: 'setup', pages: [
     { id: 'roles', label: 'Roles' },
     { id: 'presets', label: 'Agent presets' },
   ] },
-  { id: 'tools', label: 'Skills and tools', icon: 'tools', pages: [
+  { id: 'tools', label: 'Skills and tools', icon: 'tools', cluster: 'setup', pages: [
     { id: 'capabilities', label: 'Capability library' },
     { id: 'built-in-plugins', label: 'Built-in plugins' },
     { id: 'browser', label: 'Browser', tabs: [
@@ -24,17 +24,17 @@ export const SETTINGS_GROUPS = [
     ] },
     { id: 'computer', label: 'Computer control' },
   ] },
-  { id: 'workspaces', label: 'Workspaces and devices', icon: 'workspaces', pages: [
+  { id: 'workspaces', label: 'Workspaces and devices', icon: 'workspaces', cluster: 'work', pages: [
     { id: 'workspaces', label: 'Workspaces' },
     { id: 'execution', label: 'Execution policy' },
     { id: 'remote-clients', label: 'Remote clients' },
   ] },
-  { id: 'connect', label: 'Connections and messaging', icon: 'connect', pages: [
+  { id: 'connect', label: 'Connections and messaging', icon: 'connect', cluster: 'work', pages: [
     { id: 'connectors', label: 'Connectors' },
     { id: 'im', label: 'IM' },
     { id: 'phone', label: 'Phone' },
   ] },
-  { id: 'work', label: 'Automation and supervision', icon: 'work', pages: [
+  { id: 'work', label: 'Automation and supervision', icon: 'work', cluster: 'work', pages: [
     { id: 'schedules', label: 'Scheduled tasks', tabs: [
       { id: 'calendar', label: 'Calendar' },
       { id: 'scheduled-tasks', label: 'Scheduled tasks' },
@@ -44,21 +44,21 @@ export const SETTINGS_GROUPS = [
     { id: 'preparations', label: 'Proactive preparation' },
     { id: 'supervision', label: 'Supervision' },
   ] },
-  { id: 'memory', label: 'Memory and context', icon: 'memory', pages: [
+  { id: 'memory', label: 'Memory and context', icon: 'memory', cluster: 'work', pages: [
     { id: 'memory', label: 'Memory' },
   ] },
-  { id: 'privacy', label: 'Permissions and privacy', icon: 'privacy', pages: [
+  { id: 'privacy', label: 'Permissions and privacy', icon: 'privacy', cluster: 'system', pages: [
     { id: 'operation-policy', label: 'Operation policies' },
     { id: 'secrets', label: 'Secrets', tabs: [
       { id: 'chat-secrets', label: 'Secrets' },
       { id: 'credential-resources', label: 'Credential resources' },
     ] },
   ] },
-  { id: 'usage', label: 'Usage and budgets', icon: 'usage', pages: [
+  { id: 'usage', label: 'Usage and budgets', icon: 'usage', cluster: 'system', pages: [
     { id: 'usage-overview', label: 'Usage' },
     { id: 'usage-budgets', label: 'Usage budgets' },
   ] },
-  { id: 'advanced', label: 'Advanced and about', icon: 'about', pages: [
+  { id: 'advanced', label: 'Advanced and about', icon: 'about', cluster: 'system', pages: [
     { id: 'status', label: 'Status' },
     { id: 'feedback', label: 'Feedback' },
     { id: 'about', label: 'About DS SuperAgent' },

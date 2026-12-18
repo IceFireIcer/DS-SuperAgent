@@ -84,6 +84,22 @@ test('one device shows per-directory access, capabilities, availability and comp
   }
 })
 
+test('a refreshed inventory omits empty groups and absent IDs while keeping permission and capability states', async context => {
+  const { document, render, click, button } = mount(context)
+  let environments = []
+  await render(h(DeviceSettings, { instanceId: 'studio', connection: remote, call: async () => ({ environments }) }))
+  assert.equal(document.querySelector('.bt-device-groups'), null)
+  assert.equal(document.body.textContent.match(/No execution environments\./gu)?.length, 1)
+  environments = [{ ...folder, deviceId: undefined, permissions: [],
+    capabilities: { unavailable: true, reason: 'ENVIRONMENT_DENIED' } }]
+  await click(button('Refresh devices'))
+  const device = document.querySelector('.bt-device-group')
+  assert.doesNotMatch(device.textContent, /Device ID|ENVIRONMENT_DENIED|No execution environments/u)
+  assert.equal(device.querySelector('dl:empty'), null)
+  assert.match(device.textContent, /Authorization required.*PermissionsNone.*not authorized for the current Instance/u)
+  assert.ok(button('Copy', device.querySelector('[aria-label="Environment ID"]')))
+})
+
 test('workspace links and inventory keep separate directory identities and reject replaced device facts', async context => {
   const { document, render, click, button } = mount(context)
   const source = { ...folder, status: 'offline', online: false }

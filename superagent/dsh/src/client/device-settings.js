@@ -80,7 +80,6 @@ function workspaceEnvironments(targets, environments) {
 
 function DeviceValue({ label, value }) {
   const [expanded, setExpanded] = useState(false)
-  if (!value) return h('span', null, t('Unknown'))
   const long = value.length > 32
   const text = long && !expanded ? `${value.slice(0, 15)}…${value.slice(-14)}` : value
   return h('span', { className: 'bt-device-value', role: 'group', 'aria-label': label },
@@ -95,17 +94,26 @@ function valueRow(label, value) {
 }
 
 function identityRow(label, value) {
-  return valueRow(label, h(DeviceValue, { label, value }))
+  return value ? valueRow(label, h(DeviceValue, { key: value, label, value })) : null
+}
+
+export function capabilityReadErrorCopy(reason) {
+  if (reason === 'RESOURCE_UNAVAILABLE') return t('The remote Environment credential record is unavailable.')
+  if (reason === 'ENVIRONMENT_DENIED') return t('This Environment is not authorized for the current Instance.')
+  if (reason && !/^[A-Z][A-Z0-9_]+$/u.test(reason)) return t(reason)
+  return t('Capabilities could not be read. Check this Environment before assigning work.')
 }
 
 function capabilitySummary(environment) {
   const { capabilities, productCapabilities } = environment
   const features = [['Attachments', capabilities?.attachments?.supported], ['Skills', capabilities?.skills?.supported],
     ['Browser', productCapabilities?.browser], ['MCP', productCapabilities?.mcp], ['Office', productCapabilities?.office]]
-  const labels = features.filter(([, supported]) => typeof supported === 'boolean')
-    .map(([name, supported]) => `${t(name)} · ${supported ? t('Available') : t('Unavailable')}`)
-  if (capabilities?.unavailable) labels.push(t('Capabilities unavailable'))
-  return labels.join(' / ') || t('Not observable')
+  const items = features.filter(([, supported]) => typeof supported === 'boolean')
+    .map(([name, supported]) => h('span', { key: name, 'data-available': supported },
+      t(name), ' · ', supported ? t('Available') : t('Unavailable')))
+  if (capabilities?.unavailable) items.push(h('span', { key: 'error', className: 'bt-device-warning' },
+    capabilities.reason ? capabilityReadErrorCopy(capabilities.reason) : t('Capabilities unavailable')))
+  return items.length ? h('span', { className: 'bt-device-capabilities' }, items) : t('Not observable')
 }
 
 function deviceStatus(environments) {
@@ -127,6 +135,7 @@ function directoryStatus(environment) {
 }
 
 export function DeviceGroups({ environments, renderAction }) {
+  if (!environments.length) return null
   const groups = groupEnvironments(environments)
   return h('div', { className: 'bt-device-groups' },
     groups.map(group => {
@@ -137,19 +146,21 @@ export function DeviceGroups({ environments, renderAction }) {
         'aria-label': [label, group.deviceId, group.showIncarnation ? group.deviceIncarnation : null].filter(Boolean).join(' · ') },
         h('header', null, h('strong', null, label), h(StatusChip, null, local ? t('Local') : t('Remote')),
           h('span', { className: 'bt-ps-description' }, deviceStatus(group.environments))),
-        local ? null : h('dl', null, identityRow(t('Device ID'), group.deviceId),
-          group.showIncarnation ? identityRow(t('Device incarnation'), group.deviceIncarnation) : null),
+        !local && group.deviceId ? h('dl', null, identityRow(t('Device ID'), group.deviceId),
+          group.showIncarnation ? identityRow(t('Device incarnation'), group.deviceIncarnation) : null) : null,
         group.environments.map(environment => h('article', { key: environment.id, 'data-environment-id': environment.id,
-          'aria-label': environment.id },
+          'aria-label': environment.root || environment.label || environment.id },
           h('div', { className: 'bt-device-heading' },
             environment.label && environment.label !== label && environment.label !== environment.root
               ? h('strong', null, environment.label) : null,
+            environment.root ? h(DeviceValue, { key: environment.root, label: t('Directory'), value: environment.root }) : null,
             h(StatusChip, { tone: environment.online === false || ['changed', 'unavailable', 'authorization-required', 'offline']
               .includes(environment.status) ? 'warn' : 'neutral' }, directoryStatus(environment))),
-          h('dl', null, identityRow(t('Directory'), environment.root), identityRow(t('Environment ID'), environment.id),
+          h('dl', null,
             valueRow(t('Permissions'), environment.permissions?.map(permissionLabel).join(' · ')
               || (environment.permissions ? t('None') : t('Not observable'))),
-            valueRow(t('Capabilities'), capabilitySummary(environment))),
+            valueRow(t('Capabilities'), capabilitySummary(environment)),
+            identityRow(t('Environment ID'), environment.id)),
           renderAction?.(environment))))
     }))
 }
@@ -167,8 +178,8 @@ export function HostConnectionSummary({ instanceId, connection, runtime, openCon
         valueRow(available ? (remote ? t('Remote Host') : t('Local Host')) : t('Product Host'), t(host ?? 'Not observable')),
         valueRow(t('Client'), [remote && available && connection.client?.label, access, t(client ?? 'Not observable')].filter(Boolean).join(' · ')),
         remote && available ? identityRow(t('Host address'), connection.address) : null,
-        available && instanceId ? identityRow(t('Instance'), instanceId) : null,
-        remote && available && connection.client?.id ? identityRow(t('Client ID'), connection.client.id) : null),
+        available ? identityRow(t('Instance'), instanceId) : null,
+        remote && available ? identityRow(t('Client ID'), connection.client?.id) : null),
       openConnection && window.dsSuperagentApp?.productClient ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
         onClick: event => { event.currentTarget.focus({ preventScroll: true }); openConnection() } }, t('Connection details')) : null))
 }
@@ -188,11 +199,12 @@ export function DeviceInventory({ call, instanceId, targets }) {
   const environments = workspaceEnvironments(targets, snapshot?.environments ?? [])
   return h(SectionCard, { title: t('Devices and Environments') },
     snapshot?.failed ? h(InlineNotice, { tone: 'warn' }, t('Could not read device permissions and capabilities.')) : null,
-    environments.length ? h(DeviceGroups, { environments }) : null,
+    h(DeviceGroups, { environments }),
     !snapshot ? h(InlineNotice, { tone: 'neutral' }, t('Loading…')) : null,
-    snapshot && !snapshot.failed && !environments.length ? h('p', { className: 'bt-ps-description' }, t('No execution environments.')) : null,
-    h('div', { className: 'bt-ps-actions' }, h('button', { className: 'bt-soft bt-soft-sm', type: 'button', disabled: !snapshot,
-      onClick: () => setRevision(current => current + 1) }, snapshot?.failed ? t('Retry') : t('Refresh devices'))))
+    h('div', { className: 'bt-ps-actions bt-device-actions' },
+      snapshot && !snapshot.failed && !environments.length ? h('span', { className: 'bt-ps-description' }, t('No execution environments.')) : null,
+      h('button', { className: 'bt-soft bt-soft-sm', type: 'button', disabled: !snapshot,
+        onClick: () => setRevision(current => current + 1) }, snapshot?.failed ? t('Retry') : t('Refresh devices'))))
 }
 
 export function DeviceSettings(props) {
@@ -205,22 +217,49 @@ export function DeviceSettings(props) {
 }
 
 const styles = `
-.bt-device-groups,.bt-device-group,.bt-device-host,.bt-device-group article{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:10px;overflow-wrap:anywhere;justify-items:stretch}
+.bt-device-groups, .bt-device-group, .bt-device-host, .bt-device-group article {
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 8px; overflow-wrap: anywhere;
+}
+.bt-device-groups, .bt-device-host { container-type: inline-size; gap: 16px; }
 .bt-main-connect-body .bt-ps-section{width:100%;max-width:100%}
 .bt-main-connect-dialog .bt-main-connect-body{min-width:0;flex-shrink:0}
 .bt-main-connect-dialog .bt-settings-main{overflow:visible}
-.bt-device-group+.bt-device-group{border-top:1px solid var(--bt-line-2);padding-top:16px}
-.bt-device-group article{border-top:1px solid var(--bt-line);padding:10px 0;gap:6px}
-.bt-device-group header,.bt-device-heading,.bt-device-value{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-width:0}
-.bt-device-group .bt-ps-chip,.bt-device-host button,.bt-device-group button{width:fit-content;max-width:100%;justify-self:start;white-space:normal;overflow-wrap:anywhere}
-:is(.bt-device-group,.bt-device-host) dl{display:grid;margin:0;gap:5px;min-width:0}
-.bt-device-fact{display:grid;grid-template-columns:minmax(80px,24%) minmax(0,1fr);align-items:baseline;gap:10px;font-size:var(--bt-ps-small,12px);line-height:1.5}
-.bt-device-fact dt{color:var(--bt-ink-2)}
-.bt-device-fact dd{margin:0;min-width:0}
-.bt-device-value code{font:inherit;font-family:var(--bt-mono,monospace);white-space:pre-wrap;min-width:0;overflow-wrap:anywhere;user-select:text}
-.bt-device-value button.bt-soft{height:auto;min-height:24px;padding:2px 7px;font-size:inherit}
-.bt-device-expand{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;padding:0;text-align:start;background:transparent;color:inherit;font:inherit;border:0;cursor:pointer}
-.bt-device-expand svg{flex:none}
-.bt-device-expand[aria-expanded=true] svg{transform:rotate(180deg)}
-.bt-device-expand:hover{text-decoration:underline}
+.bt-device-group + .bt-device-group { border-top: 1px solid var(--bt-line); padding-top: 16px; }
+.bt-device-group article { padding-block: 8px; }
+.bt-device-group article + article { border-top: 1px solid var(--bt-line); padding-top: 16px; }
+.bt-device-group header, .bt-device-heading, .bt-device-value, .bt-device-capabilities {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0;
+}
+.bt-device-heading, .bt-device-capabilities { column-gap: 16px; }
+.bt-device-group header > .bt-ps-description, .bt-device-heading > .bt-ps-chip { margin-inline-start: auto; }
+.bt-device-group .bt-ps-chip, .bt-device-host button, .bt-device-group button {
+  width: fit-content; max-width: 100%; justify-self: start; white-space: normal; overflow-wrap: anywhere;
+}
+:is(.bt-device-group, .bt-device-host) dl { display: grid; margin: 0; gap: 4px; min-width: 0; }
+.bt-device-fact {
+  display: grid; grid-template-columns: minmax(100px, 22%) minmax(0, 1fr); align-items: baseline; gap: 12px;
+  font-size: var(--bt-ps-small, 13px); line-height: 1.55;
+}
+.bt-device-fact dt, .bt-device-fact code, .bt-device-capabilities [data-available=false] { color: var(--bt-ink-2); }
+.bt-device-fact dd { margin: 0; min-width: 0; }
+.bt-device-warning { color: var(--bt-warn); }
+.bt-device-value code { font: inherit; font-family: var(--bt-mono, monospace); white-space: pre-wrap; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.bt-device-heading .bt-device-value { font-size: 13px; font-weight: 500; }
+.bt-device-value button.bt-soft {
+  height: auto; min-height: 24px; padding: 2px 8px; font-size: 12px; font-weight: 500; color: var(--bt-accent-text);
+  background: transparent; border: 0; box-shadow: none;
+}
+.bt-device-value button.bt-soft:hover { background: var(--bt-accent-soft); }
+.bt-device-expand {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 0;
+  text-align: start; background: transparent; color: inherit; font: inherit; border: 0; cursor: pointer;
+}
+.bt-device-expand svg { flex: none; transition: transform var(--bt-duration-fast) var(--bt-ease-out); }
+.bt-device-expand[aria-expanded=true] svg { transform: rotate(180deg); }
+.bt-device-expand:hover code { color: var(--bt-accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.bt-device-actions > .bt-ps-description { margin-inline-end: auto; }
+@container (max-width: 392px) {
+  .bt-device-fact { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  :is(.bt-device-group, .bt-device-host) dl { gap: 8px; }
+}
 `
