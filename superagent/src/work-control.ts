@@ -220,13 +220,19 @@ export async function supervisionWorkAvailableIn(tx: AsyncTx, assignment: Assign
   return !inFlight.some(item => item.state === 'unknown')
 }
 
+export async function workPausedIn(tx: AsyncTx, target: Target, sourceInstanceId: string) {
+  const key = JSON.stringify(['processing-state', sourceInstanceId])
+  const processing = await tx.get<{ paused: boolean }>('processing-state', key)
+  return processing?.paused === true || isExecutionPaused(tx, target)
+}
+
 async function snapshot(tx: AsyncTx, target: Target, options: Options, write = false) {
   const { ticket, intent, assignment, stop, previous, waiting, question, trigger, brief, canCommand } = await currentWork(tx, target, options, write)
   const { inFlight, lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs } = await pendingWork(tx, target.ticketId, assignment, previous, options.actorId)
   const handoff = await loadEnvironmentHandoff(tx, target.ticketId)
   if (handoff && isEnvironmentHandoffActive(handoff)) inFlight.push({ kind: 'handoff', id: handoff.id, state: 'running' })
   if (assignment && intent.reason === 'worker-running') inFlight.push({ kind: 'turn', id: assignment.id, state: 'running' })
-  const paused = await isExecutionPaused(tx, target)
+  const paused = await workPausedIn(tx, target, trigger.source.sourceInstanceId)
   const layers = await pauseVersions(tx, target, brief, trigger)
   const lease = await tx.get<HostLeaseRecord>('host-lease', hostLeaseKey(tx.instanceId))
   const admitted = lease?.releasedAt === undefined && !await isHostTakeoverPending(tx, tx.instanceId, lease?.epoch)

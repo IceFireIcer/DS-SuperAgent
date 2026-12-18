@@ -29,8 +29,16 @@ async function layoutIn(tx: AsyncTx, scope: string): Promise<Layout> {
     ?? { revision: 0, view: 'grouped', groups: [group(fallback, '')], pinned: [] }
 }
 
+export async function conversationCollectionsIn(tx: AsyncTx, scope: string) {
+  const removed = new Map<string, Removed['collection']>()
+  for (const { mainId, collection } of (await layoutIn(tx, scope)).removed ?? []) {
+    if (removed.get(mainId) !== 'trash') removed.set(mainId, collection)
+  }
+  return removed
+}
+
 export async function activeConversations(tx: AsyncTx, scope: string, items: MainConversationIndex[]) {
-  const removed = new Set((await layoutIn(tx, scope)).removed?.map(item => item.mainId))
+  const removed = await conversationCollectionsIn(tx, scope)
   return items.filter(item => !removed.has(item.mainId))
 }
 

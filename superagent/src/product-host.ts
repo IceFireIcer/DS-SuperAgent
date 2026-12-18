@@ -194,7 +194,7 @@ const workBoardFields: Record<string, readonly string[]> = {
   ...preparationReviewFields,
   ...resultPreviewFields,
   'context-evidence-chain': contextEvidenceChainFields,
-  'decision-center': ['instanceId', 'kind', 'after', 'limit', 'focusId'],
+  'decision-center': ['instanceId', 'kind', 'after', 'limit', 'focusId', 'notices', 'notice'],
   'source-center': ['instanceId', 'sourceInstanceId', 'ticketId', 'eventId', 'after', 'limit'],
   'return-summary': ['instanceId', 'conversationId', 'scope', 'filter', 'timeZone', 'snapshot', 'after', 'limit'],
   'activity-cursor': ['instanceId', 'conversationId', 'scope', 'snapshot', 'commandId', 'receipts'],

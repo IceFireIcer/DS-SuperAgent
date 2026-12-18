@@ -121,12 +121,214 @@ function fixture() {
   return { read, work, tx, put, table, storage, options, client, remote }
 }
 
+const openNotice = notice => ({ focusId: notice.focusId, notice })
+
+test('notification polling spans every page, keeps distinct facts and only sends opaque references in notices', async () => {
+  const { read, work, remote, put } = fixture()
+  for (let index = 0; index < 101; index++) work('item-' + index).ask(index + 1)
+  const stalled = work('stalled').propose()
+  stalled.evidence.finding = 'no-progress'
+  stalled.evidence.assessment.kind = 'no-progress'
+  stalled.kind = 'pause'
+  work('result').report()
+  const hidden = work('invisible')
+  hidden.ask()
+  hidden.trigger.source.actorId = 'other'
+  const approval = put('operation-policy', 'approval:single', { id: 'single', operationId: 'publish',
+    request: { operationId: 'publish', resource: 'private-repository', action: 'publish-pr', risk: 'high' },
+    status: 'pending', fingerprint: 'fp', policyRevision: 'policy', parameterDigest: 'params', createdAt: 3 })
+  put('operation-policy', 'exact:publish', approval.id)
+  const local = { proposals: [stalled], approvals: [{ ...approval, stale: false }] }
+  const first = await read({ kind: 'question', limit: 1, notices: true }, local)
+  const { items, audience } = first.notices
+  assert.deepEqual(Object.keys(first).sort(), ['instanceId', 'items', 'notices', 'position'])
+  assert.deepEqual(first.items, [])
+  assert.equal(items.length, 104)
+  assert.equal(new Set(items.map(item => item.key)).size, items.length)
+  assert.deepEqual(new Set(items.map(item => item.kind)), new Set(['question', 'approval', 'supervision', 'review']))
+  for (const notice of items) {
+    assert.deepEqual(Object.keys(notice).sort(), ['audience', 'focusId', 'instanceId', 'key', 'kind', 'revision'])
+    assert.ok(Object.values(notice).every(value => typeof value === 'string' && value.trim()))
+    assert.equal(notice.audience, audience)
+    assert.equal(notice.instanceId, instanceId)
+  }
+  assert.doesNotMatch(JSON.stringify(first), /Question |Same name|private-|Draft|Progress stalled|Off track|Select an edition/u)
+  const { cursor } = await read({ kind: 'question', limit: 1 }, local)
+  assert.ok(cursor)
+  const second = await read({ kind: 'question', after: cursor, limit: 1, notices: true }, local)
+  assert.deepEqual(second.notices, first.notices)
+  const other = await read({ notices: true }, { ...local, ...remote })
+  assert.notEqual(other.notices.audience, audience)
+  assert.equal(other.notices.items.length, 102)
+  assert.deepEqual(new Set(other.notices.items.map(item => item.kind)), new Set(['question', 'review']))
+  const proposal = items.find(item => item.kind === 'supervision')
+  const standalone = items.find(item => item.kind === 'approval')
+  for (const notice of [standalone, proposal]) {
+    const page = await read(openNotice(notice), local)
+    assert.equal(page.noticeStatus, 'current')
+    assert.deepEqual(page.items.map(item => item.id), [notice.focusId])
+    assert.equal((await read(openNotice(notice), { ...local, ...remote })).noticeStatus, 'unavailable')
+  }
+  stalled.status = 'rejected'
+  approval.status = 'denied'
+  assert.equal((await read(openNotice(proposal), local)).resolved.status, 'rejected')
+  assert.equal((await read(openNotice(standalone), local)).resolved.status, 'denied')
+})
+
+test('an old notice cannot open another audience, a different question or an actionable replacement revision', async () => {
+  const { work, read, remote, client, tx } = fixture()
+  const first = work('alpha')
+  const question = first.ask()
+  work('beta', 'other').ask()
+  const personal = { userId: 'one', async read() {} }
+  const [a, b] = (await read({ notices: true }, { personal })).notices.items
+  for (const notice of [b, a]) {
+    const page = await read(openNotice(notice), { personal })
+    assert.equal(page.noticeStatus, 'current')
+    assert.deepEqual(page.items.map(row => row.id), [notice.focusId])
+    assert.equal(page.items[0].revision, notice.revision)
+  }
+  const scan = tx.scan
+  tx.scan = () => assert.fail('Mismatched audience or target should be rejected before discovery')
+  for (const change of [{ instanceId: 'other' }, { audience: 'wrong' }, { focusId: b.focusId }]) {
+    const page = await read({ focusId: a.focusId, notice: { ...a, ...change } }, { personal })
+    assert.equal(page.noticeStatus, 'unavailable')
+    assert.deepEqual(page.items, [])
+  }
+  assert.equal((await read(openNotice(a), { personal: { ...personal, userId: 'two' } })).noticeStatus, 'unavailable')
+  assert.equal((await read(openNotice(a), { ...remote, personal })).noticeStatus, 'unavailable')
+  tx.scan = scan
+  for (const change of [{ key: b.key }, { revision: 'tampered' }, { kind: 'review' }]) {
+    const page = await read(openNotice({ ...a, ...change }), { personal })
+    assert.equal(page.noticeStatus, 'unavailable')
+    assert.doesNotMatch(JSON.stringify(page), /Question alpha|Question beta/u)
+  }
+  for (const invalid of [{ notices: false }, { notice: a }, { notices: true, ...openNotice(a) },
+    openNotice({ ...a, kind: 'tool' }), openNotice({ ...a, key: ' ' }), openNotice({ ...a, title: 'injected' })]) {
+    await assert.rejects(read(invalid), { code: 'INVALID_INPUT' })
+  }
+  question.sequence++
+  const changed = await read(openNotice(a), { personal })
+  assert.equal(changed.noticeStatus, 'expired')
+  assert.deepEqual(changed.items, [])
+  const replacement = (await read({ notices: true }, { personal })).notices.items.find(row => row.focusId === a.focusId)
+  assert.notEqual(replacement.key, a.key)
+  question.status = 'superseded'
+  first.ask(2, 3)
+  const expired = await read(openNotice(replacement), { personal })
+  assert.equal(expired.noticeStatus, 'expired')
+  assert.equal(expired.items.length, 0)
+  const remoteNotice = (await read({ notices: true }, remote)).notices.items[0]
+  client.grants[0].capabilities = ['read']
+  assert.equal((await read(openNotice(remoteNotice), remote)).items[0].question.permissions.canAnswer, false)
+  client.revokedAt = 80
+  await assert.rejects(read(openNotice(remoteNotice), remote), { code: 'CLIENT_REVOKED' })
+  first.trigger.source.actorId = 'foreign'
+  assert.equal((await read(openNotice(a), { personal })).noticeStatus, 'unavailable')
+  assert.deepEqual((await read({ notices: true }, { personal })).notices.items, [b])
+})
+
+test('archived questions, operations and proposals only return their visible read-only summaries', async () => {
+  const { read, work, put, tx } = fixture()
+  work('choice', 'earlier').ask()
+  const publish = work('publish', 'earlier')
+  const proposal = work('stalled', 'earlier').propose()
+  const approval = put('operation-policy', 'approval:send', { id: 'send', operationId: 'send-review',
+    request: { operationId: 'send-review', resource: 'review-team', action: 'send', risk: 'high',
+      ticketId: publish.ticketId, workItemId: 'publish' }, status: 'pending', fingerprint: 'private-fingerprint',
+    policyRevision: 'policy', parameterDigest: 'private-params', createdAt: 3 })
+  put('operation-policy', 'exact:send-review', approval.id)
+  const options = { proposals: [proposal], approvals: [{ ...approval, stale: false }] }
+  const { notices } = await read({ notices: true }, options)
+  const titles = { question: 'Question choice', approval: 'send · review-team', supervision: 'Review inputs' }
+  assert.equal(notices.items.length, 3)
+  put('conversation-organization', await navigationScope(tx, source.actorId), {
+    removed: [{ mainId: 'main-earlier', collection: 'archived' }],
+  })
+  async function checkArchived(notice, status) {
+    const page = await read(openNotice(notice), options)
+    assert.equal(page.noticeStatus, 'archived')
+    assert.deepEqual(page.resolved, { status, title: titles[notice.kind] })
+    assert.deepEqual(page.items, [])
+    assert.equal(page.counts.total, 0)
+    assert.equal(page.noticeWork, undefined)
+    assert.doesNotMatch(JSON.stringify(page), /private-|ticket-|permissions|Select an edition|Off track|Progress stalled/u)
+  }
+  for (const notice of notices.items) await checkArchived(notice, 'archived')
+  approval.status = 'approved'
+  proposal.status = 'rejected'
+  await checkArchived(notices.items.find(item => item.kind === 'approval'), 'approved')
+  await checkArchived(notices.items.find(item => item.kind === 'supervision'), 'rejected')
+})
+
+test('archived answers and report goals remain readable until trash or loss of access clears them', async () => {
+  const { work, read, put, tx } = fixture()
+  const first = work('ask', 'earlier')
+  const old = first.ask()
+  const result = work('file', 'earlier')
+  const report = result.report()
+  let confirmed
+  const personal = { userId: 'reader', async read() { return confirmed } }
+  const poll = async () => (await read({ notices: true }, { personal })).notices.items
+  const [question, review] = await poll()
+  const open = notice => read(openNotice(notice), { personal })
+  const current = await open(review)
+  assert.equal(current.noticeStatus, 'current')
+  assert.deepEqual(current.items.map(row => row.id), [review.focusId])
+  const [item] = current.items
+  const scope = await navigationScope(tx, source.actorId)
+  const location = { mainId: 'main-earlier', collection: 'archived' }
+  Object.assign(old, { status: 'answered', answerText: 'First', answeredAt: 12 })
+  delete first.ticket.constraint
+  const layout = put('conversation-organization', scope, { removed: [location] })
+  const archived = await open(question)
+  assert.equal(archived.noticeStatus, 'archived')
+  assert.deepEqual(archived.items, [])
+  assert.equal(archived.noticeWork, undefined)
+  assert.deepEqual(archived.resolved, { status: 'answered', title: 'Question ask', answerText: 'First', answeredAt: 12 })
+  assert.equal((await read()).counts.total, 0)
+  assert.deepEqual(await poll(), [review])
+  const pending = await open(review)
+  assert.equal(pending.noticeStatus, 'archived')
+  assert.deepEqual(pending.resolved, { status: 'archived', title: 'Check file' })
+  assert.equal(pending.noticeWork, undefined)
+  assert.deepEqual(pending.items, [])
+  assert.doesNotMatch(JSON.stringify(pending), /Draft|private-file/u)
+  confirmed = { ...item.work, reportId: item.reportId, resultVersion: item.resultVersion, userId: personal.userId, confirmedAt: 20 }
+  assert.deepEqual(await poll(), [])
+  const accepted = await open(review)
+  assert.equal(accepted.noticeStatus, 'archived')
+  assert.deepEqual(accepted.resolved, { status: 'confirmed', title: 'Check file' })
+  assert.deepEqual(accepted.items, [])
+  assert.equal(accepted.noticeWork, undefined)
+  location.collection = 'trash'
+  for (const notice of [question, review]) {
+    const unavailable = await open(notice)
+    assert.equal(unavailable.noticeStatus, 'unavailable')
+    assert.deepEqual(unavailable.items, [])
+    assert.equal(unavailable.noticeWork, undefined)
+    assert.doesNotMatch(JSON.stringify(unavailable), /earlier|Question ask|First|ticket-file/u)
+  }
+  layout.removed = []
+  put('report-history', JSON.stringify(['report-history', result.ticketId]) + ':' + report.id, structuredClone(report))
+  report.id = 'new-report'
+  report.result = 'Replacement'
+  assert.equal((await open(review)).noticeStatus, 'resolved')
+  assert.equal((await open(review)).resolved.status, 'confirmed')
+  assert.notEqual((await poll())[0].key, review.key)
+  confirmed = undefined
+  assert.equal((await open(review)).noticeStatus, 'expired')
+  result.brief.authorization.actorId = 'other'
+  assert.equal((await open(review)).noticeStatus, 'unavailable')
+})
+
 test('both clients see two questions, reading preserves both, one valid answer updates board, overview and the old link', async () => {
   const { work, read, storage, tx, options, remote, table } = fixture()
   const first = work('alpha', 'other')
   first.ask()
   work('beta').ask(2)
   const [a, b] = (await read()).items
+  const [noticeA, noticeB] = (await read({ notices: true })).notices.items
   assert.equal(a.work.conversationId, 'other')
   assert.equal(b.work.conversationId, 'main')
   assert.equal(a.question.attention.read, false)
@@ -153,6 +355,15 @@ test('both clients see two questions, reading preserves both, one valid answer u
   assert.equal(table('work-input').size, 1)
   const after = await read({ focusId: a.id })
   assert.deepEqual(after.resolved, { status: 'answered', title: 'Question alpha', answerText: 'First', answeredAt: 42 })
+  const fromNotification = await read(openNotice(noticeA))
+  assert.equal(fromNotification.noticeStatus, 'resolved')
+  assert.deepEqual(fromNotification.resolved, after.resolved)
+  assert.deepEqual(fromNotification.items, [])
+  const refreshed = await read({ notices: true, focusId: a.id })
+  assert.deepEqual(refreshed.items, [])
+  assert.equal(refreshed.resolved, undefined)
+  assert.doesNotMatch(JSON.stringify(refreshed), /Question alpha|Question beta|First|Select an edition/u)
+  assert.deepEqual((await read({ notices: true })).notices.items, [noticeB])
   assert.deepEqual(after.items.map(row => row.id), [b.id])
   assert.equal((await read({}, remote)).counts.question, 1)
   const overview = await readCollaborationOverview({ instanceId, scope: 'all' }, options)
@@ -205,6 +416,8 @@ test('native operation policy retains the exact resource and permits a single de
     assignmentId: target.assignment.id, deviceId: 'device', params: { draft: 'private-draft' } }))
   const list = await policy.dispatch('operation-approval-list', { instanceId })
   const page = await read({ kind: 'approval' }, list)
+  const [notice] = (await read({ notices: true }, list)).notices.items
+  assert.equal((await read(openNotice(notice), list)).noticeStatus, 'current')
   assert.equal(page.counts.approval, 1)
   const item = page.items[0]
   assert.equal(item.operation.resource, scope.resource)
@@ -222,6 +435,7 @@ test('native operation policy retains the exact resource and permits a single de
   const settled = await read({ focusId: item.id }, list)
   assert.equal(settled.counts.total, 0)
   assert.equal(settled.resolved.status, 'approved')
+  assert.equal((await read(openNotice(notice), list)).resolved.status, 'approved')
 })
 
 function supervisionDecision() {
@@ -424,6 +638,10 @@ test('the current proposal version, execution pause and a newly uncertain job in
   assert.equal((await center()).resolved.status, 'expired')
   proposal.version = 'supervisor-r3'
   assert.notEqual((await center()).items[0].revision, original.revision)
+  const processing = put('processing-state', JSON.stringify(['processing-state', source.sourceInstanceId]), { paused: true })
+  assert.equal((await center()).resolved.status, 'expired')
+  processing.paused = false
+  assert.equal((await center()).counts.supervision, 1)
   put('execution-pause', 'active', { all: 1 })
   assert.equal((await center()).counts.supervision, 0)
   table('execution-pause').clear()
