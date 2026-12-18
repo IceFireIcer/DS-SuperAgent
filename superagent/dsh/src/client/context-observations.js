@@ -97,7 +97,7 @@ export function ContextDialog({ role, address, call, onClose, owner, opener, pag
     } },
     h('header', null, h('strong', null, title), h('span', null, t('Read-only')),
       h('button', { className: 'bt-soft', type: 'button', onClick: onClose }, t('Close'))),
-    h(ContextUsage, { page, role, address, call, scopeKey, onClose, showTrend,
+    h(ContextUsage, { page, role, address, call, scopeKey, onClose, showTrend, readOnly,
       renderTurn: (turn, visiblePage, visibleAddress) => h(Turn, { turn, page: visiblePage, address: visibleAddress,
         call, scopeKey, readOnly }) }))
 }

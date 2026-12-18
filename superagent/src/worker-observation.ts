@@ -1,7 +1,7 @@
 import type { Attention } from './attention.js'
 import { protectedObservationTool, redactObservationText, type ContextObservationAccess,
   type ContextObservationRequest, type ContextTurnPage } from './context-observations.js'
-import type { Assignment, ReadyReport, StatusReport, StopState } from './execution.js'
+import type { Assignment, ReadyReport, StatusReport } from './execution.js'
 import type { MainBinding } from './main-conversation.js'
 import { CoreError, identifier, type Work } from './model.js'
 import { memoryMainIn } from './project-index.js'
@@ -9,6 +9,8 @@ import type { AsyncTx, Storage } from './storage.js'
 import { readWorkCheckpoints } from './work-checkpoints.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
 import { observationId, type WorkObservationHistory, type WorkObservations } from './work-observations.js'
+import { workerHandoffView } from './worker-handoff-view.js'
+import { workerStopIn } from './worker-handoff.js'
 import { mcpBlockIn } from './worker-mcp-calls.js'
 
 export interface WorkerObservationRequest {
@@ -130,10 +132,9 @@ async function runState(tx: AsyncTx, target: Target) {
     const report = (await history<ReadyReport>(tx, 'report-history', id)).findLast(matches)
     return { status: 'historical', report }
   }
-  if (constraint?.kind === 'stopped') {
-    const stop = constraint.stopId && await tx.get<StopState>('stop-state', constraint.stopId)
-    const confirmed = stop && stop.id === constraint.stopId && stop.ticketId === id && stop.instanceId === tx.instanceId
-      && stop.assignmentId === selected.id && stop.state === 'stopped' && stop.resumedAt === undefined
+  const { blocked, stop } = await workerStopIn(tx, ticket)
+  if (blocked) {
+    const confirmed = stop && stop.assignmentId === selected.id && stop.state === 'stopped' && stop.resumedAt === undefined
       && !stop.pendingDeviceConfirmation && stop.cancellationConfirmedAt !== undefined
     return { status: confirmed ? 'stopped' : 'stopping' }
   }
@@ -158,50 +159,50 @@ async function runState(tx: AsyncTx, target: Target) {
     return { status: 'unconfirmed' }
   }
   if (['worker-idle', 'setup-failed', 'recovery-exhausted'].includes(reason)) return { status: 'failed', reason }
-  if (selected.state === 'ended' || ticket.state === 'ended') return { status: 'ended' }
+  if (selected.state === 'ended' || ticket.state === 'ended') return { status: 'ended', ...(reason === 'worker-handback' ? { reason } : {}) }
   if (selected.state === 'running' && intent.state === 'running' && (reason === 'worker-running' || reason === 'worker-background')) {
     return { status: 'running', reason }
   }
   return { status: selected.state === 'pending' ? 'assigned' : 'pending', reason }
 }
 
-function runsView({ runs, head, selected }: Target, remote: boolean) {
+function runsView({ head, selected }: Target, runs: Awaited<ReturnType<typeof workerHandoffView>>['runs'], details: boolean) {
   const sessions = new Map<string, number>()
-  return runs.map((record, index) => {
+  return runs.map(({ run: record, ...history }, index) => {
     const run = record.id === head?.id ? head : record
     if (!sessions.has(run.sessionId)) sessions.set(run.sessionId, sessions.size + 1)
     const { id, generation, sessionId, state, createdAt, endedAt, environment, configurationRevision } = run
-    return { assignmentId: id, generation, sessionId, current: run === head, number: index + 1, sessionNumber: sessions.get(sessionId),
+    return { ...history, assignmentId: id, generation, sessionId, current: run === head, number: index + 1, sessionNumber: sessions.get(sessionId),
       state, createdAt, endedAt, configurationRevision, ...(environment ? { environment: { kind: environment.kind,
-        ...(!remote ? { id: environment.id, deviceId: environment.deviceId,
+        ...(details ? { id: environment.id, deviceId: environment.deviceId,
           ...(run.id === selected.id && environment.root ? { root: clean(environment.root) } : {}) } : {}) } } : {}) }
   })
 }
 
-async function progressView(tx: AsyncTx, target: Target, state: Awaited<ReturnType<typeof runState>>, details: boolean) {
+async function progressView(tx: AsyncTx, target: Target, state: Awaited<ReturnType<typeof runState>>,
+  page: Awaited<ReturnType<typeof readWorkCheckpoints>> | undefined) {
   const { ticket, item, selected, current } = target
   const { report } = state
-  const page = await readWorkCheckpoints(tx, ticket.id, { limit: 100 })
-  const records = page.items.filter(row => row.workBriefId === item.workBriefId && row.workItemId === item.id
-    && row.assignmentId === selected.id && row.generation === selected.generation)
+  const records = page?.items.filter(row => row.workBriefId === item.workBriefId && row.workItemId === item.id
+    && row.assignmentId === selected.id && row.generation === selected.generation) ?? []
   const checkpoint = current && records.find(row => !row.invalidated && !row.requiresReplan && row.directionVersion === (ticket.directionVersion ?? 1)
     && (row.stage !== 'completed' || report && row.evidence.includes(report.id)))
   const failures = records.filter(row => row.stage === 'failure').flatMap(row => row.attempts.length ? row.attempts : [row.reason])
   if (state.failure) failures.unshift(state.failure)
   const status = current ? await tx.get<StatusReport>('status-report', `${JSON.stringify(['status-report', ticket.id])}:current`)
     : (await history<StatusReport>(tx, 'status-history', ticket.id)).findLast(row => row.assignmentId === selected.id)
-  const direction = current && page.items.find(row => row.stage === 'direction' && row.directionVersion === (ticket.directionVersion ?? 1))
+  const direction = current && page?.items.find(row => row.stage === 'direction' && row.directionVersion === (ticket.directionVersion ?? 1))
   const lastStatus = status?.ticketId === ticket.id && status.assignmentId === selected.id && status.createdAt >= selected.createdAt
     && (!current || (ticket.directionVersion ?? 1) === 1 || direction && status.createdAt > direction.createdAt)
     ? { text: clean(status.text), createdAt: status.createdAt } : undefined
   return {
     ...(state.question ? { question: clean(state.question) } : {}),
     ...(lastStatus ? { lastStatus } : {}), failures: [...new Set(failures.map(clean))].slice(0, 10),
-    ...(checkpoint ? { checkpoint: { revision: checkpoint.revision, stage: checkpoint.stage, createdAt: checkpoint.createdAt,
+    ...(checkpoint ? { checkpoint: { id: checkpoint.id, revision: checkpoint.revision, stage: checkpoint.stage, createdAt: checkpoint.createdAt,
       ...(checkpoint.plan && checkpoint.plan !== item.goal ? { plan: clean(checkpoint.plan) } : {}),
       decision: clean(checkpoint.decision), reason: clean(checkpoint.reason), nextStep: clean(checkpoint.nextStep) } } : {}),
     ...(report ? { report: { directionVersion: report.directionVersion, createdAt: report.createdAt, result: clean(report.result),
-      ...(details ? { evidence: clean(report.evidence), artifacts: report.artifacts.slice(0, 100).map(({ path, bytes, sha256 }) =>
+      ...(page ? { id: report.id, evidence: clean(report.evidence), artifacts: report.artifacts.slice(0, 100).map(({ path, bytes, sha256 }) =>
         ({ path: clean(path), bytes, sha256 })), tools: report.toolFacts.filter(fact => !protectedObservationTool(fact.tool))
         .slice(0, 100).map(({ tool, outcome }) => ({ tool: clean(tool), outcome })) } : {}) } } : {}),
   }
@@ -278,13 +279,18 @@ export async function readWorkerObservation(request: WorkerObservationRequest, r
       || target.ticket.directionVersion !== initial.ticket.directionVersion || target.ticket.triggerId !== initial.ticket.triggerId) throw changed()
     const details = !limited && await mayReadDetails(tx, target, access)
     const state = await runState(tx, target)
+    const current = target.current ? state : target.head ? await runState(tx, { ...target, selected: target.head, current: true })
+      : { status: 'unconfirmed' }
+    const page = details ? await readWorkCheckpoints(tx, ticketId, { limit: 100 }) : undefined
+    const { runs, handoff } = await workerHandoffView(tx, target, current, page?.items, state.report)
+    if (page?.cursor) handoff.partial = true
     return {
       instanceId, conversationId, mainId: binding.mainId, ticketId, workBriefId: item.workBriefId, workItemId: item.id,
       observationId: id, goal: clean(target.item.goal), assignmentId: selected.id, generation, sessionId,
-      current: target.current, runs: runsView(target, remote), status: state.status, reason: state.reason,
+      current: target.current, runs: runsView(target, runs, details), handoff, status: state.status, reason: state.reason,
       visibility: remote ? 'summary' : details ? 'local' : 'restricted', contextAvailable: !!available,
-      ...(context ? { context: contextView(context, target, limited) } : {}),
-      ...(!remote ? await progressView(tx, target, state, details) : {}),
+      ...(context ? { context: contextView(context, target, !details) } : {}),
+      ...(!remote ? await progressView(tx, target, state, page) : {}),
       ...(details && process ? { process: await processView(tx, target, process, access, request.thinking === true) } : {}),
     }
   })

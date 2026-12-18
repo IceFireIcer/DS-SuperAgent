@@ -41,6 +41,9 @@ export interface ContextTurnInput {
   recall?: string | readonly string[] | undefined
   tools?: readonly string[] | undefined
   active?: readonly LoadedCapability[] | undefined
+  configuredCapabilities?: readonly Capability[] | undefined
+  directionVersion?: number | undefined
+  workLinks?: readonly { kind: 'checkpoint' | 'report'; id: string }[] | undefined
   evidence?: readonly Spill[] | undefined
   checkpointId?: string | undefined
   compacted?: boolean | undefined
@@ -383,7 +386,8 @@ export class ContextObservations {
 
   async record(input: ContextTurnInput): Promise<void> {
     const turn = capture(input)
-    turn.usage = captureContextUsage(input, this.prices)
+    turn.usage = captureContextUsage({ ...input, configuredCapabilities: input.configuredCapabilities
+      && capabilities(input.configuredCapabilities) }, this.prices)
     if (input.pressureTrace) {
       const report = captureContextPressure({ instanceId: this.instanceId, scope: turn.scope, turnId: turn.id,
         startSeq: turn.startSeq, endSeq: turn.endSeq, events: input.events, observedAt: turn.observedAt,
@@ -547,10 +551,12 @@ export class ContextObservations {
       const handoff = range.handoff ?? (forkedSessionId && forkedSessionId === range.successor
         ? { reason: 'CONTEXT_WINDOW' as const, ...(range.nextGeneration ? { generation: range.nextGeneration } : {}) } : undefined)
       const sources: Origin[] = []
+      const usageView = usage && { ...usage }
+      if (usageView) delete usageView.evidence
       const reader = limited ? undefined : await this.readerFor(turn, target.reader)
       for (const origin of origins) sources.push(await this.originView(origin, reader))
       items.push({ ...metrics, current: range.current, ...(generation === undefined ? {} : { generation: String(generation) }),
-        ...(!limited && usage ? { usage } : {}),
+        ...(!limited && usageView ? { usage: usageView } : {}),
         ...(pressureHistory && !access.remote ? { pressureHistory: pressureHistory.map(report =>
           pressureView(report, available, checkpoints.get(turn.id) ?? new Set())) } : {}),
         ...(handoff ? { handoff } : {}), origins: sources, ...(!limited && called ? { called } : {}),

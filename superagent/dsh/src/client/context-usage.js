@@ -1,5 +1,6 @@
 import { createElement as h, Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { turnLabel, UsageDetails, UsageTrend } from './context-usage-details.js'
+import { ContextEvidenceChain, CONTEXT_EVIDENCE_CHAIN_CSS } from './context-evidence-chain.js'
 import { t } from './i18n.js'
 import { roleName } from './roles.js'
 
@@ -18,7 +19,7 @@ function appendEarlier(page, earlier) {
   return { ...earlier, contextPolicy: page.contextPolicy, items: [...page.items, ...earlier.items] }
 }
 
-function TurnBrowser({ page: initial, role, address, call, onClose, renderTurn, showTrend = false }) {
+function TurnBrowser({ page: initial, role, address, call, scopeKey, readOnly, onClose, renderTurn, showTrend = false }) {
   const { turnId, ...scope } = address
   const [page, setPage] = useState(() => validPage(initial, role, address) ? initial : null)
   const [exact, setExact] = useState(turnId !== undefined)
@@ -26,11 +27,25 @@ function TurnBrowser({ page: initial, role, address, call, onClose, renderTurn, 
   const [trend, setTrend] = useState(showTrend)
   const [loading, setLoading] = useState(false)
   const [searchAfter, setSearchAfter] = useState()
+  const [permissionRevision, setPermissionRevision] = useState(0)
   const request = useRef(null)
   const selector = useRef(null)
   const turn = page?.items[index]
   const previous = page?.items[index + 1]
   const canLoad = typeof call === 'function'
+  useLayoutEffect(() => {
+    const invalidate = () => {
+      request.current?.abort()
+      request.current = null
+      setLoading(false)
+      setPage(null)
+      setIndex(0)
+      setSearchAfter(undefined)
+      setPermissionRevision(value => value + 1)
+    }
+    window.addEventListener('bt-context-evidence-invalidated', invalidate)
+    return () => window.removeEventListener('bt-context-evidence-invalidated', invalidate)
+  }, [])
   useLayoutEffect(() => {
     setPage(validPage(initial, role, address) ? initial : null)
     setExact(turnId !== undefined)
@@ -148,7 +163,9 @@ function TurnBrowser({ page: initial, role, address, call, onClose, renderTurn, 
       h('p', { className: 'bt-usage-position', 'aria-live': 'polite' }, turnLabel(turn)),
       trend && page.items.length > 1 ? h(UsageTrend, { items: page.items, turn, onSelect: select }) : null,
       h(UsageDetails, { turn, previous, page }),
-      loading ? null : h(Fragment, { key: turn.id }, renderTurn?.(turn, page, exact ? address : scope))) : null,
+      loading ? null : h(Fragment, { key: JSON.stringify([turn.id, permissionRevision]) },
+        h(ContextEvidenceChain, { role, call, scopeKey, readOnly, address: { ...scope, turnId: turn.id } }),
+        renderTurn?.(turn, page, exact ? address : scope))) : null,
     onClose ? h('button', { type: 'button', className: 'bt-soft bt-usage-return', onClick: onClose },
       t('Back to {role}', { role: roleName(role) })) : null)
 }
@@ -159,7 +176,7 @@ export function ContextUsage(props) {
     address.observationId, address.generation, address.turnId]) })
 }
 
-export const CONTEXT_USAGE_CSS = `
+export const CONTEXT_USAGE_CSS = CONTEXT_EVIDENCE_CHAIN_CSS + `
 .bt-context-dialog:has(.bt-context-usage){width:min(912px,calc(100vw - 48px));font-variant-numeric:tabular-nums}
 .bt-context-dialog:has(.bt-context-usage)>header{z-index:2}
 .bt-context-usage{min-width:0;overflow-wrap:anywhere}

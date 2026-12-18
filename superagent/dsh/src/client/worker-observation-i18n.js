@@ -1,3 +1,5 @@
+import { workerHandoffZh, workerHandoffZhTW } from './worker-handoff-i18n.js'
+
 const copy = {
   'Overview': ['概览', '概覽'],
   'Execution log': ['执行过程', '執行過程'],
@@ -52,5 +54,5 @@ const copy = {
   'Some execution details are restricted.': ['部分执行详情受限。', '部分執行詳情受限。'],
 }
 
-export const workerObservationZh = Object.fromEntries(Object.entries(copy).map(([key, [zh]]) => [key, zh]))
-export const workerObservationZhTW = Object.fromEntries(Object.entries(copy).map(([key, [, zhTW]]) => [key, zhTW]))
+export const workerObservationZh = { ...workerHandoffZh, ...Object.fromEntries(Object.entries(copy).map(([key, [zh]]) => [key, zh])) }
+export const workerObservationZhTW = { ...workerHandoffZhTW, ...Object.fromEntries(Object.entries(copy).map(([key, [, zhTW]]) => [key, zhTW])) }

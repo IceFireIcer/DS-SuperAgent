@@ -6,8 +6,10 @@ import { remainingCopy } from './role-cards.js'
 import { roleName } from './roles.js'
 import { runtimeConnectionKey } from './runtime-monitor.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
+import { changeName, runName, sessionName, WorkerAuthority, WorkerEvidence, WorkerHandoff, WORKER_HANDOFF_CSS } from './worker-handoff.js'
+import { WORKER_OBSERVATION_CSS as baseStyles } from './worker-observation-styles.js'
 
-export { WORKER_OBSERVATION_CSS } from './worker-observation-styles.js'
+export const WORKER_OBSERVATION_CSS = baseStyles + WORKER_HANDOFF_CSS
 
 const sections = { overview: 'Overview', process: 'Execution log', files: 'Files and results', context: 'Context', history: 'Run history' }
 const reasons = {
@@ -24,8 +26,6 @@ const stages = { plan: 'Plan', direction: 'Direction', failure: 'Failed attempt'
 const stamp = value => Number.isFinite(value) ? new Date(value).toLocaleString(dateLocale()) : t('Unavailable')
 const names = list => list ? list.join(' · ') || t('None') : t('Unavailable')
 const model = context => [context?.provider, context?.model].filter(Boolean).join(' / ') || t('Unavailable')
-const runName = run => t('Run {number}', { number: run.number })
-const sessionName = run => t('Session {number}', { number: run.sessionNumber })
 const bindingName = run => run.current ? t('Current binding') : t('Read-only history')
 const statusName = data => data.current ? workStatusCopy(data.status) : t('Read-only history')
 const selectedIds = ({ assignmentId, generation, sessionId }) => ({
@@ -55,16 +55,24 @@ function fields(entries) {
 }
 
 function RunPicker({ runs, run, choose }) {
-  const sessions = new Map(runs.map(row => [row.sessionId, row]))
+  const byId = new Map(runs.map(row => [row.assignmentId, row]))
+  const assignments = new Map()
+  const sessions = new Map()
+  for (const row of runs) {
+    const id = row.arrangementId ?? row.assignmentId
+    if (!assignments.get(id)?.current) assignments.set(id, row)
+    if (row.arrangementId === run.arrangementId && !sessions.get(row.sessionId)?.current) sessions.set(row.sessionId, row)
+  }
   const current = runs.find(row => row.current)
-  if (current) sessions.set(current.sessionId, current)
   return h('div', { className: 'bt-worker-picker' },
     h('label', null, t('Execution assignment'),
-      h('select', { value: run.assignmentId, onChange: event => choose(runs.find(row => row.assignmentId === event.target.value)) },
-        runs.map(row => h('option', { key: row.assignmentId, value: row.assignmentId }, `${runName(row)} · ${bindingName(row)}`)))),
+      h('select', { value: run.arrangementId ?? run.assignmentId, onChange: event => choose(assignments.get(event.target.value)) },
+        [...assignments].map(([id, row]) => h('option', { key: id, value: id },
+          [runName(row), changeName(byId.get(id)), bindingName(row)].filter(Boolean).join(' · '))))),
     h('label', null, t('Physical session'),
       h('select', { value: run.sessionId, onChange: event => choose(sessions.get(event.target.value)) },
-        [...sessions.values()].map(row => h('option', { key: row.sessionId, value: row.sessionId }, sessionName(row))))),
+        [...sessions.values()].map(row => h('option', { key: row.sessionId, value: row.sessionId },
+          [sessionName(row), row.change === 'rollover' && changeName(row), row.arrangementId && bindingName(row)].filter(Boolean).join(' · '))))),
     current && !run.current ? h('button', { className: 'bt-soft', type: 'button', onClick: () => choose(current) }, t('View current run')) : null)
 }
 
@@ -76,7 +84,7 @@ function RunInfo({ data, run }) {
     h('pre', null, text), h(CopyText, { text }))
 }
 
-function Overview({ data, run }) {
+function Overview({ data, run, openHistory, call }) {
   const { checkpoint, lastStatus, report, context, failures, reason } = data
   const fact = value => value === reason ? null : Object.hasOwn(reasons, value) ? t(reasons[value]) : value
   const latest = [lastStatus, report && { text: report.result, createdAt: report.createdAt },
@@ -84,6 +92,7 @@ function Overview({ data, run }) {
     .filter(entry => entry?.text).sort((a, b) => b.createdAt - a.createdAt)[0]
   const reasonText = reasons[reason] && t(reasons[reason])
   return h('div', null,
+    h(WorkerAuthority, { data, openHistory }),
     h('h3', null, t('Last confirmed progress')),
     h('p', { className: 'bt-worker-progress' }, data.question || reasonText || latest?.text || statusName(data)),
     latest ? h('p', { className: 'bt-worker-muted' }, (data.question || reasonText) ? `${latest.text} · ` : null, stamp(latest.createdAt)) : null,
@@ -96,7 +105,8 @@ function Overview({ data, run }) {
       checkpoint.plan ? h('p', null, checkpoint.plan) : null,
       fact(checkpoint.reason) && checkpoint.reason !== latest?.text ? h('p', null, fact(checkpoint.reason)) : null,
       checkpoint.nextStep ? h('p', { className: 'bt-worker-muted' }, checkpoint.nextStep) : null)
-      : data.current && data.visibility !== 'summary' ? h('p', { className: 'bt-worker-muted' }, t('No valid checkpoint recorded.')) : null,
+      : data.current && data.visibility === 'local' ? h('p', { className: 'bt-worker-muted' }, t('No valid checkpoint recorded.')) : null,
+    h(WorkerEvidence, { data, call, reportId: report?.id, checkpointId: checkpoint?.id }),
     h(RunInfo, { data, run }))
 }
 
@@ -126,7 +136,7 @@ function ExecutionLog({ data, thinking, pages, setPages }) {
         ? h('button', { type: 'button', className: 'bt-soft', onClick: () => setPages([...pages, page.next]) }, t('Next events')) : null))
 }
 
-function Files({ data }) {
+function Files({ data, call }) {
   const { report } = data
   if (data.visibility === 'summary') return h('p', null, t('Files and evidence are available on the local Host.'))
   if (!report) return h('p', null, t('No confirmed report for this run.'))
@@ -134,6 +144,7 @@ function Files({ data }) {
     h('h3', null, data.current ? t('Worker report') : t('Historical report')),
     h('p', { className: 'bt-worker-muted' }, t('Direction {number}', { number: report.directionVersion }), ' · ', stamp(report.createdAt)),
     h('p', null, report.result),
+    h(WorkerEvidence, { data, call, reportId: report.id }),
     report.evidence ? h('details', null, h('summary', null, t('Original evidence')), h('pre', null, report.evidence)) : null,
     showDetails() && report.tools?.length ? h('details', null, h('summary', null, t('Tools called')),
       h('ul', null, report.tools.map((row, index) => h('li', { key: index }, row.tool, ' · ',
@@ -155,13 +166,13 @@ function Context({ data, call }) {
         [t('Tools called'), names(context.called)], [t('Available now'), names(context.available)]]))
       : h('p', null, t('No turn context recorded.')),
     data.contextAvailable ? h(ContextObserver, { call, role: 'worker', instanceId: data.instanceId, conversationId: data.conversationId,
-      observationId: data.observationId, generation: data.generation }) : null)
+      observationId: data.observationId, generation: data.generation, scopeKey: data.mainId, readOnly: data.visibility !== 'local' }) : null)
 }
 
 function History({ data, choose }) {
   return h('ol', { className: 'bt-worker-runs' }, [...data.runs].reverse().map(run => h('li', { key: run.assignmentId },
     h('button', { type: 'button', 'aria-pressed': run.assignmentId === data.assignmentId, onClick: () => choose(run) },
-      h('strong', null, runName(run), ' · ', sessionName(run)), h('span', null, bindingName(run)),
+      h('strong', null, runName(run), ' · ', sessionName(run)), h('span', null, [changeName(run), bindingName(run)].filter(Boolean).join(' · ')),
       h('span', null, device(run)), h('time', null, interval(run))))))
 }
 
@@ -245,15 +256,26 @@ function WorkerPage({ card, state, call, revoke, onMain, onWork, target, mainId 
     if (scroll.current) scroll.current.scrollTop = 0
   }, [section, after])
 
-  const contextCall = async (endpoint, payload) => {
-    const { signal } = active.current
+  const contextCall = async (endpoint, payload, childSignal) => {
+    const controller = new window.AbortController()
+    const parentSignal = active.current.signal
+    const cancel = () => controller.abort()
+    const signals = [parentSignal, childSignal].filter(Boolean)
+    for (const source of signals) {
+      source.addEventListener('abort', cancel, { once: true })
+      if (source.aborted) cancel()
+    }
+    const { signal } = controller
     try {
+      signal.throwIfAborted()
       const result = await call(endpoint, payload, signal)
       signal.throwIfAborted()
       return result
     } catch (error) {
-      if (!signal.aborted) denied(error)
+      if (!signal.aborted && !(endpoint === 'context-evidence-chain' && error?.code === 'SOURCE_NOT_AUTHORIZED')) denied(error)
       throw error
+    } finally {
+      for (const source of signals) source.removeEventListener('abort', cancel)
     }
   }
   const run = data?.runs.find(item => item.assignmentId === selection.current.assignmentId)
@@ -283,10 +305,11 @@ function WorkerPage({ card, state, call, revoke, onMain, onWork, target, mainId 
               h('button', { type: 'button', key: id, 'data-worker-section': id, 'aria-pressed': section === id,
                 onClick: () => setSection(id) }, t(label)))),
             !ready ? h('p', { role: 'status' }, t('Loading…')) : null,
-            ready && section === 'overview' ? h(Overview, { data, run }) : null,
+            ready && section === 'overview' ? h(Overview, { data, run, call: contextCall, openHistory: () => setSection('history') }) : null,
             ready && section === 'process' ? h(ExecutionLog, { data, thinking, pages, setPages }) : null,
-            ready && section === 'files' ? h(Files, { data }) : null,
+            ready && section === 'files' ? h(Files, { data, call: contextCall }) : null,
             ready && section === 'context' ? h(Context, { data, call: contextCall, key: `${data.generation}:${data.visibility}` }) : null,
+            ready && section === 'history' ? h(WorkerHandoff, { key: data.assignmentId, data, choose, call: contextCall }) : null,
             section === 'history' ? h(History, { data, choose }) : null)))
 }
 
@@ -306,6 +329,7 @@ export function WorkerObservation(props) {
   }
   const target = { instanceId: binding.instanceId, conversationId, ticketId,
     ...(workBriefId ? { workBriefId } : {}), ...(workItemId ? { workItemId } : {}) }
-  const key = JSON.stringify([target, mainId, binding.mainId, state.conversationScope, runtimeConnectionKey(connection)])
+  const key = JSON.stringify([target, mainId, binding.mainId, state.conversationScope, state.connectionGeneration, runtimeConnectionKey(connection),
+    selectedIds(card.observation ?? card)])
   return h(WorkerPage, { ...props, key, target, mainId })
 }

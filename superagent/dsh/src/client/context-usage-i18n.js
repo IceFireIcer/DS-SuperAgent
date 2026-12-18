@@ -1,3 +1,5 @@
+import { contextEvidenceChainZh, contextEvidenceChainZhTW } from './context-evidence-chain-i18n.js'
+
 const copy = {
   'System instructions': ['系统指令', '系統指令'],
   History: ['历史', '歷史'],
@@ -35,8 +37,9 @@ const copy = {
   'Back to {role}': ['返回 {role}', '返回 {role}'],
 }
 
-export const contextUsageZh = Object.fromEntries(Object.entries(copy).map(([key, [zh]]) => [key, zh]))
+export const contextUsageZh = { ...contextEvidenceChainZh, ...Object.fromEntries(Object.entries(copy).map(([key, [zh]]) => [key, zh])) }
 export const contextUsageZhTW = {
+  ...contextEvidenceChainZhTW,
   ...Object.fromEntries(Object.entries(copy).map(([key, [, zhTW]]) => [key, zhTW])),
   'Earlier turns': '更早回合',
   'Latest turns': '最新回合',

@@ -1,5 +1,5 @@
-import type { ContextTurnInput } from './context-observations.js'
 import type { ContextWeights } from './context-window.js'
+import { captureContextEvidence, type ContextEvidenceCapture, type ContextEvidenceInput } from './context-usage-evidence.js'
 import { priceCall, type ProductUsageCall, type ProductUsagePrice } from './product-usage.js'
 
 export interface ContextUsageSnapshot {
@@ -10,6 +10,7 @@ export interface ContextUsageSnapshot {
   reportedCalls: number
   totalTokens?: number
   costs: Array<NonNullable<ProductUsageCall['cost']> & { calls: number }>
+  evidence?: ContextEvidenceCapture
 }
 
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0
@@ -29,9 +30,11 @@ function readUsage(raw: Record<string, unknown> | undefined) {
 }
 
 /** Freeze the effective allocation and charges at record time. The last request's occupancy lives on the turn itself. */
-export function captureContextUsage(input: ContextTurnInput, prices: readonly ProductUsagePrice[] = []): ContextUsageSnapshot {
+export function captureContextUsage(input: ContextEvidenceInput, prices: readonly ProductUsagePrice[] = []): ContextUsageSnapshot {
   const { plan, provider, model, startSeq, endSeq } = input
   const snapshot: ContextUsageSnapshot = { calls: 0, reportedCalls: 0, costs: [] }
+  const evidence = captureContextEvidence(input)
+  if (evidence) snapshot.evidence = evidence
   if (plan) {
     snapshot.budgets = { ...plan.budgets }
     snapshot.projectedTokens = plan.projectedTokens

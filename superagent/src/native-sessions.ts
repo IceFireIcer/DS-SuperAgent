@@ -41,6 +41,9 @@ declare module '@deepseek-ai/dsh-llm' {
 type PublishFork = (childId: string, inheritedThroughSeq: number,
   timing?: { preparedAt: number; checkpointAt: number; successorAt: number }) => Promise<void>
 export interface NativeSessionRequest {
+  configuredCapabilities?: readonly { kind: 'skill' | 'mcp'; name: string }[]
+  directionVersion?: number | undefined
+  workLinks?: readonly { kind: 'checkpoint' | 'report'; id: string }[]
   usageScope?: Partial<UsageBudgetScope>
   injectedSkills?: readonly string[]
   lifecycle?: CapabilityLifecycle
@@ -543,6 +546,8 @@ export class NativeSessions {
     const cwd = request.cwd ?? (request.role === 'main' ? persisted?.header.cwd ?? this.options.mainCwd : undefined)
     const instructions = request.instructions ?? configured.instructions
     const skills = request.skills ?? configured.skills
+    const configuredCapabilities = [...skills.map(name => ({ kind: 'skill' as const, name })),
+      ...(request.configuredCapabilities ?? [])]
     const renderedInstructions = renderRoleInstructions(instructions, request.text)
     const system = (request.role === 'main'
       ? 'You are Main, the user-facing collaborator. Answer and clarify in this continuous conversation. Use only the declared product delegation and query tools. Never claim work was delegated or completed without a durable receipt. Unavailable delegation means no work was started. You cannot edit files, run commands, operate browsers, or manage a Bot team.'
@@ -723,7 +728,8 @@ export class NativeSessions {
         estimates.system += Math.max(0, transientTokens - recallTokens)
       }
       await this.observations.record({ scope: evidence.scope, startSeq: Number(events[0]!.seq), endSeq: Number(events.at(-1)!.seq),
-        events, provider: route.provider, model: route.model, phase: request.phase,
+        events, provider: route.provider, model: route.model, phase: request.phase, configuredCapabilities,
+        workLinks: request.workLinks, directionVersion: request.directionVersion,
         workBriefId: request.usageScope?.workBriefId, plan: prepared?.currentPlan(), estimates,
         recall: [...recalls], tools: [...exposed], active: [
           ...(request.injectedSkills ?? []).map(name => ({ kind: 'skill' as const, name })), ...loaded.values(),
