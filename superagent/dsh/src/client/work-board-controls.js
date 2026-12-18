@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useState } from 'react'
-import { ChevronLeftIcon, ChevronRightIcon } from './icons.js'
+import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, FolderIcon, SearchIcon, SlidersIcon } from './icons.js'
 import { t } from './i18n.js'
 import { roleName } from './roles.js'
 
@@ -14,6 +14,17 @@ const detailStates = [['stopping', 'Stopping…'], ['stopped', 'Stopped work'], 
   ['unknown', 'Work result unknown'], ['unconfirmed', 'Status unconfirmed'], ['rejected', 'Work declined'], ['failed', 'Work failed']]
 const scopes = [['conversation', 'Current conversation'], ['project', 'Current project'], ['all', 'All authorized projects']]
 const views = [['list', 'List'], ['board', 'Board'], ['graph', 'Graph'], ['timeline', 'Parallel timeline']]
+const viewPaths = {
+  list: 'M3 5h1m3 0h10M3 10h1m3 0h10M3 15h1m3 0h10',
+  board: 'M3 4h5v12H3zM12 4h5v8h-5z',
+  graph: 'M3 8h4v4H3zM13 3h4v4h-4zM13 13h4v4h-4zM7 10h3m3-5h-3v10h3',
+  timeline: 'M3 3v14M6 5h6M9 10h8M6 15h4',
+}
+
+function ViewIcon({ view }) {
+  return h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: viewPaths[view] }))
+}
 
 export function sourceName(value) {
   if (value === 'main') return roleName(value)
@@ -24,19 +35,20 @@ export function sourceName(value) {
 function filterSelect(label, name, criteria, position, entries, empty, className, ref, disabled) {
   const values = criteria[name] && !entries.some(([id]) => id === criteria[name])
     ? [...entries, [criteria[name], t('Unavailable')]] : entries
-  return h('select', { className: `bt-select ${className ?? ''}`, 'aria-label': t(label), value: criteria[name], ref, disabled,
+  const select = h('select', { className: `bt-select ${className ?? ''}`, 'aria-label': t(label), value: criteria[name], ref, disabled,
     onChange(event) {
       const value = event.currentTarget.value
       if (name === 'scope') position.change({ scope: value, projectId: '', originConversationId: '', source: '', deviceId: '' })
       else position.change({ [name]: value })
     } }, empty ? h('option', { value: '' }, t(empty)) : null,
-  values.map(([id, text]) => h('option', { value: id, key: id }, text)))
+  values.map(([id, text]) => h('option', { value: id, key: id }, text?.trim() || id || t('Unavailable'))))
+  return h('div', { className: 'bt-board-select', 'data-field': name }, select, h(ChevronDownIcon))
 }
 
 function Search({ position, query, disabled }) {
   const [text, setText] = useState(query)
   useEffect(() => setText(query), [query])
-  return h('input', { className: 'bt-input bt-work-search', type: 'search', 'aria-label': t('Search work'),
+  const input = h('input', { className: 'bt-input bt-work-search', type: 'search', 'aria-label': t('Search work'),
     placeholder: t('Search work'), maxLength: 256, value: text, disabled,
     onCompositionEnd: event => position.change({ query: event.currentTarget.value }),
     onChange(event) {
@@ -44,6 +56,7 @@ function Search({ position, query, disabled }) {
       setText(value)
       if (!event.nativeEvent.isComposing) position.change({ query: value })
     } })
+  return h('div', { className: 'bt-board-search' }, h(SearchIcon), input)
 }
 
 export function hasFilters({ query, filter, source, deviceId, originConversationId, projectId }) {
@@ -57,29 +70,35 @@ export function BoardControls({ position, criteria, mode, page, select, switchMo
   const translated = rows => rows.map(([id, label]) => [id, t(label)])
   const states = legacy ? legacyStates : [...boardGroups, ...detailStates]
   const active = [criteria.source, criteria.deviceId, criteria.originConversationId, criteria.projectId].filter(Boolean).length
+  const showFilters = !legacy && !readOnlyHistory && Boolean(active || filters.projects?.length || filters.conversations?.length
+    || filters.sources?.length || filters.devices?.length)
   return h('div', { className: 'bt-work-toolbar' },
     h('div', { className: 'bt-board-heading' }, h('h1', null, t('Work')),
       !legacy && !readOnlyHistory ? field('Work scope', 'scope', translated(scopes), null, 'bt-board-scope') : null,
       h('div', { className: 'bt-board-modes', role: 'group', 'aria-label': t('Work view') },
-        views.map(([id, label]) => h('button', { type: 'button', key: id,
-          'aria-pressed': id === mode, onClick: () => switchMode(id) }, t(label))))),
+        views.map(([id, label]) => h('button', { type: 'button', key: id, ref: readOnlyHistory && id === mode ? select : null,
+          'aria-pressed': id === mode, onClick: () => switchMode(id) }, h(ViewIcon, { view: id }), t(label))))),
     !readOnlyHistory ? h('div', { className: 'bt-board-filters' },
       h(Search, { position, query: criteria.query, disabled: readOnlyHistory }),
       field('Filter work', 'filter', translated(states), 'All work', 'bt-work-filter', select),
       field('Sort work', 'sort', translated([['recent', 'Newest first'], ['oldest', 'Oldest first']]), null, 'bt-work-sort'),
-      !legacy ? h('button', { type: 'button', className: 'bt-soft', 'aria-expanded': more, onClick: () => setMore(!more) },
-        t('Filters'), active ? ` (${active})` : '') : null,
-      !empty && hasFilters(criteria) ? h('button', { type: 'button', className: 'bt-soft', onClick: clear }, t('Clear filter')) : null) : null,
+      showFilters ? h('button', { type: 'button', className: 'bt-soft', 'aria-expanded': more, onClick: () => setMore(!more) },
+        h(SlidersIcon), t('Filters'), active ? ` (${active})` : '', h(ChevronDownIcon)) : null,
+      !empty && hasFilters(criteria) ? h('button', { type: 'button', className: 'bt-soft bt-board-clear', onClick: clear }, t('Clear filter')) : null) : null,
     legacy && !readOnlyHistory ? h('p', { className: 'bt-board-message' }, t('This Host only supports work in the current conversation.')) : null,
-    !legacy && more && !readOnlyHistory ? h('div', { className: 'bt-board-more' },
-      field('Project', 'projectId', filters.projects ?? [], 'All projects'),
-      field('Conversation', 'originConversationId', filters.conversations ?? [], 'All conversations'),
-      field('Source', 'source', (filters.sources ?? []).map(id => [id, sourceName(id)]), 'All sources'),
-      field('Device', 'deviceId', (filters.devices ?? []).map(([id]) => [id, id]), 'All devices')) : null)
+    showFilters && more ? h('div', { className: 'bt-board-more' },
+      filters.projects?.length || criteria.projectId ? field('Project', 'projectId', filters.projects ?? [], 'All projects') : null,
+      filters.conversations?.length || criteria.originConversationId
+        ? field('Conversation', 'originConversationId', filters.conversations ?? [], 'All conversations') : null,
+      filters.sources?.length || criteria.source
+        ? field('Source', 'source', (filters.sources ?? []).map(id => [id, sourceName(id)]), 'All sources') : null,
+      filters.devices?.length || criteria.deviceId
+        ? field('Device', 'deviceId', (filters.devices ?? []).map(([id]) => [id, id]), 'All devices') : null) : null)
 }
 
 export function BoardFooter({ page, position, count }) {
   const { previous, cursor, newer, total, start = 0, loading } = page
+  if (!count && !total && !previous && !cursor && !newer) return null
   const label = previous || cursor ? t('{start}–{end} of {count} work items', { start: start + 1, end: start + count, count: total })
     : t('{count} work items', { count: total ?? count })
   return h('div', { className: 'bt-board-footer' },
@@ -99,9 +118,11 @@ export function EmptyBoard({ criteria, page, position, clear, onOpenMain }) {
   const labels = { conversation: 'No work in this conversation yet.', project: page.hasProject === false
     ? 'This conversation has no current project.' : 'No work in this project yet.', all: 'No work yet.' }
   return h('div', { className: 'bt-work-empty', role: 'status' },
+    h('span', { className: 'bt-board-empty-icon' }, filtered ? h(SearchIcon) : h(FolderIcon)),
     h('p', null, t(filtered ? 'No work matches this filter.' : labels[scope])),
-    filtered ? h('button', { type: 'button', className: 'bt-soft', onClick: clear }, t('Clear filter')) : null,
-    !filtered && !page.legacy && scope !== 'all' ? h('button', { type: 'button', className: 'bt-soft',
-      onClick: () => position.change({ scope: 'all' }) }, t('View all projects')) : null,
-    !filtered && onOpenMain ? h('button', { type: 'button', className: 'bt-soft', onClick: onOpenMain }, t('Go to Main')) : null)
+    h('div', { className: 'bt-board-empty-actions' },
+      filtered ? h('button', { type: 'button', className: 'bt-soft', onClick: clear }, t('Clear filter')) : null,
+      !filtered && !page.legacy && scope !== 'all' ? h('button', { type: 'button', className: 'bt-soft',
+        onClick: () => position.change({ scope: 'all' }) }, t('View all projects')) : null,
+      !filtered && onOpenMain ? h('button', { type: 'button', className: 'bt-soft', onClick: onOpenMain }, t('Go to Main')) : null))
 }

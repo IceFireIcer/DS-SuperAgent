@@ -12,6 +12,18 @@ const impact = {
 const pageFields = ['workBriefId', 'conversationId', 'mainId', 'ticketId', 'directionVersion', 'generation', 'status', 'reportId']
 const groupSize = 6
 
+const generatedKey = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|[a-f0-9]{24,}/giu
+
+function readableLabel(value) {
+  // Preserve the rest of a real title when it mentions a generated key.
+  const text = String(value ?? '').trim().replace(generatedKey, '…')
+  return /^(?:[a-z0-9_:-]+[-_:])?…$/iu.test(text) ? '' : text
+}
+
+function workTitle(item) {
+  return readableLabel(item.goal) || t(item.history ? 'Goal unavailable at this time' : 'Work item')
+}
+
 function graphRows(items, graph, instanceId) {
   // Page metadata can survive a filter change while the next page is loading. Treat it as one snapshot.
   const current = graph && graph.instanceId === instanceId && Array.isArray(graph.branches) && graph.branches.length === items.length
@@ -44,7 +56,7 @@ function graphRows(items, graph, instanceId) {
 }
 
 function edge(kind, label) {
-  return h('span', { className: 'bt-graph-edge', 'data-relation': kind }, t(label), h('i', { 'aria-hidden': true }))
+  return h('span', { className: 'bt-graph-edge', 'data-relation': kind }, label ? t(label) : null, h('i', { 'aria-hidden': true }))
 }
 
 function roleNode(role, row, actions) {
@@ -56,41 +68,56 @@ function roleNode(role, row, actions) {
     ...(role === 'main' ? {} : { workBriefId: item.workBriefId, observationId }),
     ...(worker ? { workItemId: item.id, ticketId: item.ticketId, assignmentId: facts.worker.id, generation: facts.worker.generation } : {}) }
   const label = roleName(role)
+  const name = t('Open {role} for {name}', { role: label, name: title || label })
+  const device = item.deviceKind === 'local' ? t('This device') : item.deviceKind === 'remote' ? t('Remote device') : null
+  const workerInfo = worker ? [item.deviceId && t('Execution device') + ' · ' + item.deviceId,
+    facts.worker.generation && t('Generation {generation}', { generation: facts.worker.generation }),
+    facts.worker.id && t('Assignment {id}', { id: facts.worker.id })].filter(Boolean).join('\n') : undefined
   return h('button', { className: 'bt-graph-node bt-graph-role', type: 'button', 'data-role': role,
-    'aria-label': t('Open {role} for {name}', { role: label, name: title || label }), disabled: !actions.role,
+    'aria-label': name, 'aria-description': workerInfo, title: workerInfo, disabled: !actions.role,
     onClick: () => actions.role(card, item) }, label,
-  worker && item.deviceId ? h('small', null, item.deviceId) : null,
-  worker ? h('small', null, t('Generation {generation}', { generation: facts.worker.generation })) : null)
+  worker && device ? h('small', null, device) : null)
 }
 
 function Dependency({ link, source, item, actions }) {
   if (!source || source.ticketId !== link.ticketId || source.directionVersion !== link.currentVersion || source.id === item.id) return null
   return h('div', { className: 'bt-graph-link', 'data-dependency': link.status },
-    h('button', { type: 'button', className: 'bt-graph-jump', onClick: () => actions.locate(source.id) }, source.goal),
-    edge('dependency', 'Prerequisite for'), h('span', null, item.goal),
+    h('button', { type: 'button', className: 'bt-graph-jump', title: source.ticketId,
+      onClick: () => actions.locate(source.id) }, workTitle(source)),
+    edge('dependency', 'Prerequisite for'), h('span', { title: item.ticketId }, workTitle(item)),
     h('span', { className: 'bt-graph-impact' }, link.requiredVersion
       ? t('Requires v{required} · current v{current}', { required: link.requiredVersion, current: link.currentVersion })
       : t('Required version unknown'), ' · ', t(impact[link.status] ?? impact.unverified)),
-    link.requiredReportId ? h('small', null, t('Required report · {id}', { id: link.requiredReportId })) : null)
+    link.requiredReportId ? h('details', { className: 'bt-graph-report' },
+      h('summary', { title: t('Required report · {id}', { id: link.requiredReportId }) }, t('Worker report')),
+      h('small', null, t('Required report · {id}', { id: link.requiredReportId }))) : null)
 }
 
 function SourceLinks({ item, facts, open }) {
   if (!item.ticketId || !open || !Number.isSafeInteger(facts?.sourceEventCount) || facts.sourceEventCount < 0
     || !Array.isArray(facts.sourceEvents)) return null
-  return h('div', { className: 'bt-graph-link' },
+  const incomplete = facts.sourceIncomplete
+    ? h('small', { role: 'status' }, t('Some history is outside this query. Counts may be incomplete.')) : null
+  if (!facts.sourceEventCount) return incomplete
+  return h('div', { className: 'bt-graph-link bt-graph-sources' },
     h('button', { type: 'button', className: 'bt-graph-jump', 'data-graph-source': item.ticketId,
-      onClick: event => open(event.currentTarget, item) }, t('Source events · {count}', { count: facts.sourceEventCount })),
-    facts.sourceEvents.slice(0, 3).map(source => source?.eventId && source.version && h('button', { type: 'button', key: source.eventId,
-      className: 'bt-graph-jump', 'data-graph-source-event': source.eventId,
-      onClick: event => open(event.currentTarget, item, source.eventId) },
-    source.sourceInstanceId, ' · ', t('Version {version}', { version: source.version.value }), ' · ',
-    t(source.type === 'deleted' ? 'Withdrawn' : source.current ? 'Current' : 'Historical version'))),
-    facts.sourceIncomplete ? h('small', { role: 'status' }, t('Some history is outside this query. Counts may be incomplete.')) : null)
+      title: item.ticketId, onClick: event => open(event.currentTarget, item) }, t('Source events · {count}', { count: facts.sourceEventCount })),
+    facts.sourceEvents.slice(0, 3).map(source => {
+      if (!source?.eventId || !source.version) return null
+      const version = readableLabel(source.version.value)
+      const label = [readableLabel(source.sourceInstanceId) || t('Source event'), version && t('Version {version}', { version }),
+        t(source.type === 'deleted' ? 'Withdrawn' : source.current ? 'Current' : 'Historical version')]
+      return h('button', { type: 'button', key: source.eventId, className: 'bt-graph-jump', 'data-graph-source-event': source.eventId,
+        title: [source.sourceInstanceId, source.eventId, source.version.value].filter(Boolean).join('\n'),
+        onClick: event => open(event.currentTarget, item, source.eventId) }, label.filter(Boolean).join(' · '))
+    }), incomplete)
 }
 
 function Branch({ row, byId, actions, selected }) {
   const { item, facts } = row
-  const { id, goal, ticketId, directionVersion, status } = item
+  const { id, ticketId, directionVersion, status } = item
+  const goal = workTitle(item)
+  const direction = directionVersion ? t('Direction v{version}', { version: directionVersion }) : null
   const result = facts?.result
   const open = event => actions.detail(event.currentTarget, item)
   return h('li', { className: 'bt-graph-branch', tabIndex: -1, 'data-work-item-id': id, 'data-ticket-id': ticketId,
@@ -98,36 +125,41 @@ function Branch({ row, byId, actions, selected }) {
   h('div', { className: 'bt-graph-flow' },
     facts?.routerObservationId ? edge('delegation', 'Routes') : null,
     h('button', { type: 'button', className: 'bt-graph-node bt-graph-work', 'data-open-work': id,
-      'aria-current': selected ? 'true' : undefined, onClick: open },
+      'aria-current': selected ? 'true' : undefined, title: item.goal !== goal ? item.goal : undefined, onClick: open },
     h('strong', null, goal), h('small', { 'data-mark': workStatusMark(status) }, status === 'paused' ? t('Paused') : workStatusCopy(status))),
-    ticketId ? edge('delegation', 'Ticket') : null,
-    ticketId ? h('button', { type: 'button', className: 'bt-graph-node bt-graph-ticket', onClick: open, title: ticketId },
-      h('span', null, ticketId), directionVersion ? h('small', null, t('Direction v{version}', { version: directionVersion })) : null) : null,
+    ticketId ? edge('delegation') : null,
+    ticketId ? h('button', { type: 'button', className: 'bt-graph-node bt-graph-ticket', onClick: open, title: ticketId,
+      'aria-label': [t('Ticket'), direction, goal].filter(Boolean).join(' · '), 'aria-description': ticketId },
+      h('span', null, t('Ticket')), direction ? h('small', null, direction) : null) : null,
     facts?.worker ? edge('delegation', 'Assigned to') : null,
     facts?.worker ? roleNode('worker', row, actions) : null),
   facts?.dependencies?.map(link => h(Dependency, { key: link.ticketId, link, source: byId.get(link.workItemId)?.item, item, actions })),
   facts?.subscriptions?.map(thread => h('div', { key: thread, className: 'bt-graph-link' },
-    h('span', null, thread), edge('subscription', 'Direct subscription'), h('span', null, t('Ticket {id}', { id: ticketId })))),
+    h('span', { title: thread }, readableLabel(thread) || t('Source')), edge('subscription', 'Direct subscription'),
+    h('span', { title: ticketId }, t('Ticket')))),
   h(SourceLinks, { item, facts, open: actions.source }),
-  result ? h('div', { className: 'bt-graph-link' }, roleName('worker'), edge('result', 'Returns result'),
-    h('span', null, result.updateId ? roleName('main') : t('Ticket {id}', { id: ticketId })),
-    h('button', { type: 'button', className: 'bt-graph-jump', 'data-open-work': id,
-      'aria-label': t('View result evidence for {name}', { name: goal }), onClick: event => actions.detail(event.currentTarget, item, true) },
-    t('View result evidence'))) : null,
-  h('button', { type: 'button', className: 'bt-graph-jump bt-graph-original', onClick: () => actions.list(item),
-    'aria-label': t('Show {name} in work list', { name: goal }) }, t('Show in work list')))
+  h('div', { className: 'bt-graph-actions' },
+    result ? h('div', { className: 'bt-graph-link' }, roleName('worker'), edge('result', 'Returns result'),
+      h('span', { title: result.updateId || ticketId }, result.updateId ? roleName('main') : t('Ticket')),
+      h('button', { type: 'button', className: 'bt-graph-jump', 'data-open-work': id, title: result.reportId,
+        'aria-label': t('View result evidence for {name}', { name: goal }), onClick: event => actions.detail(event.currentTarget, item, true) },
+      t('View result evidence'))) : null,
+    h('button', { type: 'button', className: 'bt-graph-jump bt-graph-original', onClick: () => actions.list(item),
+      'aria-label': t('Show {name} in work list', { name: goal }) }, t('Show in work list'))))
 }
 
 function Delegation({ group, expanded, compact, selected, byId, actions }) {
   const first = group.rows[0]
   const { item, facts } = first
-  const title = facts?.briefTitle || item.goal
+  const title = readableLabel(facts?.briefTitle) || workTitle(item)
+  const conversation = readableLabel(item.conversationTitle)
   const label = [title, group.range].filter(Boolean).join(' · ')
   return h('section', { className: 'bt-graph-group', 'aria-label': label },
-    h('header', null, h('h2', null, compact ? h('button', { type: 'button', 'aria-expanded': expanded,
+    h('header', null, h('h2', { title: facts?.briefTitle !== title ? facts?.briefTitle : undefined },
+      compact ? h('button', { type: 'button', 'aria-expanded': expanded,
       onClick: () => actions.toggle(group.key, !expanded) }, h('span', { 'aria-hidden': true }, expanded ? '▾' : '▸'), label,
     h('small', null, t('{count} work items', { count: group.rows.length }))) : label),
-    item.conversationTitle ? h('small', null, item.conversationTitle) : null),
+    conversation && conversation !== title ? h('small', { title: item.conversationTitle }, conversation) : null),
     expanded && facts ? h('div', { className: 'bt-graph-origin' }, roleNode('main', first, actions),
       facts.routerObservationId ? edge('delegation', 'Delegates') : null,
       facts.routerObservationId ? roleNode('router', first, actions) : null) : null,

@@ -219,20 +219,22 @@ export function installWorkDetails(ctx, details) {
 export const WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_REVIEW_CSS + RESULT_REVIEW_CSS + RESULT_PREVIEW_CSS + RESULT_ADJUSTMENT_CSS + `
 .bt-detail-sections{margin:12px 0;min-width:0;overflow-wrap:anywhere}
 .bt-detail-sections>div{border-top:1px solid var(--bt-line)}
-.bt-detail-sections>div>button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;padding:10px 4px;background:transparent;border:0;color:var(--bt-ink);font:500 13px/20px var(--bt-font);text-align:start;cursor:pointer}
-.bt-detail-sections>div>button:is(:hover,[aria-expanded=true]){color:var(--bt-accent-text)}
+.bt-detail-sections>div>button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;margin-block:4px;padding:10px 8px;background:transparent;border:0;border-radius:var(--bt-radius-input);color:var(--bt-ink);font:550 var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);text-align:start;cursor:pointer;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)}
+.bt-detail-sections>div>button:hover{background:var(--bt-surface-soft)}
+.bt-detail-sections>div>button[aria-expanded=true]{color:var(--bt-accent-text)}
+.bt-detail-sections>div>button[aria-expanded=true]+*{animation:bt-surface-enter var(--bt-duration-base) var(--bt-ease-out)}
 .bt-detail-sections>div>button[aria-expanded=true] svg{transform:rotate(90deg)}
-.bt-detail-sections>div>button svg{width:14px;height:14px;flex-shrink:0}
+.bt-detail-sections>div>button svg{width:15px;height:15px;flex-shrink:0;transition:transform var(--bt-duration-enter) var(--bt-ease-spring)}
 .bt-detail-frame{position:relative;display:flex;min-width:0;min-height:0;height:100%;container:bt-detail-frame / inline-size}
 .bt-detail-frame>.bt-workbench-panel{flex:1 1 0;min-width:0}
 .bt-detail-column{position:relative;flex:none;width:min(var(--bt-detail-width),100% - 600px);height:100%;min-width:300px;max-width:480px;box-sizing:border-box;border-inline-start:1px solid var(--bt-line-2);background:var(--bt-main)}
 .bt-detail-resize{position:absolute;left:-5px;top:0;bottom:0;width:10px;touch-action:none;cursor:col-resize;z-index:1}
 .bt-detail-resize:is(:hover,:focus-visible)::after{content:'';display:block;width:2px;height:100%;margin-inline:auto;background:var(--bt-focus)}
-.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;width:100%;font:14px/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main);overflow-wrap:anywhere;animation:bt-detail-in .2s ease-out}
-.bt-work-detail>header{display:flex;align-items:center;gap:4px;min-height:48px;flex:none;padding-inline:16px 8px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
+.bt-work-detail{display:flex;flex-direction:column;min-height:0;min-width:0;height:100%;width:100%;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-surface-raised);overflow-wrap:anywhere;animation:bt-detail-in var(--bt-duration-enter) var(--bt-ease-out)}
+.bt-work-detail>header{display:flex;align-items:center;gap:4px;min-height:54px;flex:none;padding-inline:18px 10px;border-bottom:1px solid var(--bt-line);box-sizing:border-box}
 .bt-work-detail h1,.bt-work-detail h2{margin:0;line-height:1.4;font-size:16px;font-weight:600}
 .bt-work-detail h1{flex:1;outline:none}.bt-work-detail h2{margin-block:8px 16px;white-space:pre-wrap}
-.bt-work-detail>header button{display:grid;place-items:center;color:var(--bt-ink-2);background:transparent;min-width:32px;height:32px;border:0;cursor:pointer;border-radius:8px}
+.bt-work-detail>header button{display:grid;place-items:center;color:var(--bt-ink-2);background:transparent;min-width:32px;height:32px;border:0;cursor:pointer;border-radius:var(--bt-radius-input);transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast)}
 .bt-work-detail>header button:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-work-detail>header button[aria-pressed=true],.bt-work-open[aria-expanded=true]{background:var(--bt-active);color:var(--bt-accent-text)}
 .bt-detail-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px;flex:1;scrollbar-gutter:stable}
@@ -248,7 +250,7 @@ export const WORK_DETAIL_CSS = WORK_DIRECTION_CSS + WORK_CONTROL_CSS + DELIVERY_
 .bt-work-detail :is(button,summary,.bt-detail-body):focus-visible,.bt-work-open:focus-visible,.bt-work-return button:focus-visible,.bt-main-history [data-main-message-id]:focus,[data-work-original]:focus{outline:2px solid var(--bt-focus);outline-offset:-2px}
 @container bt-detail-frame (width < 900px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
 @media(max-width:1279.98px){.bt-detail-column{position:absolute;inset:0 0 0 auto;width:var(--bt-detail-width);z-index:40;box-shadow:var(--bt-glass-shadow)}}
-@keyframes bt-detail-in{from{opacity:0}}
+@keyframes bt-detail-in{from{opacity:0;translate:12px 0}}
 body[data-bt-motion=quiet] .bt-work-detail{animation:none}
 @media(prefers-reduced-motion:reduce){.bt-work-detail{animation:none}}
 `

@@ -48,6 +48,7 @@ async function readPage(context, payload, signal) {
 export function createBoardPosition() {
   const criteria = createSource(defaults)
   const page = createSource({})
+  const history = createSource(null)
   const drafts = createSource({})
   const requests = new Map()
   let owner
@@ -104,7 +105,7 @@ export function createBoardPosition() {
     return request.promise
   }
 
-  const position = { criteria, drafts, requests, page, refresh, scrollTop: 0, scrollLeft: 0, mode: createSource('list'),
+  const position = { criteria, drafts, requests, page, history, refresh, scrollTop: 0, scrollLeft: 0, mode: createSource('list'),
     get filter() { return criteria.getSnapshot().filter },
     set filter(filter) { position.change({ filter }) },
     get sort() { return criteria.getSnapshot().sort },
@@ -141,6 +142,7 @@ export function createBoardPosition() {
       drafts.set({})
       criteria.set(defaults)
       page.set({ items: null })
+      history.set(null)
     } }
 
   // Work details restore the captured criteria directly on return from the original message.

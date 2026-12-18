@@ -163,16 +163,20 @@ function WorkBoardSession({ items, error, execute, renderQuestion, renderDetails
     position: initial, onRevoked, onReturnToPresent })
   const snapshot = history.snapshot
   const page = snapshot ?? livePage
-  const rows = history.pending && !snapshot ? null : snapshot?.items ?? liveRows
+  const rows = history.locked ? snapshot?.items ?? null : liveRows
   const selection = useSource(snapshot ? pastSelection : selected)
   const viewPosition = snapshot ? pastPosition : initial
   const notify = useRef(onHistoryChange)
+  const wasLocked = useRef(Boolean(initial.history.getSnapshot()))
   useLayoutEffect(() => { notify.current = onHistoryChange })
   useLayoutEffect(() => {
-    if (!history.locked) return
-    notify.current?.(true)
-    return () => { notify.current?.(false) }
+    if (history.locked !== wasLocked.current) notify.current?.(history.locked)
+    wasLocked.current = history.locked
   }, [history.locked])
+  useLayoutEffect(() => () => {
+    // A first read can be cancelled on unmount, but a saved snapshot still owns the lock.
+    if (wasLocked.current && !initial.history.getSnapshot()) notify.current?.(false)
+  }, [initial])
   useLayoutEffect(() => {
     if (!history.locked) return
     details?.close?.(false)

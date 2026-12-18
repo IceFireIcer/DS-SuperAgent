@@ -6,6 +6,7 @@ import { createSource } from '../src/client/sources.js'
 import { createBoardPosition, WorkBoard, WORK_BOARD_CSS } from '../src/client/work-board.js'
 import { workHistoryZh, workHistoryZhTw } from '../src/client/work-history-locales.js'
 import { workTimelineZh, workTimelineZhTW } from '../src/client/work-timeline-i18n.js'
+import { WORK_TIMELINE_CSS } from '../src/client/work-timeline-styles.js'
 
 const instanceId = 'personal'
 const address = { conversationId: 'main', mainId: 'home', workBriefId: 'brief', workItemId: 'one', ticketId: 'ticket' }
@@ -66,6 +67,7 @@ async function mount(context) {
     onOpenRole: () => assert.fail('Live role opened'),
     renderDetails: () => h('button', null, 'Live detail'), renderQuestion: () => h('button', null, 'Live question') }
   const render = updates => act(async () => root.render(h(WorkBoard, Object.assign(props, updates))))
+  const leave = () => act(async () => root.render(null))
   await position.refresh({ instanceId, conversationId: 'main', call, publish() {}, revoke: props.onRevoked })
   await render({})
   const find = selector => document.querySelector(selector)
@@ -78,7 +80,7 @@ async function mount(context) {
   const load = () => act(async () => {
     find('.bt-work-history-controls form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
   })
-  return { find, click, load, render, position, document, details, locks, handlers, requests, targets, revoked }
+  return { find, click, load, render, leave, position, document, details, locks, handlers, requests, targets, revoked }
 }
 
 test('loading closes pinned details and a single immutable page drives every history view and source jump', async context => {
@@ -137,6 +139,85 @@ test('loading closes pinned details and a single immutable page drives every his
   assert.deepEqual(locks, [true])
 })
 
+test('returning from Collaboration keeps the frozen page locked through refresh, failure and newer live data', async context => {
+  const { load, click, leave, render, find, document, position, handlers, locks } = await mount(context)
+  await load()
+  const time = find('.bt-work-history-controls input').value
+  const checkLocked = () => {
+    assert.equal(find('.bt-work-board').dataset.historyVersion, 'frozen')
+    assert.equal(find('.bt-work-history-controls input').value, time)
+    assert.equal(find('.bt-board-row-actions,.bt-board-filters,.bt-board-pager'), null)
+    assert.doesNotMatch(document.body.textContent, /Current goal|Live question/)
+    assert.deepEqual(locks, [true])
+  }
+  await leave()
+  await render({})
+  checkLocked()
+  assert.equal(document.activeElement, find('.bt-board-modes [aria-pressed=true]'))
+  const poll = Promise.withResolvers()
+  handlers['work-board'] = () => poll.promise
+  await act(async () => { void position.refresh() })
+  checkLocked()
+  await act(async () => poll.reject(new Error('Offline')))
+  checkLocked()
+  handlers['work-board'] = () => { throw new Error('Offline') }
+  await act(async () => { position.focusItem = 'one' })
+  assert.equal(position.page.getSnapshot().items, null)
+  await click('Return to now')
+  assert.match(find('[role="alert"]').textContent, /remains read-only/)
+  checkLocked()
+  handlers['work-board'] = () => board(9)
+  await act(async () => { await position.refresh() })
+  assert.match(document.body.textContent, /Current work has changed/)
+  checkLocked()
+  await click('Return to now')
+  assert.deepEqual(locks, [true, false])
+  await leave()
+  await render({})
+  assert.equal(find('[data-history-locked]'), null)
+  assert.ok(find('.bt-board-row-actions'))
+  assert.match(document.body.textContent, /Live question/)
+})
+
+test('a late return cannot unlock a remounted board and a reset discards history while away', async context => {
+  const { load, click, leave, render, find, position, locks } = await mount(context)
+  const confirmation = Promise.withResolvers()
+  await render({ onReturnToPresent: () => confirmation.promise })
+  await load()
+  await click('Return to now')
+  await leave()
+  await render({ onReturnToPresent: undefined })
+  await act(async () => confirmation.resolve(true))
+  assert.deepEqual(locks, [true])
+  assert.ok(find('[data-history-locked]'))
+  assert.equal(find('.bt-board-row-actions'), null)
+  await leave()
+  position.reset()
+  await render({})
+  assert.equal(find('[data-history-locked],.bt-work-board-item'), null)
+})
+
+test('expanded historical evidence scrolls within a bounded pane below both timeline modes', async context => {
+  const { document, load, click, find } = await mount(context)
+  const style = document.createElement('style')
+  style.textContent = WORK_TIMELINE_CSS
+  document.head.append(style)
+  await load()
+  await click('Parallel timeline')
+  for (const mode of ['Event list', 'Time chart']) {
+    await click(mode)
+    await click(find('[data-timeline-event]'))
+    const timeline = find('.bt-timeline')
+    const facts = find('.bt-work-history-facts')
+    assert.equal(timeline.nextElementSibling, facts)
+    assert.equal(document.activeElement, facts.querySelector('.bt-history-source'))
+    const pane = document.defaultView.getComputedStyle(facts)
+    assert.equal(pane.overflow, 'auto')
+    assert.equal(pane.maxHeight, '45%')
+    assert.equal(document.defaultView.getComputedStyle(timeline).overflow, 'auto')
+  }
+})
+
 test('return starts a fresh authorized read, rejects stale or mismatched versions and waits for host confirmation', async context => {
   const { load, click, find, position, handlers, requests, render, locks, revoked } = await mount(context)
   await load()
@@ -191,6 +272,8 @@ test('unsupported hosts, mismatched views, an identity switch and an IPC revocat
   await act(async () => late.resolve(frozen(requests.at(-1).payload)))
   assert.equal(locks.at(-1), false)
   assert.doesNotMatch(document.body.textContent, /Earlier goal/)
+  await render({ scopeKey: 'owner' })
+  assert.equal(find('[data-history-version]'), null)
   handlers['work-history'] = frozen
   await load()
   handlers['work-history'] = () => { throw new Error('IPC: This client credential was revoked.') }
