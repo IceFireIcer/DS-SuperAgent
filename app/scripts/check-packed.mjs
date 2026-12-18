@@ -542,13 +542,15 @@ async function waitForLocalEnvironment(cdp) {
     const [directories, execution] = await Promise.all([call('directory-options', payload), call('execution-options', payload)]);
     const selected = directories?.default;
     const environment = execution?.environments?.find(item => item.id === selected?.environmentId);
+    const location = document.querySelector('.bt-main-composer[data-main-input-ready] button.bt-location');
     return {
       instanceId: binding.instanceId,
       selected: selected?.environmentId, environment: environment?.id,
       matchesFixture: selected?.root === ${JSON.stringify(realpathSync.native(join(work, 'workspace')))},
       eligible: environment?.eligible === true && environment.kind === 'local',
-      target: [...document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]')]
-        .find(button => /^(Execution target|执行目标)[:：]/u.test(button.getAttribute('aria-label') ?? ''))?.dataset.value,
+      target: location?.dataset.executionTarget,
+      displayedEnvironment: location?.dataset.environmentId,
+      visible: Boolean(location?.getClientRects().length),
       warning: document.querySelector('.bt-main-composer .bt-main-directory-warning')?.textContent.trim() ?? null,
     };
   })()`
@@ -557,7 +559,8 @@ async function waitForLocalEnvironment(cdp) {
   while (Date.now() < end) {
     const result = await cdp.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
     last = result.result?.value
-    if (last?.eligible && last.matchesFixture && last.target === 'local-only' && !last.warning) {
+    if (last?.eligible && last.matchesFixture && last.visible && last.target === 'local-only'
+      && last.displayedEnvironment === last.environment && !last.warning) {
       console.log(`check-packed: ${JSON.stringify({ executionEnvironment: 'authorized fixture ready', environmentId: last.environment })}`)
       return last.instanceId
     }
@@ -843,8 +846,7 @@ async function checkPreviewAcceptance(cdp, executable) {
       if (reply) return state
       surface = await evaluate(`({
         alert: [...document.querySelectorAll('[role="alert"]')].map(node => node.textContent.trim()).filter(Boolean),
-        target: [...document.querySelectorAll('.bt-main-directory button[aria-haspopup="menu"]')]
-          .map(node => ({ label: node.getAttribute('aria-label'), value: node.dataset.value })),
+        target: document.querySelector('.bt-main-composer .bt-location')?.dataset.executionTarget,
         composer: document.querySelector('.bt-main-composer')?.innerText ?? null,
       })`)
       await sleep(250)
@@ -875,14 +877,7 @@ async function checkPreviewAcceptance(cdp, executable) {
     expectedRevision: 0, environmentId: directory.id,
   })
   await evaluate('location.reload()')
-  await waitFor(async () => (await call('directory-options', { instanceId: mainOnly.binding.instanceId })).default?.root
-    === realpathSync.native(previewWorkspace),
-    'the selected preview project')
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.bt-main-composer[data-main-input-ready] #main-message'))`),
-    'Main after selecting the preview project')
-  await waitFor(() => evaluate(`[...document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]')]
-    .some(button => /^(Execution target|执行目标)[:：]/u.test(button.getAttribute('aria-label') ?? '')
-      && button.dataset.value === 'local-only')`), 'the local-only execution target after selecting the project')
+  assert.equal(await waitForLocalEnvironment(cdp), mainOnly.binding.instanceId)
   await send(previewParallel)
   const parallelWaiting = await (async () => {
     const deadline = Date.now() + integrationBudget(45_000)
@@ -901,8 +896,7 @@ async function checkPreviewAcceptance(cdp, executable) {
       works: state?.history.works?.map(work => ({ goal: work.brief?.goal, status: work.status,
         attention: work.control?.attention?.question, assignment: work.control?.assignment?.state, error: work.error })),
       surface: await evaluate(`({
-        target: [...document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]')]
-          .map(button => ({ label: button.getAttribute('aria-label'), value: button.dataset.value })),
+        target: document.querySelector('.bt-main-composer .bt-location')?.dataset.executionTarget,
         alerts: [...document.querySelectorAll('[role="alert"]')].map(node => node.textContent.trim()).filter(Boolean),
       })`),
       execution: await call('execution-options', { instanceId: mainOnly.binding.instanceId }).catch(error => error.message),
@@ -933,13 +927,20 @@ async function checkPreviewAcceptance(cdp, executable) {
     const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(node => node.getClientRects().length && !node.disabled);
     button?.click(); return Boolean(button);
   })()`), `the role switch ${selector}`)
-  const roleView = '.bt-role-conversation'
-  const readOnlyRole = role => `document.querySelector('${roleView} .bt-observation-role')?.textContent === '${role}' &&
-    !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit, ${roleView} .bt-question-send') &&
+  const routerView = '.bt-router-observation'
+  const workerView = '.bt-worker'
+  const readOnlyRole = (view, role) => `document.querySelector('${view} .bt-observation-role')?.textContent === '${role}' &&
+    !document.querySelector('${view} :is(textarea, [contenteditable=true], .bt-work-stop, .bt-q-submit, .bt-question-send)') &&
     ![...document.querySelectorAll('#main-message, .bt-q-submit, .bt-question-send')].some(node => node.getClientRects().length)`
   await clickRole('[data-role-card="router"]')
-  await waitFor(() => evaluate(`Boolean(${readOnlyRole('Router')} && document.querySelector('${roleView} [data-speaker="Router"]') &&
-    document.querySelector('[data-role-card="router"][aria-current=page]'))`), 'the read-only Router chat and its selected sidebar card')
+  const briefId = betaFirst.alpha.brief.id
+  assert.equal(briefId, betaFirst.beta.brief.id)
+  await clickRole(`${routerView} [data-router-brief="${briefId}"]`)
+  await waitFor(() => evaluate(`Boolean(${readOnlyRole(routerView, 'Router')} &&
+    document.querySelector('[data-role-card="router"][aria-current=page]') &&
+    document.querySelector('${routerView} [data-router-selected="${briefId}"] [data-router-item="${betaFirst.alpha.brief.workItemId}"]') &&
+    document.querySelector('${routerView} [data-router-selected="${briefId}"] [data-router-item="${betaFirst.beta.brief.workItemId}"]'))`),
+    'the read-only Router breakdown with both preview work items')
   const captureRole = async role => {
     if (!process.env.DESKTOP_PREVIEW_EVIDENCE_DIR) return
     const output = resolve(process.env.DESKTOP_PREVIEW_EVIDENCE_DIR)
@@ -948,14 +949,17 @@ async function checkPreviewAcceptance(cdp, executable) {
     writeFileSync(join(output, `preview-${role}-conversation.png`), Buffer.from(data, 'base64'))
   }
   await captureRole('router')
-  await clickRole(`[data-card-id="worker:${betaFirst.alpha.control.ticketId}"]`)
-  await waitFor(() => evaluate(`Boolean(${readOnlyRole('Worker')} && document.querySelector('${roleView}')?.innerText.includes(${JSON.stringify(previewAlphaQuestion)}) &&
-    document.querySelector('[data-role-card="worker"][aria-current=page]'))`), 'the selected Worker question in its read-only chat')
-  const workerMessages = () => evaluate(`Array.from(document.querySelectorAll('${roleView} .bt-product-message'), row => row.textContent.trim())`)
-  assert.deepEqual(await workerMessages(), [previewAlphaGoal, previewAlphaQuestion], 'the waiting Worker shows only its assignment and question')
+  const workerCard = `[data-card-id="worker:${betaFirst.alpha.control.ticketId}"]`
+  await clickRole(workerCard)
+  await waitFor(() => evaluate(`Boolean(${readOnlyRole(workerView, 'Worker')} &&
+    document.querySelector('${workerCard}[aria-current=page]') &&
+    document.querySelector('${workerView} .bt-worker-progress')?.textContent === ${JSON.stringify(previewAlphaQuestion)})`),
+    'the selected Worker question in its read-only overview')
+  assert.equal(await evaluate(`document.querySelector('${workerView} .bt-worker-content h2').textContent`), previewAlphaGoal)
+  assert.equal(await evaluate(`document.querySelector('${workerView}').innerText.includes(${JSON.stringify(previewBetaGoal)})`), false)
   await captureRole('worker')
   await clickRole(`.bt-pages [data-page="main"]`)
-  await waitFor(() => evaluate(`!document.querySelector('${roleView}') && Boolean(document.querySelector('[data-main-question] .bt-question-option') && document.querySelector('#main-message:enabled'))`), 'the original question back in Main')
+  await waitFor(() => evaluate(`!document.querySelector('${routerView}, ${workerView}') && Boolean(document.querySelector('[data-main-question] .bt-question-option') && document.querySelector('#main-message:enabled'))`), 'the original question back in Main')
   assert.equal(await evaluate(`document.body.innerText.includes('[Work update]')`), false, 'internal relay inputs stay out of Main chat')
   await clickOption('Approve A')
   const bothDelivered = await waitFor(async () => {

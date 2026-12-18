@@ -9,7 +9,10 @@ function navigate(groupId, partId, selector) {
     const launcher = document.querySelector('[data-superagent-settings-trigger]:enabled')
     if (launcher?.getClientRects().length && !launcher.closest('[inert]')) {
       if (launcher.getBoundingClientRect().left >= 0) launcher.click()
-    } else document.querySelector('[data-slot="shell.leading"] button')?.click()
+    } else {
+      const toggles = document.querySelectorAll('button[data-sidebar-toggle], [data-slot="shell.leading"] button')
+      Array.from(toggles).find(button => button.getClientRects().length && !button.closest('[inert]'))?.click()
+    }
     return false
   }
   const group = workspace.querySelector(`button.bt-settings-item[data-group="${groupId}"]`)

@@ -209,6 +209,7 @@ function LocationControl({ state, input, compose, call, loadDirectories, onManag
   const renderTrigger = props => {
     const summary = h('span', { className: 'bt-model-name' }, name)
     const button = { ...props, className: 'bt-model-trigger bt-location', 'aria-label': label, 'aria-description': scope,
+      'data-execution-target': current.target, 'data-environment-id': current.environmentId,
       'data-info': unique || undefined,
       title: current.root || label }
     return h('div', { className: 'bt-location-picker' },

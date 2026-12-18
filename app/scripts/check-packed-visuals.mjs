@@ -6,7 +6,7 @@ import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 import { openSettingsPart } from './packed-settings.mjs'
 
 const themes = {
-  deepseek: { light: '#ffffff', dark: '#181b21' },
+  deepseek: { light: '#fafbfd', dark: '#181b21' },
   mono: { light: '#ffffff', dark: '#0f0f0f' },
   paper: { light: '#faf9f5', dark: '#1f1e1b' },
   moonlight: { light: '#f7f9fc', dark: '#0b1020' },
@@ -57,7 +57,7 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
   const settle = async () => {
     await evaluate(`Promise.all(Array.from(document.querySelectorAll('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page'))
       .flatMap(node => Array.from(node.getAnimations()))
-      .filter(animation => /^bt-page-/.test(animation.animationName))
+      .filter(animation => animation.animationName === 'bt-settings-enter')
       .map(animation => animation.finished.catch(() => undefined)))`)
     await sleep(200)
   }
@@ -247,7 +247,7 @@ export async function checkPackedVisuals(cdp, output) {
   }
   const showSidebar = async () => {
     if (await evaluate(`Boolean(${query(settings)})`)) return
-    await click('[data-slot="shell.leading"] button')
+    await click('button[data-sidebar-toggle], [data-slot="shell.leading"] button')
     await wait(`Boolean(${query(settings)})`, 'the settings launcher in the sidebar')
   }
   const checkRoles = async name => {
@@ -272,7 +272,8 @@ export async function checkPackedVisuals(cdp, output) {
     await wait(`Boolean(${query('#main-message')})`, 'the Main input after closing Work')
   }
 
-  const openAppearance = () => openSettingsPart(evaluate, 'appearance', '.bt-appearance select')
+  const themePicker = '.bt-appearance select:has(option[value="deepseek"])'
+  const openAppearance = () => openSettingsPart(evaluate, 'appearance', themePicker)
 
   const checkSettingsMotion = async reducedMotion => {
     await focus(settings)
@@ -285,7 +286,7 @@ export async function checkPackedVisuals(cdp, output) {
       assert.ok(box.width > 0 && box.height > 0, `${label} settings pane has no visible box`)
       if (reducedMotion) assert.equal(animation, null, `${label} must not slide with reduced motion`)
       else {
-        assert.ok(animation?.startsWith('bt-page-'), `${label} has no settings page animation`)
+        assert.equal(animation, 'bt-settings-enter', `${label} has no settings page animation`)
         assert.equal(active, true, `${label} page animation was not playing after navigation`)
         assert.ok(delta >= 2, `${label} did not visibly move during natural playback (${JSON.stringify({ animation, delta, box })})`)
       }
@@ -319,7 +320,7 @@ export async function checkPackedVisuals(cdp, output) {
           await openAppearance()
           await click(`${dialog} .bt-appearance [data-choice="${mode}"]`)
           await evaluate(`(() => {
-            const select = ${query(`${dialog} .bt-appearance select`)};
+            const select = ${query(themePicker)};
             select.value = ${JSON.stringify(theme)};
             select.dispatchEvent(new Event('change', { bubbles: true }));
           })()`)
@@ -360,7 +361,7 @@ export async function checkPackedVisuals(cdp, output) {
           if (theme === 'moonlight') {
             await checkRoles(name)
             paths.push('Main role and fixed sidebar actions')
-            if (reducedMotion === (width < 640)) {
+            if (!reducedMotion) {
               await checkEmptyWork(name)
               paths.push('empty Work view')
             }
@@ -403,7 +404,6 @@ export async function checkPackedVisuals(cdp, output) {
 
 async function settingsMotionCases() {
   const dialog = document.querySelector('.bt-superagent-settings')
-  const scroll = dialog.querySelector('.bt-settings-scroll')
   const results = []
   // Observe the selection before the first paint so a delayed frame cannot
   // consume the entire animation before its starting position is measured.
@@ -423,10 +423,10 @@ async function settingsMotionCases() {
     const chooser = dialog.querySelector('.bt-settings-chooser[aria-expanded="false"]')
     if (chooser) await clickUntil(chooser, 'aria-expanded', 'true')
     await clickUntil(button, 'aria-current', 'page')
-    const pane = scroll.querySelector(':scope > .bt-set-part, :scope > .bt-ov-page')
+    const pane = dialog.querySelector('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page')
     if (!pane) throw new Error(`${text} did not select a settings content pane`)
     const box = pane.getBoundingClientRect()
-    const movement = pane.getAnimations().find(animation => /^bt-page-(up|in|out)$/.test(animation.animationName))
+    const movement = pane.getAnimations().find(animation => animation.animationName === 'bt-settings-enter')
     const startTime = movement?.currentTime
     // On a busy runner the next frame may arrive after the whole animation.
     if (movement) await movement.finished

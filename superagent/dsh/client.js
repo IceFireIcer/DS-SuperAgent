@@ -15830,6 +15830,8 @@ function LocationControl({ state, input, compose, call: call2, loadDirectories, 
       className: "bt-model-trigger bt-location",
       "aria-label": label2,
       "aria-description": scope2,
+      "data-execution-target": current.target,
+      "data-environment-id": current.environmentId,
       "data-info": unique || void 0,
       title: current.root || label2
     };

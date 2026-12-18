@@ -146,6 +146,8 @@ test('one location has a static summary, a keyboard menu with full paths and per
   const long = 'D:\\' + 'directory\\'.repeat(32) + 'read-only'
   const catalog = options([desk, { ...desk, id: 'readonly', root: long, permissions: ['read'] }])
   const { document, trigger, choices, click, managed, press } = await mountLocation(context, catalog)
+  assert.equal(trigger().dataset.executionTarget, 'local-only')
+  assert.equal(trigger().dataset.environmentId, desk.id)
   assert.match(document.querySelector('.bt-location-static').textContent, /Local.*Notes/u)
   trigger().focus()
   await press('ArrowDown')
@@ -168,6 +170,8 @@ test('one location has a static summary, a keyboard menu with full paths and per
 test('folderless chat accepts ordinary text and a file operation asks for a directory without losing the draft', async context => {
   const fixture = await mountLocation(context, { ...options([]), default: null, directories: [] })
   const { input, trigger, requests } = fixture
+  assert.equal(trigger().dataset.executionTarget, 'auto')
+  assert.equal(trigger().dataset.environmentId, undefined)
   assert.match(trigger().textContent, /No folder/u)
   assert.deepEqual(fixture.location.request(), { target: 'auto' })
   await act(async () => {
@@ -238,6 +242,8 @@ test('connected refresh failure cannot restore a previously authorized command t
   } })
   const { click, select, trigger, press, choices } = fixture
   await select(build.root)
+  assert.equal(trigger().dataset.executionTarget, 'remote-only')
+  assert.equal(trigger().dataset.environmentId, build.id)
   assert.equal(fixture.location.request().environmentId, build.id)
   environments = [desk]
   await click(trigger())
