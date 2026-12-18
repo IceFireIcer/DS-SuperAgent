@@ -6,6 +6,7 @@ import { commandTransaction } from './commands.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { CoreError, identifier, type Work } from './model.js'
 import type { OperationRequest } from './operation-policy.js'
+import type { PreparationReviewGuard } from './preparation-review.js'
 import { checkProactiveAction, currentProactiveSource, matchesProactiveRule as matches, ownedByOtherWork,
   proactiveSourceGrant, type ProactiveApproval, type ProactiveAuthorization } from './proactive-actions.js'
 import { incidentForCandidate, incidentReplyIn, incidentRunView, incidentSources, incidentText,
@@ -927,7 +928,7 @@ export class Proactive {
     return { run, rule, rules }
   }
 
-  async approve(command: ProactiveApproval, actorId: string): Promise<ProactiveRun> {
+  async approve(command: ProactiveApproval, actorId: string, guard?: PreparationReviewGuard): Promise<ProactiveRun> {
     identifier(actorId, 'approving actor')
     identifier(command?.commandId, 'commandId')
     identifier(command.runId, 'proactive run ID')
@@ -946,6 +947,8 @@ export class Proactive {
         if (!run) throw new CoreError('INCOMPLETE_STATE', 'The approved preparation is missing.')
         return incidentRunView(tx, run, this.options)
       }
+      // Bind the reviewed version and its receipt to the same commit as authorization and routing.
+      await guard?.(tx)
       const { run, rule, rules } = await this.reviewIn(tx, runId)
       if (run.ruleRevision !== expectedRevision) throw new CoreError('CONFIG_REVISION_CONFLICT', 'Review the current rule before approving this preparation.')
       if (run.scheduleActorId !== undefined && actorId !== run.scheduleActorId) {
@@ -1070,7 +1073,7 @@ export class Proactive {
     for (const controller of abort) controller.abort()
   }
 
-  async stop(command: { commandId: string; runId: string; reason: string }): Promise<ProactiveRun> {
+  async stop(command: { commandId: string; runId: string; reason: string }, guard?: PreparationReviewGuard): Promise<ProactiveRun> {
     identifier(command?.commandId, 'commandId'); identifier(command?.runId, 'proactive run ID')
     if (typeof command.reason !== 'string' || !command.reason.trim() || Buffer.byteLength(command.reason) > 2048) {
       throw new CoreError('INVALID_INPUT', 'Stopping a preparation needs a bounded reason.')
@@ -1082,7 +1085,9 @@ export class Proactive {
       if (prior?.fingerprint !== undefined && prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The stop command changed its target.')
       const current = await tx.get<ProactiveRun>('proactive-run', prior?.runId ?? command.runId)
       if (!current) throw new CoreError('NOT_FOUND', 'The preparation does not exist.')
-      if (!prior) await tx.insert('work-command', key, { fingerprint, runId: command.runId })
+      if (prior) return incidentRunView(tx, current, this.options)
+      await guard?.(tx)
+      await tx.insert('work-command', key, { fingerprint, runId: command.runId })
       if (current.state !== 'running' && current.state !== 'prepared' && !(current.state === 'budget-exhausted' && current.budgetWait)) {
         return incidentRunView(tx, current, this.options)
       }

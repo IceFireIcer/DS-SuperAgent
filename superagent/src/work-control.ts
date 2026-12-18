@@ -16,6 +16,7 @@ import { CoreError, identifier, type RecordKind, type Work } from './model.js'
 import { listOperationsIn, operationBlockedIn, remoteOperationId } from './operation-receipts.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { SubagentRecord } from './subagents.js'
+import { readSupervisionDiagnosticsIn } from './supervision-diagnostics.js'
 import type { MainWorkBrief, MainWorkItem, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
 import { mcpBlockIn } from './worker-mcp-calls.js'
 
@@ -153,7 +154,8 @@ async function pendingWork(tx: AsyncTx, ticketId: string, assignment: Assignment
   const remote = new Map(receipts.map(row => [row.operationId, row]))
   const versions: unknown[] = receipts.map(row => [row.operationId, row.revision, row.state, row.decision, row.decidedAt,
     row.generation, row.fingerprint, row.externalReceipt])
-  for (const job of await jobSnapshotIn(tx, ticketId)) {
+  const jobs = await jobSnapshotIn(tx, ticketId)
+  for (const job of jobs) {
     const device = job.environmentKind === 'remote' || !!job.remote
     const terminal = job.state === 'exited' || job.state === 'cancelled'
     const receipt = remote.get(remoteOperationId(ticketId, job.id))
@@ -206,12 +208,21 @@ async function pendingWork(tx: AsyncTx, ticketId: string, assignment: Assignment
   }
   const call = await mcpBlockIn(tx, ticketId)
   if (call) add({ kind: 'mcp', id: call.id, state: 'unknown' })
-  return { inFlight: [...pending.values()], lastVerifiedAt, lastReceiptAt, canCheck, versions }
+  return { inFlight: [...pending.values()], lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs }
+}
+
+// A newly uncertain job may predate the next supervisor inspection and have no operation receipt yet.
+export async function supervisionWorkAvailableIn(tx: AsyncTx, assignment: Assignment, actorId: string) {
+  const { ticketId } = assignment
+  const handoff = await loadEnvironmentHandoff(tx, ticketId)
+  if (handoff && isEnvironmentHandoffActive(handoff)) return false
+  const { inFlight } = await pendingWork(tx, ticketId, assignment, undefined, actorId)
+  return !inFlight.some(item => item.state === 'unknown')
 }
 
 async function snapshot(tx: AsyncTx, target: Target, options: Options, write = false) {
   const { ticket, intent, assignment, stop, previous, waiting, question, trigger, brief, canCommand } = await currentWork(tx, target, options, write)
-  const { inFlight, lastVerifiedAt, lastReceiptAt, canCheck, versions } = await pendingWork(tx, target.ticketId, assignment, previous, options.actorId)
+  const { inFlight, lastVerifiedAt, lastReceiptAt, canCheck, versions, jobs } = await pendingWork(tx, target.ticketId, assignment, previous, options.actorId)
   const handoff = await loadEnvironmentHandoff(tx, target.ticketId)
   if (handoff && isEnvironmentHandoffActive(handoff)) inFlight.push({ kind: 'handoff', id: handoff.id, state: 'running' })
   if (assignment && intent.reason === 'worker-running') inFlight.push({ kind: 'turn', id: assignment.id, state: 'running' })
@@ -247,12 +258,13 @@ async function snapshot(tx: AsyncTx, target: Target, options: Options, write = f
     unknown, inFlight, versions, lease?.epoch, admitted, lastCheck])
   const status = manualStop ? waitingDevice ? 'waiting-device' : unknown ? 'unverified' : inFlight.length ? 'in-flight' : confirmed ? 'confirmed' : 'requested'
     : waiting ? 'decision' : unknown ? 'unverified' : paused ? 'paused' : inFlight.length ? 'in-flight' : 'clear'
-  return { ...target, revision, ticketVersion, generation: assignment?.generation, permissions, status, manualStop, waiting,
+  const view = { ...target, revision, ticketVersion, generation: assignment?.generation, permissions, status, manualStop, waiting,
     paused, unknown, canPause: canCommand && !options.remote && admitted,
     requestedAt: previous?.requestedAt, resumedAt: previous?.resumedAt,
     confirmedAt: confirmed || previous?.resumedAt !== undefined ? previous?.cancellationConfirmedAt : undefined,
     lastReceiptAt: lastReceiptAt || undefined, lastVerifiedAt: lastVerifiedAt || undefined, at: Date.now(),
     inFlight: options.remote ? inFlight.map(({ kind, state }) => ({ kind, state })) : inFlight }
+  return { view, jobs }
 }
 
 // Local pause commands have their own durable receipts. A newer layer alone does not identify its writer.
@@ -287,10 +299,13 @@ export async function dispatchWorkControl(endpoint: string, payload: Record<stri
   const targetHash = digest(target)
   const key = (id: string) => `work-control:${digest([actorId, options.clientId, id])}`
   const read = (pendingId?: string) => storage.transaction(instanceId, async tx => {
-    const view = await snapshot(tx, target, options)
+    const { view, jobs } = await snapshot(tx, target, options)
+    const diagnostics = await readSupervisionDiagnosticsIn(tx, view, {
+      remote: options.remote, canDecide: !options.remote && view.permissions.stop && !view.inFlight.some(item => item.kind === 'handoff'), jobs,
+    })
     const prior = pendingId ? await tx.get<Receipt>('work-command', key(pendingId)) : undefined
     const pause = pendingId && view.canPause && !prior ? await pauseReceipt(tx, target, pendingId) : undefined
-    return { ...view, ...(prior?.target === targetHash && prior.applied ? { appliedCommandId: pendingId } : {}),
+    return { ...view, diagnostics, ...(prior?.target === targetHash && prior.applied ? { appliedCommandId: pendingId } : {}),
       ...(pause ? { pauseReceipt: pause } : {}) }
   })
   if (endpoint === 'work-control-read') {
@@ -312,7 +327,7 @@ export async function dispatchWorkControl(endpoint: string, payload: Record<stri
   const receipt: Receipt = { target: targetHash, fingerprint, action, applied: action !== 'reconcile' }
   const reserve = async (tx: AsyncTx) => {
     await options.assertAdmissionIn?.(tx)
-    const view = await snapshot(tx, target, options, true)
+    const { view } = await snapshot(tx, target, options, true)
     const prior = await tx.get<Receipt>('work-command', commandKey)
     if (prior && prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The work command was reused for a different operation.')
     if (prior) return

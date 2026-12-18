@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { dateLocale, t } from './i18n.js'
+import { SupervisionDiagnostics, SUPERVISION_DIAGNOSTICS_CSS } from './supervision-diagnostics.js'
 
 const actions = { stop: 'Stop work', resume: 'Resume work', retry: 'Retry work', reconcile: 'Check original jobs' }
 const confirmation = { stop: 'Confirm stop', resume: 'Confirm work resume', retry: 'Confirm retry', reconcile: 'Check again' }
@@ -149,7 +150,7 @@ function remember(key, command) {
   } catch { /* Memory also covers windows with storage disabled. */ }
 }
 
-function Controls({ detail, target, call, canCommand, remote, onChanged, onRevoked, identity }) {
+function Controls({ detail, target, call, canCommand, remote, onChanged, onRevoked, onOpenDecision, onOpenEvidence, identity }) {
   const [view, setView] = useState(null)
   const [pause, setPause] = useState(null)
   const [busy, setBusy] = useState(true)
@@ -225,11 +226,52 @@ function Controls({ detail, target, call, canCommand, remote, onChanged, onRevok
         setNotice('Work controls unavailable. Reload to check again.')
       }
     }
-    const reconnect = () => { if (!submitting.current && !signal.aborted) reload() }
+    const reconnect = () => {
+      if (submitting.current || signal.aborted) return
+      setNotice('')
+      reload()
+    }
     window.addEventListener('online', reconnect)
     void load().then(confirmed => { if (confirmed && !signal.aborted) onChanged?.() })
     return () => { controller.abort(); window.removeEventListener('online', reconnect) }
   }, [call, key, revision])
+
+  useEffect(() => {
+    if (!hasTicket || busy || !view) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let reading = false
+    async function check() {
+      if (reading || document.hidden || submitting.current || signal.aborted) return
+      reading = true
+      try {
+        const latest = await readView(signal)
+        if (signal.aborted || submitting.current) return
+        // A proposal may close without changing the work revision. Keep an unrelated confirmation open.
+        if (review && (latest.revision !== view.revision || (review === 'pause' ? !latest.canPause : !latest.permissions[review]))) {
+          setReview(null)
+          setPause(null)
+          setNotice(changed)
+        }
+        setView(latest)
+      } catch (error) {
+        if (signal.aborted || submitting.current || revoked(error)) return
+        setReview(null)
+        setPause(null)
+        setView(null)
+        setNotice('Work controls unavailable. Reload to check again.')
+      } finally { reading = false }
+    }
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    const timer = window.setInterval(check, 15000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [call, key, busy, review, view])
 
   useLayoutEffect(() => {
     if (review) reviewBox.current?.focus()
@@ -333,6 +375,8 @@ function Controls({ detail, target, call, canCommand, remote, onChanged, onRevok
   notice ? h('p', { role: notice === uncertain || !available ? 'alert' : 'status' }, t(notice)) : null,
   busy && !view && !notice ? h('p', { role: 'status' }, t('Loading…')) : null,
   view ? h(Status, { view }) : null,
+  view ? h(SupervisionDiagnostics, { diagnostics: view.diagnostics, control: view, onOpenDecision, onOpenEvidence,
+    canDecide: !!canCommand && !remote && !!view.permissions.stop, disabled: busy || !!review }) : null,
   available && canCommand && !review ? h('div', { ref: buttons, className: 'bt-control-buttons' },
     !remote && view?.canPause !== false ? actionButton('pause', 'Execution pauses') : null,
     Object.entries(actions).map(([action, caption]) => view?.permissions[action] ? actionButton(action, caption) : null)) : null,
@@ -362,7 +406,7 @@ export function WorkControl(props) {
   return h(Controls, { ...props, key: JSON.stringify([identity, canCommand, detail.directionVersion, detail.assignment?.generation]), target, identity })
 }
 
-export const WORK_CONTROL_CSS = `
+export const WORK_CONTROL_CSS = SUPERVISION_DIAGNOSTICS_CSS + `
 .bt-work-control{display:grid;gap:10px;min-width:0;padding-block:16px;border-block-end:1px solid var(--bt-line);font:14px/1.5 var(--bt-font);color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-work-control>*{min-width:0}.bt-work-control strong{font-weight:600}
 .bt-work-control p{margin:0;color:var(--bt-ink-2);font-size:13px;line-height:20px}
