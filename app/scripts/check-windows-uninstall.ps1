@@ -247,7 +247,20 @@ function Test-Step($step, $action, $check, $language, [switch]$VerifyLocations) 
         !$report.installation.executable -and !$report.installation.uninstaller -and !$report.installation.registrations
       } 300
     }
-    $fixtureArgs = '"{0}" {1} "{2}"' -f $fixtureScript, $check, $Fixture
+    $mode = $check
+    if ($action -eq 'updated') {
+      # quitAndInstall requests a second launch through the Windows shell.
+      # Close only that runner installation before selecting the offline profile.
+      $relaunched = @(Get-Process -Name 'DS SuperAgent' -ErrorAction SilentlyContinue | Where-Object Path -EQ $exe)
+      $report.relaunchedProcesses = $relaunched.Count
+      foreach ($process in $relaunched) {
+        if (!$process.HasExited) { $process.Kill() }
+        if (!$process.WaitForExit(15000)) { throw 'The updated app did not exit.' }
+      }
+      $report.desktopPreferencesCreated = Test-Path -LiteralPath (Join-Path $env:APPDATA 'DS SuperAgent\Preferences')
+      $mode = 'activate'
+    }
+    $fixtureArgs = '"{0}" {1} "{2}"' -f $fixtureScript, $mode, $Fixture
     if ($VerifyLocations) {
       $report.fixtureExitCode = Invoke-Checked $exe "$fixtureArgs --check-locations" -RunAsNode
       $report.locations = if ($check -eq 'kept') { 'saved data and workspace resumed' } else { 'welcome shown and cancelled' }
