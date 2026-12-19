@@ -328,7 +328,11 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
         : h(EmptyState, { title: t('No backups yet.') })) : null,
     h(Card, { title: t('Diagnostics') },
       h('button', { type: 'button', className: 'bt-soft', onClick: downloadDiagnostics }, t('Download diagnostic summary')),
-      onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('feedback') }, t('Feedback')))) : null)
+      onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('feedback') }, t('Feedback'))),
+    !readOnly && diagnostics?.resetAvailable && typeof app?.resetApp === 'function' && h(Card, { title: t('Reset app') },
+      h('p', { className: 'bt-product-operations-note' }, t('Permanently delete local app data and restart setup. Your project files are kept.')),
+      h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: busy,
+        onClick: () => { void run(() => app.resetApp()) } }, t('Reset app and clear data')))) : null)
 }
 
 export const PRODUCT_OPERATIONS_CSS = `

@@ -34,6 +34,7 @@ if (process.isMainFrame && host !== undefined && location.origin === host) {
       restore: id => ipcRenderer.invoke('ds-superagent:backup-restore', id),
     },
     diagnostics: () => ipcRenderer.invoke('ds-superagent:diagnostics-read'),
+    resetApp: () => ipcRenderer.invoke('ds-superagent:reset-app'),
     notify: notice => ipcRenderer.invoke('ds-superagent:notify', notice),
     clearNotifications: notifications.clear,
     setBadge: count => ipcRenderer.send('ds-superagent:badge', count),

@@ -44,6 +44,10 @@ export function apply(context: Context) {
   }
 
   context.provide('superagentDesktopSessionGate', {
+    hasDesktopOwner() {
+      return sockets.size > 0 && desktopPeer?.principal.kind === 'owner'
+        && desktopPeer.interactions === 'answer' && !desktopPeer.signal.aborted
+    },
     bindDesktop(peer: PeerScope | undefined, proof: string) {
       if (!peer || peer === connection.browserPeer || peer.principal.kind !== 'owner'
         || peer.interactions !== 'answer' || peer.signal.aborted) return false

@@ -41,7 +41,8 @@ test('the existing operations page installs, backs up and restores without sendi
       install: async () => { backupCalls.push('install') } },
     backups: { list: async () => [backup], create: async () => { backupCalls.push('create') },
       restore: async id => { backupCalls.push(`restore:${id}`) } },
-    diagnostics: async () => ({ appVersion: '0.2.5', backupsAvailable: true, events: [] }),
+    diagnostics: async () => ({ appVersion: '0.2.5', backupsAvailable: true, resetAvailable: true, events: [] }),
+    resetApp: async (...args) => { backupCalls.push(['reset', ...args]) },
   }
   const call = async endpoint => {
     calls.push(endpoint)
@@ -50,8 +51,8 @@ test('the existing operations page installs, backs up and restores without sendi
     return usage
   }
   const root = createRoot(dom.window.document.querySelector('#root'))
-  const render = async section => React.act(async () => root.render(React.createElement(module.exports.ProductOperationsSettings, {
-    binding: { instanceId: 'local' }, call, app, section, onNavigate() {},
+  const render = async (section, overrides) => React.act(async () => root.render(React.createElement(module.exports.ProductOperationsSettings, {
+    binding: { instanceId: 'local' }, call, app, section, onNavigate() {}, ...overrides,
   })))
   try {
     await render()
@@ -146,6 +147,15 @@ test('the existing operations page installs, backs up and restores without sendi
     assert.doesNotMatch(dom.window.document.body.textContent, /Token usage by role/u)
     assert.ok(button('Create backup'))
     assert.ok(button('Download diagnostic summary'))
+    const resetApp = 'Reset app and clear data'
+    assert.match(button(resetApp).className, /bt-danger/u)
+    assert.equal([...document.querySelectorAll('button')].at(-1), button(resetApp))
+    await React.act(async () => button(resetApp).click())
+    assert.deepEqual(backupCalls.at(-1), ['reset'])
+    await render('status', { readOnly: true })
+    assert.equal(button(resetApp), undefined)
+    await render('status', { app: null })
+    assert.equal(button(resetApp), undefined)
   } finally {
     await React.act(async () => root.unmount())
     dom.window.close()

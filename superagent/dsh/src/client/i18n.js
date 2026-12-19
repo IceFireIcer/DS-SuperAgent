@@ -605,6 +605,8 @@ const ZH = {
   'Update installation failed': '更新安装失败', 'Update download failed': '更新下载失败',
   Backups: '备份', 'Business state and DSH Sessions are backed up separately. Restores refuse changed authority or unresolved external effects.': '业务状态与 DSH Sessions 分开备份；授权事实变化或外部副作用未对账时拒绝恢复。',
   'Create backup': '创建备份', 'Restore': '恢复', 'Restore this backup': '恢复此备份',
+  'Reset app': '重置应用', 'Reset app and clear data': '重置应用并清除数据',
+  'Permanently delete local app data and restart setup. Your project files are kept.': '永久删除本机应用数据并重新初始化。项目文件将保留。',
   'Unresolved external effects prevent restoring this backup.': '尚未对账的外部副作用阻止恢复此备份。',
   'Restore the business and Session snapshot from {time}? The Host will restart.': '恢复 {time} 的业务与 Session 快照？Host 将重新启动。',
   'Confirm restore': '确认恢复', 'Backups could not be listed.': '无法列出备份。', 'Diagnostics could not be loaded.': '无法读取诊断。',

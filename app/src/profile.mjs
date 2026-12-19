@@ -89,10 +89,7 @@ export function desktopEntryUrl(ctx) {
   throw new Error('The desktop profile did not provide an authenticated loopback entry URL.')
 }
 
-/** Product state stays separate from data created by previous product installs. */
-export function profileHome(dataDir) {
-  return join(dataDir, 'superagent')
-}
+export { profileHome } from './product.mjs'
 
 /** Check the configured provider without loading plugins or evaluating user expressions. */
 export function assertLocalBackupProfile(home) {

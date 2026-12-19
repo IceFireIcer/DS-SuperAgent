@@ -67,7 +67,8 @@ export class HostProcess {
     state.sent ??= []
     state.sent.push(message)
     if (message?.type === 'ds-superagent:workspace-read') this.receive({ type: 'ds-superagent:workspace-read-result',
-      id: message.id, path: state.workspace ?? this.#options.env.DS_SUPERAGENT_WORKSPACE })
+      id: message.id, path: state.workspace ?? this.#options.env.DS_SUPERAGENT_WORKSPACE,
+      roots: state.readOnly ? undefined : state.directories ?? [] })
   }
 
   stop({ forBackup = false } = {}) {

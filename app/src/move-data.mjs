@@ -35,12 +35,12 @@ export function moveProblem(places) {
   return undefined
 }
 
-function directoryIdentity(path) {
+export function directoryIdentity(path) {
   const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false })
   return entry?.isDirectory() && !entry.isSymbolicLink() ? `${entry.dev}:${entry.ino}` : null
 }
 
-function sameDirectory(path, identity) {
+export function sameDirectory(path, identity) {
   return identity !== null && real(path) === path && directoryIdentity(path) === identity
 }
 

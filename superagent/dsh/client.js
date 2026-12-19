@@ -1681,6 +1681,9 @@ var zh_tw_default = {
   "Couldn't start dictation": "無法開始聽寫",
   "Coverage": "覆蓋情況",
   "Create backup": "創建備份",
+  "Reset app": "重設應用程式",
+  "Reset app and clear data": "重設應用程式並清除資料",
+  "Permanently delete local app data and restart setup. Your project files are kept.": "永久刪除本機應用程式資料並重新初始化。專案檔案將保留。",
   "Create browser in {environment}": "在 {environment} 中創建瀏覽器",
   "Create browser resource": "創建瀏覽器資源",
   "Create preset": "創建預設",
@@ -6146,6 +6149,9 @@ var ZH = {
   "Create backup": "创建备份",
   "Restore": "恢复",
   "Restore this backup": "恢复此备份",
+  "Reset app": "重置应用",
+  "Reset app and clear data": "重置应用并清除数据",
+  "Permanently delete local app data and restart setup. Your project files are kept.": "永久删除本机应用数据并重新初始化。项目文件将保留。",
   "Unresolved external effects prevent restoring this backup.": "尚未对账的外部副作用阻止恢复此备份。",
   "Restore the business and Session snapshot from {time}? The Host will restart.": "恢复 {time} 的业务与 Session 快照？Host 将重新启动。",
   "Confirm restore": "确认恢复",
@@ -30324,7 +30330,7 @@ var entryLabels = {
   "remote-clients": ["Connect to Host"],
   connectors: ["Message channels"],
   "scheduled-tasks": ["Automation tasks"],
-  status: ["Advanced settings", "Open product status"],
+  status: ["Advanced settings", "Open product status", "Reset app and clear data"],
   feedback: ["Report a problem"]
 };
 var searchTerms = {
@@ -35975,6 +35981,19 @@ function ProductOperationsSettings({
         { title: t("Diagnostics") },
         (0, import_react80.createElement)("button", { type: "button", className: "bt-soft", onClick: downloadDiagnostics }, t("Download diagnostic summary")),
         onNavigate && (0, import_react80.createElement)("button", { type: "button", className: "bt-soft", onClick: () => onNavigate("feedback") }, t("Feedback"))
+      ),
+      !readOnly && diagnostics?.resetAvailable && typeof app?.resetApp === "function" && (0, import_react80.createElement)(
+        SectionCard,
+        { title: t("Reset app") },
+        (0, import_react80.createElement)("p", { className: "bt-product-operations-note" }, t("Permanently delete local app data and restart setup. Your project files are kept.")),
+        (0, import_react80.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-danger",
+          disabled: busy,
+          onClick: () => {
+            void run2(() => app.resetApp());
+          }
+        }, t("Reset app and clear data"))
       )
     ) : null
   );

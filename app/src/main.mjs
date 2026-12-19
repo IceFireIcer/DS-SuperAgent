@@ -28,12 +28,13 @@ import { conversationDirectory } from './conversation-directory.mjs'
 import { canonicalExecPath } from './canonical-path.mjs'
 import { chooseLocations, localeText, placeProblem, programFolder, saveLocations, text } from './first-run.mjs'
 import { hostPort } from './host-port.mjs'
-import { assertHostLockFree, hostLockPath, releaseHostLock, writeHostLock } from './host-lock.mjs'
+import { assertHostLockFree, hostLockPath, readHostLock, releaseHostLock, writeHostLock } from './host-lock.mjs'
 import { HostProcess } from './host-process.mjs'
 import { copyData, moveProblem } from './move-data.mjs'
 import { createNativeNotifications } from './native-notifications.mjs'
 import { pickDirectory, readImportFile } from './native-place.mjs'
 import { ARTIFACT_PREFIX, PRODUCT_NAME, configureIdentity, formerDataFolders } from './product.mjs'
+import { finishProductReset, inspectProductReset, queueProductReset } from './product-reset.mjs'
 import { SUPERAGENT_PROFILE, assertLocalBackupProfile, profileHome } from './profile.mjs'
 import { RemoteProductClient } from './remote-product-client.mjs'
 import { createDesktopClassicAgent } from './classic-agent.mjs'
@@ -64,6 +65,7 @@ const IPC = {
   appUpdateChanged: 'ds-superagent:app-update-changed',
   backupList: 'ds-superagent:backup-list', backupCreate: 'ds-superagent:backup-create',
   backupRestore: 'ds-superagent:backup-restore', diagnosticsRead: 'ds-superagent:diagnostics-read',
+  resetApp: 'ds-superagent:reset-app',
   notify: 'ds-superagent:notify', notificationClear: 'ds-superagent:notification-clear', setBadge: 'ds-superagent:badge',
   notificationTake: 'ds-superagent:notification-take', notificationOpen: 'ds-superagent:notification-open',
   productConnect: 'ds-superagent:client-connect', productDisconnect: 'ds-superagent:client-disconnect',
@@ -94,6 +96,22 @@ let identityError
 try { configureIdentity(app) }
 catch (error) { identityError = error }
 
+function resetLocations(roots = []) {
+  return { desktop: app.getPath('userData'), fixedDir: process.env.DS_SUPERAGENT_HOME,
+    protectedPaths: [...userDshHomes(), ...formerDataFolders(app), ...roots,
+      ...(app.isPackaged ? [programFolder()] : []), ...(process.env.DS_SUPERAGENT_WORKSPACE ? [process.env.DS_SUPERAGENT_WORKSPACE] : [])] }
+}
+
+// Own the desktop before touching a pending reset. Chromium and BotViews must both
+// start from clean storage, without importing state from the previous launch.
+const canonical = app.isPackaged ? canonicalExecPath(process.execPath) : undefined
+const primary = !identityError && canonical === undefined && app.requestSingleInstanceLock()
+let resetFailure
+if (primary) {
+  try { finishProductReset(resetLocations()) }
+  catch (error) { resetFailure = error }
+}
+
 let mainWindow
 const loadedWindows = new WeakSet()
 let host
@@ -114,6 +132,7 @@ let failed = false
 const HOST_STATE = { starting: 'starting', running: 'running', stopped: 'stopped', failed: 'failed' }
 let hostState = HOST_STATE.starting
 let productConnectionRevision = 0
+let connecting = 0
 // A Host that failed while the computer slept is replaced when it wakes, not before.
 let suspended = false
 let deferredFailure
@@ -147,7 +166,7 @@ const copyAbort = new AbortController()
 const browserGuests = new BotBrowserGuests({ session, origin: () => origin, devTools: !app.isPackaged })
 const botViews = new BotViews({
   window: () => mainWindow, WebContentsView, guests: browserGuests, origin: () => origin, devTools: !app.isPackaged,
-  statePath: join(app.getPath('userData'), 'bot-views.json'),
+  statePath: primary && !resetFailure ? join(app.getPath('userData'), 'bot-views.json') : undefined,
   onChange: state => mainWindow?.webContents.send(IPC.browserViewChanged, state),
 })
 const cookieImports = new CookieImports()
@@ -232,15 +251,23 @@ app.once('will-quit', () => { startupScreen.close(); clearComputer(true); notifi
 // A packaged app started through an 8.3 short path or a junction restarts once on the
 // canonical path: the lock below and every path the Host sees then agree with the long
 // form, and the profile patch layer stops mixing the two.
-const canonical = app.isPackaged ? canonicalExecPath(process.execPath) : undefined
 if (identityError !== undefined) {
   dialog.showErrorBox(PRODUCT_NAME, identityError.message)
   app.exit(1)
 } else if (canonical !== undefined) {
   app.relaunch({ execPath: canonical, args: process.argv.slice(1) })
   app.exit(0)
-} else if (!app.requestSingleInstanceLock()) {
+} else if (!primary) {
   app.exit(0)
+} else if (resetFailure) {
+  app.whenReady().then(async () => {
+    const t = text()
+    const detail = resetFailure.remaining ?? app.getPath('userData')
+    const { response } = await dialog.showMessageBox({ type: 'error', title: PRODUCT_NAME, message: t.resetPending,
+      detail, buttons: [t.tryAgain, t.quit], defaultId: 0, cancelId: 1, noLink: true })
+    if (response === 0) app.relaunch()
+    app.quit()
+  })
 } else {
   app.on('second-instance', () => { shell.open() })
   nativeUpdater?.on('before-quit-for-update', () => { updateLaunchPending = updates?.state().phase === 'installing' })
@@ -311,18 +338,19 @@ function unlockProductData() {
   hostLockPid = undefined
 }
 
-function stopHost({ forBackup = false, holdLock = forBackup } = {}) {
+function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Boolean(verifyReset) } = {}) {
   stopping = true
   clearComputer(true)
   const confirmedExit = () => {
     stopped = true
     hostState = HOST_STATE.stopped
     if (holdLock) {
+      verifyReset?.()
       writeHostLock(hostLock, { pid: process.pid, port: hostPortNumber })
       hostLockPid = process.pid
     } else unlockProductData()
   }
-  hostStop ??= Promise.resolve().then(() => host?.stop({ forBackup })).then(checkpoint => {
+  hostStop ??= Promise.resolve().then(() => host?.stop({ forBackup, forReset: Boolean(verifyReset) })).then(checkpoint => {
     confirmedExit()
     return checkpoint
   }, (error) => {
@@ -504,7 +532,7 @@ function workspaceProblem(path) {
     ? placeProblem(t, path) : placeProblem(t, places.dataDir, path)
 }
 
-function readWorkspace() {
+function readWorkspace({ forReset = false } = {}) {
   const instance = host
   if (!instance || hostState !== HOST_STATE.running) return Promise.resolve(null)
   const id = randomUUID()
@@ -513,10 +541,11 @@ function readWorkspace() {
     const timer = setTimeout(() => finish(null), 2000)
     const unlisten = instance.onMessage(message => {
       if (message?.type === 'ds-superagent:workspace-read-result' && message.id === id) {
-        finish(typeof message.path === 'string' && isAbsolute(message.path) ? message.path : null)
+        if (forReset) finish(Array.isArray(message.roots) ? message.roots : null)
+        else finish(typeof message.path === 'string' && isAbsolute(message.path) ? message.path : null)
       }
     })
-    try { instance.send({ type: 'ds-superagent:workspace-read', id }) }
+    try { instance.send({ type: 'ds-superagent:workspace-read', id, forReset }) }
     catch { finish(null) }
   })
 }
@@ -676,16 +705,18 @@ async function start() {
   ipcMain.handle(IPC.classicAgent, (event, endpoint, payload) => { assertWindow(event); return classicAgent.call(event.sender, endpoint, payload) })
   ipcMain.handle(IPC.productConnect, (event, connection) => {
     assertWindow(event)
+    if (stopping) throw new Error(text().resetAccess)
     productConnectionRevision++
     clearComputer(true)
     classicAgent.revoke()
     const previous = remoteProduct.status()
+    connecting++
     return remoteProduct.connect(connection).then(result => {
       if (previous.address !== result.address || previous.instanceId !== result.instanceId || previous.client?.id !== result.client.id) {
         clearHostNotifications()
       }
       return result
-    })
+    }).finally(() => { connecting-- })
   })
   ipcMain.handle(IPC.productDisconnect, (event) => {
     assertWindow(event)
@@ -810,10 +841,12 @@ async function start() {
     assertWindow(event)
     return maintainProduct('restore', options => restoreProductBackup({ ...options, backupId }))
   })
+  ipcMain.handle(IPC.resetApp, resetApp)
   ipcMain.handle(IPC.diagnosticsRead, async event => {
     assertWindow(event)
     return { product: PRODUCT_NAME, appVersion: app.getVersion(), dshVersion, platform: process.platform, arch: process.arch,
-      hostState, backupsAvailable: !managed(), events: (await operationsLog.read()).slice(-50).reverse() }
+      hostState, backupsAvailable: !managed(), resetAvailable: !remoteProduct.status().connected && !managed(),
+      events: (await operationsLog.read()).slice(-50).reverse() }
   })
   ipcMain.handle(IPC.notify, (event, notice) => { assertWindow(event); notifications.show(notice) })
   ipcMain.handle(IPC.notificationClear, event => { assertWindow(event); notifications.clear() })
@@ -828,7 +861,7 @@ async function start() {
   })
   // The product keeps the workspace; the app remembers it for path and data-move checks.
   ipcMain.on(IPC.teamWorkspace, (event, path) => {
-    if (fixed || !fromWindow(event) || remoteProduct.status().connected || typeof path !== 'string' || !isAbsolute(path)) return
+    if (fixed || stopping || !fromWindow(event) || remoteProduct.status().connected || typeof path !== 'string' || !isAbsolute(path)) return
     try {
       const workspace = real(path)
       if (workspaceProblem(workspace)) return
@@ -1073,6 +1106,68 @@ async function restartAfterMaintenance() {
   await relaunchHost()
 }
 
+async function resetApp(event, ...args) {
+  assertLocalWindow(event)
+  if (args.length || managed()) throw new Error(text().resetAccess)
+  if (busyWithData() || directoryDialog || updates?.state().phase === 'installing') {
+    throw new Error('The product is busy or its data is unavailable for maintenance.')
+  }
+  maintenance = confirmReset(event).finally(() => { maintenance = undefined })
+  const queued = await maintenance
+  if (queued) app.relaunch()
+  if (stopping) app.quit()
+  return queued
+}
+
+async function confirmReset(event) {
+  const t = text()
+  const revision = productConnectionRevision
+  const instance = host
+  const authorized = () => fromWindow(event) && windowShown() && !remoteProduct.status().connected && !connecting
+    && revision === productConnectionRevision && !stopping && !suspended && !shell.isQuitting()
+    && host === instance && hostState === HOST_STATE.running && instance?.isRunning()
+  const warn = async message => {
+    await dialog.showMessageBox({ type: 'warning', title: PRODUCT_NAME, message, buttons: ['OK'] })
+    return false
+  }
+  const current = async () => {
+    if (!authorized()) return null
+    const roots = await readWorkspace({ forReset: true })
+    if (!roots || !authorized()) return null
+    return { ...resetLocations(roots), dataDir: places.dataDir, port: hostPortNumber }
+  }
+  const options = await current()
+  if (!options) return warn(t.resetAccess)
+  let plan
+  try { plan = inspectProductReset(options) }
+  catch { return warn(t.resetLocation) }
+  const { response } = await dialog.showMessageBox(mainWindow, { type: 'warning', title: PRODUCT_NAME,
+    message: t.resetQuestion, detail: t.resetDetail(profileHome(plan.dataDir), plan.desktop),
+    buttons: [t.cancel, t.reset], defaultId: 0, cancelId: 0, noLink: true })
+  if (response !== 1) return false
+  const confirmed = await current()
+  if (!confirmed || !authorized()) return warn(t.resetAccess)
+  const verifyReset = () => {
+    inspectProductReset(confirmed, plan)
+    const lock = readHostLock(hostLock)
+    if (lock?.pid !== hostLockPid || lock?.port !== plan.port) throw new Error(t.resetStop)
+  }
+  try { verifyReset() }
+  catch { return warn(t.resetLocation) }
+  try {
+    await stopHost({ verifyReset })
+    queueProductReset(plan, confirmed)
+    return true
+  } catch {
+    // A replaced directory must not receive a new lock or a restarted Host.
+    try { verifyReset() }
+    catch { return warn(t.resetLocation) }
+    await warn(t.resetStop)
+    await restartAfterMaintenance()
+    return false
+  }
+}
+
 function maintainProduct(purpose, operation) {
   if (managed()) throw new Error('Use your PostgreSQL deployment backup procedure for this Host.')
   const running = hostState === HOST_STATE.running
@@ -1175,6 +1270,7 @@ function createWindow() {
   contents.once('destroyed', () => { if (mainWindow === win) notifications.clear() })
   contents.on('did-start-navigation', event => {
     if (mainWindow !== win || !event.isMainFrame || event.isSameDocument) return
+    productConnectionRevision++
     if (!trustedPage(event.url)) notifications.clear()
     classicAgent.revoke({ navigation: true })
   })

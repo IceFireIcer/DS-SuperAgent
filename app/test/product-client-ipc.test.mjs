@@ -37,6 +37,8 @@ test('the existing desktop window bridges one authenticated remote product witho
   const address = `http://127.0.0.1:${server.address().port}`
   const connected = await invoke('connect', { address, instanceId: 'personal', credential })
   assert.equal(connected.binding.mainId, 'main-one')
+  await assert.rejects(async () => state.ipc.get('ds-superagent:reset-app')(event), /local desktop Host/u)
+  assert.equal((await state.ipc.get('ds-superagent:diagnostics-read')(event)).resetAvailable, false)
   assert.equal(JSON.stringify(connected).includes(credential), false)
   assert.equal(JSON.stringify(await invoke('status')).includes(credential), false)
   assert.equal((await invoke('call', 'history', { instanceId: 'personal' })).mainId, 'main-one')
