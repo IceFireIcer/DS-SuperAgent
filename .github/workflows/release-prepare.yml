@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  issues: read
   pull-requests: write
 
 concurrency:
@@ -62,7 +63,7 @@ jobs:
             主版本|major) BUMP=major ;;
             *) echo "::error::未知的版本升级策略：$BUMP_INPUT"; exit 1 ;;
           esac
-          last_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          last_tag="$(node scripts/release-notes.mjs baseline)"
           node scripts/release-version.mjs --from "$last_tag" --bump "$BUMP" > release-decision.json
           cat release-decision.json
           release="$(node -p "require('./release-decision.json').release")"
@@ -91,34 +92,32 @@ jobs:
           git commit -m "chore(release): v$VERSION" -m "Prepare the release candidate for dev -> main validation."
           git push origin "$branch"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Open the release pull request
-        id: pr
+      - name: Prepare bilingual release notes
         if: steps.version.outputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           BASE_TAG: ${{ steps.version.outputs.base_tag }}
           CANDIDATE_SHA: ${{ steps.candidate.outputs.commit }}
+          RELEASE_NOTES_BASE_URL: ${{ vars.RELEASE_NOTES_BASE_URL }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
+          RELEASE_NOTES_API_KEY: ${{ secrets.RELEASE_NOTES_API_KEY }}
+        run: node scripts/release-notes.mjs prepare
+      - name: Open the release pull request
+        id: pr
+        if: steps.version.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           branch="release/v$VERSION"
-          if [ -n "$BASE_TAG" ]; then
-            range="$BASE_TAG..$CANDIDATE_SHA^"
-          else
-            range="$CANDIDATE_SHA^"
-          fi
           {
             echo "## Issue"
             echo
             echo "Release candidate v$VERSION."
             echo "<!-- release-prepare-run: $GITHUB_RUN_ID -->"
             echo
-            echo "## What changed / 改了什么"
-            echo
-            git log --format='- %s (%h)' --no-merges "$range"
-            echo
-            echo "## Changelog"
-            echo
-            echo "Release v$VERSION, prepared from ${BASE_TAG:-the initial release} through commit ${CANDIDATE_SHA:0:7}."
+            cat "$RUNNER_TEMP/release-notes.md"
             echo
             echo "## How I checked / 怎么验证的"
             echo

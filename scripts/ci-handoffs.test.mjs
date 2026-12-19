@@ -181,6 +181,14 @@ test('promotion requires a matching merged tree and complete reusable evidence',
     get: path => path.includes('/pulls/') ? pr : candidateMocks().get(path),
     find: async () => ({ run: validationRun, record: manifest(), artifacts: validationArtifacts(), candidate }) }
   assert.equal((await resolvePromotion(options)).validationRunId, 60)
+  const release = { ...pr, body: 'Reviewed PR text' }
+  for (const scheduled of [false, true]) {
+    const resolved = await resolvePromotion({ ...options, scheduled,
+      list: path => path.endsWith('/releases') ? [{ tag_name: 'v1.2.2' }] : [release],
+      get: path => path.includes('/pulls/') ? release : options.get(path) })
+    assert.equal(resolved.prBody, release.body)
+    assert.equal(resolved.previousTag, 'v1.2.2')
+  }
   await assert.rejects(resolvePromotion({ ...options, get: path => path.endsWith(pr.merge_commit_sha)
     ? { tree: { sha: 'f'.repeat(40) } } : options.get(path) }), /tree/u)
   await assert.rejects(resolvePromotion({ ...options, find: async () => undefined }), /No complete/u)
