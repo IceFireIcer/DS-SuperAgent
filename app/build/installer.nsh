@@ -66,7 +66,6 @@
   ${OrIf} $R1 == ${LANG_SIMPCHINESE}
     StrCpy $LANGUAGE $R1
   ${EndIf}
-  StrCpy $dsbResult "$(dsbKept)"
   ${IfNot} ${Silent}
   ${AndIfNot} ${isUpdated}
   ${AndIf} $installMode == "CurrentUser"
@@ -92,6 +91,8 @@
   UninstPage custom un.dsbConfirm un.dsbConfirmLeave
 
   Function un.dsbConfirm
+    ; NSIS applies the language selected in un.onInit after that function returns.
+    StrCpy $dsbResult "$(dsbKept)"
     !insertmacro MUI_HEADER_TEXT "$(dsbUnTitle)" "$(dsbUnIntro)"
     nsDialogs::Create 1018
     Pop $0

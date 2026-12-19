@@ -21,8 +21,14 @@ $program = Join-Path $env:LOCALAPPDATA 'Programs\DS SuperAgent'
 $exe = Join-Path $program 'DS SuperAgent.exe'
 $uninstaller = Join-Path $program 'Uninstall DS SuperAgent.exe'
 $wizardText = @{
-  1033 = @{ label = 'Delete local DS SuperAgent user data'; warning = 'cannot be undone'; finish = 'Finish|Close' }
-  2052 = @{ label = '删除 DS SuperAgent 的本机用户数据'; warning = '不可撤销'; finish = '完成|关闭' }
+  1033 = @{
+    label = 'Delete local DS SuperAgent user data'; warning = 'cannot be undone'; finish = 'Finish|Close'
+    keep = 'Local user data is kept for reinstallation.'; delete = 'Local user data has been cleared.'
+  }
+  2052 = @{
+    label = '删除 DS SuperAgent 的本机用户数据'; warning = '不可撤销'; finish = '完成|关闭'
+    keep = '已保留本机用户数据，重新安装后可继续使用。'; delete = '本机用户数据已清除。'
+  }
 }
 
 function Get-Installation {
@@ -222,6 +228,9 @@ function Invoke-Wizard($action, $language, $report) {
   } 300
   $report.exitCode = $owner.ExitCode
   if ($owner.ExitCode -ne 0 -and !($action -eq 'cancel' -and $owner.ExitCode -eq 1)) { throw 'Unexpected wizard exit code.' }
+  if ($action -ne 'cancel' -and $report.finishText -cnotcontains $text[$action]) {
+    throw "The $language completion page did not confirm the $action result."
+  }
 }
 
 function Test-Step($step, $action, $check, $language, [switch]$VerifyLocations) {
