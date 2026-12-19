@@ -8,6 +8,7 @@ import { commandTransaction } from '../dist/commands.js'
 import { commitProxy } from '../dev/postgres-commit-proxy.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { startPostgres } from './fixtures/postgres-harness.mjs'
 
 const postgres = await startPostgres()
@@ -115,7 +116,7 @@ test('PostgreSQL preserves Main identity, deduplicates messages and isolates ano
   assert.deepEqual((await engine.listTickets()).items, [])
 })
 
-test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verified local Outcome', { timeout: 60000 }, async t => {
+test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verified local Outcome', { timeout: integrationBudget(60_000) }, async t => {
   const { storage } = await newStorage()
   const root = join(directory, 'main-workspace')
   await mkdir(root, { recursive: true })
@@ -187,24 +188,32 @@ test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verifi
   }
   t.after(close)
 
-  async function waitForWork(ready) {
-    for (let attempt = 0; attempt < 500; attempt++) {
+  async function waitForWork(label, ready) {
+    const deadline = Date.now() + integrationBudget(20_000)
+    let state = 'waiting for the Instance lock'
+    while (Date.now() < deadline) {
       try {
-        const history = await engine.getMainConversation({ instanceId: 'postgres-work' })
-        if (ready(history.works)) return history
+        // A successful card can precede its Router delivery and Main update. Let both settle before restarting.
+        const { items } = await engine.effects.list()
+        if (items.length) {
+          state = items.map(effect => `${effect.payload.type} (${effect.state})`).join(', ')
+        } else {
+          const history = await engine.getMainConversation({ instanceId: 'postgres-work' })
+          if (ready(history.works)) return history
+          state = history.works.map(work => work.followUps?.at(-1)?.status ?? work.status).join(', ') || 'no work cards'
+        }
       } catch (error) {
-        // Reading cards competes with live Worker writes for the same Instance lock.
         if (error.code !== 'LOCK_TIMEOUT') throw error
       }
       await new Promise(resolve => setTimeout(resolve, 20))
     }
-    assert.fail('PostgreSQL did not persist the expected work state.')
+    assert.fail(`Timed out waiting for ${label} in PostgreSQL. Last state: ${state}.`)
   }
 
   await open()
   const command = { instanceId: 'postgres-work', commandId: 'postgres-delegate', text: 'Create two checked files independently.' }
   await engine.sendMainMessage(command)
-  const history = await waitForWork(works => works.length === 2 && works.every(work => work.status === 'success'))
+  const history = await waitForWork('both initial results', works => works.length === 2 && works.every(work => work.status === 'success'))
   assert.equal(history.works.length, 2)
   assert.equal(history.works.every(work => work.receipt.status === 'accepted'), true)
   assert.deepEqual(history.works.map(work => work.outcome.summary).sort(), ['Created postgres-alpha.txt.', 'Created postgres-beta.txt.'])
@@ -238,7 +247,7 @@ test('PostgreSQL persists a split Main WorkPlan, every Ticket receipt and verifi
   const alphaSession = (await engine.conversation(alpha.receipt.ticketId)).assignments[0].sessionId
   await engine.sendMainMessage({ instanceId: 'postgres-work', commandId: 'postgres-followup', text: 'Revise the PostgreSQL alpha result.' })
   assert.equal(followUpWorkItemId, alpha.brief.workItemId)
-  const followed = await waitForWork(works => {
+  const followed = await waitForWork('the persisted alpha follow-up', works => {
     const followUp = works.find(work => work.brief.workItemId === alpha.brief.workItemId)?.followUps?.at(-1)
     return followUp?.status === 'ready' && followUp.persisted
   })
