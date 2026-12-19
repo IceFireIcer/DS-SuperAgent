@@ -1195,7 +1195,7 @@ async function checkOperations(cdp, facts) {
     return result.result.value
   }
   const open = async (section, verify) => {
-    const selector = await openSettingsPart(evaluate, section, '.bt-product-operations')
+    const selector = await openSettingsPart(evaluate, section, '.bt-ps-content')
     const deadline = Date.now() + integrationBudget(15_000, 60_000)
     while (Date.now() < deadline) {
       const ready = await evaluate(`(() => {
@@ -1207,16 +1207,22 @@ async function checkOperations(cdp, facts) {
     }
     throw new Error(`Settings did not load the preserved data in the ${section} section.`)
   }
-  await open('status', `page => {
-    const events = page.querySelector('details');
-    if (events && !events.open) events.querySelector('summary')?.click();
-    return page.innerText.includes(${JSON.stringify(facts.version)}) && Boolean(events?.innerText.includes('HOST_READY'))
-      && /Download diagnostic summary|下载诊断摘要|下載診斷摘要/u.test(page.innerText);
+  await open('status', `page => page.innerText.includes(${JSON.stringify(facts.version)})
+    && [...page.querySelectorAll('button:enabled')].some(button =>
+      /^(Download diagnostic summary|下载诊断摘要|下載診斷摘要)$/u.test(button.innerText.trim()))`)
+  await open('feedback', `page => {
+    const preview = page.querySelector('details textarea[readonly]');
+    if (!preview?.value) return false;
+    const details = preview.closest('details');
+    if (!details.open) details.querySelector('summary')?.click();
+    if (!preview.getClientRects().length) return false;
+    const report = JSON.parse(preview.value);
+    return report.appVersion === ${JSON.stringify(facts.version)} && report.events?.some(event => event.code === 'HOST_READY');
   }`)
   await open('usage-overview', `page => [...page.querySelectorAll('.bt-ps-stat')].some(stat =>
     /^(Main|主角色)$/u.test(stat.querySelector('dt')?.textContent.trim())
       && stat.querySelector('dd')?.textContent.trim() === (${JSON.stringify(facts.mainTokens)}).toLocaleString())`)
-  console.log('check-packed: Windows Status and Usage show the preserved diagnostics and Main token count')
+  console.log('check-packed: Windows Status, Feedback and Usage show the installed version, diagnostics and Main token count')
 }
 
 async function checkColdUpgrade(before, env) {
