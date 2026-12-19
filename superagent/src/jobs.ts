@@ -381,6 +381,8 @@ export class Jobs {
   async markRemoteUnknown(tx: AsyncTx, request: { ticketId: string; jobId: string; remote: RemoteJobObservation; reason: string }) {
     const record = await tx.get<JobRecord>('job', jobKey(request.ticketId, request.jobId))
     if (!record || settledStates.includes(record.state)) return record
+    // A late foreground failure adds no proof and would invalidate the stop's in-flight device inspection.
+    if (record.state === 'unknown' && record.cancelReason === 'stop' && !request.remote.rangeSettled) return record
     const next: JobRecord = { ...record, state: 'unknown', finishedAt: this.now(),
       remote: { ...record.remote, ...request.remote, recoveredAt: this.now() }, reason: request.reason }
     await this.updateJob(tx, next)

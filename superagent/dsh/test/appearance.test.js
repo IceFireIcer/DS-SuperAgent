@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom'
 import { createElement, act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AppearanceSettings, installAppearance, normalizeAppearance, setAppearance } from '../src/client/appearance.js'
-import { ACCENT_INKS, INKS } from '../src/client/inks.js'
+import { ACCENT_INKS, INKS, luminance } from '../src/client/inks.js'
 import { CONVERSATION_CSS, SHELL_CSS } from '../src/client/styles.js'
 import { allThemes, themeCss } from '../src/client/themes.js'
 
@@ -41,6 +41,28 @@ test('every theme and preset declares both palettes on the document root', () =>
     }
   }
   assert.doesNotMatch(themeCss(themes.deepseek, '#fff;}'), /#fff;}/)
+})
+
+test('text, focus and necessary control edges stay legible on workbench surfaces', () => {
+  const accents = [undefined, ...ACCENT_INKS.map(id => INKS[id][0]), '#000000', '#ffffff', '#777777', '#ffff00']
+  for (const theme of Object.values(allThemes())) {
+    for (const accent of accents) {
+      for (const palette of themeCss(theme, accent).split('\n').slice(0, 2)) {
+        const colors = Object.fromEntries([...palette.matchAll(/--bt-([a-z0-9-]+):(#[a-f0-9]{6})/giu)].map(([, name, hex]) => [name, hex]))
+        const check = (ink, surface, minimum) => {
+          const values = [ink, surface].map(name => luminance(colors[name]) + 0.05)
+          assert.ok(Math.max(...values) / Math.min(...values) >= minimum,
+            [theme.label, accent, ink, colors[ink], surface, colors[surface]].join(' '))
+        }
+        for (const surface of ['main', 'sidebar', 'card', 'active']) {
+          for (const text of ['ink', 'ink-2', 'ink-3', 'accent-text', 'warn', 'danger', 'green']) check(text, surface, 4.5)
+          for (const boundary of ['focus', 'control-edge']) check(boundary, surface, 3)
+        }
+        check('accent-ink', 'accent', 4.5)
+        check('user-ink', 'user', 4.5)
+      }
+    }
+  }
 })
 
 test('the shared component styles consume font, radius and color tokens', () => {
@@ -92,17 +114,37 @@ test('the settings selectors write through the DSH theme service and follow its 
     setTheme: preference => publish({ preference }),
     setFontSize: (role, size) => publish({ fontSizes: { ...snapshot.fontSizes, [role]: size } }),
   }
+  const localeListeners = new Set()
+  const locale = {
+    getLocale: () => ({ active: locale.active, locales: [{ id: 'en', label: 'English' }, { id: 'zh-TW', label: '繁體中文' }] }),
+    active: 'en',
+    setLocale(id) {
+      locale.active = id
+      for (const listener of localeListeners) listener()
+    },
+  }
   const ctx = {
-    get: (id) => { assert.equal(id, 'theme'); return service },
+    get: id => ({ theme: service, locale })[id],
     on: (event, listener) => {
-      assert.equal(event, 'theme/change')
-      listeners.add(listener)
-      return () => listeners.delete(listener)
+      assert.ok(['theme/change', 'locale/change'].includes(event))
+      const subscribers = event === 'locale/change' ? localeListeners : listeners
+      subscribers.add(listener)
+      return () => subscribers.delete(listener)
     },
   }
   try {
     await act(() => root.render(createElement(AppearanceSettings, { ctx })))
     const { document } = window
+    const language = document.querySelector('select[aria-label="Language"]')
+    assert.deepEqual([...language.options].map(option => option.text), ['English', '繁體中文'])
+    await act(() => {
+      language.value = 'zh-TW'
+      language.dispatchEvent(new window.Event('change', { bubbles: true }))
+    })
+    assert.equal(locale.active, 'zh-TW')
+    assert.equal(language.value, 'zh-TW')
+    await act(() => locale.setLocale('en'))
+    assert.equal(language.value, 'en')
     const modeButton = label => [...document.querySelectorAll('button')].find(button => button.textContent === label)
     assert.equal(modeButton('Follow system').getAttribute('aria-pressed'), 'true')
     await act(() => modeButton('Dark mode').click())
@@ -115,8 +157,19 @@ test('the settings selectors write through the DSH theme service and follow its 
     await act(() => service.setFontSize('text', 18))
     assert.equal(range.value, '18')
     assert.equal(range.getAttribute('aria-valuetext'), '18px')
+    const [notifications, results] = document.querySelectorAll('input[role=switch]')
+    assert.equal(notifications.checked, true)
+    assert.equal(results.checked, false)
+    await act(() => results.click())
+    await act(() => notifications.click())
+    assert.equal(results.disabled, true)
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('ds-superagent:notify')), { enabled: false, importantResults: true })
+    await act(() => notifications.click())
+    assert.equal(results.checked, true)
+    assert.equal(results.disabled, false)
   } finally {
     await act(() => root.unmount())
     assert.equal(listeners.size, 0)
+    assert.equal(localeListeners.size, 0)
   }
 })

@@ -6,17 +6,17 @@ import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 import { openSettingsPart } from './packed-settings.mjs'
 
 const themes = {
-  deepseek: { light: '#fcfcfc', dark: '#141414' },
+  deepseek: { light: '#fafbfd', dark: '#181b21' },
   mono: { light: '#ffffff', dark: '#0f0f0f' },
   paper: { light: '#faf9f5', dark: '#1f1e1b' },
   moonlight: { light: '#f7f9fc', dark: '#0b1020' },
 }
 
-const settings = 'button.bt-main-settings'
+const settings = '[data-superagent-settings-trigger]:not([inert] *)'
 const dialog = '.bt-superagent-settings'
-const folder = '.bt-main-composer .bt-folder-trigger'
-const account = '.bt-product-side .bt-account[aria-haspopup="menu"]'
-const accountConnectors = '.bt-leftcol-foot button.bt-account:not([aria-haspopup])'
+const folder = '.bt-main-composer .bt-location'
+const account = settings
+const accountConnectors = '.bt-product-footer button:not([data-superagent-settings-trigger])'
 const activeMenu = '.bt-menu[role="menu"]:not([data-leaving])'
 const choice = `${activeMenu} :is([role="menuitem"],[role="menuitemradio"])`
 const voiceStart = '.bt-main-voice-toggle:enabled'
@@ -57,7 +57,7 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
   const settle = async () => {
     await evaluate(`Promise.all(Array.from(document.querySelectorAll('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page'))
       .flatMap(node => Array.from(node.getAnimations()))
-      .filter(animation => /^bt-page-/.test(animation.animationName))
+      .filter(animation => animation.animationName === 'bt-settings-enter')
       .map(animation => animation.finished.catch(() => undefined)))`)
     await sleep(200)
   }
@@ -104,21 +104,18 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
   }
   const chatTab = await clickTab([/^(Chat|Conversation|对话|對話|聊天)$/iu])
   if (chatTab) await sleep(100)
-  const boardButton = await evaluate(`Array.from(document.querySelectorAll('.bt-main-header button')).find(button =>
-    button.getClientRects().length && /^(Work|工作)$/iu.test(button.textContent.trim()))?.textContent.trim() ?? null`)
-  if (boardButton) {
-    await evaluate(`Array.from(document.querySelectorAll('.bt-main-header button')).find(button =>
-      button.getClientRects().length && button.textContent.trim() === ${JSON.stringify(boardButton)})?.click()`)
-    await wait(`Boolean(document.querySelector('.bt-work-board'))`, 'the full Work board')
-    await captureNext('work-board', 'Work board')
-    const returnButton = await evaluate(`Array.from(document.querySelectorAll('.bt-main-header button')).find(button =>
-      button.getClientRects().length && /^(Main|主对话|主對話)$/iu.test(button.textContent.trim()))?.textContent.trim() ?? null`)
-    if (returnButton) {
-      await evaluate(`Array.from(document.querySelectorAll('.bt-main-header button')).find(button =>
-        button.getClientRects().length && button.textContent.trim() === ${JSON.stringify(returnButton)})?.click()`)
-      await wait(`Boolean(document.querySelector('.bt-main-conversation'))`, 'Main chat after Work')
-    }
-  }
+  await evaluate("document.querySelector('.bt-pages [data-page=work]').click()")
+  await wait("Boolean(document.querySelector('.bt-work-board')) && !document.querySelector('#main-message')", 'the full Work board')
+  await captureNext('work-board', 'Work board')
+  mainViews.push({ label: 'Work', view: 'work', selected: true })
+  await evaluate("document.querySelector('.bt-pages [aria-haspopup=menu]').click()")
+  await wait("Boolean(document.querySelector('.bt-pages-menu [role=menuitem]'))", 'the additional pages')
+  await evaluate("document.querySelector('.bt-pages-menu [role=menuitem]').click()")
+  await wait("Boolean(document.querySelector('.bt-observation'))", 'Activity')
+  await captureNext('main-activity', 'Activity')
+  mainViews.push({ label: 'Activity', view: 'activity', selected: true })
+  await evaluate("document.querySelector('.bt-pages [data-page=main]').click()")
+  await wait("Boolean(document.querySelector('#main-message'))", 'Main chat after Work')
 
   await evaluate(`Array.from(document.querySelectorAll('${settings}:enabled')).find(button => button.getClientRects().length)?.click()`)
   await wait(`Boolean(document.querySelector(${JSON.stringify(dialog)}))`, 'the settings dialog')
@@ -248,35 +245,35 @@ export async function checkPackedVisuals(cdp, output) {
       await wait(`!${query(voiceStage)} && ${active(voiceStart)}`, 'focus to return to the Main voice button')
     } finally { await evaluate('window.__packedRestoreMicrophone()') }
   }
+  const showSidebar = async () => {
+    if (await evaluate(`Boolean(${query(settings)})`)) return
+    await click('button[data-sidebar-toggle], [data-slot="shell.leading"] button')
+    await wait(`Boolean(${query(settings)})`, 'the settings launcher in the sidebar')
+  }
   const checkRoles = async name => {
-    const statuses = '.bt-work-members [data-role-status]'
-    await wait(`(() => {
-      const labels = Array.from(document.querySelectorAll(${JSON.stringify(statuses)}), node => node.textContent.trim())
-      return labels.length >= 2 && labels.slice(0, 2).every(label => /^(Ready|就绪)$/u.test(label))
-    })()`, 'Main and Router to be ready')
-    await layout('.bt-work-members')
+    await showSidebar()
+    await layout('.bt-sidebar-roles [data-role-card=main]')
+    await layout(settings)
+    await layout(accountConnectors)
+    assert.equal(await evaluate("document.querySelectorAll('.bt-work-members').length"), 0)
     await screenshot(`${name}-roles`)
   }
-  const openConversationTab = label => evaluate(`(() => {
-    const tab = [...document.querySelectorAll('[role="tab"]')].find(node => node.getClientRects().length && ${label}.test(node.textContent.trim()));
-    if (!tab) return false;
-    tab.click();
-    return true;
-  })()`)
   const checkEmptyWork = async name => {
-    assert.equal(await openConversationTab('/^(Work|工作)$/u'), true, 'the Work view is reachable from Main')
-    await wait(`Boolean(${query('.bt-work-board .bt-work-group .bt-empty')}?.textContent.trim())`, 'the empty Work view')
-    const filter = '.bt-work-board .bt-work-filter'
-    await evaluate(`${query(filter)}?.scrollIntoView({ block: 'start', behavior: 'instant' })`)
-    await focus(`${filter} select`)
+    await click('.bt-pages [data-page=work]')
+    const empty = '.bt-work-board .bt-work-empty'
+    await wait(`Boolean(${query(empty)}?.textContent.trim())`, 'the empty Work view')
+    assert.equal(await evaluate("document.querySelectorAll('#main-message,.bt-work-group').length"), 0)
+    const filter = '.bt-work-filter'
+    await focus(filter)
     await layout(filter)
-    await layout('.bt-work-board .bt-work-group .bt-empty')
+    await layout(empty)
     await screenshot(`${name}-work`)
-    assert.equal(await openConversationTab('/^(Chat|Conversation|对话)$/u'), true, 'the conversation tab returns to Main')
+    await click('.bt-pages [data-page=main]')
     await wait(`Boolean(${query('#main-message')})`, 'the Main input after closing Work')
   }
 
-  const openAppearance = () => openSettingsPart(evaluate, 'appearance', '.bt-appearance select')
+  const themePicker = '.bt-appearance select:has(option[value="deepseek"])'
+  const openAppearance = () => openSettingsPart(evaluate, 'appearance', themePicker)
 
   const checkSettingsMotion = async reducedMotion => {
     await focus(settings)
@@ -289,7 +286,7 @@ export async function checkPackedVisuals(cdp, output) {
       assert.ok(box.width > 0 && box.height > 0, `${label} settings pane has no visible box`)
       if (reducedMotion) assert.equal(animation, null, `${label} must not slide with reduced motion`)
       else {
-        assert.ok(animation?.startsWith('bt-page-'), `${label} has no settings page animation`)
+        assert.equal(animation, 'bt-settings-enter', `${label} has no settings page animation`)
         assert.equal(active, true, `${label} page animation was not playing after navigation`)
         assert.ok(delta >= 2, `${label} did not visibly move during natural playback (${JSON.stringify({ animation, delta, box })})`)
       }
@@ -303,14 +300,15 @@ export async function checkPackedVisuals(cdp, output) {
   const cases = []
   const settingsMotion = {}
   try {
-    for (const width of [580, 1120]) {
+    for (const width of [1000, 1120]) {
       await cdp.call('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: false })
       for (const [theme, modes] of Object.entries(themes)) {
         for (const [mode, background] of Object.entries(modes)) {
           const reducedMotion = mode === 'dark'
-          const trigger = width < 640 || theme === 'deepseek' || theme === 'paper' ? folder : account
+          const trigger = theme === 'deepseek' || theme === 'paper' ? folder : account
           const features = [{ name: 'prefers-reduced-motion', value: reducedMotion ? 'reduce' : 'no-preference' }]
           await cdp.call('Emulation.setEmulatedMedia', { features })
+          await showSidebar()
           if (theme === 'deepseek') {
             const results = await checkSettingsMotion(reducedMotion)
             settingsMotion[`${width}-${mode}`] = { count: results.length,
@@ -322,7 +320,7 @@ export async function checkPackedVisuals(cdp, output) {
           await openAppearance()
           await click(`${dialog} .bt-appearance [data-choice="${mode}"]`)
           await evaluate(`(() => {
-            const select = ${query(`${dialog} .bt-appearance select`)};
+            const select = ${query(themePicker)};
             select.value = ${JSON.stringify(theme)};
             select.dispatchEvent(new Event('change', { bubbles: true }));
           })()`)
@@ -332,8 +330,7 @@ export async function checkPackedVisuals(cdp, output) {
           await layout('#main-message')
 
           await focus(trigger)
-          if (trigger === folder) await key('ArrowDown', 40)
-          else await click(trigger)
+          await key('ArrowDown', 40)
           await wait(`Boolean(${query(activeMenu)})`, 'the menu to open')
           await key('Home', 36)
           await wait(active(choice), 'keyboard focus in the menu')
@@ -363,8 +360,8 @@ export async function checkPackedVisuals(cdp, output) {
           }
           if (theme === 'moonlight') {
             await checkRoles(name)
-            paths.push('Main and Router ready')
-            if (reducedMotion === (width < 640)) {
+            paths.push('Main role and fixed sidebar actions')
+            if (!reducedMotion) {
               await checkEmptyWork(name)
               paths.push('empty Work view')
             }
@@ -373,11 +370,13 @@ export async function checkPackedVisuals(cdp, output) {
         }
       }
     }
-    await click(account)
+    await focus(account)
+    await key('ArrowDown', 40)
     await wait(`Boolean(${query(activeMenu)})`, 'the account menu to reopen')
     await evaluate('document.body.click()')
     await wait(`!${query(activeMenu)} && ${active(account)}`, 'outside click and account focus restoration')
-    await click(account)
+    await focus(account)
+    await key('ArrowDown', 40)
     await wait(active(choice), 'keyboard focus in the reopened account menu')
     await key('Tab', 9)
     await wait(`!${query(activeMenu)} && ${active(accountConnectors)} && ${visibleFocus}`, 'Tab to leave Account for Connectors')
@@ -405,7 +404,6 @@ export async function checkPackedVisuals(cdp, output) {
 
 async function settingsMotionCases() {
   const dialog = document.querySelector('.bt-superagent-settings')
-  const scroll = dialog.querySelector('.bt-settings-scroll')
   const results = []
   // Observe the selection before the first paint so a delayed frame cannot
   // consume the entire animation before its starting position is measured.
@@ -425,10 +423,10 @@ async function settingsMotionCases() {
     const chooser = dialog.querySelector('.bt-settings-chooser[aria-expanded="false"]')
     if (chooser) await clickUntil(chooser, 'aria-expanded', 'true')
     await clickUntil(button, 'aria-current', 'page')
-    const pane = scroll.querySelector(':scope > .bt-set-part, :scope > .bt-ov-page')
+    const pane = dialog.querySelector('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page')
     if (!pane) throw new Error(`${text} did not select a settings content pane`)
     const box = pane.getBoundingClientRect()
-    const movement = pane.getAnimations().find(animation => /^bt-page-(up|in|out)$/.test(animation.animationName))
+    const movement = pane.getAnimations().find(animation => animation.animationName === 'bt-settings-enter')
     const startTime = movement?.currentTime
     // On a busy runner the next frame may arrive after the whole animation.
     if (movement) await movement.finished

@@ -199,6 +199,9 @@ test('paired targets and authorized threads keep stable identities across restar
   const resolve = (extra = {}) => transaction(tx => service.resolveIn(tx, { ...selection, ...extra }))
   const snapshot = await resolve()
   const check = () => transaction(tx => service.assertCurrentIn(tx, snapshot))
+  const direct = pairedAt => transaction(tx => service.assertPairingIn(tx, remote.config.id, pairedAt))
+  await direct(10)
+  await assert.rejects(storage.transaction('other', tx => service.assertPairingIn(tx, remote.config.id, 10)), { code: 'SOURCE_NOT_AUTHORIZED' })
   assert.equal(snapshot.target, 'remote-only')
   assert.equal(snapshot.directory, remote.config.root)
   assert.equal(snapshot.environment.deviceIncarnation, 'first')
@@ -220,9 +223,12 @@ test('paired targets and authorized threads keep stable identities across restar
   await assert.rejects(check(), { code: 'ENVIRONMENT_DENIED' })
   remote.config.permissions = ['read', 'write']
   await transaction(tx => tx.remove('product-remote-environment', remote.config.id))
+  await assert.rejects(direct(10), { code: 'ENVIRONMENT_DENIED' })
   assert.equal((await call('workspace-list')).targets[0].status, 'unavailable')
   await assert.rejects(check(), { code: 'ENVIRONMENT_DENIED' })
   await transaction(tx => tx.insert('product-remote-environment', remote.config.id, { ...pairing, pairedAt: 20 }))
+  await assert.rejects(direct(10), { code: 'ENVIRONMENT_CHANGED' })
+  await direct(20)
   const renamed = await call('workspace-project-save', { ...create, projectId: project.id, commandId: 'rename',
     expectedRevision: project.revision, name: 'Renamed', sources: [] })
   assert.deepEqual(renamed.remoteLinks, project.remoteLinks)

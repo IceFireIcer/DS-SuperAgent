@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import * as core from '../dist/index.js'
 import { operationForQuestionIn } from '../dist/operation-receipts.js'
 import { SqliteStorage } from '../dist/storage.js'
-import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 const hasLinuxProcStat = process.platform === 'linux' && existsSync('/proc/self/stat')
 
@@ -519,7 +519,7 @@ test('a late remote start answer after a stop stays unknown and cannot clear the
       if (workerCalls++ === 0) return toolResponse('start_command', { name: 'hold' }, 'delayed-stop-start')
       return textResponse('The delayed device job returned late.')
     }
-    return toolResponse('assign_worker', {}, 'delayed-stop-assign')
+    return routerResponse(options)
   })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
@@ -530,11 +530,11 @@ test('a late remote start answer after a stop stays unknown and cannot clear the
     text: 'Start the delayed device job.', environmentId: 'remote-project' })
   await until(async () => (await engine.listJobs(receipt.ticketId)).some(job => job.state === 'starting'),
     'the pending remote start', 10000)
-  const stopping = engine.stopTicket({ commandId: 'stop-delayed-device', ticketId: receipt.ticketId,
+  const stopping = await engine.stopTicket({ commandId: 'stop-delayed-device', ticketId: receipt.ticketId,
     reason: 'Stop before the start response.' })
-  await sleep(50)
+  assert.equal(stopping.stop.state, 'stopping')
+  assert.equal(stopping.stop.pendingDeviceConfirmation, true)
   delayed.release()
-  await stopping
   for (let index = 0; index < 10; index++) await engine.effects.drain()
   await until(async () => (await engine.listJobs(receipt.ticketId))[0]?.state !== 'running',
     'the late remote start to remain cancelled', 10000)
@@ -607,8 +607,13 @@ test('an offline stop remains pending and is confirmed after a daemon restart pr
 test('a foreground remote command keeps a durable start intent that an offline stop can reconcile by original ID', { timeout: 40000 }, async context => {
   const device = await fixture(context)
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-remote-foreground-recovery-'))
+  const inspected = Promise.withResolvers()
+  const toolFinished = Promise.withResolvers()
+  const releaseWorker = Promise.withResolvers()
   let native, storage, sessions, engine
   context.after(async () => {
+    inspected.resolve()
+    releaseWorker.resolve()
     await engine?.shutdown()
     await engine?.effects.stop()
     await sessions?.close()
@@ -627,6 +632,34 @@ test('a foreground remote command keeps a durable start intent that an offline s
   })
   storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
   sessions = new core.NativeSessions(native, { router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  const run = sessions.run.bind(sessions)
+  sessions.run = async request => {
+    try { return await run(request) } finally {
+      if (request.role === 'worker') {
+        toolFinished.resolve()
+        await releaseWorker.promise
+      }
+    }
+  }
+  // Deliver the original tool failure between the device's inspection and the Host's commit.
+  const prepare = device.environment.prepare.bind(device.environment)
+  device.environment.prepare = async (...args) => {
+    const bound = await prepare(...args)
+    const invoke = bound.invoke.bind(bound)
+    bound.invoke = async (name, ...rest) => {
+      try { return await invoke(name, ...rest) } finally {
+        if (name === 'run_command') await inspected.promise
+      }
+    }
+    const inspectRange = bound.inspectRange.bind(bound)
+    bound.inspectRange = async jobId => {
+      const range = await inspectRange(jobId)
+      inspected.resolve()
+      await toolFinished.promise
+      return range
+    }
+    return bound
+  }
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     { retryDelayMs: 10, scanIntervalMs: 20 }, sessions, [device.environment], {}, { waitMs: 60000 })
   const receipt = await engine.submit({ commandId: 'foreground-recovery', eventId: 'foreground-recovery',
@@ -654,6 +687,16 @@ test('a foreground remote command keeps a durable start intent that an offline s
   }, 'the foreground device process to exit')
   await device.restart()
   conversation = await engine.reconcileStop({ commandId: 'foreground-reconcile', ticketId: receipt.ticketId })
-  assert.equal(conversation.stop.state, 'stopped')
-  assert.equal(conversation.jobs.find(job => job.command === 'foreground').state, 'cancelled')
+  assert.equal(conversation.jobs.find(job => job.id === intent.id).state, 'cancelled')
+  assert.equal(conversation.stop.pendingDeviceConfirmation, false)
+  assert.equal(conversation.stop.state, 'stopping')
+  assert.equal(conversation.stop.cancellationConfirmedAt, undefined)
+  releaseWorker.resolve()
+  await until(async () => {
+    conversation = await engine.conversation(receipt.ticketId)
+    return conversation.stop.state === 'stopped'
+  }, 'the original Worker to finish stopping after device confirmation')
+  assert.equal(typeof conversation.stop.cancellationConfirmedAt, 'number')
+  assert.equal(conversation.stop.pendingDeviceConfirmation, false)
+  assert.equal(conversation.jobs.find(job => job.id === intent.id).state, 'cancelled')
 })

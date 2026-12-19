@@ -6,7 +6,8 @@ import { existsSync } from 'node:fs'
 import { before, test } from 'node:test'
 import { hostLockPath } from '../src/host-lock.mjs'
 import { profileHome } from '../src/profile.mjs'
-import { app, powerMonitor, state } from './helpers/fake-electron.mjs'
+import { RemoteProductClient } from '../src/remote-product-client.mjs'
+import { app, powerMonitor, shell, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { startApp, trayOpen, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
@@ -20,6 +21,10 @@ before(async () => { ({ home, workspace } = await startApp()) })
 test('the app starts with a window and a tray', async () => {
   await waitFor(() => window() !== undefined && hostState.options !== undefined, 'prepare the window')
   await waitFor(() => state.tray !== undefined, 'build the tray')
+  const mainWindow = window()
+  assert.equal(mainWindow.options.width, 1320)
+  assert.equal(mainWindow.options.minWidth, 1000)
+  assert.ok(mainWindow.options.width >= mainWindow.options.minWidth)
   assert.equal(hostState.options.env.DSH_HOME, profileHome(home))
   assert.equal(hostState.options.env.DS_SUPERAGENT_WORKSPACE, workspace)
   assert.match(state.tray.tooltip, /^DS SuperAgent — /u, 'the tray says what the Host is doing')
@@ -34,8 +39,40 @@ test('the first window trades the launch URL for the Host\'s cookie', async () =
   assert.equal(state.cookies.length, 1, 'the Host left a cookie for its address')
 })
 
-test('a window that is gone for good is built anew and talks to the same Host', async () => {
+function pendingDirectoryOpen(t) {
+  const sender = window().webContents
+  const event = { sender, senderFrame: sender.mainFrame }
+  const invoke = state.ipc.get('ds-superagent:conversation-directory')
+  const target = { instanceId: 'personal', scope: 'owner', conversationId: 'main', mainId: 'one' }
+  const opened = []
+  shell.openPath = async path => { opened.push(path); return '' }
+  t.after(() => { delete shell.openPath })
+  const pending = invoke(event, target, true)
+  const request = hostState.sent.at(-1)
+  assert.equal(request.type, 'ds-superagent:conversation-directory')
+  return async () => {
+    hostState.emit({ type: 'ds-superagent:conversation-directory-result', id: request.id, path: workspace })
+    assert.equal(await pending, false)
+    assert.deepEqual(opened, [])
+  }
+}
+
+test('a pending directory lookup loses local access when the desktop connects to a remote Host', async t => {
+  const finish = pendingDirectoryOpen(t)
+  const sender = window().webContents
+  const event = { sender, senderFrame: sender.mainFrame }
+  const invoke = state.ipc.get('ds-superagent:conversation-directory')
+  const request = hostState.sent.at(-1)
+  t.mock.method(RemoteProductClient.prototype, 'status', () => ({ connected: true }))
+  await finish()
+  assert.throws(() => invoke(event, request.target, false), /local desktop Host only/u)
+  assert.throws(() => invoke(event, request.target, true), /local desktop Host only/u)
+  assert.equal(hostState.sent.at(-1), request)
+})
+
+test('a window that is gone for good is built anew and talks to the same Host', async t => {
   const first = window()
+  const finish = pendingDirectoryOpen(t)
   first.destroy()
   trayOpen().click()
   await waitFor(() => window() !== first, 'build a new window')
@@ -43,6 +80,7 @@ test('a window that is gone for good is built anew and talks to the same Host', 
   await waitFor(() => second.loaded.some(url => url.startsWith('http://127.0.0.1:')), 'reach the Host')
   assert.equal(second.loaded.filter(url => url.includes('token=')).length, 0, 'the token is not used again')
   assert.equal(hostState.starts, 1, 'no second Host was started')
+  await finish()
 })
 
 test('closing the window hides it; the app goes on', async () => {
@@ -88,10 +126,12 @@ test('a sleep pauses the status, and a wake reads the same Host again', async ()
   assert.equal(hostState.stops, 0, 'the Host was not stopped for the sleep')
 })
 
-test('a Host that dies during the sleep is replaced when the computer wakes', async () => {
+test('a Host that dies during the sleep is replaced when the computer wakes', async t => {
   const win = window()
+  const finish = pendingDirectoryOpen(t)
   powerMonitor.emit('suspend')
   hostState.die(new Error('the power was lost'))
+  await finish()
   await new Promise(resolve => { setTimeout(resolve, 20) })
   assert.equal(state.quits, 0, 'the app waits for the wake')
   assert.equal(state.dialogs.length, 0, 'no error box during the sleep')

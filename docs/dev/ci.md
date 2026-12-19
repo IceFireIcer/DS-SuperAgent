@@ -16,7 +16,25 @@ Daily CI does not build installers. The stable **Dev CI status** check waits for
 
 ## 2. Prepare and validate a release candidate
 
-Run **Prepare release PR** and select the source branch and version policy. The workflow uses the highest version among the published release, `main` and the prepared checkout. If `main` has already accepted `1.4.0` while the published release is `v1.3.6`, a patch produces `1.4.1`. Automatic sizing counts changes since `1.4.0` landed. The `release/v<version> -> main` PR still lists commits since the latest published release.
+Run **Prepare release PR** and select the source branch and version policy. The workflow uses the highest version among the published release, `main` and the prepared checkout. If `main` has already accepted `1.4.0` while the published release is `v1.3.6`, a patch produces `1.4.1`. Automatic sizing counts changes since `1.4.0` landed. Release notes cover changes since the last public stable release, `v1.3.6` in this example.
+
+### Configure bilingual release notes
+
+Set these values in **Settings → Secrets and variables → Actions**. When the new workflow is available only on `dev`, select `dev` under **Use workflow from** and choose the development branch as the source for the first run.
+
+| Type | Name | Value |
+| --- | --- | --- |
+| Variable | `RELEASE_NOTES_BASE_URL` | HTTPS base URL of the OpenAI-compatible API including any required version path. CI appends `/chat/completions`. |
+| Variable | `RELEASE_NOTES_MODEL` | Provider model ID |
+| Secret | `RELEASE_NOTES_API_KEY` | Dedicated API key for the release notes preparation step |
+
+CI compares the original release PR history with the candidate file changes to identify product commits. The model receives bounded commit summaries, filenames, linked PR Changelog entries and issue titles. Large releases are summarized in batches and consolidated. The Actions summary lists source commits per item. The PR includes a collapsed commit list.
+
+Before merging, review breaking changes, features, improvements and fixes under **Changelog**. Edit the Chinese and English bullets in place. Keep the `<!-- release-notes: … -->` and `<!-- /release-notes -->` lines, version heading and comparison link.
+
+Missing configuration, timeouts, quota limits and invalid responses trigger an automatic fallback to filtered commit titles and a comparison link. Titles may be English only. The Actions summary records the reason. A transient request failure gets one retry. Internal maintenance releases get a short bilingual message.
+
+### Validate the candidate
 
 **Release PR validation** and the preparation completion event both start **DS-SuperAgent release validation**. They share a concurrency group keyed by the preparation run ID. Validation checks the PR head, version and tree against the preparation artifact. It runs the full Server matrix, PTY lifecycle, desktop profile, mobile typecheck, Windows/macOS/Linux package checks and npm packaging. Each preparation attempt starts the full matrix automatically once. The queued trigger reuses complete results or links to the failed or cancelled run. Maintainers can retry the original run or dispatch validation manually.
 
@@ -29,6 +47,8 @@ For a non-release branch synchronization, run **Sync dev to main**. It only open
 The workflow itself performs no checks. `main` currently requires **Release validation record**, so a sync PR may need a maintainer's admin merge (the repository does not enforce rules for admins) unless the branch-protection policy is adjusted. It never creates a release.
 
 ## 4. Promote the validated release
+
+Manual and scheduled promotion read the same reviewed notes from the merged PR. Creating a draft checks the version, candidate SHA and previous stable tag and commit. Missing, malformed or stale notes trigger a fresh basic summary against the current baseline. Resuming the same candidate preserves the existing GitHub Release draft, including manual edits.
 
 **Release promotion** supports two entry points:
 

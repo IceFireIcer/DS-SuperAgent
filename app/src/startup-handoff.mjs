@@ -9,14 +9,18 @@ function inspectMain(focus) {
   const composer = find('.bt-main-composer[data-main-input-ready] #main-message')
   const questions = '.bt-q-dock, [data-main-question]'
   const question = find(`${questions}, .bt-native-main-actions[data-native-main-question]`)
+  const landing = find('[data-workbench-ready]')
   const modal = find('[aria-modal="true"], dialog[open]')
-  const input = composer && !composer.disabled ? composer : find(`:is(${questions}) :is(textarea, input, select, button):enabled`)
+  const input = composer && !composer.disabled ? composer
+    : find(`:is(${questions}) :is(textarea, input, select, button):enabled`)
+      ?? find('[data-workbench-ready] [data-collab-action]:enabled')
+      ?? find('[data-workbench-ready] :is(select, button):enabled')
   const neutralFocus = !document.activeElement || [document.body, document.documentElement].includes(document.activeElement)
   if (focus && input && !modal && neutralFocus) {
     input.focus({ preventScroll: true, focusVisible: true })
   }
   return {
-    ready: Boolean(composer || question),
+    ready: Boolean(composer || question || landing),
     reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches || document.body?.dataset.btMotion === 'quiet',
   }
 }
@@ -43,7 +47,7 @@ function awaitMainView(inspect, timeout) {
     }
     const observer = new MutationObserver(ready)
     observer.observe(document.body, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ['class', 'hidden', 'data-main-input-ready', 'data-main-question', 'data-native-main-question'] })
+      attributeFilter: ['class', 'hidden', 'data-main-input-ready', 'data-main-question', 'data-native-main-question', 'data-workbench-ready'] })
     const timer = setTimeout(finish, timeout)
     ready()
   })

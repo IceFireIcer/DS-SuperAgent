@@ -1,8 +1,9 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import { AutomationWorkLink } from './automation-work.js'
 
-function Operations({ data }) {
+function Operations({ data, onViewWork }) {
   const names = { job: t('Local command'), 'remote-job': t('Remote job'), browser: t('Browser'), mcp: t('MCP'),
     subagent: t('Subagent'), delivery: t('Delivery'), operation: t('Operation'), proactive: t('Proactive preparation') }
   const states = { starting: t('Starting'), running: t('Running'), pending: t('Pending'),
@@ -13,10 +14,12 @@ function Operations({ data }) {
   !data.inFlight.length && !data.truncated ? h(InlineNotice, { tone: 'neutral' }, t('No operations reported in flight.')) : null,
   data.inFlight.map(item => h(FieldRow, { key: JSON.stringify([item.kind, item.ticketId, item.id]),
     label: [names[item.kind], tickets.get(item.ticketId) ?? item.ticketId].filter(Boolean).join(' · '), hint: item.id,
-    control: h(StatusChip, { tone: item.state === 'running' ? 'neutral' : 'warn' }, states[item.state]) })))
+    control: h('div', { className: 'bt-ps-actions' },
+      h(StatusChip, { tone: item.state === 'running' ? 'neutral' : 'warn' }, states[item.state]),
+      h(AutomationWorkLink, { onViewWork, ticketId: item.ticketId })) })))
 }
 
-function PauseControls({ data, busy, change, refresh }) {
+function PauseControls({ data, busy, change, refresh, readOnly, onViewWork }) {
   const [scope, setScope] = useState('work')
   const [selected, setSelected] = useState('')
   const names = { work: t('Work'), project: t('Project'), background: t('Background automation'), all: t('All execution') }
@@ -39,11 +42,11 @@ function PauseControls({ data, busy, change, refresh }) {
   return h('div', { className: 'bt-ps-content' },
     h(SectionCard, { title: t('Execution pauses'),
       description: t('Pause blocks new work, follow-ups and schedules in this scope. Operations already started may continue. Stop generating ends only the current reply.') },
-    select(t('Pause scope'), scope, Object.entries(names), next => { setScope(next); setSelected('') }),
-    targets ? select(names[scope], targetId ?? '', [['', scope === 'work' ? t('Choose work') : t('Choose a project')],
+    !readOnly && select(t('Pause scope'), scope, Object.entries(names), next => { setScope(next); setSelected('') }),
+    !readOnly && targets ? select(names[scope], targetId ?? '', [['', scope === 'work' ? t('Choose work') : t('Choose a project')],
       ...Array.from(targets, ([id, text]) => [id, text === id ? text : `${text} · ${id}`])], setSelected) : null,
     h('div', { className: 'bt-ps-actions' },
-      h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: busy || !!current?.paused || !!targets && !targetId,
+      !readOnly && h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: busy || !!current?.paused || !!targets && !targetId,
         onClick: () => change({ scope, ...(targetId ? { targetId } : {}), paused: true, expectedRevision: current?.revision ?? 0 }) },
       current?.paused ? t('Paused') : t('Pause')),
       refresh),
@@ -52,7 +55,7 @@ function PauseControls({ data, busy, change, refresh }) {
       const text = label(layer)
       return h(FieldRow, { key: JSON.stringify([layer.scope, layer.targetId]), label: text,
         hint: [t('Paused'), layer.targetId, new Date(layer.updatedAt).toLocaleString(dateLocale())].filter(Boolean).join(' · '),
-        control: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
+        control: readOnly ? h(StatusChip, { tone: 'warn' }, t('Paused')) : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
           'aria-label': `${t('Resume')} · ${text}`, onClick: () => change({ scope: layer.scope,
             ...(layer.targetId ? { targetId: layer.targetId } : {}), paused: false, expectedRevision: layer.revision }) }, t('Resume')) })
     })),
@@ -65,15 +68,16 @@ function PauseControls({ data, busy, change, refresh }) {
       if (item.manualStop && !item.manualStop.cancellationConfirmed) details.push(t('Cancellation unconfirmed'))
       const status = item.pausedBy.length ? t('Paused') : `${t('Scheduled tasks')} · ${t('Paused')}`
       return h(FieldRow, { key: item.targetId, label: item.title, hint: details.join(' · '),
-        control: h(StatusChip, { tone: 'warn' }, item.manualStop ? t('Manual stop') : status) })
+        control: h('div', { className: 'bt-ps-actions' }, h(StatusChip, { tone: 'warn' }, item.manualStop ? t('Manual stop') : status),
+          h(AutomationWorkLink, { onViewWork, ticketId: item.ticketId, workBriefId: item.workBriefId })) })
     }),
     affectedSchedules.map(schedule => h(FieldRow, { key: `schedule:${schedule.ruleId}`, label: schedule.title,
       hint: [t('Scheduled tasks'), schedule.targetId ?? schedule.ruleId, ...schedule.pausedBy.map(label)].filter(Boolean).join(' · '),
       control: h(StatusChip, { tone: 'warn' }, t('Paused')) }))) : null,
-    h(Operations, { data }))
+    h(Operations, { data, onViewWork }))
 }
 
-function Pauses({ instanceId, call }) {
+function Pauses({ instanceId, call, readOnly, onViewWork }) {
   const [snapshot, setSnapshot] = useState(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
@@ -103,7 +107,7 @@ function Pauses({ instanceId, call }) {
 
   const reload = () => { setError(null); setRevision(value => value + 1) }
   const change = async fields => {
-    if (busy) return
+    if (busy || readOnly) return
     const key = JSON.stringify(fields)
     if (command.current?.key !== key) command.current = { key, id: crypto.randomUUID() }
     setSaving(true)
@@ -116,11 +120,14 @@ function Pauses({ instanceId, call }) {
     finally { setSaving(false) }
   }
   const refresh = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: reload }, t('Reload'))
-  const notice = error ? h(InlineNotice, { tone: 'danger', action: refresh }, hostText(error.message ?? String(error))) : null
+  const conflict = error?.code === 'CONFIG_REVISION_CONFLICT'
+  const notice = error ? h(InlineNotice, { tone: 'danger', action: refresh }, conflict
+    ? t('This rule changed. Reload and review the latest version before trying again.') : hostText(error.message ?? String(error))) : null
   if (!snapshot) return notice ?? h(InlineNotice, { tone: 'neutral' }, t('Loading…'))
-  return h('div', null, notice, h(PauseControls, { data: snapshot.data, busy, change, refresh: error ? null : refresh }))
+  return h('div', null, notice, h(PauseControls, { data: snapshot.data, busy: busy || conflict, change, readOnly, onViewWork,
+    refresh: error ? null : refresh }))
 }
 
-export function ExecutionPauseSettings({ binding, call }) {
-  return h(Pauses, { key: binding.instanceId, instanceId: binding.instanceId, call })
+export function ExecutionPauseSettings({ binding, call, readOnly, onViewWork }) {
+  return h(Pauses, { key: binding.instanceId, instanceId: binding.instanceId, call, readOnly, onViewWork })
 }

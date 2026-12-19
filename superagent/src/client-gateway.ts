@@ -1,3 +1,4 @@
+import { isOrganizationEndpoint } from './conversation-organization.js'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import type { Engine } from './engine.js'
@@ -23,12 +24,14 @@ const commandRoutes = new Map<string, (engine: Engine, body: Record<string, unkn
   ['retry', (engine, body) => engine.retryTicket(body as never)],
   ['status', (engine, body) => engine.requestStatus(body as never)],
 ])
-const productReads = new Set(['open', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
-  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'work-members',
-  'im-accounts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
-const productCommands = new Set(['send', 'stop-main', 'work-stop', 'work-reconcile-stop',
+const productReads = new Set(['open', 'main-conversations', 'runtime-health', 'conversation-reading', 'main-conversation-export', 'history', 'observe-list', 'observe-read', 'observe-detail', 'observe-context', 'evidence', 'source-deliveries',
+  'router-observation', 'worker-observation', 'main-conversation-search',
+  'return-summary', 'activity-cursor', 'work-history', 'decision-center', 'source-center', 'preparation-review', 'preparation-review-list',
+  'proactive-list', 'proactive-read', 'proactive-control', 'execution-options', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read',
+  'im-accounts', 'channel-receipts', 'capability-list', 'capability-resolve', 'connector-registry', 'connector-auth', 'mailbox-account', 'mailbox-rule'])
+const productCommands = new Set(['send', 'main-conversation-rename', 'conversation-group', 'conversation-organize', 'main-conversation-fork', 'stop-main', 'work-stop', 'work-reconcile-stop',
   'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view',
-  'work-resume', 'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up'])
+  'work-resume', 'work-retry', 'reconcile-delivery', 'proactive-stop', 'work-follow-up', 'work-control-command', 'delivery-review-check', 'preparation-review-command'])
 
 function statusOf(error: unknown) {
   if (error instanceof SyntaxError) return 400
@@ -115,7 +118,7 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
           await access.recordProductSnapshot(snapshot.history as Parameters<ClientAccess['recordProductSnapshot']>[0],
             snapshot.observations as Parameters<ClientAccess['recordProductSnapshot']>[1])
           const page = await access.readProductEvents(url.searchParams.get('after') ?? undefined,
-            url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : maxEvents)
+            url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : maxEvents, client.id)
           await authorize(request, 'read')
           response.end(JSON.stringify(page))
           return
@@ -127,10 +130,16 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
           const client = await authorize(request, capability)
           const body = await bodyOf(request)
           const result = await options.product.dispatch(endpoint, body, client)
-          if (capability === 'command') {
-            try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true) }
+          // Personal navigation receipts stay in the per-user command store, outside the shared event journal.
+          if (endpoint === 'main-conversation-rename' || endpoint === 'main-conversation-fork' || isOrganizationEndpoint(endpoint)) {
+            await authorize(request, 'read')
+          } else if (capability === 'command') {
+            const conversationId = endpoint === 'send' || endpoint === 'stop-main' ? String(body.conversationId ?? 'main') : undefined
+            try { await access.recordReceipt(String(body.commandId ?? ''), result, client.id, true, conversationId) }
             catch { throw new CoreError('CLIENT_JOURNAL_UNAVAILABLE', 'The command committed but its client event was not recorded; retry the same command ID.') }
-          } else if (endpoint.startsWith('observe-')) {
+          } else if (endpoint.startsWith('observe-') || ['main-conversation-export', 'history', 'main-conversations', 'runtime-health', 'channel-receipts',
+            'return-summary', 'activity-cursor', 'work-history', 'decision-center', 'source-center', 'preparation-review', 'preparation-review-list',
+            'router-observation', 'worker-observation', 'main-conversation-search', 'work-board', 'collaboration-summary', 'work-timeline', 'work-detail', 'work-control-read', 'delivery-review', 'work-members', 'work-question-read', 'evidence'].includes(endpoint)) {
             await authorize(request, 'read')
           }
           response.end(JSON.stringify(result))

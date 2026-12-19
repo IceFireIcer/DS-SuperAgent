@@ -11,6 +11,7 @@ export interface ContextRecallInput extends RecallOwner {
   direction?: string | undefined
   plan?: ContextWindowPlan | undefined
   signal?: AbortSignal | undefined
+  onReduced?: (summaries: number) => void
 }
 export interface RecallCandidate {
   id: string
@@ -93,18 +94,23 @@ export async function prepareContextRecall(input: ContextRecallInput): Promise<s
   }
   hits.sort((a, b) => b.score - a.score)
   const lines: string[] = []
+  let reduced = 0
   let remaining = budget - Buffer.byteLength(header) - 2
   for (const { score: relevance, snippet, ...ref } of hits) {
     if (lines.length >= 8) break
     let line = JSON.stringify(ref)
-    if (!plan?.reduce && relevance >= 2 && !credentialLike(snippet)) {
+    if ((!plan?.reduce || input.onReduced) && relevance >= 2 && !credentialLike(snippet)) {
       const inline = JSON.stringify({ ...ref, summary: contextSummary(snippet, 192) })
-      if (Buffer.byteLength(inline) + 1 <= remaining) line = inline
+      if (Buffer.byteLength(inline) + 1 <= remaining) {
+        if (plan?.reduce) reduced++
+        else line = inline
+      }
     }
     const bytes = Buffer.byteLength(line) + 1
     if (bytes > remaining) continue
     lines.push(line)
     remaining -= bytes
   }
+  if (reduced) input.onReduced?.(reduced)
   return lines.length ? header + lines.join('\n') : ''
 }

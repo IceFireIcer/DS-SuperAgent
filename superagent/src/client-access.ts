@@ -223,7 +223,7 @@ export class ClientAccess {
     })
   }
 
-  async readProductEvents(after?: string, limit = 100): Promise<ClientEventPage> {
+  async readProductEvents(after?: string, limit = 100, clientId?: string): Promise<ClientEventPage> {
     let cursor = cursorValue(after)
     if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new CoreError('INVALID_INPUT', 'The client event page must be between 1 and 500 items.')
     return this.storage.transaction(this.instanceId, async transaction => {
@@ -233,7 +233,13 @@ export class ClientAccess {
         const page = await transaction.scan<ClientEvent>('client-event', { limit: 100, ...(cursor ? { after: cursor } : {}) })
         for (const event of page.items) {
           cursor = event.id
-          if (productEvents.has(event.value.kind)) items.push(event.value)
+          if (!productEvents.has(event.value.kind)) continue
+          if (clientId && event.value.kind === 'product-receipt') {
+            // Main history is shared, but command identities belong to the submitting client.
+            const data = event.value.data as { clientId?: string; conversationId?: string; receipt?: { messageId?: string } }
+            if ((data?.conversationId || data?.receipt?.messageId) && data.clientId !== clientId) continue
+          }
+          items.push(event.value)
           if (items.length === limit) break
         }
         hasMore = items.length === limit
@@ -251,11 +257,14 @@ export class ClientAccess {
     return this.storage.transaction(this.instanceId, transaction => this.append(transaction, entries))
   }
 
-  recordReceipt(commandId: string, receipt: unknown, clientId: string, scoped = false): Promise<string> {
+  recordReceipt(commandId: string, receipt: unknown, clientId: string, scoped = false, conversationId?: string): Promise<string> {
     const ticketId = this.ticketOf(receipt)
-    return this.record([{ key: `${scoped ? 'product-receipt' : 'receipt'}:${digest(scoped ? canonicalJson([clientId, commandId]) : commandId).toString('hex')}`,
-      kind: scoped ? 'product-receipt' : 'receipt',
-      ...(ticketId ? { ticketId } : {}), data: { commandId, receipt, clientId } }])
+    const kind = scoped ? 'product-receipt' : 'receipt'
+    // Preserve the original journal identity for the default Main and existing product operations.
+    const identity = conversationId && conversationId !== 'main' ? [clientId, commandId, conversationId] : [clientId, commandId]
+    const key = `${kind}:${digest(scoped ? canonicalJson(identity) : commandId).toString('hex')}`
+    return this.record([{ key, kind, ...(ticketId ? { ticketId } : {}),
+      data: { commandId, receipt, clientId, ...(conversationId ? { conversationId } : {}) } }])
   }
 
   async recordProductSnapshot(history: { messages: Array<{ id: string; sequence: number; status: string }>;

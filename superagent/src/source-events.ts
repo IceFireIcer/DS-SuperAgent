@@ -3,6 +3,7 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import { resolveProductAttachments, sourceAttachmentView, type SourceAttachment, type ProductAttachmentView } from './product-attachments.js'
 import { CoreError, identifier, type DesktopSource, type IntakeAddressing, type IntakeActorKind, type Source } from './model.js'
 import { ignoredSourceIntake, type IntakeFact, type SourceIntake } from './source-intake.js'
+import { recordSourceCenterReception } from './source-center-reception.js'
 import type { AsyncTx, Storage } from './storage.js'
 
 export interface SourceObjectRef { threadId: string; objectId: string }
@@ -258,6 +259,7 @@ export class SourceEvents {
         reason = error.code
       }
       let receipt: SourceReceipt
+      let firstReception = false
       if (!reason) {
         const mode = await tx.get<{ mode: string }>('source-mode', this.modeKey())
         const prefix = `${JSON.stringify([this.instanceId, this.kind, this.binding.sourceInstanceId]).slice(0, -1)},`
@@ -280,6 +282,7 @@ export class SourceEvents {
         const eventId = `${objectKey}:${createHash('sha256').update(canonicalJson(fact)).digest('hex')}`
         const event: SourceEvent = { id: eventId, ...fact }
         const duplicate = !!await tx.get('source-event', eventId)
+        firstReception = !duplicate
         if (!duplicate) {
           await tx.insert('source-event', eventId, event)
           const current = await tx.get<SourceProjection>('source-object', objectKey)
@@ -295,6 +298,9 @@ export class SourceEvents {
         receipt = { status: 'recorded', eventId, ...(intake ? { intake } : {}) }
       }
       await tx.insert('source-command', commandKey, { fingerprint, receipt })
+      if (receipt.status === 'recorded' && receipt.eventId) {
+        await recordSourceCenterReception(tx, receipt.eventId, commandKey, Date.now(), firstReception)
+      }
       return receipt
     })
   }

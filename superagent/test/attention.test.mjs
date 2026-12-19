@@ -95,6 +95,44 @@ test('a Worker question persists waiting-human and an authorized answer resumes 
   await assert.rejects(engine.answerAttention({ commandId: 'stale-answer', attentionId: conversation.attention.id, text: 'Use green.' }), { code: 'ATTENTION_STALE' })
 })
 
+test('a revised question preserves the old version and a new direction invalidates even a matching answer', async t => {
+  const { engine, storage } = await runtimeFixture(t)
+  const { ticketId } = await engine.submit({ commandId: 'revision', eventId: 'revision', text: 'Request a human decision.' })
+  for (let index = 0; index < 6; index++) await engine.effects.drain()
+  const first = (await engine.conversation(ticketId)).attention
+  const { assignmentId, sessionId, question, options } = first
+  const ask = details => storage.transaction('private', tx => engine.attentions.ask(tx,
+    { ticketId, assignmentId, sessionId, question, options, ...details }))
+  assert.equal((await ask({})).id, first.id)
+  const revised = await ask({ impact: 'Only the cover changes.' })
+  assert.notEqual(revised.id, first.id)
+  assert.equal(revised.sequence, first.sequence + 1)
+  assert.equal((await engine.attentions.get(first.id)).status, 'superseded')
+  const answer = attentionId => engine.answerAttention({ commandId: 'choose', attentionId, text: 'Blue' })
+  await assert.rejects(answer(first.id), { code: 'ATTENTION_STALE' })
+  await storage.transaction('private', async tx => {
+    const ticket = await tx.get('ticket', ticketId)
+    await tx.replace('ticket', ticketId, { ...ticket, directionVersion: revised.directionVersion + 1 })
+  })
+  await assert.rejects(answer(revised.id), { code: 'ATTENTION_STALE' })
+  const current = await ask({ impact: revised.impact })
+  assert.equal(current.sequence, revised.sequence + 1)
+  assert.equal(current.directionVersion, revised.directionVersion + 1)
+  assert.equal((await answer(current.id)).input.ticketId, ticketId)
+})
+
+test('a waiting question saved before direction versions remains answerable on its original ticket', async t => {
+  const { engine, storage } = await runtimeFixture(t)
+  const { ticketId } = await engine.submit({ commandId: 'upgrade', eventId: 'upgrade', text: 'Request a human decision.' })
+  for (let index = 0; index < 6; index++) await engine.effects.drain()
+  const { directionVersion, ...legacy } = (await engine.conversation(ticketId)).attention
+  assert.equal(directionVersion, 1)
+  await storage.transaction('private', tx => tx.replace('attention', legacy.id, legacy))
+  const answer = await engine.answerAttention({ commandId: 'legacy-answer', ticketId, attentionId: legacy.id,
+    expectedVersion: legacy.sequence, text: 'Use the blue option.' })
+  assert.equal(answer.attention.answerText, 'Use the blue option.')
+})
+
 test('the chat preview exposes and accepts an inline authorized Attention answer', { timeout: 15000 }, async t => {
   const { engine } = await runtimeFixture(t)
   const chat = await core.createChatServer(engine)

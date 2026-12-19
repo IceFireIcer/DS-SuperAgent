@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { ChannelReceipts, type ChannelReceiptAccess, type MailboxReplyReceipt as ReplyReceipt } from '../channel-receipts.js'
 import type { ClientIdentity } from '../client-access.js'
 import { canonicalJson, commandTransaction } from '../commands.js'
 import { CoreError } from '../model.js'
@@ -7,11 +8,13 @@ import { ProductCredentialVault, assertCredentialValue, type ProductCredentialRe
 import type { AsyncTx, Storage } from '../storage.js'
 import { publicMailboxTransport, type MailboxTransport, type ReceivedMail } from './mail-transport.js'
 import { ConnectorOAuth, verifyConnectorToken, type ConnectorBinding, type OAuthOptions } from './oauth.js'
-import { connectorFields, displayText, inputId, mainScope, providerId, revision, strictFields, textValue,
+import { connectorFields as existingFields, displayText, inputId, mainScope, providerId, revision, strictFields, textValue,
   type ConnectorAuthorizationRequest, type ConnectorProvider, type ConnectorSourceBindings, type ConnectorView,
   type MailboxAccount, type MailboxMessage, type MailboxRule, type RepositoryAccess } from './protocol.js'
 
-export { connectorFields }
+export const connectorFields: Readonly<Record<string, readonly string[]>> = Object.freeze({ ...existingFields,
+  'channel-receipts': ['instanceId', 'scope', 'channel', 'platform', 'accountId', 'after', 'limit'],
+})
 export type { ConnectorAuthorizationRequest, ConnectorSourceBindings }
 
 export interface ProductConnectorOptions {
@@ -25,6 +28,7 @@ export interface ProductConnectorHostOptions extends ProductConnectorOptions {
   records?: ProductCredentialRecords
   importAdapter?: CredentialImportAdapter
   sources?: ConnectorSourceBindings
+  receiptAccess?: ChannelReceiptAccess
 }
 
 interface StoredConnector {
@@ -43,7 +47,6 @@ interface ConnectorState {
 }
 
 interface CommandReceipt<Result> { fingerprint: string; result: Result; secretReference?: string }
-interface ReplyReceipt { fingerprint: string; status: 'unknown' | 'sent' }
 interface ReplyTarget { accountId: string; revision: number; messageId: string; to: string; subject: string; expiresAt: number }
 
 const emptyConnector = (): StoredConnector => ({ revision: 0, clientId: null, clientSecretReference: null, grant: null })
@@ -114,7 +117,7 @@ function actionFields(input: Record<string, unknown>, fields: ReadonlyArray<stri
 }
 
 export function isConnectorRead(endpoint: string, action: unknown) {
-  return endpoint === 'connector-registry' || endpoint === 'connector-auth' && action === 'status'
+  return endpoint === 'connector-registry' || endpoint === 'channel-receipts' || endpoint === 'connector-auth' && action === 'status'
     || (endpoint === 'mailbox-account' || endpoint === 'mailbox-rule') && action === 'list'
 }
 
@@ -125,6 +128,7 @@ function optionalRepositoryAccess(value: unknown): RepositoryAccess | undefined 
 
 export class ProductConnectors {
   private readonly oauth: ConnectorOAuth
+  private readonly receipts: ChannelReceipts | undefined
   private readonly vault: ProductCredentialVault | undefined
   private readonly transport: MailboxTransport
   private readonly shutdown = new AbortController()
@@ -136,6 +140,16 @@ export class ProductConnectors {
     this.oauth = new ConnectorOAuth(options.oauth)
     this.transport = options.mailbox ?? publicMailboxTransport
     this.vault = options.records ? new ProductCredentialVault(options.records) : undefined
+    if (options.receiptAccess) {
+      this.receipts = new ChannelReceipts(options.storage, options.instanceId, { ...options.receiptAccess,
+        connector: (tx, provider, sourceId) => this.receiptAuthorization(tx, provider, sourceId),
+        mailbox: async (tx, accountId) => {
+          const account = accountOf(await this.readStateIn(tx), accountId)
+          await this.vaultAccess().assertReference(options.instanceId, account.reference)
+          return account.revision
+        },
+      })
+    }
   }
 
   async close() {
@@ -154,6 +168,10 @@ export class ProductConnectors {
     if (!Object.hasOwn(connectorFields, endpoint)) throw new CoreError('UNAVAILABLE', 'The requested connector capability is unavailable.')
     strictFields(payload, connectorFields[endpoint]!)
     mainScope(payload.scope)
+    if (endpoint === 'channel-receipts') {
+      if (!this.receipts) throw new CoreError('UNAVAILABLE', 'Channel receipts are unavailable on this Host.')
+      return this.track(this.receipts.read(payload, client))
+    }
     return this.track(this.route(endpoint, payload, Boolean(client)))
   }
 
@@ -223,6 +241,19 @@ export class ProductConnectors {
     const vault = this.vaultAccess()
     await vault.assertReference(this.options.instanceId, access.tokenReference)
     if (access.capabilityReference !== access.tokenReference) await vault.assertReference(this.options.instanceId, access.capabilityReference)
+  }
+
+  private async receiptAuthorization(tx: AsyncTx, provider: ConnectorProvider, sourceId: string) {
+    const { github, feishu } = this.options.sources ?? {}
+    if (provider === 'github' && github && sourceId === `github:${github.owner}/${github.repo}`) {
+      await this.assertAuthorizationIn(tx, { provider, ...github, purpose: 'outbound' })
+    } else if (provider === 'feishu' && feishu && sourceId.startsWith(`feishu:${feishu.tenantKey}:`)
+      && sourceId.endsWith(`:app:${feishu.appId}`)) {
+      await this.assertAuthorizationIn(tx, { provider, ...feishu, purpose: 'outbound' })
+    } else throw new CoreError('RESOURCE_UNAVAILABLE', 'Authorize the current channel to view receipts.')
+    const connector = (await this.readStateIn(tx)).connectors[provider]
+    if (!connector.grant || !Number.isSafeInteger(connector.grant.authorizedAt)) throw fieldMismatch()
+    return { revision: connector.revision, authorizedAt: connector.grant.authorizedAt }
   }
 
   async withAuthorization<Result>(request: ConnectorAuthorizationRequest, consume: (credential: string) => Promise<Result>) {
@@ -590,10 +621,14 @@ export class ProductConnectors {
       throw new CoreError('MAILBOX_MESSAGE_STALE', 'Refresh the inbox before replying to this message.')
     }
     await this.vaultAccess().assertReference(this.options.instanceId, account.reference)
+    const receipt: ReplyReceipt = { fingerprint: input.fingerprint, status: 'unknown', accountId: account.id,
+      revision: account.revision, createdAt: Date.now() }
     const prior = await this.options.storage.transaction(this.options.instanceId, async tx => {
       const current = await tx.get<ReplyReceipt>(replyKind, input.commandId)
       if (current) return current
-      await tx.insert(replyKind, input.commandId, { fingerprint: input.fingerprint, status: 'unknown' } satisfies ReplyReceipt)
+      const live = accountOf(await this.readStateIn(tx), account.id)
+      if (live.revision !== account.revision || live.reference !== account.reference) throw fieldMismatch()
+      await tx.insert(replyKind, input.commandId, receipt)
       return undefined
     })
     if (prior) {
@@ -607,8 +642,9 @@ export class ProductConnectors {
         to: target.to, subject: /^re:\s/iu.test(target.subject) ? target.subject : `Re: ${target.subject}`,
         text: input.text, inReplyTo: target.messageId, messageId: `<${digest([this.options.instanceId, input.commandId])}@${view.email.split('@')[1]}>`,
       }, signal))
-      await this.options.storage.transaction(this.options.instanceId, tx => tx.replace(replyKind, input.commandId,
-        { fingerprint: input.fingerprint, status: 'sent' } satisfies ReplyReceipt))
+      const saved = await this.options.storage.transaction(this.options.instanceId, tx => tx.replace(replyKind, input.commandId,
+        { ...receipt, status: 'sent', settledAt: Date.now() } satisfies ReplyReceipt))
+      if (!saved) throw replyUnknown()
     } catch { throw replyUnknown() }
     return { status: 'sent' }
   }

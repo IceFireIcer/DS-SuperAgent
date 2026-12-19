@@ -3,14 +3,19 @@ import { isCapabilityResult } from './capability-lifecycle.js'
 import { commandTransaction } from './commands.js'
 import { ContextEvidence, contextOffset, contextPage, contextPageLimit,
   type ContextEvidenceAuthorization, type ContextEvidenceScope } from './context-evidence.js'
+import { captureContextPressure, effectiveContextPolicy, pressureView, type ContextPressureInput,
+  type ContextPressureReport, type EffectiveContextPolicy } from './context-pressure.js'
+import { captureContextUsage, type ContextUsageSnapshot } from './context-usage.js'
 import { isRecallTool } from './context-recall.js'
-import type { ContextPressure, ContextWeights, ContextWindowPlan } from './context-window.js'
+import type { ContextPressure, ContextWeights, ContextWindowPlan, ContextWindowPolicy } from './context-window.js'
 import type { Assignment } from './execution.js'
 import { CoreError, identifier } from './model.js'
 import { ProductMemory } from './product-memory.js'
 import { credentialLike } from './product-memory-import.js'
+import type { ProductUsagePrice } from './product-usage.js'
 import type { WorkspaceSnapshot } from './product-workspaces.js'
 import type { ProjectReader } from './project-index.js'
+import { roleContextReading, routerContextOwner, type RoleContextReading } from './role-context.js'
 import { sanitizeSecrets } from './sanitize.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { MainWorkBrief } from './work-delegation.js'
@@ -18,7 +23,7 @@ import type { MainWorkBrief } from './work-delegation.js'
 type Role = ContextEvidenceScope['role']
 type Capability = { kind: 'skill' | 'mcp'; name: string }
 type LoadedCapability = Capability & { uses?: number; tokens?: number }
-type Spill = { id: string; source: string; totalBytes: number }
+type Spill = { id: string; source: string; totalBytes: number; at?: number; trigger?: 'input-limit' | 'inline-limit' }
 type Origin = { kind: 'memory' | 'project' | 'source'; mode: 'reference' | 'summary' | 'read'; scope?: string; id?: string; revision?: number }
 type Measurement = { kind: 'actual' | 'estimated'; tokens: number } | { kind: 'unavailable' }
 
@@ -36,9 +41,13 @@ export interface ContextTurnInput {
   recall?: string | readonly string[] | undefined
   tools?: readonly string[] | undefined
   active?: readonly LoadedCapability[] | undefined
+  configuredCapabilities?: readonly Capability[] | undefined
+  directionVersion?: number | undefined
+  workLinks?: readonly { kind: 'checkpoint' | 'report'; id: string }[] | undefined
   evidence?: readonly Spill[] | undefined
   checkpointId?: string | undefined
   compacted?: boolean | undefined
+  pressureTrace?: ContextPressureInput | undefined
   forkedSessionId?: string | undefined
   workBriefId?: string | undefined
 }
@@ -48,6 +57,7 @@ export interface ContextObservationRequest {
   conversationId?: string
   observationId?: string
   generation?: string
+  turnId?: string
   after?: string
   limit?: number
 }
@@ -62,7 +72,9 @@ export interface ContextObservationEvidenceRequest extends Omit<ContextObservati
 export interface ContextObservationAccess {
   readOnly?: boolean
   remote?: boolean
+  contextWindowPolicy?: ContextWindowPolicy
   authorizeEvidence?: ContextEvidenceAuthorization
+  authorizeCheckpoint?: (tx: AsyncTx, scope: Readonly<ContextEvidenceScope>, checkpointId: string) => boolean | Promise<boolean>
   currentCapabilities?: readonly Capability[]
 }
 
@@ -84,6 +96,8 @@ export interface ContextTurnView {
   remaining: Measurement
   estimates: Partial<ContextWeights>
   pressure?: ContextPressure
+  pressureHistory?: ContextPressureReport[]
+  usage?: ContextUsageSnapshot
   checkpoint: boolean
   compacted: boolean
   handoff?: { reason: 'CONTEXT_WINDOW' | 'MAX_TOKENS'; generation?: string }
@@ -99,6 +113,7 @@ export interface ContextTurnPage {
   items: ContextTurnView[]
   cursor?: string
   currentCapabilities?: Capability[]
+  contextPolicy?: EffectiveContextPolicy
 }
 
 export interface ContextObservationRange {
@@ -250,23 +265,26 @@ function capture(input: ContextTurnInput): RecordedTurn {
     ? usage.inputTokens + Number(usage.cacheReadTokens ?? 0) + Number(usage.cacheWriteTokens ?? 0) : undefined
   const measuredInput = measurement(actualInput, plan?.inputTokens)
   const output = measurement(usage?.outputTokens)
-  const total = usage && count(usage.totalTokens) ? usage.totalTokens
-    : measuredInput.kind === 'actual' && output.kind === 'actual' ? measuredInput.tokens + output.tokens : undefined
+  const measuredTotal = measuredInput.kind === 'actual' && output.kind === 'actual' ? measuredInput.tokens + output.tokens : undefined
+  const reportedTotal = usage?.totalTokens
+  const total = count(reportedTotal) ? Math.max(reportedTotal, measuredTotal ?? 0) : measuredTotal
   const remaining = measurement(plan && count(total) ? Math.max(0, plan.windowTokens - total) : undefined,
     plan ? Math.max(0, plan.windowTokens - (measuredInput.kind === 'unavailable' ? plan.inputTokens : measuredInput.tokens)
       - (output.kind === 'actual' ? output.tokens : plan.outputTokens)) : undefined)
   const evidence = new Map<string, Spill>()
-  for (const { id, source, totalBytes } of input.evidence ?? []) {
+  for (const { id, source, totalBytes, at, trigger } of input.evidence ?? []) {
     if (evidence.size < 64 && evidencePattern.test(id) && safeName(source) && !protectedObservationTool(source) && count(totalBytes)) {
-      evidence.set(id, { id, source, totalBytes })
+      evidence.set(id, { id, source, totalBytes, ...(count(at) ? { at } : {}),
+        ...(trigger === 'input-limit' || trigger === 'inline-limit' ? { trigger } : {}) })
     }
   }
   const phase = input.phase ?? plan?.phase
+  const observedAt = count(input.observedAt) ? input.observedAt : Date.now()
   return {
     id: prefixOf(role, sessionId) + orderKey(startSeq), role, startSeq, endSeq,
     scope: { role, sessionId, ...(ticketId ? { ticketId } : {}), ...(generation === undefined ? {} : { generation }) },
     ...(messageId ? { messageId } : {}),
-    observedAt: count(input.observedAt) ? input.observedAt : Date.now(),
+    observedAt,
     ...(safeName(input.provider) ? { provider: input.provider } : {}), ...(safeName(input.model) ? { model: input.model } : {}),
     ...(safeName(phase) ? { phase } : {}), ...(input.workBriefId ? { workBriefId: input.workBriefId } : {}),
     ...(input.forkedSessionId ? { forkedSessionId: input.forkedSessionId } : {}),
@@ -279,7 +297,8 @@ function capture(input: ContextTurnInput): RecordedTurn {
 
 function matches(turn: RecordedTurn, target: ContextObservationTarget, range: ContextObservationRange) {
   const { scope } = turn
-  return turn.role === target.role && scope.role === target.role && scope.sessionId === range.sessionId
+  return turn.role === target.role && scope?.role === target.role && scope.sessionId === range.sessionId
+    && count(turn.startSeq) && count(turn.endSeq) && turn.startSeq <= turn.endSeq
     && turn.id === prefixOf(scope.role, scope.sessionId) + orderKey(turn.startSeq)
     && scope.ticketId === target.ticketId
     && (range.generation === undefined || scope.generation === range.generation
@@ -302,9 +321,50 @@ function canRead(access: ContextObservationAccess) {
   return !access.readOnly && !access.remote && typeof access.authorizeEvidence === 'function'
 }
 
+/** Use request order within this binding, even when a previous generation persisted its observation late. */
+export async function remainingContextIn(tx: AsyncTx, target: ContextObservationTarget, routerSessionId?: string): Promise<RoleContextReading> {
+  const range = target.ranges.find(item => item.current)
+  if (!range) return { kind: 'unavailable' }
+  const routerOwner = target.role === 'router' && routerSessionId
+    ? routerContextOwner(tx, target.mainId, routerSessionId, range) : undefined
+  if (target.role === 'router' && !routerOwner) return { kind: 'unavailable' }
+  const prefix = prefixOf(target.role, range.sessionId)
+  let after = range.endSeq !== undefined && range.endSeq < Number.MAX_SAFE_INTEGER ? prefix + orderKey(range.endSeq + 1) : prefix
+  const last = range.startSeq === undefined ? undefined : prefix + orderKey(range.startSeq)
+  let latest: RoleContextReading | undefined
+  let missing: RoleContextReading | undefined
+  for (let pageIndex = 0; ; pageIndex++) {
+    const page = await tx.scan<RecordedTurn>('context-observation', { after, limit: pageIndex === 0 ? 2 : 8 })
+    for (const { id, value: turn } of page.items) {
+      if (!id.startsWith(prefix) || last && id > last) break
+      if (range.endSeq !== undefined && turn.endSeq > range.endSeq) continue
+      const ownerRange = routerOwner ? { ...range, startSeq: turn.startSeq, endSeq: turn.endSeq } : range
+      if (turn.id !== id || !count(turn.observedAt) || !matches(turn, target, ownerRange)) continue
+      const brief = await routerOwner?.(turn)
+      if (routerOwner) {
+        if (!brief || target.workBriefId && brief.id !== target.workBriefId) continue
+      } else if (!await matchesBrief(tx, turn, target)) continue
+      const reading = roleContextReading(turn, turn.scope.generation ?? range.generation, brief?.id)
+      if (brief) reading.briefTitle = redactObservationText(brief.originalUserText || brief.goal || '').trim().slice(0, 160)
+      if (reading.kind === 'unavailable') {
+        missing ??= reading
+        continue
+      }
+      if (latest) {
+        if (reading.windowTokens && reading.windowTokens !== latest.windowTokens) latest.previousWindowTokens = reading.windowTokens
+        return latest
+      }
+      latest = reading
+    }
+    if (!page.cursor?.startsWith(prefix) || last && page.cursor >= last) break
+    after = page.cursor
+  }
+  return latest ?? missing ?? { kind: 'unavailable' }
+}
+
 const addressFields = ['instanceId', 'conversationId', 'observationId', 'generation', 'after']
 export const contextObservationFields = {
-  'observe-context': [...addressFields, 'limit'],
+  'observe-context': [...addressFields, 'limit', 'turnId'],
   'observe-context-evidence': [...addressFields, 'turnId', 'evidenceId', 'maxBytes'],
 }
 
@@ -319,15 +379,50 @@ export interface ContextObservationEvidencePage {
 export class ContextObservations {
   private readonly memory: ProductMemory
 
-  constructor(private readonly storage: Storage, private readonly instanceId: string) {
+  constructor(private readonly storage: Storage, private readonly instanceId: string,
+    private readonly prices: readonly ProductUsagePrice[] = []) {
     this.memory = new ProductMemory(storage, instanceId)
   }
 
   async record(input: ContextTurnInput): Promise<void> {
     const turn = capture(input)
+    turn.usage = captureContextUsage({ ...input, configuredCapabilities: input.configuredCapabilities
+      && capabilities(input.configuredCapabilities) }, this.prices)
+    if (input.pressureTrace) {
+      const report = captureContextPressure({ instanceId: this.instanceId, scope: turn.scope, turnId: turn.id,
+        startSeq: turn.startSeq, endSeq: turn.endSeq, events: input.events, observedAt: turn.observedAt,
+        checkpointId: input.checkpointId, compacted: input.compacted, spills: turn.evidence,
+        trace: input.pressureTrace, redact: redactObservationText })
+      turn.pressureHistory = [report]
+      turn.compacted = report.actions.some(item => item.kind === 'compact' && item.status === 'applied')
+      turn.checkpoint = report.actions.some(item => item.kind === 'checkpoint' && item.status === 'applied')
+    }
     await commandTransaction(this.storage, this.instanceId, async tx => {
       if (await tx.get('context-observation', turn.id)) return
       await tx.insert('context-observation', turn.id, turn)
+    })
+  }
+
+  /** A failed preflight owns no new sequence range. Only attach it to the exact retained boundary of this owner. */
+  async recordPressureFailure(input: Pick<ContextTurnInput, 'scope' | 'workBriefId'> & {
+    previousEndSeq: number; trace: ContextPressureInput & { failure: NonNullable<ContextPressureInput['failure']> }
+  }) {
+    const { scope, previousEndSeq, trace } = input
+    if (!count(previousEndSeq) || previousEndSeq === Number.MAX_SAFE_INTEGER) return false
+    const prefix = prefixOf(scope.role, scope.sessionId)
+    const observedAt = count(trace.failure.at) ? trace.failure.at : Date.now()
+    return commandTransaction(this.storage, this.instanceId, async tx => {
+      const page = await tx.scan<RecordedTurn>('context-observation', { after: prefix + orderKey(previousEndSeq + 1), limit: 1 })
+      const row = page.items[0]
+      const turn = row?.value
+      if (!row || !turn || turn.id !== row.id || turn.id !== prefix + orderKey(turn.startSeq) || turn.endSeq !== previousEndSeq
+        || turn.role !== scope.role || turn.scope.sessionId !== scope.sessionId || turn.scope.generation !== scope.generation
+        || turn.scope.ticketId !== scope.ticketId || turn.workBriefId !== input.workBriefId) return false
+      const report = captureContextPressure({ instanceId: this.instanceId, scope, turnId: turn.id, beforeNext: true,
+        startSeq: turn.startSeq, endSeq: turn.endSeq, events: [], observedAt, spills: [], trace, redact: redactObservationText })
+      if (turn.pressureHistory?.some(item => item.id === report.id)) return true
+      const pressureHistory = [...turn.pressureHistory ?? [], report]
+      return tx.replace('context-observation', turn.id, { ...turn, pressureHistory })
     })
   }
 
@@ -418,12 +513,14 @@ export class ContextObservations {
     this.check(request, contextObservationFields['observe-context'])
     const limit = request.limit ?? 20
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw invalid()
-    const { target, rows, cursor } = await this.storage.transaction(this.instanceId, async tx => {
+    const { turnId } = request
+    if (turnId !== undefined && (typeof turnId !== 'string' || !turnPattern.test(turnId) || request.after !== undefined)) throw invalid()
+    const { target, rows, cursor, checkpoints } = await this.storage.transaction(this.instanceId, async tx => {
       const target = await resolve(tx)
       const fingerprint = hash([this.instanceId, target.mainId, request.conversationId ?? 'main', request.observationId, request.generation])
       const anchor = request.after?.slice(65)
       if (request.after !== undefined && (!request.after.startsWith(`${fingerprint}:`) || !anchor || !turnPattern.test(anchor))) throw invalid()
-      const rows = await this.select(tx, target, limit, anchor)
+      const rows = turnId ? [await this.exactTurn(tx, target, turnId)] : await this.select(tx, target, limit, anchor)
       const more = rows.length > limit
       if (more) rows.pop()
       if (canRead(access)) {
@@ -431,20 +528,37 @@ export class ContextObservations {
           if (await access.authorizeEvidence!(tx, turn.scope, spill.source) === true) available.add(spill.id)
         }
       }
-      return { target, rows, cursor: more ? `${fingerprint}:${rows.at(-1)!.turn.id}` : undefined }
+      const checkpoints = new Map<string, Set<string>>()
+      if (!access.readOnly && !access.remote && access.authorizeCheckpoint) {
+        for (const { turn } of rows) {
+          const ids = new Set(turn.pressureHistory?.flatMap(report => report.actions.map(action => action.checkpointId)))
+          const authorized = new Set<string>()
+          for (const id of ids) {
+            if (id && await access.authorizeCheckpoint(tx, turn.scope, id) === true) authorized.add(id)
+          }
+          checkpoints.set(turn.id, authorized)
+        }
+      }
+      return { target, rows, checkpoints, cursor: more ? `${fingerprint}:${rows.at(-1)!.turn.id}` : undefined }
     })
     const limited = access.readOnly || access.remote
     const currentCapabilities = !limited && access.currentCapabilities ? capabilities(access.currentCapabilities) : undefined
     const items: ContextTurnView[] = []
     for (const { turn, range, available } of rows) {
-      const { scope, messageId: _message, forkedSessionId, workBriefId: _brief, origins, evidence, loaded, tools, called, ...metrics } = turn
+      const { scope, messageId: _message, forkedSessionId, workBriefId: _brief, origins, evidence, loaded, tools, called,
+        pressureHistory, usage, ...metrics } = turn
       const generation = scope.generation ?? range.generation
       const handoff = range.handoff ?? (forkedSessionId && forkedSessionId === range.successor
         ? { reason: 'CONTEXT_WINDOW' as const, ...(range.nextGeneration ? { generation: range.nextGeneration } : {}) } : undefined)
       const sources: Origin[] = []
+      const usageView = usage && { ...usage }
+      if (usageView) delete usageView.evidence
       const reader = limited ? undefined : await this.readerFor(turn, target.reader)
       for (const origin of origins) sources.push(await this.originView(origin, reader))
       items.push({ ...metrics, current: range.current, ...(generation === undefined ? {} : { generation: String(generation) }),
+        ...(!limited && usageView ? { usage: usageView } : {}),
+        ...(pressureHistory && !access.remote ? { pressureHistory: pressureHistory.map(report =>
+          pressureView(report, available, checkpoints.get(turn.id) ?? new Set())) } : {}),
         ...(handoff ? { handoff } : {}), origins: sources, ...(!limited && called ? { called } : {}),
         ...(!limited && tools ? { tools } : {}),
         ...(loaded ? { loaded: loaded.map(item => limited ? { kind: item.kind } : item) } : {}),
@@ -452,7 +566,18 @@ export class ContextObservations {
           ? { id, totalBytes, source, available: true } : { totalBytes, available: false }),
       })
     }
-    return { role: target.role, items, ...(cursor ? { cursor } : {}), ...(currentCapabilities ? { currentCapabilities } : {}) }
+    const contextPolicy = !access.remote && !request.after && !request.turnId && access.contextWindowPolicy
+      && effectiveContextPolicy(access.contextWindowPolicy)
+    return { role: target.role, items, ...(cursor ? { cursor } : {}), ...(currentCapabilities ? { currentCapabilities } : {}),
+      ...(contextPolicy ? { contextPolicy } : {}) }
+  }
+
+  private async exactTurn(tx: AsyncTx, target: ContextObservationTarget, id: string) {
+    const turn = await tx.get<RecordedTurn>('context-observation', id)
+    if (turn?.id !== id) throw denied()
+    const range = target.ranges.find(item => matches(turn, target, item))
+    if (!range || !await matchesBrief(tx, turn, target)) throw denied()
+    return { turn, range, available: new Set<string>() }
   }
 
   async evidence(request: ContextObservationEvidenceRequest, access: ContextObservationAccess,
@@ -464,10 +589,9 @@ export class ContextObservations {
       || !Number.isInteger(maxBytes) || maxBytes < 4 || maxBytes > contextPageLimit) throw invalid()
     const { scope, spill, version } = await this.storage.transaction(this.instanceId, async tx => {
       const target = await resolve(tx)
-      const turn = await tx.get<RecordedTurn>('context-observation', turnId)
-      const spill = turn?.evidence.find(item => item.id === evidenceId)
-      if (!turn || turn.id !== turnId || !spill || !target.ranges.some(range => matches(turn, target, range))
-        || !await matchesBrief(tx, turn, target)) throw denied()
+      const { turn } = await this.exactTurn(tx, target, turnId)
+      const spill = turn.evidence.find(item => item.id === evidenceId)
+      if (!spill) throw denied()
       return { scope: turn.scope, spill, version: hash([this.instanceId, target.mainId, target.workBriefId, turnId, evidenceId]) }
     })
     const reader = new ContextEvidence(this.storage, this.instanceId).bind(scope, (tx, owner, source) =>

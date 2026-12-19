@@ -94,7 +94,7 @@ test('a pre-navigation Main state starts the Host and retains its conversation a
   assert.deepEqual(await host.dispatch('open'), original)
   assert.deepEqual((await host.dispatch('history', { instanceId })).messages, before.messages)
   const conversations = await host.dispatch('main-conversations', { instanceId })
-  assert.deepEqual(conversations.items.map(item => [item.conversationId, item.mainId]), [['main', original.mainId]])
+  assert.deepEqual(conversations.items.map(item => [item.conversationId, item.mainId, item.title]), [['main', original.mainId, 'Earlier message']])
   await host.close()
   host = undefined
 
@@ -239,11 +239,13 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   const input = (id, seq) => ({ type: 'event', event: { type: 'user/message', seq, time: seq, surfaceOp: 'append',
     data: { id, content: [{ type: 'text', text: '[Work update]\nprivate relay payload' }], source: { kind: 'user' } } } })
   const human = input('main-input-example', 1)
-  const relay = input('main-update:example:0', 2)
+  const updateId = `main-update:${'a'.repeat(64)}:0`
+  const relay = input(updateId, 2)
+  relay.event.data.source = { kind: 'superagent-relay', form: 'relay', sender: 'router' }
   const reply = { type: 'event', event: { type: 'assistant/message', seq: 3, time: 3, data: { message: { content: [{ type: 'text', text: 'The report is ready.' }] } } } }
   const handoff = input('main-source-message:example', 4)
   handoff.event.data.content = [{ type: 'text', text: 'Internal handoff instructions\n{"sourceEventId":"source-one","text":"Please inspect this file."}' }]
-  const records = [human, relay, reply, handoff, input('main-continue:example:2', 5)]
+  const records = [human, relay, reply, handoff, input('main-continue:example:2', 5), input(updateId, 6)]
   const controller = {
     async list() { return { items: [{ sessionId: 'unrelated' }, { sessionId: mainSessionId }] } },
     async events(request) { requests.push(request); return { records, hasMore: true } },
@@ -282,8 +284,11 @@ test('the reader uses a boot-provisioned Session and refuses legacy or unrelated
   const page = await reader.events({ address }, signal)
   assert.deepEqual(page.records.filter(record => record.event.type === 'user/message').map(record => record.event.data.content[0].text),
     [human.event.data.content[0].text, 'Please inspect this file.'])
-  assert.deepEqual(page.records.map(record => record.event.seq), [1, 2, 3, 4, 5])
+  assert.deepEqual(page.records.map(record => record.event.seq), [1, 2, 3, 4, 5, 6])
   assert.equal(page.records[1].event.ignorable, true)
+  assert.deepEqual(page.records[1].event.data, { workReplyId: `reply:${updateId}` })
+  assert.deepEqual(page.records[4].event.data, {})
+  assert.deepEqual(page.records[5].event.data, {})
   assert.equal(page.records[4].event.ignorable, true)
   assert.equal(JSON.stringify(page.records[1]).includes('private relay payload'), false)
   assert.deepEqual(page.records[2], reply)
@@ -481,13 +486,16 @@ test('Classic desktop mode opens and creates Main conversations through product 
   let mainCreatedCount = 0
   const productCommands = []
   const projectionReads = []
-  const baseline = { kind: 'sequenced', asOfSeq: 3, values: {} }
+  const baseline = { kind: 'sequenced', asOfSeq: 3, values: { title: 'Main', other: 42 } }
   const controller = {
     async list() { return { items: [...sessions.values()] } },
     async create() { assert.fail('Classic Session creation must use the Main product command.') },
     async events() { return { records: [] } },
-    async *follow({ address }) { yield { type: 'snapshot', header: { id: address.sessionId }, records: [], assistantStream: { revision: 0 } } },
-    async *control() { yield { type: 'baseline', value: { projections: {} } } },
+    async *follow({ address }) { yield { type: 'snapshot', header: { id: address.sessionId }, records: [], projections: baseline, assistantStream: { revision: 0 } } },
+    async *control() {
+      yield { type: 'baseline', value: { projections: { 'created-next': baseline, [binding.routerSessionId]: baseline } } }
+      yield { type: 'projection', sessionId: 'created-next', seq: 4, changes: [{ key: 'title', val: 'Main' }, { key: 'other', val: 43 }] }
+    },
     async prompt() { return { accepted: true } },
     async cancel() { return { cancelled: true } },
     async updateQueue() { return { accepted: true } },
@@ -511,7 +519,7 @@ test('Classic desktop mode opens and creates Main conversations through product 
       return { default: { root } }
     }
     if (endpoint === 'main-sessions') return { items: [...new Set(mains.values())].map(main => ({ sessionId: main.mainSessionId,
-      conversationId: main.conversationId, mainId: main.mainId })) }
+      conversationId: main.conversationId, mainId: main.mainId, title: main.title })) }
     if (endpoint === 'main-session-read') return mains.get(payload.sessionId)
     if (endpoint === 'main-conversation-create') {
       const sessionId = `main-created-${++mainCreatedCount}`
@@ -596,20 +604,28 @@ test('Classic desktop mode opens and creates Main conversations through product 
     { code: 'CLASSIC_UNAVAILABLE' })
   assert.equal((await classic.dispatch('classic-open', selected, 'desktop-proof', desktopPeer)).sessionId, created.sessionId)
   assert.equal((await classic.dispatch('classic-renew', { instanceId }, 'desktop-proof', desktopPeer)).sessionId, created.sessionId)
-  const rolled = { ...createdBinding, mainSessionId: 'created-next', generation: 1 }
+  const rolled = { ...createdBinding, mainSessionId: 'created-next', generation: 1, title: 'New conversation' }
   mains.set(created.sessionId, rolled)
   mains.set(rolled.mainSessionId, rolled)
-  sessions.set(rolled.mainSessionId, { sessionId: rolled.mainSessionId, cwd: root })
+  sessions.set(rolled.mainSessionId, { sessionId: rolled.mainSessionId, cwd: root, projections: baseline })
+  const expected = { ...baseline, values: { ...baseline.values, title: rolled.title } }
+  assert.deepEqual((await reader.list({}, signal)).items.find(item => item.sessionId === rolled.mainSessionId).projections, expected)
+  assert.deepEqual(await Array.fromAsync(reader.control(signal)), [
+    { type: 'baseline', value: { projections: { 'created-next': expected } } },
+    { type: 'projection', sessionId: 'created-next', seq: 4, changes: [{ key: 'title', val: rolled.title }, { key: 'other', val: 43 }] },
+  ])
+  assert.equal(baseline.values.title, 'Main')
   assert.deepEqual((await reader.list({}, signal)).items.map(item => item.sessionId).sort(),
     [mainSessionId, rolled.mainSessionId, 'main-created-2'].sort())
   const reconnect = async sessionId => {
     const frames = await Array.fromAsync(reader.follow({ address: { kind: 'session', sessionId } }, signal))
     assert.equal(frames[0].header.id, rolled.mainSessionId)
+    assert.deepEqual(frames[0].projections, expected)
   }
   await reconnect(rolled.mainSessionId)
   assert.equal((await classic.dispatch('classic-renew', { instanceId }, 'desktop-proof', desktopPeer)).sessionId, rolled.mainSessionId)
   await reconnect(created.sessionId)
-  assert.deepEqual(await reader.projections({ sessionId: created.sessionId }, signal), baseline)
+  assert.deepEqual(await reader.projections({ sessionId: created.sessionId }, signal), expected)
   assert.deepEqual(projectionReads, [rolled.mainSessionId])
   mains.set(created.sessionId, { ...rolled, readableThroughSeq: 2 })
   assert.equal(await reader.projections({ sessionId: created.sessionId }, signal), null)
@@ -807,20 +823,28 @@ test('ordinary product Sessions become Main conversations in place and only insi
   assert.equal(binding.mainSessionMode, 'native')
   assert.ok((await native.sessionPersistence.stat(SessionId(binding.mainSessionId)))?.header.cwd)
 
-  const seed = async (sessionId, cwd, extra = {}) => {
+  const seed = async (sessionId, cwd, extra = {}, title = sessionId) => {
     const handle = await native.agents.create({ sessionId: SessionId(sessionId), meta: { cwd, ...extra },
-      setup: (_scope, agent) => { agent.session.append('session/title', { title: sessionId, messageSeqs: [], source: { kind: 'user' } }) } })
+      setup: (_scope, agent) => { agent.session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } }) } })
     await native.sessions.flush(handle.agent.session)
     await handle.dispose()
   }
-  await seed('native-eligible', workspace)
+  await seed('native-eligible', workspace, {}, 'Main')
   await seed('native-outside', other)
   await seed('native-child', workspace, { parentSession: SessionId(binding.mainSessionId) })
   await seed('native-subagent', workspace, { origin: 'subagent' })
   await seed(binding.routerSessionId, workspace)
   await seed('native-ambiguous-child', workspace, { delegationDepth: 1 })
-  await seed('native-canonical', workspace + '/.')
+  await seed('native-canonical', workspace + '/.', {}, 'New conversation')
 
+  const navigation = await host.dispatch('main-conversations', { instanceId })
+  assert.deepEqual(navigation.items.map(item => item.conversationId).sort(), ['main', 'session:native-canonical', 'session:native-eligible'])
+  const manual = navigation.items.find(item => item.conversationId === 'session:native-eligible')
+  assert.equal(manual.title, 'Main')
+  assert.equal(manual.titleSource, 'manual')
+  const named = navigation.items.find(item => item.conversationId === 'session:native-canonical')
+  assert.equal(named.title, 'New conversation')
+  assert.equal(named.titleSource, 'manual')
   const list = await host.dispatch('main-sessions', { instanceId })
   assert.deepEqual(list.items.map(item => item.sessionId).sort(),
     [binding.mainSessionId, 'native-eligible', 'native-canonical'].sort())
@@ -839,6 +863,18 @@ test('ordinary product Sessions become Main conversations in place and only insi
   await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-subagent' }), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: binding.routerSessionId }), { code: 'SOURCE_NOT_AUTHORIZED' })
   await assert.rejects(host.dispatch('main-session-adopt', { instanceId, sessionId: 'native-ambiguous-child' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  const directory = await host.dispatch('directory-register', { instanceId, commandId: 'register', path: other })
+  await host.dispatch('directory-default-save', { instanceId, commandId: 'switch', environmentId: directory.id, expectedRevision: 0 })
+  const moved = await host.dispatch('main-conversations', { instanceId })
+  assert.deepEqual(moved.items.map(item => item.conversationId).sort(), ['main', created.conversationId, 'session:native-outside'].sort())
+  const address = { instanceId, conversationId: named.conversationId }
+  const denied = { code: 'SOURCE_NOT_AUTHORIZED' }
+  await assert.rejects(host.dispatch('history', address), denied)
+  await assert.rejects(host.dispatch('main-conversation-rename', { ...address, scope: navigation.scope, mainId: named.mainId,
+    expectedRevision: named.revision, commandId: 'expired', title: 'Expired' }), denied)
+  await assert.rejects(host.dispatch('send', { ...address, commandId: 'expired', text: 'Expired' }), denied)
+  await assert.rejects(host.dispatch('send', { instanceId, conversationId: 'session:unknown', commandId: 'unknown', text: 'Unknown' }),
+    { code: 'NOT_FOUND' })
 })
 
 test('a Host without native Sessions refuses Main creation instead of a product-history-only Main', async context => {
@@ -1041,7 +1077,9 @@ for (const retained of [false, true]) {
         assert.deepEqual([binding.mainId, binding.routerSessionId, binding.mainSessionId], [main.mainId, main.routerSessionId, history.mainSessionId])
       }
       const visible = (await host.dispatch('main-sessions', { instanceId })).items.filter(item => item.mainId === main.mainId)
-      assert.deepEqual(visible.map(item => item.sessionId), [history.mainSessionId])
+      assert.deepEqual(visible.map(item => [item.sessionId, item.title]), [[history.mainSessionId, 'Original input.']])
+      const nav = await host.dispatch('main-conversations', { instanceId })
+      assert.deepEqual(nav.items.filter(item => item.mainId === main.mainId).map(item => item.title), ['Original input.'])
       for (const input of inputs) await host.dispatch('session-main-send', input)
       assert.deepEqual(calls, [['First', 'main-next', true], ['Second', 'main-next', true]])
       if (retained) await checkInheritedHistory(context, native, reader, old, history.mainSessionId)
@@ -1176,4 +1214,129 @@ test('context rollover keeps one logical Main entry while history spans both Ses
     assert.equal(snapshot.records.filter(record => record.event.type === 'user/message'
       && record.event.data.content.some(part => part.text === continuedText)).length, 1)
   }
+})
+
+test('Main navigation keeps distinct equal names, repairs old indexes and replays a rename once across Host restarts', async context => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'superagent-nav-'))
+  const workspaceRoot = join(root, 'workspace')
+  await mkdir(workspaceRoot)
+  await mkdir(join(root, 'state'))
+  const inputs = []
+  const native = await nativeContext(join(root, 'sessions'), function* (request) {
+    inputs.push(lastUserText(request))
+    yield* textResponse('Recorded.')
+  })
+  const databasePath = join(root, 'state', 'nav.sqlite')
+  const config = { databasePath, workspaceRoot, instanceId, actorId, ...routes }
+  let host
+  context.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await createProductHost(native, config)
+  const { mainId } = await host.dispatch('open')
+  const second = await host.dispatch('main-conversation-create', { instanceId })
+  const original = '  \r\n\r\n...\n\n发布   验证\n说明\n\nPrivate paragraph'
+  const send = { instanceId, commandId: 'original', text: original }
+  await host.dispatch('send', send)
+  await host.dispatch('send', send)
+  await host.dispatch('send', { ...send, commandId: 'second', conversationId: second.conversationId })
+  const list = () => host.dispatch('main-conversations', { instanceId })
+  const before = await list()
+  assert.equal(before.items.length, 2)
+  assert.deepEqual(before.items.map(item => item.title), ['发布 验证 说明', '发布 验证 说明'])
+  assert.equal((await host.dispatch('history', { instanceId })).messages[0].text, original)
+  assert.equal(inputs.length, 2)
+  await host.close()
+  host = undefined
+  const storage = await SqliteStorage.open(databasePath)
+  try {
+    await storage.transaction(instanceId, async tx => {
+      await tx.remove('main-conversation', second.conversationId)
+      await tx.replace('main-conversation', 'main', { conversationId: 'main', mainId, title: 'Main conversation', createdAt: 1, updatedAt: 2 })
+    })
+  } finally { await storage.close() }
+  host = await createProductHost(native, config)
+  const recovered = await host.dispatch('history', { instanceId, conversationId: second.conversationId })
+  assert.equal(recovered.conversation.mainId, second.mainId)
+  assert.equal(recovered.conversation.title, '发布 验证 说明')
+  assert.equal(recovered.messages[0].text, original)
+  assert.equal(inputs.length, 2)
+  const upgraded = await list()
+  assert.deepEqual(upgraded.items.find(item => item.mainId === second.mainId), recovered.conversation)
+  assert.deepEqual(await list(), upgraded)
+  assert.deepEqual(upgraded.items.map(item => item.title), ['发布 验证 说明', '发布 验证 说明'])
+  assert.equal(upgraded.scope, before.scope)
+  const main = upgraded.items.find(item => item.mainId === mainId)
+  const edit = { instanceId, scope: upgraded.scope, mainId, conversationId: 'main', title: 'Main conversation',
+    expectedRevision: main.revision, commandId: 'rename-one' }
+  const rename = payload => host.dispatch('main-conversation-rename', payload)
+  await assert.rejects(rename({ ...edit, actorId: 'another' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(rename({ ...edit, title: '  ' }), { code: 'INVALID_INPUT' })
+  await assert.rejects(rename({ ...edit, title: 'a'.repeat(129) }), { code: 'INVALID_INPUT' })
+  await assert.rejects(rename({ ...edit, conversationId: second.conversationId }), { code: 'NOT_FOUND' })
+  await assert.rejects(rename({ ...edit, scope: 'old-host' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await assert.rejects(rename({ ...edit, instanceId: 'another' }), { code: 'SOURCE_NOT_AUTHORIZED' })
+  const saved = await rename(edit)
+  assert.equal(saved.status, 'saved')
+  assert.equal(saved.conversation.titleSource, 'manual')
+  assert.equal(saved.savedRevision, main.revision + 1)
+  assert.deepEqual(await rename(edit), saved)
+  await assert.rejects(rename({ ...edit, title: 'Other text' }), { code: 'IDENTITY_CONFLICT' })
+  const conflict = await rename({ ...edit, commandId: 'stale', title: 'My edit' })
+  assert.deepEqual(conflict, { status: 'conflict', conversation: saved.conversation })
+  await host.dispatch('send', { ...send, commandId: 'next', text: 'Later input' })
+  await host.close()
+  host = await createProductHost(native, config)
+  const replay = await rename(edit)
+  assert.equal(replay.savedRevision, saved.savedRevision)
+  assert.equal(replay.conversation.title, 'Main conversation')
+  assert.equal((await host.dispatch('main-sessions', { instanceId })).items.find(row => row.mainId === mainId).title, 'Main conversation')
+  const visible = await list()
+  assert.equal(visible.items.find(item => item.mainId === second.mainId).title, '发布 验证 说明')
+  const concurrent = await Promise.all(['Alpha', 'Beta'].map(title => rename({ ...edit, commandId: title, title,
+    expectedRevision: replay.savedRevision })))
+  assert.deepEqual(concurrent.map(item => item.status).sort(), ['conflict', 'saved'])
+  assert.deepEqual(concurrent[0].conversation, concurrent[1].conversation)
+  assert.equal((await rename(edit)).conversation.title, concurrent[0].conversation.title)
+  assert.equal(inputs.length, 3)
+  const page = after => host.dispatch('main-conversations', { instanceId, limit: 1, ...(after ? { after } : {}) })
+  const first = await page()
+  assert.equal(first.items.length, 1)
+  assert.equal(first.items[0].mainId, mainId)
+  assert.ok(first.cursor)
+  const [created, listed] = await Promise.all([host.dispatch('main-conversation-create', { instanceId }), list()])
+  assert.equal(listed.items.filter(item => item.mainId === created.mainId).length, 1)
+  const next = await page(first.cursor)
+  assert.deepEqual(next.items.map(item => item.mainId), [second.mainId])
+  assert.equal(next.cursor, undefined)
+  await assert.rejects(page('corrupt'), { code: 'INVALID_INPUT' })
+  await host.close()
+  host = await createProductHost(native, { ...config, actorId: 'another-user' })
+  await assert.rejects(page(first.cursor), { code: 'INVALID_INPUT' })
+  const other = await list()
+  assert.notEqual(other.scope, before.scope)
+  assert.equal(other.items.find(item => item.mainId === mainId).title, '发布 验证 说明')
+  await assert.rejects(rename(edit), { code: 'SOURCE_NOT_AUTHORIZED' })
+  assert.equal(inputs.length, 3)
+})
+
+test('automatic Main titles ignore empty paragraphs and preserve grapheme boundaries and original text', async context => {
+  const root = await mkdtemp(join(tmpdir(), 'superagent-nav-text-'))
+  const native = await nativeContext(join(root, 'sessions'), function* () { yield* textResponse('Done') })
+  const host = await createProductHost(native, { databasePath: join(root, 'state.sqlite'), instanceId, actorId, ...routes })
+  context.after(async () => {
+    await host.close()
+    await native.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  })
+  const row = async () => (await host.dispatch('main-conversations', { instanceId })).items[0]
+  await host.dispatch('send', { instanceId, commandId: 'first', text: '...\n\n' })
+  assert.equal((await row()).titleSource, 'placeholder')
+  const name = 'e\u0301'.repeat(127) + '👩🏽‍💻'
+  const text = name + 'x\n\nMore text'
+  await host.dispatch('send', { instanceId, commandId: 'second', text })
+  assert.equal((await row()).title, name)
+  assert.equal((await host.dispatch('history', { instanceId })).messages.find(message => message.text === text)?.role, 'user')
 })

@@ -111,6 +111,7 @@ export interface SupervisorObservationRecord {
   version: string
   fingerprints: SupervisorFingerprint[]
   proposals: number[]
+  lastProposalId?: string
   lastProposalFingerprint?: string
   last?: SupervisorObservationResult
   history: SupervisorObservationResult[]
@@ -166,6 +167,14 @@ export interface SupervisorOptions {
 const proposalKey = (proposalId: string) => JSON.stringify(['supervisor-proposal', proposalId])
 const observationKey = (ticketId: string) => JSON.stringify(['supervisor-observation', ticketId])
 const ticketWriteTails = new Map<string, Promise<void>>()
+
+export function sameSupervisionEvidence(snapshot: SupervisorSnapshot, observed: SupervisorSnapshot) {
+  return snapshot.ticketId === observed.ticketId && snapshot.assignmentId === observed.assignmentId
+    && snapshot.generation === observed.generation && snapshot.directionVersion === observed.directionVersion
+    && snapshot.stage === observed.stage && snapshot.intentReason === observed.intentReason
+    && snapshot.progressFingerprint === observed.progressFingerprint
+    && !observed.waiting && !observed.paused && !observed.unknownEffects && !observed.unknownJobs
+}
 
 async function withProcessTicketLock<Result>(key: string, operation: () => Promise<Result>): Promise<Result> {
   const previous = ticketWriteTails.get(key) ?? Promise.resolve()
@@ -328,10 +337,7 @@ export class Supervisor {
   }
 
   async listProposals(ticketId?: string): Promise<SupervisorProposal[]> {
-    return this.storage.transaction(this.instanceId, async transaction => {
-      if (ticketId !== undefined) return this.scanProposals(transaction, ticketId)
-      return this.scanAllProposals(transaction)
-    })
+    return listSupervisorProposals(this.storage, this.instanceId, ticketId)
   }
 
   async getProposal(proposalId: string): Promise<SupervisorProposal | undefined> {
@@ -487,8 +493,13 @@ export class Supervisor {
     return this.withTicketWriteLock(snapshot.ticketId, () => this.storage.transaction(this.instanceId, async transaction => {
       const record = await this.readObservation(transaction, snapshot.ticketId)
       this.appendFingerprint(record, fingerprint)
-      const proposals = await this.scanProposals(transaction, snapshot.ticketId)
-      if (proposals.some(proposal => proposal.status === 'proposed') || record.lastProposalFingerprint === proposalFingerprint) {
+      // An expired proposal remains evidence. Only the current execution can suppress a new suggestion.
+      const prior = record.lastProposalId && await transaction.get<SupervisorProposal>('supervisor-proposal', proposalKey(record.lastProposalId))
+      const proposals = prior ? [prior] : await listSupervisorProposalsIn(transaction, snapshot.ticketId)
+      const duplicate = proposals.some(proposal => proposal.instanceId === this.instanceId && proposal.ticketId === snapshot.ticketId
+        && proposal.version === this.version && proposal.evidence?.snapshot && sameSupervisionEvidence(snapshot, proposal.evidence.snapshot)
+        && (proposal.status === 'proposed' || proposal.fingerprint === proposalFingerprint && record.lastProposalFingerprint === proposalFingerprint))
+      if (duplicate) {
         const observation = this.result(record, snapshot, 'duplicate', at, true, assessment)
         await this.saveObservation(transaction, record)
         return { observation }
@@ -512,6 +523,7 @@ export class Supervisor {
       }
       await transaction.insert('supervisor-proposal', proposalKey(proposal.id), proposal)
       record.proposals = [...record.proposals, at].slice(-100)
+      record.lastProposalId = proposal.id
       record.lastProposalFingerprint = proposalFingerprint
       const observation = this.result(record, snapshot, finding, at, true, assessment, proposal.id)
       await this.saveObservation(transaction, record)
@@ -563,6 +575,7 @@ export class Supervisor {
       ...(assessment === undefined ? {} : { assessment }), ...(proposalId === undefined ? {} : { proposalId }),
       ...(reconciliation === undefined ? {} : { reconciliation }),
     }
+    record.version = this.version
     record.last = result
     record.history = [result, ...record.history].slice(0, this.historyLimit)
     record.updatedAt = at
@@ -639,33 +652,23 @@ export class Supervisor {
     if (!await transaction.replace('supervisor-observation', observationKey(record.ticketId), record)) await transaction.insert('supervisor-observation', observationKey(record.ticketId), record)
   }
 
-  private async scanProposals(transaction: AsyncTx, ticketId: string): Promise<SupervisorProposal[]> {
-    return (await this.scanAllProposals(transaction)).filter(proposal => proposal.ticketId === ticketId)
-  }
+}
 
-  private async scanAllProposals(transaction: AsyncTx): Promise<SupervisorProposal[]> {
-    const proposals: SupervisorProposal[] = []
-    let cursor: string | undefined
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await transaction.scan<SupervisorProposal>('supervisor-proposal', { limit: 100, ...(cursor === undefined ? {} : { after: cursor }) })
-      proposals.push(...page.items.map(item => item.value))
-      if (!page.cursor) break
-      cursor = page.cursor
+export async function listSupervisorProposalsIn(tx: AsyncTx, ticketId?: string): Promise<SupervisorProposal[]> {
+  const proposals: SupervisorProposal[] = []
+  let cursor: string | undefined
+  for (let pageCount = 0; pageCount < 10; pageCount++) {
+    const page = await tx.scan<SupervisorProposal>('supervisor-proposal', { limit: 100, ...(cursor === undefined ? {} : { after: cursor }) })
+    for (const { id, value } of page.items) {
+      if (value.instanceId === tx.instanceId && id === proposalKey(value.id)
+        && (ticketId === undefined || value.ticketId === ticketId)) proposals.push(value)
     }
-    return proposals.sort((left, right) => right.createdAt - left.createdAt)
+    if (!page.cursor) break
+    cursor = page.cursor
   }
+  return proposals.sort((left, right) => right.createdAt - left.createdAt)
 }
 
 export async function listSupervisorProposals(storage: Storage, instanceId: string, ticketId?: string): Promise<SupervisorProposal[]> {
-  return storage.transaction(instanceId, async transaction => {
-    const proposals: SupervisorProposal[] = []
-    let cursor: string | undefined
-    for (let pageCount = 0; pageCount < 10; pageCount++) {
-      const page = await transaction.scan<SupervisorProposal>('supervisor-proposal', { limit: 100, ...(cursor === undefined ? {} : { after: cursor }) })
-      proposals.push(...page.items.map(item => item.value))
-      if (!page.cursor) break
-      cursor = page.cursor
-    }
-    return proposals.filter(proposal => ticketId === undefined || proposal.ticketId === ticketId).sort((left, right) => right.createdAt - left.createdAt)
-  })
+  return storage.transaction(instanceId, tx => listSupervisorProposalsIn(tx, ticketId))
 }

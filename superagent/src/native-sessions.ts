@@ -1,4 +1,5 @@
 import type { ContextObservations } from './context-observations.js'
+import type { ContextPressureInput } from './context-pressure.js'
 import { installAgentTools } from './native-tool-registry.js'
 import { renderRoleInstructions } from './instruction-history.js'
 import { prepareContextRecall } from './context-recall.js'
@@ -37,8 +38,12 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-type PublishFork = (childId: string, inheritedThroughSeq: number) => Promise<void>
+type PublishFork = (childId: string, inheritedThroughSeq: number,
+  timing?: { preparedAt: number; checkpointAt: number; successorAt: number }) => Promise<void>
 export interface NativeSessionRequest {
+  configuredCapabilities?: readonly { kind: 'skill' | 'mcp'; name: string }[]
+  directionVersion?: number | undefined
+  workLinks?: readonly { kind: 'checkpoint' | 'report'; id: string }[]
   usageScope?: Partial<UsageBudgetScope>
   injectedSkills?: readonly string[]
   lifecycle?: CapabilityLifecycle
@@ -197,6 +202,8 @@ export class NativeSessions {
   }
 
   getRoutes() { return structuredClone(this.routes) }
+
+  getContextWindowPolicy(): ContextWindowPolicy { return structuredClone(this.options.contextWindowPolicy ?? {}) }
 
   resolveContextWindow(model: RoleModel): Promise<number | undefined> {
     const key = `${model.provider}/${model.model}`
@@ -358,13 +365,25 @@ export class NativeSessions {
     } finally { await parent.close() }
   }
 
+  async createConversationFork(parent: string, sessionId: string, cwd: string, createdAt: number, events: readonly SessionEvent[]) {
+    const parentSession = SessionId(parent)
+    const source = await this.context.sessionPersistence.stat(parentSession)
+    if (!source || source.formatStatus === 'migration-required' || !events.length) {
+      throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'The source conversation is unavailable.')
+    }
+    const header = { id: SessionId(sessionId), version: source.header.version, createdAt, cwd, parentSession, isSeeded: true }
+    const seed = buildForkSeed(events, events.at(-1)!.seq)
+    await this.persistMainFork(header, SessionLogOffset(events.length), seed)
+  }
+
   private async persistMainFork(header: SessionHeader, inheritedEventCount: SessionLogOffset,
-    seed: readonly SessionEvent[], publish: PublishFork) {
+    seed: readonly SessionEvent[], publish?: PublishFork) {
     const persistence = this.context.sessionPersistence
     const existing = await persistence.stat(header.id)
     const child = existing ? await persistence.open(header.id, 'write')
       : await persistence.create(header, { inheritedEventCount,
-        ...(header.parentSession && seed.length ? { parentSource: {
+        // A manually selected transcript is a projection, not a byte-for-byte prefix of its parent.
+        ...(publish && header.parentSession && seed.length ? { parentSource: {
           sessionId: header.parentSession, endSeq: inheritedEventCount, events: seed,
         } } : {}) })
     try {
@@ -378,7 +397,7 @@ export class NativeSessions {
       }
       if (saved.length < seed.length) await child.append(seed.slice(saved.length))
       await child.flush()
-      await publish(header.id, Number(inheritedEventCount) - 1)
+      await publish?.(header.id, Number(inheritedEventCount) - 1)
     } finally { await child.close() }
   }
 
@@ -527,6 +546,8 @@ export class NativeSessions {
     const cwd = request.cwd ?? (request.role === 'main' ? persisted?.header.cwd ?? this.options.mainCwd : undefined)
     const instructions = request.instructions ?? configured.instructions
     const skills = request.skills ?? configured.skills
+    const configuredCapabilities = [...skills.map(name => ({ kind: 'skill' as const, name })),
+      ...(request.configuredCapabilities ?? [])]
     const renderedInstructions = renderRoleInstructions(instructions, request.text)
     const system = (request.role === 'main'
       ? 'You are Main, the user-facing collaborator. Answer and clarify in this continuous conversation. Use only the declared product delegation and query tools. Never claim work was delegated or completed without a durable receipt. Unavailable delegation means no work was started. You cannot edit files, run commands, operate browsers, or manage a Bot team.'
@@ -538,6 +559,14 @@ export class NativeSessions {
     const windowTokens = await this.resolveContextWindow(route)
     const history = windowTokens && persisted ? await this.readSessionEvents(request.sessionId) ?? [] : []
     const evidence = request.evidence
+    const pressureTrace: ContextPressureInput | undefined = windowTokens && this.observations && evidence
+      ? { policy: this.getContextWindowPolicy(), history } : undefined
+    const recordPreflight = async (previousEndSeq: number, failure: NonNullable<ContextPressureInput['failure']>) => {
+      if (!pressureTrace || !this.observations || !evidence) return
+      await this.observations.recordPressureFailure({ scope: evidence.scope, previousEndSeq, workBriefId: request.usageScope?.workBriefId,
+        trace: { ...pressureTrace, failure: { ...failure, attemptId: randomUUID() } } })
+        .catch(() => { /* Keep the original preflight error if diagnostics are unavailable. */ })
+    }
     const checkpoint: ContextCheckpointInput = { events: history,
       ...(request.signal ? { signal: request.signal } : {}),
       ...(evidence ? { isCurrent: tx => evidence.current(tx), allowForward: true,
@@ -547,13 +576,21 @@ export class NativeSessions {
       ...request.checkpoint }
     const prepared = windowTokens ? await prepareNativeContext({ role: request.role, windowTokens,
       sessionId: request.sessionId, text: request.text, tools: request.tools, system,
-      usedTokens: this.historyTokens(history),
+      usedTokens: this.historyTokens(history), pressureTrace,
       ...(this.compaction && evidence ? { compaction: this.compaction, checkpoint } : {}),
       ...(request.phase ? { phase: request.phase } : {}),
       ...(request.evidence ? { evidence: request.evidence } : {}),
       ...(request.injections ? { injections: request.injections } : {}),
       ...(this.options.contextWindowPolicy ? { policy: this.options.contextWindowPolicy } : {}),
+    }).catch(async error => {
+      const previousEndSeq = Number(history.at(-1)?.seq ?? -1)
+      if (pressureTrace?.failure) await recordPreflight(previousEndSeq, pressureTrace.failure)
+      else if (pressureTrace?.skipReason && error instanceof CoreError && error.code === 'CONTEXT_WINDOW_EXHAUSTED') {
+        await recordPreflight(previousEndSeq, { kind: 'compact', error, at: Date.now() })
+      }
+      throw error
     }) : undefined
+    if (pressureTrace && request.content) delete pressureTrace.omittedInjections
     const messageId = request.messageId ?? randomUUID()
     const budgets = this.budgets
     let pending: { id: string; started: number; offset: number } | undefined
@@ -597,6 +634,10 @@ export class NativeSessions {
           refreshTools()
           const recall = await prepareContextRecall({ role: request.role, sessionId: request.sessionId,
             tools: prepared?.tools ?? request.tools, text: request.checkpoint?.facts?.originalGoal ?? request.text,
+            ...(pressureTrace ? { onReduced: (summaries: number) => {
+              const reductions = pressureTrace.recallReductions ??= []
+              reductions.push({ at: Date.now(), summaries })
+            } } : {}),
             direction: request.checkpoint?.facts?.latestRequirement, plan, signal: request.signal })
           extra = [...(request.lifecycle?.instructions() ?? []), recall].filter(Boolean).join('\n\n')
           transientTokens = estimateContextTokens(extra)
@@ -677,10 +718,40 @@ export class NativeSessions {
     }) : () => {}
     const previousLastSeq = handle.agent.session.snapshotEvents()
       .reduce((last, event) => Math.max(last, Number.isSafeInteger((event as { seq?: unknown }).seq) ? Number((event as { seq?: unknown }).seq) : -1), -1)
+    let compacted = false
+    let flushed = false
+    const recordTurn = async (events: readonly SessionEvent[], forkedSessionId?: string) => {
+      if (!this.observations || !evidence || !events.length) return
+      const estimates = prepared?.estimates()
+      if (estimates) {
+        estimates.memory += recallTokens
+        estimates.system += Math.max(0, transientTokens - recallTokens)
+      }
+      await this.observations.record({ scope: evidence.scope, startSeq: Number(events[0]!.seq), endSeq: Number(events.at(-1)!.seq),
+        events, provider: route.provider, model: route.model, phase: request.phase, configuredCapabilities,
+        workLinks: request.workLinks, directionVersion: request.directionVersion,
+        workBriefId: request.usageScope?.workBriefId, plan: prepared?.currentPlan(), estimates,
+        recall: [...recalls], tools: [...exposed], active: [
+          ...(request.injectedSkills ?? []).map(name => ({ kind: 'skill' as const, name })), ...loaded.values(),
+        ], evidence: prepared?.spills, pressureTrace,
+        checkpointId: prepared?.checkpoint?.id, compacted, forkedSessionId,
+      })
+    }
     try {
       request.signal?.throwIfAborted()
       await request.onBeforeModel?.()
-      if (prepared?.applyCompaction) await prepared.applyCompaction(handle.agent)
+      if (prepared?.applyCompaction) {
+        try {
+          compacted = await prepared.applyCompaction(handle.agent)
+          if (!compacted && pressureTrace) {
+            pressureTrace.skipReason = 'not-applied'
+            pressureTrace.skippedAt = Date.now()
+          }
+        } catch (error) {
+          await recordPreflight(previousLastSeq, { kind: 'compact', error, at: Date.now() })
+          throw error
+        }
+      }
       if (persisted) handle.agent.model.select(modelSelection)
       await request.onDelivered?.()
       handle.agent.followup({ id: MessageId(messageId), role: 'user', content: request.content ?? [{ type: 'text', text: prepared?.text ?? request.text }], source: request.source ?? { kind: 'user' } })
@@ -695,7 +766,10 @@ export class NativeSessions {
       if (timedOut) {
         throw new CoreError('TURN_TIMEOUT', `The ${request.role} turn exceeded its ${timeoutMs} ms budget.`)
       }
+      const preparedAt = Date.now()
       if (!await this.context.sessions.flush(handle.agent.session)) throw new CoreError('PERSISTENCE_REQUIRED', 'No persistence provider confirmed this Session flush.')
+      const checkpointAt = Date.now()
+      flushed = true
       if (stepBudgetExceeded) throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
       if (receipt) {
         const stored = handle.agent.session.snapshotEvents().find(event => event.type === 'user/message' && (event.data as { id?: string }).id === messageId)
@@ -727,25 +801,11 @@ export class NativeSessions {
             }
           } finally { await child.dispose() }
           forkedSessionId = childSessionId
-          await request.onForkPrepared?.(childSessionId, Number(last.seq))
+          await request.onForkPrepared?.(childSessionId, Number(last.seq), { preparedAt, checkpointAt, successorAt: Date.now() })
         }
       }
-      if (this.observations && evidence && turnStartSeq !== undefined && turnEndSeq !== undefined) {
-        const estimates = prepared?.estimates()
-        if (estimates) {
-          estimates.memory += recallTokens
-          estimates.system += Math.max(0, transientTokens - recallTokens)
-        }
-        // Record a projection after persistence. A failed diagnostic write must never replay the completed turn.
-        await this.observations.record({ scope: evidence.scope, startSeq: turnStartSeq, endSeq: turnEndSeq,
-          events: turnEvents, provider: route.provider, model: route.model, phase: request.phase,
-          workBriefId: request.usageScope?.workBriefId, plan: prepared?.currentPlan(), estimates,
-          recall: [...recalls], tools: [...exposed], active: [
-            ...(request.injectedSkills ?? []).map(name => ({ kind: 'skill' as const, name })), ...loaded.values(),
-          ], evidence: prepared?.spills,
-          checkpointId: prepared?.checkpoint?.id, compacted: Boolean(prepared?.applyCompaction), forkedSessionId,
-        }).catch(() => { /* An unavailable observation is visible as a gap in turn history. */ })
-      }
+      // An unavailable diagnostic write must never replay a completed turn.
+      await recordTurn(turnEvents, forkedSessionId).catch(() => {})
       return { sessionId: request.sessionId, status: handle.agent.status, events: structuredClone(events),
         ...(prepared ? { contextPlan: prepared.currentPlan() } : {}),
         ...(forkedSessionId ? { forkedSessionId } : {}),
@@ -755,6 +815,12 @@ export class NativeSessions {
       const turnEvents = events.filter(event => Number((event as { seq?: unknown }).seq) > previousLastSeq)
       const turnStartSeq = turnEvents.length ? Number((turnEvents[0] as { seq?: unknown }).seq) : undefined
       const turnEndSeq = turnEvents.length ? Number((turnEvents.at(-1) as { seq?: unknown }).seq) : undefined
+      // Maintenance flushes the replacement before the model runs. A later model failure cannot undo it.
+      if (pressureTrace && (compacted || prepared?.spills.length || pressureTrace.toolFailures?.length || flushed)) {
+        const durable = flushed ? turnEvents : (await this.readSessionEvents(request.sessionId, turnEndSeq)
+          .catch(() => undefined))?.filter(event => Number(event.seq) > previousLastSeq)
+        if (durable?.length) await recordTurn(durable).catch(() => {})
+      }
       if (timedOut) {
         throw Object.assign(new CoreError('TURN_TIMEOUT', `The ${request.role} turn exceeded its ${timeoutMs} ms budget.`), {
           ...(turnStartSeq === undefined ? {} : { turnStartSeq }), ...(turnEndSeq === undefined ? {} : { turnEndSeq }), stepCount: steps,

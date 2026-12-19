@@ -1,20 +1,13 @@
-import { createElement as h, useEffect, useState } from 'react'
+import { useSettingsEdit } from './settings-edits.js'
+import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { Card } from './product-card.js'
-import { DetailList, FieldRow, InlineNotice, StatusChip } from './product-settings-components.js'
+import { FieldRow, InlineNotice } from './product-settings-components.js'
+import { DeviceGroups, DeviceSettings, HostConnectionSummary, capabilityReadErrorCopy, deviceScopeKey,
+  permissionLabel, useDeviceCall } from './device-settings.js'
 import { t } from './i18n.js'
 
 const targets = [['local', 'Local'], ['remote-only', 'Remote only'], ['auto', 'Auto']]
 const permissions = ['read', 'write', 'search', 'command']
-const permissionLabels = { read: 'Read access', write: 'Write access', search: 'Search access',
-  command: 'Command access', browser: 'Browser', mcp: 'MCP', office: 'Office' }
-
-function permissionLabel(permission) {
-  return t(permissionLabels[permission] ?? permission)
-}
-
-function permissionCopy(permissions) {
-  return permissions.map(permissionLabel).join(', ')
-}
 
 function candidateReasonCopy(reason) {
   const target = /^target ([^ ]+) excludes (local|remote) Environments$/u.exec(reason)
@@ -35,19 +28,41 @@ function candidateReasonCopy(reason) {
   return t(reason)
 }
 
-function environmentName(environment) {
-  return environment.label || environment.title || t(environment.kind === 'remote' ? 'Remote Environment' : 'This Host')
+function environmentLabels(environments) {
+  const labels = new Map()
+  const counts = new Map()
+  for (const environment of environments) {
+    const name = environment.label || environment.title || t(environment.kind === 'remote' ? 'Remote Environment' : 'This Host')
+    const label = environment.root && environment.root !== name ? [name, environment.root].join(' · ') : name
+    labels.set(environment.id, label)
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  for (const [id, label] of labels) {
+    if (counts.get(label) > 1) labels.set(id, [label, id].join(' · '))
+  }
+  return labels
 }
 
-function environmentLabel(environment) {
-  return `${environmentName(environment)} · ${environment.kind === 'remote' ? t('Remote') : t('Local')}`
+function SelectionIssues({ environment }) {
+  const reasons = environment.reasons ?? []
+  // A skipped probe reports synthetic offline, capacity and permission failures after the actual exclusion.
+  const skipped = reasons.indexOf('Environment is offline: not probed because static eligibility failed')
+  const causes = skipped > 0 ? reasons.slice(0, skipped) : reasons
+  const issues = [...new Set(causes.filter(reason => reason !== 'Environment is offline' || environment.online !== false)
+    .map(candidateReasonCopy))]
+  if (!issues.length) return null
+  if (issues.length === 1) return h('p', { className: 'bt-execution-issue' }, issues[0])
+  return h('details', { className: 'bt-execution-issue' },
+    h('summary', null, issues[0]),
+    h('ul', { 'aria-label': t('Selection issues') }, issues.slice(1).map(issue => h('li', { key: issue }, issue))))
 }
 
-function capabilityReadErrorCopy(reason) {
-  if (reason === 'RESOURCE_UNAVAILABLE') return t('The remote Environment credential record is unavailable.')
-  if (reason === 'ENVIRONMENT_DENIED') return t('This Environment is not authorized for the current Instance.')
-  if (/^[A-Z][A-Z0-9_]+$/u.test(reason)) return t('Capabilities could not be read. Check this Environment before assigning work.')
-  return t(reason)
+function RemoteLoadErrors({ errors, labels }) {
+  if (!errors?.length) return null
+  const title = t('Unavailable remote devices')
+  const messages = new Set(errors.map(item => [labels.get(item.id), capabilityReadErrorCopy(item.reason)].filter(Boolean).join(' · ')))
+  return h(InlineNotice, { tone: 'warn', title: errors.length > 1 ? [title, errors.length].join(' · ') : title },
+    [...messages].map(message => h('div', { key: message }, message)))
 }
 
 function pairingStatusCopy(status) {
@@ -55,9 +70,19 @@ function pairingStatusCopy(status) {
     abandoned: t('Pairing abandoned') })[status] ?? t('Unknown')
 }
 
-export function ProductExecutionSettings({ binding, call, onChanged }) {
+export function ProductExecutionSettings(props) {
+  if (props.readOnly || props.connection !== undefined && props.connection?.connected !== false) return h(DeviceSettings, props)
+  return h(ExecutionSettings, { ...props, key: deviceScopeKey(props) })
+}
+
+function ExecutionSettings({ binding, call: request, onChanged, connection, runtime, openConnection }) {
+  const call = useDeviceCall(request)
+  const pairLauncher = useRef(null)
+  const pairForm = useRef(null)
+  const policyCommand = useRef(null)
   const [snapshot, setSnapshot] = useState(null)
   const [draft, setDraft] = useState(null)
+  const [refreshPending, setRefreshPending] = useState(false)
   const [pairing, setPairing] = useState(null)
   const [pairIssue, setPairIssue] = useState(null)
   const [confirmPairAbandon, setConfirmPairAbandon] = useState(false)
@@ -77,27 +102,63 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
     setSnapshot(null); setDraft(null); setError('')
     void load().catch(failure => { if (live) setError(t(failure.message)) })
     return () => { live = false }
-  }, [binding.instanceId])
+  }, [binding.instanceId, call])
   const run = async operation => {
     setBusy(true); setError(''); setNotice('')
-    try { await operation() }
+    try { return await operation() }
     catch (failure) { setError(t(failure.message)) }
     finally { setBusy(false) }
   }
+  const refreshPolicy = async () => {
+    const next = await load()
+    setDraft(next.policy)
+    setRefreshPending(false)
+    setNotice(t('Execution policy saved.'))
+    onChanged?.()
+    return true
+  }
   const savePolicy = () => run(async () => {
-    await call('execution-policy-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
-      expectedRevision: snapshot.policy.revision,
+    if (refreshPending) return refreshPolicy()
+    if (!draft.requiredPermissions.length) return false
+    const fields = { instanceId: binding.instanceId, expectedRevision: draft.revision,
       policy: { defaultTarget: draft.defaultTarget,
         requiredPermissions: draft.requiredPermissions,
-        preferredEnvironmentId: draft.preferredEnvironmentId || null } })
-    await load(); setNotice(t('Execution policy saved.')); onChanged?.()
+        preferredEnvironmentId: draft.preferredEnvironmentId || null } }
+    const key = JSON.stringify(fields)
+    if (policyCommand.current?.key !== key) policyCommand.current = { key, id: crypto.randomUUID() }
+    await call('execution-policy-save', { ...fields, commandId: policyCommand.current.id })
+    policyCommand.current = null
+    setRefreshPending(true)
+    return refreshPolicy()
   })
+  const policy = snapshot?.policy
+  const dirty = draft && policy && !refreshPending && (draft.defaultTarget !== policy.defaultTarget
+    || draft.preferredEnvironmentId !== policy.preferredEnvironmentId
+    || JSON.stringify(draft.requiredPermissions) !== JSON.stringify(policy.requiredPermissions))
+  useSettingsEdit({ dirty, saving: () => busy, save: savePolicy })
   const openPairing = () => {
     setPairIssue(null); setConfirmPairAbandon(false)
     setPairing({ commandId: crypto.randomUUID(), label: '',
       environmentId: `remote-${crypto.randomUUID().slice(0, 8)}`,
       endpoint: '', deviceId: '', deviceKey: '', pairingCode: '', permissions: ['read', 'write', 'search'] })
   }
+  const closePairing = () => {
+    setPairing(null)
+    setPairIssue(null)
+    setError('')
+    setConfirmPairAbandon(false)
+  }
+  const updateTarget = (field, value) => {
+    setPairing(current => ({ ...current, [field]: value, pairingCode: '', commandId: crypto.randomUUID() }))
+    setError('')
+  }
+  const previousPair = useRef(false)
+  useEffect(() => {
+    if (busy) return
+    if (!pairing && previousPair.current) pairLauncher.current?.focus()
+    if (pairing && error) pairForm.current?.querySelector('button:enabled, input[type=password]:enabled')?.focus()
+    previousPair.current = Boolean(pairing)
+  }, [pairing, busy, error])
   const checkPairing = async () => {
     const result = await call('remote-environment-pair-read', { instanceId: binding.instanceId,
       commandId: pairing.commandId })
@@ -106,6 +167,8 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
   }
   const pair = event => {
     event.preventDefault()
+    if (busy || pairIssue) return
+    setPairing(current => ({ ...current, pairingCode: '' }))
     void run(async () => {
       try {
         await call('remote-environment-pair', { instanceId: binding.instanceId, commandId: pairing.commandId,
@@ -114,9 +177,11 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
           expectedDeviceKey: pairing.deviceKey, permissions: pairing.permissions })
       } catch (failure) {
         if (['PAIRING_UNKNOWN', 'PAIRING_PENDING', 'PAIRING_STALE'].includes(failure.code)) {
+          setPairIssue({ status: 'unknown' })
           await checkPairing().catch(() => {})
+          throw new Error(t('Check the pairing status before trying again.'))
         }
-        throw failure
+        throw new Error(t('Pairing failed. Check the device and request a new code.'))
       }
       setPairing(null); setPairIssue(null); await load(); setNotice(t('Device paired.')); onChanged?.()
     })
@@ -129,8 +194,7 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
         commandId: pairing.commandId })
       setPairing(null); setPairIssue(null); await load()
       if (result.secretCleanupPending) {
-        setCleanup({ kind: 'pair', commandId: pairing.commandId })
-        setNotice(t('Pairing state abandoned; credential cleanup is pending.'))
+        setCleanup({ kind: 'pair', commandId: pairing.commandId, message: t('Pairing state abandoned; credential cleanup is pending.') })
       } else setNotice(t('Pairing state abandoned. Check the device before pairing again.'))
       onChanged?.()
     })
@@ -146,8 +210,8 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
       await load()
       setRevocation(null)
       if (result.secretCleanupPending) {
-        setCleanup({ kind: 'revoke', commandId: revocation.commandId, environmentId })
-        setNotice(t('Device revoked; credential cleanup is pending.'))
+        setCleanup({ kind: 'revoke', commandId: revocation.commandId, environmentId,
+          message: t('Device revoked; credential cleanup is pending.') })
       } else setNotice(result.deviceConfirmed ? t('Device revoked.')
         : t('Host revoked this device; confirmation was unavailable.'))
       onChanged?.()
@@ -161,7 +225,7 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
         : await call('remote-environment-revoke', { instanceId: binding.instanceId, commandId: cleanup.commandId,
           environmentId: cleanup.environmentId })
       if (result.secretCleanupPending) {
-        setNotice(t('Credential cleanup is still pending. Retry after the credential service recovers.'))
+        setCleanup({ ...cleanup, message: t('Credential cleanup is still pending. Retry after the credential service recovers.') })
         return
       }
       setCleanup(null)
@@ -169,82 +233,91 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
     })
   }
   const update = (path, value) => setDraft(current => {
+    if (busy || refreshPending) return current
     const next = structuredClone(current)
     let target = next
     for (const key of path.slice(0, -1)) target = target[key]
     target[path.at(-1)] = value
     return next
   })
-  if (!snapshot || !draft) return h(InlineNotice, { tone: error ? 'danger' : 'neutral' }, error || t('Loading…'))
+  const host = h(HostConnectionSummary, { instanceId: binding.instanceId, connection, runtime, openConnection })
+  if (!snapshot || !draft) return h(Fragment, null, host, h(InlineNotice, { tone: error ? 'danger' : 'neutral',
+    action: error ? h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => run(load) }, t('Retry')) : null },
+  error || t('Loading…')))
+  const labels = environmentLabels(snapshot.environments)
+  const preferredId = draft.preferredEnvironmentId
+  const missingPreferred = preferredId && !labels.has(preferredId)
   return h('section', { className: 'bt-ps-content bt-product-execution', 'aria-label': t('Execution targets') },
+    host,
     error ? h(InlineNotice, { tone: 'danger' }, error) : null,
     notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
-    cleanup ? h('div', { className: 'bt-product-execution-cleanup' },
-      h('p', { className: 'bt-main-error' }, t('Credential cleanup is pending for a device operation.')),
-      h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: busy, onClick: retryCleanup },
-        t('Retry credential cleanup'))) : null,
-    snapshot.remoteLoadErrors?.length ? h(Card, { title: t('Unavailable remote devices') },
-      snapshot.remoteLoadErrors.map(item => h('p', { key: item.id, className: 'bt-main-error' },
-        `${item.id}: ${capabilityReadErrorCopy(item.reason)}`))) : null,
-    h(Card, { title: t('Execution policy'), description: t('This policy chooses a target for new work. Active assignments keep their original Environment.') },
+    cleanup ? h(InlineNotice, { tone: 'warn', action: h('button', { type: 'button', className: 'bt-soft',
+      disabled: busy, onClick: retryCleanup }, t('Retry credential cleanup')) }, cleanup.message) : null,
+    refreshPending && !busy ? h(InlineNotice, { tone: 'warn' }, t('Saved. Refresh to see the latest values.')) : null,
+    h(Card, { title: t('Execution policy') },
       h(FieldRow, { label: t('Default target'), control: h('select', { className: 'bt-select', value: draft.defaultTarget,
         onChange: event => update(['defaultTarget'], event.target.value) }, targets.map(([value, label]) =>
         h('option', { key: value, value }, t(label)))) }),
-      h(FieldRow, { label: t('Preferred Environment'), control: h('select', { className: 'bt-select',
-        value: draft.preferredEnvironmentId ?? '', onChange: event => update(['preferredEnvironmentId'], event.target.value || undefined) },
-      h('option', { value: '' }, t('No preference')), snapshot.environments.map(environment =>
-        h('option', { key: environment.id, value: environment.id }, environmentLabel(environment)))) }),
+      labels.size || preferredId || policy.preferredEnvironmentId ? h(FieldRow, { label: t('Preferred Environment'),
+        control: h('select', { className: 'bt-select', value: preferredId ?? '',
+          onChange: event => update(['preferredEnvironmentId'], event.target.value || undefined) },
+        h('option', { value: '' }, t('No preference')),
+        missingPreferred ? h('option', { value: preferredId, disabled: true }, t('Unavailable')) : null,
+        [...labels].map(([id, label]) => h('option', { key: id, value: id }, label))) }) : null,
       h('fieldset', null, h('legend', null, t('Required capabilities')),
         permissions.map(permission => h('label', { key: permission },
           h('input', { type: 'checkbox', checked: draft.requiredPermissions.includes(permission),
             onChange: event => update(['requiredPermissions'], event.target.checked
               ? [...draft.requiredPermissions, permission] : draft.requiredPermissions.filter(item => item !== permission)) }),
           permissionLabel(permission)))),
-      h('button', { type: 'button', className: 'bt-soft', disabled: busy || !draft.requiredPermissions.length,
-        onClick: savePolicy }, t('Save execution policy'))),
+      h('div', { className: 'bt-settings-save' },
+        dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
+        h('button', { type: 'button', className: 'bt-soft', disabled: busy || !draft.requiredPermissions.length,
+          onClick: savePolicy }, t(refreshPending ? 'Retry' : 'Save execution policy')))),
     h(Card, { title: t('Devices and Environments') },
-      snapshot.environments.map(environment => h('article', { key: environment.id, className: 'bt-product-execution-row' },
-        h('strong', { title: environment.id }, environmentName(environment)),
-        h(StatusChip, { tone: environment.online === false ? 'warn' : 'neutral' }, environment.kind === 'remote'
-          ? t(environment.online === false ? 'Offline' : 'Configured') : t('Local')),
-        h(DetailList, { items: [
-          { label: t('Environment ID'), value: environment.id, mono: true },
-          { label: t('Permissions'), value: permissionCopy(environment.permissions) },
-          { label: t('Device'), value: environment.deviceId ?? t('This Host') },
-          { label: t('Directory'), value: environment.root, mono: true },
-        ] }),
-        environment.reasons?.length ? h('p', { className: 'bt-main-work-detail' },
-          `${t('Selection issues')}: ${environment.reasons.map(candidateReasonCopy).join('; ')}`) : null,
-        environment.capabilities?.unavailable ? h('p', { className: 'bt-main-error' },
-          `${t('Capabilities unavailable')}: ${capabilityReadErrorCopy(environment.capabilities.reason)}`) : h('p', null,
-          `${t('Attachments')}: ${environment.capabilities?.attachments?.supported ? t('Available') : t('Unavailable')}`
-          + ` · ${t('Skills')}: ${environment.capabilities?.skills?.supported ? t('Available') : t('Unavailable')}`),
+      h(RemoteLoadErrors, { errors: snapshot.remoteLoadErrors, labels }),
+      h(DeviceGroups, { environments: snapshot.environments, renderAction: environment => h(Fragment, null,
+        h(SelectionIssues, { environment }),
         environment.kind === 'remote' ? h('button', { type: 'button',
           className: `bt-soft bt-soft-sm${revocation?.environmentId === environment.id ? ' bt-danger' : ''}`, disabled: busy,
           onClick: () => revoke(environment.id) }, t(revocation?.environmentId === environment.id
-          ? 'Confirm revoke device' : 'Revoke device')) : null)),
-      pairing ? h('form', { className: 'bt-product-execution-form', onSubmit: pair },
+          ? 'Confirm revoke device' : 'Revoke device')) : null) }),
+      h('div', { className: 'bt-ps-actions bt-device-actions' },
+        !labels.size && !snapshot.remoteLoadErrors?.length && !pairing
+          ? h('span', { className: 'bt-ps-description' }, t('No execution environments.')) : null,
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || refreshPending,
+          onClick: () => { setRevocation(null); void run(load) } }, t('Refresh devices')),
+        !pairing ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', ref: pairLauncher, disabled: busy,
+          onClick: openPairing }, t('Pair a device')) : null),
+      pairing ? h('form', { className: 'bt-product-execution-form', autoComplete: 'off', onSubmit: pair, ref: pairForm,
+        onKeyDown: event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (!busy) closePairing()
+        } },
         pairIssue ? h('section', { className: 'bt-product-execution-pair-issue' },
           h('p', { role: 'status' }, `${t('Pairing status')}: ${pairingStatusCopy(pairIssue.status)}`
             + `${pairIssue.active ? ` · ${t('Command running')}` : ''}`
             + `${pairIssue.recoverable ? ` · ${t('Saved device can be restored after Host restart')}` : ''}`),
-          h('div', { className: 'bt-actions' },
+          h('div', { className: 'bt-ps-actions' },
             h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => void run(checkPairing) },
               t('Check pairing status')),
             pairIssue.canAbandon ? h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: busy,
               onClick: abandonPairing }, t(confirmPairAbandon ? 'Confirm abandon pairing' : 'Abandon uncertain pairing')) : null)) : null,
-        h('label', null, t('Device name'), h('input', { className: 'bt-bs-input', required: true, maxLength: 128,
-          value: pairing.label, onChange: event => setPairing(current => ({ ...current, label: event.target.value })) })),
+        h('fieldset', { className: 'bt-pair-target', disabled: busy || Boolean(pairIssue) },
+        h('label', null, t('Device name'), h('input', { className: 'bt-bs-input', autoFocus: true, required: true, maxLength: 128,
+          value: pairing.label, onChange: event => updateTarget('label', event.target.value) })),
         h('label', null, t('Environment ID'), h('input', { className: 'bt-bs-input', required: true,
-          value: pairing.environmentId, onChange: event => setPairing(current => ({ ...current, environmentId: event.target.value })) })),
+          value: pairing.environmentId, onChange: event => updateTarget('environmentId', event.target.value) })),
         h('label', null, t('Device endpoint'), h('input', { className: 'bt-bs-input', required: true, inputMode: 'url',
           placeholder: 'https://device.example', value: pairing.endpoint,
-          onChange: event => setPairing(current => ({ ...current, endpoint: event.target.value })) })),
+          onChange: event => updateTarget('endpoint', event.target.value) })),
         h('label', null, t('Device ID'), h('input', { className: 'bt-bs-input', required: true,
-          value: pairing.deviceId, onChange: event => setPairing(current => ({ ...current, deviceId: event.target.value })) })),
+          value: pairing.deviceId, onChange: event => updateTarget('deviceId', event.target.value) })),
         h('label', null, t('Device key fingerprint'), h('input', { className: 'bt-bs-input', required: true,
           pattern: '[a-f0-9]{64}', value: pairing.deviceKey,
-          onChange: event => setPairing(current => ({ ...current, deviceKey: event.target.value })) })),
+          onChange: event => updateTarget('deviceKey', event.target.value) })),
         h('label', null, t('Pairing code'), h('input', { className: 'bt-bs-input', required: true, type: 'password',
           autoComplete: 'one-time-code', value: pairing.pairingCode,
           onChange: event => setPairing(current => ({ ...current, pairingCode: event.target.value })) })),
@@ -253,21 +326,35 @@ export function ProductExecutionSettings({ binding, call, onChanged }) {
             h('input', { type: 'checkbox', checked: pairing.permissions.includes(permission),
               onChange: event => setPairing(current => ({ ...current, permissions: event.target.checked
                 ? [...current.permissions, permission] : current.permissions.filter(item => item !== permission) })) }),
-            permissionLabel(permission)))),
-        h('div', { className: 'bt-actions' },
-          h('button', { type: 'submit', className: 'bt-soft', disabled: busy || !pairing.permissions.length }, t('Pair device')),
-          h('button', { type: 'button', className: 'bt-soft', onClick: () => setPairing(null) }, t('Cancel'))))
-        : h('button', { type: 'button', className: 'bt-soft', onClick: openPairing }, t('Pair a device'))))
+            permissionLabel(permission))))),
+        h('div', { className: 'bt-ps-actions' },
+          h('button', { type: 'submit', className: 'bt-soft', disabled: busy || Boolean(pairIssue) || !pairing.permissions.length }, t('Pair device')),
+          h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: closePairing }, t('Cancel'))))
+        : null))
 }
 
 export const PRODUCT_EXECUTION_CSS = `
-.bt-product-execution-form>label{display:grid;gap:6px}
-.bt-product-execution fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;border:0;margin:0;padding:12px 16px}
-.bt-product-execution fieldset legend{grid-column:1/-1;padding:0;font:inherit;font-size:var(--bt-ps-text);line-height:18px;font-weight:500}
-.bt-product-execution fieldset label{display:inline-flex;align-items:center;gap:8px;min-height:24px}
-.bt-product-execution-row{display:grid;gap:5px;padding:12px 0;border-top:1px solid var(--bt-line);overflow-wrap:anywhere}
-.bt-product-execution-row button{justify-self:start}
-.bt-product-execution-form{display:grid;gap:12px}
-.bt-product-execution-pair-issue{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-card)}
-.bt-product-execution-cleanup{display:grid;gap:8px;justify-items:start}
+.bt-product-execution .bt-ps-control > select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.bt-product-execution fieldset {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; gap: 8px 16px;
+  margin: 0; padding: 8px 16px 16px; border: 0;
+}
+.bt-product-execution fieldset legend { padding: 0; font-size: var(--bt-ps-text); line-height: 20px; font-weight: 500; }
+.bt-product-execution fieldset label { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; overflow-wrap: anywhere; }
+.bt-product-execution fieldset input[type=checkbox] { margin: 0; flex: none; }
+.bt-product-execution fieldset.bt-pair-target { padding: 0; gap: 12px 16px; }
+.bt-product-execution .bt-pair-target > label { display: grid; min-width: 0; gap: 4px; font-size: var(--bt-ps-small); }
+.bt-product-execution .bt-pair-target .bt-bs-input { width: 100%; font-size: var(--bt-ps-text); }
+.bt-product-execution .bt-pair-target > fieldset { grid-column: 1/-1; padding: 8px 0 0; }
+.bt-product-execution-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; container-type: inline-size; }
+.bt-product-execution-form > .bt-ps-actions { justify-content: flex-end; }
+.bt-product-execution-pair-issue {
+  display: grid; gap: 8px; padding: 12px; background: var(--bt-surface-soft); border-radius: var(--bt-ps-radius-control);
+}
+.bt-product-execution-pair-issue p, .bt-execution-issue { margin: 0; font-size: var(--bt-ps-small); color: var(--bt-warn); }
+.bt-execution-issue summary { cursor: pointer; width: fit-content; }
+.bt-execution-issue ul { margin: 4px 0 0; padding-inline-start: 20px; color: var(--bt-ink-2); }
+@container (max-width: 480px) {
+  .bt-product-execution fieldset.bt-pair-target { grid-template-columns: minmax(0, 1fr); }
+}
 `

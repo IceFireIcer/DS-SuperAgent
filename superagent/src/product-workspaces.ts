@@ -323,6 +323,15 @@ export class ProductWorkspaces {
     return location
   }
 
+  async assertPairingIn(tx: AsyncTx, environmentId: string, expectedPairedAt: number) {
+    if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This device belongs to another Instance.')
+    const environment = this.environment(environmentId)
+    if (environment?.kind !== 'remote') {
+      throw new CoreError('ENVIRONMENT_DENIED', 'Authorize the selected remote device before continuing.')
+    }
+    await this.checkedEnvironment(tx, environmentId, environmentLocation(environment), expectedPairedAt)
+  }
+
   async resolveIn(tx: AsyncTx, selection: WorkspaceSelection): Promise<WorkspaceSnapshot> {
     if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This workspace belongs to another Instance.')
     const { workspaceId, environmentId } = selection

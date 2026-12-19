@@ -9,6 +9,7 @@ import { artifactName, candidateKind, checkArtifactList, checkNpmIntegrity, chec
 import { findValidation } from './ci-validation.mjs'
 import { buildRecordFromFiles } from './desktop-build-record.mjs'
 import { newerVersion } from './release-version.mjs'
+import { latestStable, promotionNotes } from './release-notes.mjs'
 
 export { newerVersion }
 
@@ -36,7 +37,7 @@ export async function resolvePromotion({ repository, scheduled, prNumber, get = 
   ancestor = isAncestor, find = findValidation }) {
   // Listing public releases also handles a repository that has never published.
   const releases = list(`repos/${repository}/releases`)
-  const latest = releases.find(release => !release.draft && !release.prerelease)
+  const latest = latestStable(releases)
   let prs
   if (scheduled) {
     prs = list(`repos/${repository}/pulls?state=closed&base=main&sort=updated&direction=desc`)
@@ -61,7 +62,7 @@ export async function resolvePromotion({ repository, scheduled, prNumber, get = 
     const tag = `v${candidate.version}`
     return { candidate: validation.candidate ?? candidate, targetCommit: candidate.targetCommit,
       validationRunId: validation.run.id, record: validation.record, tag, previousTag: latest?.tag_name,
-      releaseId: releases.find(release => release.tag_name === tag)?.id }
+      releaseId: releases.find(release => release.tag_name === tag)?.id, prBody: pr.body }
   }
   return undefined
 }
@@ -147,25 +148,24 @@ function checkReleaseTarget(release, tag, targetCommit) {
   if (target !== targetCommit) throw new Error('Release tag targets a different commit')
 }
 
+export function resolveDraft(selection, request = api) {
+  const { candidate, tag, targetCommit } = selection
+  const path = `repos/${candidate.repository}/releases`
+  if (selection.releaseId) return request(`${path}/${selection.releaseId}`)
+  return request(path, { tag_name: tag, target_commitish: targetCommit, name: tag, draft: true, body: promotionNotes(selection) })
+}
+
 async function draftRelease() {
   const selection = await readJson('release-selection.json')
   const { candidate, tag, targetCommit } = selection
-  const path = `repos/${candidate.repository}/releases`
-  let release
-  if (selection.releaseId) {
-    release = api(`${path}/${selection.releaseId}`)
-  } else {
-    const range = selection.previousTag ? [`${selection.previousTag}..${targetCommit}`] : ['--max-count=50', targetCommit]
-    const notes = git('log', '--format=- %s (%h)', ...range)
-    release = api(path, { tag_name: tag, target_commitish: targetCommit, name: tag, draft: true, body: `## DS SuperAgent ${tag}\n\n${notes}\n` })
-    await save('release-selection.json', { ...selection, releaseId: release.id })
-  }
+  let release = resolveDraft(selection)
   checkReleaseTarget(release, tag, targetCommit)
+  if (!selection.releaseId) await save('release-selection.json', { ...selection, releaseId: release.id })
   const uploads = await readJson('release-files.json')
   if (release.draft) {
     const pending = uploads.filter(file => !release.assets.some(asset => asset.name === file.filename && asset.digest === `sha256:${file.sha256}`))
     if (pending.length) gh(['release', 'upload', tag, '--repo', candidate.repository, ...pending.map(file => join('release-assets', file.filename)), '--clobber'])
-    release = api(`${path}/${release.id}`)
+    release = api(`repos/${candidate.repository}/releases/${release.id}`)
   }
   checkReleaseAssets(release, uploads)
 }

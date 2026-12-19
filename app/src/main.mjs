@@ -3,7 +3,7 @@
 // origin as the address the browser comes back to, and accepts only a loopback one.
 import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { release } from 'node:os'
@@ -24,6 +24,7 @@ import { parseCookieFile } from './cookie-parse.mjs'
 import { userDshHome, userDshHomes } from './dsh-home.mjs'
 import { real, within } from './copy-tree.mjs'
 import { downloadSaver } from './downloads.mjs'
+import { conversationDirectory } from './conversation-directory.mjs'
 import { canonicalExecPath } from './canonical-path.mjs'
 import { chooseLocations, localeText, placeProblem, programFolder, saveLocations, text } from './first-run.mjs'
 import { hostPort } from './host-port.mjs'
@@ -47,6 +48,7 @@ const IPC = {
   caption: 'ds-superagent:caption-colors', nativeTheme: 'ds-superagent:native-theme', fullscreen: 'ds-superagent:fullscreen',
   dataLocation: 'ds-superagent:data-location', moveData: 'ds-superagent:move-data', teamWorkspace: 'ds-superagent:team-workspace',
   directoryPick: 'ds-superagent:directory-pick',
+  conversationDirectory: 'ds-superagent:conversation-directory',
   browserAcquire: 'ds-superagent:browser-acquire', browserRelease: 'ds-superagent:browser-release', browserForget: 'ds-superagent:browser-forget',
   browserViewChanged: 'ds-superagent:browser-view-changed', browserViewCreate: 'ds-superagent:browser-view-create',
   browserViewSync: 'ds-superagent:browser-view-sync', browserViewPlace: 'ds-superagent:browser-view-place',
@@ -62,7 +64,7 @@ const IPC = {
   appUpdateChanged: 'ds-superagent:app-update-changed',
   backupList: 'ds-superagent:backup-list', backupCreate: 'ds-superagent:backup-create',
   backupRestore: 'ds-superagent:backup-restore', diagnosticsRead: 'ds-superagent:diagnostics-read',
-  notify: 'ds-superagent:notify', setBadge: 'ds-superagent:badge',
+  notify: 'ds-superagent:notify', notificationClear: 'ds-superagent:notification-clear', setBadge: 'ds-superagent:badge',
   notificationTake: 'ds-superagent:notification-take', notificationOpen: 'ds-superagent:notification-open',
   productConnect: 'ds-superagent:client-connect', productDisconnect: 'ds-superagent:client-disconnect',
   productStatus: 'ds-superagent:client-status', productCall: 'ds-superagent:client-call', productEvents: 'ds-superagent:client-events',
@@ -111,6 +113,7 @@ let failed = false
 // What the Host is doing, for the tray: a hidden window never looks like a stopped service.
 const HOST_STATE = { starting: 'starting', running: 'running', stopped: 'stopped', failed: 'failed' }
 let hostState = HOST_STATE.starting
+let productConnectionRevision = 0
 // A Host that failed while the computer slept is replaced when it wakes, not before.
 let suspended = false
 let deferredFailure
@@ -164,8 +167,21 @@ const computerApprovals = new Map()
 const computerControlId = value => typeof value === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/u.test(value)
 const notifications = createNativeNotifications({ Notification, icon: iconFile, onOpen: () => {
   shell.open()
-  if (loadedWindows.has(mainWindow)) mainWindow.webContents.send(IPC.notificationOpen)
+  signalNotificationOpen()
 } })
+
+function signalNotificationOpen() {
+  const win = mainWindow
+  if (notifications.hasPending() && loadedWindows.has(win) && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send(IPC.notificationOpen)
+  }
+}
+
+function clearHostNotifications() {
+  notifications.clear()
+  const contents = mainWindow?.webContents
+  if (contents && !contents.isDestroyed()) contents.send(IPC.notificationClear)
+}
 
 function assertBackupLocation() {
   const problem = placeProblem(text(), productBackupRoot)
@@ -648,15 +664,35 @@ async function start() {
     return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
   })
   ipcMain.handle(IPC.directoryPick, pickWorkspace)
+  ipcMain.handle(IPC.conversationDirectory, (event, target, open) => {
+    assertLocalWindow(event)
+    const instance = host
+    const revision = productConnectionRevision
+    return conversationDirectory({ host: instance, target, open, shell: electronShell,
+      current: () => revision === productConnectionRevision && instance === host && hostState === HOST_STATE.running && fromWindow(event)
+        && !remoteProduct.status().connected && !busyWithData() })
+  })
   classicAgent.install(session.defaultSession)
   ipcMain.handle(IPC.classicAgent, (event, endpoint, payload) => { assertWindow(event); return classicAgent.call(event.sender, endpoint, payload) })
   ipcMain.handle(IPC.productConnect, (event, connection) => {
     assertWindow(event)
+    productConnectionRevision++
     clearComputer(true)
     classicAgent.revoke()
-    return remoteProduct.connect(connection)
+    const previous = remoteProduct.status()
+    return remoteProduct.connect(connection).then(result => {
+      if (previous.address !== result.address || previous.instanceId !== result.instanceId || previous.client?.id !== result.client.id) {
+        clearHostNotifications()
+      }
+      return result
+    })
   })
-  ipcMain.handle(IPC.productDisconnect, (event) => { assertWindow(event); return remoteProduct.disconnect() })
+  ipcMain.handle(IPC.productDisconnect, (event) => {
+    assertWindow(event)
+    productConnectionRevision++
+    clearHostNotifications()
+    return remoteProduct.disconnect()
+  })
   ipcMain.handle(IPC.productStatus, (event) => { assertWindow(event); return remoteProduct.status() })
   ipcMain.handle(IPC.productCall, (event, endpoint, payload) => { assertWindow(event); return remoteProduct.call(endpoint, payload) })
   ipcMain.handle(IPC.productEvents, (event) => { assertWindow(event); return remoteProduct.events() })
@@ -780,7 +816,11 @@ async function start() {
       hostState, backupsAvailable: !managed(), events: (await operationsLog.read()).slice(-50).reverse() }
   })
   ipcMain.handle(IPC.notify, (event, notice) => { assertWindow(event); notifications.show(notice) })
-  ipcMain.handle(IPC.notificationTake, event => { assertWindow(event); return notifications.takeOpen() })
+  ipcMain.handle(IPC.notificationClear, event => { assertWindow(event); notifications.clear() })
+  ipcMain.handle(IPC.notificationTake, event => {
+    assertWindow(event)
+    return loadedWindows.has(mainWindow) ? notifications.takeOpen() : null
+  })
   ipcMain.on(IPC.setBadge, (event, count) => {
     if (!fromWindow(event) || count !== 0 && count !== 1) return
     badge = count === 1
@@ -1101,9 +1141,7 @@ function createWindow() {
   const dark = nativeTheme.shouldUseDarkColors
   const win32 = process.platform === 'win32'
   const win = new BrowserWindow({
-    // The window never squeezes the chat: RAIL_WIDTH + MIN_CHAT from the product client's
-    // src/client/frame-layout.js is the avatar rail plus the smallest chat column.
-    width: 1320, height: 860, minWidth: 508, minHeight: 480,
+    width: 1320, height: 860, minWidth: 1000, minHeight: 480,
     title: PRODUCT_NAME, show: false, icon: iconFile,
     backgroundColor: mica ? '#00000000' : dark ? '#1b1b1c' : '#ffffff',
     // Frameless as in DSH Desktop: the caption buttons overlay the page's band. They keep the
@@ -1122,6 +1160,7 @@ function createWindow() {
   win.on('page-title-updated', (event) => { event.preventDefault() })
   win.on('closed', () => {
     if (mainWindow !== win) return
+    notifications.clear()
     classicAgent.revoke({ navigation: true })
     mainWindow = undefined
     // Browser resource tabs belonged to this window; they wait for the next one.
@@ -1133,10 +1172,17 @@ function createWindow() {
   // The tabs that outlived the last window join this one.
   botViews.attach(win)
   const contents = win.webContents
+  contents.once('destroyed', () => { if (mainWindow === win) notifications.clear() })
   contents.on('did-start-navigation', event => {
-    if (mainWindow === win && event.isMainFrame && !event.isSameDocument) classicAgent.revoke({ navigation: true })
+    if (mainWindow !== win || !event.isMainFrame || event.isSameDocument) return
+    if (!trustedPage(event.url)) notifications.clear()
+    classicAgent.revoke({ navigation: true })
   })
-  contents.on('render-process-gone', () => { if (mainWindow === win) classicAgent.revoke({ navigation: true }) })
+  contents.on('render-process-gone', () => {
+    if (mainWindow !== win) return
+    notifications.clear()
+    classicAgent.revoke({ navigation: true })
+  })
   // The session is the same for every window of the app, so the handler is bound once.
   if (!downloadsBound) {
     downloadsBound = true
@@ -1231,6 +1277,7 @@ async function loadProductPage(win, url) {
   }
   startupScreen.close()
   updateBadge(win)
+  signalNotificationOpen()
   if (start) void flushDeferredUpdate().catch(error => console.error(error))
   return true
 }

@@ -11,7 +11,9 @@ const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
 const { JSDOM } = requireHarness('jsdom')
 
 test('Main work cards keep an answerable view separate from a read-only result view', async () => {
-  const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
+  const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', {
+    url: 'http://localhost/', pretendToBeVisual: true,
+  })
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
     HTMLElement: globalThis.HTMLElement, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
   globalThis.window = dom.window
@@ -78,6 +80,8 @@ test('Main work cards keep an answerable view separate from a read-only result v
                 : endpoint === 'work-answer-view' ? (() => {
                   const work = history.works[0]
                   work.status = 'success'
+                  work.progress = { running: false, reason: 'ready-report', verification: 'evidence', deliveries: [],
+                    report: { id: 'report-view', assignmentId: work.control.assignment.id, directionVersion: work.control.ticketVersion } }
                   work.control.permissions.canAnswer = false
                   work.control.attention.status = 'answered'
                   work.control.attention.answerView = { action: payload.action, values: payload.values }
@@ -90,8 +94,9 @@ test('Main work cards keep an answerable view separate from a read-only result v
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : requireHarness(id),
       window: dom.window, document: dom.window.document, navigator: dom.window.navigator, fetch,
+      requestAnimationFrame: dom.window.requestAnimationFrame, cancelAnimationFrame: dom.window.cancelAnimationFrame,
       crypto: globalThis.crypto, sessionStorage: dom.window.sessionStorage, setTimeout, clearTimeout,
-      setInterval, clearInterval, structuredClone, Blob, URL, console, MutationObserver: dom.window.MutationObserver })
+      setInterval, clearInterval, structuredClone, AbortController, Blob, URL, console, MutationObserver: dom.window.MutationObserver })
     let surface
     module.exports.applyProduct({ get: name => name === 'locale' ? 'en-US' : undefined, effect: (effect, label) => {
       if (['superagent: follow the shared Main', 'superagent: active surface'].includes(label)) cleanups.push(effect())
@@ -103,11 +108,13 @@ test('Main work cards keep an answerable view separate from a read-only result v
     await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); root.render(React.createElement(surface)) })
     assert.match(dom.window.document.body.textContent, /Choose a note layout/u)
     assert.match(dom.window.document.body.textContent, /Chosen layout/u)
-    const readOnly = dom.window.document.querySelector('[data-ticket-id="ticket-read-only"]')
+    const readOnly = dom.window.document.querySelector('[data-main-question="attention-read-only"]')
+    await React.act(async () => readOnly.querySelector('.bt-question-header').click())
+    assert.match(readOnly.textContent, /only an authorized user can answer/u)
     assert.match(readOnly?.querySelector('.bt-main-work-view')?.innerHTML ?? '', /dv-q-settled/u)
     assert.equal(readOnly?.querySelectorAll('.bt-main-work-view button').length, 0,
       'a waiting view without answer permission is read-only')
-    const findButton = label => [...dom.window.document.querySelectorAll('.bt-main-header > button')].find(button => button.textContent === label)
+    const findButton = label => dom.window.document.querySelector(`.bt-pages [data-page="${label.toLowerCase()}"]`)
     const mainStatus = dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]').textContent
     await React.act(async () => findButton('Work').click())
     const boardTicket = dom.window.document.querySelector('.bt-work-board-item[data-ticket-id="ticket-view"]')
@@ -118,12 +125,15 @@ test('Main work cards keep an answerable view separate from a read-only result v
     const request = requests.find(([endpoint]) => endpoint === 'work-answer-view')?.[1]
     assert.deepEqual(request?.values, { selected: ['Detailed'] })
     assert.equal(request?.attentionId, 'attention-view')
+    assert.equal(request?.conversationId, 'main')
+    assert.equal(request?.attentionVersion, 1)
+    assert.equal(request?.expectedDirectionVersion, 2)
     assert.equal(request?.expectedGeneration, 'generation-view')
     assert.equal(request?.commandId.length > 0, true)
     assert.equal(dom.window.document.querySelector('.bt-work-board-item[data-ticket-id="ticket-view"] [role=status]')?.textContent,
       'Work complete')
     await React.act(async () => findButton('Main').click())
-    assert.equal(dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]')?.textContent, 'Work complete')
+    assert.equal(dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]')?.textContent, 'Report received')
     assert.equal([...dom.window.document.querySelectorAll('button')].some(button => button.textContent.includes('Detailed')), false,
       'an answered view is read-only in Main as well')
   } finally {

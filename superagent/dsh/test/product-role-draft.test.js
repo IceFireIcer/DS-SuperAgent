@@ -10,7 +10,7 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   const { act, click, document, fill, findButton, key, requests, window } = await mountProduct(context, { remotes })
   const launcher = findButton('Settings')
   await click(launcher)
-  const dialog = () => document.querySelector('[role=dialog]')
+  const dialog = () => document.querySelector('.bt-superagent-settings')
   const openGroup = async label => {
     const button = [...dialog().querySelectorAll('.bt-settings-item')]
       .find(item => item.querySelector('.bt-settings-label')?.textContent === label)
@@ -23,13 +23,12 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   await openRoles()
   const field = () => dialog().querySelector('[aria-label="Main instructions"]')
   await fill(field(), 'Review the draft before leaving.')
-  const scrim = document.querySelector('.bt-settings-layer > .bt-scrim')
   for (const leave of [
-    () => click(findButton('Close settings', dialog())),
-    () => click(scrim),
+    () => click(findButton('Back to workbench', dialog())),
+    () => click(findButton('Connectors', document.querySelector('.bt-product-footer'))),
     () => key(field(), 'Escape'),
     () => click(findButton('Cancel', dialog())),
-    () => openGroup('Models'),
+    () => openGroup('Models and providers'),
     () => click(launcher),
   ]) {
     await leave()
@@ -59,13 +58,13 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   await openRoles()
   assert.equal(field().value, '')
   await fill(field(), 'Draft before a sidebar jump.')
-  await openGroup('Models')
+  await openGroup('Models and providers')
   await click(findButton('Discard changes'))
-  assert.equal(document.activeElement.textContent, 'Models')
+  assert.equal(document.activeElement.textContent, 'Models and providers')
   await openRoles()
   assert.equal(field().value, '')
   await key(field(), 'Escape')
-  await act(async () => delay(5))
+  await act(async () => delay(30))
   assert.equal(dialog(), null)
   assert.ok(document.activeElement === launcher)
   assert.equal(requests.filter(({ endpoint }) => endpoint === 'settings-save').length, 0)

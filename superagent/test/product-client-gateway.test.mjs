@@ -73,9 +73,12 @@ test('an authorized desktop reconnects to the same Main and catches up without r
   error => error.code === 'NOT_FOUND')
   await assert.rejects(client.call('work-reconcile-stop', { instanceId: 'personal', commandId: 'reconcile-guessed',
     workItemId: 'guessed', ticketId: 'guessed' }), error => error.code === 'NOT_FOUND')
-  await assert.rejects(client.call('work-handoff-prepare', { instanceId: 'personal', commandId: 'handoff-guessed',
-    workItemId: 'guessed', ticketId: 'guessed', expectedGeneration: 'guessed',
-    targetEnvironmentId: 'guessed' }), error => error.code === 'NOT_FOUND')
+  const guessedHandoff = { instanceId: 'personal', workItemId: 'guessed', ticketId: 'guessed',
+    expectedGeneration: 'guessed', targetEnvironmentId: 'guessed' }
+  await assert.rejects(client.call('work-handoff-prepare', { ...guessedHandoff, commandId: 'handoff-missing-version' }),
+    { code: 'INVALID_INPUT', message: /expectedMigration/u })
+  await assert.rejects(client.call('work-handoff-prepare', { ...guessedHandoff, commandId: 'handoff-guessed',
+    expectedMigration: 'guessed' }), error => error.code === 'NOT_FOUND')
   await assert.rejects(client.call('work-answer', { instanceId: 'personal', commandId: 'answer-guessed',
     workItemId: 'guessed', ticketId: 'guessed', expectedGeneration: 'guessed', attentionId: 'guessed',
     attentionVersion: 1, text: 'No.' }), error => error.code === 'NOT_FOUND')
@@ -98,7 +101,7 @@ test('read-only client routes cannot write, guessed routes cannot bypass product
   assert.equal((await client.call('execution-options', { instanceId: 'personal' })).policy.defaultTarget, 'local')
   await assert.rejects(client.call('send', { instanceId: 'personal', commandId: 'blocked', text: 'No.' }), /not authorized/u)
   for (const endpoint of ['send', 'stop-main', 'work-stop', 'work-reconcile-stop',
-    'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-resume',
+    'work-handoff-prepare', 'work-handoff-verify', 'work-handoff', 'work-answer', 'work-answer-view', 'work-resume',
     'work-retry', 'reconcile-delivery', 'proactive-stop']) {
     assert.equal((await direct(address, viewer.token, `product/${endpoint}`, { instanceId: 'personal', commandId: 'no' })).status, 403)
   }
@@ -164,4 +167,49 @@ test('trusted local settings issue and revoke a credential while the remote gate
   await assert.rejects(client.call('history', { instanceId: 'personal' }), error => error.code === 'CLIENT_REVOKED')
   await assert.rejects(client.call('send', { instanceId: 'personal', commandId: 'after-revocation', text: 'No.' }),
     error => error.code === 'CLIENT_REVOKED')
+})
+
+test('conversation titles and retry identities stay with their authorized remote client', async t => {
+  const { product, address } = await fixture(t)
+  const instanceId = 'personal'
+  const connect = async (label, capabilities) => {
+    const enrollment = await product.clients.enroll({ commandId: `enroll-${label}`, label, grants: [{ instanceId, capabilities }] })
+    const client = new RemoteProductClient()
+    await client.connect({ address, instanceId, credential: enrollment.token })
+    return { client, enrollment }
+  }
+  const { client, enrollment } = await connect('writer', ['read', 'command'])
+  const { client: reader, enrollment: readOnly } = await connect('reader', ['read'])
+  const { scope, items: [row] } = await client.call('main-conversations', { instanceId })
+  const edit = { instanceId, scope, conversationId: row.conversationId, mainId: row.mainId,
+    commandId: 'my-command', expectedRevision: row.revision, title: 'Private title' }
+  const saved = await client.call('main-conversation-rename', edit)
+  assert.equal(saved.status, 'saved')
+  assert.deepEqual(await client.call('main-conversation-rename', edit), saved)
+  assert.equal((await client.call('history', { instanceId })).conversation.title, edit.title)
+  const second = await reader.call('main-conversations', { instanceId })
+  assert.notEqual(second.scope, scope)
+  assert.notEqual(second.items[0].title, edit.title)
+  assert.notEqual((await product.dispatch('main-conversations', { instanceId })).items[0].title, edit.title)
+  assert.equal((await direct(address, readOnly.token, 'product/main-conversation-rename', { ...edit, scope: second.scope })).status, 403)
+  assert.equal(JSON.stringify(await product.clients.readProductEvents()).includes('Private title'), false)
+  const create = { instanceId, scope, commandId: 'personal-group', action: 'create', expectedRevision: 0, name: 'Private folder' }
+  const created = await client.call('conversation-group', create)
+  assert.equal(created.status, 'saved')
+  const pin = { instanceId, scope, commandId: 'personal-pin', action: 'pin', expectedRevision: 1,
+    mainId: row.mainId, conversationId: row.conversationId }
+  assert.equal((await client.call('conversation-organize', pin)).status, 'saved')
+  assert.equal((await client.call('main-conversations', { instanceId })).organization.placements[0].pinned, true)
+  assert.equal((await direct(address, readOnly.token, 'product/conversation-group', { ...create, scope: second.scope })).status, 403)
+  assert.equal((await direct(address, readOnly.token, 'product/conversation-organize', { ...pin, scope: second.scope })).status, 403)
+  const marker = { ...pin, scope: second.scope, action: 'unread', through: second.organization.placements[0].through, expectedRevision: 0 }
+  assert.equal((await reader.call('conversation-reading', marker)).status, 'saved')
+  assert.equal((await reader.call('main-conversations', { instanceId })).organization.placements[0].unread, true)
+  assert.equal((await client.call('main-conversations', { instanceId })).organization.placements[0].readingRevision, 0)
+  assert.equal((await direct(address, readOnly.token, 'product/conversation-reading', { ...marker, action: 'pin' })).status, 400)
+  assert.equal((await product.dispatch('main-conversations', { instanceId })).organization.revision, 0)
+  assert.equal(JSON.stringify(await product.clients.readProductEvents()).includes('Private folder'), false)
+  await product.clients.revoke({ commandId: 'revoke-writer', clientId: enrollment.client.id, reason: 'Finished' })
+  await assert.rejects(product.dispatch('conversation-organize', pin, enrollment.client), { code: 'CLIENT_REVOKED' })
+  await assert.rejects(product.dispatch('main-conversation-rename', edit, enrollment.client), { code: 'CLIENT_REVOKED' })
 })

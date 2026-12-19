@@ -9,7 +9,7 @@ export const official = { id: 'deepseek-official', key: { configured: false, wri
 export const main = { model: { provider: official.id, model: 'chat' } }
 const require = createRequire(import.meta.url)
 
-export async function mountProduct(context, { connection = { connected: false }, settings, native, classicNavigationError, extensions,
+export async function mountProduct(context, { connection = { connected: false }, settings, native, nativeTurn, classicNavigationError, extensions,
   responses: overrides, remotes = {} } = {}) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
@@ -56,6 +56,7 @@ export async function mountProduct(context, { connection = { connected: false },
     })) })
   const responses = {
     open: () => ({ instanceId: 'fixture', mainId: 'main', mainSessionId: sessionId }),
+    'main-conversations': () => ({ items: [{ conversationId: 'main', mainId: 'main' }] }),
     history: () => ({ mainSessionId: sessionId, messages: [], works: [], health: { state: 'ready' } }),
     settings: () => settings ? settings(snapshot) : snapshot,
     'work-members': () => ({ workers: [] }),
@@ -114,6 +115,8 @@ export async function mountProduct(context, { connection = { connected: false },
   const listeners = new Set()
   let version = 0
   let selectedSession
+  let panel = { activePanelId: null }
+  const panelListeners = new Set()
   let withdrawnViews = 0
   const navigations = []
   const notify = () => { version += 1; for (const listener of listeners) listener() }
@@ -129,7 +132,7 @@ export async function mountProduct(context, { connection = { connected: false },
       notify()
       return () => {
         entries.set(options.name, slots.entries(options.name).filter(entry => entry.component !== component))
-        if (options.name === 'conversation.view') {
+        if (options.name === 'main') {
           withdrawnViews += 1
           void Promise.resolve().then(() => { withdrawnViews -= 1 })
         }
@@ -140,21 +143,43 @@ export async function mountProduct(context, { connection = { connected: false },
   }
   const renderSlot = (name, props, options) => {
     const entry = slots.entries(name).find(item => (!options?.only || item.options.id === options.only)
+      && (!options?.key || item.options.key === options.key)
       && (!item.options.select || item.options.select(props)))
     return entry ? h(entry.component, { ...props, renderSlot }) : options?.fallback
   }
   function Surface({ wide }) {
     useSyncExternalStore(subscribe, () => version)
+    const center = panel.activePanelId ? renderSlot('main', {}, { key: panel.activePanelId })
+      : renderSlot('main.conversation') ?? (selectedSession ? h('section', null,
+        renderSlot('conversation.header.leading'),
+        nativeTurn ? renderSlot('conversation.chat.turnTail', nativeTurn, { only: 'superagent-cards' }) : null,
+        renderSlot('conversation.composer', { sessionId: selectedSession }, {
+          fallback: h('section', { 'aria-label': `Native session ${selectedSession}` }),
+        })) : null)
     return h('div', null, renderSlot('sidebar.workspaces', { wide }), renderSlot('sidebar.footer.action', { wide }),
-      renderSlot('main.conversation') ?? (selectedSession ? renderSlot('conversation.composer', { sessionId: selectedSession }, {
-        fallback: h('section', { 'aria-label': `Native session ${selectedSession}` }),
-      }) : null), renderSlot('shell.overlay'))
+      renderSlot('sidebar.settings', { wide }), center, renderSlot('shell.overlay'))
+  }
+  const layout = {
+    beginNavigation() {},
+    panelInfo: { getSnapshot: () => panel, subscribe(listener) {
+      panelListeners.add(listener)
+      return () => panelListeners.delete(listener)
+    } },
+    selectPanel(activePanelId) {
+      if (activePanelId !== null && !slots.entries('main').some(entry => entry.options.key === activePanelId)) {
+        throw new Error(`Missing main panel ${activePanelId}`)
+      }
+      panel = { activePanelId }
+      for (const listener of panelListeners) listener()
+      notify()
+    },
   }
   const render = wide => root.render(h(Surface, { wide }))
   let listedSession = sessionId
   const sessionListeners = new Set()
+  const sessionBinding = nativeTurn ? { eventSource: { getSnapshot: () => nativeTurn.events, subscribe: () => () => {} } } : undefined
   const nativeContext = native ? {
-    sessions: { binding: () => undefined, list: { getSnapshot: () => ({ phase: 'ready', byId: { [listedSession]: {} } }),
+    sessions: { binding: () => sessionBinding, list: { getSnapshot: () => ({ phase: 'ready', byId: { [listedSession]: {} } }),
       subscribe(listener) { sessionListeners.add(listener); return () => sessionListeners.delete(listener) } },
       async refresh() {
         await Promise.resolve()
@@ -164,22 +189,22 @@ export async function mountProduct(context, { connection = { connected: false },
       } },
     uiWorkspace: { openSession(id) {
       if (id !== listedSession) throw new Error('The native Session is still absent from the catalog.')
-      if (id === visibleSession && id !== sessionId && (withdrawnViews || slots.entries('conversation.view').length)) {
+      if (id === visibleSession && id !== sessionId && (withdrawnViews || slots.entries('main').length)) {
         throw new Error('The product views must finish detaching before native navigation.')
       }
       if (id !== sessionId && classicNavigationError) throw classicNavigationError
       selectedSession = id
+      layout.selectPanel(null)
       navigations.push(id)
       for (const listener of sessionListeners) listener()
       notify()
     } },
-    layout: { beginNavigation() {}, selectPanel() {} },
   } : {}
   const workspaceList = { getSnapshot: () => ({ items: classicWorkspace ? [{ workspaceId: classicWorkspace, sessionIds: [visibleSession] }] : [] }),
     subscribe: () => () => {} }
   await act(async () => {
     module.exports.applyProduct({ get: name => name === 'workspaces' && native ? { list: workspaceList } : remotes[name],
-      effect: effect => cleanups.push(effect()), on: () => () => {}, slots, ...nativeContext })
+      effect: effect => cleanups.push(effect()), on: () => () => {}, slots, layout, ...nativeContext })
     render(true)
   })
 
@@ -194,5 +219,5 @@ export async function mountProduct(context, { connection = { connected: false },
     target.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
   const setWide = wide => act(async () => render(wide))
-  return { act, click, document, fill, findButton, key, requests, responses, setWide, slots, snapshot, window, navigations }
+  return { act, click, document, fill, findButton, key, requests, responses, setWide, slots, snapshot, window, navigations, layout }
 }

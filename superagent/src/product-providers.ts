@@ -189,10 +189,15 @@ export function createProductProviders(context: Context) {
     for (const { id, name } of service.listProviders()) {
       const entry = directory.get(id)
       const key = entry && map && await keyView(entry, profileOf(entry, map), credentials)
-      const models = await service.listModels(id).catch(() => [])
-      if (id === ACCOUNT && !models.length) continue
+      let errorCode: string | undefined
+      const models = await service.listModels(id).catch(error => {
+        errorCode = classifyProviderError(error).code
+        return []
+      })
+      if (id === ACCOUNT && !models.length && !errorCode) continue
       providers.push({ id, name: name ?? id,
         models: models.map(model => ({ provider: id, model: model.id, ref: `${id}/${model.id}`, name: model.name ?? model.id })),
+        ...(errorCode ? { errorCode } : {}),
         ...(key ? { key } : {}) })
     }
     return providers
@@ -330,6 +335,12 @@ export function createProductProviders(context: Context) {
     return { available: true, providers, addable, protocols: PROTOCOLS, revision: map.get(PI_AI)?.revision }
   }
 
+  // These commands have already committed. A failed read must not prompt the client to repeat the mutation.
+  async function viewAfterSave() {
+    try { return await providersView() }
+    catch { return { saved: true, refreshRequired: true } }
+  }
+
   async function addProvider(body: JsonRecord) {
     const { settings, credentials } = usable()
     const provider = String(body.provider ?? '').trim()
@@ -355,7 +366,7 @@ export function createProductProviders(context: Context) {
     if (key !== undefined) await credentials.set(ref, key).catch(() => {
       throw new CoreError('INVALID_CONFIG', 'The provider was added. Save its API key in Models.')
     })
-    return providersView()
+    return viewAfterSave()
   }
 
   async function updateProviders(settings: ProviderSettings, operations: Parameters<ProviderSettings['mutate']>[1], revision?: number) {
@@ -464,7 +475,7 @@ export function createProductProviders(context: Context) {
     })
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id.')
     await updateProviders(settings, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
-    return providersView()
+    return viewAfterSave()
   }
 
   async function removeProvider(provider: string) {
@@ -483,7 +494,7 @@ export function createProductProviders(context: Context) {
       const info = await credentials.describe(ref)
       if (info.configured && info.writable !== false) await credentials.unset(ref)
     }
-    return providersView()
+    return viewAfterSave()
   }
 
   return { providerCatalog, setProviderKey, providersView, addProvider, discoverModels, checkProviderModel, saveProviderModels, removeProvider }

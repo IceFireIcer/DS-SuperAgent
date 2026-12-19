@@ -1,9 +1,12 @@
 import type { BackgroundBudget, BackgroundTask } from './background-budget.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
-import { operationBlockedIn, readOperationIn, remoteOperationId } from './operation-receipts.js'
+import { operationBlockedIn, readOperationIn, remoteOperationId, type OperationReceipt } from './operation-receipts.js'
+import { digest } from './operation-approval.js'
+import { hostLeaseKey, type HostLeaseRecord } from './host.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
 import { latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
+import { recordResultCheck, type OfficeResultCheck } from './result-review.js'
 import { skillDiscoveryTools } from './skill-discovery.js'
 import { workerMcpDiscoveryTools } from './mcp-discovery.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
@@ -11,6 +14,7 @@ import type { OperationPolicy } from './operation-policy.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type PathGrantOperation, type Work } from './model.js'
 import type { Storage, AsyncTx } from './storage.js'
 import type { Effects, Effect, EffectHandler, EffectResult } from './effects.js'
@@ -24,7 +28,7 @@ import type { Attention, Attentions } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent, type SourceEvents } from './source-events.js'
 import type { Slots, SlotActivation } from './slots.js'
 import { Jobs, type JobRecord, type JobView } from './jobs.js'
-import { Previews, type PreviewView } from './previews.js'
+import { Previews, type PreviewRecord, type PreviewView } from './previews.js'
 import { Subagents, type SubagentRecord, type SubagentView } from './subagents.js'
 import { type Deliveries, type DeliveryView } from './deliveries.js'
 import type { ContextKind, ContextReader } from './context.js'
@@ -33,14 +37,14 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ExecutionPolicyStore, loadExecutionSelection, saveExecutionSelection, selectExecutionTarget } from './execution-target.js'
 import { capabilityLocations, type CapabilityPlanView, type HostCapabilities } from './capability-locations.js'
 import { uniqueBlockers, type HandoffCopyView } from './work-copy.js'
-import { environmentHandoffPrompt, handoffCopyBlockers, isEnvironmentHandoffActive, isHandoffPromptPending,
-  loadEnvironmentHandoff, saveEnvironmentHandoffIn, type EnvironmentHandoffCommand, type EnvironmentHandoffRevalidation,
+import { environmentHandoffPrompt, handoffCopyBlockers, handoffPairingIn, isEnvironmentHandoffActive, isHandoffPromptPending,
+  loadEnvironmentHandoff, sameHandoffLocation, saveEnvironmentHandoffIn, type EnvironmentHandoffCommand, type EnvironmentHandoffRevalidation,
   type EnvironmentHandoffView, type HandoffBlocker } from './environment-handoff.js'
 import { assertHostTakeoverSettled, hostTakeoverKey, isHostTakeoverPending, loadHostTakeover, type HostTakeoverBlocker, type HostTakeoverRecord,
   type HostTakeoverTicket } from './host-takeover.js'
 import { assertReferenceShape, type EnvironmentAssetReference } from './environment-assets.js'
 import { normalizePathGrants, assertPathGrantIn, bindPathGrantsIn } from './path-grants.js'
-import { clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
+import { assertExpectedPairingIn, clearRouterHandoffContext, mainResultReply, routerEvidence, type MainWorkBrief, type MainWorkItem, type WorkRouterBinding,
   type WorkRouterHandoff, type WorkRouterSessionState } from './work-delegation.js'
 import { readMainSessionReply } from './main-conversation.js'
 import type { MainSourceHandoff } from './main-source.js'
@@ -48,6 +52,7 @@ import { resolveProductAttachments } from './product-attachments.js'
 import { workerMcpName, workerMcpTool, type WorkerMcpBinding } from './worker-mcp-tool.js'
 import type { CapabilityLibrary } from './capability-library.js'
 import { WorkerMcpCalls, mcpBlockIn, mcpCallPageIn } from './worker-mcp-calls.js'
+import { commitWorkerHandoff, pendingWorkerHandoff, prepareWorkerHandoff, recordWorkerProgress, workerHandoffPrompt } from './worker-handoff.js'
 import { BrowserResources, type BrowserWork } from './browser-resources.js'
 import type { ProductComputer } from './product-computer.js'
 import { parseInteractiveView, parseReportView, sanitizeProductView, type ProductViewCard } from './product-views.js'
@@ -87,21 +92,36 @@ export interface Assignment {
   state: 'pending' | 'running' | 'stopping' | 'ended'
   generation: string
   createdAt: number
+  endedAt?: number
   configurationRevision?: number
   sessionStartSeq?: number
   sessionEndSeq?: number
   runtimeToken?: string
   environment?: EnvironmentLocation
+  expectedPairedAt?: number
+  environmentHandoffId?: string
   recovery?: { reason: 'HOST_REPLACED'; previousAssignmentId: string; takeoverId: string }
 }
+
+function retainedEnvironment(assignment: Assignment | undefined) {
+  if (!assignment?.environment) return {}
+  return { environment: structuredClone(assignment.environment),
+    ...(assignment.expectedPairedAt === undefined ? {} : { expectedPairedAt: assignment.expectedPairedAt }),
+    ...(assignment.environmentHandoffId ? { environmentHandoffId: assignment.environmentHandoffId } : {}) }
+}
+
 export interface EnvironmentHandoffRequest {
   ticketId: string
   source: EnvironmentLocation
   target: EnvironmentLocation
   copy?: HandoffCopyView
   targetBlockers?: HandoffBlocker[]
-  revalidate?: () => Promise<EnvironmentHandoffRevalidation>
-  authorize?: () => void
+  beforeRequest?: (tx: AsyncTx) => Promise<void>
+  revalidate?: (record: EnvironmentHandoffView) => Promise<EnvironmentHandoffRevalidation>
+  authorize?: (tx: AsyncTx, record: EnvironmentHandoffView) => void | Promise<unknown>
+  sourcePairedAt?: number
+  targetPairedAt?: number
+  directionVersion?: number
   command?: EnvironmentHandoffCommand
   expectedGeneration?: string
   /** A restart continues the recorded attempt; the copy was already checked before the crash. */
@@ -163,6 +183,66 @@ export interface StopState {
 }
 
 interface StopHead { stopId: string }
+
+interface RemoteRecovery {
+  ticket: Work['ticket']
+  trigger: Work['trigger']
+  assignment: Assignment
+  stop: StopState | undefined
+  job: JobRecord
+  receipt: OperationReceipt | undefined
+  environment: ExecutionEnvironment
+  epoch: number | undefined
+  leaseToken: string | undefined
+}
+
+type BackgroundRecords = { job: JobRecord; preview: PreviewRecord; subagent: SubagentRecord }
+
+// The normal lists reconcile missing handles and repair indexes. Concurrent recovery replies must only read facts.
+async function backgroundSnapshotIn<K extends keyof BackgroundRecords>(tx: AsyncTx, ticketId: string, kind: K) {
+  const prefix = `${JSON.stringify([kind, ticketId])}:`
+  const records: BackgroundRecords[K][] = []
+  let after = prefix
+  for (let page = 0; page < 10; page++) {
+    const slice = await tx.scan<BackgroundRecords[K]>(kind, { after, limit: 100 })
+    for (const { id, value } of slice.items) {
+      if (value.ticketId === ticketId && id === prefix + value.id) records.push(value)
+    }
+    if (!slice.cursor?.startsWith(prefix)) return records
+    after = slice.cursor
+  }
+  const next = await tx.scan(kind, { after, limit: 1 })
+  if (!next.items[0]?.id.startsWith(prefix)) return records
+  throw new CoreError('JOB_BUDGET', 'The remote recovery scan exceeded its 1000-record budget.')
+}
+
+export function jobSnapshotIn(tx: AsyncTx, ticketId: string) {
+  return backgroundSnapshotIn(tx, ticketId, 'job')
+}
+
+async function recentBackgroundIn<K extends keyof BackgroundRecords>(tx: AsyncTx, ticketId: string, kind: K, limit: number) {
+  const time = (record: BackgroundRecords[K]) => 'startedAt' in record ? record.startedAt : record.createdAt
+  const records = await backgroundSnapshotIn(tx, ticketId, kind)
+  return records.sort((left, right) => time(left) - time(right) || left.id.localeCompare(right.id)).slice(-limit)
+}
+
+export function matchesRemoteOperation(job: JobRecord, receipt: OperationReceipt | undefined) {
+  const { remote, ticketId, id: jobId } = job
+  if (!remote || !remote.deviceId || !remote.deviceIncarnation || remote.ownerId !== undefined && remote.ownerId !== remote.actorId) return false
+  // A successor can adopt a range while the launch receipt retains its original Assignment and generation.
+  if (!receipt) return true
+  const external = receipt.externalReceipt
+  return receipt.operationId === remoteOperationId(ticketId, jobId) && receipt.source === 'remote' && receipt.ticketId === ticketId
+    && receipt.jobId === jobId && receipt.targetId === remote.deviceId && receipt.actorId === remote.actorId
+    && receipt.request?.operationId === receipt.operationId && receipt.request.ticketId === ticketId
+    && receipt.request.capability === 'environment' && receipt.request.action === 'command'
+    && receipt.request.generation === receipt.generation && receipt.request.resource === job.environmentId && receipt.request.deviceId === remote.deviceId
+    && receipt.parameterDigest === digest({ command: job.command, jobId, deviceIncarnation: remote.deviceIncarnation, actorId: remote.actorId })
+    && receipt.fingerprint === digest([receipt.request, receipt.parameterDigest])
+    && (receipt.state !== 'applied' || external?.kind === 'remote' && external.jobId === jobId
+      && (external.outcome === 'exited' || external.outcome === 'cancelled'))
+}
+
 export interface ReadyReport { id: string; ticketId: string; assignmentId: string; sessionId: string; kind: 'ready'; result: string; evidence: string; artifacts: Artifact[]; toolFacts: ToolFact[]; view?: ProductViewCard; inputId?: string; directionVersion: number; createdAt: number }
 export interface Artifact { path: string; bytes: number; sha256: string; reference?: EnvironmentAssetReference }
 export interface ToolFact { tool: string; outcome: 'success' | 'failed'; output: Record<string, unknown> }
@@ -177,6 +257,7 @@ export interface RetryDecision {
   assignmentId: string
   sessionId: string
   environment?: EnvironmentLocation
+  expectedPairedAt?: number
   reason: 'RETRY_REQUESTED'
   requestedBy: string
   requestReason: string
@@ -235,6 +316,7 @@ export class Execution {
   private capabilities: CapabilityLibrary | undefined
   private browser: BrowserResources | undefined
   private computer: ProductComputer | undefined
+  private readonly remoteChecks = new Map<string, Promise<void>>()
   private routerTurnObserver?: (workBriefId: string, binding: WorkRouterBinding, messageId: string,
     result: Awaited<ReturnType<NativeSessions['run']>>, config: RoleConfigView,
     status?: 'completed' | 'failed', error?: unknown) => Promise<void>
@@ -326,6 +408,7 @@ export class Execution {
         // must not wake work or a new generation.
         if (!ticket || ticket.state !== 'open' || ticket.constraint) return
         if (!assignment || assignment.state !== 'running' || assignment.id !== record.assignmentId || assignment.generation !== record.generation) return
+        if (record.environmentKind === 'remote' && !await this.canNotifyRemoteJob(transaction, record)) return
         const intent = await transaction.get<Work['intent']>('intent', record.ticketId)
         if (intent) await transaction.replace('intent', record.ticketId, { ...intent, state: 'pending', reason: 'followup-pending' })
         await recordWorkCheckpoint(transaction, { ticketId: record.ticketId, stage: record.exitCode === 0 ? 'progress' : 'failure',
@@ -336,6 +419,14 @@ export class Execution {
     } catch { /* The durable job record stays queryable; the Ticket keeps `worker-background` until the next wake. */ }
   }
 
+  private async canNotifyRemoteJob(tx: AsyncTx, job: JobRecord) {
+    const current = await this.jobs!.getRaw(tx, job.ticketId, job.id)
+    if (!isDeepStrictEqual(current, job) || await this.activeStop(tx, job.ticketId)) return false
+    const receipt = await readOperationIn(tx, remoteOperationId(job.ticketId, job.id))
+    return matchesRemoteOperation(job, receipt) && receipt?.decision !== 'hold' && receipt?.decision !== 'stop'
+      && (job.state !== 'unknown' || receipt?.state !== 'applied')
+  }
+
   /**
    * A remote range the device could not observe keeps its outcome unknown. The Ticket asks one
    * bounded, evidence-backed question; later reconciliation returns the same question.
@@ -344,16 +435,16 @@ export class Execution {
     if (!record || record.environmentKind !== 'remote' || !record.remote?.recovery || record.remote.recoveryQuestionId) return
     try {
       await commandTransaction(this.storage, this.instanceId, async transaction => {
-        const current = await this.jobs!.get(transaction, record.ticketId, record.id)
-        if (!current?.remote || current.remote.recoveryQuestionId) return
+        if (record.state !== 'unknown' || !record.remote || !await this.canNotifyRemoteJob(transaction, record)) return
         const ticket = await transaction.get<Work['ticket']>('ticket', record.ticketId)
         const assignment = await transaction.get<Assignment>('assignment', record.ticketId)
-        if (!ticket || ticket.state !== 'open' || ticket.constraint || !assignment) return
-        const reason = current.reason ?? current.remote.recovery?.reason ?? 'The device could not confirm the original range.'
-        const evidence = `job ${current.id} on device ${current.remote.deviceId} (incarnation ${current.remote.deviceIncarnation}) is ${current.state}: ${reason}`
+        if (!ticket || ticket.state !== 'open' || ticket.constraint || assignment?.id !== record.assignmentId
+          || assignment.generation !== record.generation || assignment.state !== 'running') return
+        const reason = record.reason ?? record.remote.recovery?.reason ?? 'The device could not confirm the original range.'
+        const evidence = `job ${record.id} on device ${record.remote.deviceId} (incarnation ${record.remote.deviceIncarnation}) is ${record.state}: ${reason}`
         const question = `The device could not confirm the outcome of ${evidence}. It may still be running or may have changed files after the daemon restarted. Keep this Ticket waiting until you decide whether to keep it unknown, recheck the device, or stop it.`
         const attention = await this.attentions.ask(transaction, { ticketId: record.ticketId, assignmentId: assignment.id,
-          sessionId: assignment.sessionId, question, options: ['Keep it unknown', 'Recheck the device', 'Stop the job'] })
+          sessionId: assignment.sessionId, question, options: ['Keep it unknown', 'Recheck the device', 'Stop the job'], freeText: false })
         await this.jobs!.noteRecoveryQuestion(transaction, { ticketId: record.ticketId, jobId: record.id,
           attentionId: attention.id, evidence: evidence.slice(0, 2048) })
       })
@@ -469,6 +560,9 @@ export class Execution {
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       const trigger = await this.trigger(transaction, ticketId)
       if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
+      if (ticket?.state === 'open' && !ticket.constraint && trigger.source.sourceInstanceId === this.sourceEvents.sourceInstanceId) {
+        await assertExpectedPairingIn(transaction, this.workspaces, trigger, assignment)
+      }
       return { ticket, assignment, trigger }
     })
     if (!initial.ticket || initial.ticket.state !== 'open' || initial.ticket.constraint) {
@@ -500,14 +594,20 @@ export class Execution {
       if (mode === 'dispatch' && !await this.needsDispatch(transaction, ticketId, existing)) {
         return { assignmentId: existing?.id, selection, reason: 'The original dispatch is no longer pending.' }
       }
+      const trigger = await this.trigger(transaction, ticketId)
+      await assertExpectedPairingIn(transaction, this.workspaces, trigger, existing)
       if (existing?.environment) return { assignmentId: existing.id, selection }
       if (existing && existing.state !== 'pending') {
         throw new CoreError('ENVIRONMENT_BOUND', 'The active Assignment has no replaceable Environment binding.')
       }
-      const trigger = await this.trigger(transaction, ticketId)
       if (trigger.proactive) await this.proactiveGuard?.(transaction, ticketId, trigger.proactive.runId)
       if (trigger.source.actorId !== initial.trigger.source.actorId) {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The original actor changed before the Environment was fixed.')
+      }
+      if (trigger.environmentId !== initial.trigger.environmentId || trigger.expectedPairedAt !== initial.trigger.expectedPairedAt
+        || trigger.expectedPairedAt !== undefined && selection.status === 'selected'
+          && (selection.selected?.id !== trigger.environmentId || selection.selected?.kind !== 'remote')) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'The selected device changed while its availability was being checked.')
       }
       await saveExecutionSelection(transaction, selection)
       const excluded = selection.candidates.filter(candidate => !candidate.eligible)
@@ -525,6 +625,7 @@ export class Execution {
       }
       const assignment: Assignment = { ...existing, id: existing?.id ?? randomUUID(), generation: randomUUID(), ticketId,
         sessionId: existing?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', createdAt: existing?.createdAt ?? Date.now(),
+        ...(trigger.expectedPairedAt === undefined ? {} : { expectedPairedAt: trigger.expectedPairedAt }),
         runtimeToken: this.runtimeToken, ...(selection.selected ? { environment: structuredClone(selection.selected) } : {}) }
       await this.saveAssignment(transaction, assignment)
       await recordWorkCheckpoint(transaction, { ticketId, stage: 'plan', assignmentId: assignment.id,
@@ -596,11 +697,14 @@ export class Execution {
     const record: EnvironmentHandoffView = { id: randomUUID(), instanceId: this.instanceId, ticketId: request.ticketId,
       source: structuredClone(request.source), target: structuredClone(request.target),
       sourceAssignmentId: assignment?.id ?? 'none', sourceGeneration: assignment?.generation ?? 'none',
+      directionVersion: request.directionVersion ?? initial.ticket?.directionVersion ?? 1,
+      ...(request.sourcePairedAt === undefined ? {} : { sourcePairedAt: request.sourcePairedAt }),
+      ...(request.targetPairedAt === undefined ? {} : { targetPairedAt: request.targetPairedAt }),
       ...(request.copy ? { copyId: request.copy.id } : {}), state: 'requested', reason: request.reason,
       requestedBy: request.actorId, requestedAt: now, ...(settledJobs.length ? { settledJobs } : {}), blockers: [],
       ...(request.command ? { command: request.command } : {}),
       steps: [{ name: 'requested', state: 'completed', at: now }] }
-    await this.saveEnvironmentHandoff(record, request.command, request.expectedGeneration)
+    await this.saveEnvironmentHandoff(record, request.command, request.expectedGeneration, request.beforeRequest)
     if (!blockers.length && this.workerControllers.has(request.ticketId)) {
       blockers.push({ code: 'active-turn', message: 'A Worker turn started before the handoff request was durable.' })
     }
@@ -618,7 +722,8 @@ export class Execution {
       record.steps.push({ name: 'jobs-reconciled', state: 'completed', at: Date.now(),
         detail: `${settledCount} settled source job(s) accounted for; no active or unconfirmed range remains` })
     }
-    await this.saveEnvironmentHandoff(record, record.command)
+    const flushing = await this.saveEnvironmentHandoff(record, record.command)
+    if (flushing.state !== 'flushing') return flushing
     let flushed = true
     try { flushed = await this.sessions.flush(assignment.sessionId) } catch { flushed = false }
     if (!flushed) {
@@ -629,19 +734,24 @@ export class Execution {
     record.steps.push({ name: 'session-flushed', state: 'completed', at: Date.now() })
     if (request.revalidate) {
       let revalidated: EnvironmentHandoffRevalidation
-      try { revalidated = await request.revalidate() }
+      try { revalidated = await request.revalidate(record) }
       catch {
         return this.blockEnvironmentHandoff(record,
           [{ code: 'handoff-revalidation-failed', message: 'The target or work copy could not be revalidated after the flush.' }],
           'target-revalidated')
       }
-      if (revalidated.target) record.target = structuredClone(revalidated.target)
-      if (revalidated.copy) record.copyId = revalidated.copy.id
-      const copyBlockers = handoffCopyBlockers(revalidated.copy, assignment.id, request.source, record.target)
+      const copyBlockers = handoffCopyBlockers(revalidated.copy, assignment.id, record.source, record.target)
+      if (revalidated.target && !sameHandoffLocation(revalidated.target, record.target)) {
+        copyBlockers.push({ code: 'target-environment-changed', message: 'The selected target device or directory changed.' })
+      }
+      if (revalidated.copy && revalidated.copy.id !== record.copyId) {
+        copyBlockers.push({ code: 'handoff-copy-stale', message: 'A different work copy was verified during the handoff.' })
+      }
       const revalidationBlockers = uniqueBlockers([...revalidated.blockers, ...copyBlockers])
       if (revalidationBlockers.length) {
         return this.blockEnvironmentHandoff(record, revalidationBlockers, 'target-revalidated')
       }
+      if (revalidated.target) record.target = structuredClone(revalidated.target)
     } else {
       const copyBlockers = handoffCopyBlockers(request.copy, assignment.id, request.source, record.target)
       if (copyBlockers.length) return this.blockEnvironmentHandoff(record, copyBlockers, 'copy-verified')
@@ -649,7 +759,8 @@ export class Execution {
     record.steps.push({ name: 'target-revalidated', state: 'completed', at: Date.now() })
     record.steps.push({ name: 'copy-verified', state: 'completed', at: Date.now(), ...(record.copyId ? { detail: record.copyId } : {}) })
     record.state = 'switching'
-    await this.saveEnvironmentHandoff(record, record.command)
+    const switching = await this.saveEnvironmentHandoff(record, record.command)
+    if (switching.state !== 'switching') return switching
     const switched = await this.switchEnvironmentHandoff(record, request)
     if ('blocker' in switched) {
       return this.blockEnvironmentHandoff(record, [switched.blocker], 'source-ended')
@@ -678,10 +789,7 @@ export class Execution {
     }
     blockers.push(...activeBackgroundBlockers(initial.jobs, initial.subagents, initial.previews))
     // A prepared copy must exist before anything is flushed; its hashes are verified again after the flush.
-    if (!request.revalidate) blockers.push(...handoffCopyBlockers(request.copy, assignment?.id, request.source, request.target))
-    else if (!request.recovering && !request.copy) {
-      blockers.push({ code: 'handoff-copy-missing', message: 'No prepared work copy exists for this handoff.' })
-    }
+    if (!request.recovering) blockers.push(...handoffCopyBlockers(request.copy, assignment?.id, request.source, request.target))
     if (request.source.id === request.target.id) blockers.push({ code: 'same-environment', message: 'A handoff needs a different target Environment.' })
     return uniqueBlockers(blockers)
   }
@@ -696,11 +804,29 @@ export class Execution {
 
   private async switchEnvironmentHandoff(record: EnvironmentHandoffView, request: EnvironmentHandoffRequest) {
     return this.storage.transaction(this.instanceId, async transaction => {
+      await this.assertHostAdmissionIn(transaction)
+      const active = await loadEnvironmentHandoff(transaction, request.ticketId)
       const ticket = await transaction.get<Work['ticket']>('ticket', request.ticketId)
       const current = await transaction.get<Assignment>('assignment', request.ticketId)
-      if (!ticket || ticket.state !== 'open' || ticket.constraint || !current || current.id !== record.sourceAssignmentId
-        || current.generation !== record.sourceGeneration || current.state !== 'running') {
+      if (active?.id !== record.id || active.state !== 'switching' || active.copyId !== record.copyId
+        || !ticket || ticket.state !== 'open' || ticket.constraint || !current || current.id !== record.sourceAssignmentId
+        || current.generation !== record.sourceGeneration || current.state !== 'running'
+        || !sameHandoffLocation(current.environment, record.source) || !sameHandoffLocation(active.target, record.target)
+        || record.directionVersion !== undefined && (ticket.directionVersion ?? 1) !== record.directionVersion) {
         return { blocker: { code: 'handoff-stale', message: 'The source Assignment changed while the handoff was being prepared.' } }
+      }
+      const intent = await transaction.get<Work['intent']>('intent', request.ticketId)
+      if (intent?.ticketId !== request.ticketId || intent.instanceId !== this.instanceId || intent.state === 'ready'
+        || intent.reason === 'worker-running' || await this.activeStop(transaction, request.ticketId)
+        || await isExecutionPaused(transaction, { ticketId: request.ticketId })
+        || await this.effects.hasUnknownScopeInTransaction(transaction, request.ticketId, 'relay')
+        || await operationBlockedIn(transaction, request.ticketId)) {
+        return { blocker: { code: 'handoff-stale', message: 'The Ticket is no longer at a safe handoff boundary.' } }
+      }
+      const copy = await transaction.get<HandoffCopyView>('handoff-copy', JSON.stringify(['handoff-copy', request.ticketId]))
+      if (!copy || copy.id !== record.copyId || copy.ticketId !== request.ticketId || copy.instanceId !== this.instanceId
+        || handoffCopyBlockers(copy, current.id, record.source, record.target).length || !Number.isFinite(copy.verifiedAt) || copy.blockers.length) {
+        return { blocker: { code: 'handoff-copy-stale', message: 'The original verified work copy is no longer current.' } }
       }
       if (this.workerControllers.has(request.ticketId)) {
         return { blocker: { code: 'handoff-stale', message: 'A Worker turn started while the handoff was being prepared.' } }
@@ -711,25 +837,36 @@ export class Execution {
       if (activeBackgroundBlockers(jobs, subagents, previews).length) {
         return { blocker: { code: 'handoff-stale', message: 'New background work appeared during the handoff.' } }
       }
+      let targetPairedAt: number | undefined
       try {
-        request.authorize?.()
+        await request.authorize?.(transaction, record)
+        if (record.target.kind === 'remote') {
+          const pairing = await handoffPairingIn(transaction, record.target, request.actorId)
+          targetPairedAt = pairing?.pairedAt
+          if (this.workspaces && !pairing || record.targetPairedAt !== undefined && targetPairedAt !== record.targetPairedAt
+            || copy.targetPairedAt !== undefined && targetPairedAt !== copy.targetPairedAt
+            || targetPairedAt !== undefined && (targetPairedAt > record.requestedAt || targetPairedAt > copy.preparedAt)) {
+            return { blocker: { code: 'target-environment-changed', message: 'The handoff target pairing changed.' } }
+          }
+        }
       } catch {
         return { blocker: { code: 'handoff-stale',
           message: 'The source or target authorization changed during the handoff.' } }
       }
       const ended: Assignment = { ...current, state: 'ended' }
-      const next: Assignment = { ...current, id: randomUUID(), generation: randomUUID(), state: 'pending',
-        createdAt: Date.now(), runtimeToken: this.runtimeToken, environment: structuredClone(record.target) }
+      const { expectedPairedAt: _sourcePairing, ...previous } = current
+      const next: Assignment = { ...previous, id: randomUUID(), generation: randomUUID(), state: 'pending',
+        ...(targetPairedAt === undefined ? {} : { expectedPairedAt: targetPairedAt }),
+        createdAt: Date.now(), runtimeToken: this.runtimeToken, environment: structuredClone(record.target), environmentHandoffId: record.id }
       await this.saveAssignment(transaction, ended)
       await this.saveAssignment(transaction, next)
       await this.slots?.release(transaction, { ticketId: request.ticketId, assignmentId: current.id })
-      const intent = await transaction.get<Work['intent']>('intent', request.ticketId)
-      if (!intent) return { blocker: { code: 'handoff-stale', message: 'The Ticket intent disappeared during the handoff.' } }
-      await transaction.replace('intent', request.ticketId, { ...intent, state: 'pending', reason: 'handoff-pending' })
+      await transaction.replace('intent', request.ticketId, { ...intent, environment: record.target.kind, state: 'pending', reason: 'handoff-pending' })
       await this.effects.enqueue(transaction, { key: `handoff:${record.id}`, stream: 'relay', scope: request.ticketId,
         payload: { ticketId: request.ticketId, assignmentId: next.id, environmentHandoff: record.id } })
       const completedAt = Date.now()
       const completed: EnvironmentHandoffView = { ...record, state: 'completed', targetAssignmentId: next.id,
+        ...(targetPairedAt === undefined ? {} : { targetPairedAt }),
         targetGeneration: next.generation, completedAt,
         steps: [...record.steps, { name: 'source-ended', state: 'completed', at: completedAt, detail: ended.id },
           { name: 'target-created', state: 'completed', at: completedAt, detail: next.id },
@@ -755,7 +892,7 @@ export class Execution {
 
   /** A restart reconciles an unfinished handoff against current facts, then continues the same recorded step. */
   async recoverEnvironmentHandoff(record: EnvironmentHandoffView, revalidate: () => Promise<EnvironmentHandoffRevalidation>,
-    authorize: () => void) {
+    authorize: NonNullable<EnvironmentHandoffRequest['authorize']>) {
     const initial = await this.storage.transaction(this.instanceId, async transaction => ({
       ticket: await transaction.get<Work['ticket']>('ticket', record.ticketId),
       assignment: await transaction.get<Assignment>('assignment', record.ticketId),
@@ -782,7 +919,8 @@ export class Execution {
       ...(record.settledJobs?.length || !settledJobs.length ? {} : { settledJobs }),
       steps: [...record.steps, { name: 'recovered', state: 'completed', at: Date.now() }] }
     if (blockers.length) return this.blockEnvironmentHandoff(recovered, blockers, 'recovered')
-    await this.saveEnvironmentHandoff(recovered, record.command)
+    const saved = await this.saveEnvironmentHandoff(recovered, record.command)
+    if (!isEnvironmentHandoffActive(saved)) return saved
     const alreadyReconciled = record.steps.some(step => step.name === 'jobs-reconciled')
     return this.continueEnvironmentHandoff(recovered, request, assignment!, alreadyReconciled ? undefined : settledJobs.length)
   }
@@ -870,6 +1008,7 @@ export class Execution {
       source: trigger.source, threadId: trigger.threadId ?? null, author: event ? [event.authorKind, event.authorId] : null,
       handoff: brief?.sourceHandoffId ?? trigger.deliveryOrigin?.sourceEventId ?? null,
       environmentId: trigger.environmentId ?? null, target: trigger.target ?? null, capabilities: trigger.capabilities ?? [],
+      ...(trigger.expectedPairedAt === undefined ? {} : { expectedPairedAt: trigger.expectedPairedAt }),
       pathGrants: trigger.pathGrants ?? [], pathGrantVersion: trigger.pathGrantVersion ?? null,
     })
   }
@@ -954,7 +1093,8 @@ export class Execution {
     return { sessionId, ...(routerBinding ? { routerBinding } : {}), ...(scoped.routerScope ? { routerScope: scoped.routerScope } : {}),
       role: 'router' as const, phase: ready ? 'delivery' : 'dispatch', coalesce: true, profile: scoped.roles.router, revalidate: scoped.revalidate,
       ...(scoped.injectedSkills ? { injectedSkills: scoped.injectedSkills } : {}),
-      usageScope: { ticketId, lane: trigger.proactive ? 'background' as const : 'foreground' as const },
+      usageScope: { ticketId, ...(routerBinding?.workBriefId ? { workBriefId: routerBinding.workBriefId } : {}),
+        lane: trigger.proactive ? 'background' as const : 'foreground' as const },
       messageId: `router-notice:${effect.id}:${effect.generation}`, text, tools: [tool] }
   }
 
@@ -1175,6 +1315,11 @@ export class Execution {
     }
     if (!inputId && gate.assignment && await this.finishInterruptedReport(gate.assignment)) return 'skipped' as const
     if (gate.record && isEnvironmentHandoffActive(gate.record)) return 'waiting' as const
+    if (gate.assignment && gate.assignment.runtimeToken !== this.runtimeToken
+      && await this.storage.transaction(this.instanceId, tx => pendingWorkerHandoff(tx, gate.assignment!))) {
+      const recovered = await this.takeOverTicket(ticketId, randomUUID())
+      return recovered?.outcome === 'resumed' ? 'skipped' as const : 'waiting' as const
+    }
     if (environmentHandoffId && gate.record?.id !== environmentHandoffId) return 'waiting' as const
     if (!environmentHandoffId && isHandoffPromptPending(gate.record, gate.assignment?.id)) return 'waiting' as const
     const needsBinding = await this.storage.transaction(this.instanceId, async transaction => {
@@ -1265,6 +1410,7 @@ export class Execution {
         const environment = this.environments.find(candidate => candidate.config.id === trigger.environmentId)
         if (trigger.environmentId && !environment) throw new CoreError('ENVIRONMENT_DENIED', 'The accepted request has no authorized local Environment binding.')
         assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: `worker-${randomUUID()}`, state: 'pending', createdAt: Date.now(), runtimeToken: this.runtimeToken,
+          ...(trigger.expectedPairedAt === undefined ? {} : { expectedPairedAt: trigger.expectedPairedAt }),
           ...(environment ? { environment: environmentLocation(environment) } : {}) }
         await this.saveAssignment(transaction, assignment)
       } else if (assignment.state === 'ended' && assignment.runtimeToken !== this.runtimeToken) {
@@ -1275,9 +1421,24 @@ export class Execution {
         if (previousReport?.assignmentId === assignment.id) await transaction.remove('report', ticketId)
         assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: assignment.sessionId, state: 'pending',
           createdAt: Date.now(), runtimeToken: this.runtimeToken,
-          ...(assignment.environment ? { environment: structuredClone(assignment.environment) } : {}) }
+          ...retainedEnvironment(assignment) }
         await this.saveAssignment(transaction, assignment)
       }
+      const handoff = await loadEnvironmentHandoff(transaction, ticketId)
+      if (handoff && isEnvironmentHandoffActive(handoff)) return { outcome: 'waiting' as const }
+      if (environmentHandoffId) {
+        if (!handoff || handoff.id !== environmentHandoffId || handoff.state !== 'completed'
+          || handoff.targetAssignmentId !== assignment.id || handoff.targetGeneration !== assignment.generation
+          || assignment.environmentHandoffId !== handoff.id || !sameHandoffLocation(assignment.environment, handoff.target)
+          || handoff.targetPairedAt !== undefined && assignment.expectedPairedAt !== handoff.targetPairedAt
+          || handoff.promptStartedAt !== undefined) return { outcome: 'stale' as const }
+      } else if (isHandoffPromptPending(handoff, assignment.id)) {
+        return { outcome: 'waiting' as const }
+      }
+      const location = assignment.environment
+      const environment = location ? this.environments.find(candidate => candidate.config.id === location.id) : undefined
+      if (assignment.environment && !environment) throw new CoreError('ENVIRONMENT_DENIED', 'The Assignment Environment is no longer configured.')
+      await this.assertWorkerLocationIn(transaction, trigger, assignment, environment)
       const automatic = trigger.proactive || scheduled || trigger.source.kind === 'schedule' || trigger.deliveryOrigin?.source.kind === 'schedule'
         || jobId || subagentId
       const backgroundTask = (current: Assignment): BackgroundTask | undefined => automatic && this.background ? {
@@ -1303,14 +1464,6 @@ export class Execution {
           task = backgroundTask(assignment)
         }
       }
-      const handoff = await loadEnvironmentHandoff(transaction, ticketId)
-      if (environmentHandoffId) {
-        if (!handoff || handoff.id !== environmentHandoffId || handoff.state !== 'completed'
-          || handoff.targetAssignmentId !== assignment.id) return { outcome: 'stale' as const }
-        if (handoff.promptStartedAt !== undefined) return { outcome: 'stale' as const }
-      } else if (isHandoffPromptPending(handoff, assignment.id)) {
-        return { outcome: 'waiting' as const }
-      }
       const continuedInput = input?.delivery && input.delivery.sessionId !== assignment.sessionId
         && (await this.sessionRollover(transaction, ticketId, assignment.sessionId))?.inputId === input.id
       const cause: TurnCause = status ? 'status' : jobId || subagentId ? 'background' : contextHandoff || continuedInput ? 'context-handoff'
@@ -1329,8 +1482,6 @@ export class Execution {
         && input.delivery.sessionId === assignment.sessionId
       const claimed = input && !retainedClaim
         ? await this.inputs.claimDelivery(transaction, input, { assignmentId: assignment.id, sessionId: assignment.sessionId }) : input
-      const environment = assignment.environment ? this.environments.find(candidate => candidate.config.id === assignment.environment!.id) : undefined
-      if (assignment.environment && !environment) throw new CoreError('ENVIRONMENT_DENIED', 'The Assignment Environment is no longer configured.')
       return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, subagent, cause, task, budgetContinuation }
     })
     if (admitted.outcome === 'stale') return 'skipped' as const
@@ -1383,6 +1534,23 @@ export class Execution {
     this.computer?.endTurn({ assignmentId: assignment.id, generation: assignment.generation })
   }
 
+  private async assertWorkerLocationIn(tx: AsyncTx, trigger: Work['trigger'], assignment: Assignment, environment?: ExecutionEnvironment) {
+    await assertExpectedPairingIn(tx, this.workspaces, trigger, assignment)
+    if (assignment.environmentHandoffId) {
+      if (!environment || !assignment.environment || !sameEnvironment(assignment.environment, environment)
+        || !environment.config.permissions.includes('read')) {
+        throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the authorized handoff device and working directory.')
+      }
+      environment.authorize({ instanceId: this.instanceId, actorId: trigger.source.actorId })
+    }
+    if (!trigger.workspace) return
+    // A handoff moves execution while the original project still owns the accepted work.
+    if (!this.workspaces || !environment || !assignment.environmentHandoffId && !sameEnvironment(trigger.workspace.environment, environment)) {
+      throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original project and device before continuing this work.')
+    }
+    await this.workspaces.assertCurrentIn(tx, trigger.workspace)
+  }
+
   private async runTurn({ ticketId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
     profile, bindings, library, workItemId, budgetContinuation }: {
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
@@ -1419,15 +1587,11 @@ export class Execution {
     const toolFacts: ToolFact[] = []
     const artifacts: Artifact[] = []
     let proactiveWrittenBytes = 0
-    const checkWorkspace = async (tx: AsyncTx) => {
-      if (!trigger.workspace) return
-      if (!this.workspaces || !environment || !sameEnvironment(trigger.workspace.environment, environment)) {
-        throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original project and device before continuing this work.')
-      }
-      await this.workspaces.assertCurrentIn(tx, trigger.workspace)
-    }
+    const hasLocationScope = trigger.workspace || trigger.expectedPairedAt !== undefined
+      || assignment.expectedPairedAt !== undefined || assignment.environmentHandoffId
+    const checkWorkspace = (tx: AsyncTx) => this.assertWorkerLocationIn(tx, trigger, assignment, environment)
     const checkScope = async () => {
-      if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
+      if (hasLocationScope) await this.storage.transaction(this.instanceId, checkWorkspace)
       if (library?.statuses.length) {
         await library.revalidate()
         await library.recordLoaded()
@@ -1438,12 +1602,13 @@ export class Execution {
         tx => this.proactiveGuard!(tx, ticketId, trigger.proactive!.runId))
     }
     let reported = false
+    const workLinks: { kind: 'checkpoint' | 'report'; id: string }[] = []
     let askedAttention: Attention | undefined
     let handedBack = false
     let bound: PreparedEnvironment | undefined
     if (environment) {
       try {
-        if (trigger.workspace) await this.storage.transaction(this.instanceId, checkWorkspace)
+        if (hasLocationScope) await this.storage.transaction(this.instanceId, checkWorkspace)
         if (!sameEnvironment(assignment.environment, environment)) throw new CoreError('ENVIRONMENT_CHANGED', 'The original Assignment device or working directory must be retained for setup retry.')
         if (assignment.environment) await this.verifyEnvironmentLocation(assignment.environment, environment, trigger.source.actorId)
         const pathGrants = trigger.pathGrants?.length
@@ -1810,8 +1975,9 @@ export class Execution {
           if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The starting Assignment is no longer current.')
           await this.jobs!.beginLocal(transaction, { ticketId, assignmentId: assignment.id, generation: assignment.generation,
             environmentId: assignment.environment!.id, environmentKind: environment?.kind ?? 'local', command: name, jobId })
-          await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', assignmentId: assignment.id,
+          const checkpoint = await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', assignmentId: assignment.id,
             decision: 'Wait for the original local job.', pending: [jobId], evidence: [jobId] })
+          workLinks.push({ kind: 'checkpoint', id: checkpoint.id })
         })
         job = await start(jobId)
         this.jobs!.provideLocalStart(jobId, job)
@@ -2098,6 +2264,12 @@ export class Execution {
       }),
     }
     let turnMessageId: string | undefined
+    const questionFields = { reason: { type: 'string' }, impact: { type: 'string' }, evidence: { type: 'string' } } as const
+    const questionContext = (args: Record<string, string>) => {
+      const clean = (text: string) => sanitizeSecrets(bound ? bound.sanitize(text) : text)
+      return { ...(args.reason ? { reason: clean(args.reason) } : {}), ...(args.impact ? { impact: clean(args.impact) } : {}),
+        ...(args.evidence ? { evidence: clean(args.evidence) } : {}) }
+    }
     let turnText: string | undefined
     if (input?.delivery) {
       let delivery = input.delivery
@@ -2122,6 +2294,7 @@ export class Execution {
         : `${continuation}\n\n${turnText ?? await this.turnTextFor(cause, assignment, trigger, input, job, subagent)}`
     }
     let outcome
+    let interruptedByStop = false
     try {
       const evidence = new ContextEvidence(this.storage, this.instanceId).bind({ role: 'worker', sessionId: assignment.sessionId,
         ticketId, generation: assignment.generation }, async tx => {
@@ -2132,12 +2305,27 @@ export class Execution {
         if (trigger.proactive) await this.proactiveGuard?.(tx, ticketId, trigger.proactive.runId)
         return true
       })
-      outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause,
+      const point = await this.storage.transaction(this.instanceId, tx => latestWorkCheckpoint(tx, ticketId))
+      if (point?.assignmentId === assignment.id && point.generation === assignment.generation && !point.invalidatedBy && !point.requiresReplan) {
+        workLinks.push({ kind: 'checkpoint', id: point.id })
+      }
+      const skills = await library?.skills?.list() ?? []
+      const configuredCapabilities = [
+        ...skills.map(item => ({ kind: 'skill' as const, name: item.name })),
+        ...bindings.map(item => ({ kind: 'mcp' as const, name: workerMcpName(item.config) })),
+        ...(library?.available ?? []).map(item => ({ kind: 'mcp' as const, name: item.name })),
+      ]
+      outcome = await this.sessions.run({ sessionId: assignment.sessionId, role: 'worker', evidence, phase: cause, configuredCapabilities, workLinks,
+        directionVersion: input?.directionVersion ?? point?.directionVersion,
+        onForkPrepared: async (sessionId, throughSeq, timing) => {
+          if (reported || askedAttention || handedBack) return
+          await this.storage.transaction(this.instanceId, tx => prepareWorkerHandoff(tx, assignment, sessionId, throughSeq, timing, input?.id))
+        },
         usageScope: { ticketId, lane: trigger.proactive ? 'background' : 'foreground' },
         ...(library ? { lifecycle: library.lifecycle } : {}),
         checkpoint: { facts: { originalGoal: trigger.text, latestRequirement: input?.text ?? trigger.text,
           permissions: [trigger.target ?? 'local-only', ...allowed], ...(job ? { dependencies: [job.id] } : {}) } },
-        ...(library?.statuses.length || trigger.workspace ? { revalidate: checkScope } : {}),
+        ...(library?.statuses.length || hasLocationScope ? { revalidate: checkScope } : {}),
         ...(cause === 'launch' ? { onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => currentGranted(tx)) } } : {}),
         ...(turnMessageId === undefined ? {} : { messageId: turnMessageId }),
         ...(input && turnMessageId !== undefined ? { onMessagePersisted: async (seq: number) => {
@@ -2226,8 +2414,8 @@ export class Execution {
       }] : []),
       ...(trigger.source.sourceInstanceId === 'product-desktop' ? [{
         name: 'show_view',
-        description: 'Ask the user to answer one validated view card, then stop this Worker turn until the exact current work is resumed. Use report_ready with a display-only view for a completed result.',
-        parameters: { title: { type: 'string' as const }, view: { type: 'string' as const, required: true as const } },
+        description: 'Ask the user to answer one validated view card, then stop this Worker turn until the exact current work is resumed. Include the reason, impact and supporting evidence when known. Use report_ready with a display-only view for a completed result.',
+        parameters: { title: { type: 'string' as const }, view: { type: 'string' as const, required: true as const }, ...questionFields },
         execute: async (args: Record<string, string>) => {
           if (reported || askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'The Worker turn has already completed or is waiting for a human.')
           const check = sanitizeProductView(parseInteractiveView(args.title ?? '', args.view),
@@ -2236,7 +2424,7 @@ export class Execution {
             const current = await transaction.get<Assignment>('assignment', ticketId)
             if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The asking Assignment is no longer current.')
             const attention = await this.attentions.askView(transaction, { ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId,
-              title: check.title, view: check, ...(input ? { input } : {}) })
+              title: check.title, view: check, ...questionContext(args), ...(input ? { input } : {}) })
             if (input) await this.inputs.completeDelivery(transaction, input.id, 'attention')
             return attention
           })
@@ -2245,9 +2433,9 @@ export class Execution {
       }] : []),
       {
         name: 'ask_human',
-        description: 'Ask one concise structured question when a human decision is required. Consequential or ambiguous actions must wait for an authorized answer. When a path or operation is outside this task\'s grants, name the exact path and operation and ask Main to obtain explicit user authorization; never infer it. Set pathGrants to a JSON array of exact {path, operations} entries to add a fixed approval choice; access applies only when the user answers that choice.',
+        description: 'Ask one concise question with newline-separated options. Include the reason, impact and supporting evidence when known. Set freeText to "false" for a fixed choice only. Consequential or ambiguous actions must wait for an authorized answer. When a path or operation is outside this task\'s grants, name the exact path and operation and ask Main to obtain explicit user authorization; never infer it. Set pathGrants to a JSON array of exact {path, operations} entries to add a fixed approval choice; access applies only when the user answers that choice.',
         parameters: { question: { type: 'string' as const, required: true as const }, options: { type: 'string' as const, required: true as const },
-          pathGrants: { type: 'string' as const } },
+          pathGrants: { type: 'string' as const }, freeText: { type: 'string' as const }, ...questionFields },
         execute: async (args: Record<string, string>) => {
           if (reported || askedAttention) throw new CoreError('ATTENTION_ACTIVE', 'The Worker turn has already completed or asked a question.')
           const options = (args.options ?? '').split('\n').map(option => option.trim()).filter(Boolean)
@@ -2269,7 +2457,8 @@ export class Execution {
             const current = await transaction.get<Assignment>('assignment', ticketId)
             if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The asking Assignment is no longer current.')
             const attention = await this.attentions.ask(transaction, { ticketId, assignmentId: assignment.id, sessionId: assignment.sessionId,
-              question, options, ...(input ? { input } : {}), ...(pathGrants ? { pathGrants } : {}) })
+              question, options, ...questionContext(args), freeText: args.freeText !== 'false',
+              ...(input ? { input } : {}), ...(pathGrants ? { pathGrants } : {}) })
             if (input) await this.inputs.completeDelivery(transaction, input.id, 'attention')
             return attention
           })
@@ -2284,6 +2473,7 @@ export class Execution {
         const reportView = args.view === undefined ? undefined
           : sanitizeProductView(parseReportView(args.view), bound ? text => bound.sanitize(text) : text => text)
         for (const value of [args.result!, args.evidence!]) if (!value?.trim() || Buffer.byteLength(value) > 16384) throw new CoreError('INVALID_REPORT', 'A ready report needs bounded nonempty result and verification evidence.')
+        const officeChecks: OfficeResultCheck[] = []
         if (bound) {
           const rawArtifacts = typeof args.artifacts === 'string' ? args.artifacts : ''
           const paths = [...new Set(rawArtifacts.split('\n').map((path: string) => path.trim()).filter(Boolean))]
@@ -2308,11 +2498,12 @@ export class Execution {
           for (const path of paths) {
             if (path.toLowerCase().endsWith('.docx')) {
               const before = await bound.artifact(path, signal)
-              await bound.invoke('run_office', { operation: 'check', input: path }, signal)
+              const check = await bound.invoke('run_office', { operation: 'check', input: path }, signal)
               const current = await bound.artifact(path, signal)
               if (before.sha256 !== current.sha256 || before.bytes !== current.bytes) {
                 throw new CoreError('REFERENCE_STALE', 'The Word file changed while its package was being checked.')
               }
+              officeChecks.push({ before, current, check })
               artifacts.push(current)
             } else artifacts.push(await bound.artifact(path, signal))
           }
@@ -2333,9 +2524,11 @@ export class Execution {
           const historyKey = `${JSON.stringify(['report-history', ticketId])}:${report.id}`
           if (!await transaction.replace('report-history', historyKey, report)) await transaction.insert('report-history', historyKey, report)
           if (!await transaction.replace('report', ticketId, report)) await transaction.insert('report', ticketId, report)
-          await recordWorkCheckpoint(transaction, { ticketId, stage: 'completed', eventId: report.id,
+          const checkpoint = await recordWorkCheckpoint(transaction, { ticketId, stage: 'completed', eventId: report.id,
             assignmentId: assignment.id, decision: report.result, evidence: [report.evidence] })
+          await recordResultCheck(transaction, { report, checkpoint, officeChecks })
           if (input) await this.inputs.completeDelivery(transaction, input.id, 'ready')
+          workLinks.push({ kind: 'report', id: report.id }, { kind: 'checkpoint', id: checkpoint.id })
           reported = true
           return report.id
         })
@@ -2344,8 +2537,7 @@ export class Execution {
     ] satisfies NativeTool[]).filter(tool => !trigger.proactive || ['read_context', 'read_proactive_source', 'read_file', 'write_file', 'glob', 'grep', 'report_ready'].includes(tool.name)) })
     } catch (error) {
       if (controller.signal.aborted || await this.storage.transaction(this.instanceId, async transaction => Boolean(await this.activeStop(transaction, ticketId)))) {
-        // The turn is quiet, but its background work may not be: the stop's own path cancels it and confirms.
-        if (!await this.hasLiveBackgroundWork(ticketId)) await this.confirmStop(assignment.id, ticketId)
+        interruptedByStop = true
         await this.releaseSlot(ticketId, assignment.id)
         return
       }
@@ -2361,6 +2553,7 @@ export class Execution {
     } finally {
       library?.lifecycle.close()
       this.clearWorkerTurn(assignment)
+      if (interruptedByStop || controller.signal.aborted) await this.confirmStop(assignment.id, ticketId)
     }
     assignment = {
       ...assignment,
@@ -2386,7 +2579,8 @@ export class Execution {
     let releasedInTransaction = false
     const keepSlot = await this.storage.transaction(this.instanceId, async transaction => {
       const currentAssignment = await transaction.get<Assignment>('assignment', ticketId)
-      if (currentAssignment?.id !== assignment.id || currentAssignment.generation !== assignment.generation) return false
+      if (currentAssignment?.id !== assignment.id || currentAssignment.generation !== assignment.generation
+        || currentAssignment.sessionId !== assignment.sessionId || currentAssignment.runtimeToken !== assignment.runtimeToken) return false
       if (await this.activeStop(transaction, ticketId)) {
         // Background work is cancelled and confirmed after this transaction; claiming `stopped` here would be a lie.
         if (!await this.stopCleanupPending(transaction, ticketId)) {
@@ -2397,6 +2591,7 @@ export class Execution {
         return false
       }
       if (currentAssignment.state !== 'running') return false
+      await recordWorkerProgress(transaction, assignment, { endSeq: outcome.turnEndSeq })
       await this.saveAssignment(transaction, {
         ...currentAssignment,
         ...(assignment.sessionStartSeq === undefined ? {} : { sessionStartSeq: assignment.sessionStartSeq }),
@@ -2494,9 +2689,12 @@ export class Execution {
     const failedAt = Date.now()
     const settled = await this.storage.transaction(this.instanceId, async transaction => {
       const current = await transaction.get<Assignment>('assignment', ticketId)
-      if (current?.id !== assignment.id || current.state !== 'running') return undefined
+      if (current?.id !== assignment.id || current.state !== 'running' || current.generation !== assignment.generation
+        || current.sessionId !== assignment.sessionId || current.runtimeToken !== assignment.runtimeToken
+        || await this.activeStop(transaction, ticketId)) return undefined
       const report = await transaction.get<ReadyReport>('report', ticketId)
       const completed = report?.assignmentId === assignment.id
+      if (!completed) await recordWorkerProgress(transaction, assignment, { code: error instanceof CoreError ? error.code : undefined })
       await this.saveAssignment(transaction, { ...current, state: 'ended' })
       const intent = await transaction.get<Work['intent']>('intent', ticketId)
       if (intent) await transaction.replace('intent', ticketId, completed
@@ -2525,6 +2723,7 @@ export class Execution {
 
   /** Re-open the unread boundary after a restart: pending Inputs either resend or continue with a recovery note. */
   async recoverInputs() {
+    await this.recoverPreparedHandoffs()
     await this.recoverRollovers()
     let cursor: string | undefined
     let previousTicketId: string | undefined
@@ -2548,6 +2747,28 @@ export class Execution {
     throw new CoreError('WORK_INPUT_BUDGET', 'The restart recovery scan exceeded its declared page budget.')
   }
 
+  /** A flushed fork may outlive the Host that created it, before the relay even exists. */
+  private async recoverPreparedHandoffs() {
+    const prefix = '["worker-handoff-prepared",'
+    let after = prefix
+    for (let count = 0; count < 10; count++) {
+      const page = await this.storage.transaction(this.instanceId, tx => tx.scan<{ ticketId: string }>('session-rollover', { after, limit: 100 }))
+      for (const row of page.items) {
+        if (!row.id.startsWith(prefix)) return
+        const { ticketId } = row.value
+        if (this.workerControllers.has(ticketId)) continue
+        const prepared = await this.storage.transaction(this.instanceId, async tx => {
+          const current = await tx.get<Assignment>('assignment', ticketId)
+          if (current && current.runtimeToken !== this.runtimeToken) return pendingWorkerHandoff(tx, current)
+        })
+        if (prepared) await this.takeOverTicket(ticketId, randomUUID())
+      }
+      if (!page.cursor) return
+      after = page.cursor
+    }
+    throw new CoreError('SESSION_ROLLOVER_BUDGET', 'The prepared Worker handoff scan exceeded its bounded budget.')
+  }
+
   /** A committed context handoff must resume even when the process exits before its relay runs. */
   private async recoverRollovers() {
     const pending: { ticketId: string; assignmentId: string; sessionId: string }[] = []
@@ -2568,8 +2789,10 @@ export class Execution {
       await commandTransaction(this.storage, this.instanceId, async transaction => {
         const ticket = await transaction.get<Work['ticket']>('ticket', item.ticketId)
         const assignment = await transaction.get<Assignment>('assignment', item.ticketId)
-        if (!ticket || ticket.state !== 'open' || ticket.constraint || !assignment || assignment.id !== item.assignmentId) return
-        if ((await this.sessionRollover(transaction, item.ticketId, item.sessionId))?.inputId) return
+        if (!ticket || ticket.state !== 'open' || ticket.constraint || !assignment || assignment.id !== item.assignmentId
+          || assignment.state !== 'pending' || await this.activeStop(transaction, item.ticketId)) return
+        const rollover = await this.sessionRollover(transaction, item.ticketId, item.sessionId)
+        if (!rollover || rollover.inputId) return
         await this.effects.enqueue(transaction, { key: `rollover:${item.sessionId}`, stream: 'relay', scope: item.ticketId,
           payload: { ticketId: item.ticketId, assignmentId: item.assignmentId, handoff: true } })
       })
@@ -2619,17 +2842,21 @@ export class Execution {
   }
 
   async conversation(ticketId: string) {
+    return (await this.conversationSnapshot(ticketId)).conversation
+  }
+
+  async conversationSnapshot(ticketId: string, mode: 'normal' | 'health' | 'recovery' = 'normal') {
     identifier(ticketId, 'ticketId')
     let freed = false
-    const conversation = await this.storage.transaction(this.instanceId, async transaction => {
-      freed = await this.reconcileJobHold(transaction, ticketId) !== undefined
+    const snapshot = await this.storage.transaction(this.instanceId, async transaction => {
+      if (mode === 'normal') freed = await this.reconcileJobHold(transaction, ticketId) !== undefined
       const trigger = await this.trigger(transaction, ticketId)
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       const report = await transaction.get<ReadyReport>('report', ticketId)
       const mcpUnknown = await mcpBlockIn(transaction, ticketId)
       const mcpCalls = await mcpCallPageIn(transaction, ticketId)
       const intent = (await transaction.get<Work['intent']>('intent', ticketId))!
-      const stop = await this.recoverStaleStop(transaction, ticketId)
+      const stop = mode === 'normal' ? await this.recoverStaleStop(transaction, ticketId) : await this.activeStop(transaction, ticketId)
       const attention = await this.attentions.current(transaction, ticketId)
       const attentionHistory = await this.attentions.history(transaction, ticketId)
       const slot = await this.slots?.currentFor(transaction, ticketId)
@@ -2671,15 +2898,20 @@ export class Execution {
         status: !requiredCapabilities.length ? 'none' : executionSelection ? capabilityItems.every(item => item.status === 'available')
           ? 'available' : 'blocked' : 'pending' }
       const statusReport = await transaction.get<StatusReport>('status-report', `${JSON.stringify(['status-report', ticketId])}:current`)
-      const jobs = this.jobs ? await this.jobs.listIn(transaction, ticketId) : []
-      const previews = this.previews ? await this.previews.list(transaction, ticketId) : []
-      const subagents = this.subagents ? await this.subagents.listIn(transaction, ticketId) : []
-      const ticketState = (await transaction.get<Work['ticket']>('ticket', ticketId))?.state ?? 'open'
+      // Health projects ranges separately. Recovery returns the existing conversation shape without repairing indexes.
+      const jobs = mode === 'health' || !this.jobs ? [] : mode === 'normal' ? await this.jobs.listIn(transaction, ticketId)
+        : await recentBackgroundIn(transaction, ticketId, 'job', this.jobs.maxRecords)
+      const previews = mode === 'health' || !this.previews ? [] : mode === 'normal' ? await this.previews.list(transaction, ticketId)
+        : await recentBackgroundIn(transaction, ticketId, 'preview', this.previews.maxRecords)
+      const subagents = mode === 'health' || !this.subagents ? [] : mode === 'normal' ? await this.subagents.listIn(transaction, ticketId)
+        : await recentBackgroundIn(transaction, ticketId, 'subagent', this.subagents.maxRecords)
+      const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
+      const ticketState = ticket?.state ?? 'open'
       const stage = stop ? stop.state : attention?.status === 'waiting' ? 'waiting-human'
         : intent.state === 'ready' || intent.reason === 'ready-report' ? 'ready'
           : ticketState === 'ended' ? 'ended' : intent.reason === 'worker-idle' ? 'idle'
               : intent.reason === 'worker-running' || intent.reason === 'worker-background' ? 'draft' : 'pending'
-      return { ticketId, request: trigger.text, status: stop?.state ?? (attention?.status === 'waiting' ? 'waiting-human' : mcpUnknown ? 'unknown' : intent.state), reason: stop?.state ?? intent.reason,
+      const conversation = { ticketId, request: trigger.text, status: stop?.state ?? (attention?.status === 'waiting' ? 'waiting-human' : mcpUnknown ? 'unknown' : intent.state), reason: stop?.state ?? intent.reason,
         executionLocation: assignment?.environment ?? null,
         ...(executionSelection ? { executionSelection } : {}),
         ...(environmentHandoff ? { environmentHandoff } : {}),
@@ -2703,9 +2935,11 @@ export class Execution {
         ...(sessionRollovers.at(-1) ? { handoff: sessionRollovers.at(-1) } : {}),
         ...(retryHistory.at(-1) ? { recovery: retryHistory.at(-1) } : {}), messages,
         messageHistory: visibleMessages, ...(setup ? { setup } : {}) }
+      // Only the internal work projection needs unsent deliveries and the exact Ticket read with this Assignment.
+      return { conversation, ticket, deliveries: messageHistory }
     })
     if (freed) this.wakeForFreedSlot()
-    return conversation
+    return snapshot
   }
 
   async getEnvironmentHandoff(ticketId: string) {
@@ -2718,11 +2952,23 @@ export class Execution {
   }
 
   private async saveEnvironmentHandoff(record: EnvironmentHandoffView, command?: EnvironmentHandoffCommand,
-    expectedGeneration?: string) {
+    expectedGeneration?: string, beforeRequest?: EnvironmentHandoffRequest['beforeRequest']) {
     return this.storage.transaction(this.instanceId, async transaction => {
+      const latest = await loadEnvironmentHandoff(transaction, record.ticketId)
+      if (latest?.id === record.id && !isEnvironmentHandoffActive(latest)) return latest
+      if (record.state === 'requested' && record.recoveredAt === undefined) {
+        await this.assertHostAdmissionIn(transaction)
+        if (latest && isEnvironmentHandoffActive(latest)) throw new CoreError('HANDOFF_IN_PROGRESS', 'Another handoff is active.')
+        await beforeRequest?.(transaction)
+      } else if (latest?.id !== record.id) {
+        throw new CoreError('HANDOFF_STALE', 'This handoff was superseded.')
+      }
       if (expectedGeneration !== undefined) {
         const assignment = await transaction.get<Assignment>('assignment', record.ticketId)
-        if (!assignment || assignment.state === 'ended' || assignment.generation !== expectedGeneration) {
+        const ticket = await transaction.get<Work['ticket']>('ticket', record.ticketId)
+        if (!assignment || assignment.state === 'ended' || assignment.generation !== expectedGeneration
+          || assignment.id !== record.sourceAssignmentId || !sameHandoffLocation(assignment.environment, record.source)
+          || (ticket?.directionVersion ?? 1) !== record.directionVersion) {
           throw new CoreError('HANDOFF_STALE', 'The work generation changed before the handoff was recorded.')
         }
       }
@@ -2790,13 +3036,6 @@ export class Execution {
   private async previewCleanupPending(transaction: AsyncTx, ticketId: string): Promise<boolean> {
     if (!this.previews) return false
     return (await this.previews.pending(transaction, ticketId)).length > 0
-  }
-
-  /** The same check outside a caller-owned transaction, for the turn-abort path. */
-  private hasLiveBackgroundWork(ticketId: string) {
-    return this.storage.transaction(this.instanceId, async transaction =>
-      await this.hasBackgroundWork(transaction, ticketId) || await this.previewCleanupPending(transaction, ticketId)
-        || Boolean((await this.browser?.unconfirmed(transaction, ticketId))?.length))
   }
 
   /** Human reconciliation clears the browser blocker, but only a quiet current turn can confirm its stop. */
@@ -2887,6 +3126,13 @@ export class Execution {
 
   private async saveAssignment(transaction: AsyncTx, assignment: Assignment) {
     const current = await transaction.get<Assignment>('assignment', assignment.ticketId)
+    // A successor may be copied from its predecessor. Only the same ended binding keeps its end time.
+    assignment = { ...assignment }
+    if (assignment.state === 'ended') {
+      const same = current?.id === assignment.id && current.generation === assignment.generation && current.state === 'ended'
+      if (!same) assignment.endedAt = Date.now()
+      else if (current.endedAt !== undefined) assignment.endedAt = current.endedAt
+    } else delete assignment.endedAt
     const prefix = JSON.stringify(['assignment-history', assignment.ticketId])
     if (current) {
       const key = `${prefix}:${current.id}`
@@ -2919,7 +3165,8 @@ export class Execution {
   }
 
   async stopTicket(command: { commandId: string; ticketId: string; reason: string; actorId: string;
-    expectedGeneration?: string; expectedTicketVersion?: number }) {
+    expectedGeneration?: string; expectedTicketVersion?: number },
+    guard?: (tx: AsyncTx) => Promise<void>) {
     identifier(command.commandId, 'commandId'); identifier(command.ticketId, 'ticketId'); identifier(command.actorId, 'actorId')
     if (command.expectedGeneration !== undefined) identifier(command.expectedGeneration, 'expectedGeneration')
     if (command.expectedTicketVersion !== undefined && (!Number.isSafeInteger(command.expectedTicketVersion) || command.expectedTicketVersion < 1)) {
@@ -2930,6 +3177,7 @@ export class Execution {
     const fingerprint = createHash('sha256').update(JSON.stringify(['stop-v3', this.instanceId, command.ticketId,
       command.actorId, command.reason, command.expectedGeneration ?? null, command.expectedTicketVersion ?? null])).digest('hex')
     const outcome = await commandTransaction(this.storage, this.instanceId, async transaction => {
+      await guard?.(transaction)
       const prior = await transaction.get<{ stopId: string; assignmentId?: string; fingerprint: string }>('work-command', commandKey)
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The stop command was reused with a different reason.')
@@ -2939,7 +3187,7 @@ export class Execution {
       if (trigger.source.sourceInstanceId !== this.sourceEvents.sourceInstanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The stopped Ticket belongs to a different source instance.')
       if (trigger.source.actorId !== command.actorId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only the trusted source actor may stop this Ticket.')
       const ticket = (await transaction.get<Work['ticket']>('ticket', command.ticketId))!
-      if (command.expectedTicketVersion !== undefined && ticket.directionVersion !== command.expectedTicketVersion) {
+      if (command.expectedTicketVersion !== undefined && (ticket.directionVersion ?? 1) !== command.expectedTicketVersion) {
         throw new CoreError('WORK_VERSION_STALE', 'The work card changed before this stop; refresh before trying again.')
       }
       const assignment = await transaction.get<Assignment>('assignment', command.ticketId)
@@ -3048,7 +3296,7 @@ export class Execution {
   async reconcileRemoteStop(ticketId: string) {
     identifier(ticketId, 'ticketId')
     await this.reconcileRemoteStops(ticketId)
-    return this.conversation(ticketId)
+    return (await this.conversationSnapshot(ticketId, 'recovery')).conversation
   }
 
   /**
@@ -3066,7 +3314,7 @@ export class Execution {
         await this.reconcileRemoteTicket(id)
       } catch { /* One Ticket's unreachable device cannot block another Ticket's reconciliation. */ }
     }
-    return ticketId ? this.conversation(ticketId) : { tickets }
+    return ticketId ? (await this.conversationSnapshot(ticketId, 'recovery')).conversation : { tickets }
   }
 
   /**
@@ -3188,7 +3436,9 @@ export class Execution {
       let revoked: string | undefined
       try { await this.requireCurrentAuthorization(transaction, ticketId, trigger.source.actorId, 'take over') }
       catch (error) { revoked = error instanceof CoreError ? error.message : 'The original authorization is no longer current.' }
-      return { ticket, assignment, report, reportInput, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown, previewPending, handoff, pendingInput, revoked }
+      const prepared = await pendingWorkerHandoff(transaction, assignment)
+      return { ticket, assignment, report, reportInput, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown,
+        previewPending, handoff, pendingInput, revoked, prepared, trigger }
     })
     if (!snapshot) return undefined
     const { ticket, assignment, report, reportInput, stop, intent, attention, jobs, subagents, unknownEffects, mcpUnknown, browserUnknown, previewPending, handoff, pendingInput, revoked } = snapshot
@@ -3196,9 +3446,13 @@ export class Execution {
       await this.reconcileInputReceipt(reportInput)
     }
     const base = { ticketId, previousAssignmentId: assignment.id, previousGeneration: assignment.generation, sessionId: assignment.sessionId }
-    const endAssignment = async () => {
-      await this.storage.transaction(this.instanceId, transaction => this.saveAssignment(transaction, { ...assignment, state: 'ended' }))
+    const endCurrent = async (transaction: AsyncTx) => {
+      const current = await transaction.get<Assignment>('assignment', ticketId)
+      if (current?.id !== assignment.id || current.generation !== assignment.generation || current.sessionId !== assignment.sessionId
+        || current.runtimeToken !== assignment.runtimeToken) throw new CoreError('STALE_ASSIGNMENT', 'The Worker binding changed during recovery.')
+      if (current.state !== 'ended') await this.saveAssignment(transaction, { ...current, state: 'ended' })
     }
+    const endAssignment = () => this.storage.transaction(this.instanceId, endCurrent)
     if (!ticket || ticket.state !== 'open') {
       await endAssignment()
       return { ...base, outcome: 'ended', blockers: [] }
@@ -3231,7 +3485,7 @@ export class Execution {
       return { ...base, outcome: 'waiting-human', blockers: [{ code: 'waiting-human',
         message: 'A human question is still waiting; it was preserved across the Host replacement.' }] }
     }
-    if (handoff && isEnvironmentHandoffActive(handoff)) {
+    if (handoff && (isEnvironmentHandoffActive(handoff) || isHandoffPromptPending(handoff, assignment.id))) {
       return { ...base, outcome: 'handoff-pending', blockers: [{ code: 'handoff-pending',
         message: 'An execution Environment handoff is still being reconciled.' }] }
     }
@@ -3259,6 +3513,15 @@ export class Execution {
       await this.askTakeoverBlocker(ticketId, assignment, blockers, intent)
       return { ...base, outcome: 'blocked', blockers }
     }
+    if (snapshot.prepared) {
+      const saved = snapshot.prepared
+      const input = saved.inputId ? await this.storage.transaction(this.instanceId, tx => this.inputs.getInput(tx, saved.inputId!)) : undefined
+      const next = await this.rolloverSession(ticketId, { ...assignment, sessionEndSeq: saved.throughSeq }, snapshot.trigger, saved.sessionId, input, true)
+      if (!next) return { ...base, outcome: 'handoff-pending', blockers: [{ code: 'handoff-pending',
+        message: 'The saved Worker handoff is waiting for its execution checks.' }] }
+      await this.releaseSlot(ticketId, assignment.id)
+      return { ...base, outcome: 'resumed', assignmentId: next, blockers: [] }
+    }
     if (pendingInput) {
       await endAssignment()
       if (intent) await this.storage.transaction(this.instanceId, transaction =>
@@ -3274,6 +3537,7 @@ export class Execution {
         const moved = await this.jobs!.reassign(transaction, { ticketId, fromAssignmentId: assignment.id,
           assignmentId: next.id, generation: next.generation })
         if (!moved.length) return moved
+        await endCurrent(transaction)
         await this.saveAssignment(transaction, next)
         if (intent) await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'worker-background' })
         return moved
@@ -3312,6 +3576,7 @@ export class Execution {
     const next = this.successorAssignment(assignment, 'pending', takeoverId)
     await this.storage.transaction(this.instanceId, async transaction => {
       if (await this.activeStop(transaction, ticketId)) throw new CoreError('TICKET_BLOCKED', 'This Ticket was stopped during recovery.')
+      await endCurrent(transaction)
       await this.saveAssignment(transaction, next)
       await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', decision: 'Resume the current stage.',
         reason: checkpoint.reason, assignmentId: next.id, nextStep: 'Inspect current evidence and continue only verified work.' })
@@ -3327,7 +3592,7 @@ export class Execution {
     return { id: randomUUID(), generation: randomUUID(), ticketId: previous.ticketId, sessionId: previous.sessionId,
       state, createdAt: Date.now(), runtimeToken: this.runtimeToken,
       recovery: { reason: 'HOST_REPLACED', previousAssignmentId: previous.id, takeoverId },
-      ...(previous.environment ? { environment: structuredClone(previous.environment) } : {}) }
+      ...retainedEnvironment(previous) }
   }
 
   private async markTakeoverBlocked(ticketId: string, intent: Work['intent'] | undefined) {
@@ -3356,167 +3621,205 @@ export class Execution {
     }
   }
 
-  private async reconcileRemoteTicket(ticketId: string) {
+  private reconcileRemoteTicket(ticketId: string) {
+    return this.reconcileRanges(ticketId, 'work')
+  }
+
+  private reconcileRemoteStops(ticketId: string) {
+    return this.reconcileRanges(ticketId, 'stop')
+  }
+
+  private reconcileRanges(ticketId: string, mode: 'work' | 'stop') {
+    // Startup, a manual recheck and the health timer can overlap. A new stop must not wait for an old attach.
+    const key = JSON.stringify([ticketId, mode])
+    const active = this.remoteChecks.get(key)
+    if (active) return active
+    const check = this.checkRemoteRanges(ticketId, mode).finally(() => this.remoteChecks.delete(key))
+    this.remoteChecks.set(key, check)
+    return check
+  }
+
+  private async checkRemoteRanges(ticketId: string, mode: 'work' | 'stop') {
     if (!this.jobs) return
-    const snapshot = await this.storage.transaction(this.instanceId, async transaction => {
-      const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
-      if (!ticket || ticket.state !== 'open' || ticket.constraint) return undefined
-      const assignment = await transaction.get<Assignment>('assignment', ticketId)
-      const trigger = await this.trigger(transaction, ticketId)
-      const jobs: JobRecord[] = []
-      for (const job of await this.jobs!.remoteRecords(transaction)) {
-        if (job.ticketId !== ticketId) continue
-        const receipt = await readOperationIn(transaction, remoteOperationId(ticketId, job.id))
-        if (receipt?.decision === 'stop' || receipt?.decision === 'hold') continue
-        jobs.push(job)
+    const snapshots = await this.storage.transaction(this.instanceId, async tx => {
+      const stop = await this.activeStop(tx, ticketId)
+      if (mode === 'stop' ? !stop?.pendingDeviceConfirmation : !!stop) return []
+      const checks: RemoteRecovery[] = []
+      for (const job of await jobSnapshotIn(tx, ticketId)) {
+        if (job.environmentKind !== 'remote' || job.state === 'cancelled' || job.state === 'exited') continue
+        const check = await this.remoteRecoveryIn(tx, job, mode)
+        if (check) checks.push(check)
       }
-      return { assignment, trigger, jobs }
+      return checks
     })
-    if (!snapshot) return
-    for (const job of snapshot.jobs) {
-      if (this.jobs.hasLiveRange(job.id)) continue
-      const authorized = await this.storage.transaction(this.instanceId, transaction =>
-        this.requireCurrentAuthorization(transaction, ticketId, snapshot.trigger.source.actorId, 'reconcile its remote job')
-          .then(() => true, () => false))
-      if (!authorized) {
-        const unknown = await this.markRemoteUnobservable(ticketId, job, 'The original source authorization is no longer current for this remote job.')
-        await this.raiseRemoteUnknown(unknown)
-        continue
-      }
-      const environment = this.environments.find(candidate => candidate.config.id === job.environmentId)
-      if (!environment || environment.kind !== 'remote' || !environment.deviceId || !environment.deviceIncarnation
-        || !sameEnvironment(snapshot.assignment?.environment, environment)) {
-        const unknown = await this.markRemoteUnobservable(ticketId, job, 'The original device Environment is no longer configured with the same identity.')
-        await this.raiseRemoteUnknown(unknown)
-        continue
-      }
+    for (const snapshot of snapshots) {
       try {
-        environment.authorize({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        const bound = await environment.prepare({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        if (!bound.inspectRange || !bound.attachCommand) throw new CoreError('UNSUPPORTED_CAPABILITY', 'This device cannot reconcile its original job.')
-        const range = await bound.inspectRange(job.id)
-        if (range.jobId !== job.id) throw new CoreError('DEVICE_FAILED', 'The device answered for a different job.')
-        if (range.ownerId !== null && range.ownerId !== snapshot.trigger.source.actorId) {
-          const unknown = await this.markRemoteUnobservable(ticketId, job, 'The original device job belongs to a different actor.')
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
-        if (range.ownerId === null && range.state !== 'exited' && range.state !== 'cancelled') {
-          const unknown = await this.markRemoteUnobservable(ticketId, job,
-            'The device cannot verify the original job owner or process identity.')
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
-        const observation: RemoteJobObservation = { deviceId: environment.deviceId, deviceIncarnation: environment.deviceIncarnation,
-          actorId: snapshot.trigger.source.actorId, ...(range.ownerId ? { ownerId: range.ownerId } : {}),
-          ...(range.deadlineAt === null ? {} : { deadlineAt: range.deadlineAt }), deviceState: range.state,
-          rangeSettled: range.settled, ...(range.recovery ? { recovery: range.recovery } : {}) }
-        if (range.settled && (range.state === 'exited' || range.state === 'cancelled')) {
-          const attached = await bound.attachCommand(job.id)
-          const read = attached.read()
-          const terminal = await this.storage.transaction(this.instanceId, transaction => this.jobs!.applyRemoteTerminal(transaction, {
-            ticketId, jobId: job.id, state: range.state as 'exited' | 'cancelled', remote: observation,
-            output: { stdout: read.stdout, stderr: read.stderr }, exitCode: range.exitCode }))
-          if (terminal) this.wakeForJob(terminal)
-          continue
-        }
-        const unobservable = range.state === 'unknown' && (range.settled
-          || range.recovery?.kind === 'identity-changed' || range.recovery?.kind === 'unverifiable')
-        if (unobservable) {
-          const unknown = await this.storage.transaction(this.instanceId, transaction => this.jobs!.markRemoteUnknown(transaction, {
-            ticketId, jobId: job.id, remote: observation,
-            reason: range.recovery?.reason ?? 'The device no longer knows this job; its result and process range cannot be observed.' }))
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
-        const attached = await bound.attachCommand(job.id)
-        const state = range.cancelled || range.state === 'stopping' || job.state === 'cancelling' ? 'cancelling' : 'running'
-        const adopted = await this.storage.transaction(this.instanceId, transaction => this.jobs!.adoptRemote(transaction, {
-          ticketId, jobId: job.id, job: attached, state, remote: observation }))
-        if (adopted) this.jobs.attach(adopted)
-        if (state === 'cancelling') attached.terminate()
+        await this.reconcileRange(snapshot, snapshots)
       } catch (error) {
-        if (error instanceof CoreError && error.code === 'DEVICE_UNAVAILABLE') {
-          const unknown = await this.markRemoteUnobservable(ticketId, job,
-            'The paired device was unavailable, so the original range could not be inspected after the Host restarted.')
-          await this.raiseRemoteUnknown(unknown)
-          continue
-        }
+        if (snapshot.stop) continue
         const reason = error instanceof CoreError ? error.message : 'The original device range could not be inspected.'
-        const unknown = await this.markRemoteUnobservable(ticketId, job, reason)
-        await this.raiseRemoteUnknown(unknown)
+        await this.markRemoteUnobservable(snapshot, reason)
       }
+    }
+    // A terminal callback can remove the last range from the recovery index while inspectRange is in flight.
+    if (mode === 'stop' && snapshots.length) {
+      await this.storage.transaction(this.instanceId, tx => this.confirmSettledRangesIn(tx, ticketId, snapshots))
     }
   }
 
-  private async markRemoteUnobservable(ticketId: string, job: JobRecord, reason: string) {
-    const observed = await this.storage.transaction(this.instanceId, async transaction => ({
-      current: await this.jobs!.getRaw(transaction, ticketId, job.id),
-      trigger: await this.trigger(transaction, ticketId),
-    }))
+  private async remoteRecoveryIn(tx: AsyncTx, job: JobRecord, mode: 'work' | 'stop'): Promise<RemoteRecovery | undefined> {
+    const { ticketId, remote } = job
+    if (!remote || job.environmentKind !== 'remote' || this.jobs!.hasLiveRange(job.id)
+      || job.state === 'starting' && job.runtimeToken === this.jobs!.runtimeToken) return
+    const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+    const assignment = await tx.get<Assignment>('assignment', ticketId)
+    if (ticket?.id !== ticketId || ticket.instanceId !== this.instanceId || ticket.state !== 'open'
+      || assignment?.ticketId !== ticketId || assignment.id !== job.assignmentId || assignment.generation !== job.generation
+      || assignment.environment?.kind !== 'remote' || assignment.environment.id !== job.environmentId) return
+    const stop = await this.activeStop(tx, ticketId)
+    const receipt = await readOperationIn(tx, remoteOperationId(ticketId, job.id))
+    if (!matchesRemoteOperation(job, receipt)) return
+    if (mode === 'stop') {
+      if (!stop?.pendingDeviceConfirmation || stop.ticketId !== ticketId || stop.instanceId !== this.instanceId
+        || ticket.constraint?.kind !== 'stopped' || ticket.constraint.stopId !== stop.id
+        || stop.assignmentId !== undefined && stop.assignmentId !== assignment.id) return
+    } else if (stop || ticket.constraint || assignment.state !== 'running' || job.cancelReason === 'stop'
+      || receipt?.decision === 'stop' || receipt?.decision === 'hold') return
+    const trigger = await this.trigger(tx, ticketId)
+    if (trigger.id !== ticket.triggerId || trigger.instanceId !== this.instanceId
+      || trigger.source.sourceInstanceId !== this.sourceEvents.sourceInstanceId || trigger.source.actorId !== remote.actorId
+      || stop?.requestedBy !== undefined && stop.requestedBy !== remote.actorId) return
     const environment = this.environments.find(candidate => candidate.config.id === job.environmentId)
-    const observation: RemoteJobObservation = {
-      deviceId: observed.current?.remote?.deviceId ?? environment?.deviceId ?? '',
-      deviceIncarnation: observed.current?.remote?.deviceIncarnation ?? environment?.deviceIncarnation ?? '',
-      actorId: observed.current?.remote?.actorId ?? observed.trigger.source.actorId,
-      deviceState: 'unknown', rangeSettled: false,
-      recovery: { observedAt: Date.now(), kind: 'unverifiable', processAlive: 'unknown', rangeAlive: 'unknown',
-        rangeEvidence: 'none', reason } }
-    return this.storage.transaction(this.instanceId, transaction => this.jobs!.markRemoteUnknown(transaction, {
-      ticketId, jobId: job.id, remote: observation, reason }))
+    if (!environment || environment.config.instanceId !== this.instanceId || !sameEnvironment(assignment.environment, environment)
+      || environment.deviceId !== remote.deviceId || environment.deviceIncarnation !== remote.deviceIncarnation) return
+    const lease = await tx.get<HostLeaseRecord>('host-lease', hostLeaseKey(this.instanceId))
+    if (lease?.releasedAt !== undefined) return
+    await this.requireCurrentAuthorization(tx, ticketId, remote.actorId, 'reconcile its remote job')
+    environment.authorize({ instanceId: this.instanceId, actorId: remote.actorId })
+    return { ticket, trigger, assignment, stop, job, receipt, environment, epoch: this.hostEpoch?.(), leaseToken: lease?.token }
   }
 
-  /**
-   * An offline stop leaves the device ranges unknown. Reconciliation inspects and cancels each
-   * original job by its stable ID and only clears pending-device-confirmation after the device
-   * reports the range quiet.
-   */
-  private async reconcileRemoteStops(ticketId: string) {
-    const snapshot = await this.storage.transaction(this.instanceId, async transaction => {
-      const stop = await this.activeStop(transaction, ticketId)
-      if (!stop?.pendingDeviceConfirmation) return undefined
-      const trigger = await this.trigger(transaction, ticketId)
-      const jobs = this.jobs ? (await this.jobs.listIn(transaction, ticketId))
-        .filter(job => job.environmentKind === 'remote' && ['starting', 'running', 'cancelling', 'unknown'].includes(job.state)) : []
-      return { stop, trigger, jobs }
+  // Every await on the device opens a window for a user's decision, a new owner or a terminal receipt.
+  private async stillCurrentIn(tx: AsyncTx, snapshot: RemoteRecovery) {
+    const { job, stop } = snapshot
+    const current = await this.jobs!.getRaw(tx, job.ticketId, job.id)
+    if (!isDeepStrictEqual(current, job)) return false
+    const fresh = await this.remoteRecoveryIn(tx, job, stop ? 'stop' : 'work')
+    return fresh?.environment === snapshot.environment && isDeepStrictEqual(fresh, snapshot)
+  }
+
+  private async reconcileRange(snapshot: RemoteRecovery, ranges: RemoteRecovery[]) {
+    const { job, trigger, environment, receipt, stop } = snapshot
+    const { ticketId, id: jobId } = job
+    const { actorId } = trigger.source
+    const external = receipt?.externalReceipt
+    if (receipt?.state === 'applied' && external?.kind === 'remote') {
+      const terminal = await this.storage.transaction(this.instanceId, async tx => {
+        if (!await this.stillCurrentIn(tx, snapshot)) return
+        const record = await this.jobs!.applyRemoteTerminal(tx, { ticketId, jobId, state: external.outcome,
+          remote: { ...job.remote!, deviceState: external.outcome, rangeSettled: true } })
+        if (stop) await this.confirmSettledRangesIn(tx, ticketId, ranges)
+        return record
+      })
+      if (terminal && !stop) await this.wakeForJob(terminal)
+      return
+    }
+    const isCurrent = () => this.storage.transaction(this.instanceId, tx => this.stillCurrentIn(tx, snapshot))
+    if (!await isCurrent()) return
+    const bound = await environment.prepare({ instanceId: this.instanceId, actorId })
+    if (!bound.inspectRange) throw new CoreError('UNSUPPORTED_CAPABILITY', 'This device cannot inspect its original job.')
+    if (!await isCurrent()) return
+    const range = await bound.inspectRange(jobId)
+    if (range.jobId !== jobId || range.ownerId !== actorId) {
+      throw new CoreError('DEVICE_FAILED', 'The device cannot verify the original job and its owner.')
+    }
+    const terminal = range.settled && (range.state === 'exited' || range.state === 'cancelled')
+    const uncertain = range.recovery?.kind === 'identity-changed' || range.recovery?.kind === 'unverifiable'
+    const live = !range.settled && !uncertain && (range.state === 'running' || range.state === 'starting'
+      || range.state === 'stopping' || range.recovery?.kind === 'live-process')
+    const observation: RemoteJobObservation = { deviceId: job.remote!.deviceId, deviceIncarnation: job.remote!.deviceIncarnation,
+      actorId, ownerId: actorId, ...(range.deadlineAt === null ? {} : { deadlineAt: range.deadlineAt }),
+      deviceState: range.state, rangeSettled: range.settled, ...(range.recovery ? { recovery: range.recovery } : {}) }
+    if (stop) {
+      if (!uncertain && (terminal || range.settled && range.recovery?.rangeAlive === 'gone')) {
+        await this.storage.transaction(this.instanceId, async tx => {
+          if (!await this.stillCurrentIn(tx, snapshot)) return
+          await this.jobs!.applyRemoteTerminal(tx, { ticketId, jobId, state: range.state === 'exited' ? 'exited' : 'cancelled',
+            remote: observation, exitCode: range.exitCode })
+          await this.confirmSettledRangesIn(tx, ticketId, ranges)
+        })
+      } else if (live && !range.cancelled && range.state !== 'stopping' && bound.cancelRange && await isCurrent()) {
+        await bound.cancelRange(jobId)
+      }
+      return
+    }
+    if (uncertain || !terminal && !live) {
+      await this.markRemoteUnobservable(snapshot, range.recovery?.reason ?? 'The device cannot confirm the original process range.', observation)
+      return
+    }
+    if (!await isCurrent()) return
+    if (!bound.attachCommand) throw new CoreError('UNSUPPORTED_CAPABILITY', 'This device cannot reattach its original job.')
+    const attached = await bound.attachCommand(jobId)
+    if (attached.jobId !== undefined && attached.jobId !== jobId || attached.remote && (attached.remote.actorId !== actorId
+      || attached.remote.ownerId !== undefined && attached.remote.ownerId !== actorId || attached.remote.deviceId !== observation.deviceId
+      || attached.remote.deviceIncarnation !== observation.deviceIncarnation)) {
+      throw new CoreError('DEVICE_FAILED', 'The device returned a different job or owner.')
+    }
+    if (terminal) {
+      const output = attached.read()
+      const result = await this.storage.transaction(this.instanceId, async tx => {
+        if (!await this.stillCurrentIn(tx, snapshot)) return
+        return this.jobs!.applyRemoteTerminal(tx, { ticketId, jobId, state: range.state === 'exited' ? 'exited' : 'cancelled',
+          remote: observation, output, exitCode: range.exitCode })
+      })
+      if (result) await this.wakeForJob(result)
+      return
+    }
+    const state = range.cancelled || range.state === 'stopping' || job.state === 'cancelling' ? 'cancelling' : 'running'
+    const adopted = await this.storage.transaction(this.instanceId, async tx => {
+      if (!await this.stillCurrentIn(tx, snapshot)) return
+      return this.jobs!.adoptRemote(tx, { ticketId, jobId, job: attached, state, remote: observation })
     })
-    if (!snapshot) return
-    if (!snapshot.jobs.length) return
-    let terminal = true
-    for (const job of snapshot.jobs) {
-      const environment = this.environments.find(candidate => candidate.config.id === job.environmentId)
-      if (!environment || environment.kind !== 'remote'
-        || environment.deviceId !== job.remote?.deviceId
-        || environment.deviceIncarnation !== job.remote?.deviceIncarnation) {
-        terminal = false
-        continue
-      }
-      try {
-        environment.authorize({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        const bound = await environment.prepare({ instanceId: this.instanceId, actorId: snapshot.trigger.source.actorId })
-        if (!bound.inspectRange || !bound.cancelRange) { terminal = false; continue }
-        const range = await bound.inspectRange(job.id)
-        const quiet = range.settled && (range.state === 'exited' || range.state === 'cancelled'
-          || range.recovery?.rangeAlive === 'gone')
-        if (!quiet) {
-          await bound.cancelRange(job.id)
-          terminal = false
-          continue
-        }
-        await this.storage.transaction(this.instanceId, transaction =>
-          this.jobs!.confirmRemoteCancelled(transaction, { ticketId, jobId: job.id }))
-      } catch {
-        terminal = false
-      }
+    if (!adopted || adopted.state !== state) return
+    this.jobs!.attach(adopted)
+    if (state === 'cancelling' && !range.cancelled && range.state !== 'stopping') attached.terminate()
+  }
+
+  private async markRemoteUnobservable(snapshot: RemoteRecovery, reason: string, observation?: RemoteJobObservation) {
+    const { job } = snapshot
+    const unknown = await this.storage.transaction(this.instanceId, async tx => {
+      if (!await this.stillCurrentIn(tx, snapshot)) return
+      const remote: RemoteJobObservation = { ...job.remote!, deviceState: 'unknown', rangeSettled: false, ...observation,
+        recovery: observation?.recovery ?? { observedAt: Date.now(), kind: 'unverifiable', processAlive: 'unknown',
+          rangeAlive: 'unknown', rangeEvidence: 'none', reason } }
+      return this.jobs!.markRemoteUnknown(tx, { ticketId: job.ticketId, jobId: job.id, remote, reason })
+    })
+    await this.raiseRemoteUnknown(unknown)
+  }
+
+  private async confirmSettledRangesIn(tx: AsyncTx, ticketId: string, snapshots: RemoteRecovery[]) {
+    const first = snapshots[0]
+    if (!first?.stop || !isDeepStrictEqual(await this.activeStop(tx, ticketId), first.stop)) return
+    for (const snapshot of snapshots) {
+      const { job } = snapshot
+      const current = await this.jobs!.getRaw(tx, ticketId, job.id)
+      if (!current?.remote?.rangeSettled || current.startedAt !== job.startedAt || current.command !== job.command
+        || current.state !== 'exited' && current.state !== 'cancelled') return
+      const fresh = await this.remoteRecoveryIn(tx, current, 'stop')
+      const receipt = fresh?.receipt
+      if (receipt?.state !== 'applied' || receipt.externalReceipt?.kind !== 'remote' || receipt.externalReceipt.outcome !== current.state
+        || snapshot.receipt && receipt.fingerprint !== snapshot.receipt.fingerprint
+        || !isDeepStrictEqual(fresh, { ...snapshot, job: current, receipt })) return
     }
-    if (!terminal) return
-    const remaining = await this.storage.transaction(this.instanceId, async transaction => ({
-      live: await this.hasBackgroundWork(transaction, ticketId),
-      preview: await this.previewCleanupPending(transaction, ticketId),
-    }))
-    if (!remaining.live && !remaining.preview) {
-      await this.storage.transaction(this.instanceId, transaction => this.confirmStop(undefined, ticketId, transaction, true))
+    const pending = (await jobSnapshotIn(tx, ticketId)).some(job => job.environmentKind === 'remote'
+      && job.state !== 'exited' && job.state !== 'cancelled')
+    if (pending) return
+    // Terminal ranges leave the recovery index. Keep their proof while the aborted turn unwinds.
+    if (this.workerControllers.has(ticketId)) {
+      await tx.replace('stop-state', first.stop.id, { ...first.stop, pendingDeviceConfirmation: false })
+      return
     }
+    await this.confirmStop(first.assignment.id, ticketId, tx, true)
   }
 
   async listJobs(ticketId: string): Promise<JobView[]> {
@@ -3718,13 +4021,15 @@ export class Execution {
     return assignment?.id ?? ''
   }
 
-  async resumeTicket(command: { commandId: string; ticketId: string; actorId: string; expectedGeneration?: string }) {
+  async resumeTicket(command: { commandId: string; ticketId: string; actorId: string; expectedGeneration?: string },
+    guard?: (tx: AsyncTx) => Promise<void>) {
     identifier(command.commandId, 'commandId'); identifier(command.ticketId, 'ticketId'); identifier(command.actorId, 'actorId')
     if (command.expectedGeneration !== undefined) identifier(command.expectedGeneration, 'expectedGeneration')
     const fingerprint = createHash('sha256').update(JSON.stringify(['resume-v2', this.instanceId, command.ticketId,
       command.actorId, command.expectedGeneration ?? null])).digest('hex')
     const commandKey = createHash('sha256').update(JSON.stringify(['resume', this.instanceId, command.ticketId, command.actorId, command.commandId])).digest('hex')
     await commandTransaction(this.storage, this.instanceId, async transaction => {
+      await guard?.(transaction)
       const prior = await transaction.get<{ fingerprint?: string }>('work-command', commandKey)
       if (prior) {
         if (prior.fingerprint !== undefined && prior.fingerprint !== fingerprint) {
@@ -3766,7 +4071,7 @@ export class Execution {
       if (previous && previousReport?.assignmentId === previous.id) await transaction.remove('report', command.ticketId)
       const assignment: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId: command.ticketId, createdAt: Date.now(),
         sessionId: previous?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', runtimeToken: this.runtimeToken,
-        ...(previous?.environment ? { environment: structuredClone(previous.environment) } : {}) }
+        ...retainedEnvironment(previous) }
       await this.saveAssignment(transaction, assignment)
       const { constraint: _constraint, ...openTicket } = ticket
       await transaction.replace('ticket', command.ticketId, { ...openTicket, state: 'open' })
@@ -3785,7 +4090,8 @@ export class Execution {
   }
 
   /** A retry keeps the Ticket, Session and directory but starts a fresh Assignment generation. */
-  async retryTicket(command: { commandId: string; ticketId: string; actorId: string; reason: string; expectedGeneration?: string }) {
+  async retryTicket(command: { commandId: string; ticketId: string; actorId: string; reason: string; expectedGeneration?: string },
+    guard?: (tx: AsyncTx) => Promise<void>) {
     identifier(command.commandId, 'commandId'); identifier(command.ticketId, 'ticketId'); identifier(command.actorId, 'actorId')
     if (command.expectedGeneration !== undefined) identifier(command.expectedGeneration, 'expectedGeneration')
     if (!command.reason.trim() || Buffer.byteLength(command.reason) > 2048) throw new CoreError('INVALID_INPUT', 'Retrying work needs a bounded reason.')
@@ -3796,6 +4102,7 @@ export class Execution {
     const fingerprint = createHash('sha256').update(JSON.stringify(['retry-v2', command.reason,
       command.expectedGeneration ?? null])).digest('hex')
     const outcome = await commandTransaction(this.storage, this.instanceId, async transaction => {
+      await guard?.(transaction)
       const prior = await transaction.get<{ fingerprint: string; blocked?: boolean }>('work-command', commandKey)
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The retry command was reused with a different reason.')
@@ -3856,7 +4163,7 @@ export class Execution {
       }
       const assignment: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId: command.ticketId, createdAt: Date.now(),
         sessionId: previous?.sessionId ?? `worker-${randomUUID()}`, state: 'pending', runtimeToken: this.runtimeToken,
-        ...(previous?.environment ? { environment: structuredClone(previous.environment) } : {}) }
+        ...retainedEnvironment(previous) }
       const { constraint: _constraint, ...openTicket } = ticket
       await transaction.replace('ticket', command.ticketId, { ...openTicket, state: 'open' })
       await this.saveAssignment(transaction, assignment)
@@ -3864,7 +4171,7 @@ export class Execution {
       await transaction.replace('intent', command.ticketId, { ...intent, state: 'pending', reason: 'recovery-pending' })
       const retry: RetryDecision = { id: `${JSON.stringify(['retry-decision', command.ticketId])}:${commandKey}`, instanceId: this.instanceId,
         ticketId: command.ticketId, ...(previous ? { previousAssignmentId: previous.id, previousGeneration: previous.generation } : {}),
-        assignmentId: assignment.id, sessionId: assignment.sessionId, ...(assignment.environment ? { environment: assignment.environment } : {}),
+        assignmentId: assignment.id, sessionId: assignment.sessionId, ...retainedEnvironment(assignment),
         reason: 'RETRY_REQUESTED', requestedBy: command.actorId, requestReason: command.reason, createdAt: Date.now(),
         checks: ['Inspect the retained Session and working directory before changing files.',
           'Compare version-control state with the last recorded result; do not revert unrelated user changes.',
@@ -3882,6 +4189,7 @@ export class Execution {
 
   private async requireCurrentAuthorization(transaction: AsyncTx, ticketId: string, actorId: string, action: string) {
     const trigger = await this.trigger(transaction, ticketId)
+    await assertExpectedPairingIn(transaction, this.workspaces, trigger, await transaction.get<Assignment>('assignment', ticketId))
     if (trigger.proactive) {
       if (!this.proactiveGuard) throw new CoreError('PROACTIVE_REVOKED', 'The proactive work guard is unavailable.')
       await this.proactiveGuard(transaction, ticketId, trigger.proactive.runId)
@@ -3909,12 +4217,28 @@ export class Execution {
   }
 
   /** A context-full turn hands off explicitly; only the new Assignment may continue, and old history stays readable. */
-  private async rolloverSession(ticketId: string, assignment: Assignment, trigger: Work['trigger'], forkedSessionId?: string, input?: WorkInput): Promise<boolean> {
+  private async rolloverSession(ticketId: string, assignment: Assignment, trigger: Work['trigger'], forkedSessionId?: string,
+    input?: WorkInput, recovering = false) {
     const newSessionId = forkedSessionId ?? `worker-${randomUUID()}`
     const forked = forkedSessionId !== undefined
     const cancelled = await commandTransaction(this.storage, this.instanceId, async transaction => {
       const current = await transaction.get<Assignment>('assignment', ticketId)
-      if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running') return false
+      if (current?.id !== assignment.id || current.generation !== assignment.generation || current.sessionId !== assignment.sessionId
+        || current.runtimeToken !== assignment.runtimeToken || current.state !== assignment.state) return false
+      if (recovering) {
+        const saved = await pendingWorkerHandoff(transaction, current)
+        if (!saved || saved.sessionId !== newSessionId || saved.throughSeq !== assignment.sessionEndSeq
+          || saved.inputId !== input?.id || this.workerControllers.has(ticketId)) return false
+        await this.requireCurrentAuthorization(transaction, ticketId, trigger.source.actorId, 'recover the Worker handoff')
+        const environment = this.environments.find(candidate => candidate.config.id === current.environment?.id)
+        if (current.environment && (!environment || !sameEnvironment(current.environment, environment))) {
+          throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the original environment before continuing the Worker handoff.')
+        }
+        await this.assertWorkerLocationIn(transaction, trigger, current, environment)
+        if (await isExecutionPaused(transaction, { ticketId, inputId: input?.id }) || await operationBlockedIn(transaction, ticketId)
+          || await mcpBlockIn(transaction, ticketId) || await this.effects.hasUnknownScopeInTransaction(transaction, ticketId)
+          || (await this.attentions.current(transaction, ticketId))?.status === 'waiting') return false
+      } else if (current.state !== 'running') return false
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
       if (ticket?.state !== 'open' || ticket.constraint) return false
       const pendingInputs = (await this.inputs.pendingInputsForTicket(transaction, ticketId))
@@ -3923,7 +4247,7 @@ export class Execution {
       const jobIds = await this.endAssignmentJobs(transaction, ticketId, assignment.id)
       const subagentIds = await this.endAssignmentSubagents(transaction, ticketId, assignment.id)
       const next: Assignment = { id: randomUUID(), generation: randomUUID(), ticketId, sessionId: newSessionId, state: 'pending',
-        createdAt: Date.now(), runtimeToken: this.runtimeToken, ...(assignment.environment ? { environment: structuredClone(assignment.environment) } : {}) }
+        createdAt: Date.now(), runtimeToken: this.runtimeToken, ...retainedEnvironment(assignment) }
       await this.saveAssignment(transaction, next)
       const report = await transaction.get<ReadyReport>('report', ticketId)
       const attention = await this.attentions.current(transaction, ticketId)
@@ -3933,17 +4257,17 @@ export class Execution {
         forked, goal: trigger.text, mandateId: ticket.mandateId, ...(ticket.constraint ? { constraint: ticket.constraint } : {}), pendingInputs,
         evidence: { triggerId: trigger.id, ...(report ? { reportId: report.id } : {}), ...(attention ? { attentionId: attention.id } : {}) },
         reason: 'CONTEXT_WINDOW', createdAt: Date.now() }
-      await transaction.insert('session-rollover', rollover.id, rollover)
+      await commitWorkerHandoff(transaction, assignment, next, rollover)
       const intent = (await transaction.get<Work['intent']>('intent', ticketId))!
       await transaction.replace('intent', ticketId, { ...intent, state: 'pending', reason: 'context-rollover' })
       await this.effects.enqueue(transaction, { key: input ? `followup:${input.id}` : `rollover:${newSessionId}`, stream: 'relay', scope: ticketId,
         payload: { ticketId, assignmentId: next.id, handoff: true, ...(input ? { inputId: input.id } : {}) } })
-      return { jobIds, subagentIds }
+      return { jobIds, subagentIds, assignmentId: next.id }
     })
     if (!cancelled) return false
     await this.stopJobs(ticketId, cancelled.jobIds)
     await this.stopSubagents(ticketId, cancelled.subagentIds)
-    return true
+    return cancelled.assignmentId
   }
 
   private sessionRollover(transaction: AsyncTx, ticketId: string, sessionId: string) {
@@ -3958,6 +4282,7 @@ export class Execution {
       + `Direction ${rollover.directionVersion ?? 1}. Evidence references: ${JSON.stringify(rollover.evidence)}. Later inputs will be delivered separately. `
       + `Goal:\n${rollover.goal}\n\nConstraints: ${JSON.stringify(rollover.constraint ?? null)}\n\nUnread inputs:\n${pending}\n\n`
       + 'Read the original request and evidence with read_context. Inspect retained files, version control and external state before changing anything.'
+      + workerHandoffPrompt(rollover)
   }
 
   private async turnTextFor(cause: TurnCause, assignment: Assignment, trigger: Work['trigger'], input: WorkInput | undefined,
@@ -3996,6 +4321,7 @@ export class Execution {
       const assignment = await transaction.get<Assignment>('assignment', ticketId)
       const setup = await transaction.get<SetupState>('setup', ticketId)
       if (!assignment?.environment || setup?.state !== 'failed' || setup.assignmentId !== assignment.id) throw new CoreError('SETUP_NOT_RETRYABLE', 'Only failed setup on the original Assignment may be retried.')
+      await assertExpectedPairingIn(transaction, this.workspaces, trigger, assignment)
       const environment = this.environments.find(candidate => candidate.config.id === assignment.environment!.id)
       if (!environment || !sameEnvironment(assignment.environment, environment)) throw new CoreError('ENVIRONMENT_CHANGED', 'The original Environment must remain configured with the same device and directory.')
       environment.authorize({ instanceId: this.instanceId, actorId })

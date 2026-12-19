@@ -19,9 +19,9 @@ export function createMainVoice({ speechRemote, readMain }) {
   const state = createSource(closed)
   let send
   let turn
+  let owner
 
   const set = patch => state.set(current => ({ ...current, ...patch }))
-  const live = current => turn === current && !document.hidden
   const release = current => {
     const dispose = current.dispose
     current.dispose = undefined
@@ -37,6 +37,7 @@ export function createMainVoice({ speechRemote, readMain }) {
   const close = () => {
     discard()
     send = undefined
+    owner = undefined
     state.set(closed)
   }
   const pause = (note = '') => {
@@ -45,23 +46,38 @@ export function createMainVoice({ speechRemote, readMain }) {
     set({ phase: 'paused', note, level: 0 })
   }
 
-  function sync() {
-    if (state.getSnapshot().phase === 'off') return
-    const { messages, question, active } = readMain()
-    if (!active) { close(); return }
+  function inScope({ input, question, active }) {
+    if (!active || input !== owner) { close(); return false }
     if (document.hidden || question) {
       if (state.getSnapshot().phase !== 'paused') pause()
-      return
+      return false
     }
+    return true
+  }
+  const live = current => turn === current && inScope(readMain())
+
+  function sync() {
+    if (state.getSnapshot().phase === 'off') return
+    const main = readMain()
+    if (!inScope(main)) return
     const current = turn
-    if (!current?.messageId || state.getSnapshot().phase !== 'thinking') return
-    const reply = messages.find(message => message.role === 'main' && message.status === 'completed'
-      && message.id === `reply:${current.messageId}`)
-    if (!reply) {
-      const input = messages.find(message => message.role === 'user' && message.id === current.messageId)
-      if (Object.hasOwn(endedInputs, input?.status)) pause(t(endedInputs[input.status]))
-      return
+    if (!current || state.getSnapshot().phase !== 'thinking') return
+    if (!current.messageId && current.commandId) {
+      const { lastAccepted, pending, sending, error } = owner.getSnapshot()
+      if (lastAccepted?.commandId !== current.commandId) {
+        if (!sending && pending?.request.commandId !== current.commandId) pause(error || t('Could not submit voice input.'))
+        return
+      }
+      release(current)
+      if (Object.hasOwn(endedInputs, lastAccepted.status)) { pause(t(endedInputs[lastAccepted.status])); return }
+      current.messageId = lastAccepted.messageId
     }
+    if (!current.messageId) return
+    const input = main.messages.find(message => message.role === 'user' && message.id === current.messageId)
+    if (Object.hasOwn(endedInputs, input?.status)) { pause(t(endedInputs[input.status])); return }
+    const reply = main.messages.find(message => message.role === 'main' && message.status === 'completed'
+      && message.id === `reply:${current.messageId}`)
+    if (!reply) return
     const caption = plainSpeech(reply.text)
     if (!caption) { listen(); return }
     const synthesis = window.speechSynthesis
@@ -90,13 +106,24 @@ export function createMainVoice({ speechRemote, readMain }) {
     release(current)
     if (readMain().busy) { pause(t('Main is replying…')); return }
     try {
-      const receipt = await send(text)
+      const submitting = send(text)
+      // Main records the command synchronously, before waiting for the Host's acceptance.
+      current.commandId = owner?.pendingRequest()?.request.commandId
+      const receipt = await submitting
       if (!live(current)) return
+      if (current.commandId) { sync(); return }
       if (!receipt?.messageId) { pause(t('Could not submit voice input.')); return }
       if (Object.hasOwn(endedInputs, receipt.status)) { pause(t(endedInputs[receipt.status])); return }
       current.messageId = receipt.messageId
       sync()
-    } catch (error) { if (live(current)) pause(error?.message || t('Could not submit voice input.')) }
+    } catch (error) {
+      if (!live(current)) return
+      if (current.commandId && owner.pendingRequest()?.request.commandId === current.commandId) {
+        // A reconnect or explicit retry can settle this exact command while voice stays open.
+        current.dispose = owner.subscribe(sync)
+        sync()
+      } else pause(error?.message || t('Could not submit voice input.'))
+    }
   }
 
   function recognize(current) {
@@ -109,19 +136,20 @@ export function createMainVoice({ speechRemote, readMain }) {
       recognition.interimResults = true
       recognition.continuous = false
       recognition.onresult = event => {
-        if (!live(current) || state.getSnapshot().phase !== 'listening') return
+        if (!live(current) || current.ended || state.getSnapshot().phase !== 'listening') return
         const results = Array.from(event.results).slice(event.resultIndex)
         const words = results.filter(result => result.isFinal).map(result => result[0]?.transcript ?? '').join(' ')
         if (words.trim()) { void submit(current, words); return }
         set({ caption: results.map(result => result[0]?.transcript ?? '').join(' ') })
       }
       recognition.onerror = ({ error }) => {
-        if (!live(current) || state.getSnapshot().phase !== 'listening' || error === 'no-speech') return
+        if (!live(current) || current.ended || state.getSnapshot().phase !== 'listening' || error === 'no-speech') return
         pause(t(error === 'not-allowed' || error === 'service-not-allowed' ? captureNotes.blocked : "Couldn't hear that"))
       }
       recognition.onend = () => {
-        if (!live(current) || state.getSnapshot().phase !== 'listening') return
-        const timer = setTimeout(listen, 250)
+        if (!live(current) || current.ended || state.getSnapshot().phase !== 'listening') return
+        current.ended = true
+        const timer = setTimeout(() => { if (live(current)) listen() }, 250)
         current.dispose = () => clearTimeout(timer)
       }
       recognition.start()
@@ -170,9 +198,9 @@ export function createMainVoice({ speechRemote, readMain }) {
   }
 
   function listen() {
-    const { question, active, busy } = readMain()
-    if (!send || !active || question || document.hidden) return
-    if (busy) { pause(t('Main is replying…')); return }
+    const main = readMain()
+    if (!send || !inScope(main)) return
+    if (main.busy) { pause(t('Main is replying…')); return }
     discard()
     const current = { controller: new AbortController() }
     turn = current
@@ -183,12 +211,12 @@ export function createMainVoice({ speechRemote, readMain }) {
   }
 
   return { subscribe: state.subscribe, getSnapshot: state.getSnapshot,
-    start(submitInput) { send = submitInput; listen() }, pause, close, sync }
+    start(submitInput) { owner = readMain().input; send = submitInput; listen() }, pause, close, sync }
 }
 
 const labels = { listening: 'Listening', thinking: 'Waiting for Main…', speaking: 'Speaking', paused: 'Paused' }
 
-export function VoiceMode({ state, error, onPause, onResume, onClose, busy, onStop, stopping }) {
+export function VoiceMode({ state, error, errorAction, onPause, onResume, onClose, busy, onStop, stopping }) {
   const toggle = useRef(null)
   useEffect(() => { toggle.current?.focus() }, [])
   const paused = state.phase === 'paused'
@@ -208,6 +236,7 @@ export function VoiceMode({ state, error, onPause, onResume, onClose, busy, onSt
       'aria-label': t(paused ? 'Resume voice chat' : 'Pause voice chat'), onClick: paused ? onResume : onPause },
     h(MicIcon, { size: 20 }), paused ? h('span', { className: 'bt-voice-slash', 'aria-hidden': true }) : null),
     h('button', { type: 'button', className: 'bt-voice-btn bt-voice-end', 'aria-label': t('End voice chat'), onClick: onClose }, h(CloseIcon)),
+    errorAction ? h('button', { className: 'bt-soft', type: 'button', onClick: errorAction }, t('Send again')) : null,
     onStop ? h('button', { className: 'bt-soft', type: 'button', 'data-action': 'stop-main', disabled: stopping, onClick: onStop },
       t(stopping ? 'Stopping…' : 'Stop reply')) : null))
 }

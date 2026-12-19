@@ -24,8 +24,9 @@ test('feedback keeps notes local and only copies the selected diagnostic fields'
       format: 'cjs', platform: 'browser', write: false, external: ['react'] })
     const module = { exports: {} }
     const copied = []
+    const copy = { writeText: async text => { copied.push(text) } }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports, require: harness, window: dom.window,
-      document: dom.window.document, navigator: { clipboard: { writeText: async text => { copied.push(text) } } },
+      document: dom.window.document, navigator: { clipboard: copy },
       AbortController, Intl, Date, console })
     const calls = []
     const call = async (endpoint, payload) => {
@@ -53,6 +54,24 @@ test('feedback keeps notes local and only copies the selected diagnostic fields'
     assert.deepEqual(copied, [summary])
     await React.act(async () => root.render(element({ app: null })))
     assert.match(main.textContent, /Desktop diagnostics are available in the desktop app/u)
+    const note = () => main.querySelector('textarea:not([readonly])')
+    const write = value => React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(note(), value)
+      note().dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    await write('Local feedback')
+    assert.doesNotMatch(main.querySelector('textarea[readonly]').value, /Local feedback/u)
+    const pending = Promise.withResolvers()
+    copy.writeText = () => pending.promise
+    await React.act(async () => findButton('Copy draft').click())
+    await React.act(async () => root.render(element({ binding: { instanceId: 'another-instance' }, app: null })))
+    assert.equal(note().value, '')
+    await write('New feedback')
+    await React.act(async () => pending.reject(new Error('Clipboard unavailable')))
+    assert.equal(note().value, 'New feedback')
+    assert.equal(main.querySelectorAll('textarea[readonly]').length, 1)
+    assert.doesNotMatch(main.textContent, /Local feedback|Could not copy/u)
+    assert.deepEqual(calls.at(-1), ['product-status', 'another-instance'])
   } finally {
     if (root) await harness('react').act(async () => root.unmount())
     dom.window.close()

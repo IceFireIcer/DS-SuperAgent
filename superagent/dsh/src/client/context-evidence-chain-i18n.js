@@ -1,0 +1,32 @@
+const copy = {
+  'Evidence chain': ['证据链', '證據鏈'],
+  'Recorded turn': ['记录回合', '記錄回合'],
+  'Work requirements': ['工作要求', '工作要求'],
+  'Acceptance decision': ['受理决定', '受理決定'],
+  'Original message': ['原始消息', '原始訊息'],
+  'Original source': ['原始来源', '原始來源'],
+  'Work checkpoint': ['工作检查点', '工作檢查點'],
+  'External evidence': ['外置证据', '外置證據'],
+  'Included directly': ['直接包含', '直接包含'],
+  'Summary only': ['仅摘要', '僅摘要'],
+  'Reference only': ['仅引用', '僅引用'],
+  'Read this turn': ['本轮已读', '本輪已讀'],
+  'Read requested without a receipt': ['发起读取，缺少回执', '已要求讀取，缺少回執'],
+  'Partial read': ['仅读取部分内容', '僅讀取部分內容'],
+  'Access restricted': ['访问受限', '存取受限'],
+  'Record unavailable': ['记录不可用', '記錄無法使用'],
+  'Out of date': ['已过期', '已過期'],
+  'Original version unrecorded': ['未记录原始版本', '未記錄原始版本'],
+  'Preview size limit reached': ['超过预览大小上限', '超過預覽大小上限'],
+  'Configured this turn': ['本轮已配置', '本輪已設定'],
+  'Not recorded': ['未记录', '未記錄'],
+  'No matching turn on this page.': ['本页未找到对应回合。', '本頁未找到對應回合。'],
+  'Search earlier turns': ['查找更早回合', '尋找更早回合'],
+  'Previous evidence page': ['上一页证据', '上一頁證據'],
+  'Back to evidence chain': ['返回证据链', '返回證據鏈'],
+  'Revision {number}': ['修订 {number}', '修訂 {number}'],
+  'Direction {number}': ['方向 {number}', '方向 {number}'],
+}
+
+export const contextEvidenceChainZh = Object.fromEntries(Object.entries(copy).map(([key, [zh]]) => [key, zh]))
+export const contextEvidenceChainZhTW = Object.fromEntries(Object.entries(copy).map(([key, [, zhTW]]) => [key, zhTW]))

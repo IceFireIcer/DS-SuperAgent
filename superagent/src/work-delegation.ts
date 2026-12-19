@@ -1,5 +1,8 @@
-import type { WorkspaceSnapshot } from './product-workspaces.js'
+import type { ProductWorkspaces, WorkspaceSnapshot } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
+import { linkAdjustment } from './result-adjustment.js'
+import { routerHandoffThreshold } from './context-pressure-policy.js'
+import { captureRouterCoordination, type RouterCoordination } from './router-handoff.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type PathGrant, type RecordKind, type Work } from './model.js'
@@ -9,7 +12,7 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { Effect, EffectHandler, EffectResult, Effects } from './effects.js'
 import type { InputDelivery, MainFollowUpAttachment, MainFollowUpAttachmentRequest, WorkInput, WorkOwnership } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
-import { completedMainUpdateReply } from './main-conversation.js'
+import { completedMainUpdateReply, type MainMessage } from './main-conversation.js'
 import type { Assignment, ReadyReport, StopState } from './execution.js'
 import type { Attention } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
@@ -19,14 +22,50 @@ import { assertReferenceShape, type EnvironmentAssetReference } from './environm
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { resolveProductAttachments } from './product-attachments.js'
 import type { ExecutionTarget } from './execution-target.js'
-import type { EnvironmentKind } from './environment.js'
-import type { EnvironmentLocation } from './environment.js'
-import type { HandoffBlocker, VisibleEnvironmentHandoffView } from './environment-handoff.js'
+import type { EnvironmentKind, EnvironmentLocation } from './environment.js'
+import { handoffDirectoryIn, handoffPairingIn, loadEnvironmentHandoff, type HandoffBlocker, type VisibleEnvironmentHandoffView } from './environment-handoff.js'
 import type { HandoffCopyView } from './work-copy.js'
 import type { ExecutionSelectionView } from './execution-target.js'
 import { validateRequiredCapabilities, type CapabilityId } from './capability-locations.js'
 import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
+
+export async function assertExpectedPairingIn(tx: AsyncTx, workspaces: Pick<ProductWorkspaces, 'assertPairingIn'> | undefined,
+  { environmentId, expectedPairedAt, source, authorization }: Pick<MainWorkBrief, 'environmentId' | 'expectedPairedAt'>
+    & { source?: { actorId: string }; authorization?: { actorId: string } }, assignment?: Assignment) {
+  // Only an explicit handoff supersedes the original target, including for later generations.
+  if (assignment?.environmentHandoffId) {
+    const location = assignment.environment
+    if (!location || location.kind === 'local' && assignment.expectedPairedAt !== undefined) {
+      throw new CoreError('ENVIRONMENT_CHANGED', 'The handoff no longer has its original execution location.')
+    }
+    if (location.kind === 'local') {
+      if (workspaces && !await handoffDirectoryIn(tx, location)) {
+        throw new CoreError('ENVIRONMENT_DENIED', 'Restore the authorized handoff directory.')
+      }
+      return
+    }
+    const pairing = await handoffPairingIn(tx, location, source?.actorId ?? authorization?.actorId)
+    if (!workspaces && assignment.expectedPairedAt === undefined && !pairing) return
+    if (!pairing) throw new CoreError('ENVIRONMENT_DENIED', 'Restore the authorized handoff device and directory.')
+    const handoff = assignment.expectedPairedAt === undefined ? await loadEnvironmentHandoff(tx, assignment.ticketId) : undefined
+    const expected = assignment.expectedPairedAt ?? (handoff?.id === assignment.environmentHandoffId ? handoff.targetPairedAt : undefined)
+    const at = handoff?.id === assignment.environmentHandoffId ? handoff.requestedAt : assignment.createdAt
+    if (expected === undefined ? !Number.isSafeInteger(at) || pairing.pairedAt > at : pairing.pairedAt !== expected) {
+      throw new CoreError('ENVIRONMENT_CHANGED', 'The handoff device was paired again. Review the current work location.')
+    }
+    return
+  }
+  if (expectedPairedAt === undefined && assignment?.expectedPairedAt === undefined) return
+  if (assignment?.expectedPairedAt !== undefined && assignment.expectedPairedAt !== expectedPairedAt
+    || assignment?.environment && (assignment.environment.kind !== 'remote' || assignment.environment.id !== environmentId)) {
+    throw new CoreError('ENVIRONMENT_CHANGED', 'The Assignment no longer matches the selected remote device.')
+  }
+  if (!workspaces || !environmentId || expectedPairedAt === undefined || !Number.isSafeInteger(expectedPairedAt) || expectedPairedAt < 0) {
+    throw new CoreError('ENVIRONMENT_DENIED', 'Remote device verification is unavailable.')
+  }
+  await workspaces.assertPairingIn(tx, environmentId, expectedPairedAt)
+}
 
 export interface MainWorkIntent {
   goal: string
@@ -63,6 +102,7 @@ export interface MainWorkBrief {
   evidence: { kind: 'main-message'; id: string }
   workspace?: WorkspaceSnapshot
   environmentId?: string
+  expectedPairedAt?: number
   pathGrants?: PathGrant[]
   target: ExecutionTarget
   capabilities?: CapabilityId[]
@@ -130,6 +170,7 @@ async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: stri
     && (ticket.state === 'open' || allowEnded && ticket.state === 'ended')
     && report?.id === reportId && report.ticketId === ticketId && report.kind === 'ready' && report.directionVersion === ticket.directionVersion
     && assignment?.ticketId === ticketId && report.assignmentId === assignment.id
+    && !!assignment.sessionId && report.sessionId === assignment.sessionId
     && intent?.ticketId === ticketId && intent.state === 'ready' && intent.reason === 'ready-report'
 }
 
@@ -156,9 +197,13 @@ export interface MainWorkCardBrief extends MainWorkIntent {
   sourceEventId: string
   position: number
   mainMessageId: string
+  sourceHandoffId?: string
+  planned?: boolean
+  requestedItems?: MainWorkIntent[]
   configurationRevision?: number
   workspace?: WorkspaceSnapshot
   environmentId?: string
+  expectedPairedAt?: number
   pathGrants?: PathGrant[]
   target: ExecutionTarget
   capabilities?: CapabilityId[]
@@ -167,7 +212,7 @@ export interface MainWorkCardBrief extends MainWorkIntent {
 }
 export interface MainWorkCard {
   brief: MainWorkCardBrief
-  receipt: MainWorkReceipt
+  receipt: MainWorkReceipt | { status: 'missing'; workBriefId: string; workItemId: string; ticketId?: never; nextStep: string }
   status: MainWorkStatus
   update?: MainWorkUpdate
   outcome?: MainWorkOutcome
@@ -175,6 +220,16 @@ export interface MainWorkCard {
   control?: MainWorkControl
   executionLocation?: EnvironmentLocation | null
   executionSelection?: ExecutionSelectionView
+  progress?: MainWorkProgress
+}
+
+export interface MainWorkProgress {
+  running: boolean
+  reason: Work['intent']['reason']
+  verification: 'evidence' | 'missing' | 'stale'
+  report?: { id: string; assignmentId: string; directionVersion: number; createdAt: number }
+  deliveries: { id: string; state: import('./deliveries.js').DeliveryState; sequence: number }[]
+  deliveryPending: boolean
 }
 
 export interface MainWorkHandoff {
@@ -221,6 +276,7 @@ export interface MainWorkRequest {
   configurationRevision: number
   workspace?: WorkspaceSnapshot
   environmentId?: string
+  expectedPairedAt?: number
   pathGrants?: PathGrant[]
   target?: ExecutionTarget
   capabilities?: CapabilityId[]
@@ -368,6 +424,7 @@ export interface WorkRouterHandoff {
   phase: 'prepared' | 'active'
   consumedThroughSeq?: number
   sourceTurnId: string
+  coordination?: RouterCoordination[]
   context: string
   createdAt: number
   updatedAt: number
@@ -417,6 +474,7 @@ export interface MainWorkTicketSnapshot {
   executionSelection?: ExecutionSelectionView
   report?: { id: string; result: string; evidence: string; artifacts: MainWorkOutcome['artifacts']; view?: ProductViewCard }
   control?: MainWorkControl
+  progress?: MainWorkProgress
 }
 
 export interface MainWorkControl {
@@ -425,6 +483,7 @@ export interface MainWorkControl {
   ticketVersion: number
   permissions: { actorId: string; canStop: boolean; canResume: boolean; canRetry: boolean; canAnswer: boolean; canHandoff: boolean }
   assignment?: { id: string; generation: string; sessionId: string; state: 'pending' | 'running' | 'stopping' | 'ended'
+    createdAt?: number; revision?: number
     environment?: EnvironmentLocation }
   handoff?: MainWorkHandoffProjection
   attention?: {
@@ -433,7 +492,13 @@ export interface MainWorkControl {
     status: 'waiting' | 'answered' | 'superseded'
     question: string
     options: string[]
-    freeText: true
+    freeText: boolean
+    directionVersion?: number
+    reason?: string
+    impact?: string
+    evidence?: string
+    read?: boolean
+    unavailable?: 'direction' | 'assignment' | 'expired' | 'permission'
     assignmentId: string
     sessionId: string
     answeredAt?: number
@@ -474,6 +539,7 @@ export interface WorkDelegationOptions {
   defaultEnvironmentId?: (transaction: AsyncTx) => Promise<string | undefined>
   environmentRoot?: (environmentId: string) => string | undefined
   environmentKind?: (environmentId: string) => EnvironmentKind | undefined
+  workspaces?: () => ProductWorkspaces | undefined
   now?: () => number
   createTicket(brief: MainWorkBrief, item: MainWorkItem, binding?: WorkRouterBinding): Promise<{ ticketId: string }>
   readTicket(ticketId: string): Promise<MainWorkTicketSnapshot>
@@ -737,7 +803,8 @@ export class WorkDelegation {
       const prepared: WorkRouterHandoff = { version: 1, id: handoffId, routerSessionId: binding.routerSessionId,
         fromSessionId: binding.sessionId, sessionId: `router-${randomUUID()}`, fromGeneration: binding.generation,
         generation: binding.generation + 1, reason, phase: 'prepared', ...(turn.endSeq === undefined ? {} : { consumedThroughSeq: turn.endSeq }),
-        sourceTurnId: turn.id, context, createdAt: this.now(), updatedAt: this.now() }
+        sourceTurnId: turn.id, context, coordination: await captureRouterCoordination(transaction, brief.routerSessionId),
+        createdAt: this.now(), updatedAt: this.now() }
       await transaction.insert('work-router-handoff', prepared.id, prepared)
       await transaction.replace('work-router-state', binding.routerSessionId, { ...state, pendingHandoffId: prepared.id, updatedAt: this.now() })
       return prepared
@@ -914,12 +981,12 @@ export class WorkDelegation {
         .map(key => usage[key]).filter(value => Number.isSafeInteger(value) && Number(value) >= 0).map(Number)
       if (values.length) peak = Math.max(peak, Number.isSafeInteger(usage.totalTokens) ? Number(usage.totalTokens) : values.reduce((sum, value) => sum + value, 0))
     }
-    return peak >= Math.ceil(window * 0.85) ? 'CONTEXT_WINDOW' as const : undefined
+    return peak >= Math.ceil(window * routerHandoffThreshold) ? 'CONTEXT_WINDOW' as const : undefined
   }
 
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
-      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'pathGrants', 'target', 'capabilities',
+      'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'expectedPairedAt', 'pathGrants', 'target', 'capabilities',
       'resources', 'images', 'attachments', 'attachmentClientId'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A Main delegation accepts only its source and independent work items.')
     }
@@ -929,6 +996,11 @@ export class WorkDelegation {
     identifier(request.commandId, 'commandId'); identifier(request.mainId, 'mainId'); identifier(request.mainSessionId, 'mainSessionId')
     identifier(request.routerSessionId, 'routerSessionId'); identifier(request.mainMessageId, 'mainMessageId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
+    const { expectedPairedAt } = request
+    if (expectedPairedAt !== undefined && (!Number.isSafeInteger(expectedPairedAt) || expectedPairedAt < 0
+      || !request.environmentId || request.target !== 'remote-only')) {
+      throw new CoreError('INVALID_INPUT', 'A pairing time requires an explicit remote Environment and a nonnegative integer.')
+    }
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A delegation target is local-only, remote-only or auto.')
     }
@@ -1047,7 +1119,8 @@ export class WorkDelegation {
         request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, requestedItems,
         environmentId ?? null, target, capabilities, request.configurationRevision, request.sourceHandoffId ?? null, resources ?? [], images ?? [],
         ...(attachments ? [attachments] : []), ...(request.attachmentClientId ? [request.attachmentClientId] : []),
-        ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : [])]
+        ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : []),
+        ...(expectedPairedAt !== undefined ? [{ expectedPairedAt }] : [])]
       const fingerprint = createHash('sha256').update(canonicalJson(['main-work-brief-v3', ...briefInput])).digest('hex')
       if (existing) {
         if (existing.fingerprint !== fingerprint) {
@@ -1062,7 +1135,8 @@ export class WorkDelegation {
             request.mainId, request.mainSessionId, request.routerSessionId, request.mainMessageId,
             originalUserText.trim(), formerItems, environmentId, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
-          if (request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
+          if (expectedPairedAt !== undefined || oldBrief?.expectedPairedAt !== undefined
+            || request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
             throw new CoreError('IDENTITY_CONFLICT', 'This Main delegation identity was already used for different work.')
@@ -1072,6 +1146,7 @@ export class WorkDelegation {
         if (!brief) throw new CoreError('INCOMPLETE_STATE', 'The accepted WorkBrief is missing.')
         return brief
       }
+      await assertExpectedPairingIn(transaction, this.options.workspaces?.(), request)
       const id = randomUUID()
       if (request.sourceHandoffId) {
         if (!sourceHandoff || sourceHandoff.instanceId !== this.options.instanceId || sourceHandoff.mainId !== request.mainId
@@ -1109,11 +1184,13 @@ export class WorkDelegation {
         goal, constraints, acceptanceCriteria, requestedItems, sourceEventId: `main-work-source:${id}`,
         evidence: { kind: 'main-message', id: request.mainMessageId }, target, ...(capabilities.length ? { capabilities } : {}),
         ...(request.workspace ? { workspace: structuredClone(request.workspace) } : {}),
+        ...(expectedPairedAt !== undefined ? { expectedPairedAt } : {}),
         ...(environmentId ? { environmentId } : {}), ...(pathGrants?.length ? { pathGrants } : {}),
         configurationRevision: request.configurationRevision, ...(sourceHandoff ? { sourceHandoffId: sourceHandoff.id } : {}), createdAt: this.now() }
       const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, status: 'routing',
         nextStep: 'Router is deciding the independent work items.', createdAt: this.now() }
       await transaction.insert('work-brief', brief.id, brief)
+      await linkAdjustment(transaction, brief)
       if (sourceHandoff) await transaction.replace('main-source-handoff', sourceHandoff.id,
         { ...sourceHandoff, state: 'delegated', workBriefId: brief.id, updatedAt: this.now() })
       await transaction.insert('work-receipt', brief.id, receipt)
@@ -1762,27 +1839,68 @@ export class WorkDelegation {
     })
   }
 
-  async list(mainId: string): Promise<MainWorkCard[]> {
+  async historyUpdate(tx: AsyncTx, mainId: string, updateId: string) {
+    const notice = await tx.get<MainWorkNotification>('work-update', updateId)
+    if (notice?.mainId !== mainId || notice.update?.id !== updateId || !notice.receipt) return undefined
+    const { update, receipt, outcome } = notice
+    const { workBriefId, workItemId, ticketId } = update
+    const itemId = workItemId ?? workBriefId
+    if (!workBriefId || !itemId || receipt.workBriefId !== workBriefId || (receipt.workItemId ?? workBriefId) !== itemId
+      || receipt.ticketId !== ticketId || outcome && (outcome.workBriefId !== workBriefId || (outcome.workItemId ?? workBriefId) !== itemId
+        || outcome.ticketId !== ticketId || outcome.status !== update.status)) return undefined
+    // A sibling item can have an internally consistent receipt and the same Main reply text.
+    if (this.updateId(workBriefId, itemId, receipt, outcome, notice.followUps) !== updateId) return undefined
+    const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
+    if (brief?.id !== workBriefId || brief.mainId !== mainId || brief.instanceId !== tx.instanceId) return undefined
+    const split = await tx.get<MainWorkSplit>('work-split', workBriefId)
+    const item = split ? await tx.get<MainWorkItem>('work-item', itemId) : this.legacyItem(brief)
+    if (item?.id !== itemId || item.workBriefId !== workBriefId
+      || split && (split.workBriefId !== workBriefId || !split.itemIds.includes(itemId))) return undefined
+    const stored = await this.cardReceipt(tx, brief, item)
+    if (!stored || stored.status !== receipt.status || stored.ticketId !== ticketId) return undefined
+    if (receipt.status === 'rejected') {
+      if (ticketId || update.status !== 'rejected' || outcome) return undefined
+    } else {
+      if (receipt.status !== 'accepted' || !ticketId) return undefined
+      type Link = { workBriefId: string; workItemId?: string; ticketId?: string }
+      const back = await tx.get<Link>('work-ticket', ticketId)
+      if (back?.workBriefId !== workBriefId || (back.workItemId ?? workBriefId) !== itemId
+        || (split || back.ticketId !== undefined) && back.ticketId !== ticketId) return undefined
+      if (split) {
+        const forward = await tx.get<Link>('work-item-ticket', itemId)
+        if (forward?.workBriefId !== workBriefId || forward.workItemId !== itemId || forward.ticketId !== ticketId) return undefined
+      }
+      if (update.status === 'success' && (!outcome?.reportId || !await isCurrentMainReport(tx, ticketId, outcome.reportId, true))) return undefined
+    }
+    return { brief, workUpdate: { workBriefId, updateId, ...(workItemId ? { workItemId } : {}) } }
+  }
+
+  async list(mainId: string, messages: MainMessage[] = []): Promise<MainWorkCard[]> {
     identifier(mainId, 'mainId')
     const briefs: MainWorkBrief[] = []
     let cursor: string | undefined
     for (let pageCount = 0; pageCount < 10; pageCount++) {
       const page = await this.options.storage.transaction(this.options.instanceId,
         transaction => transaction.scan<MainWorkBrief>('work-brief', { limit: 100, ...(cursor === undefined ? {} : { after: cursor }) }))
-      briefs.push(...page.items.map(item => item.value).filter(brief => brief.mainId === mainId))
+      briefs.push(...page.items.map(item => item.value).filter(brief => brief.mainId === mainId && brief.instanceId === this.options.instanceId))
       if (page.cursor === undefined) break
       cursor = page.cursor
       if (pageCount === 9) throw new CoreError('WORK_LIST_BUDGET', 'The Main work list exceeds its 1000-record read budget.')
     }
-    const recent = briefs.sort((left, right) => right.createdAt - left.createdAt).slice(0, 20)
+    const visible = new Set(messages.map(message => message.id))
+    const updates = new Set(messages.map(message => message.workUpdate?.workBriefId))
+    // Page by whole delegations. A single split can straddle the old 20-item cutoff.
+    const recent = briefs.sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
+      .filter((brief, index) => index < 20 || visible.has(brief.mainMessageId) || visible.has(`reply:${brief.mainMessageId}`)
+        || updates.has(brief.id) || brief.sourceHandoffId && visible.has(`source-reply:${brief.sourceHandoffId}`))
     const sources = await Promise.all(recent.map(async brief => {
       const split = await this.readSplit(brief.id)
       return split?.items.map(item => ({ brief, item })) ?? [{ brief, item: this.legacyItem(brief) }]
     }))
     const cards = await Promise.all(sources.flat().map(({ brief, item }) => this.card(brief, item)))
     return cards.filter((card): card is MainWorkCard => !!card)
-      .sort((left, right) => left.brief.createdAt - right.brief.createdAt || left.brief.position - right.brief.position)
-      .slice(-20)
+      .sort((left, right) => left.brief.createdAt - right.brief.createdAt || left.brief.id.localeCompare(right.brief.id)
+        || left.brief.position - right.brief.position)
   }
 
   async boardPage(mainId: string, options: { after?: string; limit?: number }) {
@@ -1871,18 +1989,15 @@ export class WorkDelegation {
     }
     identifier(mainId, 'mainId')
     identifier(request.workItemId, 'workItemId')
-    const { item, brief, receipt } = await this.options.storage.transaction(this.options.instanceId, async tx => {
+    const receipt = await this.options.storage.transaction(this.options.instanceId, async tx => {
       const item = await tx.get<MainWorkItem>('work-item', request.workItemId)
-      return {
-        item,
-        brief: item ? await tx.get<MainWorkBrief>('work-brief', item.workBriefId) : undefined,
-        receipt: await tx.get<MainWorkReceipt>('work-receipt', request.workItemId),
+      const brief = await tx.get<MainWorkBrief>('work-brief', item?.workBriefId ?? request.workItemId)
+      if (!brief || brief.mainId !== mainId || brief.instanceId !== this.options.instanceId
+        || !item && await tx.get('work-split', brief.id)) {
+        throw new CoreError('NOT_FOUND', 'The requested Main work item is unavailable.')
       }
+      return this.cardReceipt(tx, brief, item ?? this.legacyItem(brief))
     })
-    if (!item) throw new CoreError('NOT_FOUND', 'The requested Main work item is unavailable.')
-    if (!brief || brief.mainId !== mainId || brief.instanceId !== this.options.instanceId) {
-      throw new CoreError('NOT_FOUND', 'The requested Main work item is unavailable.')
-    }
     if (!receipt || receipt.status !== 'accepted' || !receipt.ticketId) {
       throw new CoreError('WORK_NOT_ACCEPTED', 'Evidence is available only after the Router accepts this work item.')
     }
@@ -1917,6 +2032,25 @@ export class WorkDelegation {
       return { ...card, facts: fallback, factsBytes: Buffer.byteLength(JSON.stringify(fallback)), factsTruncated: true }
     }
     return { ...card, facts, factsBytes: boundedBytes, factsTruncated: true }
+  }
+
+  async detail(mainId: string, workItemId: string) {
+    identifier(workItemId, 'workItemId')
+    const { brief, item } = await this.options.storage.transaction(this.options.instanceId, async tx => {
+      const record = await tx.get<MainWorkItem>('work-item', workItemId)
+      const briefId = record?.workBriefId ?? workItemId
+      const brief = await tx.get<MainWorkBrief>('work-brief', briefId)
+      const split = await tx.get<MainWorkSplit>('work-split', briefId)
+      if (!brief || brief.id !== briefId || brief.instanceId !== tx.instanceId || brief.mainId !== mainId
+        || split && (split.workBriefId !== briefId || !split.itemIds.includes(workItemId) || record?.id !== workItemId)
+        || !split && workItemId !== brief.id) {
+        throw new CoreError('NOT_FOUND', 'This work item is unavailable in the selected conversation.')
+      }
+      return { brief, item: record ?? this.legacyItem(brief) }
+    })
+    const card = await this.card(brief, item)
+    if (!card) throw new CoreError('NOT_FOUND', 'This work item is unavailable in the selected conversation.')
+    return { card, briefGoal: brief.goal }
   }
 
   async query(mainId: string, selector: { workBriefId?: string; workItemId?: string }) {
@@ -1991,6 +2125,8 @@ export class WorkDelegation {
       if (!record) throw new CoreError('INCOMPLETE_STATE', 'The accepted Main follow-up is missing.')
       return this.followUpView(transaction, record)
     }
+    const assignment = await transaction.get<Assignment>('assignment', ticketId)
+    await assertExpectedPairingIn(transaction, this.options.workspaces?.(), brief, assignment)
     const followUpId = randomUUID()
     const attachment = await this.options.applyFollowUp(transaction, {
       ticketId, followUpId, text, authorId: this.options.source.actorId, reason, ...(pathGrants ? { pathGrants } : {}),
@@ -2205,41 +2341,64 @@ export class WorkDelegation {
     return records
   }
 
+  private async cardReceipt(tx: AsyncTx, brief: MainWorkBrief, item: MainWorkItem) {
+    const receipt = await tx.get<MainWorkReceipt>('work-receipt', item.id)
+    if (!receipt || receipt.workBriefId !== brief.id || receipt.workItemId && receipt.workItemId !== item.id) return undefined
+    if (receipt.ticketId || receipt.status === 'rejected') return receipt
+    // Ticket creation commits both indexes before the Router can finish the receipt.
+    type Link = { workBriefId: string; workItemId: string; ticketId: string }
+    const link = await tx.get<Link>('work-item-ticket', item.id)
+    if (link?.workBriefId !== brief.id || link.workItemId !== item.id || !link.ticketId) return receipt
+    const back = await tx.get<Link>('work-ticket', link.ticketId)
+    return back?.workBriefId === brief.id && back.workItemId === item.id && back.ticketId === link.ticketId
+      ? { ...receipt, ticketId: link.ticketId } : receipt
+  }
+
   private async card(brief: MainWorkBrief, item: MainWorkItem): Promise<MainWorkCard | undefined> {
-    const receipt = await this.itemReceipt(item.id)
-      ?? await this.options.storage.transaction(this.options.instanceId, tx => tx.get<MainWorkReceipt>('work-receipt', brief.id))
-    if (!receipt) return undefined
+    if (item.workBriefId !== brief.id) return undefined
     const cardBrief: MainWorkCardBrief = { id: brief.id, workItemId: item.id, sourceEventId: item.sourceEventId,
       position: item.position, mainMessageId: brief.mainMessageId, goal: item.goal, constraints: item.constraints, acceptanceCriteria: item.acceptanceCriteria,
+      planned: item.id !== brief.id,
+      ...(brief.sourceHandoffId ? { sourceHandoffId: brief.sourceHandoffId } : {}),
+      ...(item.position === 0 ? { requestedItems: brief.requestedItems ?? [{ goal: brief.goal, constraints: brief.constraints,
+        acceptanceCriteria: brief.acceptanceCriteria }] } : {}),
       ...(item.attachmentIds ? { attachmentIds: item.attachmentIds } : {}),
       configurationRevision: brief.configurationRevision, target: brief.target ?? 'local-only',
       ...(brief.capabilities ? { capabilities: [...brief.capabilities] } : {}),
       ...(brief.pathGrants?.length ? { pathGrants: structuredClone(brief.pathGrants) } : {}),
       ...(brief.environmentId ? { environmentId: brief.environmentId } : {}),
+      ...(brief.expectedPairedAt !== undefined ? { expectedPairedAt: brief.expectedPairedAt } : {}),
       ...(brief.workspace ? { workspace: structuredClone(brief.workspace), directory: brief.workspace.directory }
         : brief.environmentId && this.options.environmentRoot?.(brief.environmentId)
         ? { directory: this.options.environmentRoot(brief.environmentId)! } : {}),
       createdAt: brief.createdAt }
-    const projection = await this.options.storage.transaction(this.options.instanceId, async tx => ({
-      update: await tx.get<MainWorkUpdate>('work-update-head', item.id), outcome: await tx.get<MainWorkOutcome>('work-outcome', item.id),
-      followUps: await this.followUpsForItem(tx, item),
-    }))
+    const projection = await this.options.storage.transaction(this.options.instanceId, async tx => {
+      const receipt = await this.cardReceipt(tx, brief, item)
+      if (!receipt) return undefined
+      return { receipt, update: await tx.get<MainWorkUpdate>('work-update-head', item.id),
+        outcome: await tx.get<MainWorkOutcome>('work-outcome', item.id), followUps: await this.followUpsForItem(tx, item) }
+    })
+    if (!projection) return { brief: cardBrief, status: 'unknown',
+      receipt: { status: 'missing', workBriefId: brief.id, workItemId: item.id, nextStep: 'Work receipt unavailable.' } }
+    const { receipt } = projection
     const followUps = projection.followUps.length ? { followUps: projection.followUps } : {}
-    if (!receipt.ticketId) return { brief: cardBrief, receipt, status: receipt.status,
+    if (!receipt.ticketId || receipt.status !== 'accepted') return { brief: cardBrief, receipt, status: receipt.status,
       ...(projection.update ? { update: projection.update } : {}), ...followUps }
     const snapshot = await this.options.readTicket(receipt.ticketId)
     const latestFollowUp = projection.followUps.at(-1)
     const current = this.outcome(brief.id, item.id, snapshot, latestFollowUp)
     const persisted = !!current && projection.outcome?.status === current.status && projection.outcome.reportId === current.reportId
     const outcome = persisted ? projection.outcome : current
-    const update = !current ? projection.update : persisted ? projection.update : undefined
+    const update = persisted || !current && projection.update?.status !== 'success' ? projection.update : undefined
     const snapshotStatus = this.status(snapshot)
     const authoritative = ['stopped', 'waiting', 'blocked', 'unknown'].includes(snapshotStatus)
-    const status = authoritative ? snapshotStatus
+    const phase = authoritative ? snapshotStatus
       : latestFollowUp ? followUpCardStatus[latestFollowUp.status]
-        : outcome?.status ?? (snapshotStatus === 'success' ? 'running' : snapshotStatus)
+        : outcome?.status ?? (snapshotStatus === 'success' ? 'unknown' : snapshotStatus)
+    const status = phase === 'running' && snapshot.progress?.running === false ? 'pending' : phase
     return { brief: cardBrief, receipt, status,
       ...(update ? { update } : {}), ...(outcome ? { outcome } : {}), ...followUps,
+      ...(snapshot.progress ? { progress: snapshot.progress } : {}),
       ...(snapshot.executionLocation === undefined ? {} : { executionLocation: snapshot.executionLocation }),
       ...(snapshot.executionSelection ? { executionSelection: snapshot.executionSelection } : {}),
       ...(snapshot.control ? { control: { ...snapshot.control, workItemId: item.id } } : {}) }

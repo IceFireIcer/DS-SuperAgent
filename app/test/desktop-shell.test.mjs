@@ -30,6 +30,7 @@ test('the desktop hands off to the local Host and keeps native actions on that w
   assert.notEqual(startup.options.webPreferences.preload, main.options.webPreferences.preload)
   assert.equal(startup.options.webPreferences.sandbox, true)
   assert.equal(main.visible, false)
+  assert.equal(main.options.minWidth, 1000)
   hostState.release()
   await waitFor(() => main.visible && startup.isDestroyed(), 'hand off the startup window')
   assert.equal(main.loaded.filter(url => url.includes('token=')).length, 1)

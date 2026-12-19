@@ -11,8 +11,8 @@ const THEME_KEYS = ['bg', 'sidebar', 'bubble', 'card', 'text', 'user', 'userText
 const THEMES = {
   deepseek: {
     label: 'DeepSeek',
-    light: { bg: '#fcfcfc', sidebar: '#f7f7f7', bubble: '#eeeeee', card: '#ffffff', text: '#141414', user: '#070707', userText: '#fcfcfc', accent: '#4d6bfe' },
-    dark: { bg: '#141414', sidebar: '#1b1b1b', bubble: '#262626', card: '#1f1f1f', text: '#f2f2f2', user: '#f2f2f2', userText: '#141414', accent: '#5b7bff' },
+    light: { bg: '#fafbfd', sidebar: '#f1f4f9', bubble: '#f1f4f9', card: '#ffffff', text: '#192132', user: '#e8efff', userText: '#192132', accent: '#395fea' },
+    dark: { bg: '#181b21', sidebar: '#12151a', bubble: '#242933', card: '#20242d', text: '#eef1f7', user: '#293959', userText: '#eef1f7', accent: '#91abff' },
   },
   mono: {
     label: 'Mono',
@@ -30,22 +30,53 @@ const THEMES = {
     dark: { bg: '#0b1020', sidebar: '#10172a', bubble: '#1a2340', card: '#141c33', text: '#e8edf7', user: '#3b6fd8', userText: '#ffffff', accent: '#4f9dff' },
   },
 }
-// Text on the accent: near-black or white, whichever has the higher WCAG contrast.
-// (L + .05)² > 1.05 × (L(#141414) + .05) is "dark ink reads better".
-const DARK_INK = '#141414'
-const accentInk = accent => ((luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : '#ffffff')
+const accentInk = accent => ((luminance(accent) + 0.05) ** 2 > 1.05 * 0.05 ? '#000000' : '#ffffff')
+function mix(base, tint, amount) {
+  return '#' + [1, 3, 5].map(index => {
+    const from = parseInt(base.slice(index, index + 2), 16)
+    const to = parseInt(tint.slice(index, index + 2), 16)
+    return Math.round(from + (to - from) * amount).toString(16).padStart(2, '0')
+  }).join('')
+}
+function readable(color, surfaces, ratio, fallback) {
+  const values = surfaces.map(surface => luminance(surface) + 0.05)
+  const passes = ink => {
+    const light = luminance(ink) + 0.05
+    return values.every(value => Math.max(light, value) / Math.min(light, value) >= ratio)
+  }
+  if (passes(color)) return color
+  for (let step = 1; step < 20; step++) {
+    const ink = mix(color, fallback, step / 20)
+    if (passes(ink)) return ink
+  }
+  return fallback
+}
 const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(',')},${alpha})`
 function themeVars(mode, dark, accent = mode.accent) {
+  const active = mix(mode.card, accent, dark ? 0.2 : 0.1)
+  const surfaces = [mode.bg, mode.sidebar, mode.card, active]
+  const secondary = readable(dark ? '#b0b9ca' : '#626b79', surfaces, 4.5, mode.text)
+  const focus = readable(accent, surfaces, 3, mode.text)
   return {
-    '--bt-ink': mode.text, '--bt-ink-2': rgba(mode.text, 0.6), '--bt-ink-3': rgba(mode.text, 0.36),
+    '--bt-ink': mode.text, '--bt-ink-2': secondary, '--bt-ink-3': secondary,
     '--bt-bubble': mode.bubble, '--bt-sidebar': mode.sidebar, '--bt-main': mode.bg, '--bt-card': mode.card,
+    '--bt-surface-raised': mode.card,
+    '--bt-surface-soft': mix(mode.card, mode.text, dark ? 0.05 : 0.035),
+    '--bt-surface-hover': mix(mode.card, mode.text, dark ? 0.085 : 0.06),
+    '--bt-shadow-sm': dark ? '0 1px 3px rgba(0,0,0,.28)' : '0 1px 3px rgba(28,43,67,.07)',
+    '--bt-shadow-md': dark ? '0 4px 18px -4px rgba(0,0,0,.46)' : '0 4px 18px -5px rgba(28,43,67,.13),0 1px 3px rgba(28,43,67,.04)',
+    '--bt-shadow-lg': dark ? '0 16px 48px -8px rgba(0,0,0,.58)' : '0 16px 48px -8px rgba(28,43,67,.17),0 2px 6px rgba(28,43,67,.05)',
     '--bt-line': rgba(mode.text, 0.08), '--bt-line-2': rgba(mode.text, 0.15), '--bt-line-weak': rgba(mode.text, 0.1),
     '--bt-hover': dark ? 'rgba(160,160,160,.12)' : 'rgba(119,119,119,.09)',
-    '--bt-active': dark ? 'rgba(160,160,160,.2)' : 'rgba(119,119,119,.17)',
+    '--bt-active': active, '--bt-focus': focus,
+    '--bt-control-edge': readable(dark ? '#909bac' : '#818a99', surfaces, 3, mode.text),
+    '--bt-accent-text': readable(accent, surfaces, 4.5, mode.text),
     '--bt-accent': accent, '--bt-accent-ink': accentInk(accent),
     '--bt-user': mode.user, '--bt-user-ink': mode.userText,
-    '--bt-tag-bg': rgba(mode.text, dark ? 0.09 : 0.06), '--bt-tag-ink': rgba(mode.text, 0.58),
-    '--bt-warn': dark ? '#f0b84a' : '#8a5a00',
+    '--bt-tag-bg': rgba(mode.text, dark ? 0.09 : 0.06), '--bt-tag-ink': secondary,
+    '--bt-warn': readable(dark ? '#f0b84a' : '#8a5000', surfaces, 4.5, mode.text),
+    '--bt-danger': readable(dark ? '#ff949c' : '#b72135', surfaces, 4.5, mode.text),
+    '--bt-green': readable(dark ? '#59d49c' : '#067143', surfaces, 4.5, mode.text),
     '--bt-glass-bg': `color-mix(in srgb,var(--bt-main) ${dark ? 74 : 78}%,transparent)`,
     '--bt-glass-border': dark ? 'rgba(255,255,255,.13)' : 'rgba(255,255,255,.72)',
     '--bt-glass-rim': dark ? 'rgba(255,255,255,.11)' : 'rgba(20,20,20,.09)',
@@ -84,8 +115,6 @@ ${theme.css ?? ''}`
 
 export const FOUNDATION_TOKENS_CSS = `
 :root{
-  --bt-danger:#e02135;
-  --bt-green:#00c972;
   --bt-star:#ff9800;
   --bt-knob:#ffffff;
   --bt-static-light:#ffffff;
@@ -100,33 +129,41 @@ export const FOUNDATION_TOKENS_CSS = `
   --bt-font-badge:8.5px;
   --bt-font-caption:11px;
   --bt-font-small:12px;
-  --bt-font-body:13px;
+  --bt-font-body:14px;
   --bt-font-control:14px;
   --bt-font-heading:15px;
   --bt-font-large:16px;
   --bt-font-title:17px;
   --bt-font-display:18px;
+  --bt-font-page:22px;
   --bt-line-caption:16px;
-  --bt-line-body:18px;
+  --bt-line-body:21px;
   --bt-line-heading:20px;
   --bt-line-control:22px;
   --bt-radius-none:0;
   --bt-radius-hairline:1px;
-  --bt-radius-tag:4px;
-  --bt-radius-menu-item:6px;
-  --bt-radius-input:8px;
-  --bt-radius-row:10px;
-  --bt-radius-card:12px;
-  --bt-radius-popover:16px;
-  --bt-radius-bubble:18px;
-  --bt-radius-dialog:20px;
-  --bt-radius-composer:22px;
+  --bt-radius-tag:6px;
+  --bt-radius-menu-item:9px;
+  --bt-radius-input:11px;
+  --bt-radius-row:13px;
+  --bt-radius-card:17px;
+  --bt-radius-popover:20px;
+  --bt-radius-bubble:21px;
+  --bt-radius-dialog:26px;
+  --bt-radius-composer:28px;
+  --bt-corner:superellipse(1.55);
+  --bt-duration-fast:120ms;
+  --bt-duration-base:190ms;
+  --bt-duration-enter:240ms;
+  --bt-ease-out:cubic-bezier(.18,.76,.23,1);
   --bt-radius-pill:999px;
   --bt-radius-round:50%;
   --bt-msg-w:.8;
   --bt-flat-w:1;
 }
 ${DARK_ROOT}{--bt-scrim:rgba(0,0,0,.5)}
+body[data-bt-motion=quiet]{--bt-duration-fast:0ms;--bt-duration-base:0ms;--bt-duration-enter:0ms}
+@media(prefers-reduced-motion:reduce){:root{--bt-duration-fast:0ms;--bt-duration-base:0ms;--bt-duration-enter:0ms}}
 ${themeCss(THEMES.deepseek, undefined, { fallback: true })}`
 export const shellTokens = ({ light, dark }) => ({
   '--dsw-alias-bg-base': { light: light.bg, dark: dark.bg },

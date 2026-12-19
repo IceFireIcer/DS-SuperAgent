@@ -11,6 +11,19 @@ const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
 const requireHarness = createRequire(join(harness, 'package.json'))
 const { JSDOM } = requireHarness('jsdom')
 
+const profile = (name, model, instructions = '') => ({ name, model: { provider: 'mock', model }, instructions, skills: [], appearance: {} })
+const settings = revision => ({
+  revision,
+  roles: { main: profile('Main', 'main-model'), router: profile('Router', 'router-model', '{{goal}}'),
+    worker: { ...profile('Worker', 'worker-model', '{{goal}} {{constraints}}'), appearance: { shape: 'moon' } } },
+  providers: [{ id: 'mock', models: ['main-model', 'router-model', 'worker-model', 'one', 'legacy', 'mock-model'].map(model => ({ model })) }],
+  history: [], uses: [], runningUseIds: [], activityObservedAt: 1,
+})
+
+function receipt({ instanceId, commandId, presetId, targetRole, expectedRevision }) {
+  return { instanceId, commandId, presetId, targetRole, presetRevision: 1, revision: expectedRevision + 1 }
+}
+
 async function withPresets(call, settingsRevision, inspect, onReload) {
   const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
@@ -31,14 +44,15 @@ async function withPresets(call, settingsRevision, inspect, onReload) {
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window, document: dom.window.document,
-      crypto: globalThis.crypto, Intl, Date, setTimeout, clearTimeout,
+      crypto: globalThis.crypto, Intl, Date, TextEncoder, TextDecoder, setTimeout, clearTimeout,
       requestAnimationFrame: dom.window.requestAnimationFrame, cancelAnimationFrame: dom.window.cancelAnimationFrame, console })
     const root = createRoot(dom.window.document.querySelector('#root'))
     const applied = []
-    const render = async revision => React.act(async () => {
+    const render = async (value, options = {}) => React.act(async () => {
+      const roleSettings = typeof value === 'number' ? settings(value) : value
       root.render(React.createElement(module.exports.ProductPresetSettings, { binding: { instanceId: 'personal' },
-        call, settingsRevision: revision, roleSettings: { roles: { worker: { appearance: { shape: 'moon' } } } },
-        onApplied: result => applied.push(result), onReload }))
+        call, settingsRevision: roleSettings.revision, roleSettings,
+        onApplied: result => applied.push(result), onReload, ...options }))
     })
     const clickNode = async button => React.act(async () => {
       button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
@@ -78,12 +92,12 @@ test('new presets retain the draft and command ID on failure, then apply only af
     calls.push([endpoint, payload])
     if (endpoint === 'preset-list') return { items: fail ? [] : [{ id: payload.preset?.id ?? 'preset-one',
       revision: 1, status: 'active', preset: { id: 'preset-one', name: 'Reviewer', model: { provider: 'mock', model: 'one' },
-        instructions: 'Check evidence.', skills: ['review'] } }] }
+        instructions: 'Check {{goal}} under {{constraints}}.', skills: ['review'] } }] }
     if (endpoint === 'preset-create') {
       if (fail) { fail = false; throw new Error('Host unavailable') }
       return { id: payload.preset.id, revision: 1, status: 'active', preset: payload.preset }
     }
-    if (endpoint === 'preset-apply') return { revision: 8 }
+    if (endpoint === 'preset-apply') return receipt(payload)
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
   await withPresets(call, 7, async ({ doc, click, change, applied }) => {
@@ -91,7 +105,7 @@ test('new presets retain the draft and command ID on failure, then apply only af
     await change('Name', 'Reviewer')
     await change('Model provider', 'mock')
     await change('Model ID', 'one')
-    await change('Instructions', 'Check evidence.')
+    await change('Instructions', 'Check {{goal}} under {{constraints}}.')
     await change('Skills', 'review')
     await click('Create preset')
     assert.match(doc.querySelector('[role="alert"]').textContent, /Host unavailable/u)
@@ -103,10 +117,13 @@ test('new presets retain the draft and command ID on failure, then apply only af
     assert.equal(creates[0].commandId, creates[1].commandId)
     assert.deepEqual(JSON.parse(JSON.stringify(creates[1].preset)), {
       id: creates[1].preset.id, name: 'Reviewer', model: { provider: 'mock', model: 'one' },
-      instructions: 'Check evidence.', skills: ['review'],
+      instructions: 'Check {{goal}} under {{constraints}}.', skills: ['review'],
     })
     assert.match(doc.querySelector('[role="status"]').textContent, /Preset created/u)
     await change('Apply to', 'router')
+    await click('Preview changes')
+    assert.match(doc.activeElement.textContent, /Reviewer v1 → Router/u)
+    assert.equal(calls.some(([endpoint]) => endpoint === 'preset-apply'), false)
     await click('Apply preset')
     const application = calls.find(([endpoint]) => endpoint === 'preset-apply')[1]
     assert.equal(application.instanceId, 'personal')
@@ -129,14 +146,15 @@ test('preset activity shows decisions and applications, and an unknown apply res
     if (endpoint === 'preset-applications') return { items: [{ commandId: 'previous', sourceInstanceId: 'desktop', actorId: 'user',
       presetId: 'preset-one', presetRevision: 1, targetRole: 'router', revision: 3 }] }
     if (endpoint === 'preset-apply') throw Object.assign(new Error('Commit outcome unknown'), { code: 'COMMIT_UNKNOWN' })
-    if (endpoint === 'preset-application-read') return { commandId: payload.commandId, presetId: 'preset-one',
-      targetRole: 'worker', revision: 4 }
+    if (endpoint === 'preset-application-read') return receipt({ ...payload, presetId: 'preset-one',
+      targetRole: 'worker', expectedRevision: 3 })
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
   await withPresets(call, 3, async ({ doc, click, applied }) => {
     await click('Preset activity')
     assert.match(doc.body.textContent, /copy-one \/ old-bot → Worker: skipped/u)
     assert.match(doc.body.textContent, /preset-one v1 → Router: Configuration v3/u)
+    await click('Preview changes')
     await click('Apply preset')
     assert.equal(applied[0].revision, 4)
     assert.match(doc.body.textContent, /Configuration v4 is active for new turns/u)
@@ -315,6 +333,7 @@ test('unavailable list and conflicting application stay visible without a succes
     assert.equal([...doc.querySelectorAll('button')].find(button => button.textContent === 'New preset').disabled, true)
     available = true
     await click('Retry')
+    await click('Preview changes')
     await click('Apply preset')
     assert.match(doc.body.textContent, /Configuration changed/u)
     assert.equal([...doc.querySelectorAll('button')].find(button => button.textContent === 'Apply preset').disabled, true)
@@ -323,6 +342,109 @@ test('unavailable list and conflicting application stay visible without a succes
     await click('Reload settings')
     assert.equal(reloads, 1)
     await render(3)
+    assert.equal([...doc.querySelectorAll('button')].find(button => button.textContent === 'Apply preset').disabled, true)
+    await click('Review latest version')
     assert.equal([...doc.querySelectorAll('button')].find(button => button.textContent === 'Apply preset').disabled, false)
   }, async () => { reloads++ })
+})
+
+test('apply three different presets and restore only Router against the latest settings', async () => {
+  const presets = ['one', 'legacy', 'mock-model'].map((model, index) => ({ id: `p${index}`, revision: 1, status: 'active',
+    preset: { ...profile(`Preset ${index}`, model), id: `p${index}` } }))
+  let snapshot = settings(2)
+  const original = snapshot.roles
+  const writes = []
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'preset-list') return { items: presets }
+    if (endpoint === 'capability-list') return { items: [] }
+    if (endpoint === 'capability-resolve') return { statuses: [] }
+    if (endpoint === 'preset-applications') return { items: [] }
+    writes.push(endpoint)
+    assert.equal(payload.expectedRevision, snapshot.revision)
+    if (endpoint === 'preset-apply') {
+      const { id, ...next } = presets.find(item => item.id === payload.presetId).preset
+      snapshot = { ...snapshot, revision: snapshot.revision + 1, roles: { ...snapshot.roles, [payload.targetRole]: next } }
+      return receipt(payload)
+    }
+    assert.equal(endpoint, 'settings-save')
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, roles: payload.roles }
+    return snapshot
+  }
+  await withPresets(call, snapshot, async ({ doc, render, clickNode, change, click, applied }) => {
+    for (const [index, role] of ['main', 'router', 'worker'].entries()) {
+      await change('Apply to', role)
+      await clickNode(doc.querySelectorAll('.bt-product-preset-item button')[index])
+      if (role === 'main') assert.match(doc.body.textContent, /Auxiliary models following Main/u)
+      await click('Apply preset')
+      await render(snapshot)
+    }
+    assert.deepEqual(Object.values(snapshot.roles).map(role => role.model.model), ['one', 'legacy', 'mock-model'])
+    await change('Apply to', 'router')
+    await click('Review Router from v3')
+    await click('Restore role')
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.roles.router)), original.router)
+    assert.equal(snapshot.roles.main.model.model, 'one')
+    assert.equal(snapshot.roles.worker.model.model, 'mock-model')
+    assert.deepEqual(writes, ['preset-apply', 'preset-apply', 'preset-apply', 'settings-save'])
+    assert.deepEqual(applied.map(item => item.revision), [3, 4, 5, 6])
+  })
+})
+
+test('saved configuration only retries the read, and drafts stay with their authorized instance', async () => {
+  let reloads = 0
+  let writes = 0
+  const entry = { id: 'ready', revision: 1, status: 'active', preset: profile('Ready', 'one') }
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'preset-list') return { items: [entry] }
+    if (endpoint === 'preset-apply') { writes++; return receipt(payload) }
+    return { items: [] }
+  }
+  await withPresets(call, 2, async ({ doc, click, render, change }) => {
+    const preview = () => doc.querySelector('.bt-product-preset-item button')
+    await render(2, { rolesDirty: true })
+    assert.equal(preview().disabled, true)
+    await render(2, { onApplied: async () => { throw new Error('Refresh unavailable') } })
+    await click('Preview changes')
+    await click('Apply preset')
+    assert.match(doc.body.textContent, /Refresh unavailable/u)
+    assert.equal(preview().disabled, true)
+    await click('Reload settings')
+    assert.equal(reloads, 1)
+    assert.equal(writes, 1)
+    await render(3)
+    await click('New preset')
+    await change('Name', 'Local draft')
+    await render(4)
+    assert.equal(doc.querySelector('[aria-label="Name"]').value, 'Local draft')
+    await render(4, { binding: { instanceId: 'other' } })
+    assert.equal(doc.querySelector('[aria-label="Name"]'), null)
+    await render(4, { readOnly: true })
+    assert.equal(doc.querySelector('button'), null)
+  }, async () => { reloads++ })
+})
+
+test('invalid templates and absent models block confirmation, and revoked access removes controls', async () => {
+  const entry = { id: 'p', revision: 1, status: 'active', preset: profile('Review', 'one', '{{goal}}') }
+  let writes = 0
+  const call = async endpoint => {
+    if (endpoint === 'preset-list') return { items: [entry] }
+    if (endpoint === 'preset-apply') { writes++; throw Object.assign(new Error('Denied'), { code: 'CLIENT_REVOKED' }) }
+    return { items: [] }
+  }
+  await withPresets(call, 3, async ({ doc, click, change, render }) => {
+    const confirm = () => doc.querySelector('.bt-role-review .bt-send')
+    await click('Preview changes')
+    assert.equal(confirm().disabled, true)
+    assert.match(doc.body.textContent, /\{\{constraints\}\} placeholder is missing/u)
+    await change('Apply to', 'router')
+    await render({ ...settings(3), providers: [] })
+    await click('Preview changes')
+    assert.equal(confirm().disabled, true)
+    assert.match(doc.body.textContent, /Select an available model for Main/u)
+    await render(3)
+    await click('Apply preset')
+    assert.equal(writes, 1)
+    assert.equal(doc.querySelector('button'), null)
+    assert.match(doc.body.textContent, /local authorized product settings/u)
+  })
 })

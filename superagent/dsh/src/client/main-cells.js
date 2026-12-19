@@ -1,5 +1,6 @@
 // Adapted from DS Bot v0.3.8 (Apache-2.0), ds-bot/src/client/{cells,text,turn-error}.js.
 import { createElement as h, useLayoutEffect, useRef } from 'react'
+import { ChevronDownIcon, InfoIcon } from './icons.js'
 import { dateLocale, t } from './i18n.js'
 
 const SEPARATOR_GAP_MS = 30 * 60 * 1000
@@ -35,7 +36,8 @@ function MainReasoningBody({ text, running, renderFactorySlot }) {
   }, [running, text])
   return h('div', {
     ref: body,
-    className: 'bt-think-text',
+    className: 'bt-think-text bt-main-thinking',
+    'data-running': running || undefined,
     role: 'region',
     'aria-label': t('Thinking'),
     tabIndex: 0,
@@ -54,11 +56,13 @@ function MainFailureCell({ node, t: chatText }) {
   const summary = hostLabel ? chatText(hostLabel) : label ? t(label) : message
   const detail = !hostLabel && !credentialCodes.has(code) && message !== summary ? message : null
 
-  return h('div', { className: 'bt-main-system-fact', role: 'status' },
-    h('span', null, chatText(stopped ? 'message.taskStopped' : 'message.turnError')),
-    summary ? h('p', { className: 'bt-main-error' }, summary) : null,
+  const title = chatText(stopped ? 'message.taskStopped' : 'message.turnError')
+  return h('div', { className: 'bt-main-system-fact bt-main-failure', role: 'status', 'data-stopped': stopped || undefined },
+    h('span', null, h(InfoIcon), title),
+    summary && summary !== title ? h('p', { className: 'bt-main-error' }, summary) : null,
     code && code !== 'INTERRUPTED' ? h('code', null, code) : null,
-    detail ? h('details', null, h('summary', null, t('Technical details')), h('p', null, detail)) : null)
+    detail ? h('details', null, h('summary', null, t('Technical details'), h(ChevronDownIcon)),
+      h('p', { tabIndex: 0 }, detail)) : null)
 }
 
 function clockLabel(time) {
@@ -82,7 +86,7 @@ function MainTurnSeparator({ turn, useMainEvents }) {
   })
   if (!Number.isFinite(nextStart) || nextStart - end.time < SEPARATOR_GAP_MS) return null
   const label = clockLabel(nextStart)
-  return h('div', { className: 'bt-time-sep', role: 'separator', 'aria-label': label }, label)
+  return h('div', { className: 'bt-time-sep bt-main-time', role: 'separator', 'aria-label': label }, label)
 }
 
 export function installMainCells(ctx) {
@@ -95,3 +99,28 @@ export function installMainCells(ctx) {
   ]
   return () => { for (const dispose of disposers) dispose() }
 }
+
+export const MAIN_CELL_CSS = `
+.bt-think-text.bt-main-thinking{margin-block:8px;padding:4px 12px;max-height:min(24vh,160px);border-inline-start:2px solid var(--bt-line-2);font-size:13px;line-height:1.6;color:var(--bt-ink-2)}
+.bt-main-thinking[data-running]{border-inline-start-color:color-mix(in srgb,var(--bt-accent) 52%,var(--bt-line))}
+.bt-think-text.bt-main-thinking:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px;border-color:transparent;border-radius:var(--bt-radius-tag)}
+.bt-time-sep.bt-main-time{gap:12px;margin:16px 0 8px;color:var(--bt-ink-2);font:400 12px/1.5 var(--bt-font);font-variant-numeric:tabular-nums}
+.bt-main-time::before,.bt-main-time::after{content:'';flex:1;max-width:96px;border-block-start:1px solid var(--bt-line)}
+.bt-main-messages .bt-main-system-fact,.bt-main-system-fact.bt-main-failure{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;min-width:0;padding:12px 16px;border:0;border-radius:var(--bt-radius-row);background:var(--bt-surface-soft);font:400 14px/1.55 var(--bt-font);overflow-wrap:anywhere}
+.bt-main-messages .bt-main-system-fact>span,.bt-main-failure>span{margin:0;font-size:13px;font-weight:600;letter-spacing:normal;text-transform:none}
+.bt-main-failure>span{display:inline-flex;align-items:center;gap:8px}
+.bt-main-failure:not([data-stopped])>span{color:var(--bt-danger)}
+.bt-main-failure>span svg{flex:none;align-self:center}
+.bt-main-system-fact.bt-main-failure>p{flex:1 1 240px;font:inherit;color:var(--bt-ink)}
+.bt-main-failure code{font:400 12px/1.5 ui-monospace,Consolas,monospace;color:var(--bt-ink-2)}
+.bt-main-failure details{flex-basis:100%;min-width:0;font-size:13px}
+.bt-main-failure summary{display:flex;align-items:center;gap:4px;width:fit-content;max-width:100%;list-style:none;cursor:pointer;border-radius:var(--bt-radius-tag);padding:4px 0}
+.bt-main-failure details[open] summary svg{transform:rotate(180deg)}
+.bt-main-failure summary:hover{color:var(--bt-ink)}
+.bt-main-failure details :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-main-failure details p{white-space:pre-wrap;max-height:16em;overflow:auto}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-main-thinking{transition:border-color var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) .bt-main-failure summary svg{transition:transform var(--bt-duration-base) var(--bt-ease-out)}
+}
+`

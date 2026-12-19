@@ -4,6 +4,7 @@ import { ProductChatRow } from './product-chat.js'
 import { roleName } from './roles.js'
 import { workStatusCopy } from './work-feedback.js'
 import { ContextObserver } from './context-observations.js'
+import { RouterObservation, ROUTER_OBSERVATION_CSS } from './router-observation.js'
 
 function roleMessages(card, observation) {
   if (observation?.messages) return observation.messages.toSorted((a, b) => a.time - b.time)
@@ -16,7 +17,12 @@ function roleMessages(card, observation) {
   return rows
 }
 
-export function RoleConversation({ card, observation, overview, loading, error, onBrief, onGeneration, onBack, onDetails, dock,
+export function RoleConversation(props) {
+  if (props.card.role === 'router' && props.mainId) return h(RouterObservation, props)
+  return h(ConversationHistory, props)
+}
+
+function ConversationHistory({ card, observation, overview, loading, error, onBrief, onGeneration, onDetails,
   call, instanceId, conversationId }) {
   const role = card.role
   const rows = roleMessages(card, observation)
@@ -28,7 +34,6 @@ export function RoleConversation({ card, observation, overview, loading, error, 
   }, [last])
   return h('section', { className: `bt-main-conversation bt-observation bt-role-conversation${overview ? ' bt-router-overview' : ''}`, 'aria-label': roleName(role) },
     h('header', { className: 'bt-main-header' },
-      h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, t('Back to Main')),
       h('strong', { className: 'bt-observation-role' }, roleName(role)),
       h('span', { className: 'bt-observation-status', role: 'status' }, observation ? workStatusCopy(observation.status) : card.status ? workStatusCopy(card.status) : t('Ready'),
         observation?.current === false ? ` · ${t('Historical generation')}` : null),
@@ -56,8 +61,7 @@ export function RoleConversation({ card, observation, overview, loading, error, 
         h('div', { className: 'bt-role-address' }, roleName(row.from), ' → ', roleName(row.to)),
         h(ProductChatRow, { kind: row.from === role ? 'bot' : 'user', text: row.text }))),
       !rows.length && !error ? h('p', { className: 'bt-main-empty' }, t(loading ? 'Loading history…' : 'No messages yet')) : null,
-      observation?.historyStatus === 'missing' ? h('p', { className: 'bt-main-status' }, t('The Session history is missing. Durable work facts remain available.')) : null)),
-    dock)
+      observation?.historyStatus === 'missing' ? h('p', { className: 'bt-main-status' }, t('The Session history is missing. Durable work facts remain available.')) : null)))
 }
 
 export const ROLE_CONVERSATION_CSS = `
@@ -67,4 +71,5 @@ export const ROLE_CONVERSATION_CSS = `
 .bt-role-row .bt-product-message{margin:4px 0}.bt-role-incoming .bt-role-address{text-align:right}
 .bt-role-choices{flex:none;max-height:28%;overflow:auto;padding:6px 16px;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-role-choices summary{cursor:pointer}.bt-role-choices button{margin:4px}
+${ROUTER_OBSERVATION_CSS}
 `

@@ -197,6 +197,7 @@ test('applying a bounded image survives restart without changing another role or
   assert.deepEqual(current.roles.router, router)
   assert.deepEqual(inFlight.roles, configured.roles)
   assert.equal((await restarted.getRoleConfigUses('worker-in-flight'))[0].revision, use.revision)
+  assert.deepEqual((await restarted.getRoleConfigHistory()).find(item => item.revision === initial.revision).roles, initial.roles)
   assert.deepEqual((await restarted.getRoleConfigHistory()).find(item => item.revision === inFlight.revision).roles, inFlight.roles)
   assert.deepEqual((await restarted.getRoleConfigHistory()).find(item => item.revision === applied.revision).roles, current.roles)
   await assert.rejects(restarted.applyRolePreset({ ...application, commandId: 'stale-image' }), { code: 'CONFIG_REVISION_CONFLICT' })

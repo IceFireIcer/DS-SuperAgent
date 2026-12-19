@@ -1,6 +1,6 @@
 # 发版验收清单
 
-**Prepare release PR** 从 `dev` 创建 `release/v<version>` 分支，同步版本、重建客户端，并自动向 `main` 提 PR。PR 描述包含自上次正式发布以来的提交摘要。这个 `dev -> main` PR 触发 **DS-SuperAgent release validation**，运行完整 Server 矩阵和 Windows、macOS、Linux、npm 包矩阵，并保存验证记录与全部发布产物。若 GitHub 要求批准由 `GITHUB_TOKEN` 创建的 PR workflow，在 PR 页面批准后等待该矩阵完成。
+**Prepare release PR** 从 `dev` 创建 `release/v<version>` 分支，同步版本、重建客户端，并自动向 `main` 提 PR。PR 描述包含更新日志和折叠的提交明细。这个发版 PR 触发 **DS-SuperAgent release validation**，运行完整 Server 矩阵和 Windows、macOS、Linux、npm 包矩阵，并保存验证记录与全部发布产物。若 GitHub 要求批准由 `GITHUB_TOKEN` 创建的 PR workflow，在 PR 页面批准后等待该矩阵完成。
 
 手动发布时，合并验证通过的发版 PR 后，运行 **Release promotion** 并填入 PR 编号。它只下载该 PR head SHA 的验证产物，不会重新构建包；验证记录、桌面包 build record 和 npm SHA256SUMS 全部匹配后，才发布 npm 和 GitHub release。每天北京时间 12:00 的定时运行也会自动发布已合并且通过完整验证的新候选。如果上次正式 Release 后没有产品代码变更，定时运行会跳过。
 
@@ -12,6 +12,12 @@
 - 确认 `superagent/package.json`、`app/package.json` 及两个 lock 文件版本一致；应用 ID 为 `io.github.icefireicer.ds-superagent`，产品包为 `ds-superagent`。
 - 使用 Node.js 24。测试和打包使用临时 DSH、工作区及数据目录，不指向个人 DSH 或桌面应用的常用数据。
 - 自动化检查只用 mock 凭据。日志和制品不得包含真实密钥、令牌、Cookie、租户资料或用户路径。
+
+## 更新日志
+
+- 核对发版 PR 的 Changelog 覆盖上次正式版以来的变化。对照 Actions 摘要中的来源提交检查中英文条目、重大变更、空分类和重复项，排除纯测试、打包检查和 CI 维护。
+- 需要调整时，直接编辑标记之间的文字。遇到降级时核对摘要中的原因、基础条目和版本对比链接。配置说明见[双语更新日志](ci.zh.md#配置双语更新日志)。
+- 发布后核对 GitHub Release 正文与发版 PR 或人工编辑过的草稿一致。发布基准发生变化时，核对重新计算的版本范围。
 
 ## 自动化与核心流程
 

@@ -1,72 +1,92 @@
 import { RoleInstructions, roleInstructionsProblem, ROLE_INSTRUCTIONS_CSS } from './role-instructions.js'
-import { UsageBudgetSettings } from './usage-budgets.js'
-import { ExecutionPauseSettings } from './execution-pauses.js'
-import { SourceClassificationSettings } from './source-classification.js'
 import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ProductChatRow } from './product-chat.js'
+import { ConversationNav as ConversationList, CONVERSATION_NAV_CSS, conversationTitle, updateConversation,
+  readConversationList, selectionKey } from './conversation-nav.js'
+import { MAIN_CHAT_CSS, MainMessageActions, ProductChatRow } from './product-chat.js'
+import { DelegationCards, DELEGATION_CSS } from './delegation-card.js'
+import { nativeWorkReply, linkedMessages, mergeWorkHistory } from './delegation-state.js'
+import { conversationOrganizer } from './conversation-organization.js'
+import { ConversationSearch, createConversationSearch } from './conversation-search.js'
+import { BranchOrigin, canFork, CONVERSATION_FORK_CSS, createConversationFork, MessageForkMenu, nativeForkMessage } from './conversation-fork.js'
+import { acceptMainLocation, MainLocationDirectory, useMainLocation, MAIN_LOCATION_CSS } from './main-location.js'
 import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
-import { MainComposer } from './composer.js'
-import { installMainCells } from './main-cells.js'
-import { MainQuestion } from './main-question.js'
+import { MAIN_INPUT_CSS, MainComposer } from './composer.js'
+import { createMainInput, idleMainInput, mainInputError, mainInputKey, mainInputStatus, refreshInputWindow } from './main-inputs.js'
+import { clearInputRecovery } from './main-input-recovery.js'
+import { MAIN_CELL_CSS, installMainCells } from './main-cells.js'
+import { createQuestionEdits, MainQuestion, MAIN_QUESTION_CSS, questionVersion } from './main-question.js'
 import { plainSpeech } from './product-speech.js'
 import { createMainVoice, MAIN_VOICE_CSS } from './main-voice.js'
-import { readProductArtifact, readProductAttachment, uploadPayload, uploadWithRetry } from './product-attachments.js'
+import { readProductArtifact, readProductAttachment } from './product-attachments.js'
 import { FeishuSourceStatus } from './product-feishu.js'
 import { Card, Row } from './product-card.js'
-import { CloseIcon, SlidersIcon } from './icons.js'
-import { ProductScheduleSettings, PRODUCT_SCHEDULE_CSS } from './product-schedules.js'
-import { ProductProactiveSettings, ProactiveReview, PRODUCT_PROACTIVE_CSS } from './product-proactive.js'
+import { PRODUCT_SCHEDULE_CSS } from './product-schedules.js'
+import { PRODUCT_PROACTIVE_CSS } from './product-proactive.js'
+import { PreparationReview, PREPARATION_REVIEW_CSS } from './preparation-review.js'
+import { SourceCenter, SOURCE_CENTER_CSS } from './source-center.js'
+import { DecisionCenter, DECISION_CENTER_CSS } from './decision-center.js'
 import { ProductPresetSettings, PRODUCT_PRESET_CSS } from './product-presets.js'
-import { ProductCredentialSettings, PRODUCT_CREDENTIAL_CSS } from './product-credentials.js'
+import { PRODUCT_CREDENTIAL_CSS } from './product-credentials.js'
 import { ChatSecrets, CHAT_SECRET_CSS } from './chat-secrets.js'
 import { ProductMemorySettings, PRODUCT_MEMORY_CSS } from './product-memory.js'
-import { ProductWorkspacesSettings, WorkspaceTargetPicker } from './product-workspaces.js'
-import { ProductSupervisionSettings, PRODUCT_SUPERVISION_CSS } from './product-supervision.js'
+import { ProductWorkspacesSettings } from './product-workspaces.js'
+import { PRODUCT_SUPERVISION_CSS } from './product-supervision.js'
 import { FolderMenu, FOLDER_CSS } from './folder-menu.js'
 import { MENU_TRIGGER_CSS } from './anchored-menu.js'
-import { MenuSelect, MENU_SELECT_CSS } from './menu-select.js'
+import { MENU_SELECT_CSS } from './menu-select.js'
 import { createSource } from './sources.js'
-import { mergeMessages, mergeObservationItems, projectNativeTurnCards, projectRoleCards, projectRouterOverview,
+import { mainMarkState, mergeMessages, mergeObservationItems, projectNativeTurnCards, projectRoleCards, projectRouterOverview,
   projectTurnCards, rebaseRoleDraft, roleCardIdForObservation } from './product-state.js'
-import { installLocale, t } from './i18n.js'
+import { hostText, installLocale, t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { AppearanceSettings, installAppearance } from './appearance.js'
 import { SettingsShell, SETTINGS_CHILDREN, SETTINGS_SHELL_CSS, installSettingsSections } from './settings-shell.js'
 import { settingsTarget } from './settings-navigation.js'
 import { SettingsSectionState } from './settings-sections.js'
-import { FeedbackSettings } from './settings-feedback.js'
 import { BuiltinPluginSettings } from './settings-builtin-plugins.js'
-import { installProductShell } from './product-shell.js'
+import { installProductShell, leaveSidebarDrawer } from './product-shell.js'
+import { NOTIFICATION_CSS } from './shell-notifications.js'
 import { ClassicReturn, RETURN_CSS, surfaceGroups } from './product-surface.js'
 import { DEEPSEEK_SIGN_IN_SLOT, mainModelSetup, MODEL_ONBOARDING_CSS, SuperagentModelChoice } from './product-model-onboarding.js'
 import { SHELL_CSS, CONVERSATION_CSS, installCompiledStyles, installStyles } from './styles.js'
-import { ProductMcpSettings } from './product-mcp-settings.js'
-import { CapabilitySettings } from './capability-settings.js'
+import { createAutomationSections, AUTOMATION_SETTINGS_CSS } from './automation-settings.js'
+import { roleModelReady, selectableModels } from './model-readiness.js'
+import { RoleComparison, ROLE_SETTINGS_CSS } from './role-settings.js'
+import { useGlide } from './motion.js'
+import { HostConnectionDialog } from './host-connection-dialog.js'
+import { DeviceSettings } from './device-settings.js'
+import { ProductPhoneConnectorSettings, ProductOperationPolicySettings, ProductChatSecretSettings,
+  ProductCredentialResourceSettings } from './product-connector-settings.js'
+import { CapabilitySettings, CAPABILITY_SETTINGS_CSS } from './capability-settings.js'
 import { AuxiliaryModelSettings } from './auxiliary-models.js'
-import { OperationPolicySettings } from './operation-policy.js'
 import { ConnectorSettings } from './connector-settings.js'
 import { ProductImSettings } from './im-settings.js'
-import { ProductPhoneSettings } from './product-phone-settings.js'
 import { ProductComputerSettings, PRODUCT_COMPUTER_CSS } from './product-computer-settings.js'
-import { WorkBoard, WorkMemberDock, WORK_BOARD_CSS } from './work-board.js'
+import { RuntimeHealth, healthIndicator, RUNTIME_HEALTH_CSS } from './runtime-health.js'
+import { connectionFailure, createRuntimeMonitor, runtimeConnectionKey } from './runtime-monitor.js'
+import { handoffAnchor, isMainHandoff, MainHandoff, MAIN_HANDOFF_CSS } from './main-handoff.js'
+import { CollaborationOverview, collaborationLanding, COLLABORATION_OVERVIEW_CSS } from './collaboration-overview.js'
+import { createBoardPosition, WorkBoard, WORK_BOARD_CSS } from './work-board.js'
+import { createWorkDetails } from './work-detail-state.js'
+import { installWorkDetails, WorkDetailButton, WorkDetailFrame, WorkReturn, WORK_DETAIL_CSS } from './work-detail.js'
 import { workStatusCopy as statusCopy } from './work-feedback.js'
 import { ProductBrowserSettings, ProductBrowserPluginSettings, PRODUCT_BROWSER_CSS } from './product-browser-settings.js'
 import { ProductExecutionSettings, PRODUCT_EXECUTION_CSS } from './product-execution.js'
 import { ProductWorkView } from './product-work-view.js'
 import { RoleCards, ROLE_CARDS_CSS } from './role-cards.js'
 import { RoleConversation, ROLE_CONVERSATION_CSS } from './router-overview.js'
-import { ProductOperationsSettings, PRODUCT_OPERATIONS_CSS } from './product-operations.js'
+import { WorkerObservation, WORKER_OBSERVATION_CSS } from './worker-observation.js'
+import { RoleContextPage, ROLE_CONTEXT_CSS } from './role-context.js'
+import { PRODUCT_OPERATIONS_CSS } from './product-operations.js'
 import { USAGE_HEATMAP_CSS } from './usage-heatmap.js'
 import { PRODUCT_SETTINGS_CSS } from './product-settings-css.js'
 import { ProviderSettingsPage, PROVIDER_SETTINGS_CSS } from './provider-settings.js'
-import { call, productCall } from './api.js'
+import { productCall, setProductConnection } from './api.js'
 export { productCall } from './api.js'
 
 const clientBridge = () => window.dsSuperagentApp?.productClient
 const classicBridge = () => window.dsSuperagentApp?.classicAgent
 const focusMainInput = () => document.getElementById('main-message')?.focus()
-let rememberedMainScrollTop = 0
-let rememberedMainFollow = true
 const focusAvailable = element => {
   if (!element?.isConnected || element.matches(':disabled') || element.closest('[hidden], [inert]')) return false
   element.focus()
@@ -84,11 +104,8 @@ function offerDownload(data, name, mediaType = 'application/octet-stream') {
   setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
-const rolesNeedingModels = ({ roles, providers }) => ['main', 'router', 'worker'].filter(role => {
-  const model = roles[role]?.model
-  return !model || !providers.some(provider => provider.id === model.provider
-    && provider.models.some(candidate => candidate.model === model.model))
-})
+const rolesNeedingModels = ({ roles, providers }) => ['main', 'router', 'worker'].filter(role =>
+  !roleModelReady(roles[role]?.model, providers))
 
 export function applyProduct(ctx) {
   ctx.effect(() => installLocale(ctx.get('locale')), 'superagent: interface copy')
@@ -99,11 +116,15 @@ export function applyProduct(ctx) {
     conversationId: null,
     conversations: [],
     conversationsLoaded: false,
+    organization: null,
+    conversationScope: null,
+    conversationCursor: null,
     messages: [],
     readReplyId: null,
     works: [],
     boardItems: null,
     workerMembers: [],
+    roleNavigation: null,
     boardError: '',
     activeTurn: null,
     health: null,
@@ -117,10 +138,7 @@ export function applyProduct(ctx) {
     mainEvidenceLoading: false,
     mainEvidenceError: null,
     error: null,
-    mainDraft: { text: '' },
-    mainAttachments: [],
-    mainUploading: false,
-    mainSending: false,
+    mainInput: null,
     messageBefore: null,
     messagesComplete: false,
     messagesLoading: false,
@@ -150,18 +168,18 @@ export function applyProduct(ctx) {
     nativeModelsOpen: false,
     signInOpen: false,
     connection: null,
+    connectionGeneration: 0,
     connectOpen: false,
     directoryOptions: null,
-    directoryOverride: null,
-    executionTarget: null,
-    localEnvironmentOverride: null,
-    remoteEnvironmentOverride: null,
-    workspaceTarget: null,
     directoryBusy: false,
     directoryError: null,
   })
   const useView = () => useSyncExternalStore(view.subscribe, view.getSnapshot)
+  ctx.effect(() => ctx.on?.('locale/change', () => view.set(current => ({ ...current }))), 'superagent: update interface language')
   let settingsTrigger
+  let settingsOrigin
+  let guideAction
+  let restoreSettingsDrawer
   const settingsLeaveRequest = { current: null }
   let signInTrigger
   let stopped = false
@@ -178,14 +196,49 @@ export function applyProduct(ctx) {
   let nextRoleObservationPoll = 0
   let memberRequest = 0
   let conversationEpoch = 0
+  let coldStart = true
+  let rememberedMainScrollTop = 0
+  let rememberedMainFollow = true
+  let boardPosition = createBoardPosition()
+  let conversationRequest = 0
+  let historyRequest = 0
+  let appliedHistory = 0
+  const questionEdits = createQuestionEdits()
+  const search = createConversationSearch()
+  const organizer = conversationOrganizer({ view, epoch: () => conversationEpoch, active: () => !stopped, revoke: clearRevokedRead,
+    switchSelection(result) {
+      const current = view.getSnapshot()
+      const key = selectionKey(current.binding.instanceId, result.conversationScope)
+      if (result.conversationId) localStorage.setItem(key, result.conversationId)
+      else localStorage.removeItem(key)
+      const change = { ...resetConversation(), ...result }
+      if (current.settingsOpen) view.set(state => ({ ...state, ...change }))
+      else navigate(change)
+      void refresh()
+    } })
+  const inputs = new Map()
+  const useMainInput = input => useSyncExternalStore(input.subscribe, input.getSnapshot)
+  const workDetails = createWorkDetails({ view, call: productCall, revoke: clearRevokedRead,
+    openSource, openDecision, openWork: target => locateWork(target).catch(reportError),
+    report: error => reportError(error), navigate: route => navigate({ ...noObservationState(), route }),
+    refreshWork,
+    earlier: () => loadEarlierMessages(view.getSnapshot().binding) })
+  const monitor = createRuntimeMonitor({ view, epoch: () => conversationEpoch, active: () => !stopped, revoke: clearRevokedRead })
 
   const noObservationState = () => ({ selectedObservation: null, roleTarget: null, observationReturn: null,
     observationGeneration: null, observation: null, observationError: null, observationLoading: false,
     observationDetail: null, observationDetailLoading: false, observationDetailError: null })
 
   function resetConversation() {
+    invalidateEvidence()
     // A -> B -> A must also discard reads started during the first visit to A.
     conversationEpoch++
+    organizer.invalidate()
+    workDetails.reset()
+    rememberedMainScrollTop = 0
+    rememberedMainFollow = true
+    boardPosition.reset()
+    boardPosition = createBoardPosition()
     observationListRequest++
     roleObservationListRequest++
     observationRequest++
@@ -193,27 +246,51 @@ export function applyProduct(ctx) {
     memberRequest++
     nextMemberPoll = nextMainPoll = nextObservationPoll = nextRoleObservationPoll = 0
     boardFlight = undefined
-    return { ...noObservationState(), route: 'main', messages: [], works: [], boardItems: null, boardError: '',
-      messageBefore: null, messagesComplete: false, messagesLoading: false, activeTurn: null, workerMembers: [],
+    return { ...monitor.reset(), ...noObservationState(), route: 'main', messages: [], works: [], collaborationSummary: null,
+      collaborationPage: null, journalPosition: null, boardItems: null, boardError: '',
+      messageBefore: null, messagesComplete: false, messagesLoading: false, activeTurn: null, mainInput: null, health: null,
+      workerMembers: [], roleNavigation: null,
       sources: [], preparations: [], mainEvidence: null, mainEvidenceWorkItemId: null, mainEvidenceLoading: false,
       mainEvidenceError: null, observations: [], roleObservations: [], observationCursor: null, observationQuery: '',
       activityLoading: false, activityError: null }
   }
 
+  function releaseInputs(forget) {
+    const { connection, binding } = view.getSnapshot()
+    if (forget) clearInputRecovery(connection, connection?.instanceId ?? binding?.instanceId)
+    for (const input of inputs.values()) input.dispose({ forget: false })
+    inputs.clear()
+  }
+
   function clearRevokedRead(error) {
-    if (stopped || !['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
-      'HTTP_401', 'HTTP_403'].includes(error.code)) return false
-    view.set(state => ({ ...state, ...resetConversation(), conversations: [], conversationsLoaded: false, error: error.message }))
+    if (stopped) return false
+    if (typeof error === 'string') error = { code: error, message: t('Access denied.') }
+    // Electron IPC can preserve the Host message but lose the structured error code.
+    const denied = !error.code && view.getSnapshot().connection?.connected && [
+      'This client credential was revoked.', 'The client credential is not valid.',
+      'This client is not authorized for the requested Instance and capability.', 'This client can no longer access Main inputs.',
+    ].some(message => error.message?.endsWith(message))
+    if (!denied && !['CLIENT_REVOKED', 'CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED',
+      'HTTP_401', 'HTTP_403', 'ACCESS_DENIED', 'ACTOR_NOT_ALLOWED'].includes(error.code)) return false
+    releaseInputs(true)
+    questionEdits.clear(view.getSnapshot())
+    navigate({ ...resetConversation(), binding: null, directoryOptions: null, directoryError: null,
+      conversations: [], organization: null, archiveUndo: null, conversationScope: null, conversationCursor: null,
+      conversationsLoaded: false, settingsOpen: false, settingsPage: null, error: error.message })
     return true
   }
 
   async function refreshMembers(binding) {
     const request = ++memberRequest
+    const conversationId = view.getSnapshot().conversationId ?? 'main'
     nextMemberPoll = Number.POSITIVE_INFINITY
     try {
-      const { workers } = await productCall('work-members', { instanceId: binding.instanceId,
-        conversationId: view.getSnapshot().conversationId ?? 'main' })
-      if (!stopped && request === memberRequest) view.set(state => ({ ...state, workerMembers: workers }))
+      const { workers, navigation } = await productCall('work-members', { instanceId: binding.instanceId, conversationId })
+      if (stopped || request !== memberRequest) return
+      const state = view.getSnapshot()
+      const selected = state.conversations.find(row => row.conversationId === conversationId)
+      if (navigation && (navigation.conversationId !== conversationId || selected?.mainId && navigation.mainId !== selected.mainId)) return
+      view.set({ ...state, workerMembers: workers, roleNavigation: navigation ?? null })
     } catch (error) { if (request === memberRequest) clearRevokedRead(error) }
     finally { if (request === memberRequest) nextMemberPoll = Date.now() + 5000 }
   }
@@ -221,139 +298,165 @@ export function applyProduct(ctx) {
   function refreshBoard(binding) {
     if (boardFlight) return boardFlight
     const epoch = conversationEpoch
+    const position = boardPosition
     const conversationId = view.getSnapshot().conversationId ?? 'main'
-    boardFlight = (async () => {
-      try {
-        const items = new Map()
-        const visited = new Set()
-        let after
-        do {
-          if (stopped || epoch !== conversationEpoch) return
-          const page = await productCall('work-board', { instanceId: binding.instanceId,
-            conversationId, ...(after ? { after } : {}) })
-          for (const item of page.items) items.set(item.id, item)
-          after = page.cursor
-          if (after && visited.has(after)) throw new Error(t('Could not refresh Work.'))
-          if (after) visited.add(after)
-        } while (after)
-        if (!stopped && epoch === conversationEpoch) view.set(state => ({ ...state, boardItems: [...items.values()], boardError: '' }))
-      } catch (error) {
-        if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) view.set(state => ({ ...state, boardError: error.message }))
-      } finally {
-        if (epoch === conversationEpoch) {
-          boardFlight = undefined
-          nextBoardPoll = Date.now() + 5000
-        }
+    boardFlight = position.refresh({ instanceId: binding.instanceId, conversationId, call: productCall, revoke: clearRevokedRead,
+      publish(items, error) {
+        if (stopped || epoch !== conversationEpoch || position !== boardPosition) return
+        view.set(state => ({ ...state, boardItems: items, boardError: error }))
+      },
+    }).finally(() => {
+      if (epoch === conversationEpoch) {
+        boardFlight = undefined
+        nextBoardPoll = Date.now() + 5000
       }
-    })()
+    })
     return boardFlight
   }
 
-  function BoardSurface({ dock = false, readOnly = false }) {
+  function BoardSurface() {
     const state = useView()
     const instanceId = state.binding?.instanceId
     useEffect(() => {
-      if (dock || !instanceId) return
-      view.set(current => ({ ...current, route: 'work' }))
-      void refreshBoard({ instanceId })
-      return () => view.set(current => current.route === 'work' ? { ...current, route: 'main' } : current)
-    }, [dock, instanceId])
+      if (instanceId && state.conversationId) void refreshBoard({ instanceId })
+    }, [instanceId, state.conversationId])
+    if (emptyNavigation(state)) return h(EmptyConversations)
     const allowed = !state.connection?.connected || state.connection.capabilities.includes('command')
     const execute = state.binding && allowed ? async (endpoint, input) => {
       const result = await productCall(endpoint, { ...input, instanceId: state.binding.instanceId })
-      if (dock) await refreshMembers(state.binding)
-      else {
-        if (boardFlight) await boardFlight
+      if (boardFlight) await boardFlight
+      if (view.getSnapshot().binding?.instanceId === instanceId && view.getSnapshot().conversationId === state.conversationId) {
         await Promise.all([refreshMain(state.binding), refreshBoard(state.binding), refreshMembers(state.binding)])
       }
       return result
     } : undefined
-    const workers = new Map(state.workerMembers.map(worker => [worker.sessionId, worker]))
-    const questions = dock ? state.works.map(work => ({ goal: work.brief.goal, ticketId: work.control?.ticketId, question: work.control })) : state.boardItems ?? []
-    for (const { goal, ticketId, question } of questions) {
-      const attention = question?.attention
-      if (attention?.status === 'waiting' && attention.sessionId && !workers.get(attention.sessionId)?.item?.stop) {
-        workers.set(attention.sessionId, { sessionId: attention.sessionId, state: 'waiting', item: { goal, ticketId } })
-      }
-    }
-    const cards = projectRoleCards({ observations: state.roleObservations, works: state.works, workerMembers: state.workerMembers })
-    const workerCards = [...cards.active, ...cards.history].filter(card => card.role === 'worker')
-    const membersByTicket = new Map()
-    for (const member of workers.values()) {
-      const ticketId = member.item?.ticketId ?? workerCards.find(card => card.observation?.sessionId === member.sessionId)?.ticketId
-      if (ticketId) membersByTicket.set(ticketId, { ...member, item: { ...member.item, ticketId } })
-      else membersByTicket.set(member.sessionId, member)
-    }
-    for (const card of workerCards) {
-      const member = membersByTicket.get(card.ticketId)
-      if (member) {
-        membersByTicket.set(card.ticketId, { ...member, state: card.status, item: { ...member.item, goal: card.title,
-          stop: card.status === 'running' ? member.item.stop : undefined } })
-      } else if (cards.active.includes(card) || card.id === state.roleTarget?.id) {
-        membersByTicket.set(card.ticketId, { sessionId: card.id, state: card.status, item: { ticketId: card.ticketId, goal: card.title } })
-      }
-    }
-    const members = h(WorkMemberDock, { workers: [...membersByTicket.values()], mainHealth: state.health,
-      selectedId: state.roleTarget?.id ?? (state.route === 'main' ? 'main' : null),
-      onOpen: (role, item, sessionId) => {
-        if (role === 'main') shellActions.openMain()
-        else if (role === 'router') openRouterOverview()
-        else shellActions.openRoleCard(workerCards.find(card => item?.ticketId ? card.ticketId === item.ticketId : card.observation?.sessionId === sessionId)
-          ?? { id: `worker:${item?.ticketId ?? sessionId}`, role, ticketId: item?.ticketId, sessionId, title: item?.goal })
-      },
-      routing: state.works.some(work => work.receipt?.status === 'routing'), activeTurn: state.activeTurn,
-      execute: dock && !readOnly ? execute : undefined })
-    if (dock) return members
-    return h(WorkBoard, { items: state.boardItems, error: state.boardError, execute, members, renderQuestion: item => item.question
-      && h(MainWorkCard, { key: `${item.question.attention.id}:${item.question.attention.version}`, questionOnly: true,
-        work: { brief: { goal: item.goal }, control: item.question }, onQuestionSettled: async () => {
-          if (boardFlight) await boardFlight
-          await Promise.all([refreshBoard(state.binding), refreshMembers(state.binding)])
-        } }) })
+    return h(WorkBoard, { key: conversationEpoch, position: boardPosition, items: state.boardItems, error: state.boardError,
+      details: workDetails, instanceId, scopeKey: workScope(state), call: productCall, onOpenRole: openWorkRole,
+      historyEnabled: true, onHistoryChange: locked => { if (locked) workDetails.close(false) },
+      onRevoked: clearRevokedRead, onOpenWork: workDetails.open,
+      execute, onOpenMain: shellActions.openMain, onRetry: () => refreshBoard(state.binding),
+      renderDetails: item => h(WorkDetailButton, { details: workDetails, item: { ...item, workItemId: item.id } }),
+      renderQuestion: item => renderWorkQuestion(state, item.question, item.goal, true, item.conversationId) })
+  }
+
+  function renderWorkQuestion(state, control, goal, expanded = true, conversationId = state.conversationId) {
+    if (!state.binding || !control?.attention) return null
+    const epoch = conversationEpoch
+    return h(MainQuestion, { key: JSON.stringify([epoch, control.workItemId, control.ticketId, questionVersion(control)]),
+      state: { ...state, conversationId }, control, goal, expanded, edits: questionEdits, call: productCall, redact: redactObservationText,
+      onFailure: error => !stopped && epoch === conversationEpoch && clearRevokedRead(error),
+      onSettled: async () => {
+        if (stopped || epoch !== conversationEpoch) return
+        const history = refreshMain(state.binding)
+        if (boardFlight) await boardFlight
+        if (stopped || epoch !== conversationEpoch || !view.getSnapshot().boardItems) return history
+        await Promise.all([history, refreshBoard(state.binding), refreshMembers(state.binding)])
+      } })
+  }
+
+  function MainQuestions({ state }) {
+    const works = state.works.filter(work => work.control?.attention)
+    if (!works.length) return null
+    const first = works.find(work => work.control.attention.status === 'waiting' && work.control.permissions?.canAnswer)
+      ?? works.find(work => work.control.attention.status === 'waiting')
+    return h('section', { className: 'bt-main-questions', 'aria-label': t('Work questions') },
+      works.map(work => renderWorkQuestion(state, work.control, work.brief.goal, work === first)))
+  }
+
+  function inputFor(binding, conversationId, page) {
+    const { connection } = view.getSnapshot()
+    const key = mainInputKey(connection, binding.instanceId, conversationId, page)
+    const previous = inputs.get(conversationId)
+    if (previous?.key === key) return previous
+    previous?.dispose()
+    if (connection?.connected && !connection.capabilities.includes('command')) clearInputRecovery(connection, binding.instanceId)
+    const input = createMainInput({ key, instanceId: binding.instanceId, conversationId, call: productCall,
+      onRevoked: clearRevokedRead,
+      onAccepted() {
+        if (stopped || inputs.get(conversationId) !== input || view.getSnapshot().binding?.instanceId !== binding.instanceId) return
+        acceptMainLocation(input)
+        const current = view.getSnapshot()
+        if (current.mainInput === input && current.surface === 'product') void refreshMain(current.binding)
+      } })
+    inputs.set(conversationId, input)
+    return input
   }
 
   const refreshMain = async binding => {
     const epoch = conversationEpoch
+    const request = ++historyRequest
+    const current = view.getSnapshot()
+    const conversationId = current.conversationId ?? 'main'
+    const isCurrent = () => !stopped && epoch === conversationEpoch && request > appliedHistory
+      && (view.getSnapshot().conversationId ?? 'main') === conversationId
     try {
-      const conversationId = view.getSnapshot().conversationId ?? 'main'
-      const page = await productCall('history', { instanceId: binding.instanceId, conversationId, limit: 100 })
-      if (!stopped && epoch === conversationEpoch && (view.getSnapshot().conversationId ?? 'main') === conversationId) {
+      const query = { instanceId: binding.instanceId, conversationId, limit: 100 }
+      const read = before => productCall('history', { ...query, ...(before ? { before } : {}) })
+      const latest = await read()
+      if (!isCurrent() || latest.conversationId !== undefined && latest.conversationId !== conversationId
+        || latest.instanceId !== undefined && latest.instanceId !== binding.instanceId) return
+      const selected = view.getSnapshot().conversations.find(item => item.conversationId === conversationId)
+      if (selected?.mainId && latest.mainId && latest.mainId !== selected.mainId) return
+      if (latest.conversation && (latest.conversation.conversationId !== conversationId
+        || selected?.mainId && latest.conversation.mainId !== selected.mainId)) return
+      const previous = view.getSnapshot()
+      if (previous.messages.length && latest.generation < previous.binding?.generation) return
+      const mainInput = inputFor(binding, conversationId, latest)
+      const page = await refreshInputWindow(latest, previous.mainInput === mainInput ? previous.messages : [],
+        before => isCurrent() ? read(before) : null, mainInput.getSnapshot().receipts)
+      if (isCurrent()) {
+        appliedHistory = request
         view.set(state => {
-          const messages = mergeMessages(state.messages, page.messages)
+          const replaced = state.mainInput && state.mainInput !== mainInput
+          const messages = mergeMessages(replaced ? [] : state.messages, page.messages)
+          const first = page.messages[0]?.sequence
           const lastReply = messages.findLast(message => message.role === 'main')
-          const reading = state.surface === 'product' && state.route === 'main' && document.hasFocus() && document.visibilityState !== 'hidden'
-          const nextBinding = page.mainSessionId ? { ...binding, mainSessionId: page.mainSessionId, generation: page.generation,
+          const reading = state.surface === 'product' && !state.settingsOpen && state.route === 'main' && document.hasFocus() && document.visibilityState !== 'hidden'
+          const nextBinding = page.mainSessionId ? { ...binding, conversationId, mainId: page.mainId ?? selected?.mainId ?? binding.mainId,
+            routerSessionId: page.routerSessionId ?? binding.routerSessionId, mainSessionId: page.mainSessionId, generation: page.generation,
             mainSessionMode: page.mainSessionMode ?? binding.mainSessionMode } : binding
-          return { ...state, binding: nextBinding, messages, readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
-            works: page.works ?? state.works,
+          return { ...state, binding: nextBinding, mainInput, messages, conversations: updateConversation(state.conversations, page.conversation),
+            journalPosition: page.journalPosition ?? state.journalPosition,
+            readReplyId: reading ? lastReply?.id ?? null : state.readReplyId,
+            works: mergeWorkHistory(replaced ? [] : state.works, page.works, { retainedMessages: state.messages.filter(message => message.sequence < first) }),
             activeTurn: page.activeTurn ?? null,
             health: page.health ?? state.health,
             sources: page.sources ?? state.sources,
             preparations: page.preparations ?? state.preparations,
-            messageBefore: state.messagesComplete ? null : state.messageBefore ?? page.cursor ?? null,
-            messagesComplete: state.messagesComplete || page.cursor === undefined, error: null }
+            messageBefore: replaced ? page.cursor ?? null : state.messagesComplete ? null : state.messageBefore ?? page.cursor ?? null,
+            messagesComplete: !replaced && state.messagesComplete || page.cursor === undefined,
+            messagesLoading: !replaced && state.messagesLoading, error: null }
         })
+        monitor.connected()
+        void mainInput.reconcile(view.getSnapshot().messages)
         nextMainPoll = Date.now() + (mainBusy(view.getSnapshot()) ? 750 : 1500)
       }
     } catch (error) {
-      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) {
-        view.set(state => ({ ...state, error: error.message }))
+      if (isCurrent() && !clearRevokedRead(error)) {
+        monitor.lost(connectionFailure(error))
+        view.set(state => ({ ...state, error: mainInputError(error) }))
         nextMainPoll = Date.now() + 1500
       }
     }
   }
 
+  let directoryRequest = 0
   const loadDirectories = async binding => {
+    const request = ++directoryRequest
+    const epoch = conversationEpoch
+    const current = () => !stopped && request === directoryRequest && epoch === conversationEpoch
+      && view.getSnapshot().binding?.instanceId === binding.instanceId && !view.getSnapshot().connection?.connected
     try {
       const [options, execution] = await Promise.all([
         productCall('directory-options', { instanceId: binding.instanceId }),
         productCall('execution-options', { instanceId: binding.instanceId }),
       ])
-      options.execution = execution
-      if (!stopped) view.set(state => ({ ...state, directoryOptions: options }))
-      return options
+      if (!current()) throw new Error('Main is unavailable.')
+      const directoryOptions = { ...options, execution }
+      view.set(state => ({ ...state, directoryOptions, directoryError: null }))
+      return directoryOptions
     } catch (error) {
-      if (!stopped) view.set(state => ({ ...state, directoryError: error.message }))
+      if (current() && !clearRevokedRead(error)) view.set(state => ({ ...state, directoryError: error.message }))
       throw error
     }
   }
@@ -368,23 +471,16 @@ export function applyProduct(ctx) {
     instanceId: binding.instanceId, commandId: crypto.randomUUID(), path,
   })
 
-  const effectiveTarget = state => {
-    const target = state.directoryOptions?.execution?.policy?.defaultTarget
-    const configured = target === 'remote-only' || target === 'auto' ? target : 'local-only'
-    if (state.executionTarget) return state.executionTarget
-    return !state.directoryOptions?.default && !state.connection?.connected ? 'auto' : configured
-  }
-  const mainBusy = state => state.mainSending || Boolean(state.activeTurn)
+  const mainBusy = state => state.mainInput?.getSnapshot().sending || Boolean(state.activeTurn || state.health?.queuedInputs)
     || state.messages.some(message => ['queued', 'running', 'stopping'].includes(message.status))
-  const pendingQuestion = state => state.works.find(work => work.control?.assignment && work.control.permissions?.canAnswer
-    && work.control.attention?.status === 'waiting')
   const nativeStatus = ctx.uiSession?.sessionStatus
   const nativeQuestion = state => nativeStatus?.getSnapshot().get(state.binding?.mainSessionId)?.pendingInteraction
   const mainVoice = createMainVoice({ speechRemote: () => ctx.get('remote.speech'), readMain: () => {
     const state = view.getSnapshot()
-    return { messages: state.messages, question: nativeQuestion(state) || pendingQuestion(state),
-      active: state.surface === 'product' && state.route === 'main' && (!state.connection?.connected || state.connection.capabilities.includes('command')),
-      busy: mainBusy(state) || state.directoryBusy || state.mainUploading }
+    const input = state.mainInput?.getSnapshot()
+    return { input: state.mainInput, messages: state.messages, question: nativeQuestion(state),
+      active: state.surface === 'product' && !state.settingsOpen && state.route === 'main' && (!state.connection?.connected || state.connection.capabilities.includes('command')),
+      busy: mainBusy(state) || state.directoryBusy || input?.directoryBusy || input?.uploading || Boolean(input?.pending) }
   } })
   ctx.effect(() => {
     const stopView = view.subscribe(mainVoice.sync)
@@ -400,48 +496,38 @@ export function applyProduct(ctx) {
     }
   }, 'superagent: Main voice lifecycle')
   const directoryError = error => view.set(current => ({ ...current, directoryError: error ? t(error.message) : null }))
-  const changeWorkDirectory = async pick => {
-    const state = view.getSnapshot()
-    if (!state.binding || state.connection?.connected || state.workspaceTarget || effectiveTarget(state) !== 'local-only'
-      || state.directoryBusy || state.mainUploading || mainBusy(state)) return
-    view.set(current => ({ ...current, directoryBusy: true, directoryError: null }))
-    try {
-      const path = await pick(state.binding)
-      if (path === null || path === undefined || path === state.directoryOverride?.root) return
-      if (view.getSnapshot().mainAttachments.length) throw new Error('Remove attached files before changing directories.')
-      const selected = path && path !== state.directoryOptions?.default?.root ? await registerDirectory(state.binding, path) : null
-      await loadDirectories(state.binding)
-      view.set(current => current.workspaceTarget ? current : { ...current, directoryOverride: selected })
-    } catch (error) { directoryError(error) }
-    finally { view.set(current => ({ ...current, directoryBusy: false })) }
-  }
-
-  function MainWorkDirectory({ sidebar = false, wide = true }) {
+  function MainWorkDirectory({ wide }) {
     const state = useView()
-    if (!state.binding || !state.directoryOptions || state.workspaceTarget || state.connection?.connected || effectiveTarget(state) !== 'local-only') return null
-    const actions = directoryActions(state.binding)
-    const fallback = workDirectoryRoot(state.directoryOptions.default)
-    return h('div', { className: sidebar ? 'bt-sidebar-directory' : 'bt-main-directory' },
-      sidebar ? null : h('span', { className: 'bt-main-label' }, t('Work directory')),
-      h(FolderMenu, { oneTime: true, value: state.directoryOverride?.root, defaultPath: fallback,
-        label: t('Work directory'), fallbackLabel: t(fallback ? 'Instance default' : 'No directory selected'),
-        actions, onNativePick: () => changeWorkDirectory(() => actions.folderPick()),
-        onPick: path => changeWorkDirectory(() => path), compact: sidebar && !wide,
-        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen,
-        disabled: mainBusy(state) || state.directoryBusy || state.mainUploading }),
-      state.directoryError ? h('p', { className: 'bt-main-error', role: 'alert' }, state.directoryError) : null)
+    const input = state.mainInput
+    const compose = useMainInput(input ?? idleMainInput)
+    return h(MainLocationDirectory, { state, input, compose, call: productCall, loadDirectories, wide })
   }
 
-  const loadEarlierMessages = async binding => {
+  let earlierFlight
+  const loadEarlierMessages = binding => {
     const current = view.getSnapshot()
+    if (current.messagesLoading) return earlierFlight
+    if (!current.messageBefore) return
+    earlierFlight = readEarlierMessages(binding, current)
+    return earlierFlight
+  }
+  const readEarlierMessages = async (binding, current) => {
     const epoch = conversationEpoch
-    if (!current.messageBefore || current.messagesLoading) return
     try {
       view.set(state => ({ ...state, messagesLoading: true }))
       const page = await productCall('history', { instanceId: binding.instanceId, conversationId: current.conversationId ?? 'main', before: current.messageBefore, limit: 100 })
-      if (stopped || epoch !== conversationEpoch) return
+      if (stopped || epoch !== conversationEpoch || current.mainInput !== view.getSnapshot().mainInput) return
+      const conversationId = current.conversationId ?? 'main'
+      if (page.instanceId !== undefined && page.instanceId !== binding.instanceId
+        || page.conversationId !== undefined && page.conversationId !== conversationId
+        || mainInputKey(current.connection, binding.instanceId, conversationId, page) !== current.mainInput?.key
+        || page.cursor !== undefined && (!Number.isSafeInteger(page.cursor) || page.cursor < 1 || page.cursor >= current.messageBefore)) {
+        view.set(state => ({ ...state, messagesLoading: false }))
+        return
+      }
       view.set(state => {
-        return { ...state, messages: mergeMessages(state.messages, page.messages),
+        return { ...state, messages: mergeMessages(page.messages, state.messages),
+          works: mergeWorkHistory(state.works, page.works, { earlier: true }),
           messageBefore: page.cursor ?? null, messagesComplete: page.cursor === undefined, messagesLoading: false }
       })
     } catch (error) {
@@ -450,6 +536,7 @@ export function applyProduct(ctx) {
   }
 
   const loadMainEvidence = async (binding, work, { append = false } = {}) => {
+    const epoch = conversationEpoch
     const current = view.getSnapshot().mainEvidence
     const same = current?.workItemId === work.brief.workItemId
     if (append && (!same || !current.pagination?.truncated || !current.pagination?.cursor)) return
@@ -457,8 +544,9 @@ export function applyProduct(ctx) {
       view.set(state => ({ ...state, mainEvidenceWorkItemId: work.brief.workItemId,
         mainEvidenceLoading: true, mainEvidenceError: null, mainEvidence: same ? state.mainEvidence : null }))
       const page = await productCall('evidence', { instanceId: binding.instanceId, workItemId: work.brief.workItemId,
+        conversationId: view.getSnapshot().conversationId ?? 'main',
         ref: { kind: 'trigger' }, maxBytes: 4096, ...(append && same ? { after: current.pagination.cursor } : {}) })
-      if (stopped) return
+      if (stopped || epoch !== conversationEpoch) return
       view.set(state => state.mainEvidenceWorkItemId !== work.brief.workItemId ? state : ({ ...state,
         mainEvidence: { ...page, workItemId: work.brief.workItemId, goal: work.brief.goal,
           text: append && state.mainEvidence?.workItemId === work.brief.workItemId
@@ -466,7 +554,7 @@ export function applyProduct(ctx) {
         mainEvidenceLoading: false, mainEvidenceError: null,
       }))
     } catch (error) {
-      if (!stopped) view.set(state => state.mainEvidenceWorkItemId !== work.brief.workItemId ? state
+      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) view.set(state => state.mainEvidenceWorkItemId !== work.brief.workItemId ? state
         : { ...state, mainEvidenceLoading: false, mainEvidenceError: error.message })
     }
   }
@@ -519,7 +607,7 @@ export function applyProduct(ctx) {
       if (reset) view.set(state => ({ ...state, observationLoading: true, observationError: null }))
       const generation = current.observationGeneration ?? item.generation ?? null
       const detail = await productCall('observe-read', { instanceId: binding.instanceId,
-        conversationId: current.conversationId ?? 'main', observationId: item.id,
+        conversationId: item.conversationId ?? current.conversationId ?? 'main', observationId: item.id,
         ...(generation ? { generation } : {}), limit: 50, ...(after === undefined ? {} : { after }) })
       if (stopped || request !== observationRequest || view.getSnapshot().selectedObservation?.id !== item.id
         || (view.getSnapshot().observationGeneration ?? null) !== generation) return
@@ -550,7 +638,7 @@ export function applyProduct(ctx) {
     try {
       view.set(state => ({ ...state, observationDetailLoading: true, observationDetailError: null }))
       const page = await productCall('observe-detail', { instanceId: binding.instanceId,
-        conversationId: current.conversationId ?? 'main', observationId: item.id,
+        conversationId: item.conversationId ?? current.conversationId ?? 'main', observationId: item.id,
         detailId, limit: 8192, ...(generation ? { generation } : {}),
         ...(append && same ? { offset: current.observationDetail.next } : {}) })
       if (stopped || request !== observationDetailRequest || view.getSnapshot().selectedObservation?.id !== item.id
@@ -603,16 +691,72 @@ export function applyProduct(ctx) {
     await productCall('provider-key', { instanceId: state.binding.instanceId, provider, value })
   }
 
+  async function changeConnection(connection, forgetInputs = false) {
+    if (stopped) return
+    const previous = view.getSnapshot()
+    const connectionGeneration = setProductConnection(connection)
+    questionEdits.clear(previous)
+    releaseInputs(forgetInputs)
+    search.reset()
+    mainVoice.close()
+    modelSettingsRequest++
+    directoryRequest++
+    conversationRequest++
+    view.set(state => ({ ...state, ...resetConversation(), route: previous.route, connection, connectionGeneration,
+      connectOpen: false, signInOpen: false, binding: null, archiveUndo: null, conversations: [], organization: null,
+      conversationScope: null, conversationId: null, conversationCursor: null, conversationsLoaded: false,
+      directoryOptions: null, directoryBusy: false, directoryError: null, modelsNeedSetup: null, mainModelSetup: null,
+      modelSettingsError: false, nativeModelsOpen: false, settingsFromModelGuide: false, error: null,
+      settingsVisit: state.settingsVisit + 1 }))
+    await refresh()
+  }
+
+  async function landOnStartup(epoch) {
+    const state = view.getSnapshot()
+    const conversationId = state.conversationId
+    if (navigationId || !conversationId || state.surface !== 'product' || state.settingsOpen) return
+    const instanceId = state.binding.instanceId
+    try {
+      const summary = await productCall('collaboration-summary', { instanceId, conversationId, scope: 'all' })
+      const latest = view.getSnapshot()
+      if (stopped || epoch !== conversationEpoch || navigationId || latest.settingsOpen || latest.connectOpen
+        || latest.surface !== 'product' || latest.route !== 'main' || latest.conversationId !== conversationId
+        || summary?.instanceId !== instanceId || summary.conversationId !== conversationId || summary.scope !== 'all') return
+      const input = latest.mainInput?.getSnapshot()
+      if (input?.draft.text || input?.attachments.length || input?.pending || input?.uploading || input?.sending
+        || mainVoice.getSnapshot().phase !== 'off') return
+      const landing = collaborationLanding({ reason: 'cold', summary })
+      if (landing.route === 'collaboration') navigate({ route: 'collaboration', collaborationSummary: summary })
+      else if (landing.conversationId && landing.conversationId !== conversationId
+        && !localStorage.getItem(selectionKey(instanceId, state.conversationScope))
+        && latest.conversations.some(item => item.conversationId === landing.conversationId)) selectConversation(landing.conversationId)
+    } catch (error) {
+      // Older Hosts keep their last accessible Main as the landing page.
+      if (!stopped && epoch === conversationEpoch) clearRevokedRead(error)
+    }
+  }
+
   const refresh = async ({ poll = false } = {}) => {
     const epoch = conversationEpoch
     let checkingAccess = false
+    let checkingBridge = false
     try {
       const bridge = clientBridge()
+      checkingBridge = Boolean(bridge)
       const connection = bridge ? await bridge.status() : { connected: false }
+      checkingBridge = false
+      if (stopped || epoch !== conversationEpoch) return
       const previous = view.getSnapshot().connection
-      if (previous && (previous.connected !== connection.connected
-        || previous.connected && (previous.address !== connection.address || previous.instanceId !== connection.instanceId
-          || previous.client.id !== connection.client.id))) { location.reload(); return }
+      if (previous && runtimeConnectionKey(previous) !== runtimeConnectionKey(connection)) {
+        return changeConnection(connection)
+      }
+      if (connection.connected && previous?.connected) {
+        const granted = connection.capabilities ?? []
+        const before = previous.capabilities ?? []
+        if (before.length !== granted.length || before.some(capability => !granted.includes(capability))) {
+          return changeConnection(connection, !granted.includes('command'))
+        }
+      }
       if (!stopped) view.set(state => ({ ...state, connection }))
       if (connection.connected) {
         checkingAccess = true
@@ -623,22 +767,37 @@ export function applyProduct(ctx) {
       const current = view.getSnapshot()
       const binding = current.binding ?? await productCall('open')
       if (!current.conversationsLoaded) {
+        const request = ++conversationRequest
         try {
-          const result = await productCall('main-conversations', { instanceId: binding.instanceId })
-          const saved = localStorage.getItem(`ds-superagent-main-conversation:${binding.instanceId}`)
-          const conversationId = result.items.some(item => item.conversationId === saved) ? saved : 'main'
-          if (!stopped && epoch === conversationEpoch) view.set(state => ({ ...state, conversations: result.items, conversationId, conversationsLoaded: true }))
+          const result = await readConversationList(binding.instanceId, current,
+            () => !stopped && epoch === conversationEpoch && request === conversationRequest)
+          if (!result || stopped || epoch !== conversationEpoch || request !== conversationRequest) return
+          if (current.conversationId && (current.conversationId !== result.conversationId || current.conversationScope !== result.conversationScope)) {
+            view.set(state => ({ ...state, ...resetConversation(), ...result }))
+            void refresh()
+            return
+          }
+          view.set(state => ({ ...state, binding: state.binding ?? binding, ...result }))
         } catch (error) {
-          if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return
-          view.set(state => ({ ...state, conversations: [{ conversationId: 'main', title: 'Main conversation' }],
-            conversationId: state.conversationId ?? 'main', conversationsLoaded: true }))
+          if (stopped || epoch !== conversationEpoch || request !== conversationRequest || clearRevokedRead(error)) return
+          if (binding.conversationId || current.organization) throw error
+          view.set(state => ({ ...state, binding, conversations: [{ conversationId: 'main' }],
+            conversationId: 'main', conversationsLoaded: error.code === 'UNAVAILABLE' }))
         }
       }
       if (stopped || epoch !== conversationEpoch) return
       const now = Date.now()
+      if (current.conversationsLoaded) organizer.poll()
+      if (emptyNavigation(view.getSnapshot())) return
+      if (coldStart) {
+        coldStart = false
+        void landOnStartup(epoch)
+      }
+      workDetails.poll()
+      monitor.poll()
       if (!poll || now >= nextMemberPoll) void refreshMembers(binding)
       if ((current.route === 'work' || current.settingsOpen) && !boardFlight && (!poll || now >= nextBoardPoll)) void refreshBoard(binding)
-      if (!poll || now >= nextMainPoll || mainBusy(current)) {
+      if (!poll || now >= nextMainPoll || mainBusy(current) || current.mainInput?.getSnapshot().pending || mainVoice.getSnapshot().phase !== 'off') {
         await refreshMain(binding)
       }
       if (stopped || epoch !== conversationEpoch) return
@@ -646,7 +805,7 @@ export function applyProduct(ctx) {
       if (!connection.connected && !view.getSnapshot().directoryOptions) await loadDirectories(binding)
       else if (connection.connected && !view.getSnapshot().directoryOptions?.execution) {
         const execution = await productCall('execution-options', { instanceId: binding.instanceId })
-        if (!stopped) view.set(state => ({ ...state, directoryOptions: { directories: [], ...state.directoryOptions, execution } }))
+        if (!stopped && epoch === conversationEpoch) view.set(state => ({ ...state, directoryOptions: { directories: [], execution } }))
       }
       if (stopped || epoch !== conversationEpoch) return
       if (!poll || now >= nextObservationPoll) {
@@ -662,9 +821,11 @@ export function applyProduct(ctx) {
       if (selected && (!poll || current.route === 'observe' || current.route === 'router')) await loadObservation(binding, selected)
     } catch (error) {
       if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return
+      const failure = checkingBridge ? 'bridge' : connectionFailure(error)
+      if (failure) { monitor.lost(failure); return }
       // Electron may drop a remote error's code. Hide the last snapshot until the Host confirms access again.
-      view.set(state => ({ ...state, ...(checkingAccess ? { ...resetConversation(), conversations: [], conversationsLoaded: false } : {}),
-        error: error.message }))
+      if (checkingAccess) navigate({ ...resetConversation(), conversations: [], organization: null, archiveUndo: null, conversationScope: null, conversationCursor: null, conversationsLoaded: false, error: mainInputError(error) })
+      else view.set(state => ({ ...state, error: mainInputError(error) }))
     }
   }
 
@@ -675,18 +836,26 @@ export function applyProduct(ctx) {
       if (state.surface === 'product' && document.visibilityState !== 'hidden') await refresh({ poll: true })
       if (stopped) return
       const current = view.getSnapshot()
+      clearTimeout(timer)
       timer = setTimeout(poll, document.visibilityState === 'hidden' || current.surface !== 'product' ? 2000 : 750)
     }
     const wake = () => {
       if (stopped || document.visibilityState === 'hidden' || view.getSnapshot().surface !== 'product') return
       clearTimeout(timer)
+      nextMainPoll = 0
       void poll()
     }
+    const loseConnection = () => monitor.lost('offline')
+    window.addEventListener('offline', loseConnection)
+    window.addEventListener('online', wake)
     document.addEventListener('visibilitychange', wake)
     void poll()
     return () => {
       stopped = true
+      releaseInputs(false)
       clearTimeout(timer)
+      window.removeEventListener('offline', loseConnection)
+      window.removeEventListener('online', wake)
       document.removeEventListener('visibilitychange', wake)
     }
   }, 'superagent: follow the shared Main')
@@ -695,9 +864,8 @@ export function applyProduct(ctx) {
     delivering: t('Follow-up delivery started'), ready: t('Direction completed'), waiting: t('Direction waiting'),
     'handed-back': t('Direction handed back'), stopped: t('Direction blocked by stop'),
     expired: t('Follow-up delivery expired') })[status] ?? status
-  const receiptCopy = status => ({ routing: t('Router is routing'), accepted: t('Accepted by Router'), rejected: t('Not accepted') })[status] ?? status
-  const mainHealthCopy = health => health?.state === 'running' ? t('Main running')
-    : health?.state === 'degraded' ? t('Main degraded') : t('Main ready')
+  const receiptCopy = status => ({ routing: t('Router is routing'), accepted: t('Accepted by Router'), rejected: t('Not accepted'),
+    missing: t('Work receipt unavailable.') })[status] ?? status
   const healthFailureDetail = health => [health?.errorMessage, health?.errorCode].filter(Boolean).join(' · ')
   const sourceStatusCopy = status => ({ pending: t('Waiting for Main'), presented: t('Reviewed by Main'),
     delegated: t('Delegated by Main'), discarded: t('Dismissed by Main') })[status] ?? status
@@ -795,14 +963,8 @@ export function applyProduct(ctx) {
     }
     return messages[blocker.code] ?? t('This handoff step is blocked.')
   }
-  function MainWorkHandoffPanel({ handoff, busy, canHandoff, onRun }) {
-    const [targetId, setTargetId] = useState('')
-    const targets = handoff.targets ?? []
+  function MainWorkHandoffPanel({ handoff, control, workBriefId }) {
     const copy = handoff.copy
-    const record = handoff.record
-    const selectedTarget = targets.find(target => target.id === targetId) ?? targets[0]
-    const active = ['requested', 'flushing', 'switching'].includes(handoff.status)
-    const completed = record?.state === 'completed'
     return h('section', {
       className: 'bt-main-work-handoff', 'aria-label': t('Execution Environment handoff') },
       h('h3', null, t('Execution Environment handoff')),
@@ -819,43 +981,27 @@ export function applyProduct(ctx) {
           + ` · ${copy.totalBytes} ${t('bytes')}`),
         h('ul', { 'aria-label': t('Prepared work-copy files') }, copy.files.map(file =>
           h('li', { key: file.path }, h('code', null, file.path), ` · ${t(file.state)} · ${file.bytes} ${t('bytes')}`)))) : null,
-      canHandoff ? h('div', { className: 'bt-main-work-handoff-actions' },
-        targets.length ? h('label', null, t('Handoff target'), h('select', {
-          className: 'bt-select', 'aria-label': t('Handoff target'), value: selectedTarget?.id ?? '',
-          disabled: busy, onChange: event => setTargetId(event.target.value),
-        }, targets.map(target => h('option', { key: target.id, value: target.id },
-          `${target.id} · ${target.kind === 'remote' ? t('Remote') : t('Local')}`
-            + `${target.deviceId ? ` · ${t('Device')}: ${target.deviceId}` : ''}`)))) : null,
-        h('button', { type: 'button', className: 'bt-soft', disabled: busy || !selectedTarget,
-          onClick: () => void onRun('work-handoff-prepare', selectedTarget.id) },
-        busy === 'work-handoff-prepare' ? t('Preparing handoff…') : t('Prepare handoff')),
-        copy && !active && !completed ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
-          onClick: () => void onRun('work-handoff-verify') },
-        busy === 'work-handoff-verify' ? t('Verifying handoff copy…') : t('Verify handoff copy')) : null,
-        copy?.status === 'verified' && !active && !completed ? h('button', {
-          type: 'button', className: 'bt-soft', disabled: busy,
-          onClick: () => void onRun('work-handoff', selectedTarget.id),
-        }, busy === 'work-handoff' ? t('Handing off…') : t('Hand off work')) : null,
-        !targets.length ? h('p', { className: 'bt-main-work-detail' },
-          t('No other Environment is available for handoff.')) : null) : null)
+      h('button', { type: 'button', className: 'bt-soft', 'data-open-work': control.workItemId,
+        onClick: event => workDetails.open(event.currentTarget, {
+          workItemId: control.workItemId, workBriefId, ticketId: control.ticketId,
+          directionVersion: control.ticketVersion, section: 'migration',
+        }) }, t('Execution Environment handoff')))
   }
-  function MainWorkCard({ work, onEvidence, questionOnly = false, questionInComposer = false, showEvidence = false, onQuestionSettled }) {
+  function MainWorkCard({ work, onEvidence, showEvidence = false }) {
     const state = useView()
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes('command')
     const [controlBusy, setControlBusy] = useState(null)
     const [controlError, setControlError] = useState(null)
     const [toolFactsBusy, setToolFactsBusy] = useState(false)
     const [toolFactsError, setToolFactsError] = useState(null)
-    const [attentionDraft, setAttentionDraft] = useState('')
     const control = work.control
     const [artifactBusy, setArtifactBusy] = useState(null)
     const [artifactError, setArtifactError] = useState(null)
-    const [viewError, setViewError] = useState(null)
     const downloadArtifact = async artifact => {
       if (!state.binding) return
       setArtifactBusy(artifact.path); setArtifactError(null)
       try {
-        const data = await readProductArtifact(productCall, state.binding.instanceId, work.brief.workItemId, artifact.path)
+        const data = await readProductArtifact(productCall, state.binding.instanceId, work.brief.workItemId, artifact.path, state.conversationId)
         offerDownload(data, artifact.path.split(/[\\/]/u).at(-1) || 'artifact')
       } catch (error) { setArtifactError(t(error.message)) }
       finally { setArtifactBusy(null) }
@@ -884,25 +1030,6 @@ export function applyProduct(ctx) {
         setControlBusy(null)
       }
     }
-    const runHandoff = async (endpoint, targetEnvironmentId) => {
-      if (!state.binding || !control || !assignment || controlBusy) return
-      if (endpoint !== 'work-handoff-verify' && !targetEnvironmentId) return
-      setControlBusy(endpoint)
-      setControlError(null)
-      const payload = { instanceId: state.binding.instanceId, commandId: crypto.randomUUID(),
-        workItemId: control.workItemId, ticketId: control.ticketId, expectedGeneration: assignment.generation,
-        ...(endpoint === 'work-handoff-verify' ? {} : { targetEnvironmentId }),
-        ...(endpoint === 'work-handoff' ? { reason: t('Hand off from the Main work card.') } : {}) }
-      try {
-        await productCall(endpoint, payload)
-        await refreshMain(state.binding)
-      } catch (error) {
-        setControlError(error.message)
-        await refreshMain(state.binding)
-      } finally {
-        setControlBusy(null)
-      }
-    }
     const stop = control?.stop
     const openToolFacts = async () => {
       if (!state.binding || !work.receipt.ticketId || toolFactsBusy) return
@@ -918,73 +1045,8 @@ export function applyProduct(ctx) {
       } catch (error) { if (epoch === conversationEpoch && !clearRevokedRead(error)) setToolFactsError(error.message) }
       finally { setToolFactsBusy(false) }
     }
-    const attention = control?.attention
-    const canAnswer = attention?.status === 'waiting' && canCommand && control.permissions.canAnswer && assignment
-    const answer = async text => {
-      if (!state.binding || !canAnswer || controlBusy || !text) return
-      setControlBusy('work-answer')
-      setControlError(null)
-      try {
-        await productCall('work-answer', { instanceId: state.binding.instanceId, commandId: crypto.randomUUID(),
-          workItemId: control.workItemId, ticketId: control.ticketId, expectedGeneration: assignment.generation,
-          attentionId: attention.id, attentionVersion: attention.version, text })
-        setAttentionDraft('')
-        await refreshMain(state.binding)
-      } catch (error) {
-        setControlError(error.message)
-        await refreshMain(state.binding)
-      } finally {
-        await onQuestionSettled?.()
-        setControlBusy(null)
-      }
-    }
-    const answerView = async (action, values) => {
-      if (!state.binding || !control || !assignment || !attention?.view) return
-      setControlBusy('work-answer-view')
-      setViewError(null)
-      try {
-        await productCall('work-answer-view', { instanceId: state.binding.instanceId, commandId: crypto.randomUUID(),
-          workItemId: control.workItemId, ticketId: control.ticketId, expectedGeneration: assignment.generation,
-          attentionId: attention.id, attentionVersion: attention.version, action, values })
-        await refreshMain(state.binding)
-      } catch (error) {
-        setViewError(error.message)
-        await refreshMain(state.binding)
-      } finally {
-        await onQuestionSettled?.()
-        setControlBusy(null)
-      }
-    }
-    const questionView = attention ? h('div', { className: 'bt-main-work-attention' },
-      h('p', { className: 'bt-main-work-id' }, `${t(attention.view ? 'View version' : 'Question version')} ${attention.version} · ${attention.status}`),
-      attention.view ? h(ProductWorkView, { title: attention.view.title, view: attention.view.view,
-        answer: attention.answerView ?? null, busy: controlBusy === 'work-answer-view',
-        ...(canAnswer && !questionInComposer ? { onSubmit: answerView } : {}) }) : h('p', null, attention.question),
-      !attention.view && canAnswer && !questionInComposer ? h('form', { className: 'bt-main-work-answer', onSubmit: event => {
-        event.preventDefault(); void answer(attentionDraft.trim())
-      } },
-        attention.options.length ? h('div', { className: 'bt-main-work-options' }, attention.options.map(option =>
-          h('button', { key: option, type: 'button', className: 'bt-soft', onClick: () => setAttentionDraft(option) }, option))) : null,
-        h('label', { htmlFor: `work-answer-${attention.id}` }, t('Answer this work question')),
-        h('textarea', { id: `work-answer-${attention.id}`, value: attentionDraft, maxLength: 65536, rows: 2,
-          placeholder: t('Type an answer…'), onChange: event => setAttentionDraft(event.currentTarget.value) }),
-        h('button', { type: 'submit', className: 'bt-soft', disabled: Boolean(controlBusy) || !attentionDraft.trim() },
-          controlBusy === 'work-answer' ? t('Sending answer…') : t('Send answer')))
-        : attention.status === 'answered' ? h('p', { className: 'bt-main-work-detail' },
-          `${t('Answered by')} ${attention.answeredBy ?? control.permissions.actorId}${attention.answerText ? `: ${attention.answerText}` : ''}`)
-          : attention.status === 'waiting' && attention.view ? h('p', { className: 'bt-main-work-detail' }, t('Answer this view to continue the same work.'))
-            : attention.status !== 'waiting' ? h('p', { className: 'bt-main-work-detail' }, t('This question is no longer active.')) : null) : null
-    if (questionOnly) return canAnswer && !attention.view
-      ? h(MainQuestion, { attention, goal: work.brief.goal, draft: attentionDraft, onDraft: setAttentionDraft, onSubmit: answer,
-        busy: Boolean(controlBusy), error: controlError })
-      : h('section', { className: 'bt-main-composer', 'data-main-question': '', 'aria-label': t('Question') }, questionView,
-        viewError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewError) : null)
-    return h('article', { className: 'bt-main-work', 'aria-label': t('Work item: {goal}', { goal: work.brief.goal }),
-      'data-ticket-id': control?.ticketId ?? work.receipt.ticketId, 'data-work-brief-id': work.brief.id, tabIndex: -1 },
-      h('div', { className: 'bt-main-work-head' }, h('div', { className: 'bt-main-work-title' },
-        h('span', { className: 'bt-main-work-source' }, t('System work fact')), h('strong', null, work.brief.goal)),
-        h('span', { className: 'bt-main-work-status', role: 'status' }, statusCopy(work.status))),
-      h('p', { className: 'bt-main-work-id' }, `${t('Work brief')} ${work.brief.id}`),
+    return h(Fragment, null,
+      h('details', { className: 'bt-main-work-detail' }, h('summary', null, t('Execution details and receipts')),
       work.brief.configurationRevision ? h('p', { className: 'bt-main-work-id' },
         `${t('Configuration version')} v${work.brief.configurationRevision}`) : null,
       work.brief.target ? h('p', { className: 'bt-main-work-id' },
@@ -1009,8 +1071,8 @@ export function applyProduct(ctx) {
       work.receipt.ticketId ? h('p', { className: 'bt-main-work-id' }, `${t('Ticket')} ${work.receipt.ticketId}`) : null,
       control ? h('p', { className: 'bt-main-work-id' }, `${t('Ticket version')}: ${control.ticketVersion}`) : null,
       assignment ? h('p', { className: 'bt-main-work-id' }, `${t('Execution version')}: ${assignment.generation}`) : null,
-      control && canCommand && handoff ? h(MainWorkHandoffPanel, { handoff, busy: controlBusy,
-        canHandoff: control.permissions.canHandoff, onRun: runHandoff }) : null,
+      work.update?.summary && work.update.summary !== work.outcome?.summary ? h('p', null, hostText(work.update.summary)) : null,
+      control && handoff ? h(MainWorkHandoffPanel, { handoff, control, workBriefId: work.brief.id }) : null),
       stop ? h('p', { className: 'bt-main-work-detail' }, stop.pendingDeviceConfirmation
         ? t('Stopping · waiting for device cancellation confirmation.')
         : stop.state === 'stopping' ? t('Stopping · waiting for the current execution to become quiet.')
@@ -1019,13 +1081,9 @@ export function applyProduct(ctx) {
       stop?.pendingDeviceConfirmation && canCommand ? h('button', { type: 'button', className: 'bt-soft',
         disabled: Boolean(controlBusy), onClick: () => runControl('work-reconcile-stop') },
       controlBusy === 'work-reconcile-stop' ? t('Checking device stop…') : t('Check device stop')) : null,
-      questionView,
       controlError ? h('p', { className: 'bt-main-error', role: 'alert' }, controlError) : null,
-      viewError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewError) : null,
-      work.receipt.reason ? h('p', { className: 'bt-main-error' }, `${t('Work receipt')}: ${work.receipt.reason}`) : null,
-      work.receipt.status === 'routing' ? h('p', { className: 'bt-main-work-detail' }, `${t('Next step')}: ${work.receipt.nextStep}`) : null,
-      h('p', { className: 'bt-main-work-detail' }, `${t('Constraints')}: ${work.brief.constraints}`),
-      h('p', { className: 'bt-main-work-detail' }, `${t('Acceptance criteria')}: ${work.brief.acceptanceCriteria}`),
+      h('p', { className: 'bt-main-work-detail' }, `${t('Constraints')}: ${work.brief.constraints || t('Not recorded')}`),
+      h('p', { className: 'bt-main-work-detail' }, `${t('Acceptance criteria')}: ${work.brief.acceptanceCriteria || t('Not recorded')}`),
       work.followUps?.length ? h('div', { className: 'bt-main-work-followups', 'aria-label': t('Follow-up history') },
         work.followUps.map(followUp => h('div', { key: followUp.id, className: 'bt-main-work-followup' },
           h('p', null, `${t('Direction v{version}', { version: followUp.directionVersion })}: ${followUpCopy(followUp.status)}`),
@@ -1036,8 +1094,9 @@ export function applyProduct(ctx) {
           followUp.displayReason
             ? h('p', { className: 'bt-main-work-detail' }, `${t('Reason')}: ${followUp.displayReason}`) : null))) : null,
       work.outcome ? h('div', { className: 'bt-main-work-result' },
-        h('p', null, work.outcome.summary), h('p', { className: 'bt-main-work-detail' }, `${t('Verification')}: ${work.outcome.evidence}`),
-        h('p', { className: 'bt-main-work-detail' }, `${t('Next step')}: ${work.outcome.nextStep}`),
+        h('p', null, work.outcome.reportId ? work.outcome.summary : hostText(work.outcome.summary)),
+        h('p', { className: 'bt-main-work-detail' }, `${t('Verification')}: ${work.outcome.reportId ? work.outcome.evidence : hostText(work.outcome.evidence)}`),
+        h('p', { className: 'bt-main-work-detail' }, `${t('Next step')}: ${hostText(work.outcome.nextStep)}`),
         work.outcome.view ? h(ProductWorkView, { title: work.outcome.view.title, view: work.outcome.view.view }) : null,
         work.outcome.artifacts.map(artifact => h('p', { key: artifact.path, className: 'bt-main-work-artifact' },
           h('code', null, artifact.path), ' ', h('span', null, `${artifact.bytes} ${t('bytes')} · ${artifact.sha256.slice(0, 12)}`),
@@ -1056,7 +1115,7 @@ export function applyProduct(ctx) {
         assignment && control.permissions.canRetry ? h('button', { type: 'button', className: 'bt-soft',
           disabled: Boolean(controlBusy), onClick: () => runControl('work-retry') },
         controlBusy === 'work-retry' ? t('Retrying…') : t('Retry work')) : null) : null,
-      work.receipt.status === 'accepted' ? h('div', { className: 'bt-main-work-evidence-actions' },
+      work.receipt.status === 'accepted' && work.receipt.ticketId ? h('div', { className: 'bt-main-work-evidence-actions' },
         h('button', { type: 'button', className: 'bt-soft', onClick: () => onEvidence(work) }, t('View original request')),
         h('button', { type: 'button', className: 'bt-soft', disabled: toolFactsBusy, onClick: () => void openToolFacts() },
           toolFactsBusy ? t('Loading…') : t('View tool facts'))) : null,
@@ -1105,10 +1164,7 @@ export function applyProduct(ctx) {
       h('p', { className: 'bt-main-work-detail' }, preparation.summary),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-expanded': expanded,
         onClick: () => setExpanded(value => !value) }, t(expanded ? 'Hide review' : 'Review')),
-      expanded ? h(ProactiveReview, { runId: preparation.id, instanceId: state.binding.instanceId,
-        call: productCall, remote: Boolean(state.connection?.connected),
-        canStop: !state.connection?.connected || state.connection.capabilities.includes('command'),
-        onStopped: () => { void refreshMain(state.binding) } }) : null)
+      expanded ? h(PreparationPage, { runId: preparation.id, state }) : null)
   }
 
   function MainSourceCard({ source, instanceId, onRefresh, canCommand }) {
@@ -1156,7 +1212,8 @@ export function applyProduct(ctx) {
     const scheduled = source.sourceInstanceId.startsWith('schedule:')
     const feishu = source.sourceInstanceId.startsWith('feishu:')
     const im = source.sourceInstanceId.startsWith('im:')
-    return h('article', { className: 'bt-main-source', 'aria-label': t(im ? 'Paired IM message' : scheduled ? 'Scheduled occurrence' : feishu ? 'Feishu source request' : 'GitHub source request') },
+    return h('article', { className: 'bt-main-source', 'data-source-id': source.id, tabIndex: -1,
+      'aria-label': t(im ? 'Paired IM message' : scheduled ? 'Scheduled occurrence' : feishu ? 'Feishu source request' : 'GitHub source request') },
       h('div', { className: 'bt-main-work-head' }, h('strong', null, t(im ? 'Paired IM message' : scheduled ? 'Scheduled occurrence' : feishu ? 'Feishu request' : 'GitHub request')),
         h('span', { className: 'bt-main-work-status', role: 'status' }, sourceStatusCopy(source.state))),
       h('p', { className: 'bt-main-work-detail' }, `${source.objectId} · @${source.authorId}`),
@@ -1180,39 +1237,61 @@ export function applyProduct(ctx) {
           `#${condition.number}: ${conditionCopy(condition.state)}${condition.reason ? ` · ${condition.reason}` : ''}`))) : null)
   }
 
+  function quoteMessage(text) {
+    const input = document.getElementById('main-message')
+    const active = view.getSnapshot().mainInput
+    if (!active || !input || input.disabled || input.readOnly) return t('Main input is unavailable.')
+    const { draft } = active.getSnapshot()
+    const next = `${draft.text}${draft.text ? '\n\n' : ''}${text.replace(/^/gmu, '> ')}\n\n`
+    if (next.length > input.maxLength) return t('The quote exceeds the input limit.')
+    active.update({ draft: { ...draft, text: next } })
+    input.focus({ preventScroll: true })
+  }
+
+  function MainDelegations({ works, history, onQuote, showEvidence = false }) {
+    const state = useView()
+    return h(DelegationCards, { works, history, onQuote, onRole: shellActions.openRoleCard,
+      renderDetails: work => h(WorkDetailButton, { details: workDetails, item: { workItemId: work.brief.workItemId ?? work.brief.id,
+        workBriefId: work.brief.id, ticketId: work.receipt.ticketId, directionVersion: work.control?.ticketVersion, goal: work.brief.goal } }),
+      renderItem: work => h(MainWorkCard, { work, showEvidence,
+        onEvidence: selected => { if (state.binding) void loadMainEvidence(state.binding, selected) } }) })
+  }
+
   function MainConversation({ composerOnly = false, sessionEvents } = {}) {
     useModelSlots()
     const state = useView()
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes('command')
-    const question = canCommand && pendingQuestion(state)
     const voiceState = useSyncExternalStore(mainVoice.subscribe, mainVoice.getSnapshot)
     useEffect(() => {
       if (!state.restoreMainFocus) return
       const input = document.getElementById('main-message')
-        ?? document.querySelector('.bt-q-dock :is(textarea, button):enabled, [data-main-question] button:enabled')
       if (!input) return
       input.focus({ preventScroll: true, focusVisible: true })
+      if (composerOnly && !rememberedMainFollow) {
+        const history = document.querySelector('[data-conversation-scroll]')
+        if (history) history.scrollTop = rememberedMainScrollTop
+      }
       view.set(current => ({ ...current, restoreMainFocus: false }))
-    }, [state.restoreMainFocus, question])
+    }, [state.restoreMainFocus])
+    const history = linkedMessages(state.messages, state.works, state.sources)
+    const onQuote = canCommand ? quoteMessage : undefined
     const turnCards = projectTurnCards(state)
     const renderCards = cards => cards ? h(Fragment, null,
       cards.sources.map(source => h(MainSourceCard, { key: source.id, source, instanceId: state.binding?.instanceId, onRefresh: refresh, canCommand })),
       cards.preparations.map(preparation => h(MainPreparationCard, { key: preparation.id, preparation })),
-      cards.works.map(work => h(MainWorkCard, { key: work.brief.workItemId ?? work.brief.id, work,
-        questionInComposer: work === question,
-        onEvidence: selected => { if (state.binding) void loadMainEvidence(state.binding, selected) } }))) : null
-    const [sendError, setSendError] = useState(null)
-    const [sendErrorCode, setSendErrorCode] = useState(null)
-    const { mainAttachments: attachments, mainUploading: uploading } = state
-    const setAttachments = update => view.set(current => ({ ...current,
-      mainAttachments: typeof update === 'function' ? update(current.mainAttachments) : update }))
-    const setUploading = mainUploading => view.set(current => ({ ...current, mainUploading }))
+      h(MainDelegations, { works: cards.works, history, onQuote, showEvidence: composerOnly })) : null
+    const input = state.mainInput
+    const compose = useMainInput(input ?? idleMainInput)
+    const { attachments, uploading, sending } = compose
+    const pending = input?.pendingRequest()
+    const directoryBusy = compose.directoryBusy || state.directoryBusy
+    const setSendError = error => input?.update({ error })
     const [speakingId, setSpeakingId] = useState(null)
     useEffect(() => () => {
       if (composerOnly && nativeQuestion(view.getSnapshot())) mainVoice.pause()
       else mainVoice.close()
       window.speechSynthesis?.cancel()
-    }, [composerOnly, state.binding?.mainSessionId])
+    }, [composerOnly, input])
     useEffect(() => {
       const acknowledge = () => {
         if (!document.hasFocus() || document.visibilityState === 'hidden') return
@@ -1229,8 +1308,6 @@ export function applyProduct(ctx) {
         document.removeEventListener('visibilitychange', acknowledge)
       }
     }, [])
-    const bottom = useRef(null)
-    const pending = useRef(null)
     const scroll = useRef(null)
     const restoreScroll = useRef(rememberedMainScrollTop)
     const follow = useRef(rememberedMainFollow)
@@ -1241,51 +1318,23 @@ export function applyProduct(ctx) {
       node.scrollTop = restoreScroll.current
       restoreScroll.current = null
     }, [state.messages.length])
-    const execution = state.directoryOptions?.execution
-    const workspaceTarget = state.connection?.connected ? null : state.workspaceTarget
-    const executionTarget = workspaceTarget?.target ?? effectiveTarget(state)
-    const localEnvironments = execution?.environments?.filter(environment => environment.kind === 'local') ?? []
-    const remoteEnvironments = execution?.environments?.filter(environment => environment.kind === 'remote') ?? []
-    const selectedRemoteEnvironment = state.remoteEnvironmentOverride
-      ? remoteEnvironments.find(environment => environment.id === state.remoteEnvironmentOverride) : remoteEnvironments[0]
-    const selectedLocalEnvironmentId = state.directoryOverride?.id ?? state.directoryOptions?.default?.environmentId
-      ?? state.localEnvironmentOverride ?? (state.connection?.connected ? localEnvironments[0]?.id : undefined)
-    const selectedEnvironmentId = workspaceTarget ? workspaceTarget.environmentId
-      : executionTarget === 'remote-only' ? selectedRemoteEnvironment?.id
-      : executionTarget === 'local-only' ? selectedLocalEnvironmentId : undefined
-    const selectedEnvironment = execution?.environments?.find(environment => environment.id === selectedEnvironmentId)
+    const location = useMainLocation({ state, input, compose, canCommand, call: productCall, loadDirectories,
+      onManage: (page, trigger) => shellActions.openSettings(page, { trigger }) })
     useEffect(() => {
-      if (restoreHeight.current !== null && scroll.current) {
-        scroll.current.scrollTop += scroll.current.scrollHeight - restoreHeight.current
+      if (restoreHeight.current !== null && scroll.current && !state.messagesLoading) {
+        scroll.current.scrollTop = restoreHeight.current.top + scroll.current.scrollHeight - restoreHeight.current.height
         restoreHeight.current = null
-      } else if (follow.current) bottom.current?.scrollIntoView({ block: 'end', behavior: 'instant' })
-    }, [state.messages.length])
-    const uploadFiles = async files => {
-      if (view.getSnapshot().directoryBusy) return
-      if (executionTarget === 'auto') { setSendError(t('Choose Local or Remote only before adding files.')); return }
-      const environmentId = selectedEnvironmentId
-      if (!state.binding || !environmentId) { setSendError(t('Choose a work directory before adding files.')); return }
-      if (attachments.some(attachment => attachment.environmentId !== environmentId)) {
-        setSendError(t('Remove attached files before changing directories.')); return
-      }
-      if (attachments.length + files.length > 10) { setSendError(t('Attach at most ten files.')); return }
-      setUploading(true); setSendError(null)
-      try {
-        for (const file of files) {
-          const payload = await uploadPayload(file)
-          const uploaded = await uploadWithRetry(productCall, sessionStorage, state.binding.instanceId, environmentId, payload)
-          setAttachments(current => current.some(item => item.id === uploaded.id) ? current : [...current, uploaded])
-        }
-      } catch (error) { setSendError(t(error.message)) }
-      finally { setUploading(false) }
-    }
-    const removeAttachment = async attachment => {
-      if (!state.binding) return
-      try {
-        await productCall('attachment-revoke', { instanceId: state.binding.instanceId, id: attachment.id })
-        setAttachments(current => current.filter(item => item.id !== attachment.id))
-      } catch (error) { setSendError(t(error.message)) }
-    }
+      } else if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+    }, [state.messages.length, state.messagesLoading])
+    useEffect(() => {
+      const node = scroll.current
+      if (!node || !window.ResizeObserver) return
+      const observer = new window.ResizeObserver(() => {
+        if (follow.current && !node.contains(document.activeElement)) node.scrollTop = node.scrollHeight
+      })
+      observer.observe(node.firstElementChild)
+      return () => observer.disconnect()
+    }, [])
     const speakReply = message => {
       if (speakingId === message.id) { window.speechSynthesis.cancel(); setSpeakingId(null); return }
       const text = plainSpeech(message.text)
@@ -1299,67 +1348,16 @@ export function applyProduct(ctx) {
       setSpeakingId(message.id)
     }
     const send = async text => {
-      const current = view.getSnapshot()
-      if (!state.binding) throw new Error(t('Main is unavailable.'))
-      if (current.directoryBusy || current.mainSending) throw new Error(t('Wait for the current action before sending.'))
-      const attachmentIds = attachments.map(attachment => attachment.id)
-      const environmentId = attachments[0]?.environmentId ?? selectedEnvironmentId
-      if (!environmentId && (executionTarget === 'local-only' || attachmentIds.length
-        || executionTarget === 'remote-only' && state.remoteEnvironmentOverride)) {
-        throw new Error(t('Choose an authorized Environment for this execution target.'))
-      }
-      if (executionTarget === 'auto' && attachmentIds.length) {
-        throw new Error(t('Remove attached files before using automatic target selection.'))
-      }
-      const storageKey = `superagent:pending:${state.connection?.connected
-        ? `${state.connection.address}:${state.connection.client.id}` : 'local'}:${state.binding.instanceId}`
-      try {
-        view.set(current => ({ ...current, mainSending: true })); setSendError(null)
-        if (!pending.current) {
-          try { pending.current = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') } catch { /* Draft storage is optional. */ }
-        }
-        if (!pending.current || pending.current.text !== text
-          || pending.current.workspaceId !== workspaceTarget?.workspaceId
-          || pending.current.projectId !== workspaceTarget?.projectId
-          || pending.current.target !== executionTarget
-          || pending.current.environmentId !== environmentId
-          || JSON.stringify(pending.current.attachments ?? []) !== JSON.stringify(attachmentIds)) {
-          pending.current = { commandId: crypto.randomUUID(), text,
-          ...(workspaceTarget ? { workspaceId: workspaceTarget.workspaceId, projectId: workspaceTarget.projectId } : {}),
-          ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
-          target: executionTarget, ...(environmentId ? { environmentId } : {}) }
-        }
-        try { sessionStorage.setItem(storageKey, JSON.stringify(pending.current)) } catch { /* The stable identity still lives until this window closes. */ }
-        const result = await productCall('send', { instanceId: state.binding.instanceId,
-          conversationId: current.conversationId ?? 'main', ...pending.current })
-        pending.current = null
-        try { sessionStorage.removeItem(storageKey) } catch { /* Draft storage is optional. */ }
-        setAttachments([])
-        view.set(state => ({ ...state, conversations: state.conversations.map(item => item.conversationId === (current.conversationId ?? 'main')
-          && item.title === 'New conversation' ? { ...item, title: text.trim().replace(/\s+/gu, ' ').slice(0, 128) || item.title } : item),
-          ...(executionTarget === 'local-only' ? { directoryOverride: null } : {}),
-          localEnvironmentOverride: null, remoteEnvironmentOverride: null, directoryError: null }))
-        await refreshMain(state.binding)
-        return result
-      } catch (error) { await refreshMain(state.binding); throw error }
-      finally { view.set(current => ({ ...current, mainSending: false })) }
+      if (!input || input !== view.getSnapshot().mainInput || !canCommand) throw new Error(t('Main is unavailable.'))
+      if (pending && pending.request.text === text) return input.send()
+      return input.send({ text, ...location.request(),
+        ...(attachments.length ? { attachments: attachments.map(attachment => attachment.id) } : {}) })
     }
     const sendText = async text => {
-      const submittedDraft = view.getSnapshot().mainDraft
       try {
-        const receipt = await send(text)
-        if (submittedDraft.text === text) view.set(current => current.mainDraft === submittedDraft
-          ? { ...current, mainDraft: { text: '' } } : current)
-        if (receipt.status === 'failed') {
-          setSendError(t('Main could not finish this reply. Your message is saved.'))
-          setSendErrorCode(null)
-        }
+        await send(text)
         return true
-      } catch (error) { setSendError(error.message); setSendErrorCode(error.code ?? null); return false }
-    }
-    const retryPending = () => {
-      const text = pending.current?.text
-      if (typeof text === 'string' && text) void sendText(text)
+      } catch (error) { setSendError(mainInputError(error)); return false }
     }
     const latestSend = useRef(send)
     latestSend.current = send
@@ -1371,94 +1369,36 @@ export function applyProduct(ctx) {
       }
       mainVoice.start(text => latestSend.current(text))
     }
-    const busy = mainBusy(state)
-    const stopping = state.activeTurn?.status === 'stopping'
+    const stopping = state.activeTurn?.status === 'stopping' || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId)
     const stop = async () => {
-      if (!state.binding || !state.activeTurn) return
+      if (!input || !state.activeTurn || input !== view.getSnapshot().mainInput) return
       mainVoice.pause()
-      try {
-        setSendError(null)
-        await call('stop-chat', { botId: state.binding.mainId, messageId: state.activeTurn.messageId })
-        await refreshMain(state.binding)
-      } catch (error) {
-        setSendError(error.message)
-      }
+      await input.stop(state.activeTurn.messageId)
+      if (!stopped && input === view.getSnapshot().mainInput) await refreshMain(state.binding)
     }
-    const chooseTarget = value => {
-      if (attachments.length) { setSendError(t('Remove attached files before changing execution targets.')); return }
-      view.set(current => ({ ...current, executionTarget: value, localEnvironmentOverride: null, remoteEnvironmentOverride: null }))
-    }
-    const environmentDetail = environment => [
-      environment.root,
-      environment.eligible ? null : t('Not eligible'),
-    ].filter(Boolean).join(' · ')
-    const environmentTitle = environment => [
-      environment.root,
-      environment.eligible ? t('Eligible') : t('Not eligible'),
-      environment.version ? `${t('Version')}: ${environment.version}` : null,
-      environment.deviceId ? `${t('Device')}: ${environment.deviceId}` : null,
-      ...(environment.reasons ?? []).map(capabilityReasonCopy),
-    ].filter(Boolean).join(' · ')
-    const environmentOptions = environments => environments.map(environment => ({
-      value: environment.id,
-      label: environment.label || environment.title || environment.id,
-      detail: environmentDetail(environment),
-      title: environmentTitle(environment),
-    }))
-    const contextWarning = selectedEnvironment && !selectedEnvironment.eligible
-      ? [t('Not eligible'), ...(selectedEnvironment.reasons ?? []).map(capabilityReasonCopy)].join(' · ')
-      : executionTarget === 'remote-only' && !selectedEnvironmentId
-        ? t('No remote Environment is available. This work will wait for an eligible device.')
-        : null
-    const targetControl = execution ? h('div', { className: 'bt-main-directory' },
-      !state.connection?.connected && state.binding ? h(WorkspaceTargetPicker, { api: productCall,
-        instanceId: state.binding.instanceId, value: workspaceTarget, disabled: busy || state.directoryBusy || Boolean(attachments.length),
-        onChange: workspaceTarget => view.set(current => ({ ...current, workspaceTarget, directoryOverride: null })),
-        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }) : null,
-      !workspaceTarget ? h(MenuSelect, { className: 'bt-choice-target', label: t('Execution target'), value: executionTarget,
-        options: [{ value: 'local-only', label: t('Local') }, { value: 'remote-only', label: t('Remote only') },
-          { value: 'auto', label: t('Auto') }],
-        onChange: chooseTarget, disabled: busy || state.directoryBusy,
-        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen }) : null,
-      !workspaceTarget && executionTarget === 'remote-only' ? h(MenuSelect, {
-        className: 'bt-choice-environment', label: t('Remote Environment'),
-        value: selectedRemoteEnvironment?.id ?? '',
-        options: [{ value: '', label: t('Choose an authorized remote Environment') },
-          ...environmentOptions(remoteEnvironments)],
-        onChange: value => {
-          if (attachments.length) { setSendError(t('Remove attached files before changing Environments.')); return }
-          view.set(current => ({ ...current, remoteEnvironmentOverride: value || null }))
-        }, disabled: busy, dismiss: state.settingsOpen || state.connectOpen || state.signInOpen,
-      }) : null,
-      state.connection?.connected && executionTarget === 'local-only' ? h(MenuSelect, {
-        className: 'bt-choice-environment', label: t('Local Environment'), value: selectedLocalEnvironmentId ?? '',
-        options: [{ value: '', label: t('Choose an authorized local Environment') },
-          ...environmentOptions(localEnvironments)],
-        onChange: value => view.set(current => ({ ...current, localEnvironmentOverride: value || null })),
-        dismiss: state.settingsOpen || state.connectOpen || state.signInOpen,
-      }) : null,
-      contextWarning ? h('span', { className: 'bt-main-directory-note bt-main-directory-warning', role: 'status' },
-        contextWarning) : null) : null
-    const composer = question ? h(MainWorkCard, { work: question, questionOnly: true, key: question.control.attention.id })
-      : h(MainComposer, { onSend: sendText, onStop: canCommand && state.activeTurn ? stop : undefined, busy, stopping,
-      directoryBusy: state.directoryBusy, ready: Boolean(state.binding && execution), readOnly: !canCommand,
-      error: sendError ?? state.error ?? (composerOnly && state.health?.state === 'degraded'
+    const composer = h(MainComposer, { key: input?.key, onSend: sendText, onStop: canCommand && state.activeTurn ? stop : undefined,
+      busy: sending, stopping, replying: mainBusy(state), activeMessageId: state.activeTurn?.messageId,
+      pending, selection: input?.selection, messages: state.messages, receipts: compose.receipts, native: composerOnly,
+      renderAttachments: items => h(MainAttachmentLinks, { attachments: items }),
+      directoryBusy, ready: location.ready, readOnly: !canCommand || !input,
+      error: compose.error ?? state.error ?? (composerOnly && state.health?.state === 'degraded'
         ? `${t('Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`
         : null),
-      errorAction: sendError && pending.current && ['NETWORK', 'STORAGE_UNAVAILABLE'].includes(sendErrorCode) ? retryPending : undefined,
-      value: state.mainDraft.text, onValueChange: text => view.set(current => ({ ...current, mainDraft: { text } })),
+      errorAction: canCommand && pending?.request.text !== undefined && !sending ? () => void sendText(pending.request.text) : undefined,
+      value: compose.draft.text, onValueChange: text => input?.update({ draft: { text } }),
       voice: voiceState, onVoiceStart: state.binding ? startVoice : undefined,
       onVoicePause: () => mainVoice.pause(), onVoiceResume: startVoice, onVoiceClose: mainVoice.close,
-      attachments, uploading, onRemoveAttachment: removeAttachment,
+      attachments, uploading, environmentId: location.environmentId, onRemoveAttachment: input?.removeAttachment,
+      onRetryAttachment: item => input?.retryAttachment(item, location.uploadEnvironmentId),
+      dictationActive: !state.settingsOpen && !state.connectOpen && !state.signInOpen && state.route === 'main',
       speechRemote: () => ctx.get('remote.speech') ?? undefined,
-      onFiles: !state.connection?.connected && executionTarget !== 'auto' && selectedEnvironmentId
-        ? files => void uploadFiles(files) : undefined,
-      directoryControl: execution ? h('div', { className: 'bt-main-context' },
-        targetControl, !workspaceTarget ? h(MainWorkDirectory) : null) : null })
-    const showModelSetup = !question && state.binding && !state.connection?.connected
+      onFiles: input && !pending && location.uploadEnvironmentId
+        ? files => void input.addFiles(files, location.uploadEnvironmentId) : undefined,
+      directoryControl: location.directoryControl })
+    const showModelSetup = state.binding && !state.connection?.connected
     let modelChoice
     if (showModelSetup && state.mainModelSetup) {
-      modelChoice = h(SuperagentModelChoice, { setup: state.mainModelSetup, saveKey: saveSetupKey,
+      modelChoice = h(SuperagentModelChoice, { initialExpanded: guideAction?.expanded, setup: state.mainModelSetup, saveKey: saveSetupKey,
         refreshModels: refreshModelSettings, focusMain: focusMainInput,
         signIn: canSignIn() ? openSignIn : undefined,
         openModels: event => shellActions.openSettings('models', { trigger: event.currentTarget }),
@@ -1480,40 +1420,31 @@ export function applyProduct(ctx) {
       const entries = sessionEvents?.entries ?? []
       const userEvents = entries.filter(({ event }) => event.type === 'user/message')
       const visible = new Set(userEvents.map(({ event }) => event.data.id))
-      const cutoff = sessionEvents?.hasMore ? entries[0]?.event.time : 0
-      const pending = cutoff === undefined ? [] : state.messages.filter(message => message.role === 'user'
-        && message.status !== 'completed' && message.createdAt >= cutoff && !visible.has(message.id))
       const unplaced = projectNativeTurnCards(state, visible, true)
       return h('div', { className: 'bt-native-main-input' },
+        h(WorkReturn, { details: workDetails }),
+        state.messages.filter(message => isMainHandoff(message) && handoffAnchor(message, entries) === undefined)
+          .map(message => h(MainHandoff, { key: message.id, message, current: state.binding?.generation })),
         h(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }),
         state.binding && !state.connection?.connected ? h(ChatSecrets, { binding: state.binding, call: productCall }) : null,
-        pending.map(message => h('details', { key: message.id, className: 'bt-main-status' },
-          h('summary', null, `${t('Input')} · ${mainInputStatus(message.status)}`), h('p', null, message.text),
-          message.attachments?.length ? h(MainAttachmentLinks, { attachments: message.attachments }) : null)),
         unplaced.works.length || unplaced.sources.length || unplaced.preparations.length ? h('details', { className: 'bt-native-turn-cards' },
           h('summary', null, t('Work, sources and preparations')), renderCards(unplaced)) : null,
-        h(BoardSurface, { dock: true }),
-        modelChoice, composer)
+        h(MainQuestions, { state }), modelChoice, composer)
     }
-    return h('section', { className: 'bt-main-conversation', 'aria-label': roleName('main') },
-      h('header', { className: 'bt-main-header' }, h(Header),
-        h('span', { className: `bt-main-health bt-main-health-${state.health?.state ?? 'ready'}`, role: 'status' },
-          state.modelsNeedSetup && state.health?.state !== 'running' ? t('Models need setup') : mainHealthCopy(state.health)),
-        state.health?.queuedInputs ? h('span', { className: 'bt-main-health-detail' },
-          t('{count} inputs queued', { count: state.health.queuedInputs })) : null,
+    const title = conversationTitle(state.conversations.find(item => item.conversationId === state.conversationId))
+    return h('section', { className: 'bt-main-conversation bt-workbench-panel', 'aria-label': roleName('main') },
+      h(Header, { title },
+        h(BranchOrigin, { state, onSelect: openForkOrigin }),
         state.connection?.connected ? h('span', { className: 'bt-main-remote', title: state.connection.address },
-          `${t('Remote Host')} · ${state.connection.client.label}`) : null,
-        h('button', { type: 'button', className: 'bt-soft', onClick: () => view.set(current => ({ ...current, route: 'work' })) }, t('Work')),
-        clientBridge() ? h('button', { type: 'button', className: 'bt-soft', onClick: () => view.set(current => ({ ...current, connectOpen: true })) },
-          state.connection?.connected ? t('Connection') : t('Connect to Host')) : null,
-        !state.connection?.connected ? h('button', { type: 'button', className: 'bt-icon-btn bt-main-settings', title: t('Settings'),
-          'aria-label': t('Settings'), 'data-superagent-settings-trigger': '',
-          onClick: event => shellActions.openSettings('overview', { trigger: event.currentTarget }) }, h(SlidersIcon)) : null),
+          t('Remote Host') + ' · ' + state.connection.client.label) : null,
+        state.health?.queuedInputs ? h('span', { className: 'bt-main-health-detail', role: 'status' },
+          t('{count} inputs queued', { count: state.health.queuedInputs })) : null),
       state.modelsNeedSetup ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
         t('Open Settings to select models for Main, Router and Worker.'))
         : state.health?.state === 'degraded' ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
         `${t(state.connection?.connected ? 'Main model failed. Ask the Host operator to check the model and provider configuration.'
           : 'Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`) : null,
+      h(WorkReturn, { details: workDetails }),
       h('div', { className: 'bt-main-history', ref: scroll, onScroll: () => {
         const node = scroll.current
         rememberedMainScrollTop = node.scrollTop
@@ -1524,12 +1455,12 @@ export function applyProduct(ctx) {
           !state.messagesComplete && state.messageBefore ? h('button', { type: 'button', className: 'bt-soft bt-main-history-more',
             disabled: state.messagesLoading, onClick: async () => {
               follow.current = false
-              restoreHeight.current = scroll.current?.scrollHeight ?? null
+              restoreHeight.current = { height: scroll.current.scrollHeight, top: scroll.current.scrollTop }
               await loadEarlierMessages(state.binding)
             } }, state.messagesLoading ? t('Loading…') : t('Load earlier messages')) : null,
           state.messages.length === 0 ? h('p', { className: 'bt-main-empty' }, t('What would you like to discuss?')) : null,
-          state.messages.filter(message => !(message.role === 'system' && message.id.startsWith('main-session-rollover:'))).map(message => h('div', { key: message.id },
-            message.role === 'system'
+          history.visible.map(message => h('div', { key: message.id, 'data-main-message-id': message.id },
+            isMainHandoff(message) ? h(MainHandoff, { message, current: state.binding?.generation }) : message.role === 'system'
               ? h('div', { className: 'bt-main-system-fact', role: 'status' },
                 h('span', null, t('System fact')), h('p', null, message.text))
               : h('div', null,
@@ -1537,10 +1468,14 @@ export function applyProduct(ctx) {
                   message.source.kind === 'client' ? `${t('Client')} · ${message.source.clientId}`
                     : message.source.kind === 'schedule' ? `${t('Scheduled occurrence')} · ${message.source.objectId}`
                       : `${t(message.source.kind === 'im' ? 'IM' : message.source.kind === 'feishu' ? 'Feishu' : 'GitHub')} · @${message.source.authorId} · ${message.source.objectId}`) : null,
-                h(ProductChatRow, { kind: message.role === 'main' ? 'bot' : 'user', text: message.text }),
-                voiceState.phase === 'off' && message.role === 'main' && message.text && window.speechSynthesis
-                  ? h('button', { type: 'button', className: 'bt-soft bt-main-read-aloud',
-                    onClick: () => speakReply(message) }, t(speakingId === message.id ? 'Stop reading' : 'Read aloud')) : null,
+                h(ProductChatRow, { kind: message.role === 'main' ? 'bot' : 'user', text: message.text, message,
+                  workIds: history.byMessage.get(message.id), onQuote },
+                  h(MessageForkMenu, { state, message, onFork: forkConversation, onSelect: selectConversation }),
+                  voiceState.phase === 'off' && message.role === 'main' && message.text && window.speechSynthesis
+                    ? h('button', { type: 'button', className: 'bt-soft bt-main-read-aloud',
+                      onClick: () => speakReply(message) }, t(speakingId === message.id ? 'Stop reading' : 'Read aloud')) : null),
+                message.role === 'user' && message.id.startsWith('main-input-')
+                  ? h('span', { className: 'bt-main-input-status' }, mainInputStatus(message.status)) : null,
                 message.attachments?.length ? h(MainAttachmentLinks, { attachments: message.attachments }) : null,
                 message.status === 'failed' ? h('p', { className: 'bt-main-error', role: 'status' },
                   `${t('Main could not finish this reply. Your message is saved.')}${message.errorMessage ? ` ${message.errorMessage}` : ''}`) : null),
@@ -1548,21 +1483,19 @@ export function applyProduct(ctx) {
           !state.connection?.connected ? h(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }) : null,
           state.binding && !state.connection?.connected ? h(ChatSecrets, { binding: state.binding, call: productCall }) : null,
           renderCards(turnCards.unplaced),
-          h(MainEvidence),
-          stopping ? h('p', { className: 'bt-main-status', role: 'status' }, t('Stopping this Main reply…')) : busy
-            ? h('p', { className: 'bt-main-status', role: 'status' }, t('Main is replying…')) : null,
-          h('div', { ref: bottom }))),
-      h(BoardSurface, { dock: true }), modelChoice, composer)
+          h(MainQuestions, { state }),
+          h(MainEvidence))),
+      modelChoice, composer)
   }
 
-  function ObservationConversation({ onBack } = {}) {
+  function ObservationConversation() {
     const state = useView()
     const [copyState, setCopyState] = useState('idle')
     const [detailCopyState, setDetailCopyState] = useState('idle')
     const observation = state.observation
     const back = state.observationReturn === 'router' && state.selectedObservation?.role === 'router'
       ? { action: openRouterOverview, label: t('Back to Router') }
-      : onBack ? { action: onBack, label: t('Back to Main') } : null
+      : null
     const openDetail = (detailId, append = false) => {
       if (state.binding && state.selectedObservation) {
         void loadObservationDetail(state.binding, state.selectedObservation, detailId, { append })
@@ -1590,14 +1523,11 @@ export function applyProduct(ctx) {
     }
     return h('section', { className: 'bt-observation', 'aria-label': t('Read-only work activity') },
       h('header', { className: 'bt-observation-header' },
-        back ? h('button', { type: 'button', className: 'bt-soft', onClick: back.action }, back.label) : h(Header),
-        h('div', { className: 'bt-observation-heading' },
+        back ? h('button', { type: 'button', className: 'bt-soft', onClick: back.action }, back.label) : null,
+        state.selectedObservation ? h('div', { className: 'bt-observation-heading' },
           h('span', { className: 'bt-observation-role' }, roleName(observation?.role === 'router' ? 'router' : 'worker')),
-          h('strong', null, observation?.title ?? state.selectedObservation?.title ?? '')),
-        h('span', { className: 'bt-observation-readonly' }, t('Read-only')),
-        !state.connection?.connected ? h('button', { type: 'button', className: 'bt-icon-btn', title: t('Settings'), 'aria-label': t('Settings'),
-          'data-superagent-settings-trigger': '',
-          onClick: event => shellActions.openSettings('overview', { trigger: event.currentTarget }) }, h(SlidersIcon)) : null),
+          h('strong', null, observation?.title ?? state.selectedObservation.title)) : h('strong', null, t('Work activity')),
+        h('span', { className: 'bt-observation-readonly' }, t('Read-only'))),
       h('div', { className: 'bt-observation-body' },
         h(ActivityNavigation),
         state.observationLoading && !observation ? h('p', { role: 'status', className: 'bt-main-status' }, t('Loading history…')) : null,
@@ -1749,6 +1679,7 @@ export function applyProduct(ctx) {
       try {
         await productCall('client-revoke', { instanceId: binding.instanceId,
           commandId: `revoke-client:${client.id}`, clientId: client.id, reason: 'Revoked from the product settings.' })
+        invalidateEvidence()
         await load()
       } catch (failure) { setError(failure.message) }
       finally { setBusy(false) }
@@ -1778,8 +1709,11 @@ export function applyProduct(ctx) {
           onClick: () => { void revoke(client) } }, t('Revoke')))))
   }
 
-  function SettingsDialog({ binding, onClose, onModelReady, open, initialPage, renderSlot, returnFocus }) {
+  function ProductSettings({ binding, onClose, onModelReady, initialPage, renderSlot }) {
     const viewState = useView()
+    const remote = Boolean(viewState.connection?.connected)
+    const scope = JSON.stringify([viewState.connectionGeneration, runtimeConnectionKey(viewState.connection),
+      viewState.conversationScope, binding.instanceId, binding.mainId, binding.generation])
     const [snapshot, setSnapshot] = useState(null)
     const [draft, setDraft] = useState(null)
     const [base, setBase] = useState(null)
@@ -1787,7 +1721,10 @@ export function applyProduct(ctx) {
     const [efforts, setEfforts] = useState({})
     const [error, setError] = useState(null)
     const [notice, setNotice] = useState(null)
-    const [conflict, setConflict] = useState(false)
+    const [conflict, setConflict] = useState(null)
+    const [directoryNotice, setDirectoryNotice] = useState('')
+    const [directoryRefresh, setDirectoryRefresh] = useState(false)
+    const savedRevision = useRef(0)
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
     const [refreshFailed, setRefreshFailed] = useState(false)
@@ -1829,28 +1766,34 @@ export function applyProduct(ctx) {
       setLoading(true)
       try {
         const value = await readModelSettings(binding, 50)
-        if (request !== loadRequest.current) return
+        if (request !== loadRequest.current) return false
         applySnapshot(value, preserve)
         setError(null)
+        return true
       } catch (failure) {
         if (request === loadRequest.current) setError(failure.message)
+        return false
       } finally {
         if (request === loadRequest.current) setLoading(false)
       }
     }
-    useEffect(() => { void load() }, [binding.instanceId])
     useEffect(() => {
-      if (open && guideLanding.current && mainModelField.current) {
+      if (!remote) void load()
+      else setLoading(false)
+      return () => { loadRequest.current++ }
+    }, [binding.instanceId, remote])
+    useEffect(() => {
+      if (guideLanding.current && mainModelField.current) {
         guideLanding.current = false
         mainModelField.current.focus()
       }
-    }, [open, loading, draft])
+    }, [loading, draft])
     useEffect(() => {
       if (!saving && rebaseFocus.current) {
         rebaseFocus.current = false
-        if (open) mainModelField.current?.focus()
+        mainModelField.current?.focus()
       }
-    }, [open, saving])
+    }, [saving])
     const updateRole = (role, change) => {
       if (savingRef.current) return
       draftVersion.current += 1
@@ -1884,15 +1827,22 @@ export function applyProduct(ctx) {
       })
     }
     const validate = () => roleInstructionsProblem(draft)
-    const refreshSavedRoles = async () => {
+    const refreshSavedRoles = async (returnToMain = true) => {
       try {
         const latest = await readModelSettings(binding, 50)
-        if (rolesRetry.current?.matches(':focus')) rolesRetry.current.closest('[role=dialog]')?.querySelector('[aria-current=page]')?.focus()
-        applySnapshot(latest, true)
+        if (rolesRetry.current?.matches(':focus')) mainModelField.current?.focus()
         setRefreshFailed(false)
-        if (guideRoles.current && !mainModelSetup(latest)) onModelReady()
+        if (latest.revision > savedRevision.current) {
+          setConflict(latest)
+          setNotice(null)
+          return false
+        }
+        applySnapshot(latest, true)
+        if (returnToMain && guideRoles.current && !mainModelSetup(latest)) onModelReady()
+        return true
       } catch {
         setRefreshFailed(true)
+        return false
       }
     }
     const retrySavedRoles = async () => {
@@ -1902,8 +1852,8 @@ export function applyProduct(ctx) {
       try { await refreshSavedRoles() }
       finally { savingRef.current = false; setSaving(false) }
     }
-    const save = async () => {
-      if (savingRef.current) return
+    const save = async (returnToMain = true) => {
+      if (savingRef.current || conflict || refreshFailed) return false
       const problem = validate()
       if (problem) { setError(problem); return }
       const submitted = clone(draftRef.current)
@@ -1913,18 +1863,21 @@ export function applyProduct(ctx) {
       try {
         const value = await productCall('settings-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
           expectedRevision: baseRevision, roles: submitted })
+        invalidateEvidence()
         const editedDuringSave = draftVersion.current !== submittedVersion
         const nextDraft = editedDuringSave ? rebaseRoleDraft(submitted, draftRef.current, value.roles) : clone(value.roles)
         setSnapshot(current => ({ ...current, ...value, providers: current.providers, history: current.history }))
         setBase(clone(value.roles)); setDraft(nextDraft); draftRef.current = nextDraft
         setBaseRevision(value.revision)
+        savedRevision.current = value.revision
         draftVersion.current += 1
-        setConflict(false)
+        setConflict(null)
         setNotice(t('Configuration v{revision} is active for new turns.', { revision: value.revision }))
-        await refreshSavedRoles()
+        return await refreshSavedRoles(returnToMain)
       } catch (failure) {
         if (failure.code === 'CONFIG_REVISION_CONFLICT') {
-          setConflict(true)
+          try { setConflict(await readModelSettings(binding, 50)) }
+          catch { setConflict({}) }
           setError(t('The configuration changed elsewhere. Your edits are still here.'))
         } else setError(failure.message)
       } finally { savingRef.current = false; setSaving(false) }
@@ -1935,11 +1888,15 @@ export function applyProduct(ctx) {
       setSaving(true); setError(null)
       try {
         const latest = await readModelSettings(binding, 50)
+        if (!conflict?.roles || latest.revision !== conflict.revision) {
+          setConflict(latest)
+          return
+        }
         const merged = rebaseRoleDraft(base, draft, latest.roles)
         applySnapshot(latest)
         draftRef.current = merged
         draftVersion.current += 1
-        setDraft(merged); setBase(clone(latest.roles)); setConflict(false)
+        setDraft(merged); setBase(clone(latest.roles)); setConflict(null)
         rebaseFocus.current = trigger.matches(':focus')
         setNotice(t('Your changed fields were applied over configuration v{revision}. Review and save.', { revision: latest.revision }))
       } catch (failure) { setError(failure.message) }
@@ -1948,7 +1905,7 @@ export function applyProduct(ctx) {
     const refreshAfterPreset = async () => {
       const latest = await readModelSettings(binding, 50)
       applySnapshot(latest)
-      setConflict(false)
+      setConflict(null)
       setError(null)
     }
     const chooseDefaultDirectory = async path => {
@@ -1958,25 +1915,18 @@ export function applyProduct(ctx) {
         const selected = await registerDirectory(binding, path)
         await productCall('directory-default-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
           expectedRevision: viewState.directoryOptions?.default?.revision ?? 0, environmentId: selected.id })
-        await loadDirectories(binding)
-      } catch (failure) { view.set(current => ({ ...current, directoryError: failure.message })); await loadDirectories(binding).catch(() => {}) }
+        setDirectoryNotice(t('Saved.'))
+        try { await loadDirectories(binding) }
+        catch { setDirectoryRefresh(true) }
+      } catch (failure) {
+        setDirectoryNotice('')
+        await loadDirectories(binding).catch(() => {})
+        view.set(current => ({ ...current, directoryError: failure.message }))
+      }
       finally { view.set(current => ({ ...current, directoryBusy: false })) }
     }
-    const models = snapshot?.providers.flatMap(provider => provider.models) ?? []
-    const viewWork = ({ ticketIds = [], workBriefId } = {}) => {
-      onClose()
-      view.set(current => ({ ...current, route: 'main' }))
-      void refreshMain(binding).then(() => {
-        requestAnimationFrame(() => {
-          const cards = [...document.querySelectorAll('[data-ticket-id], [data-work-brief-id]')]
-          const card = cards.find(item => ticketIds.includes(item.dataset.ticketId)
-            || workBriefId && item.dataset.workBriefId === workBriefId)
-          if (!card) return
-          card.focus({ preventScroll: true })
-          card.scrollIntoView?.({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' })
-        })
-      })
-    }
+    const models = snapshot?.providers.flatMap(selectableModels) ?? []
+    const viewWork = target => leaveSettingsFor(() => locateWork(target).catch(reportError))
     const loadingSettings = loading ? h(SettingsSectionState, { status: 'loading' }) : h(Fragment, null,
       h(SettingsSectionState, { status: 'error', message: error }),
       h('button', { type: 'button', className: 'bt-soft', onClick: () => { void load() } }, t('Retry')))
@@ -1987,22 +1937,35 @@ export function applyProduct(ctx) {
         || original?.model?.model !== edited?.model?.model || original?.model?.effort !== edited?.model?.effort
     }))
     const discardRoleDraft = () => {
-      const clean = clone(base)
+      if (conflict?.roles) applySnapshot(conflict)
+      const clean = clone(conflict?.roles ?? base)
       draftRef.current = clean
       draftVersion.current += 1
       setDraft(clean)
-      setConflict(false)
+      setConflict(null)
       setError(null)
       setNotice(null)
       setRefreshFailed(false)
     }
     const roles = close => draft && !loading ? h(Fragment, null,
+            h(RoleComparison, { binding, call: productCall, snapshot, draft, conflict }),
             error ? h('p', { className: 'bt-main-error', role: 'alert' }, error) : null,
             viewState.directoryError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewState.directoryError) : null,
             conflict ? h('div', { className: 'bt-main-settings-conflict', role: 'status' },
               h('p', null, t('Settings changed elsewhere. Merge your edits into the latest version, then review and save.')),
+              conflict.roles ? h(Fragment, null,
+                h('strong', null, t('Latest configuration v{revision}', { revision: conflict.revision })),
+                roleRows.map(([role, label]) => {
+                  const latest = conflict.roles[role]
+                  if (!latest || JSON.stringify(base[role]) === JSON.stringify(latest)) return null
+                  return h('div', { key: role, className: 'bt-settings-latest' }, h('strong', null, label),
+                    h('code', null, refOf(latest.model), ' · ', latest.model.effort || t('Provider default')),
+                    h('p', null, latest.instructions || t('None')))
+                })) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-disabled': saving,
-                onClick: event => { void rebase(event.currentTarget) } }, t('Merge my edits'))) : null,
+                onClick: event => { void rebase(event.currentTarget) } }, t(conflict.roles ? 'Merge my edits' : 'Retry')),
+              conflict.roles ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving,
+                onClick: discardRoleDraft }, t('Use latest values')) : null) : null,
             notice ? h('p', { className: 'bt-main-status', role: 'status' }, notice) : null,
             refreshFailed ? h('div', null,
               h('p', { className: 'bt-main-status', role: 'status' }, t('Configuration saved. Could not refresh model settings.')),
@@ -2018,51 +1981,47 @@ export function applyProduct(ctx) {
               const ref = refOf(profile.model)
               const reasoning = efforts[ref]
               return h(Card, { key: role, title: label },
-                h(Row, { label: t('Model'), hint: t('The provider and model this role uses. New turns use the saved version.') },
+                h(Row, { label: t('Model') },
                   h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} model', { role: label }), value: ref,
                     ref: role === 'main' ? mainModelField : undefined,
                     disabled: saving,
                     onChange: event => { void updateModel(role, event.target.value) } },
                   !models.some(model => model.ref === ref) ? h('option', { value: ref }, ref) : null,
                   snapshot.providers.map(provider => h('optgroup', { key: provider.id, label: provider.name },
-                    provider.models.map(model => h('option', { key: model.ref, value: model.ref }, model.name)))))),
-                reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort'), hint: t('Adjust how much effort this role spends on reasoning.') },
+                    selectableModels(provider).map(model => h('option', { key: model.ref, value: model.ref }, model.name)))))),
+                reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort') },
                   h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} thinking effort', { role: label }),
                     value: profile.model.effort ?? '', disabled: saving, onChange: event => updateEffort(role, event.target.value) },
                   h('option', { value: '' }, t('Provider default')),
                   reasoning.efforts.map(effort => h('option', { key: effort.id, value: effort.id }, effort.name)))) : null,
                 h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
-                  revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }),
-                h(Row, { label: t('Profile'), hint: `${profile.name} · ${profile.skills.length ? t('Skills: {skills}', { skills: profile.skills.join(', ') }) : t('No reserved skills')}` },
-                  h('span', { className: 'bt-main-settings-route' }, ref)))
+                  revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }))
             }),
-            h('div', { className: 'bt-actions bt-main-settings-save' },
+            h('div', { className: 'bt-actions bt-main-settings-save bt-settings-save' },
               rolesDirty ? h('span', { role: 'status' }, t('Unsaved role changes')) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: close }, t('Cancel')),
-              h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: saving, onClick: () => { void save() } },
-                saving ? t('Saving…') : t('Save configuration'))),
-            h(Card, { title: t('Recent configuration uses') },
-              snapshot.uses.length ? snapshot.uses.slice(0, 20).map(use => h('div', { key: use.id, className: 'bt-main-settings-use' },
-                h('span', { className: 'bt-observation-role' }, roleName(use.role)),
-                h('span', null, `${t('Configuration')} v${use.revision}`),
-                h('span', null, refOf(use[use.role] ?? use.worker ?? use.router)),
-                h('span', { className: 'bt-main-settings-use-session', title: use.sessionId }, use.sessionId),
-                h('time', null, new Date(use.createdAt).toLocaleString()))) : h('p', { className: 'bt-main-status' }, t('No role turn has recorded a configuration version yet.')))) : loadingSettings
+              h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: saving || Boolean(conflict) || refreshFailed, onClick: () => { void save() } },
+                saving ? t('Saving…') : t('Save configuration')))) : loadingSettings
     const providers = h(ProviderSettingsPage, {
       instanceId: binding.instanceId,
       roleRevision: snapshot?.revision,
       call: productCall,
       roles: snapshot ? roleRows.map(([id, label]) => ({ id, label, model: snapshot.roles[id]?.model })) : [],
-      onChanged: () => { void load({ preserve: draft !== null }) },
+      onChanged: () => load({ preserve: draft !== null }),
     })
-    const pageProps = { binding, call: productCall }
+    const pageProps = { binding, call: productCall, remote, readOnly: remote, scope, onRevoked: clearRevokedRead }
+    const deviceProps = { ...pageProps, scopeKey: scope, connection: viewState.connection,
+      runtime: viewState.runtime, openConnection: shellActions.openConnection }
     const retryDirectories = async () => {
       view.set(current => ({ ...current, directoryBusy: true, directoryError: null }))
-      try { await loadDirectories(binding) }
+      try { await loadDirectories(binding); setDirectoryRefresh(false) }
       catch { /* loadDirectories displays the directory error. */ }
       finally { view.set(current => ({ ...current, directoryBusy: false })) }
     }
     const directorySettings = h(Fragment, null,
+      directoryRefresh ? h('div', { role: 'status' }, t('Saved. Refresh to see the latest values.'),
+        h('button', { type: 'button', className: 'bt-soft', onClick: retryDirectories, disabled: viewState.directoryBusy }, t('Retry')))
+        : directoryNotice ? h('p', { role: 'status' }, directoryNotice) : null,
       viewState.directoryError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewState.directoryError) : null,
       viewState.directoryOptions ? h(Card, { title: t('Work directories') },
         viewState.directoryOptions.default?.unavailable ? h('p', { role: 'alert', className: 'bt-main-error' },
@@ -2071,68 +2030,66 @@ export function applyProduct(ctx) {
           h(FolderMenu, { value: workDirectoryRoot(viewState.directoryOptions.default), team: true,
             label: t('Default work folder'), actions: directoryActions(binding),
             run: promise => void Promise.resolve(promise).catch(directoryError),
-            onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy })))
+            onPick: chooseDefaultDirectory, disabled: viewState.directoryBusy || directoryRefresh })))
         : viewState.directoryError ? h('button', { type: 'button', className: 'bt-soft', disabled: viewState.directoryBusy,
-          onClick: retryDirectories }, t('Retry')) : h(SettingsSectionState, { status: 'loading' }),
-      !viewState.connection?.connected && viewState.directoryOptions ? h(ProductWorkspacesSettings, { ...pageProps,
-        directories: viewState.directoryOptions.directories, defaultDirectory: viewState.directoryOptions.default }) : null)
-    const pages = {
-      general: directorySettings,
-      appearance: h(AppearanceSettings, { ctx }),
-      providers,
-      'built-in-plugins': h(BuiltinPluginSettings, pageProps),
-      execution: h(ProductExecutionSettings, { ...pageProps, onChanged: () => { void loadDirectories(binding) } }),
-      calendar: h(ProductScheduleSettings, { ...pageProps, works: viewState.works, onViewWork: viewWork }),
-      'scheduled-tasks': h(ProductScheduleSettings, { ...pageProps, onViewWork: viewWork, taskMode: true }),
-      preparations: h(ProductProactiveSettings, pageProps),
-      presets: snapshot ? h(ProductPresetSettings, { ...pageProps,
-        settingsRevision: snapshot.revision, roleSettings: snapshot, onApplied: refreshAfterPreset, onReload: refreshAfterPreset }) : loadingSettings,
-      memory: h(ProductMemorySettings, { ...pageProps, key: binding.instanceId, works: viewState.works,
-        conversations: viewState.conversations, readOnly: Boolean(viewState.connection?.connected) }),
-      'browser-resources': h(ProductBrowserSettings, { ...pageProps, works: viewState.works,
-        directoryOptions: viewState.directoryOptions, browserBridge: globalThis.dsSuperagentApp?.browser }),
-      'browser-plugin': h(ProductBrowserPluginSettings, pageProps),
-      supervision: h(ProductSupervisionSettings, pageProps),
-      'credential-resources': h(ProductCredentialSettings, { ...pageProps, credentialImportBridge: globalThis.dsSuperagentApp?.browser?.credentialImport }),
-      'chat-secrets': h(ChatSecrets, { ...pageProps, settings: true }),
-      connectors: h(ConnectorSettings, pageProps),
+          onClick: retryDirectories }, t('Retry')) : h(SettingsSectionState, { status: 'loading' }))
+    const sharedPages = {
+      execution: h(ProductExecutionSettings, { ...deviceProps, onChanged: () => { void loadDirectories(binding) } }),
+      workspaces: remote ? h(DeviceSettings, deviceProps) : h(Fragment, null, directorySettings,
+        viewState.directoryOptions ? h(ProductWorkspacesSettings, { ...deviceProps,
+          directories: viewState.directoryOptions.directories, defaultDirectory: viewState.directoryOptions.default }) : null),
+      'remote-clients': h(Fragment, null, h(DeviceSettings, deviceProps), remote ? null : h(ClientSettings, { binding })),
+      connectors: h(ConnectorSettings, { ...pageProps, key: scope, scopeKey: scope, scope: { role: 'main' } }),
       im: h(ProductImSettings, pageProps),
-      phone: h(ProductPhoneSettings, pageProps),
-      computer: h(ProductComputerSettings, pageProps),
-      capabilities: h(Fragment, null, h(CapabilitySettings, { ...pageProps, works: viewState.boardItems,
-        environments: viewState.directoryOptions?.execution?.environments }), h(ProductMcpSettings, pageProps)),
-      'remote-clients': h(ClientSettings, { binding }),
+      capabilities: h(CapabilitySettings, { ...pageProps, works: viewState.boardItems,
+        environments: viewState.directoryOptions?.execution?.environments }),
     }
-    if (!viewState.connection?.connected) {
-      pages['auxiliary-models'] = h(AuxiliaryModelSettings, pageProps)
-      pages.workspaces = directorySettings
-      pages['operation-policy'] = h(OperationPolicySettings, pageProps)
-      pages['usage-budgets'] = h(UsageBudgetSettings, pageProps)
-      pages['execution-pauses'] = h(ExecutionPauseSettings, pageProps)
-      pages['source-classification'] = h(SourceClassificationSettings, pageProps)
+    const sections = Object.fromEntries(Object.entries(sharedPages).map(([id, content]) =>
+      [id, { render: () => content, renderReadOnly: () => content }]))
+    const useNativeModels = !remote && viewState.nativeModelsOpen && renderSlot && hasNativeSettings('models')
+    if (!remote) {
+      const localPages = {
+        general: directorySettings,
+        appearance: h(AppearanceSettings, { ctx }),
+        providers,
+        'auxiliary-models': h(AuxiliaryModelSettings, pageProps),
+        'built-in-plugins': h(BuiltinPluginSettings, pageProps),
+        presets: snapshot ? h(ProductPresetSettings, { ...pageProps, settingsRevision: snapshot.revision,
+          roleSettings: snapshot, rolesDirty, onApplied: refreshAfterPreset, onReload: refreshAfterPreset }) : loadingSettings,
+        memory: h(ProductMemorySettings, { ...pageProps, works: viewState.works, conversations: viewState.conversations,
+          conversationId: binding.conversationId ?? viewState.conversationId }),
+        'browser-resources': h(ProductBrowserSettings, { ...pageProps, works: viewState.works,
+          directoryOptions: viewState.directoryOptions, browserBridge: globalThis.dsSuperagentApp?.browser }),
+        'browser-plugin': h(ProductBrowserPluginSettings, pageProps),
+        'credential-resources': h(ProductCredentialResourceSettings, { ...pageProps,
+          credentialImportBridge: globalThis.dsSuperagentApp?.browser?.credentialImport }),
+        'chat-secrets': h(ProductChatSecretSettings, pageProps),
+        phone: h(ProductPhoneConnectorSettings, pageProps),
+        'operation-policy': h(ProductOperationPolicySettings, { ...pageProps, approvalId: viewState.approvalId }),
+        computer: h(ProductComputerSettings, pageProps),
+      }
+      for (const [id, content] of Object.entries(localPages)) sections[id] = { render: () => content }
+      sections.roles = { render: ({ close }) => roles(close) }
+      if (useNativeModels) sections.providers = { render: ({ close }) =>
+        renderSlot('settings.section', { close }, { only: 'models', fallback: providers }) }
     }
-    const sections = Object.fromEntries(Object.entries(pages).map(([id, content]) => [id, { render: () => content }]))
-    sections.roles = { render: ({ close }) => roles(close) }
-    const useNativeModels = viewState.nativeModelsOpen && renderSlot && hasNativeSettings('models')
-    if (useNativeModels) sections.providers = { render: ({ close }) =>
-      renderSlot('settings.section', { close }, { only: 'models', fallback: providers }) }
-    sections['usage-overview'] = { render: ({ navigate }) => h(ProductOperationsSettings, { ...pageProps, section: 'usage', onNavigate: navigate }) }
-    sections.status = { render: ({ navigate }) => h(ProductOperationsSettings, { ...pageProps, section: 'status', onNavigate: navigate }) }
-    sections.feedback = { render: ({ navigate }) => h(FeedbackSettings, { ...pageProps, onNavigate: navigate,
-      ...(viewState.connection?.connected ? { app: null } : {}) }) }
-    const overviewModels = snapshot?.providers.flatMap(provider => provider.models) ?? []
+    Object.assign(sections, createAutomationSections({ ...pageProps, works: viewState.works,
+      onViewWork: viewWork, openHealth: shellActions.openHealth }))
     const overview = {
-      loading,
-      needsModel: !loading && snapshot !== null && overviewModels.length === 0,
-      modelCount: overviewModels.length,
+      loading, snapshot, modelSettingsError: Boolean(error && !snapshot), retryModels: () => void load(),
+      needsModel: !loading && snapshot !== null && models.length === 0,
+      modelCount: models.length,
       defaultDirectory: viewState.directoryOptions ? viewState.directoryOptions.default ?? null : undefined,
+      signIn: canSignIn() ? openSignIn : undefined,
+      openClassic: classicAvailable(viewState) ? shellActions.openClassic : undefined,
       roles: snapshot ? roleRows.map(([role, label]) => ({ id: role, label,
         model: snapshot.roles[role]?.model ? refOf(snapshot.roles[role].model) : '' })) : [],
     }
-    return h(SettingsShell, { open, onClose, returnFocus, initialPage, renderSlot, sections, overview,
-      readOnly: Boolean(viewState.connection?.connected && !viewState.connection.capabilities.includes('command')),
-      roleDraft: { dirty: rolesDirty, saving: () => savingRef.current, discard: discardRoleDraft }, leaveRequest: settingsLeaveRequest,
-      onNavigate: previous => {
+    return h(SettingsShell, { onClose, initialPage, renderSlot, sections, overview,
+      readOnly: remote,
+      roleDraft: { dirty: rolesDirty, saving: () => savingRef.current, save: () => save(false), discard: discardRoleDraft }, leaveRequest: settingsLeaveRequest,
+      onNavigate: (previous, settingsPage) => {
+        view.set(current => ({ ...current, settingsPage }))
         if (previous === 'roles') {
           guideLanding.current = false
           guideRoles.current = false
@@ -2141,73 +2098,217 @@ export function applyProduct(ctx) {
       } })
   }
 
-  function ConnectionDialog({ connection, onClose }) {
-    const [address, setAddress] = useState('')
-    const [instanceId, setInstanceId] = useState('personal')
-    const [credential, setCredential] = useState('')
-    const [busy, setBusy] = useState(false)
-    const [error, setError] = useState(null)
-    useEffect(() => { document.getElementById('product-host-address')?.focus() }, [])
-    const connect = async event => {
-      event.preventDefault()
-      if (busy) return
-      setBusy(true); setError(null)
-      try {
-        await clientBridge().connect({ address: address.trim(), instanceId: instanceId.trim(), credential: credential.trim() })
-        setCredential('')
-        location.reload()
-      } catch (failure) {
-        setCredential('')
-        setError(failure.message)
-        setBusy(false)
+  function HealthPage() {
+    const state = useView()
+    const openWork = id => {
+      if (id) {
+        boardPosition.filter = ''
+        boardPosition.focusItem = id
       }
+      shellActions.openWork()
     }
-    const disconnect = async () => {
-      setBusy(true); setError(null)
-      try { await clientBridge().disconnect(); location.reload() }
-      catch (failure) { setError(failure.message); setBusy(false) }
+    return h('section', { className: 'bt-workbench-panel', 'aria-label': t('Runtime health') }, h(Header),
+      h(RuntimeHealth, { runtime: state.runtime, instanceId: state.binding?.instanceId, monitor, openWork,
+        connection: state.connection, desktop: Boolean(clientBridge()), openConnection: shellActions.openConnection,
+        openSettings: state.binding && !state.connection?.connected ? shellActions.openSettings : null }))
+  }
+
+  function invalidateEvidence() {
+    if (window.Event) window.dispatchEvent(new window.Event('bt-context-evidence-invalidated'))
+  }
+
+  async function refreshWork(binding) {
+    const epoch = conversationEpoch
+    if (boardFlight) await boardFlight
+    if (stopped || epoch !== conversationEpoch || binding?.instanceId !== view.getSnapshot().binding?.instanceId) return
+    view.set(state => ({ ...state, collaborationSummary: null, workRefresh: (state.workRefresh ?? 0) + 1 }))
+    await Promise.all([refreshMain(binding), refreshBoard(binding), refreshMembers(binding)])
+  }
+
+  function workScope(state) {
+    return JSON.stringify([state.connectionGeneration, state.binding?.instanceId, state.conversationId, state.binding?.mainId])
+  }
+
+  function openWorkRole(target) {
+    if (target.role === 'main') return selectConversation(target.conversationId ?? view.getSnapshot().conversationId)
+    shellActions.openRoleCard({ ...target, id: target.role === 'router' ? 'router' : 'worker:' + target.ticketId,
+      routerSelected: target.role === 'router' && Boolean(target.workBriefId) })
+  }
+
+  function showWorkRow(workItemId, conversationId) {
+    boardPosition.focusItem = workItemId
+    if (conversationId && view.getSnapshot().conversationId !== conversationId) boardPosition.change({ scope: 'all' })
+    boardPosition.showInList(workItemId)
+    shellActions.openWork()
+  }
+
+  async function locateWork({ ticketIds = [], workBriefId, workItemId, conversationId } = {}) {
+    if (workItemId) return showWorkRow(workItemId, conversationId)
+    if (!workBriefId && !ticketIds.length) return shellActions.openWork()
+    const state = view.getSnapshot()
+    const epoch = conversationEpoch
+    const navigation = navigationId
+    const cursors = new Set()
+    let after
+    do {
+      const page = await productCall('work-board', { instanceId: state.binding.instanceId, conversationId: state.conversationId,
+        scope: 'all', limit: 50, ...(after ? { after } : {}) })
+      if (stopped || epoch !== conversationEpoch || navigation !== navigationId || view.getSnapshot().settingsOpen) return
+      const row = page.items.find(item => (!workBriefId || item.workBriefId === workBriefId)
+        && (!ticketIds.length || ticketIds.includes(item.ticketId)))
+      if (row) return showWorkRow(row.id, row.conversationId)
+      after = page.cursor
+      if (cursors.has(after)) break
+      cursors.add(after)
+    } while (after)
+    reportError(t('This work item is no longer available.'))
+  }
+
+  function openCenter(page, target, trigger) {
+    const state = view.getSnapshot()
+    const origin = trigger && { route: state.route, page: state.collaborationPage, card: state.roleTarget,
+      action: trigger.dataset.collabAction, item: trigger.closest('[data-collab-item]')?.dataset.collabItem,
+      detail: workDetails.selection.getSnapshot()?.target, section: workDetails.selection.getSnapshot()?.section }
+    workDetails.close(false)
+    navigate({ ...noObservationState(), route: 'collaboration', collaborationPage: { page, target, origin } })
+  }
+
+  function openSource(target, trigger) { openCenter('sources', target, trigger) }
+  function openDecision(target, trigger) { openCenter('decisions', target, trigger) }
+
+  function backFromCenter(origin) {
+    workDetails.close(false)
+    if (origin.card) return shellActions.openRoleCard(origin.card)
+    navigate({ route: origin.route, collaborationPage: origin.page })
+    const visit = navigationId
+    requestAnimationFrame(() => {
+      if (stopped || visit !== navigationId) return
+      const buttons = [...document.querySelectorAll('[data-collab-action], [data-open-work]')]
+      const button = buttons.find(node => origin.item && node.closest('[data-collab-item]')?.dataset.collabItem === origin.item
+        && node.dataset.collabAction === origin.action) ?? buttons.find(node => origin.detail && node.dataset.openWork === origin.detail.workItemId)
+      const anchor = button ?? document.querySelector('.bt-collab-nav [aria-current], .bt-work-filter, #main-message')
+      if (origin.detail && anchor) workDetails.open(anchor, { ...origin.detail, section: origin.section })
+      else anchor?.focus()
+    })
+  }
+
+  function PreparationPage({ state, runId }) {
+    const remote = Boolean(state.connection?.connected)
+    const canStop = !remote || state.connection.capabilities.includes('command')
+    return h(PreparationReview, { runId, instanceId: state.binding.instanceId, scopeKey: workScope(state),
+      call: productCall, remote, canStop, readOnly: !canStop, onRevoked: clearRevokedRead,
+      onViewWork: target => locateWork(target).catch(reportError), onViewSource: openSource,
+      onChanged: () => refreshWork(state.binding) })
+  }
+
+  function CollaborationPage() {
+    const state = useView()
+    const glide = useGlide(state.collaborationPage?.page ?? 'overview', { selector: '[aria-current=page]' })
+    if (!state.binding || !state.conversationId) return h(Header)
+    const binding = { ...state.binding, conversationId: state.conversationId }
+    const { page = 'overview', target = {}, origin } = state.collaborationPage ?? {}
+    const common = { binding, scopeKey: workScope(state), call: productCall, onRevoked: clearRevokedRead }
+    const open = (target, trigger) => {
+      if (target.kind === 'conversation') return selectConversation(target.conversationId)
+      if (target.kind === 'preparation') return openCenter('preparations', target, trigger)
+      if (target.kind === 'approval' || target.kind === 'question') {
+        return openDecision({ kind: target.kind, focusId: target.kind + ':' + (target.approvalId ?? target.attentionId) }, trigger)
+      }
+      workDetails.open(trigger, { ...target, section: target.kind === 'result' ? 'resultReview' : undefined })
     }
-    return h('div', { className: 'bt-settings-layer' },
-      h('div', { className: 'bt-scrim', onMouseDown: onClose }),
-      h('div', { className: 'bt-settings bt-main-connect-dialog', role: 'dialog', 'aria-modal': true,
-        'aria-label': t('Host connection'), onKeyDown: event => { if (event.key === 'Escape') onClose() } },
-        h('div', { className: 'bt-settings-main' },
-          h('div', { className: 'bt-settings-head' }, h('h2', null, t('Host connection'))),
-          connection?.connected ? h('div', { className: 'bt-main-connect-body' },
-            h('p', { role: 'status' }, `${t('Remote Host')} · ${connection.address} · ${connection.instanceId}`),
-            h('p', null, `${t('Client')} · ${connection.client.label} · ${connection.capabilities.includes('command') ? t('Read and command') : t('Read-only')}`),
-            error ? h('p', { role: 'alert', className: 'bt-main-error' }, error) : null,
-            h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => void disconnect() }, t('Disconnect'))) :
-            h('form', { className: 'bt-main-connect-body', onSubmit: event => { void connect(event) } },
-              h('label', { htmlFor: 'product-host-address' }, t('Host address')),
-              h('input', { id: 'product-host-address', type: 'url', required: true, value: address,
-                placeholder: 'https://host.example:8443', onChange: event => setAddress(event.currentTarget.value) }),
-              h('label', { htmlFor: 'product-host-instance' }, t('Instance')),
-              h('input', { id: 'product-host-instance', required: true, value: instanceId,
-                onChange: event => setInstanceId(event.currentTarget.value) }),
-              h('label', { htmlFor: 'product-host-credential' }, t('Client credential')),
-              h('input', { id: 'product-host-credential', type: 'password', required: true, autoComplete: 'off', value: credential,
-                onChange: event => setCredential(event.currentTarget.value) }),
-              h('p', { className: 'bt-main-status' }, t('Use HTTPS or an authorized local SSH tunnel. The credential stays in this app process until disconnect or quit.')),
-              error ? h('p', { role: 'alert', className: 'bt-main-error' }, error) : null,
-              h('button', { type: 'submit', className: 'bt-soft', disabled: busy }, busy ? t('Connecting…') : t('Connect')))),
-          h('button', { type: 'button', className: 'bt-settings-close', 'aria-label': t('Close connection'), onClick: onClose }, h(CloseIcon))))
+    const sections = [['overview', t('Overview')], ['decisions', t('Pending decisions')], ['sources', t('Sources')], ['preparations', t('Preparations')]]
+    let content
+    if (page === 'decisions') {
+      content = h(DecisionCenter, { ...common, state, edits: questionEdits, redact: redactObservationText,
+        position: state.journalPosition,
+        initialKind: target.kind, focusId: target.focusId, notification: target.notification,
+        visit: target.visit, onShowAll: () => openCenter('decisions'),
+        onOpen: open, onSettled: async () => {
+          await refreshWork(binding)
+          await workDetails.read()
+        } })
+    } else if (page === 'sources') {
+      content = h('div', { className: 'bt-work-results' }, h(SourceCenter, { ...common, ticketId: target.ticketId,
+        eventId: target.eventId, refreshKey: state.journalPosition, onOpenWork: open,
+        onOpenMain: item => selectConversation(item.conversationId) }))
+    } else if (page === 'preparations') {
+      content = h('div', { className: 'bt-work-results' }, h(PreparationPage, { state, runId: target.runId }))
+    } else {
+      content = h(CollaborationOverview, { ...common, initialScope: 'all', returnSummary: true, refreshKey: state.workRefresh,
+        initialSummary: state.collaborationSummary, position: state.journalPosition, onOpen: open })
+    }
+    return h(WorkDetailFrame, { details: workDetails, work: true },
+      h('section', { className: 'bt-workbench-panel', 'aria-label': t('Collaboration overview') }, h(Header),
+        h('nav', { className: 'bt-collab-nav', ref: glide.box, 'aria-label': t('Collaboration overview') },
+          h('span', { ref: glide.thumb, className: 'bt-collab-indicator', 'aria-hidden': true }),
+          origin && h('button', { type: 'button', className: 'bt-soft', onClick: () => backFromCenter(origin) }, t('Back')),
+          sections.map(([key, label]) => h('button', { key, type: 'button', className: 'bt-soft', 'data-center': key,
+            'aria-current': page === key ? 'page' : undefined, onClick: () => openCenter(key) }, label))), content))
+  }
+
+  function WorkPage() {
+    const state = useView()
+    if (state.route === 'collaboration') return h(CollaborationPage, { key: workScope(state) })
+    return h(WorkDetailFrame, { details: workDetails, work: true },
+      h('section', { className: 'bt-workbench-panel', 'aria-label': t('Work') }, h(Header), h(BoardSurface)))
+  }
+
+  function ActivityPage() {
+    const state = useView()
+    return h('section', { className: 'bt-workbench-panel' }, h(Header),
+      state.roleTarget ? h(RoleConversationView) : h(ObservationConversation))
+  }
+
+  function emptyNavigation(state) {
+    return Boolean(state.conversationsLoaded && !state.conversationId && state.organization)
+  }
+
+  function EmptyConversations() {
+    const state = useView()
+    return h('div', { className: 'bt-empty-conversations', 'data-workbench-ready': 'empty-conversations' },
+      h('p', null, t('No active conversations')),
+      state.connection?.connected ? null : h('button', { type: 'button', className: 'bt-soft',
+        onClick: () => createConversation().catch(reportError) }, t('New conversation')))
   }
 
   function ProductSurface() {
     const state = useView()
-    if (state.route === 'work') return h('section', { className: 'bt-main-conversation' },
-      h('header', { className: 'bt-main-header' }, h(Header),
-        h('button', { type: 'button', className: 'bt-soft', onClick: shellActions.openMain }, roleName('main'))),
-      h(BoardSurface))
-    if (state.roleTarget) return h(RoleConversationView)
-    return state.route === 'observe' ? h(ObservationConversation) : h(MainConversation)
+    if (!ctx.layout?.selectPanel) {
+      if (state.settingsOpen) return h(SettingsPanel)
+      if (state.route === 'health') return h(HealthPage)
+      if (state.route === 'work' || state.route === 'collaboration') return h(WorkPage)
+      if (state.route !== 'main') return h(ActivityPage)
+    }
+    if (emptyNavigation(state)) return h('section', { className: 'bt-workbench-panel' }, h(Header), h(EmptyConversations))
+    if (state.binding?.conversationId && state.binding.conversationId !== state.conversationId) {
+      return h('section', { className: 'bt-workbench-panel' }, h(Header),
+        h('p', { className: 'bt-main-status', role: 'status' }, state.error || t('Loading…')))
+    }
+    return h(WorkDetailFrame, { details: workDetails }, h(MainConversation))
+  }
+
+  function MainTitle({ displayTitle }) {
+    const state = useView()
+    const item = state.conversations.find(entry => entry.conversationId === state.conversationId)
+    if (!item) return null
+    const title = conversationTitle(item)
+    return title === displayTitle ? null : h('span', { className: 'bt-page-title', title }, title)
   }
 
   const usesProductHistory = state => state.connection?.connected || state.binding?.mainSessionMode === 'product-history'
   const openNativeMain = sessionId => {
     ctx.layout.beginNavigation()
     ctx.uiWorkspace.openSession(sessionId)
+  }
+
+  function NativeHeader() {
+    const state = useView()
+    const status = useSyncExternalStore(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents)
+    const waiting = status?.get(state.binding?.mainSessionId)?.pendingInteraction
+    return h(Header, null,
+      h(BranchOrigin, { state, onSelect: openForkOrigin }),
+      waiting ? h('span', { role: 'status', className: 'bt-main-status' },
+        t('Respond to the current session prompt to continue. Queued messages will follow in order.')) : null)
   }
 
   function NativeComposer({ pendingInteraction }) {
@@ -2222,59 +2323,37 @@ export function applyProduct(ctx) {
       source ? () => source.getSnapshot() : noEvents)
   }
 
-  const mainInputStatus = status => ({ queued: t('Queued'), running: t('Running'), stopping: t('Stopping'),
-    stopped: t('Stopped'), interrupted: t('Interrupted'), failed: t('Failed') })[status] ?? status
-
   function NativeTurnCards({ turn, seq }) {
     const state = useView()
     const events = useNativeSessionEvents(state.binding?.mainSessionId)
-    const status = useSyncExternalStore(ctx.uiSession.sessionStatus.subscribe, ctx.uiSession.sessionStatus.getSnapshot)
+    const status = useSyncExternalStore(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents)
     if (!events || state.connection?.connected) return null
-    const ids = new Set(events.entries.flatMap(({ event }) => event.type === 'user/message' && event.seq > (turn.start?.seq ?? -1)
-      && event.seq <= seq ? [event.data.id] : []))
+    const rows = events.entries.filter(({ event }) => event.seq > (turn.start?.seq ?? -1) && event.seq <= (turn.end?.seq ?? seq))
+    const handoffs = state.messages.filter(message => isMainHandoff(message) && Number.isSafeInteger(turn.end?.seq)
+      && handoffAnchor(message, events.entries) === turn.end.seq)
+      .map(message => h(MainHandoff, { key: message.id, message, current: state.binding.generation }))
+    const reply = nativeWorkReply(turn, rows, state.messages)
+    if (reply) return h(Fragment, null, h('span', { hidden: true, 'data-native-work-reply': reply.id }), handoffs)
+    const ids = new Set(rows.filter(({ event }) => event.type === 'user/message').map(({ event }) => event.data.id))
     const { works, sources, preparations } = projectNativeTurnCards(state, ids)
     const attachments = state.messages.filter(message => ids.has(message.id)).flatMap(message => message.attachments ?? [])
-    if (!works.length && !sources.length && !preparations.length && !attachments.length) return null
-    const pending = status.get(state.binding.mainSessionId)?.pendingInteraction
-    const question = pendingQuestion(state)
+    const forkPoint = nativeForkMessage(state, events.entries, ids, turn)
+    const messages = state.messages.filter(message => ids.has(message.id) || message.role === 'main'
+      && message.id.startsWith('reply:') && ids.has(message.id.slice('reply:'.length)))
+    if (!works.length && !sources.length && !preparations.length && !attachments.length && !messages.length && !forkPoint && !handoffs.length) return null
+    const pending = status?.get(state.binding.mainSessionId)?.pendingInteraction
+    const history = linkedMessages(state.messages, state.works, state.sources)
+    const onQuote = !pending ? quoteMessage : undefined
     return h('div', { className: 'bt-native-turn-cards' },
+      forkPoint ? h(MessageForkMenu, { state, message: forkPoint, onFork: forkConversation, onSelect: selectConversation }) : null,
+      messages.length ? h('div', { className: 'bt-native-message-actions' },
+        messages.map(message => h(MainMessageActions, { key: message.id, message, native: true,
+          workIds: message.role === 'main' ? history.byMessage.get(message.id) : undefined,
+          label: message.role === 'user' ? t('Input') : roleName('main'), onQuote }))) : null,
       sources.map(source => h(MainSourceCard, { key: source.id, source, instanceId: state.binding.instanceId, onRefresh: refresh, canCommand: true })),
       preparations.map(preparation => h(MainPreparationCard, { key: preparation.id, preparation })),
       attachments.length ? h(MainAttachmentLinks, { attachments }) : null,
-      works.map(work => h(MainWorkCard, { key: work.brief.workItemId ?? work.brief.id, work,
-        questionInComposer: !pending && work === question, showEvidence: true,
-        onEvidence: selected => void loadMainEvidence(state.binding, selected) })))
-  }
-
-  function NativeActivity() {
-    const state = useView()
-    const instanceId = state.binding?.instanceId
-    useEffect(() => {
-      if (!instanceId) return
-      if (!view.getSnapshot().roleTarget) view.set(current => ({ ...current, route: 'observe' }))
-      return () => {
-        if (ctx.layout.panelInfo.getSnapshot().activePanelId !== 'superagent-activity') {
-          view.set(current => ({ ...current, ...noObservationState(), route: 'main' }))
-        }
-      }
-    }, [instanceId])
-    if (!instanceId) return null
-    return state.roleTarget
-      ? h(RoleConversationView)
-      : h(ObservationConversation, { onBack: shellActions.openMain })
-  }
-
-  function NativeMainActions() {
-    const state = useView()
-    const sessionState = useSyncExternalStore(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents)
-    const failure = state.health?.state === 'degraded' ? healthFailureDetail(state.health) : ''
-    return h('div', { className: 'bt-native-main-actions',
-      'data-native-main-question': sessionState?.get(state.binding?.mainSessionId)?.pendingInteraction ? '' : undefined },
-      h('span', { role: 'status', title: failure || undefined },
-        state.modelsNeedSetup ? t('Models need setup') : mainHealthCopy(state.health), failure ? ` · ${failure}` : null),
-      h('button', { type: 'button', className: 'bt-icon-btn bt-main-settings', 'aria-label': t('Settings'),
-        'data-superagent-settings-trigger': '',
-        onClick: event => shellActions.openSettings('overview', { trigger: event.currentTarget }) }, h(SlidersIcon)))
+      h(MainDelegations, { works, onQuote, showEvidence: true, history }), handoffs)
   }
 
   const slotEntries = name => ctx.slots.entries?.(name) ?? []
@@ -2313,6 +2392,47 @@ export function applyProduct(ctx) {
     })
   }
 
+  function closeSettings({ restoreFocus = true, refreshModels = true } = {}) {
+    const state = view.getSnapshot()
+    if (!state.settingsOpen) return
+    const trigger = settingsTrigger
+    const restoreDrawer = restoreSettingsDrawer
+    const origin = settingsOrigin
+    settingsTrigger = restoreSettingsDrawer = settingsOrigin = undefined
+    view.set({ ...state, settingsOpen: false, settingsPage: null, nativeModelsOpen: false, settingsFromModelGuide: false })
+    ctx.layout?.selectPanel?.(origin ?? null)
+    if (refreshModels) void refreshModelSettings()
+    if (!restoreFocus) { guideAction = undefined; return }
+    // The layout remounts the composer and its setup controls on return.
+    const restore = () => {
+      const current = view.getSnapshot()
+      if (stopped || current.settingsOpen || current.settingsVisit !== state.settingsVisit) return
+      const guide = guideAction && !trigger?.disabled && [...document.querySelectorAll('.bt-superagent-model-dock button')]
+        .find(button => button.textContent === guideAction.label)
+      guideAction = undefined
+      if (!restoreDrawer?.()) returnTo(guide || trigger)
+      const history = document.querySelector('[data-conversation-scroll]')
+      if (history && !rememberedMainFollow) history.scrollTop = rememberedMainScrollTop
+    }
+    if (window.requestAnimationFrame) window.requestAnimationFrame(restore)
+    else setTimeout(restore, 0)
+  }
+
+  function SettingsPanel({ renderSlot }) {
+    useModelSlots()
+    const state = useView()
+    if (!state.settingsOpen || !state.binding) return null
+    return h(ProductSettings, { key: JSON.stringify([state.binding.instanceId, state.settingsVisit]),
+      binding: state.binding, initialPage: state.settingsPage, renderSlot, onClose: closeSettings,
+      onModelReady: state.settingsFromModelGuide ? () => {
+        const current = view.getSnapshot()
+        if (current.settingsOpen && current.settingsVisit === state.settingsVisit && !current.connection?.connected
+          && current.binding?.instanceId === state.binding.instanceId && !current.mainModelSetup) {
+          closeSettings({ refreshModels: false })
+        }
+      } : undefined })
+  }
+
   function Overlay({ renderSlot }) {
     useModelSlots()
     const state = useView()
@@ -2320,28 +2440,23 @@ export function applyProduct(ctx) {
     useEffect(() => {
       if (state.signInOpen && (!signInAvailable || state.connection?.connected)) closeSignIn()
     }, [state.signInOpen, signInAvailable, state.connection?.connected])
-    const trigger = settingsTrigger
     return h(Fragment, null,
-      state.binding && !state.connection?.connected && state.settingsPage ? h(SettingsDialog, { binding: state.binding,
-        key: state.settingsVisit, open: state.settingsOpen, initialPage: state.settingsPage, renderSlot,
-        onModelReady: state.settingsFromModelGuide ? () => {
-          const current = view.getSnapshot()
-          if (current.settingsOpen && current.settingsVisit === state.settingsVisit && !current.connection?.connected
-            && current.binding?.instanceId === state.binding.instanceId && !current.mainModelSetup) {
-            view.set({ ...current, settingsOpen: false })
-          }
-        } : undefined,
-        returnFocus: () => { if (!view.getSnapshot().settingsOpen) returnTo(trigger) },
-        onClose: () => {
-          view.set(current => ({ ...current, settingsOpen: false }))
-          void refreshModelSettings()
-        } }) : null,
+      h(ConversationSearch, { search, view, access: conversationAccess(state), organization: state.organization,
+        earlier: () => loadEarlierMessages(view.getSnapshot().binding),
+        onSelect: id => leaveSettingsFor(() => selectConversation(id)),
+        onWork: hit => leaveSettingsFor(() => {
+          selectConversation(hit.conversationId)
+          boardPosition.focusItem = hit.workItemId
+          shellActions.openWork()
+        }) }),
       state.signInOpen && signInAvailable && !state.connection?.connected && renderSlot ? h(SignInDialog, { renderSlot }) : null,
-      state.connectOpen && clientBridge() ? h(ConnectionDialog, { connection: state.connection,
+      state.connectOpen && clientBridge() ? h(HostConnectionDialog, { connection: state.connection, instanceId: state.binding?.instanceId,
+        runtime: state.runtime, scopeKey: state.connectionGeneration, call: productCall, onChanged: changeConnection,
         onClose: () => view.set(current => ({ ...current, connectOpen: false })) }) : null)
   }
 
-  const classicAvailable = state => Boolean(nativeSession && nativeWorkspaces && classicBridge()?.call && state.binding && !state.connection?.connected)
+  const classicAvailable = state => Boolean(nativeSession && nativeWorkspaces && classicBridge()?.call && state.binding
+    && !emptyNavigation(state) && !state.connection?.connected)
   let classicTimer
   async function callClassic(endpoint, instanceId, conversationId) {
     const response = await classicBridge()?.call(endpoint, { instanceId, ...(conversationId ? { conversationId } : {}) })
@@ -2445,82 +2560,237 @@ export function applyProduct(ctx) {
     return h(ClassicReturn, { wide, onReturn: () => void setSurface('product'), busy: state.surfaceChanging })
   }
 
+  const panelIds = { settings: 'superagent-settings', health: 'superagent-health', work: 'superagent-work', collaboration: 'superagent-work',
+    observe: 'superagent-activity', router: 'superagent-activity' }
+  let navigationId = 0
+  function navigate(change) {
+    navigationId++
+    const state = view.getSnapshot()
+    if (state.route === 'main' && change.route !== 'main') {
+      const history = document.querySelector('[data-conversation-scroll]')
+      if (history) {
+        rememberedMainScrollTop = history.scrollTop
+        rememberedMainFollow = history.scrollHeight - history.scrollTop - history.clientHeight < 80
+      }
+    }
+    const panel = panelIds[change.route] ?? null
+    if (state.settingsOpen && change.settingsOpen === false) view.set({ ...state, settingsOpen: false, settingsPage: null })
+    ctx.layout?.selectPanel?.(panel)
+    view.set(current => ({ ...current, collaborationSummary: null, collaborationPage: null, ...change, restoreMainFocus: !panel }))
+  }
   const observationView = (item, returnTo = null) => ({ ...noObservationState(), route: 'observe',
     selectedObservation: item ?? null, observationReturn: returnTo, observationGeneration: item?.generation ?? null })
   const openObservation = (item, { returnTo = null } = {}) => {
     const state = view.getSnapshot()
-    view.set(current => ({ ...current, ...observationView(item, returnTo) }))
-    if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel('superagent-activity')
+    navigate(observationView(item, returnTo))
     if (state.binding) void loadObservation(state.binding, item, { reset: true })
   }
   const openRouterOverview = () => {
     const state = view.getSnapshot()
     const overview = projectRouterOverview({ observations: state.roleObservations, works: state.works })
     const item = overview.items.find(entry => entry.workBriefId === state.selectedObservation?.workBriefId) ?? overview.items[0]
-    shellActions.openRoleCard({ ...item, role: 'router', id: 'router' })
+    shellActions.openRoleCard({ ...item, role: 'router', id: 'router', routerSelected: Boolean(item) })
   }
   const openActivity = () => {
     const state = view.getSnapshot()
-    view.set(current => ({ ...current, ...observationView(null) }))
-    if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel('superagent-activity')
+    navigate(observationView(null))
     if (state.binding) void loadObservations(state.binding, { reset: true })
   }
 
   const selectConversation = conversationId => {
     const state = view.getSnapshot()
-    if (!conversationId || conversationId === state.conversationId) return
-    localStorage.setItem(`ds-superagent-main-conversation:${state.binding?.instanceId}`, conversationId)
-    view.set(current => ({ ...current, ...resetConversation(), conversationId }))
+    if (!conversationId) return
+    if (conversationId === state.conversationId) { shellActions.openMain(); return }
+    localStorage.setItem(selectionKey(state.binding?.instanceId, state.conversationScope), conversationId)
+    navigate({ ...resetConversation(), conversationId })
     void refresh()
   }
+  const forkConversation = createConversationFork({ view, currentEpoch: () => stopped ? null : conversationEpoch,
+    selectConversation, clearRevokedRead })
   const createConversation = async () => {
     const state = view.getSnapshot()
-    if (!state.binding) return
+    if (!state.binding || state.connection?.connected) return
+    const epoch = conversationEpoch
     const created = await productCall('main-conversation-create', { instanceId: state.binding.instanceId })
-    view.set(current => ({ ...current, ...resetConversation(), conversations: [created, ...current.conversations],
-      conversationId: created.conversationId }))
-    localStorage.setItem(`ds-superagent-main-conversation:${state.binding.instanceId}`, created.conversationId)
-    void refresh()
+    if (stopped || view.getSnapshot().binding?.instanceId !== state.binding.instanceId
+      || view.getSnapshot().conversationScope !== state.conversationScope) return
+    view.set(current => ({ ...current, conversations: [created, ...current.conversations.filter(item => item.mainId !== created.mainId)] }))
+    if (epoch === conversationEpoch) selectConversation(created.conversationId)
   }
+  const loadMoreConversations = async () => {
+    try { await organizer.more() } catch (error) { reportError(error) }
+  }
+  const openForkOrigin = async fork => {
+    const state = view.getSnapshot()
+    const { binding, conversationScope: scope } = state
+    if (!binding || !scope) return
+    const visible = item => item.conversationId === fork.conversationId && item.mainId === fork.mainId
+    if (state.conversations.some(visible)) { selectConversation(fork.conversationId); return }
+    const epoch = conversationEpoch
+    const visited = new Set()
+    try {
+      let current = state
+      while (current.conversationCursor && !visited.has(current.conversationCursor)) {
+        visited.add(current.conversationCursor)
+        await organizer.more()
+        current = view.getSnapshot()
+        if (stopped || epoch !== conversationEpoch || current.conversationScope !== scope) return
+        if (current.conversations.some(visible)) { selectConversation(fork.conversationId); return }
+      }
+      if (!stopped && epoch === conversationEpoch) reportError(new Error(t('The Main conversation is unavailable.')))
+    } catch (error) {
+      if (!stopped && epoch === conversationEpoch && !clearRevokedRead(error)) reportError(error)
+    }
+  }
+  const renameConversation = async command => {
+    const { binding, conversationScope } = view.getSnapshot()
+    const epoch = conversationEpoch
+    try {
+      const result = await productCall('main-conversation-rename', { instanceId: binding.instanceId, scope: conversationScope, ...command })
+      if (stopped || epoch !== conversationEpoch || view.getSnapshot().conversationScope !== conversationScope) return null
+      view.set(state => ({ ...state, conversations: updateConversation(state.conversations, result.conversation) }))
+      return result
+    } catch (error) {
+      if (!stopped && epoch === conversationEpoch) clearRevokedRead(error)
+      throw error
+    }
+  }
+  const conversationAccess = state => state.binding && state.conversationScope ? {
+    instanceId: state.binding.instanceId, scope: state.conversationScope,
+    remote: Boolean(state.connection?.connected), offerDownload, onRevoked: clearRevokedRead,
+  } : null
   const ConversationNav = ({ wide }) => {
     const state = useView()
-    if (!wide) return null
-    return h('section', { className: 'bt-conversation-nav', 'aria-label': t('Conversations') },
-      h('div', { className: 'bt-conversation-heading' }, t('Conversations'), h('button', {
-        type: 'button', onClick: () => void createConversation().catch(error => view.set(current => ({ ...current, error: error.message }))),
-        'aria-label': t('New conversation'), title: t('New conversation') }, '+')),
-      state.conversations.map(item => h('button', { type: 'button', key: item.conversationId,
-        className: `bt-conversation-row${state.conversationId === item.conversationId ? ' is-selected' : ''}`,
-        'aria-current': state.conversationId === item.conversationId ? 'page' : undefined,
-        onClick: () => selectConversation(item.conversationId) }, item.title || t('New conversation'))))
+    const writable = !state.connection?.connected || state.connection.capabilities?.includes('command')
+    return h(ConversationList, { key: `${state.conversationScope}:${conversationEpoch}`, wide, items: state.conversations,
+      selected: state.conversationId, onSelect: id => leaveSettingsFor(() => selectConversation(id)),
+      organization: state.organization, onOrganize: state.binding && state.conversationScope ? organizer.commit : null,
+      archiveUndo: state.archiveUndo?.scope === state.conversationScope ? state.archiveUndo : null,
+      dismissUndo: () => view.set(current => ({ ...current, archiveUndo: null })),
+      onInspect: (id, reason) => leaveSettingsFor(() => {
+        selectConversation(id)
+        if (reason.workItemId) {
+          boardPosition.filter = ''
+          boardPosition.focusItem = reason.workItemId
+          shellActions.openWork()
+        } else if (reason.sourceId) {
+          const epoch = conversationEpoch
+          void refresh().then(() => requestAnimationFrame(() => {
+            if (stopped || epoch !== conversationEpoch) return
+            const node = [...document.querySelectorAll('[data-source-id]')].find(item => item.dataset.sourceId === reason.sourceId)
+            node?.focus()
+          }))
+        }
+      }),
+      onFork: canFork(state) ? (...args) => leaveSettingsFor(() => forkConversation(...args)) : null,
+      onMore: state.binding && state.conversationCursor ? loadMoreConversations : null,
+      search, access: conversationAccess(state),
+      onRename: state.binding && state.conversationScope && writable ? renameConversation : null })
+  }
+
+  // Guard sidebar navigation before changing selection or starting an asynchronous command.
+  function leaveSettingsFor(action) {
+    if (!view.getSnapshot().settingsOpen) return action()
+    const proceed = () => {
+      closeSettings({ restoreFocus: false })
+      return action()
+    }
+    return settingsLeaveRequest.current ? settingsLeaveRequest.current(proceed) : proceed()
+  }
+
+  async function focusDecision(ids, epoch) {
+    if (stopped || epoch !== conversationEpoch) return
+    navigate({ ...noObservationState(), route: 'main' })
+    const navigation = navigationId
+    const { binding, mainInput } = view.getSnapshot()
+    const current = () => !stopped && epoch === conversationEpoch && navigation === navigationId
+      && view.getSnapshot().mainInput === mainInput && !view.getSnapshot().settingsOpen
+    if (!binding || !mainInput) return
+    while (current()) {
+      const state = view.getSnapshot()
+      const target = state.works.find(({ control }) => control?.attention?.status === 'waiting' && ids.has(control.attention.id))
+      if (target) {
+        window.requestAnimationFrame(() => {
+          if (!current()) return
+          const question = [...document.querySelectorAll('[data-main-question]')]
+            .find(node => node.dataset.mainQuestion === target.control.attention.id)
+          const header = question?.querySelector('.bt-question-header')
+          header?.focus({ preventScroll: true })
+          header?.scrollIntoView?.({ block: 'nearest' })
+        })
+        return
+      }
+      if (!state.messageBefore) break
+      await loadEarlierMessages(binding)
+      if (view.getSnapshot().messageBefore === state.messageBefore) break
+    }
+    if (current()) void refresh()
   }
 
   const shellActions = {
+    async readNotices(instanceId, signal) {
+      try {
+        const page = await productCall('decision-center', { instanceId, notices: true }, signal)
+        return page.instanceId === instanceId ? page.notices : undefined
+      } catch (error) {
+        if (!signal?.aborted) clearRevokedRead(error)
+        throw error
+      }
+    },
+    openNotice(target) {
+      const epoch = conversationEpoch
+      return leaveSettingsFor(async () => {
+        if (view.getSnapshot().surface === 'classic') await setSurface('product')
+        if (stopped || epoch !== conversationEpoch) return
+        const state = view.getSnapshot()
+        if (!state.binding || target?.instanceId !== state.binding.instanceId) {
+          reportError(t('This item is no longer available.'))
+          return
+        }
+        closeOverlays()
+        openDecision({ focusId: target.focusId, kind: target.kind, notification: target, visit: navigationId + 1 })
+      })
+    },
+    searchConversations() {
+      if (!conversationAccess(view.getSnapshot())) return false
+      search.open()
+      return true
+    },
+    openDecisions(ids) {
+      const epoch = conversationEpoch
+      leaveSettingsFor(() => focusDecision(ids, epoch))
+    },
     openMain() {
       if (view.getSnapshot().surface === 'classic') { void setSurface('product'); return }
-      view.set(current => ({ ...current, ...noObservationState(), route: 'main', restoreMainFocus: true }))
-      void refresh()
-      const state = view.getSnapshot()
-      if (nativeSession && !usesProductHistory(state) && state.binding?.mainSessionId) openNativeMain(state.binding.mainSessionId)
+      leaveSettingsFor(() => {
+        navigate({ ...noObservationState(), route: 'main' })
+        void refresh()
+      })
     },
-    openClassic() { void setSurface('classic') },
-    openActivity,
+    openCollaboration() { leaveSettingsFor(() => navigate({ ...noObservationState(), route: 'collaboration' })) },
+    openWork() { leaveSettingsFor(() => navigate({ ...noObservationState(), route: 'work' })) },
+    openHealth() { leaveSettingsFor(() => navigate({ ...noObservationState(), route: 'health' })) },
+    createConversation: () => leaveSettingsFor(createConversation),
+    openClassic() { leaveSettingsFor(() => setSurface('classic')) },
+    openActivity: () => leaveSettingsFor(openActivity),
     openRoleCard(card) {
+      if (view.getSnapshot().settingsOpen) return leaveSettingsFor(() => shellActions.openRoleCard(card))
       const state = view.getSnapshot()
-      const item = card.observation
-      view.set(current => ({ ...current, ...observationView(item), roleTarget: card, route: card.role === 'router' ? 'router' : 'observe' }))
-      if (nativeSession && !usesProductHistory(state)) ctx.layout.selectPanel('superagent-activity')
-      if (!state.binding) return
+      // Older Hosts can return both a Main identity and role cards without the dedicated read APIs.
+      const ownPage = state.roleNavigation?.observationPages?.includes(card.role) && !card.routerSelected
+      const item = ownPage ? null : card.observation
+      navigate({ ...observationView(item), roleTarget: card, route: card.role === 'router' ? 'router' : 'observe' })
+      if (!state.binding || ownPage || card.role === 'context') return
       if (item) { void loadObservation(state.binding, item, { reset: true }); return }
       const query = card.ticketId ?? card.workBriefId ?? card.sessionId
       if (!query) return
-      void productCall('observe-list', { instanceId: state.binding.instanceId, conversationId: state.conversationId ?? 'main', query, limit: 100 })
+      void productCall('observe-list', { instanceId: state.binding.instanceId, conversationId: card.conversationId ?? state.conversationId ?? 'main', query, limit: 100 })
         .then(page => {
           if (stopped || view.getSnapshot().roleTarget !== card) return
           const item = page.items.find(candidate => candidate.role === card.role
             && (card.ticketId ? candidate.ticketId === card.ticketId : card.workBriefId ? candidate.workBriefId === card.workBriefId : candidate.sessionId === card.sessionId))
           if (item) shellActions.openRoleCard({ ...card, id: roleCardIdForObservation(item), title: item.title,
-            workBriefId: item.workBriefId, ticketId: item.ticketId, observation: item })
+            workBriefId: item.workBriefId, ticketId: item.ticketId, observation: { ...item, conversationId: card.conversationId } })
           else view.set(current => ({ ...current, observationError: t(card.role === 'router'
             ? 'Router activity is unavailable.' : 'Worker activity is unavailable.') }))
         })
@@ -2530,105 +2800,184 @@ export function applyProduct(ctx) {
           }
         })
     },
-    openSettings(settingsPage = 'overview', { nativeModels = false, trigger = document.activeElement, modelGuide = false } = {}) {
+    openSettings(settingsPage = 'overview', { nativeModels = false, trigger = document.activeElement, modelGuide = false, approvalId } = {}) {
       const state = view.getSnapshot()
-      if (!state.binding || state.connection?.connected || !settingsTarget(settingsPage)) {
+      if (!state.binding || !settingsTarget(settingsPage)) {
         reportError(t('This setting is unavailable here.'))
         return
       }
       const open = () => {
         const current = view.getSnapshot()
-        if (current.binding?.instanceId !== state.binding.instanceId || current.connection?.connected) return
-        settingsTrigger = trigger
-        view.set({ ...current, settingsOpen: true, settingsVisit: current.settingsVisit + 1, settingsPage,
-          nativeModelsOpen: nativeModels, settingsFromModelGuide: modelGuide })
+        if (current.binding?.instanceId !== state.binding.instanceId || current.connectionGeneration !== state.connectionGeneration) return
+        if (!current.settingsOpen) {
+          settingsTrigger = trigger
+          settingsOrigin = ctx.layout?.panelInfo?.getSnapshot().activePanelId ?? panelIds[current.route]
+          guideAction = trigger?.closest?.('.bt-superagent-model-dock')
+            ? { label: trigger.textContent, expanded: Boolean(trigger.closest('[role=group]')) } : undefined
+          const history = document.querySelector('[data-conversation-scroll]')
+          if (history) {
+            rememberedMainScrollTop = history.scrollTop
+            rememberedMainFollow = history.scrollHeight - history.scrollTop - history.clientHeight < 80
+          }
+          restoreSettingsDrawer = leaveSidebarDrawer(ctx.layout, trigger)
+        }
+        view.set({ ...current, settingsOpen: true, settingsVisit: current.settingsVisit + 1, settingsPage, approvalId,
+          nativeModelsOpen: nativeModels, settingsFromModelGuide: modelGuide, restoreMainFocus: false })
+        if (!current.settingsOpen) ctx.layout?.selectPanel?.(panelIds.settings)
       }
-      if (state.settingsOpen && settingsLeaveRequest.current) settingsLeaveRequest.current(open, trigger)
+      if (state.settingsOpen && settingsLeaveRequest.current) settingsLeaveRequest.current(nativeModels || modelGuide ? open : settingsPage, trigger)
       else open()
     },
     openConnection() { if (clientBridge()) view.set(current => ({ ...current, connectOpen: true })) },
   }
   function RoleCardList({ wide }) {
     const state = useView()
+    if (emptyNavigation(state)) return null
     const roleCards = projectRoleCards({ observations: state.roleObservations, works: state.works,
-      workerMembers: state.workerMembers })
+      workerMembers: state.workerMembers, navigation: state.roleNavigation })
     const selectedId = state.roleTarget?.id ?? roleCardIdForObservation(state.selectedObservation)
-    return h(RoleCards, { ...roleCards, key: conversationEpoch, wide, selectedId, call: productCall,
+    return h(RoleCards, { ...roleCards, key: conversationEpoch, wide, selectedId, call: productCall, navigation: state.roleNavigation,
       instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main',
       onOpen: card => shellActions.openRoleCard(card) })
   }
   function RoleConversationView() {
     const state = useView()
     const card = state.roleTarget
-    const overview = card?.role === 'router' ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null
-    const first = overview?.items[0]
-    useEffect(() => {
-      if (card && !card.workBriefId && card.role === 'router' && first) shellActions.openRoleCard({ ...first, role: 'router', id: 'router' })
-    }, [card, first?.workBriefId])
     if (!card) return null
+    if (card.role === 'context') return h(RoleContextPage, { navigation: state.roleNavigation, call: productCall,
+      scopeKey: workScope(state), readOnly: Boolean(state.connection?.connected),
+      instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main', onOpenRole(target) {
+        if (target.role === 'main') return shellActions.openMain()
+        shellActions.openRoleCard({ ...target, id: target.role === 'router' ? 'router' : `worker:${target.ticketId}`,
+          routerSelected: target.role === 'router' && Boolean(target.workBriefId) })
+      } })
+    const conversationId = card.conversationId ?? state.conversationId ?? 'main'
+    const foreign = conversationId !== (state.conversationId ?? 'main')
+    const mainId = state.roleNavigation?.observationPages?.includes(card.role)
+      ? (foreign ? card.mainId : state.roleNavigation.mainId) : undefined
+    if (card.role === 'worker' && mainId) return h(WorkerObservation, { state, card, call: productCall,
+      revoke: clearRevokedRead, onMain: shellActions.openMain,
+      onWork: ({ workItemId }) => showWorkRow(workItemId, conversationId) })
+    const overview = card.role === 'router' ? projectRouterOverview({ observations: state.roleObservations, works: state.works }) : null
     return h(RoleConversation, { key: `${card.id}:${card.workBriefId ?? ''}:${state.observationGeneration ?? ''}`, card,
-      call: productCall, instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main',
-      observation: state.observation, overview, loading: state.observationLoading, error: state.observationError,
-      onBrief: item => shellActions.openRoleCard({ ...item, role: 'router', id: 'router' }),
+      mainId, onMain: shellActions.openMain, onRevoked: clearRevokedRead, localDetails: !state.connection?.connected,
+      onOpenSource: openSource,
+      call: productCall, instanceId: state.binding?.instanceId, conversationId,
+      observation: state.observation, overview: foreign ? null : overview, loading: state.observationLoading, error: state.observationError,
+      onBrief: item => shellActions.openRoleCard({ ...item, conversationId, mainId, role: 'router', id: 'router',
+        observation: item.observation && { ...item.observation, conversationId } }),
       onGeneration: generation => {
         view.set(current => ({ ...current, observationGeneration: generation, observation: null }))
         void loadObservation(state.binding, state.selectedObservation, { reset: true })
       },
       onDetails: () => openObservation(state.selectedObservation, { returnTo: card.role === 'router' ? 'router' : null }),
-      onBack: shellActions.openMain, dock: h(BoardSurface, { dock: true, readOnly: true }) })
+    })
   }
   const shellSteps = []
   const { Header, closeOverlays, reportError } = installProductShell(ctx, { actions: shellActions, Overlay,
     collect: step => shellSteps.push(step),
-    WorkDirectory: ({ wide }) => h(MainWorkDirectory, { sidebar: true, wide }),
+    WorkDirectory: MainWorkDirectory,
     ConversationNav,
     RoleCards: RoleCardList,
-    overlayChildren: { ...SETTINGS_CHILDREN, [DEEPSEEK_SIGN_IN_SLOT]: { kind: 'single', scope: 'root' } },
+    overlayChildren: { ...(!ctx.layout?.selectPanel ? SETTINGS_CHILDREN : {}), [DEEPSEEK_SIGN_IN_SLOT]: { kind: 'single', scope: 'root' } },
     useShell() {
       useModelSlots()
       const state = useView()
+      useMainInput(state.mainInput ?? idleMainInput)
       const lastReply = state.messages.findLast(message => message.role === 'main')
       const question = state.works.find(work => work.control?.attention?.status === 'waiting')
       const roleActive = Boolean(state.roleTarget)
         || state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
-      return { observing: state.route === 'observe' || state.route === 'router',
+      return { inSettings: state.settingsOpen, runtimeHealth: state.route === 'health', healthLabel: healthIndicator(state.runtime, state.health),
+        roleNavigation: state.roleNavigation, mainGeneration: state.binding?.generation,
+        collaboration: state.route === 'collaboration', work: state.route === 'work', canCreateConversation: Boolean(state.binding && !state.connection?.connected),
+        observing: state.route === 'observe' || state.route === 'router',
         activity: state.route === 'observe' && !roleActive, roleActive,
-        markState: state.activeTurn ? 'run' : 'idle',
+        markState: mainMarkState(state),
         preview: lastReply?.text, unread: lastReply?.id === state.readReplyId ? undefined : lastReply?.id, pending: question?.control?.attention?.id,
         notificationScope: state.binding?.instanceId,
+        notificationIdentity: state.binding && JSON.stringify([state.connectionGeneration, runtimeConnectionKey(state.connection),
+          state.connection?.capabilities, state.binding.instanceId, state.conversationScope]),
+        notificationPosition: JSON.stringify([state.journalPosition, state.workRefresh]),
         connectLabel: clientBridge() ? (state.connection?.connected ? t('Connection') : t('Connect to Host')) : null,
-        settingsAvailable: Boolean(state.binding && !state.connection?.connected), signIn: canSignIn() ? openSignIn : undefined,
+        settingsAvailable: Boolean(state.binding), signIn: !state.connection?.connected && canSignIn() ? openSignIn : undefined,
         classicAvailable: classicAvailable(state),
         modalOpen: state.settingsOpen || state.connectOpen || state.signInOpen }
     },
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + CONVERSATION_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + MAIN_VOICE_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
+  conversationSteps.push(() => installWorkDetails(ctx, workDetails))
+  if (ctx.layout?.selectPanel) conversationSteps.push(
+    () => register('main', SettingsPanel, { key: panelIds.settings, children: SETTINGS_CHILDREN }),
+    () => register('main', WorkPage, { key: panelIds.work }),
+    () => register('main', HealthPage, { key: panelIds.health }),
+    () => register('main', ActivityPage, { key: panelIds.observe }),
+    () => {
+      const info = ctx.layout.panelInfo
+      const active = () => info?.getSnapshot().activePanelId
+      const sync = () => {
+        const state = view.getSnapshot()
+        if (state.settingsOpen && active() !== panelIds.settings) {
+          ctx.layout.selectPanel(panelIds.settings)
+          leaveSettingsFor(shellActions.openMain)
+          return
+        }
+        if (active() !== null && active() !== 'conversation') return
+        if (state.surface === 'product' && state.route !== 'main') {
+          view.set({ ...state, ...noObservationState(), route: 'main', restoreMainFocus: true })
+        }
+      }
+      const unsubscribe = info?.subscribe(sync)
+      return () => {
+        unsubscribe?.()
+        if (Object.values(panelIds).includes(active())) ctx.layout.selectPanel(null)
+      }
+    })
   if (!nativeSession) conversationSteps.push(() => register('main.conversation', ProductSurface))
   else {
-    conversationSteps.push(() => installMainCells(ctx), () => register('conversation.header.leading', NativeMainActions))
+    conversationSteps.push(() => installMainCells(ctx), () => register('conversation.header.leading', NativeHeader))
+    conversationSteps.push(() => register('conversation.session.header.lineage', MainTitle, {
+      select: owner => !owner.openTitle && owner.lineageSessionId === view.getSnapshot().binding?.mainSessionId ? true : null,
+    }))
+    // The native Session directory can differ from the execution target of the next message.
+    conversationSteps.push(() => register('conversation.session.panel.environment.row', () => null, { id: 'project', order: 0 }))
     conversationSteps.push(() => register('conversation.composer', NativeComposer, { select: owner => {
       const state = view.getSnapshot()
       return !usesProductHistory(state) && state.binding?.mainSessionId === owner.sessionId && !owner.pendingInteraction ? true : null
     } }),
-    () => register('conversation.chat.turnTail', NativeTurnCards, { id: 'superagent-cards', order: 900 }),
-    () => register('conversation.view', NativeActivity, { id: 'superagent-activity', order: 30, label: t('Activity') }),
-    () => register('conversation.view', BoardSurface, { id: 'superagent-work', order: 31, label: t('Work') }),
-    () => register('main', () => useView().roleTarget ? h(RoleConversationView) : h(ObservationConversation, { onBack: shellActions.openMain }), { key: 'superagent-activity' }))
+    () => register('conversation.chat.turnTail', NativeTurnCards, { id: 'superagent-cards', order: 900 }))
     conversationSteps.push(() => {
       let sessionId
+      let catalogRequest
       let fallback
       const sync = () => {
         const state = view.getSnapshot()
-        if (state.surface !== 'product') return
-        if (usesProductHistory(state)) {
+        // During a reconnect the native workspace can forget the selected Session while its id stays the same.
+        if (['offline', 'unreachable', 'bridge'].includes(state.runtime?.connection)) sessionId = undefined
+        if (state.surface !== 'product' || state.settingsOpen || state.route !== 'main') return
+        const switching = state.binding?.conversationId && state.binding.conversationId !== state.conversationId
+        const catalog = ctx.sessions.list.getSnapshot()
+        if (usesProductHistory(state) || switching || emptyNavigation(state) || !state.binding || catalog.phase !== 'ready'
+          || ['offline', 'unreachable', 'bridge'].includes(state.runtime?.connection)) {
           fallback ??= register('main.conversation', ProductSurface)
           sessionId = undefined
         } else {
           const nextSessionId = state.binding?.mainSessionId
-          const catalog = ctx.sessions.list.getSnapshot()
-          if (!nextSessionId || nextSessionId === sessionId || catalog.phase !== 'ready' || !catalog.byId?.[nextSessionId]) return
+          if (!nextSessionId || nextSessionId === sessionId) return
+          if (!catalog.byId?.[nextSessionId]) {
+            // Creating a Main can commit before the native Session catalog observes it.
+            fallback ??= register('main.conversation', ProductSurface)
+            if (catalogRequest !== nextSessionId) {
+              catalogRequest = nextSessionId
+              void Promise.resolve(ctx.sessions.refresh?.()).catch(error => {
+                if (!stopped && catalogRequest === nextSessionId) reportError(error)
+              })
+            }
+            return
+          }
+          catalogRequest = undefined
           sessionId = nextSessionId
           fallback?.()
           fallback = undefined
@@ -2636,7 +2985,7 @@ export function applyProduct(ctx) {
             if (sessionId !== nextSessionId || stopped) return
             const latest = view.getSnapshot()
             const latestCatalog = ctx.sessions.list.getSnapshot()
-            if (latest.surface !== 'product' || usesProductHistory(latest) || latest.binding?.mainSessionId !== nextSessionId
+            if (latest.surface !== 'product' || latest.settingsOpen || latest.route !== 'main' || usesProductHistory(latest) || latest.binding?.mainSessionId !== nextSessionId
               || latestCatalog.phase !== 'ready' || !latestCatalog.byId?.[nextSessionId]) {
               sessionId = undefined
               return
@@ -2686,16 +3035,22 @@ function redactObservationText(value) {
     .replace(/\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s,;]+/giu, '$1$2[redacted]')
 }
 
-const PRODUCT_CSS = `
+const PRODUCT_CSS = MAIN_HANDOFF_CSS + WORK_DETAIL_CSS + PREPARATION_REVIEW_CSS + SOURCE_CENTER_CSS + DECISION_CENTER_CSS + `
+.bt-collab-nav{position:relative;display:flex;align-items:center;gap:clamp(4px,1vw,16px);padding:4px clamp(12px,2vw,32px);background:var(--bt-surface-raised);border-bottom:1px solid var(--bt-line);overflow-x:auto;flex:none}
+.bt-collab-nav .bt-soft{flex:none;border:0;padding-inline:9px;font-size:13px;font-weight:500;background:transparent;color:var(--bt-ink-2)}
+.bt-collab-nav .bt-soft:hover{background:var(--bt-surface-soft);color:var(--bt-ink)}
+.bt-collab-nav [aria-current].bt-soft{color:var(--bt-accent-text);font-weight:600}
+.bt-collab-indicator{position:absolute;inset:auto auto 0 0;height:2px;background:var(--bt-accent-text);border-radius:var(--bt-radius-pill);pointer-events:none}
+.bt-collab-indicator[data-hidden]{display:none}
+${DELEGATION_CSS}
+${CONVERSATION_FORK_CSS}
 .bt-native-main-input{width:100%}.bt-native-turn-cards{display:flex;flex-direction:column;gap:var(--bt-font-small);width:100%}.bt-native-main-actions{display:flex;align-items:center;gap:8px}
 .bt-product-message{display:flex;margin:10px 0}.bt-product-message-bot{justify-content:flex-start}.bt-product-message-user{justify-content:flex-end}.bt-product-message .bt-bubble{max-width:min(720px,88%);box-sizing:border-box;padding:12px 14px;border-radius:16px;background:var(--bt-bubble);color:var(--bt-ink)}.bt-product-message-user .bt-bubble{background:var(--bt-user);color:var(--bt-user-ink)}
 .bt-main-settings-nav-item{display:flex;width:100%;border:0;text-align:left;cursor:pointer;font:inherit}
 .bt-main-settings-nav-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-main-conversation{height:100%;min-height:0;display:flex;flex-direction:column;background:var(--bt-main);color:var(--bt-ink);font-family:var(--bt-font)}
+.bt-empty-conversations{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font:400 14px/21px var(--bt-font);color:var(--bt-ink-2)}
 .bt-main-header{height:56px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 24px;border-bottom:.5px solid var(--bt-line-2);font-size:15px;font-weight:600}
-.bt-main-health{margin-left:auto;padding:2px 8px;border:1px solid var(--bt-line);border-radius:999px;color:var(--bt-ink-2);font-size:11px;line-height:16px;font-weight:500}
-.bt-main-health-running{border-color:var(--bt-accent);color:var(--bt-ink)}
-.bt-main-health-degraded{border-color:var(--bt-danger);color:var(--bt-danger)}
 .bt-main-health-detail{color:var(--bt-ink-2);font-size:11px;font-weight:400}
 .bt-main-remote{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-size:11px;font-weight:400}
 .bt-main-connect-dialog{--bt-set-w:min(480px,calc(100vw - 32px));--bt-set-h:auto;width:var(--bt-set-w);height:auto;max-height:calc(100vh - 32px);overflow:auto}
@@ -2716,18 +3071,16 @@ const PRODUCT_CSS = `
 .bt-main-health-warning{margin:0;padding:8px 24px;border-bottom:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-danger);font-size:12px;line-height:18px}
 .bt-main-settings{margin-left:2px}
 .bt-main-history{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px}
-.bt-main-messages{max-width:800px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-.bt-main-composer{width:min(800px,100% - 32px);margin:16px auto 20px;padding:12px;border:1px solid var(--bt-line);border-radius:16px;background:var(--bt-card)}
+.bt-main-messages{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.bt-main-composer{box-sizing:border-box;min-width:0;width:min(880px,100% - 32px);margin:16px auto 20px;padding:12px;border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-popover);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-main-composer textarea{display:block;width:100%;resize:vertical;min-height:80px;max-height:200px;padding:4px;border:0;background:transparent;color:var(--bt-ink);font:inherit;font-size:14px;line-height:22px;box-sizing:border-box}
-.bt-main-composer textarea:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:4px}
-.bt-main-composer-form{display:flex;flex-direction:column;gap:8px;padding:8px 12px;margin:12px auto 16px;border-radius:18px}
+.bt-main-composer:focus-within{outline:2px solid var(--bt-focus);outline-offset:1px}.bt-main-composer textarea:focus-visible{outline:none}
+.bt-main-composer-form{display:flex;flex-direction:column;gap:8px;padding:8px 12px;margin:8px auto 16px;max-height:min(44vh,360px);overflow:auto;overscroll-behavior:contain}
 .bt-main-composer-form .bt-main-input-label,.bt-main-context .bt-main-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .bt-main-composer-form textarea{min-height:32px;max-height:144px;resize:none;overflow-y:hidden;padding:5px 6px}
 .bt-main-context{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-.bt-main-context>.bt-main-directory{min-width:0;margin:0;gap:6px}
 .bt-main-context .bt-model-trigger{min-height:32px;max-width:min(260px,52vw);padding:4px 8px}
 .bt-main-context .bt-model-provider{display:none}
-.bt-main-context .bt-choice-target .bt-model-name{max-width:8em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-main-attachments,.bt-main-message-attachments{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .bt-main-attachment{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 7px;border:1px solid var(--bt-line);border-radius:6px;color:var(--bt-ink-2);font-size:12px;overflow-wrap:anywhere}
 .bt-main-attachment button{border:0;background:transparent;color:var(--bt-ink);cursor:pointer;font:inherit}
@@ -2737,7 +3090,7 @@ const PRODUCT_CSS = `
 .bt-main-directory{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}.bt-main-directory .bt-main-label{margin:0}.bt-main-directory-note{color:var(--bt-ink-2);font-size:12px;line-height:18px}.bt-main-directory-warning{color:var(--bt-warn)}.bt-main-directory .bt-main-error{width:100%;margin:0}
 .bt-main-send{display:flex;align-items:center;gap:8px;margin-top:2px}
 .bt-main-tools{display:flex;align-items:center;flex:1 1 auto;flex-wrap:wrap;gap:6px;min-width:0}
-.bt-main-tools>.bt-main-context{flex:1 1 280px;gap:6px}
+.bt-main-tools>.bt-main-context{flex:1 1 130px;gap:6px}
 .bt-main-send button{height:36px;min-width:64px}
 .bt-main-send .bt-main-icon-btn,.bt-main-send .bt-main-submit{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;min-width:36px;padding:0;border:0;border-radius:50%;cursor:pointer}
 .bt-main-send .bt-main-icon-btn{background:var(--bt-hover);color:var(--bt-ink-2)}
@@ -2775,16 +3128,7 @@ const PRODUCT_CSS = `
 .bt-main-work-handoff p{margin:0 0 6px}.bt-main-work-handoff-copy p{margin:6px 0 0}
 .bt-main-work-handoff ul{max-height:240px;overflow:auto;margin:8px 0 0;padding-left:20px}
 .bt-main-work-handoff li{margin:4px 0}.bt-main-work-handoff-blockers{color:var(--bt-danger)}
-.bt-main-work-handoff-actions{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin-top:10px}
-.bt-main-work-handoff-actions label{display:flex;flex-direction:column;gap:4px;min-width:220px;font-size:12px;color:var(--bt-ink-2)}
-.bt-main-work-handoff-actions button{height:32px}
 .bt-main-work-handoff button:focus-visible,.bt-main-work-handoff select:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-main-work-attention{margin-top:10px;padding:10px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-main);font-size:13px;line-height:18px;overflow-wrap:anywhere}
-.bt-main-work-attention p{margin:0 0 8px}.bt-main-work-options{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
-.bt-main-work-answer label{display:block;margin-bottom:6px;font-size:12px;color:var(--bt-ink-2)}
-.bt-main-work-answer textarea{display:block;width:100%;min-height:58px;box-sizing:border-box;resize:vertical;padding:8px;border:1px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit}
-.bt-main-work-answer textarea:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-main-work-answer>button{margin-top:8px}
 .bt-main-work-result{margin-top:8px;padding-top:8px;border-top:.5px solid var(--bt-line-2);color:var(--bt-ink);font-size:13px;line-height:18px;overflow-wrap:anywhere}
 .bt-main-work-result p{margin:0 0 6px}.bt-main-work-result p:last-child{margin-bottom:0}
 .bt-main-work-artifact code{font:inherit;color:var(--bt-ink)}
@@ -2847,7 +3191,6 @@ const PRODUCT_CSS = `
 .bt-main-settings-select{max-width:min(100%,360px)}
 .bt-main-settings-prompt{width:100%;min-height:120px;box-sizing:border-box;resize:vertical;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-main);color:var(--bt-ink);padding:9px;font:inherit;font-size:var(--bt-font-body);line-height:19px}
 .bt-main-settings-prompt:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-main-settings-route{max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-size:var(--bt-font-small)}
 .bt-main-settings-save{justify-content:flex-end;gap:8px}
 .bt-main-settings-conflict{margin:0;padding:10px 12px;border:1px solid var(--bt-danger);border-radius:var(--bt-radius-row);background:color-mix(in srgb,var(--bt-danger) 7%,transparent);font-size:var(--bt-font-body);line-height:19px}
 .bt-main-settings-conflict p{margin:0 0 8px}
@@ -2860,5 +3203,5 @@ const PRODUCT_CSS = `
 .bt-main-settings-use{display:grid;grid-template-columns:auto auto minmax(0,1fr) minmax(80px,1.5fr) auto;align-items:center;gap:8px;padding:8px 12px;font-size:var(--bt-font-caption);line-height:16px;color:var(--bt-ink-2)}
 .bt-main-settings-use+.bt-main-settings-use{border-top:.5px solid var(--bt-line)}
 .bt-main-settings-use-session{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(max-width:640px){.bt-main-history,.bt-observation-body{padding:16px}.bt-main-header,.bt-observation-header{padding-left:16px;padding-right:16px}.bt-main-header{flex-wrap:wrap;height:auto;min-height:56px}.bt-main-health-detail{width:100%;margin-left:38px}.bt-main-health-warning{padding-left:16px;padding-right:16px}.bt-main-context{gap:4px}.bt-main-context .bt-model-trigger{max-width:56vw}.bt-main-context .bt-main-directory-note{flex:1 0 100%}.bt-main-composer-form{width:calc(100% - 24px);padding:8px 10px;margin:8px auto 10px}.bt-main-send{gap:6px}.bt-main-send .bt-main-icon-btn,.bt-main-send .bt-main-submit{width:34px;height:34px;min-width:34px}.bt-main-tools>.bt-main-context{flex-basis:100%}.bt-observation-header{align-items:flex-start;flex-wrap:wrap}.bt-observation-heading{order:3;width:100%}.bt-observation-summary{flex-direction:column}.bt-observation-facts{grid-template-columns:1fr}.bt-observation-generation{grid-template-columns:1fr}.bt-main-settings-dialog .bt-settings-nav{height:auto}.bt-main-settings-revision{padding:4px 8px}.bt-main-provider{align-items:stretch;flex-direction:column}.bt-main-provider-key{justify-content:flex-start}.bt-main-settings-use{grid-template-columns:auto auto minmax(0,1fr)}.bt-main-settings-use-session,.bt-main-settings-use time{grid-column:1/-1}.bt-main-settings-route{max-width:100%}}
+@media(max-width:640px){.bt-main-history,.bt-observation-body{padding:16px}.bt-main-header,.bt-observation-header{padding-left:16px;padding-right:16px}.bt-main-header{flex-wrap:wrap;height:auto;min-height:56px}.bt-main-health-detail{width:100%;margin-left:38px}.bt-main-health-warning{padding-left:16px;padding-right:16px}.bt-main-context{gap:4px}.bt-main-context .bt-model-trigger{max-width:56vw}.bt-main-context .bt-main-directory-note{flex:1 0 100%}.bt-main-composer-form{width:calc(100% - 24px);padding:8px 10px;margin:8px auto 10px}.bt-main-send{gap:6px}.bt-main-send .bt-main-icon-btn,.bt-main-send .bt-main-submit{width:34px;height:34px;min-width:34px}.bt-observation-header{align-items:flex-start;flex-wrap:wrap}.bt-observation-heading{order:3;width:100%}.bt-observation-summary{flex-direction:column}.bt-observation-facts{grid-template-columns:1fr}.bt-observation-generation{grid-template-columns:1fr}.bt-main-settings-dialog .bt-settings-nav{height:auto}.bt-main-settings-revision{padding:4px 8px}.bt-main-provider{align-items:stretch;flex-direction:column}.bt-main-provider-key{justify-content:flex-start}.bt-main-settings-use{grid-template-columns:auto auto minmax(0,1fr)}.bt-main-settings-use-session,.bt-main-settings-use time{grid-column:1/-1}.bt-main-settings-route{max-width:100%}}
 `

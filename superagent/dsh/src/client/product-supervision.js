@@ -1,18 +1,20 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
 import { DetailList, EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
+import { AutomationWorkLink } from './automation-work.js'
 
 const inspectionStatus = run => run.status === 'completed' && !run.partial ? 'Inspection complete'
   : run.status === 'budget-exhausted' ? 'Inspection budget exhausted'
     : run.status === 'partial' || run.partial && run.status !== 'failed' ? 'Partial inspection' : 'Inspection failed'
 
-export function ProductSupervisionSettings({ binding, call }) {
+export function ProductSupervisionSettings({ binding, call, readOnly, onViewWork }) {
   const [state, setState] = useState(null)
   const [selected, setSelected] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [readError, setReadError] = useState(null)
   const request = useRef(0)
+  const pending = useRef(null)
   const requiresRestart = state?.run?.last?.partial && (state.run.last.status === 'completed' && !state.run.checkpoint
     || state.run.last.status === 'failed' && ['INVALID_INPUT', 'INCOMPLETE_STATE'].includes(state.run.last.error))
   const load = async ticketId => {
@@ -45,17 +47,23 @@ export function ProductSupervisionSettings({ binding, call }) {
     finally { setBusy(false) }
   }
   const decide = async (proposal, decision) => {
+    if (busy || readOnly || proposal.status !== 'proposed') return
+    const key = JSON.stringify([proposal.id, proposal.fingerprint, decision])
+    if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() }
     setBusy(true); setError(null)
     try {
-      await call('supervision-decide', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
+      await call('supervision-decide', { instanceId: binding.instanceId, commandId: pending.current.id,
         proposalId: proposal.id, fingerprint: proposal.fingerprint, decision })
+      pending.current = null
       await load(selected)
     } catch (failure) { setError(failure.message); await load(selected) }
     finally { setBusy(false) }
   }
   return h('section', { className: 'bt-ps-content bt-product-supervision', 'aria-label': t('Supervision') },
-    h(SectionCard, null, h(FieldRow, { label: t('Semantic inspection'), control:
-      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !state || busy, onClick: () => { void inspect() } }, t(requiresRestart ? 'Restart inspection' : 'Inspect now')) })),
+    h(SectionCard, null, h(FieldRow, { label: t('Semantic inspection'),
+      hint: t('Inspection covers eligible tickets. A proposal takes effect on its ticket after approval and revalidation.'),
+      control: !readOnly && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !state || busy,
+        onClick: () => { void inspect() } }, t(requiresRestart ? 'Restart inspection' : 'Inspect now')) })),
     error ? h(InlineNotice, { tone: 'danger' }, error) : null,
     readError ? h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft', disabled: busy,
       onClick: () => { void load(selected) } }, t('Retry')) }, readError) : !state ? h('p', { role: 'status' }, t('Loading…')) : null,
@@ -64,7 +72,7 @@ export function ProductSupervisionSettings({ binding, call }) {
       : t('Independent Watchdog is not configured for this Host.')) : null,
     state?.run?.last ? h('p', { className: 'bt-main-status' }, `${t('Semantic inspection')}: ${t(inspectionStatus(state.run.last))}${state.run.last.error && state.run.last.status === 'failed' ? ` · ${state.run.last.error}` : ''} · ${new Date(state.run.last.at).toLocaleString()} · ${t('Tickets inspected')} ${state.run.last.coverage?.inspected ?? state.run.last.inspectionBudget?.inspected ?? 0} · ${t('Inspection budget')} ${state.run.last.budget.used}/${state.run.last.budget.max}`) : null,
     state?.proposals?.length ? h('div', { className: 'bt-product-supervision-list' },
-      state.proposals.slice(0, 30).map(proposal => h(SectionCard, { key: proposal.id, title: proposal.kind === 'pause' ? t('Pause work') : t('Correct direction') },
+      state.proposals.map(proposal => h(SectionCard, { key: proposal.id, title: proposal.kind === 'pause' ? t('Pause work') : t('Correct direction') },
         h(FieldRow, { label: h(StatusChip, { tone: proposal.status === 'proposed' ? 'warn' : 'neutral' }, t(proposal.status)), control:
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || proposal.ticketId === selected,
             onClick: () => choose(proposal.ticketId) }, t('View history')) }),
@@ -76,7 +84,8 @@ export function ProductSupervisionSettings({ binding, call }) {
           { label: t('Configuration'), value: `${proposal.version} · ${new Date(proposal.createdAt).toLocaleString()}` },
         ] }),
         proposal.action ? h('p', { role: 'status' }, `${t('Action')}: ${proposal.action.status}${proposal.action.error ? ` · ${proposal.action.error}` : ''}`) : null,
-        proposal.status === 'proposed' ? h('div', { className: 'bt-actions' },
+        h(AutomationWorkLink, { onViewWork, ticketId: proposal.ticketId }),
+        !readOnly && proposal.status === 'proposed' ? h('div', { className: 'bt-actions' },
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { void decide(proposal, 'reject') } }, t('Reject')),
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => { void decide(proposal, 'approve') } }, t('Approve'))) : null)))
       : state ? h(SectionCard, null, h(EmptyState, { title: t('No supervision proposals.') })) : null,

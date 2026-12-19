@@ -119,12 +119,17 @@ test('a preset accent takes its dark value in dark mode; a custom accent stays t
   }
 })
 
-// UI standard §14 #1: the danger red was written out as #e02135 and #c21d2e in 22
-// places. Every danger color reads --bt-danger, which the base sheet sets once.
-test('every danger color reads --bt-danger, which the base sheet sets once', () => {
-  assert.equal([...bundle.matchAll(/--bt-danger:#e02135/g)].length, 1)
-  const allowed = before => before.endsWith('--bt-danger:') // the one value
-    || before.endsWith('var(--bt-danger,') // feedback.js: its toast shows without the base sheet too
+test('each theme defines one readable danger color per mode and controls use the token', () => {
+  for (const [id, theme] of Object.entries(allThemes())) {
+    assert.equal([...themeCss(theme).matchAll(/--bt-danger:/g)].length, 2, id)
+    for (const dark of [false, true]) {
+      const vars = varsOf(theme, undefined, dark)
+      for (const surface of ['--bt-main', '--bt-sidebar', '--bt-card', '--bt-active']) {
+        assert.ok(contrast(vars['--bt-danger'], vars[surface]) >= 4.5, `${id} dark=${dark} ${surface}`)
+      }
+    }
+  }
+  const allowed = before => before.endsWith('var(--bt-danger,') // feedback.js: its toast shows without the base sheet too
     || before.endsWith('.bt-voice-end:hover{background:') // recording reds: not decided yet
     || /FF3E51['"],\s*['"]$/i.test(before) // the red Bot color, not a danger color
   const loose = [...bundle.matchAll(/#e02135|#c21d2e/gi)]

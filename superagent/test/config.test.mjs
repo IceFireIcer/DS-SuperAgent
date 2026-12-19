@@ -190,7 +190,10 @@ test('a new role model and instructions apply at the next real model request and
   const uses = await engine.getRoleConfigUses(workerRequest.sessionId)
   assert.ok(uses.some(use => use.role === 'worker' && use.revision === 2 && use.worker.model === 'worker-custom'))
   assert.ok((await engine.getRecentRoleConfigUses(20)).some(use => use.sessionId === workerRequest.sessionId && use.revision === 2))
-  assert.deepEqual((await engine.getRoleConfigHistory(5)).map(item => item.revision), [2])
+  const history = await engine.getRoleConfigHistory(5)
+  assert.deepEqual(history.map(item => item.revision), [2, 1])
+  assert.deepEqual(history[1].roles.worker.model, { provider: 'mock', model: 'worker' })
+  assert.deepEqual(history[1].roles.router.model, { provider: 'mock', model: 'router' })
 })
 
 test('an asynchronous role verification cannot overwrite a newer save', async t => {

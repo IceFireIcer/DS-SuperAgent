@@ -16,6 +16,7 @@ const react = {
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
   useState: initial => [initial, () => {}],
   useRef: current => ({ current }),
+  useLayoutEffect: effect => react.useEffect(effect),
   useEffect: effect => {
     if (effectsEnabled) {
       const cleanup = effect()
@@ -24,11 +25,12 @@ const react = {
   },
 }
 const module = { exports: {} }
-const windowObject = {}
+const windowObject = new EventTarget()
+const documentObject = new EventTarget()
 const navigatorObject = { language: 'en-US' }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  window: windowObject, navigator: navigatorObject,
+  window: windowObject, document: documentObject, navigator: navigatorObject, AbortController, clearTimeout,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: node => node } : {}),
 })
 const { MainComposer, useDictation } = module.exports
@@ -61,6 +63,8 @@ test('browser dictation drops the final result of a discarded recognition', () =
   const second = FakeRecognition.current
   first.result('older')
   second.result('second')
+  second.onend()
+  second.result('after end')
   assert.deepEqual(heard, [['first', true], ['second', true]])
 })
 

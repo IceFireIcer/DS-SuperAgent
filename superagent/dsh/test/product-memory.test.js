@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { DICTIONARY } from '../src/client/i18n.js'
+import { productMemoryZh, productMemoryZhTW } from '../src/client/product-memory-i18n.js'
 
 const retrievalDescription = 'Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.'
 
@@ -14,7 +15,7 @@ const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
 const requireHarness = createRequire(join(harness, 'package.json'))
 const { JSDOM } = requireHarness('jsdom')
 
-async function withMemorySettings(call, scenario) {
+async function withMemorySettings(call, scenario, initialProps = {}) {
   const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', { url: 'http://localhost/' })
   const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
     HTMLElement: globalThis.HTMLElement, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
@@ -28,7 +29,8 @@ async function withMemorySettings(call, scenario) {
   try {
     const React = requireHarness('react')
     const { createRoot } = requireHarness('react-dom/client')
-    const { outputFiles } = await build({ entryPoints: [join(plugin, 'src/client/product-memory.js')],
+    const { outputFiles } = await build({ stdin: { contents: "export * from './product-memory.js'; export { SettingsEdits } from './settings-edits.js'",
+      resolveDir: join(plugin, 'src/client'), sourcefile: 'memory-test-entry.js' },
       bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
       external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'] })
     const module = { exports: {} }
@@ -38,6 +40,7 @@ async function withMemorySettings(call, scenario) {
       Intl, Date, AbortController, setTimeout, clearTimeout, console })
     const root = createRoot(dom.window.document.querySelector('#root'))
     const doc = dom.window.document
+    const workspace = { edits: new Set(), drafts: new Map(), target: 'fictional-instance' }
     const change = async (label, value) => React.act(async () => {
       const field = doc.querySelector(`[aria-label="${label}"]`)
       assert.ok(field, `Missing field: ${label}`)
@@ -50,12 +53,13 @@ async function withMemorySettings(call, scenario) {
       assert.ok(button, `Missing button: ${label}`)
       button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     })
-    const render = props => React.act(async () => root.render(React.createElement(module.exports.ProductMemorySettings,
+    const render = props => React.act(async () => root.render(React.createElement(module.exports.SettingsEdits.Provider,
+      { value: workspace }, React.createElement(module.exports.ProductMemorySettings,
       { binding: { instanceId: 'fictional-instance' }, works: [{ brief: { workItemId: 'item-a', goal: 'Fictional work' },
-        receipt: { status: 'accepted' } }], call, ...props })))
+        receipt: { status: 'accepted' } }], call, ...initialProps, ...props }))))
     try {
       await render()
-      await scenario({ doc, dom, React, click, change, render })
+      await scenario({ doc, dom, React, click, change, render, edits: workspace.edits, css: module.exports.PRODUCT_MEMORY_CSS })
     } finally { await React.act(async () => root.unmount()) }
   } finally {
     dom.window.close()
@@ -237,5 +241,228 @@ test('a changed source is never shown as the reviewed evidence and refresh drops
     await click('View full detail')
     assert.match(doc.body.textContent, /Conflict/u)
     assert.doesNotMatch(doc.body.textContent, /Update sharing|View evidence|Undo correction/u)
+  })
+})
+
+test('read-only context uses the exact Main generation and shows policy sources separately from recorded actions', async () => {
+  const calls = []
+  let page = { role: 'main', items: [{ id: 'turn-zero', role: 'main', generation: '0', current: true,
+    observedAt: 1, provider: 'fixture-provider', model: 'fixture-model', windowTokens: 10000,
+    reserveTokens: 1000, remaining: { kind: 'actual', tokens: 0 }, pressure: 'compact',
+    checkpoint: true, compacted: false }],
+  contextPolicy: { thresholds: { reduce: 0.45, externalize: 0.7, checkpoint: 0.8, compact: 0.9 },
+    overrides: ['reduce'], routerHandoff: 0.85 } }
+  const call = async (endpoint, payload) => {
+    calls.push([endpoint, JSON.parse(JSON.stringify(payload))])
+    assert.equal(endpoint, 'observe-context')
+    return page
+  }
+  await withMemorySettings(call, async ({ doc, render, click }) => {
+    assert.deepEqual(calls, [['observe-context', { instanceId: 'fictional-instance', conversationId: 'conversation-b', limit: 1, generation: '0' }]])
+    assert.match(doc.body.textContent, /0 · Actual/u)
+    assert.match(doc.body.textContent, /45% · Host configuration/u)
+    assert.match(doc.body.textContent, /90% · Host default/u)
+    assert.match(doc.body.textContent, /85%/u)
+    assert.match(doc.body.textContent, /Projected pressureCompress history/u)
+    assert.match(doc.body.textContent, /Recorded actionsCheckpoint saved/u)
+    assert.doesNotMatch(doc.body.textContent, /History compressed/u)
+    assert.equal(doc.querySelectorAll('textarea,input,select').length, 0)
+    page = { role: 'main', items: [{ ...page.items[0], generation: '0', current: false, model: 'old-model' }] }
+    await render({ binding: { instanceId: 'fictional-instance', generation: 1 } })
+    assert.equal(calls.at(-1)[1].generation, '1')
+    assert.match(doc.body.textContent, /No turn context recorded/u)
+    assert.match(doc.body.textContent, /This Host has not reported its effective context policy/u)
+    assert.doesNotMatch(doc.body.textContent, /old-model|fixture-model|45%/u)
+    page = { role: 'worker', items: [] }
+    await click('Refresh')
+    assert.match(doc.body.textContent, /Turn context is unavailable/u)
+  }, { readOnly: true, conversationId: 'conversation-b', binding: { instanceId: 'fictional-instance', generation: 0 } })
+})
+
+test('same-instance identity changes abort old queries and revoked access clears memory and import previews', async () => {
+  const pendingQuery = Promise.withResolvers()
+  const pendingImport = Promise.withResolvers()
+  const denied = Object.assign(new Error('Fixture permission changed'), { code: 'INSTANCE_NOT_AUTHORIZED' })
+  const revocations = []
+  const calls = []
+  const preview = { id: 'batch-a', sourceName: 'fictional.json', sourceHash: 'fixture-hash',
+    status: 'ready', targetInstanceId: 'fictional-instance', origin: { owner: 'Fixture' },
+    items: [{ sourceId: 'source-a', status: 'ready', originalScope: { kind: 'main' }, text: 'Visible import preview' }] }
+  let importReads = 0
+  let revoke = false
+  const call = async (endpoint, payload, signal) => {
+    calls.push({ endpoint, payload, signal })
+    if (revoke) throw denied
+    if (endpoint === 'memory-list') return { items: [{ id: 'fixture-entry', text: 'Fixture saved note', revision: 1,
+      scope: { kind: 'main' }, createdAt: 1, updatedAt: 1 }] }
+    if (endpoint === 'memory-proposals') return []
+    if (endpoint === 'observe-context') return { role: 'main', items: [] }
+    if (endpoint === 'memory-import-list') return { items: [{ id: 'batch-a', sourceName: 'fictional.json', status: 'ready' }] }
+    if (endpoint === 'memory-import-read') return ++importReads === 1 ? pendingImport.promise : preview
+    if (endpoint === 'memory-side-query') return pendingQuery.promise
+    throw new Error(`Unexpected endpoint: ${endpoint}`)
+  }
+  const onRevoked = error => revocations.push(error.code)
+  await withMemorySettings(call, async ({ doc, React, click, change, render }) => {
+    await change('Saved memory imports', 'batch-a')
+    await click('Open import')
+    const reads = calls.filter(item => item.endpoint === 'memory-import-read')
+    assert.equal(reads.length, 1)
+    await render({ scope: 'identity-b', onRevoked })
+    assert.ok(reads.every(item => item.signal.aborted))
+    await React.act(async () => {
+      pendingImport.resolve({ id: 'batch-a', sourceName: 'fictional.json', sourceHash: 'fixture-hash',
+        status: 'ready', targetInstanceId: 'fictional-instance', origin: { owner: 'Fixture' },
+        items: [{ sourceId: 'source-a', status: 'ready', originalScope: { kind: 'main' }, text: 'Old identity import text' }] })
+    })
+    assert.doesNotMatch(doc.body.textContent, /Old identity|fixture-hash/u)
+    await change('Saved memory imports', 'batch-a')
+    await click('Open import')
+    assert.match(doc.body.textContent, /Visible import preview/u)
+    await click('Open memory dialog')
+    await change('Side query', 'fictional')
+    await click('Search')
+    const query = calls.find(item => item.endpoint === 'memory-side-query')
+    assert.ok(query)
+    assert.equal(query.signal.aborted, false)
+    await render({ scope: 'identity-c', onRevoked })
+    assert.ok(query.signal.aborted)
+    await React.act(async () => pendingQuery.resolve([
+      { id: 'old-match', scope: { kind: 'main' }, snippet: 'Old identity query result' },
+    ]))
+    assert.doesNotMatch(doc.body.textContent, /Old identity|Visible import preview|fixture-hash/u)
+    await change('Saved memory imports', 'batch-a')
+    await click('Open import')
+    assert.match(doc.body.textContent, /Visible import preview/u)
+    await click('Open memory dialog')
+    await change('Side query', 'fictional')
+    revoke = true
+    await click('Search')
+    assert.match(doc.body.textContent, /Memory access changed/u)
+    assert.doesNotMatch(doc.body.textContent, /Fixture saved note|Visible import preview|fixture-hash/u)
+    assert.equal(doc.querySelector('input,textarea,dialog'), null)
+    assert.deepEqual(revocations, ['INSTANCE_NOT_AUTHORIZED'])
+  }, { scope: 'identity-a', onRevoked })
+})
+
+test('memory readers preserve same-title Main identities and cancelled previews never enable a write', async () => {
+  const calls = []
+  const conversations = [{ conversationId: 'conversation-a', title: 'Same title' }, { conversationId: 'conversation-b', title: 'Same title' }]
+  const call = async (endpoint, payload) => {
+    calls.push([endpoint, JSON.parse(JSON.stringify(payload))])
+    if (endpoint === 'memory-list') return { items: [] }
+    if (endpoint === 'memory-proposals') return []
+    if (endpoint === 'memory-import-list') return { items: [] }
+    if (endpoint === 'observe-context') return { role: 'main', items: [] }
+    if (endpoint === 'memory-side-query') return [{ id: 'fixture-match', scope: payload.target, snippet: 'Selected reader result' }]
+    throw new Error(`Unexpected endpoint: ${endpoint}`)
+  }
+  await withMemorySettings(call, async ({ doc, click, change }) => {
+    await click('Open memory dialog')
+    const field = doc.querySelector('[aria-label="Main conversation"]')
+    assert.equal(field.value, 'conversation-b')
+    assert.deepEqual([...field.options].slice(1).map(option => option.textContent),
+      ['Same title · conversation-a', 'Same title · conversation-b'])
+    await change('Side query', 'fictional')
+    await click('Search')
+    assert.deepEqual(calls.find(([endpoint]) => endpoint === 'memory-side-query')[1].target,
+      { kind: 'main', conversationId: 'conversation-b' })
+    await change('Main conversation', 'conversation-a')
+    assert.doesNotMatch(doc.body.textContent, /Selected reader result/u)
+    await click('Search')
+    assert.deepEqual(calls.filter(([endpoint]) => endpoint === 'memory-side-query').at(-1)[1].target,
+      { kind: 'main', conversationId: 'conversation-a' })
+  }, { conversations, conversationId: 'conversation-b' })
+})
+
+test('correction conflicts keep the user draft and require a new explicit save against the current revision', async () => {
+  let entry = { id: 'entry', text: 'Original fixture fact', revision: 1, scope: { kind: 'main' },
+    createdAt: 1, updatedAt: 1, pagination: { truncated: false } }
+  const writes = []
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'memory-list') return { items: [entry] }
+    if (endpoint === 'memory-proposals') return []
+    if (endpoint === 'memory-import-list') return { items: [] }
+    if (endpoint === 'observe-context') return { role: 'main', items: [] }
+    if (endpoint === 'memory-read') return entry
+    if (endpoint === 'memory-correct') {
+      writes.push(JSON.parse(JSON.stringify(payload)))
+      if (writes.length === 1) {
+        entry = { ...entry, text: 'Latest saved fixture fact', revision: 2 }
+        throw Object.assign(new Error('Fixture revision changed'), { code: 'MEMORY_STALE' })
+      }
+      entry = { ...entry, text: payload.text, revision: 3 }
+      return { id: entry.id, revision: 3, status: 'corrected' }
+    }
+    throw new Error(`Unexpected endpoint: ${endpoint}`)
+  }
+  await withMemorySettings(call, async ({ doc, click, change, edits }) => {
+    await click('View full detail')
+    await click('Correct memory')
+    await change('Corrected memory', 'User correction draft')
+    await change('Correction reason', 'Fixture review')
+    assert.equal(edits.size, 1)
+    await click('Save changes')
+    assert.equal(writes.length, 1)
+    assert.match(doc.body.textContent, /Latest saved fixture fact/u)
+    assert.match(doc.body.textContent, /Compare the latest text above/u)
+    assert.equal(doc.querySelector('[aria-label="Corrected memory"]').value, 'User correction draft')
+    await click('Save changes')
+    assert.deepEqual(writes.map(item => item.expectedRevision), [1, 2])
+    assert.notEqual(writes[0].commandId, writes[1].commandId)
+    assert.match(doc.querySelector('.bt-product-memory-detail').textContent, /User correction draft/u)
+    assert.equal(edits.size, 0)
+  })
+})
+
+test('a lost save reply retains its command identity and the current conversation outside the loaded list', async () => {
+  const writes = []
+  let saved = null
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'memory-list') return { items: saved ? [saved] : [] }
+    if (endpoint === 'memory-proposals') return []
+    if (endpoint === 'memory-import-list') return { items: [] }
+    if (endpoint === 'observe-context') return { role: 'main', items: [] }
+    if (endpoint === 'memory-save') {
+      writes.push(JSON.parse(JSON.stringify(payload)))
+      saved ??= { id: 'saved-once', scope: payload.scope, text: payload.text, revision: 1, createdAt: 1, updatedAt: 1 }
+      if (writes.length === 1) throw Object.assign(new Error('Fixture reply lost'), { code: 'NETWORK' })
+      return { id: saved.id, status: 'saved', revision: 1 }
+    }
+    throw new Error(`Unexpected endpoint: ${endpoint}`)
+  }
+  await withMemorySettings(call, async ({ doc, click, change, edits }) => {
+    assert.equal(doc.querySelector('[aria-label="Main"]').value, 'not-in-loaded-page')
+    await change('Memory text', 'Fixture lasting note')
+    assert.equal(edits.size, 1)
+    await click('Save')
+    assert.match(doc.body.textContent, /Fixture reply lost/u)
+    assert.equal(doc.querySelector('[aria-label="Memory text"]').value, 'Fixture lasting note')
+    await click('Save')
+    assert.equal(writes.length, 2)
+    assert.equal(writes[0].commandId, writes[1].commandId)
+    assert.deepEqual(writes[1].scope, { kind: 'main', conversationId: 'not-in-loaded-page' })
+    assert.equal(doc.querySelectorAll('.bt-product-memory-entry').length, 1)
+    assert.equal(doc.querySelector('[aria-label="Memory text"]').value, '')
+    assert.equal(edits.size, 0)
+  }, { conversationId: 'not-in-loaded-page' })
+})
+
+test('memory translations preserve interpolation and styles wrap the actual preview elements', async () => {
+  assert.deepEqual(Object.keys(productMemoryZh), Object.keys(productMemoryZhTW))
+  const placeholders = value => [...value.matchAll(/\{[a-zA-Z]+\}/gu)].map(match => match[0]).sort()
+  for (const [key, value] of Object.entries(productMemoryZh)) {
+    assert.ok(value.trim(), key)
+    assert.ok(productMemoryZhTW[key].trim(), key)
+    assert.deepEqual(placeholders(value), placeholders(key), key)
+    assert.deepEqual(placeholders(productMemoryZhTW[key]), placeholders(key), key)
+  }
+  const call = async endpoint => endpoint === 'memory-proposals' ? [] : { items: [] }
+  await withMemorySettings(call, async ({ css }) => {
+    assert.match(css, /\.bt-product-memory pre\{[^}]*white-space:pre-wrap;overflow-wrap:anywhere/u)
+    assert.match(css, /\.bt-product-memory textarea\{[^}]*width:100%[^}]*overflow-wrap:anywhere/u)
+    assert.match(css, /@container bt-memory \(width < 640px\)/u)
+    assert.match(css, /grid-template-columns:minmax\(0,1fr\)/u)
+    assert.match(css, /:focus-visible/u)
   })
 })

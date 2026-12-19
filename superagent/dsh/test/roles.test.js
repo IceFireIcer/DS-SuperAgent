@@ -7,7 +7,7 @@ import { DICTIONARY, NAMESPACE, installLocale, t } from '../src/client/i18n.js'
 import { ROLE_IDS, ROLE_NAMES, roleName } from '../src/client/roles.js'
 import { mountProduct } from './helpers/mount-product.js'
 import { SettingsOverview } from '../src/client/settings-overview.js'
-import { WorkMemberDock } from '../src/client/work-board.js'
+import { RoleCards } from '../src/client/role-cards.js'
 
 function fakeLocale(active = 'zh') {
   const dictionaries = new Map()
@@ -53,12 +53,11 @@ test('role names are product names in every interface language', () => {
       for (const name of names) assert.equal(Object.hasOwn(dictionary, name), false, `${language}: ${name}`)
     }
 
-    const dock = mount(h(WorkMemberDock, {
-      activeTurn: { status: 'running' }, routing: true,
-      workers: [{ sessionId: 'worker-1', state: 'running', item: { goal: 'Check the export' } }],
-    }))
-    assert.deepEqual([...dock.querySelectorAll('[data-role-name]')].map(node => node.textContent),
-      ['Main', 'Router', 'Worker'])
+    const sidebar = mount(h(RoleCards, { active: [
+      { id: 'router', role: 'router', status: 'routing', title: 'Plan the export' },
+      { id: 'worker-1', role: 'worker', status: 'running', title: 'Check the export' },
+    ] }))
+    assert.deepEqual([...sidebar.querySelectorAll('.bt-role-card-role')].map(node => node.textContent), ['Router', 'Worker'])
 
     const overview = mount(h(SettingsOverview, { overview: { roles: [
       { id: 'main', label: '主角色' },
@@ -83,7 +82,7 @@ test('the Chinese role conversation keeps its sender and recipient names', async
       { id: 'brief-one', from: 'main', to: 'router', text: brief.title, time: 1 },
     ] }),
   } })
-  await click(document.querySelector('[data-role-target="router"]'))
+  await click(document.querySelector('[data-role-card="router"]'))
   const chat = document.querySelector('.bt-role-conversation')
   assert.equal(chat.querySelector('.bt-observation-role').textContent, 'Router')
   assert.equal(chat.querySelector('.bt-role-address').textContent, 'Main → Router')

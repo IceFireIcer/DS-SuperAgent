@@ -16,10 +16,10 @@ test('settings shortcuts select their destination and return focus to their laun
   const { act, click, document, findButton, key } = await mountProduct(context, { remotes })
   const openAndClose = async (open, launcher, group, id) => {
     await click(open)
-    const dialog = document.querySelector('[role=dialog]')
+    const dialog = document.querySelector('.bt-superagent-settings')
     const selected = dialog.querySelector('[aria-current=page]')
     assert.equal(selected.querySelector('.bt-settings-label').textContent, group)
-    if (group === 'Models') assert.ok(dialog.querySelector('.bt-provider-settings'), 'Models renders provider settings')
+    if (id === 'providers') assert.ok(dialog.querySelector('.bt-provider-settings'), 'Models renders provider settings')
     if (id) {
       const pane = dialog.querySelector(`[data-part="${id}"]`)
       assert.ok(pane, id)
@@ -28,24 +28,25 @@ test('settings shortcuts select their destination and return focus to their laun
     }
     assert.ok(document.activeElement === selected, 'the selected destination receives focus')
     await key(selected, 'Escape')
-    await act(async () => delay(5))
-    assert.ok(document.querySelector('[role=dialog]') === null)
-    assert.ok(document.activeElement === launcher, 'focus returns to the launcher')
+    await act(async () => delay(30))
+    assert.ok(document.querySelector('.bt-superagent-settings') === null)
+    const restored = launcher.isConnected ? launcher : findButton(launcher.textContent)
+    assertFocused(document, restored)
   }
   const settings = findButton('Settings')
-  await openAndClose(settings, settings, 'Overview')
-  const account = findButton('Account')
+  await openAndClose(settings, settings, 'General and account', 'overview')
+  const account = findButton('Settings', document.querySelector('.bt-product-footer'))
   for (const [label, group, part] of [
-    ['Automation tasks', 'Automation', 'scheduled-tasks'], ['Usage', 'Usage and budgets', 'usage-overview'],
-    ['Models and API keys', 'Models', 'providers'], ['Connectors', 'Connect', 'connectors'],
+    ['Automation tasks', 'Automation and supervision', 'scheduled-tasks'], ['Usage', 'Usage and budgets', 'usage-overview'],
+    ['Models and API keys', 'Models and providers', 'providers'], ['Connectors', 'Connections and messaging', 'connectors'],
   ]) {
-    await click(account)
+    await key(account, 'ContextMenu')
     const menu = document.querySelector('[role=menu]')
     await openAndClose(findButton(label, menu), account, group, part)
   }
   await click(findButton('Set up a model'))
   const guide = findButton('Open Models settings')
-  await openAndClose(guide, guide, 'Models', 'providers')
+  await openAndClose(guide, guide, 'Models and providers', 'providers')
 })
 
 test('settings search reaches the saved folder, role model and tool approval in the product', async context => {
@@ -58,7 +59,7 @@ test('settings search reaches the saved folder, role model and tool approval in 
       if (saved) return saved
       const provider = initial.providers[0]
       const extra = { name: 'Alternate', model: 'alternate', ref: alternateModel }
-      saved = { ...initial, providers: [{ ...provider, models: [...provider.models, extra] }] }
+      saved = { ...initial, providers: [{ ...provider, key: { ...provider.key, configured: true }, models: [...provider.models, extra] }] }
       return saved
     },
     responses: {
@@ -120,15 +121,16 @@ test('settings search reaches the saved folder, role model and tool approval in 
   assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
 
   const tools = await openResult('工具授权', 'capabilities')
-  await select(tools.querySelector('select[aria-label="Capability"]'), 'notes')
+  await click(tools.querySelector('[data-cap-trigger="access:notes"]'))
   assert.ok(findButton('Approve', tools))
   assert.match(tools.textContent, /Needs approval/u)
   assert.equal(requests.some(request => request.endpoint === 'capability-approve'), false)
-  await click(dialog.querySelector('[data-group=overview]'))
+  await click(dialog.querySelector('[data-group=account]'))
   assert.equal(dialog.querySelector('.bt-ov-tile .bt-ov-value').textContent, folders[1].root)
-  assert.equal(dialog.querySelector('.bt-ov-bot-model').textContent, alternateModel)
+  const roleModels = [...dialog.querySelectorAll('.bt-ps-row')].find(row => row.querySelector('.bt-ps-label').textContent === 'Role models')
+  assert.equal(roleModels.querySelector('.bt-ps-hint').textContent.split(' / ')[0], 'Main · ' + alternateModel)
   await key(document.activeElement, 'Escape')
-  await act(async () => delay(5))
+  await act(async () => delay(30))
   assertFocused(document, launcher)
 })
 
@@ -143,7 +145,7 @@ test('Tab and Shift+Tab move through the default folder path controls and return
     assert.equal(event.defaultPrevented, true, 'the browser must not move focus a second time')
   }
   await click(findButton('Settings'))
-  await click(document.querySelector('[data-group="general"]'))
+  await click(document.querySelector('[data-target="general"]'))
   const picker = document.querySelector('[data-part="general"] .bt-folder-trigger')
   const openPathMenu = async () => {
     await click(picker)
@@ -220,11 +222,19 @@ test('credential settings offer manual entry when the desktop file picker is una
 test('a read-only paired client cannot open local workspace or import settings', async context => {
   const connection = { connected: true, address: 'https://fixture.invalid', instanceId: 'fixture',
     client: { id: 'viewer', label: 'Viewer' }, capabilities: ['read'] }
-  const { click, document, findButton, requests } = await mountProduct(context, { connection })
-  assert.ok(findButton('Settings') === undefined)
-  assert.ok(findButton('Account') === undefined)
+  const { act, click, document, findButton, key, requests, window } = await mountProduct(context, { connection })
+  await click(findButton('Settings', document.querySelector('.bt-product-footer')))
+  const settings = document.querySelector('.bt-superagent-settings')
+  assert.ok(settings)
+  assert.ok(!settings.querySelector('[data-part="workspaces"], [data-part="credential-import"]'))
+  assert.ok(!findButton('New workspace', settings))
+  await key(settings, 'Escape')
   assert.ok(document.querySelector('[aria-label^="Workspace target:"]') === null)
-  await click(findButton('Connection'))
+  window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  window.HTMLDialogElement.prototype.close ??= function () { this.open = false }
+  await click(findButton('Search', document.querySelector('.bt-product-side')))
+  await click(findButton('Connection', document.querySelector('.bt-product-palette')))
+  await act(async () => new Promise(resolve => setTimeout(resolve, 20)))
   assert.match(document.querySelector('[role="dialog"]').textContent, /Read-only/u)
   assert.ok(document.querySelector('.bt-superagent-settings') === null)
   const localSettings = ['settings', 'directory-options', 'workspace-list', 'browser-import-list', 'credential-import-list']
@@ -237,8 +247,8 @@ test('closing settings returns to the Main composer when the initiating control 
   const guide = findButton('Open Models settings')
   await click(guide)
   guide.disabled = true
-  await key(document.querySelector('[role=dialog]'), 'Escape')
-  await act(async () => delay(5))
+  await key(document.querySelector('.bt-superagent-settings'), 'Escape')
+  await act(async () => delay(30))
   assert.ok(document.activeElement === document.querySelector('#main-message'), 'focus returns to the Main composer')
 })
 
@@ -250,32 +260,32 @@ test('the model chooser opens Roles for an instance with a usable catalog', asyn
   }) })
   const chooser = findButton('Choose a model')
   await click(chooser)
-  const selected = document.querySelector('[role=dialog] [aria-current=page]')
+  const selected = document.querySelector('.bt-superagent-settings [aria-current=page]')
   assert.equal(selected.querySelector('.bt-settings-label').textContent, 'Roles')
   assert.equal(document.querySelector('.bt-anchor[aria-current=location]').textContent, 'Roles')
   assert.equal(document.activeElement.getAttribute('aria-label'), 'Main model')
   await key(document.activeElement, 'Escape')
-  await act(async () => delay(5))
-  assert.ok(document.activeElement === chooser)
+  await act(async () => delay(30))
+  assertFocused(document, findButton('Choose a model'))
 })
 
-test('reopening settings during its exit starts a new visit and restores the new launcher', async context => {
+test('reopening settings before focus returns starts a new visit and restores the new launcher', async context => {
   const { act, click, document, findButton, key } = await mountProduct(context, {
     remotes, extensions: window => { window.matchMedia = () => ({ matches: false }) },
   })
-  const settings = findButton('Settings')
-  const account = findButton('Account')
+  const settings = findButton('Connectors', document.querySelector('.bt-product-footer'))
+  const account = findButton('Settings', document.querySelector('.bt-product-footer'))
   await click(settings)
-  const dialog = () => document.querySelector('[role=dialog]')
+  const dialog = () => document.querySelector('.bt-superagent-settings')
   const roles = [...dialog().querySelectorAll('.bt-settings-item')]
     .find(button => button.querySelector('.bt-settings-label')?.textContent === 'Roles')
   await click(roles)
   await key(dialog(), 'Escape')
-  assert.ok(dialog()?.closest('[data-leaving]'), 'the exit animation is still active')
-  await click(account)
+  assert.equal(dialog(), null)
+  await key(account, 'ContextMenu')
   await click(findButton('Settings', document.querySelector('[role=menu]')))
   const selected = dialog().querySelector('[aria-current=page]')
-  assert.equal(selected.querySelector('.bt-settings-label').textContent, 'Overview')
+  assert.equal(selected.querySelector('.bt-settings-label').textContent, 'General and account')
   assert.ok(document.activeElement === selected)
   await key(selected, 'Escape')
   await act(async () => delay(175))

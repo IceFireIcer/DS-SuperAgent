@@ -1,3 +1,4 @@
+import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { DetailList, EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
@@ -36,14 +37,15 @@ function RuleEditor({ rule, busy, cancel, save }) {
     onChange: event => setDraft({ ...draft, [key]: event.currentTarget.checked }),
   }) })
   const submit = event => {
-    event.preventDefault()
+    event?.preventDefault()
     if (!valid || busy) return
-    save('operation-policy-save', { expectedRevision: rule.revision ?? 0, ...(rule.id ? { id: rule.id } : {}),
+    return save('operation-policy-save', { expectedRevision: rule.revision ?? 0, ...(rule.id ? { id: rule.id } : {}),
       level: draft.level, ...(draft.level === 'global' ? {} : { targetId: draft.targetId.trim() }),
       capability: draft.capability.trim(), resource: draft.resource.trim(), action: draft.action.trim(), decision: draft.decision,
       risk: draft.risk, reusable: canReuse && draft.reusable, enabled: draft.enabled, description: draft.description.trim() })
   }
-  return h('form', { onSubmit: submit, onKeyDown: event => {
+  const form = useSettingsForm({ submit, busy, valid })
+  return h('form', { ...form, onKeyDown: event => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
   } },
   field('level', t('Policy level'), levels),
@@ -52,7 +54,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
   field('decision', t('Decision'), ['allow', 'confirm', 'deny']), field('risk', t('Risk'), ['low', 'medium', 'high']),
   canReuse ? toggle('reusable', t('Allow project reuse'), t('Reuse requires the same resource, parameters, work, generation and device.')) : null,
   field('description', t('Description')), toggle('enabled', t('Rule active')),
-  h('div', { className: 'bt-ps-actions' },
+  h('div', { className: 'bt-ps-actions bt-settings-save' },
     h('button', { type: 'submit', className: 'bt-send bt-soft bt-soft-sm', disabled: busy || !valid }, t('Save policy')),
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: cancel, disabled: busy }, t('Cancel'))))
 }
@@ -73,7 +75,13 @@ function RuleRow({ rule, edit, busy, save }) {
       submit: () => save('operation-policy-delete', { id: rule.id, expectedRevision: rule.revision }) })) })
 }
 
-function ApprovalRow({ approval, busy, save }) {
+function ApprovalRow({ approval, busy, save, focus }) {
+  const row = useRef(null)
+  useEffect(() => {
+    if (!focus) return
+    row.current?.focus({ preventScroll: true })
+    row.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [focus])
   const { request, rules = [], status, stale } = approval
   const pending = !stale && status === 'pending' && approval.decision !== 'deny'
   const decide = (approved, reusable = false) => save('operation-approval-decide', { approvalId: approval.id, approved, reusable })
@@ -83,7 +91,7 @@ function ApprovalRow({ approval, busy, save }) {
     { label: t('Device ID'), value: request.deviceId }, { label: t('Generation'), value: request.generation },
     { label: t('Parameter digest'), value: approval.parameterDigest, mono: true },
   ].filter(item => item.value)
-  return h('div', null,
+  return h('div', { ref: row, tabIndex: -1, 'data-approval': approval.id },
     h('div', { className: 'bt-ps-actions' }, h('strong', null, summary(request)),
       h(StatusChip, { tone: stale ? 'neutral' : tone(approval.decision ?? 'confirm') }, stale ? t('Out of date') : name(status)),
       approval.reusable ? h(StatusChip, null, t('Project reuse')) : null),
@@ -130,7 +138,7 @@ function ReceiptRow({ receipt, busy, save }) {
         submit: () => decide('stop') })) : null)
 }
 
-function PolicySettings({ instanceId, call }) {
+function PolicySettings({ instanceId, call, approvalId }) {
   const [data, setData] = useState(null)
   const [editor, setEditor] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -157,6 +165,7 @@ function PolicySettings({ instanceId, call }) {
       await call(endpoint, { instanceId, commandId: command.current.id, ...fields })
       command.current = null
       reload()
+      return true
     } catch (failure) { setError(failure) }
     finally { setBusy(false) }
   }
@@ -169,7 +178,7 @@ function PolicySettings({ instanceId, call }) {
     receipts.length ? h(SectionCard, { title: t('Operation receipts') },
       receipts.map(receipt => h(ReceiptRow, { key: receipt.operationId, receipt, busy: busy || !!editor, save }))) : null,
     h(SectionCard, { title: t('Operation requests'), description: t('Review the operation and its rules. After approval, retry the same operation to apply the decision.') },
-      approvals.length ? approvals.map(approval => h(ApprovalRow, { key: approval.id, approval, busy: busy || !!editor, save }))
+      approvals.length ? approvals.map(approval => h(ApprovalRow, { key: approval.id, approval, focus: approval.id === approvalId, busy: busy || !!editor, save }))
         : h(EmptyState, { title: t('No operation requests.') }),
       !editor && !error ? retry : null),
     h(SectionCard, { title: t('Operation policies'),
@@ -183,6 +192,6 @@ function PolicySettings({ instanceId, call }) {
         : h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: busy, onClick: () => setEditor(blank) }, t('Add policy'))))
 }
 
-export function OperationPolicySettings({ binding, call }) {
-  return h(PolicySettings, { key: binding.instanceId, instanceId: binding.instanceId, call })
+export function OperationPolicySettings({ binding, call, approvalId }) {
+  return h(PolicySettings, { key: binding.instanceId, instanceId: binding.instanceId, call, approvalId })
 }

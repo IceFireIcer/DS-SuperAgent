@@ -53,7 +53,11 @@ function mainHistoryRecord(record: SessionHistoryRecord): SessionHistoryRecord {
     }
   } else if (!/^(?:main-update|main-continue|main-source-recovery):/u.test(id)) return record
   // Native clients resume by sequence. An ignorable event keeps that position without presenting the model's private input.
-  return { type: 'event', event: { type: 'superagent/internal-input', seq: event.seq, time: event.time, ignorable: true, data: {} } }
+  const source = event.data.source
+  const relay = source && typeof source === 'object' && !Array.isArray(source) && source.kind === 'superagent-relay'
+    && source.form === 'relay' && source.sender === 'router' && /^main-update:[a-f0-9]{64}:\d+$/u.test(id)
+  return { type: 'event', event: { type: 'superagent/internal-input', seq: event.seq, time: event.time, ignorable: true,
+    data: relay ? { workReplyId: `reply:${id}` } : {} } }
 }
 
 function receiveMainFrames(controller: SessionReads, request: SessionFollowRequest, signal: AbortSignal) {
@@ -82,13 +86,20 @@ function receiveMainFrames(controller: SessionReads, request: SessionFollowReque
   })
 }
 
+// Overlay the logical name on public DSH projections without appending events to a shared Session.
+function withMainTitle<T extends { values: object }>(projection: T, title: string | null | undefined) {
+  return title === undefined ? projection : { ...projection, values: { ...projection.values, title } }
+}
+
 type MainSessionReadBinding = MainBinding & {
+  title?: string | null
   mainSessionMode: 'native' | 'product-history'; readableSessionId?: string; readableThroughSeq?: number
 }
-interface MainReadTarget { sessionId: SessionId; throughSeq?: number }
+interface MainReadTarget { sessionId: SessionId; throughSeq?: number; title?: string | null }
 
 function readableMainSession(binding: MainSessionReadBinding): MainReadTarget | undefined {
   if (binding.mainSessionMode === 'native') return { sessionId: SessionId(binding.mainSessionId),
+    ...(binding.title === undefined ? {} : { title: binding.title }),
     ...(binding.readableThroughSeq === undefined ? {} : { throughSeq: binding.readableThroughSeq }) }
   if (binding.readableSessionId && binding.readableThroughSeq !== undefined) {
     return { sessionId: SessionId(binding.readableSessionId), throughSeq: binding.readableThroughSeq }
@@ -167,7 +178,8 @@ async function* followMainGeneration(controller: SessionReads, request: SessionF
         state.cursor = Number.isSafeInteger(frame.cursor) ? frame.cursor : -1
         state.revision = frame.assistantStream?.revision ?? 0
         state.attempt = frame.assistantStream?.activeAttempt
-        yield { ...frame, records: frame.records.map(mainHistoryRecord) }
+        yield { ...frame, records: frame.records.map(mainHistoryRecord),
+          ...(target.title !== undefined && frame.projections ? { projections: withMainTitle(frame.projections, target.title) } : {}) }
         continue
       }
       if (state.attempt) {
@@ -273,15 +285,15 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       scope.effect(() => () => classic.revoke())
     }
     const current = async () => await host.dispatch('open') as MainBinding & { mainSessionMode: 'native' | 'product-history' }
-    const mainBindingFor = async (sessionId: string, instanceId?: string) => await host.dispatch('main-session-read', {
-      instanceId: instanceId ?? (await current()).instanceId, sessionId,
+    const mainBindingFor = async (sessionId: string, instanceId?: string, withTitle = false) => await host.dispatch('main-session-read', {
+      instanceId: instanceId ?? (await current()).instanceId, sessionId, ...(withTitle ? { withTitle: true } : {}),
     }) as MainSessionReadBinding | undefined
     const classicFor = (context: Context) => classic?.forPeer(context.invocation?.peer)
-    const checkMain = async (context: Context, sessionId: SessionId, action: 'Read' | 'Send' | 'Stop') => {
+    const checkMain = async (context: Context, sessionId: SessionId, action: 'Read' | 'Send' | 'Stop', withTitle = false) => {
       requireOwner(context)
       const active = classicFor(context)
       const instanceId = active ? await classic!.assertActiveWorkspace(context.invocation?.peer) : undefined
-      const binding = await mainBindingFor(sessionId, instanceId).catch(error => {
+      const binding = await mainBindingFor(sessionId, instanceId, withTitle).catch(error => {
         if (error instanceof CoreError) throw error
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
       })
@@ -294,8 +306,9 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       return { binding, active, target: readable }
     }
     const visibleSessions = async (instanceId: string, allowed?: ReadonlySet<string>) => {
-      const { items } = await host.dispatch('main-sessions', { instanceId }) as { items: { sessionId: string; mainId: string; errorCode?: string }[] }
-      return new Set(items.filter(item => !item.errorCode && (!allowed || allowed.has(item.mainId))).map(item => item.sessionId))
+      const { items } = await host.dispatch('main-sessions', { instanceId }) as { items: { sessionId: string; mainId: string; title?: string; titleSource?: string; errorCode?: string }[] }
+      return new Map(items.filter(item => !item.errorCode && (!allowed || allowed.has(item.mainId)))
+        .map(item => [item.sessionId, item.titleSource === 'placeholder' ? null : item.title]))
     }
     class MainSessionReader extends TypertRemoteService implements SessionReads, Pick<SessionController, 'create' | 'prompt'> {
       constructor() {
@@ -309,7 +322,12 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
         const visible = await visibleSessions(instanceId, active?.mainIds)
         if (!visible.size) return { items: [] }
         const { items } = await controller.list(request, active ? AbortSignal.any([signal, active.signal]) : signal)
-        return { items: items.filter(item => visible.has(item.sessionId)) }
+        return { items: items.filter(item => visible.has(item.sessionId)).map(item => {
+          const title = visible.get(item.sessionId)
+          if (title === undefined) return item
+          const hints = item.projections ?? { kind: 'cached' as const, asOfSeq: -1, values: {} }
+          return { ...item, projections: withMainTitle(hints, title) }
+        }) }
       }
 
       async events(request: SessionPageRequest, signal: AbortSignal) {
@@ -325,7 +343,7 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
         void activate
         if (request.address.kind !== 'session') throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Only Main Sessions are available.')
         const original = request.address.sessionId
-        const { binding, active, target } = await checkMain(this.ctx, original, 'Read')
+        const { binding, active, target } = await checkMain(this.ctx, original, 'Read', true)
         const { instanceId, mainId, conversationId, routerSessionId } = binding
         const lifetime = active ? AbortSignal.any([signal, active.signal]) : signal
         const currentSession = async () => {
@@ -357,12 +375,18 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
           if (frame.type === 'baseline') {
             const visible = await visibleSessions((await current()).instanceId, active?.mainIds)
             const projections = Object.fromEntries(Object.entries(frame.value.projections)
-              .filter(([sessionId]) => visible.has(sessionId)))
+              .filter(([sessionId]) => visible.has(sessionId))
+              .map(([sessionId, projection]) => [sessionId, withMainTitle(projection, visible.get(sessionId))]))
             yield { type: 'baseline', value: { projections } }
           } else {
-            const main = await mainBindingFor(frame.sessionId)
+            const containsTitle = frame.changes?.some(change => change.key === 'title')
+            const main = await mainBindingFor(frame.sessionId, undefined, containsTitle)
             if (main?.mainSessionMode === 'native' && main.mainSessionId === frame.sessionId && main.readableThroughSeq === undefined
-              && (!active || active.mainIds.has(main.mainId))) yield frame
+              && (!active || active.mainIds.has(main.mainId))) {
+              const title = main.title
+              yield title === undefined ? frame : { ...frame,
+                changes: frame.changes.map(change => change.key === 'title' ? { ...change, val: title } : change) }
+            }
           }
         }
       }
@@ -417,10 +441,11 @@ export function exposeMainSession(context: Context, host: ProductHost, desktop =
       }
 
       async projections(request: SessionProjectionsRequest, signal: AbortSignal) {
-        const { active, target } = await checkMain(this.ctx, request.sessionId, 'Read')
+        const { active, target } = await checkMain(this.ctx, request.sessionId, 'Read', true)
         if (!active) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native projections require Classic Agent mode.')
         if (target.throughSeq !== undefined) return null
-        return controller.projections({ ...request, sessionId: target.sessionId }, AbortSignal.any([signal, active.signal]))
+        const projection = await controller.projections({ ...request, sessionId: target.sessionId }, AbortSignal.any([signal, active.signal]))
+        return projection && withMainTitle(projection, target.title)
       }
     }
     new MainSessionReader()

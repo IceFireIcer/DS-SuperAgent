@@ -1,5 +1,6 @@
 import type { AsyncTx } from './storage.js'
 import type { EnvironmentLocation } from './environment.js'
+import { CoreError } from './model.js'
 import type { HandoffCopyView } from './work-copy.js'
 import { uniqueBlockers } from './work-copy.js'
 
@@ -15,6 +16,9 @@ export interface EnvironmentHandoffView {
   target: EnvironmentLocation
   sourceAssignmentId: string
   sourceGeneration: string
+  directionVersion?: number
+  sourcePairedAt?: number
+  targetPairedAt?: number
   targetAssignmentId?: string
   targetGeneration?: string
   copyId?: string
@@ -32,7 +36,11 @@ export interface EnvironmentHandoffView {
   /** The command receipt that owns this record, kept so a restart can finish the same command instead of a new one. */
   command?: EnvironmentHandoffCommand
 }
-export interface EnvironmentHandoffCommand { key: string; fingerprint: string }
+export interface EnvironmentHandoffCommand {
+  key: string
+  fingerprint: string
+  review?: { conversationId: string; mainId: string; workItemId: string; clientId?: string }
+}
 export type VisibleEnvironmentHandoffView = Omit<EnvironmentHandoffView, 'command'>
 export interface EnvironmentHandoffRevalidation {
   target?: EnvironmentLocation
@@ -50,14 +58,23 @@ export function loadEnvironmentHandoff(transaction: AsyncTx, ticketId: string) {
 export async function saveEnvironmentHandoffIn(transaction: AsyncTx, record: EnvironmentHandoffView,
   command?: EnvironmentHandoffCommand) {
   const persisted: EnvironmentHandoffView = { ...record, blockers: withHandoffOwners(record.blockers) }
+  const terminal = command && !isEnvironmentHandoffActive(persisted)
+  if (terminal) {
+    const prior = await transaction.get<{ fingerprint: string; record?: EnvironmentHandoffView }>('work-command', command.key)
+    if (prior) {
+      if (prior.fingerprint !== command.fingerprint || prior.record?.id !== record.id) {
+        throw new CoreError('IDENTITY_CONFLICT', 'The handoff command was reused for different input.')
+      }
+      return prior.record
+    }
+  }
   const key = environmentHandoffKey(persisted.ticketId)
   if (!await transaction.replace('handoff-state', key, persisted)) await transaction.insert('handoff-state', key, persisted)
   const historyKey = `${environmentHandoffHistoryPrefix(persisted.ticketId)}:${String(persisted.requestedAt).padStart(16, '0')}:${persisted.id}`
   if (!await transaction.replace('handoff-history', historyKey, persisted)) await transaction.insert('handoff-history', historyKey, persisted)
   // The command receipt is written only with a terminal state, in the same transaction that writes it, so a
   // replay either returns this result or the handoff was not yet answered and can be retried.
-  if (command && persisted.state !== 'requested' && persisted.state !== 'flushing' && persisted.state !== 'switching'
-    && !await transaction.replace('work-command', command.key, { fingerprint: command.fingerprint, record: persisted })) {
+  if (terminal) {
     await transaction.insert('work-command', command.key, { fingerprint: command.fingerprint, record: persisted })
   }
   return persisted
@@ -109,6 +126,30 @@ export function isHandoffPromptPending(record: EnvironmentHandoffView | undefine
   return Boolean(record?.state === 'completed' && record.targetAssignmentId === assignmentId && record.promptStartedAt === undefined)
 }
 
+export function sameHandoffLocation(left: EnvironmentLocation | undefined, right: EnvironmentLocation) {
+  return left?.id === right.id && left.kind === right.kind && left.root === right.root
+    && left.deviceId === right.deviceId && left.deviceIncarnation === right.deviceIncarnation
+}
+
+export async function handoffDirectoryIn(tx: AsyncTx, location: EnvironmentLocation) {
+  const directory = await tx.get<{ id: string; root: string }>('product-directory', location.id)
+  return directory?.id === location.id && directory.root === location.root
+}
+
+export async function handoffPairingIn(tx: AsyncTx, location: EnvironmentLocation, actorId?: string, permissions: readonly string[] = ['read']) {
+  const pairing = await tx.get<{
+    state: Omit<EnvironmentLocation, 'kind'> & { instanceId: string; permissions?: string[]; allowedActorIds?: string[] }
+    label: string; pairedAt: number
+  }>('product-remote-environment', location.id)
+  if (!pairing?.state || !Number.isSafeInteger(pairing.pairedAt) || pairing.pairedAt < 0) return
+  const { id, root, instanceId, deviceId, deviceIncarnation, permissions: granted, allowedActorIds } = pairing.state
+  if (instanceId !== tx.instanceId || !deviceId || !deviceIncarnation
+    || actorId && allowedActorIds && !allowedActorIds.includes(actorId)
+    || granted && permissions.some(permission => !granted.includes(permission))
+    || !sameHandoffLocation(location, { id, root, deviceId, deviceIncarnation, kind: 'remote' })) return
+  return { label: pairing.label, pairedAt: pairing.pairedAt }
+}
+
 export function handoffCopyBlockers(copy: HandoffCopyView | undefined, assignmentId: string | undefined,
   source: EnvironmentLocation, target: EnvironmentLocation): HandoffBlocker[] {
   if (!copy) return [{ code: 'handoff-copy-missing', message: 'No prepared work copy exists for this handoff.' }]
@@ -117,11 +158,10 @@ export function handoffCopyBlockers(copy: HandoffCopyView | undefined, assignmen
   if (assignmentId && copy.assignmentId !== assignmentId) {
     blockers.push({ code: 'handoff-copy-stale', message: 'The work copy belongs to a different Assignment generation.' })
   }
-  if (copy.source.id !== source.id || copy.source.kind !== source.kind || copy.source.root !== source.root) {
+  if (!sameHandoffLocation(copy.source, source)) {
     blockers.push({ code: 'handoff-copy-stale', message: 'The work copy source no longer matches the fixed Assignment.' })
   }
-  if (copy.target.id !== target.id || copy.target.kind !== target.kind || copy.target.root !== target.root
-    || copy.target.deviceId !== target.deviceId || copy.target.deviceIncarnation !== target.deviceIncarnation) {
+  if (!sameHandoffLocation(copy.target, target)) {
     blockers.push({ code: 'handoff-copy-stale', message: 'The work copy target no longer matches the requested Environment.' })
   }
   return uniqueBlockers(blockers)

@@ -18,6 +18,8 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   const { act, click, document, fill, findButton, key, setWide, window } = await mountProduct(context, {
     responses: {
       'directory-options': directoryOptions,
+      'workspace-list': () => ({ workspaces: [], projects: [] }),
+      history: query => query.commandId ? { ...query, receipt: null } : { mainSessionId: 'main-fixture', messages: [] },
       'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [first, second]
         .map(entry => ({ ...entry, kind: 'local', eligible: true })) }),
       'directory-register': input => {
@@ -36,13 +38,17 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   })
   const nav = document.querySelector('nav[aria-label="Work navigation"]')
   const sidebar = () => nav.querySelector('button[aria-haspopup="menu"][aria-label^="Work directory:"]')
-  const composer = () => document.querySelector('.bt-main-composer button[aria-haspopup="menu"][aria-label^="Work directory:"]')
+  const composer = () => document.querySelector('.bt-main-composer .bt-location')
   const menu = () => document.querySelector('[role="menu"][aria-label="Work directory"]:not([inert])')
+  const locations = () => document.querySelector('[role="menu"][aria-label="Execution location"]:not([inert])')
   const draft = document.querySelector('textarea')
   const send = () => document.querySelector('.bt-main-composer button[type="submit"]')
   const shows = root => {
-    for (const trigger of [sidebar(), composer()]) {
-      assert.equal(trigger.getAttribute('aria-label'), `Work directory: ${root}`)
+    assert.equal(sidebar().getAttribute('aria-label'), `Work directory: ${root}`)
+    const location = document.querySelector('.bt-location')
+    assert.equal(location.title, root)
+    assert.equal(sidebar().title, root === second.root ? root + ' · Next message only' : root)
+    for (const trigger of [sidebar(), location]) {
       assert.equal(trigger.getAttribute('aria-description'), root === second.root ? 'Next message only' : null)
     }
   }
@@ -89,7 +95,8 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   shows(first.root)
   assert.deepEqual(directoryRequests, [second.root, '/fixture/denied'])
   await click(composer())
-  await click(menu().querySelector(`button[title="${second.root}"]`))
+  assert.equal(document.activeElement.title, first.root)
+  await click(locations().querySelector(`button[title="${second.root}"]`))
   shows(second.root)
 
   const filePicker = document.querySelector('.bt-main-composer input[type="file"]')
@@ -105,18 +112,28 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   await click(sidebar())
   await key(document.activeElement, 'ArrowUp')
   await click(document.activeElement)
-  assert.match(nav.querySelector('[role="alert"]').textContent, /Remove attached files/u)
+  shows(first.root)
+  assert.match(document.querySelector('.bt-main-attachment').textContent, /Choose note\.txt again for this Environment\./u)
+  assert.equal(send().disabled, true)
+  await click(sidebar())
+  await click(menu().querySelector(`button[title="${second.root}"]`))
   shows(second.root)
+  assert.doesNotMatch(document.querySelector('.bt-main-attachment').textContent, /Choose note\.txt again/u)
   await click(findButton('Remove note.txt'))
 
   await click(composer())
   await act(async () => document.body.dispatchEvent(new window.MouseEvent('click', { bubbles: true })))
-  assert.equal(menu(), null)
+  assert.equal(locations(), null)
   assert.equal(document.activeElement, composer())
   await fill(draft, 'Write the next note.')
   await click(send())
   assert.match(document.querySelector('.bt-main-composer [role="alert"]').textContent, /Could not send/u)
   shows(second.root)
+  assert.equal(sidebar().getAttribute('aria-disabled'), 'true')
+  await click(composer())
+  assert.ok(locations().querySelector(`button[title="${first.root}"]`).disabled)
+  assert.equal(findButton('Choose a folder…', locations()), undefined)
+  await key(document.activeElement, 'Escape')
   assert.equal(draft.value, 'Write the next note.')
   sendRejected = false
   await click(send())
@@ -129,18 +146,104 @@ test('Main and both sidebar widths share the directory for the next accepted inp
   assert.equal(sendRequests[0].commandId, sendRequests[1].commandId)
 })
 
+test('a default change never retargets a pending input or consumes a one-time folder before acceptance', async context => {
+  const third = { id: 'fixture-directory-c', root: '/fixture/directory-c', title: 'directory-c' }
+  const directories = [first, second, third]
+  const permissions = ['read', 'write']
+  let saved = { root: first.root, environmentId: first.id, revision: 1 }
+  const receipts = []
+  const { act, click, document, fill, findButton, key, requests } = await mountProduct(context, { responses: {
+    'directory-options': () => ({ default: saved, directories }),
+    'execution-options': () => ({ policy: { defaultTarget: 'local', requiredPermissions: permissions },
+      environments: directories.map(entry => ({ ...entry, kind: 'local', eligible: true, permissions })) }),
+    'workspace-list': () => ({ workspaces: [], projects: [] }),
+    'directory-register': ({ path }) => directories.find(entry => entry.root === path),
+    'directory-default-save': ({ environmentId, expectedRevision }) => {
+      assert.equal(expectedRevision, saved.revision)
+      const { root } = directories.find(entry => entry.id === environmentId)
+      saved = { environmentId, root, revision: expectedRevision + 1 }
+      return saved
+    },
+    send: () => {
+      const receipt = Promise.withResolvers()
+      receipts.push(receipt)
+      return receipt.promise
+    },
+  } })
+  const trigger = () => document.querySelector('.bt-main-composer .bt-location')
+  const sidebar = () => document.querySelector('.bt-sidebar-directory .bt-folder-trigger')
+  const draft = () => document.querySelector('#main-message')
+  const send = async text => {
+    await fill(draft(), text)
+    await click(document.querySelector('.bt-main-composer button[type="submit"]'))
+    assert.equal(sidebar().getAttribute('aria-disabled'), 'true')
+  }
+  const show = (directory, scope = null) => {
+    assert.equal(trigger().title, directory.root)
+    assert.equal(sidebar().getAttribute('aria-label'), `Work directory: ${directory.root}`)
+    for (const element of [trigger(), sidebar()]) assert.equal(element.getAttribute('aria-description'), scope)
+  }
+  const menu = button => document.getElementById(button.getAttribute('aria-controls'))
+  const openSettings = async name => {
+    await key(trigger(), 'ArrowDown')
+    await click(findButton(name, menu(trigger())))
+    assert.ok(document.querySelector('.bt-superagent-settings'))
+  }
+  const changeDefault = async directory => {
+    await openSettings('Workspaces and devices')
+    const picker = document.querySelector('[data-part="workspaces"] .bt-folder-trigger')
+    await click(picker)
+    await click(menu(picker).querySelector(`[title="${directory.root}"]`))
+    assert.equal(picker.title, directory.root)
+  }
+  const closeSettings = async () => {
+    await key(document.activeElement, 'Escape')
+    await act(async () => wait(30))
+    assert.ok(!document.querySelector('.bt-superagent-settings'))
+    assert.ok(document.activeElement === trigger() || document.activeElement === draft(), 'focus returns to the Main composer')
+  }
+
+  await send('Use the original default.')
+  await changeDefault(second)
+  await closeSettings()
+  show(first)
+  assert.equal(draft().value, 'Use the original default.')
+  assert.equal(sidebar().getAttribute('aria-disabled'), 'true')
+  await act(async () => receipts[0].resolve({ messageId: 'original', status: 'queued' }))
+  show(second)
+  assert.equal(draft().value, '')
+
+  await click(trigger())
+  await click(menu(trigger()).querySelector(`[title="${first.root}"]`))
+  await changeDefault(third)
+  await closeSettings()
+  show(first, 'Next message only')
+  await send('Use the original folder once more.')
+  await openSettings('Execution policy')
+  assert.ok(document.querySelector('[data-part="execution"] .bt-product-execution'))
+  await act(async () => receipts[1].resolve({ messageId: 'one-time', status: 'running' }))
+  await closeSettings()
+  show(third)
+  assert.equal(sidebar().hasAttribute('aria-disabled'), false)
+  assert.deepEqual(requests.filter(request => request.endpoint === 'send').map(request => request.payload.environmentId),
+    [first.id, first.id])
+  assert.deepEqual(requests.filter(request => request.endpoint === 'directory-default-save').map(request => request.payload.environmentId),
+    [second.id, third.id])
+})
+
 test('the next-message folder can be reset by typing the default even after a late browse response', async context => {
   const listing = Promise.withResolvers()
-  const { act, click, document, fill, findButton, key, requests } = await mountProduct(context, { responses: {
+  const { act, click, document, fill, findButton, requests, window } = await mountProduct(context, { responses: {
     'directory-options': () => ({ default: { environmentId: first.id, root: first.root }, directories: [first, second], picker: 'browse' }),
+    'workspace-list': () => ({ workspaces: [], projects: [] }),
     'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [first, second]
       .map(entry => ({ ...entry, kind: 'local', eligible: true })) }),
     'directory-list': () => listing.promise,
     'directory-register': input => input.path === second.root ? second : failure('Unexpected folder registration.'),
     send: input => ({ messageId: input.commandId, status: 'completed' }),
   } })
-  const trigger = () => document.querySelector('.bt-main-composer .bt-folder-trigger')
-  const menu = () => document.querySelector('[role="menu"][aria-label="Work directory"]:not([inert])')
+  const trigger = () => document.querySelector('.bt-main-composer .bt-location')
+  const menu = () => document.querySelector('[role="menu"][aria-label="Execution location"]:not([inert])')
   const send = async text => {
     await fill(document.querySelector('#main-message'), text)
     await click(document.querySelector('.bt-main-composer button[type="submit"]'))
@@ -154,7 +257,7 @@ test('the next-message folder can be reset by typing the default even after a la
   await send('Work in the default folder.')
   await chooseSecond()
   await send('Use the second folder once.')
-  assert.equal(trigger().title, first.root)
+  assert.equal(document.querySelector('.bt-location').title, first.root)
   await chooseSecond()
   await click(trigger())
   await click(findButton('Browse folders…', menu()))
@@ -163,13 +266,17 @@ test('the next-message folder can be reset by typing the default even after a la
   await fill(field, first.root)
   await act(async () => listing.resolve({ path: second.root, entries: [], crumbs: [] }))
   assert.equal(menu().querySelector('input'), field)
-  await key(field, 'Enter')
+  const enter = isComposing => new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing })
+  await act(async () => field.dispatchEvent(enter(true)))
+  assert.ok(menu().querySelector('input') === field)
+  const confirm = enter(false)
+  await act(async () => field.dispatchEvent(confirm))
+  assert.equal(confirm.defaultPrevented, true)
   assert.equal(trigger().title, first.root)
   await send('Continue in the default folder.')
   assert.deepEqual(requests.filter(item => item.endpoint === 'send').map(item => item.payload.environmentId),
     [first.id, second.id, first.id])
-  assert.deepEqual(requests.filter(item => item.endpoint === 'directory-register').map(item => item.payload.path),
-    [second.root, second.root])
+  assert.equal(requests.some(item => item.endpoint === 'directory-register'), false)
   assert.equal(requests.some(item => item.endpoint === 'directory-default-save'), false)
 })
 
@@ -216,10 +323,16 @@ test('the desktop composer is ready when the authorized execution options arrive
   assert.equal(requests.find(request => request.endpoint === 'send').payload.environmentId, first.id)
 })
 
-test('an unconfirmed receipt can be retried with the original command and a failed reply stays accepted', async context => {
+test('retry checks a lost receipt and keeps an accepted provider failure without sending the command twice', async context => {
   const admitted = new Map()
   const submitted = []
+  const checked = []
   const { click, document, fill, findButton, key } = await mountProduct(context, { responses: {
+    history: query => {
+      if (!query.commandId) return { mainSessionId: 'main-fixture', messages: [] }
+      checked.push(query.commandId)
+      return { ...query, receipt: admitted.get(query.commandId) ?? null }
+    },
     'directory-options': () => ({ default: { environmentId: first.id, root: first.root }, directories: [first] }),
     'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [{ ...first, kind: 'local', eligible: true }] }),
     send: input => {
@@ -238,8 +351,8 @@ test('an unconfirmed receipt can be retried with the original command and a fail
   assert.equal(draft.value, 'Keep my original message.')
   await click(findButton('Send again'))
   assert.equal(admitted.size, 1)
-  assert.equal(submitted.length, 2)
-  assert.deepEqual(submitted[0], submitted[1])
+  assert.equal(submitted.length, 1)
+  assert.deepEqual(checked, [submitted[0].commandId])
   assert.equal(draft.value, '')
   assert.match(document.querySelector('.bt-main-composer [role=alert]').textContent, /Your message is saved/u)
 })

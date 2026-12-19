@@ -377,13 +377,21 @@ test('an offline remote stop survives Host restart, keeps unrelated local work a
     router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } }
   host = await core.createProductHost(native, config)
   const call = (name, payload = {}) => host.dispatch(name, { instanceId: 'private', ...payload })
-  await call('remote-environment-pair', { commandId: 'pair-offline-stop', environmentId: 'remote-project',
+  const paired = await call('remote-environment-pair', { commandId: 'pair-offline-stop', environmentId: 'remote-project',
     label: 'Offline stop device', endpoint: proxy.endpoint, pairingCode: device.pairingCode,
     expectedDeviceId: 'offline-stop-device', expectedDeviceKey: device.deviceKeyFingerprint,
     permissions: ['read', 'write', 'search', 'command'] })
 
-  await call('send', { commandId: 'remote-stop-request', target: 'remote-only',
-    text: 'Start a long remote job.' })
+  const request = { commandId: 'remote-stop-request', target: 'remote-only', environmentId: 'remote-project',
+    expectedPairedAt: paired.pairedAt, text: 'Start a long remote job.', waitFor: 'accepted' }
+  for (const invalid of [{ expectedPairedAt: 'invalid' }, { expectedPairedAt: -1 }, { environmentId: undefined }, { target: 'auto' }]) {
+    await assert.rejects(call('send', { ...request, ...invalid }), { code: 'INVALID_INPUT' })
+  }
+  const stale = { ...request, expectedPairedAt: paired.pairedAt - 1 }
+  await assert.rejects(call('send', stale), { code: 'ENVIRONMENT_CHANGED' })
+  const accepted = await call('send', request)
+  assert.equal((await call('send', request)).messageId, accepted.messageId)
+  await assert.rejects(call('send', stale), { code: 'IDENTITY_CONFLICT' })
   let remoteWork
   await until(async () => {
     remoteWork = (await call('history', { limit: 100 })).works?.find(work => work.brief.goal === 'Start a long remote job.')

@@ -37,7 +37,7 @@ async function openEditor(context) {
   })
   const { click, document, findButton, requests } = product
   await click(findButton('Settings'))
-  const dialog = document.querySelector('[role=dialog]')
+  const dialog = document.querySelector('.bt-superagent-settings')
   await click([...dialog.querySelectorAll('.bt-settings-item')].find(item =>
     item.querySelector('.bt-settings-label')?.textContent === 'Roles'))
   await click(findButton('Roles', dialog.querySelector('.bt-settings-anchors')))

@@ -26,6 +26,7 @@ function resultModel(reports, onMainResult) {
     const calls = completedToolCount(options)
     if (options.model === 'router') return yield* routerResponse(options)
     if (options.model === 'main') {
+      if (text === 'Main checked local.txt') return yield* textResponse(text)
       if (text === 'Roll over after replying.') {
         yield { type: 'finish', reason: { kind: 'max-tokens' } }
         return
@@ -40,6 +41,11 @@ function resultModel(reports, onMainResult) {
         return yield* textResponse(`Main checked ${outcome.summary}`)
       }
       if (calls) return yield* textResponse('Delegated.')
+      if (text === 'Check local.txt in three ways.') {
+        return yield* toolResponse('delegate_work', { items: ['contents', 'format', 'length'].map(aspect => ({
+          goal: `Check local.txt ${aspect}.`, constraints: 'Read only.', acceptanceCriteria: `Report its ${aspect}.`,
+        })) })
+      }
       const file = text.includes('[GitHub request]') ? 'issue.txt' : 'local.txt'
       return yield* toolResponse('delegate_work', { goal: `Read ${file}`, constraints: 'Read only.', acceptanceCriteria: 'Verify its contents.' })
     }
@@ -98,6 +104,166 @@ async function drainToResult(engine, address, state) {
   assert.fail(`No ${state} result for ${address.conversationId ?? 'main'}.`)
 }
 
+test('Main history follows one three-item delegation through routing, reports, paging, missing links and restart', { timeout: 30000 }, async context => {
+  const first = await resultHost(context)
+  const { engine, storage } = first
+  const { conversationId } = await engine.createMainConversation(home)
+  const address = { ...home, conversationId }
+  const command = { ...address, commandId: 'three-checks', text: 'Check local.txt in three ways.' }
+  const sent = await engine.sendMainMessage(command)
+  await engine.sendMainMessage(command)
+  const pending = await engine.getRecentMainConversation(address, true)
+  assert.equal(pending.works.length, 1)
+  const [initial] = pending.works
+  assert.equal(initial.brief.mainMessageId, sent.messageId)
+  assert.equal(initial.brief.planned, false)
+  assert.equal(initial.receipt.status, 'routing')
+  assert.equal(initial.receipt.ticketId, undefined)
+  assert.equal(initial.brief.requestedItems.length, 3)
+  assert.ok(pending.messages.some(message => message.details?.some(detail => detail.kind === 'tool' && detail.workBriefId === initial.brief.id)))
+  assert.ok((await engine.getRecentMainConversation(address)).messages.every(message => !message.details))
+  await engine.effects.resume()
+  const page = await engine.getRecentMainConversation(address)
+  assert.deepEqual(page.works.map(work => work.brief.position), [0, 1, 2])
+  assert.deepEqual(page.works.map(work => work.brief.goal), initial.brief.requestedItems.map(item => item.goal))
+  assert.equal(new Set(page.works.map(work => work.receipt.ticketId)).size, 3)
+  for (const work of page.works) {
+    assert.equal(work.brief.id, initial.brief.id)
+    assert.equal(work.brief.mainMessageId, sent.messageId)
+    assert.equal(work.brief.planned, true)
+    assert.equal(work.progress.running, false)
+    assert.equal(work.progress.verification, 'evidence')
+    assert.equal(work.progress.report.id, work.outcome.reportId)
+    assert.equal(work.progress.report.assignmentId, work.control.assignment.id)
+    assert.equal(work.progress.report.directionVersion, work.control.ticketVersion)
+    assert.deepEqual(work.progress.deliveries.map(item => item.state), ['sent'])
+    const reply = page.messages.find(message => message.workUpdate?.updateId === work.update.id)
+    assert.equal(reply?.workUpdate.workBriefId, work.brief.id)
+    assert.equal(reply.workUpdate.workItemId, work.brief.workItemId)
+    assert.equal(reply.text, 'Main checked local.txt')
+  }
+  assert.deepEqual((await engine.getRecentMainConversation(home)).works, [])
+  const [firstItem] = page.works
+  const evidence = { workItemId: firstItem.brief.workItemId, ref: { kind: 'trigger' } }
+  await assert.rejects(engine.readMainEvidence({ ...home, ...evidence }), { code: 'NOT_FOUND' })
+  assert.match((await engine.readMainEvidence({ ...address, ...evidence })).text, /Check local.txt/u)
+  await storage.transaction(home.instanceId, async tx => {
+    const stored = await tx.get('work-brief', initial.brief.id)
+    for (let index = 1; index <= 21; index++) {
+      const id = `later-${index}`
+      await tx.insert('work-brief', id, { ...stored, id, createdAt: stored.createdAt + index, mainMessageId: `later-message-${index}` })
+      await tx.insert('work-receipt', id, { ...initial.receipt, workBriefId: id, status: 'rejected', reason: 'Rejected test plan' })
+    }
+    const { ticketId: _ticket, ...receipt } = firstItem.receipt
+    await tx.replace('work-receipt', firstItem.brief.workItemId, receipt)
+  })
+  const { engine: resumed, storage: reopened } = await first.restart('second')
+  for (const read of [() => resumed.getMainConversation({ ...address, limit: 1 }),
+    () => resumed.getRecentMainConversation({ ...address, limit: 1 })]) {
+    const history = await read()
+    assert.equal(history.works.length, 23)
+    assert.deepEqual(history.works.slice(0, 3).map(work => work.progress.report.id), page.works.map(work => work.progress.report.id))
+    assert.ok(history.works.slice(3).every(work => work.status === 'rejected' && !work.control))
+  }
+  assert.match((await resumed.readMainEvidence({ ...address, ...evidence })).text, /Check local.txt/u)
+  await reopened.transaction(home.instanceId, async tx => {
+    await tx.remove('work-ticket', firstItem.receipt.ticketId)
+    await tx.remove('work-receipt', page.works[1].brief.workItemId)
+  })
+  const incomplete = (await resumed.getMainConversation(address)).works.slice(0, 3)
+  assert.deepEqual(incomplete.map(work => work.brief.position), [0, 1, 2])
+  assert.equal(incomplete[0].receipt.ticketId, undefined)
+  assert.equal(incomplete[1].receipt.status, 'missing')
+  assert.equal(incomplete[1].control, undefined)
+  assert.equal(incomplete[2].progress.report.id, page.works[2].progress.report.id)
+  await assert.rejects(resumed.readMainEvidence({ ...address, ...evidence }), { code: 'WORK_NOT_ACCEPTED' })
+})
+
+test('named Main history links only trusted work updates, even when ordinary turns have identical text', { timeout: 30000 }, async t => {
+  const { engine, storage } = await resultHost(t)
+  const { binding } = await engine.createMainConversation(home)
+  const address = { ...home, conversationId: binding.conversationId }
+  const ordinary = { commandId: 'ordinary', text: 'Main checked local.txt' }
+  await engine.sendMainMessage({ ...home, ...ordinary })
+  const sent = await engine.sendMainMessage({ ...address, ...ordinary })
+  await engine.sendMainMessage({ ...address, commandId: 'split', text: 'Check local.txt in three ways.' })
+  await engine.effects.resume()
+
+  const other = await engine.getMainConversation(home)
+  assert.notEqual(other.mainId, binding.mainId)
+  assert.deepEqual(other.messages.map(message => [message.text, message.workUpdate]), [[ordinary.text, undefined], [ordinary.text, undefined]])
+  const page = await engine.getMainConversation(address)
+  const [work, sibling] = page.works
+  const link = { workBriefId: work.brief.id, workItemId: work.brief.workItemId, updateId: work.update.id }
+  const reply = page.messages.find(message => message.id.startsWith(`reply:main-update:${link.updateId}:`))
+  assert.deepEqual(reply.workUpdate, link)
+  assert.equal(reply.text, ordinary.text)
+  assert.deepEqual(page.messages.filter(message => message.text === ordinary.text && !message.workUpdate).map(message => message.id),
+    [sent.messageId, `reply:${sent.messageId}`])
+  const accepted = page.messages.find(message => message.text === 'Work accepted.' && message.workUpdate?.workItemId === link.workItemId)
+  assert.equal(accepted?.workUpdate.workBriefId, link.workBriefId)
+  assert.notEqual(accepted.workUpdate.updateId, link.updateId)
+
+  const prefix = `main-conversation:${binding.conversationId}:`
+  const commandKey = prefix + link.updateId
+  const replyKey = prefix + String(reply.sequence).padStart(16, '0')
+  const siblingNotice = await storage.transaction(home.instanceId, tx => tx.get('work-update', sibling.update.id))
+  assert.notEqual(siblingNotice.update.id, link.updateId)
+  const { ticketId } = work.receipt
+  const read = async () => {
+    const forward = await engine.getMainConversation({ ...address, after: reply.sequence - 1, limit: 1 })
+    const recent = await engine.getRecentMainConversation({ ...address, before: reply.sequence + 1, limit: 1 })
+    for (const history of [forward, recent]) {
+      assert.deepEqual(history.messages.map(message => [message.id, message.text]), [[reply.id, ordinary.text]])
+    }
+    return [forward.messages[0].workUpdate, recent.messages[0].workUpdate]
+  }
+  assert.deepEqual(await read(), [link, link])
+  await storage.transaction(home.instanceId, async tx => {
+    // An unscoped command with the same key must never fill a named conversation's gap.
+    await tx.insert('main-update-command', link.updateId, await tx.get('main-update-command', commandKey))
+  })
+  for (const [name, kind, key, change] of [
+    ['missing scoped command', 'main-update-command', commandKey],
+    ['discarded command', 'main-update-command', commandKey, command => ({ ...command, state: 'discarded' })],
+    ['wrong sequence', 'main-update-command', commandKey, command => ({ ...command, sequence: command.sequence + 1 })],
+    ['wrong attempt', 'main-update-command', commandKey, command => ({ ...command, attempt: command.attempt + 1 })],
+    ['wrong reply digest', 'main-update-command', commandKey, command => ({ ...command, replyDigest: '0'.repeat(64) })],
+    ['incomplete reply', 'main-message', replyKey, message => ({ ...message, status: 'interrupted' })],
+    ['missing notification', 'work-update', link.updateId],
+    ['foreign Main', 'work-update', link.updateId, notice => ({ ...notice, mainId: other.mainId })],
+    ['foreign brief owner', 'work-brief', link.workBriefId, brief => ({ ...brief, mainId: other.mainId })],
+    ['substituted sibling notification', 'work-update', link.updateId, () => ({
+      ...siblingNotice, update: { ...siblingNotice.update, id: link.updateId },
+    })],
+    ['sibling receipt', 'work-update', link.updateId, notice => ({ ...notice, receipt: sibling.receipt })],
+    ['sibling outcome', 'work-update', link.updateId, notice => ({ ...notice, outcome: sibling.outcome })],
+    ['wrong item', 'work-update', link.updateId, notice => ({ ...notice, update: { ...notice.update, workItemId: sibling.brief.workItemId } })],
+    ['missing item receipt', 'work-receipt', link.workItemId],
+    ['wrong ticket for item', 'work-item-ticket', link.workItemId, index => ({ ...index, ticketId: sibling.receipt.ticketId })],
+    ['missing reverse link', 'work-ticket', ticketId],
+    ['incomplete reverse link', 'work-ticket', ticketId, index => ({ workBriefId: index.workBriefId, workItemId: index.workItemId })],
+    ['superseded report', 'report', ticketId, report => ({ ...report, id: 'replacement-report' })],
+    ['wrong item for ticket', 'work-ticket', ticketId, index => ({ ...index, workItemId: sibling.brief.workItemId })],
+  ]) {
+    await t.test(name, async () => {
+      const original = await storage.transaction(home.instanceId, async tx => {
+        const value = await tx.get(kind, key)
+        assert.ok(value)
+        if (change) await tx.replace(kind, key, change(value))
+        else await tx.remove(kind, key)
+        return value
+      })
+      try {
+        assert.deepEqual(await read(), [undefined, undefined])
+      } finally {
+        await storage.transaction(home.instanceId, tx => change ? tx.replace(kind, key, original) : tx.insert(kind, key, original))
+      }
+    })
+  }
+  assert.deepEqual(await read(), [link, link])
+})
+
 test('a delayed Main rollover and Host restart deliver only the original GitHub and desktop replies once', { timeout: 30000 }, async context => {
   const sent = []
   const reconciled = []
@@ -143,6 +309,8 @@ test('a delayed Main rollover and Host restart deliver only the original GitHub 
     assert.equal((await engine.getMainConversation(home)).mainRollover, undefined)
     await Promise.all([engine.effects.drain(), engine.effects.drain()])
     assert.equal(sent.length, 1)
+    assert.equal(page.works[0].progress.verification, 'evidence')
+    assert.deepEqual(page.works[0].progress.deliveries, [])
     assert.equal((await engine.getTicketDeliveries(page.works[0].receipt.ticketId)).some(item => item.purpose === 'result'), false)
   } finally { release.resolve(); await running }
   const completed = await engine.getMainConversation(address)
@@ -154,6 +322,11 @@ test('a delayed Main rollover and Host restart deliver only the original GitHub 
   assert.equal(current.mainId, completed.mainId)
   assert.notEqual(current.mainSessionId, completed.mainSessionId)
   const [local] = completed.works
+  const resultLink = { workBriefId: local.brief.id, workItemId: local.brief.workItemId, updateId: local.update.id }
+  assert.equal(completed.messages.at(-1).id, `reply:main-update:${local.update.id}:1`)
+  assert.deepEqual(completed.messages.at(-1).workUpdate, resultLink)
+  const afterRollover = await engine.getRecentMainConversation(address)
+  assert.deepEqual(afterRollover.messages.find(message => message.id === completed.messages.at(-1).id)?.workUpdate, resultLink)
   assert.equal(first.reports.length, 2)
   for (const [index, [original, replay]] of first.reports.entries()) {
     assert.ok(JSON.stringify(original).includes([remote, local][index].outcome.reportId))
@@ -163,6 +336,7 @@ test('a delayed Main rollover and Host restart deliver only the original GitHub 
   assert.ok(second.lease.epoch > first.lease.epoch)
   const unknown = await drainToResult(second.engine, address, 'unknown')
   assert.equal(unknown.reconcileRequired, true)
+  assert.deepEqual((await second.engine.getRecentMainConversation(address)).works[0].progress.deliveries.map(item => item.state), ['unknown'])
   assert.deepEqual(reconciled, [])
   assert.equal(sent.length, 2)
   assert.deepEqual([sent[1].ticketId, sent[1].reportId, sent[1].directionVersion, sent[1].text, sent[1].destination],
@@ -272,6 +446,12 @@ const invalidResults = [
       await tx.replace('assignment', ticketId, { ...assignment, id: 'replacement' })
     })
   } },
+  { name: 'old Worker Session', async invalidate({ storage, ticketId }) {
+    await storage.transaction(home.instanceId, async tx => {
+      const assignment = await tx.get('assignment', ticketId)
+      await tx.replace('assignment', ticketId, { ...assignment, sessionId: 'replacement-session' })
+    })
+  } },
   { name: 'reassigned rollover Session', rollover: true, async invalidate({ engine, storage, address }) {
     const other = await engine.openMain(home)
     const current = await engine.openMain(address)
@@ -326,7 +506,24 @@ for (const { name, rollover, external, invalidate } of invalidResults) {
     else await engine.sendMainMessage({ ...address, commandId: 'local', text: 'Read local.txt' })
     const queued = await drainToResult(engine, address, 'pending')
     const { ticketId } = queued
+    const before = await engine.getMainConversation(address)
+    const reply = before.messages.find(message => message.workUpdate?.updateId === before.works[0].update.id)
+    assert.ok(reply)
     await invalidate({ ...host, address, queued, ticketId })
+    const after = await engine.getRecentMainConversation(address)
+    if (!external) {
+      const original = after.messages.find(message => message.id === reply.id)
+      assert.ok(original)
+      assert.equal(original.workUpdate, undefined)
+    }
+    if (name === 'old direction' || name === 'old Assignment' || name === 'old Worker Session') {
+      const [work] = after.works
+      assert.equal(work.progress.verification, 'stale')
+      assert.equal(work.progress.report, undefined)
+      assert.equal(work.update?.status === 'success', false)
+      assert.equal(work.outcome?.status === 'success', false)
+      assert.deepEqual(work.progress.deliveries, [])
+    }
     await engine.effects.resume()
     assert.deepEqual(sent, [])
     const history = await engine.getTicketDeliveries(ticketId)

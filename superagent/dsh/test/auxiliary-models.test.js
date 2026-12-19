@@ -22,7 +22,7 @@ function defaultItem(purpose) {
 
 async function openAuxiliarySettings(context, responses) {
   const mounted = await mountProduct(context, { responses })
-  await mounted.click(mounted.findButton('Account'))
+  await mounted.key(mounted.findButton('Settings', mounted.document.querySelector('.bt-product-footer')), 'ContextMenu')
   await mounted.click(mounted.findButton('Models and API keys', mounted.document.querySelector('[role=menu]')))
   await mounted.click(mounted.findButton('Auxiliary models', mounted.document.querySelector('.bt-settings-anchors')))
   return { ...mounted, page: mounted.document.querySelector('.bt-auxiliary-model-settings') }
@@ -39,6 +39,15 @@ test('auxiliary settings expose no editing controls in read-only mode', () => {
   }))
   assert.match(markup, /Read-only/u)
   assert.doesNotMatch(markup, /<select|role="switch"|Save settings|Check with a safe sample/u)
+})
+
+test('a missing Main model opens role selection when a live model exists without sending an auxiliary request', async context => {
+  const { page, document, click, findButton, requests } = await openAuxiliarySettings(context, {
+    'auxiliary-models': () => ({ items: purposes.map(defaultItem), providers, main: null }),
+  })
+  await click(findButton('Choose a model for Main', page))
+  assert.ok(document.querySelector('[data-part="roles"] select[aria-label="Main model"]'))
+  assert.equal(requests.some(({ endpoint }) => ['auxiliary-model-check', 'auxiliary-model-save'].includes(endpoint)), false)
 })
 
 test('classification and summary follow Main by default with empty scopes and no Embedding settings', async context => {

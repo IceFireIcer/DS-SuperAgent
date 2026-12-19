@@ -109,6 +109,9 @@ export function apply(context: Context) {
         }
         try {
           const endpoint = String(body?.endpoint ?? '')
+          if (endpoint === 'main-conversation-directory') {
+            throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Work directories require the local product window.')
+          }
           const payload = body?.payload ?? {}
           let value
           if (classicEndpoints.has(endpoint)) {

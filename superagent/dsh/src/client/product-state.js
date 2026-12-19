@@ -1,3 +1,29 @@
+import { currentAssignment, workPhase } from './delegation-state.js'
+
+export function mainMarkState({ activeTurn, health, mainInput, messages = [] }) {
+  const input = mainInput?.getSnapshot()
+  if (activeTurn?.status === 'stopping') return 'stopping'
+  if (activeTurn?.status === 'running') {
+    return input?.stopping && input.stopping === activeTurn.messageId ? 'stopping' : 'run'
+  }
+
+  // An accepted input can reach the composer before history. Once a message
+  // appears in history, its original receipt can no longer describe the turn.
+  let rows = messages
+  if (input?.receipts?.length) {
+    const seen = new Set(messages.map(message => message.id))
+    rows = messages.concat(input.receipts.filter(receipt => !seen.has(receipt.id)))
+  }
+  let queued = health?.queuedInputs > 0
+  for (const row of rows) {
+    if (row.role && row.role !== 'user' || row.id === activeTurn?.messageId) continue
+    if (row.status === 'stopping') return 'stopping'
+    if (row.status === 'running') return input?.stopping === row.id ? 'stopping' : 'run'
+    if (row.status === 'queued') queued = true
+  }
+  return queued ? 'queued' : 'idle'
+}
+
 export function mergeObservationItems(existing, incoming) {
   const byId = new Map(existing.map(item => [item.id, item]))
   for (const item of incoming) byId.set(item.id, item)
@@ -81,7 +107,40 @@ export function projectRouterOverview({ observations = [], works = [] } = {}) {
   }
 }
 
-export function projectRoleCards({ observations = [], workerMembers = [], works = [] } = {}) {
+const endedWorkerStatuses = new Set(['reported', 'ended', 'failed', 'stopped'])
+
+// The Host checks ownership and supplies the observation address even when the
+// Ticket is outside the loaded Activity pages. A retry can reuse its Session.
+export function navigationAssignments(rows = []) {
+  const byTicket = new Map()
+  for (const row of rows) {
+    if (!row?.ticketId || byTicket.has(row.ticketId) || !row.workBriefId || !row.workItemId
+      || !row.assignmentId || !row.generation || !row.sessionId || !row.observationId) continue
+    byTicket.set(row.ticketId, row)
+  }
+  return [...byTicket.values()]
+}
+
+function navigationWorkers({ active: current = [], history: ended = [] }) {
+  const active = []
+  const history = []
+  for (const row of navigationAssignments([...current, ...ended])) {
+    const { ticketId, workBriefId, workItemId, sessionId, generation, title, status, createdAt, endedAt } = row
+    const observation = { id: row.observationId, role: 'worker', ticketId, workBriefId, workItemId,
+      sessionId, generation, assignmentId: row.assignmentId, title, status, createdAt, current: true }
+    const card = { id: `worker:${ticketId}`, role: 'worker', ticketId, workBriefId, workItemId,
+      briefTitle: row.briefTitle, position: row.position, title, status, reason: row.reason, attentionId: row.attentionId,
+      createdAt, endedAt, remaining: row.remaining, observation }
+    if (endedWorkerStatuses.has(status)) history.push(card)
+    else active.push(card)
+  }
+  active.sort((a, b) => a.createdAt - b.createdAt || a.workBriefId.localeCompare(b.workBriefId)
+    || a.position - b.position || a.ticketId.localeCompare(b.ticketId))
+  history.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0) || a.ticketId.localeCompare(b.ticketId))
+  return { active, history: history.slice(0, ROLE_CARD_HISTORY_LIMIT) }
+}
+
+export function projectRoleCards({ observations = [], workerMembers = [], works = [], navigation } = {}) {
   const routerItems = observations.filter(item => item?.role === 'router')
   const workTicketId = work => work?.control?.ticketId ?? work?.receipt?.ticketId
   const routerOverview = projectRouterOverview({ observations: routerItems, works })
@@ -96,6 +155,16 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
     createdAt: Math.min(...routerOverview.items.map(item => item.createdAt)),
   } : null
 
+  if (navigation) {
+    const { active, history } = navigationWorkers(navigation)
+    const first = active[0] ?? history[0]
+    const entry = router ?? { id: 'router', role: 'router', workBriefId: first?.workBriefId,
+      title: first?.briefTitle, status: first ? 'accepted' : 'idle', observation: null }
+    return { active: [entry, ...active], history }
+  }
+
+  // Older Hosts return only running members. Keep their existing observation
+  // links, but a receipt or a planned item alone cannot start a Worker.
   const activeTickets = new Set()
   for (const item of observations) {
     if (item?.role === 'worker' && item.ticketId && activeWorkerStatuses.has(item.status)) activeTickets.add(item.ticketId)
@@ -106,12 +175,17 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
   for (const work of works) {
     const ticketId = workTicketId(work)
     if (!ticketId) continue
+    if (work.progress) {
+      const assignment = currentAssignment(work)
+      if (assignment && (assignment.state !== 'ended' || work.control.attention?.status === 'waiting')) activeTickets.add(ticketId)
+      else activeTickets.delete(ticketId)
+      continue
+    }
     const assignmentState = work?.control?.assignment?.state
     if (work?.control?.stage === 'ended' && assignmentState === 'ended'
       && work?.control?.attention?.status !== 'waiting') continue
-    if (work?.control?.attention?.status === 'waiting'
-      || ['pending', 'running', 'waiting', 'blocked', 'unknown'].includes(work?.status)
-      || ['pending', 'running', 'stopping'].includes(assignmentState)) {
+    if (assignmentState && (work?.control?.attention?.status === 'waiting'
+      || ['pending', 'running', 'stopping'].includes(assignmentState))) {
       activeTickets.add(ticketId)
     }
   }
@@ -144,6 +218,7 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
   for (const work of works) {
     const ticketId = workTicketId(work)
     if (!ticketId || workerByTicket.has(ticketId) || activeTickets.has(ticketId)
+      || !work.control?.assignment && !work.outcome && !work.update
       || !['success', 'failed', 'stopped'].includes(work?.status)) continue
     workerByTicket.set(ticketId, { item: null, createdAt: work?.brief?.createdAt ?? 0,
       updatedAt: work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? work?.brief?.createdAt ?? 0 })
@@ -153,6 +228,7 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
   for (const [ticketId, { item, createdAt, updatedAt }] of workerByTicket) {
     const member = membersByTicket.get(ticketId)
     const work = worksByTicket.get(ticketId)
+    if (work?.progress && !currentAssignment(work)) continue
     const fallbackStatus = work?.control?.attention?.status === 'waiting' ? 'waiting'
       : member?.state ?? work?.status ?? work?.control?.assignment?.state ?? 'pending'
     const endedAt = work?.outcome?.updatedAt ?? work?.update?.updatedAt ?? updatedAt
@@ -161,8 +237,8 @@ export function projectRoleCards({ observations = [], workerMembers = [], works 
       role: 'worker',
       ticketId,
       title: item?.title || member?.item?.goal || work?.brief?.goal || ticketId,
-      status: member?.state === 'stopping' ? 'stopping' : item?.status ?? fallbackStatus,
-      observation: item ?? null,
+      status: work?.progress ? workPhase(work) : member?.state === 'stopping' ? 'stopping' : item?.status ?? fallbackStatus,
+      observation: work?.progress && item?.generation !== work.control.assignment.generation ? null : item ?? null,
       createdAt,
       updatedAt: endedAt,
     }
@@ -205,8 +281,8 @@ export function projectTurnCards({ messages, works, sources, preparations }) {
   }
   for (const work of works) {
     const original = work.brief.mainMessageId
-    const reply = `reply:${original}`
-    place('works', work, sourcesByMessage.get(original) ?? (visible.has(reply) ? reply : original))
+    const reply = work.brief.sourceHandoffId ? `source-reply:${work.brief.sourceHandoffId}` : `reply:${original}`
+    place('works', work, visible.has(original) ? original : sourcesByMessage.get(original) ?? reply)
   }
   for (const preparation of preparations) {
     const target = sourceMessages.get(JSON.stringify([preparation.sourceInstanceId, preparation.eventId]))

@@ -368,4 +368,11 @@ test('the product Worker discovers one library tool on demand without an explici
   assert.ok(worker[2].request.includes('receiptNumber'))
   assert.ok(requests.every(item => !item.request.includes('otherPrivateField') && !item.request.includes(secret)))
   assert.equal(JSON.stringify(result).includes(secret), false)
+
+  const observations = await command('observe-list', { query: result.receipt.ticketId })
+  const owner = observations.items.find(item => item.role === 'worker')
+  const address = { conversationId: 'main', observationId: owner.id, generation: owner.generation }
+  const [turn] = (await command('observe-context', address)).items
+  const { capabilities } = await command('context-evidence-chain', { ...address, turnId: turn.id })
+  assert.deepEqual(capabilities.configured.filter(item => item.kind === 'mcp'), [{ kind: 'mcp', name: 'Order service' }])
 })

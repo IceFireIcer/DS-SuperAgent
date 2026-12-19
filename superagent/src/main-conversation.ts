@@ -1,3 +1,5 @@
+import { handoffReferences, mainHandoffView, recordMainProgress, type HandoffCheckpoint, type HandoffRecord,
+  type PreparedMainFork } from './main-handoff.js'
 import type { WorkspaceSnapshot, WorkspaceSelection } from './product-workspaces.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -9,9 +11,10 @@ import type { NativeSessions, NativeTool } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { RoleProfile } from './config.js'
 import type { ContextRef } from './context.js'
-import type { MainWorkCard, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
-import type { MainWorkFollowUpView } from './work-delegation.js'
+import type { MainWorkCard, MainWorkFollowUpView, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
+import { assertWorkDirectionIn, workDirectionFingerprint, type WorkDirectionCommand } from './work-direction.js'
+import { automaticTitle, initialConversation, navigationScope, needsTitleUpgrade, recordMainActivity, recordMainInput, type MainConversationIndex } from './main-navigation.js'
 import { mainSourceText } from './main-source-text.js'
 import type { ProductAttachments, ProductAttachmentView } from './product-attachments.js'
 import { resolveProductAttachments } from './product-attachments.js'
@@ -21,8 +24,11 @@ import type { Effect, EffectRequest } from './effects.js'
 import type { ExecutionTarget } from './execution-target.js'
 import { validateRequiredCapabilities } from './capability-locations.js'
 import { sanitizeSecrets } from './sanitize.js'
+import { redactObservationText } from './context-observations.js'
+import { protectedResults } from './work-observations.js'
 
 export interface MainBinding { instanceId: string; conversationId: string; mainId: string; mainSessionId: string; routerSessionId: string; generation: number }
+type ForkTiming = Pick<HandoffCheckpoint, 'preparedAt' | 'checkpointAt' | 'successorAt'>
 interface MainState extends MainBinding { sequence: number; activeCommand?: string }
 export type MainMessageStatus = 'queued' | 'running' | 'stopping' | 'stopped' | 'completed' | 'interrupted' | 'failed'
 export interface MainExternalSource {
@@ -45,10 +51,13 @@ export interface MainMessage {
   error?: string
   errorMessage?: string
   source?: MainMessageSource
+  handoff?: Awaited<ReturnType<typeof mainHandoffView>>
+  workUpdate?: { workBriefId: string; workItemId?: string; updateId: string }
+  details?: { kind: 'tool' | 'reasoning'; text: string; truncated: boolean; workBriefId?: string }[]
   attachments?: ProductAttachmentView[]
   nativeAttachments?: Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>[]
 }
-interface MainMessageRecord extends MainMessage {
+export interface MainMessageRecord extends MainMessage {
   inputFrom?: string
   directionCommand?: string
   replyFrom?: { sessionId: string; messageId: string }
@@ -68,11 +77,13 @@ export interface MainTurnStop {
 export interface MainTurnView { messageId: string; status: 'running' | 'stopping' | 'stopped'; stop?: MainTurnStop }
 interface MainCommand {
   fingerprint: string
+  asyncAcceptance?: true
   messageId: string
   userSequence: number
   text?: string
   inputDigest?: string
   environmentId?: string | null
+  expectedPairedAt?: number
   workspace?: WorkspaceSnapshot
   target?: ExecutionTarget
   content?: AdmittedPromptContentPart[]
@@ -128,7 +139,7 @@ interface MainSourceRollover {
 export interface MainActiveCommand {
   key: string
   userSequence: number
-  status: 'queued' | 'running'
+  status: 'queued' | 'running' | 'stopping'
 }
 interface MainHealthHead {
   queuedInputs: number
@@ -147,7 +158,8 @@ export interface MainHealth {
   errorMessage?: string
 }
 export interface MainAddress { instanceId: string; conversationId?: string }
-export interface MainSend extends MainAddress { workspaceId?: string; projectId?: string; commandId: string; text: string; environmentId?: string; target?: ExecutionTarget; clientId?: string;
+export interface MainInputAddress extends MainAddress { commandId: string; clientId?: string }
+export interface MainSend extends MainInputAddress { workspaceId?: string; projectId?: string; text: string; environmentId?: string; expectedPairedAt?: number; target?: ExecutionTarget;
   attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
@@ -170,9 +182,7 @@ export interface MainSessionRollover {
   unreadInputsTruncated: boolean
   createdAt: number
 }
-type MainSessionRolloverRecord = Omit<MainSessionRollover, 'unreadInputs'> & {
-  unreadInputs: { id: string; sequence: number; text?: string }[]
-}
+type MainSessionRolloverRecord = HandoffRecord
 export interface MainPage extends MainBinding {
   messages: MainMessage[]
   health: MainHealth
@@ -180,6 +190,7 @@ export interface MainPage extends MainBinding {
   works?: MainWorkCard[]
   activeTurn?: MainTurnView
   sources?: MainSourceView[]
+  journalPosition?: number
   mainRollover?: MainSessionRollover
 }
 export interface MainRunResult extends MainBinding { messageId: string; status: MainMessage['status'] }
@@ -194,7 +205,7 @@ interface QueuedMainRun {
   reject: (error: unknown) => void
 }
 interface MainEventBlock { type: string; text?: string; attachment?: FileAttachmentRef | ImageAttachmentRef }
-interface MainEvent { type: string; time?: number; data: { id?: string; source?: { kind?: string }; content?: MainEventBlock[];
+interface MainEvent { type: string; seq?: number; time?: number; data: { id?: string; title?: string; messageSeqs?: number[]; source?: { kind?: string }; content?: MainEventBlock[];
   message?: { id?: string; content?: MainEventBlock[] };
   reason?: { kind?: string; error?: { code?: string; message?: string }; reason?: { kind?: string; reason?: string } } } }
 const eventText = (content: { type: string; text?: string }[] | undefined) =>
@@ -204,8 +215,64 @@ const eventAttachments = (content: readonly MainEventBlock[] | undefined) =>
     ? [{ type: block.type, attachment: block.attachment } as Extract<AdmittedPromptContentPart, { type: 'file' | 'image' }>]
     : [])
 
-function projectMainTurn(events: readonly MainEvent[], messageId: string): {
-  input?: string; inputAttachments?: MainMessage['nativeAttachments']; answer?: string; ended: boolean; terminalReason?: string
+export const internalInput = /^(?:main-input-|main-update:|main-continue:|main-source-message:|main-source-recovery:)/u
+
+function adoptedTitle(sessionId: string, events: readonly MainEvent[]) {
+  const named = events.findLast(event => event.type === 'session/title' && event.data.source?.kind === 'user')
+  const name = named?.data.title
+  // A product Session can survive a crash between native creation and registration. Only its initial marker is synthetic.
+  const initial = name === 'Main' && sessionId.startsWith('main-session-') && named?.data.messageSeqs?.length === 0
+    && named === events.find(event => event.type === 'session/title' || event.type === 'user/message')
+  if (name?.trim() && !initial) {
+    return { title: name, titleSource: 'manual' as const }
+  }
+  for (const { type, data } of events) {
+    if (type !== 'user/message' || data.source?.kind !== 'user' || !data.id || internalInput.test(data.id)) continue
+    const title = automaticTitle(eventText(data.content))
+    if (title) return { title, titleSource: 'automatic' as const }
+  }
+  return undefined
+}
+
+function visibleTools(events: readonly MainEvent[]) {
+  const names = new Map<number, string>()
+  protectedResults(events, names)
+  return names
+}
+
+function delegatedBrief(text: string) {
+  try {
+    const result = JSON.parse(text)
+    if (typeof result?.brief?.id === 'string' && result.receipt?.workBriefId === result.brief.id) return result.brief.id as string
+  } catch { /* A failed tool call can return plain text. Keep it in the original turn. */ }
+  return undefined
+}
+
+function mainDetails(events: readonly MainEvent[], tools: Map<number, string>) {
+  const details: NonNullable<MainMessage['details']> = []
+  let remaining = 8192
+  for (const event of events) {
+    const tool = event.type === 'tool/result'
+    const name = tool && event.seq !== undefined ? tools.get(event.seq) : undefined
+    if (tool ? !name : event.type !== 'assistant/message') continue
+    const content = event.data.message?.content ?? []
+    const text = tool ? eventText(content) : content.filter(block => block.type === 'reasoning').map(block => block.text).join('\n')
+    if (!text.trim()) continue
+    const safe = redactObservationText(text)
+    if (remaining <= 0 || details.length === 16) {
+      details.at(-1)!.truncated = true
+      break
+    }
+    const workBriefId = name === 'delegate_work' ? delegatedBrief(text) : undefined
+    details.push({ kind: tool ? 'tool' : 'reasoning', text: safe.slice(0, remaining), truncated: safe.length > remaining,
+      ...(workBriefId ? { workBriefId } : {}) })
+    remaining -= safe.length
+  }
+  return details
+}
+
+function projectMainTurn(events: readonly MainEvent[], messageId: string, tools?: Map<number, string>): {
+  input?: string; inputAttachments?: MainMessage['nativeAttachments']; answer?: string; ended: boolean; terminalReason?: string; details?: MainMessage['details']
 } {
   const start = events.findIndex(event => event.type === 'user/message' && event.data.id === messageId)
   if (start < 0) return { ended: false }
@@ -218,7 +285,9 @@ function projectMainTurn(events: readonly MainEvent[], messageId: string): {
     if (event.type === 'turn/end') {
       const terminalReason = event.data.reason?.kind
       const answer = terminalReason === 'completed' ? eventText(text) : ''
+      const details = tools && mainDetails(events.slice(start + 1, index), tools)
       return { input, ...(inputAttachments.length ? { inputAttachments } : {}), ended: true,
+        ...(details?.length ? { details } : {}),
         ...(terminalReason ? { terminalReason } : {}), ...(answer.trim() ? { answer } : {}) }
     }
   }
@@ -257,8 +326,8 @@ const delegationParameters: NativeTool['parameters'] = {
     },
   },
 }
-const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
-const mainPrefix = (conversationId: string) => conversationId === 'main' ? '' : `main-conversation:${conversationId}:`
+export const messageKey = (sequence: number) => String(sequence).padStart(16, '0')
+export const mainPrefix = (conversationId: string) => conversationId === 'main' ? '' : `main-conversation:${conversationId}:`
 const sourceRecoveryMessageId = (handoffId: string, generation: number, attempt: number) =>
   `main-source-recovery:${handoffId}:g${generation}:${attempt}`
 const activeCommandKey = (sequence: number, key: string) => JSON.stringify(['main-active-command', messageKey(sequence), key])
@@ -274,30 +343,38 @@ const scopedMainKinds = new Set<RecordKind>(['main-state', 'main-message', 'main
   'main-turn-stop', 'main-turn-stop-command', 'main-update-command', 'main-active-command', 'main-reconcile-command',
   'main-health', 'main-source-command', 'main-session-rollover', 'main-work-direction'])
 
-function scopedMainStorage(storage: Storage, conversationId: string): Storage {
+type RecordMainInput = (tx: AsyncTx, messageId: string, sequence: number) => Promise<void>
+
+function scopedMainTransaction(transaction: AsyncTx, conversationId: string): AsyncTx {
+  if (conversationId === 'main') return transaction
   const prefix = mainPrefix(conversationId)
   const key = (kind: RecordKind, id: string) => scopedMainKinds.has(kind) ? `${prefix}${id}` : id
   return {
-    transaction: (instanceId, operation) => storage.transaction(instanceId, transaction => operation({
-      instanceId: transaction.instanceId,
-      get: (kind, id) => transaction.get(kind, key(kind, id)),
-      insert: (kind, id, value) => transaction.insert(kind, key(kind, id), value),
-      replace: (kind, id, value) => transaction.replace(kind, key(kind, id), value),
-      remove: (kind, id) => transaction.remove(kind, key(kind, id)),
-      list: async <T>(kind: RecordKind, limit: number): Promise<T[]> => {
-        if (!scopedMainKinds.has(kind)) return transaction.list(kind, limit)
-        const page = await transaction.scan(kind, { limit: Math.min(1000, Math.max(limit, 1)), after: prefix })
-        return page.items.filter(item => item.id.startsWith(prefix)).slice(0, limit).map(item => item.value as T)
-      },
-      scan: async <T>(kind: RecordKind, options: { limit: number; after?: string }): Promise<{ items: { id: string; value: T }[]; cursor?: string }> => {
-        if (!scopedMainKinds.has(kind)) return transaction.scan(kind, options)
-        const after = options.after === undefined ? prefix : key(kind, options.after)
-        const page = await transaction.scan(kind, { limit: Math.min(1000, options.limit + 1), after })
-        const items = page.items.filter(item => item.id.startsWith(prefix))
-        return { items: items.slice(0, options.limit).map(item => ({ id: item.id.slice(prefix.length), value: item.value as T })),
-          ...(items.length > options.limit ? { cursor: items[options.limit - 1]!.id.slice(prefix.length) } : {}) }
-      },
-    })),
+    instanceId: transaction.instanceId,
+    get: (kind, id) => transaction.get(kind, key(kind, id)),
+    insert: (kind, id, value) => transaction.insert(kind, key(kind, id), value),
+    replace: (kind, id, value) => transaction.replace(kind, key(kind, id), value),
+    remove: (kind, id) => transaction.remove(kind, key(kind, id)),
+    list: async <T>(kind: RecordKind, limit: number): Promise<T[]> => {
+      if (!scopedMainKinds.has(kind)) return transaction.list(kind, limit)
+      const page = await transaction.scan(kind, { limit: Math.min(1000, Math.max(limit, 1)), after: prefix })
+      return page.items.filter(item => item.id.startsWith(prefix)).slice(0, limit).map(item => item.value as T)
+    },
+    scan: async <T>(kind: RecordKind, options: { limit: number; after?: string }): Promise<{ items: { id: string; value: T }[]; cursor?: string }> => {
+      if (!scopedMainKinds.has(kind)) return transaction.scan(kind, options)
+      const after = options.after === undefined ? prefix : key(kind, options.after)
+      const page = await transaction.scan(kind, { limit: Math.min(1000, options.limit + 1), after })
+      const items = page.items.filter(item => item.id.startsWith(prefix))
+      return { items: items.slice(0, options.limit).map(item => ({ id: item.id.slice(prefix.length), value: item.value as T })),
+        ...(items.length > options.limit ? { cursor: items[options.limit - 1]!.id.slice(prefix.length) } : {}) }
+    },
+  }
+}
+
+function scopedMainStorage(storage: Storage, conversationId: string): Storage {
+  return {
+    transaction: (instanceId, operation) => storage.transaction(instanceId, transaction =>
+      operation(scopedMainTransaction(transaction, conversationId))),
     reconnect: async () => scopedMainStorage(await storage.reconnect(), conversationId),
     close: () => storage.close(),
     ...(storage.acquireWriterLease ? { acquireWriterLease: (leaseKey: string) => storage.acquireWriterLease!(leaseKey) } : {}),
@@ -309,18 +386,21 @@ export interface MainSessionLink {
   adopted?: boolean; adoptedThroughSeq?: number; readableThroughSeq?: number
 }
 
-export async function completedMainUpdateReply(tx: AsyncTx, owner: Pick<MainBinding, 'mainId' | 'mainSessionId'>, updateId: string) {
+export async function completedMainUpdateReply(tx: AsyncTx, owner: Pick<MainBinding, 'mainId' | 'mainSessionId'>, updateId: string,
+  scopedHistory?: { state: MainState; message: MainMessageRecord }) {
   const origin = await tx.get<MainSessionLink>('main-session-link', owner.mainSessionId)
   if (origin && (origin.sessionId !== owner.mainSessionId || origin.mainId !== owner.mainId)) return undefined
   const conversationId = origin?.conversationId ?? 'main'
-  const prefix = mainPrefix(conversationId)
-  const state = await tx.get<MainState>('main-state', `${prefix}main`)
+  // Main history already has a conversation-scoped transaction. Delivery reads the global store.
+  const prefix = scopedHistory ? '' : mainPrefix(conversationId)
+  const state = scopedHistory?.state ?? await tx.get<MainState>('main-state', `${prefix}main`)
   if (!state || state.instanceId !== tx.instanceId || state.mainId !== owner.mainId || (state.conversationId ?? 'main') !== conversationId
     || !origin && owner.mainSessionId !== state.mainSessionId) return undefined
   const command = await tx.get<MainUpdateCommand>('main-update-command', prefix + updateId)
   if (command?.state !== 'completed' || !command.sequence || !Number.isSafeInteger(command.sequence) || command.sequence < 1
+    || !Number.isSafeInteger(command.attempt) || command.attempt < 0
     || command.messageId !== `main-update:${updateId}:${command.attempt}`) return undefined
-  const message = await tx.get<MainMessageRecord>('main-message', prefix + messageKey(command.sequence))
+  const message = scopedHistory?.message ?? await tx.get<MainMessageRecord>('main-message', prefix + messageKey(command.sequence))
   if (message?.id !== `reply:${command.messageId}` || message.sequence !== command.sequence
     || message.role !== 'main' || message.status !== 'completed') return undefined
   if (!message.replyFrom && !command.replyDigest) return message.text.trim() ? { text: message.text } : undefined
@@ -363,7 +443,8 @@ export class MainConversation {
     private readonly enqueueEffect?: (tx: AsyncTx, request: EffectRequest) => Promise<Effect>,
     private readonly conversationId = 'main',
     private readonly allocateSessionId?: (conversationId: string) => Promise<string | undefined>,
-    private readonly resolveWorkspace?: (tx: AsyncTx, selection: WorkspaceSelection) => Promise<WorkspaceSnapshot>) {
+    private readonly resolveWorkspace?: (tx: AsyncTx, selection: WorkspaceSelection) => Promise<WorkspaceSnapshot>,
+    private readonly assertPairing?: (tx: AsyncTx, environmentId: string, expectedPairedAt: number) => Promise<void>) {
     this.storage = conversationId === 'main' ? baseStorage : scopedMainStorage(baseStorage, conversationId)
   }
 
@@ -372,7 +453,7 @@ export class MainConversation {
     if (conversationId === this.conversationId) return this
     return new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
       this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId,
-      this.allocateSessionId, this.resolveWorkspace)
+      this.allocateSessionId, this.resolveWorkspace, this.assertPairing)
   }
 
   private authorize(request: MainAddress) {
@@ -408,6 +489,7 @@ export class MainConversation {
       mainId: `main-${randomUUID()}`, mainSessionId: allocated,
       routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
     await tx.insert('main-state', 'main', initial)
+    await tx.insert('main-conversation', this.conversationId, initialConversation(initial))
     await tx.insert('main-session-link', allocated, { sessionId: allocated, conversationId: this.conversationId,
       mainId: initial.mainId, current: true, adopted: false, createdAt: Date.now() })
     return initial
@@ -478,14 +560,8 @@ export class MainConversation {
     await this.saveHealthHead(tx, next)
   }
 
-  private async activeCommand(tx: AsyncTx, command: MainCommand & { key: string }) {
-    const active: MainActiveCommand = { key: command.key, userSequence: command.userSequence, status: 'queued' }
-    const id = activeCommandKey(command.userSequence, command.key)
-    if (!await tx.replace('main-active-command', id, active)) await tx.insert('main-active-command', id, active)
-  }
-
-  private async runningCommand(tx: AsyncTx, command: MainCommand & { key: string }) {
-    const active: MainActiveCommand = { key: command.key, userSequence: command.userSequence, status: 'running' }
+  private async activeCommand(tx: AsyncTx, command: MainCommand & { key: string }, status: MainActiveCommand['status']) {
+    const active: MainActiveCommand = { key: command.key, userSequence: command.userSequence, status }
     const id = activeCommandKey(command.userSequence, command.key)
     if (!await tx.replace('main-active-command', id, active)) await tx.insert('main-active-command', id, active)
   }
@@ -500,6 +576,10 @@ export class MainConversation {
       const value = { key, userSequence: command.userSequence }
       if (!await tx.replace('main-reconcile-command', id, value)) await tx.insert('main-reconcile-command', id, value)
     } else await tx.remove('main-reconcile-command', id)
+  }
+
+  async runtimeHealth() {
+    return this.storage.transaction(this.instanceId, async tx => this.health(tx, await this.state(tx)))
   }
 
   private async health(tx: AsyncTx, state: MainState): Promise<MainHealth> {
@@ -526,7 +606,7 @@ export class MainConversation {
     for (let pageCount = 0; pageCount < 10; pageCount++) {
       const page = await tx.scan<MainSessionRolloverRecord>('main-session-rollover', { limit: 100, after })
       for (const { value } of page.items) {
-        if (value.mainId === mainId && (!latest || value.createdAt > latest.createdAt)) latest = value
+        if (value.mainId === mainId && (!latest || value.generation > latest.generation)) latest = value
       }
       if (!page.cursor) break
       after = page.cursor
@@ -543,10 +623,8 @@ export class MainConversation {
   async open(request: MainAddress): Promise<MainBinding> {
     this.authorize(request)
     if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
-    return commandTransaction(this.storage, this.instanceId, async tx => {
-      const { sequence: _sequence, activeCommand: _active, ...binding } = await this.state(tx)
-      return binding
-    })
+    await this.restorePreparedFork()
+    return commandTransaction(this.storage, this.instanceId, async tx => this.binding(await this.state(tx)))
   }
 
   /** Attach an existing ordinary DSH Session to a logical Main without copying its history. */
@@ -581,11 +659,50 @@ export class MainConversation {
         mainId: `main-${randomUUID()}`, mainSessionId: request.sessionId,
         routerSessionId: `router-${randomUUID()}`, generation: 0, sequence: 0 }
       await tx.insert('main-state', 'main', initial)
+      await tx.insert('main-conversation', this.conversationId, { ...initialConversation(initial), ...adoptedTitle(request.sessionId, initialEvents as readonly MainEvent[]) })
       await tx.insert('main-session-link', request.sessionId, { sessionId: request.sessionId,
         conversationId: this.conversationId, mainId: initial.mainId, current: true, adopted: true,
         adoptedThroughSeq, createdAt: Date.now() })
       const { sequence: _sequence, activeCommand: _active, ...binding } = initial
       return binding
+    })
+  }
+
+  // Read only the original transcript and indexed inputs. Navigation must never resume a turn.
+  async upgradeTitle(binding: MainBinding, index: MainConversationIndex) {
+    if (!needsTitleUpgrade(index)) return index
+    const original = this.conversationId.startsWith('session:') ? this.conversationId.slice('session:'.length) : undefined
+    let inferred: ReturnType<typeof adoptedTitle>
+    if (original && this.sessions) {
+      const link = await this.storage.transaction(this.instanceId, tx => tx.get<MainSessionLink>('main-session-link', original))
+      if (!link?.adopted || link.mainId !== binding.mainId) return index
+      const events = await this.sessions.readSessionEvents(original, link.adoptedThroughSeq)
+        ?? await this.sessions.readSessionEvents(binding.mainSessionId, link.adoptedThroughSeq)
+      if (!events) return index
+      inferred = adoptedTitle(original, events as readonly MainEvent[])
+    }
+    let after = messageKey(0)
+    while (!inferred) {
+      const page = await this.storage.transaction(this.instanceId, tx => tx.scan<MainMessageRecord>('main-message', { after, limit: 32 }))
+      const inputs = page.items.filter(({ id, value }) => id === messageKey(value.sequence) && value.role === 'user'
+        && !value.directionCommand && (!value.source || value.source.kind === 'client')).map(({ value }) => value)
+      const { projected, unavailable } = await this.projectTranscript(binding, inputs)
+      for (const input of projected) {
+        const title = automaticTitle(input.text)
+        if (title) { inferred = { title, titleSource: 'automatic' as const }; break }
+        if (!input.text && !input.attachments?.length && !input.nativeAttachments?.length) return index
+      }
+      if (!inferred && unavailable) return index
+      if (!page.cursor || !page.items.every(item => item.id === messageKey(item.value.sequence))) break
+      after = page.cursor
+    }
+    return commandTransaction(this.storage, this.instanceId, async tx => {
+      const latest = await tx.get<MainConversationIndex>('main-conversation', this.conversationId)
+      if (!latest || latest.mainId !== binding.mainId || !needsTitleUpgrade(latest) || latest.updatedAt !== index.updatedAt) return latest ?? index
+      const next: MainConversationIndex = { ...latest, titleSource: 'placeholder', ...inferred,
+        revision: (latest.revision ?? 0) + (inferred ? 1 : 0) }
+      await tx.replace('main-conversation', this.conversationId, next)
+      return next
     })
   }
 
@@ -617,7 +734,7 @@ export class MainConversation {
     if (!await commandTransaction(this.storage, this.instanceId, async tx => canUpgrade(tx, await this.state(tx)))) return
     try {
       await this.sessions.upgradeLegacyMainSession(binding.mainSessionId, async (childId, throughSeq) => {
-        const record = await this.commitRollover(binding, childId, throughSeq, async () => {}, undefined, canUpgrade)
+        const record = await this.commitRollover(binding, childId, throughSeq, async () => {}, undefined, canUpgrade, undefined, 'upgrade')
         if (!record) throw new CoreError('MAIN_SESSION_UPGRADE_DEFERRED', 'Main changed before the upgrade could be published.')
       })
     } catch (error) {
@@ -627,14 +744,19 @@ export class MainConversation {
     }
   }
 
-  async page(request: MainAddress & { after?: number; limit?: number }): Promise<MainPage> {
+  async page(request: MainAddress & { after?: number; limit?: number }, localDetails = false): Promise<MainPage> {
+    return (await this.transcriptPage(request, undefined, localDetails)).page
+  }
+
+  async transcriptPage(request: MainAddress & { after?: number; limit?: number },
+    visibleSession?: (tx: AsyncTx, binding: MainBinding, id: string) => Promise<boolean>, localDetails = false) {
     this.authorize(request)
     const limit = request.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || request.after !== undefined && (!Number.isSafeInteger(request.after) || request.after < 0)) {
       throw new CoreError('INVALID_INPUT', 'Main history needs a bounded page and non-negative cursor.')
     }
-    const state = await this.reconcileHistory()
-    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId)
+    const state = visibleSession ? await this.storage.transaction(this.instanceId, tx => this.state(tx)) : await this.reconcileHistory()
+    const { messages: adopted, missingPrefix } = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
     const after = request.after ?? 0
     const prefix = adopted.slice(after, after + limit + 1)
     const offset = adopted.length
@@ -648,12 +770,25 @@ export class MainConversation {
       const last = messages.at(-1)
       const hasMore = prefix.length > limit || (last?.sequence ?? Math.max(0, after - offset)) < current.sequence
       const cursor = last ? last.sequence + offset : prefix[limit - 1]?.sequence
-      return this.historyPage(tx, current, messages, hasMore ? cursor : undefined)
+      // Advance over missing or foreign records without using their native transcript as a fallback.
+      const visible = []
+      if (visibleSession) {
+        const allowed = new Map<string, boolean>()
+        for (const message of messages) {
+          const id = message.replyFrom?.sessionId ?? message.inputFrom ?? current.mainSessionId
+          if (!allowed.has(id)) allowed.set(id, await visibleSession(tx, current, id))
+          if (allowed.get(id)) visible.push(message)
+        }
+      }
+      const history = await this.historyPage(tx, current, visibleSession ? visible : messages, offset, hasMore ? cursor : undefined)
+      if (visibleSession) history.unread = []
+      return { history, through: current.sequence + offset }
     })
-    return this.withTranscript(page, prefix.slice(0, limit), offset)
+    return { page: await this.withTranscript(page.history, prefix.slice(0, limit), offset, localDetails), through: page.through,
+      prefixLength: offset, missingPrefix }
   }
 
-  async recentPage(request: MainAddress & { before?: number; limit?: number }): Promise<MainPage> {
+  async recentPage(request: MainAddress & { before?: number; limit?: number }, localDetails = false): Promise<MainPage> {
     this.authorize(request)
     const limit = request.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 || request.before !== undefined
@@ -661,7 +796,7 @@ export class MainConversation {
       throw new CoreError('INVALID_INPUT', 'Recent Main history needs a bounded page and a positive before cursor.')
     }
     const state = await this.reconcileHistory()
-    const adopted = await this.adoptedMessages(state.mainSessionId, state.mainId)
+    const { messages: adopted } = await this.adoptedMessages(state.mainSessionId, state.mainId, localDetails)
     const offset = adopted.length
     const snapshot = await commandTransaction(this.storage, this.instanceId, async tx => {
       const current = await this.state(tx)
@@ -673,20 +808,21 @@ export class MainConversation {
         const message = await tx.get<MainMessageRecord>('main-message', messageKey(sequence))
         if (message) messages.push(message)
       }
-      const page = await this.historyPage(tx, current, messages, start > 1 ? start : undefined)
+      const page = await this.historyPage(tx, current, messages, offset, start > 1 ? start : undefined)
       return { page, prefix: adopted.slice(start - 1, end - 1) }
     })
-    return this.withTranscript(snapshot.page, snapshot.prefix, offset)
+    return this.withTranscript(snapshot.page, snapshot.prefix, offset, localDetails)
   }
 
   private async reconcileHistory() {
+    await this.restorePreparedFork()
     await this.reconcileRecoverable()
     const state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
     if (state.activeCommand) await this.reconcile(state, state.activeCommand)
     return state
   }
 
-  private async historyPage(tx: AsyncTx, state: MainState, messages: MainMessageRecord[], cursor?: number) {
+  private async historyPage(tx: AsyncTx, state: MainState, messages: MainMessageRecord[], offset: number, cursor?: number) {
     const activeTurn = state.activeCommand ? await this.activeTurnIn(tx, state.activeCommand) : undefined
     const mainRollover = await this.latestRollover(tx, state.mainId)
     const unread = await Promise.all((mainRollover?.unreadInputs ?? []).map(async input => {
@@ -694,22 +830,55 @@ export class MainConversation {
       return message?.id === input.id ? { ...message, text: input.text ?? message.text }
         : { ...input, text: input.text ?? '', role: 'user' as const, status: 'queued' as const, createdAt: 0 }
     }))
-    return { ...this.binding(state), messages, unread, health: await this.health(tx, state),
+    const work = this.work?.()
+    const links = await Promise.all(messages.map(async message => {
+      const match = message.role === 'main' && /^reply:main-update:([a-f0-9]{64}):\d+$/u.exec(message.id)
+      if (!match || !work) return undefined
+      const updateId = match[1]!
+      const target = await work.historyUpdate(tx, state.mainId, updateId)
+      if (!target) return undefined
+      const reply = await completedMainUpdateReply(tx, target.brief, updateId, { state, message })
+      return reply && { workUpdate: target.workUpdate, reply }
+    }))
+    const handoffs = await Promise.all(messages.map(message => message.role === 'system' && message.id.startsWith('main-session-rollover:')
+      ? mainHandoffView(tx, state, message.id, offset) : undefined))
+    const journalPosition = (await tx.get<{ seq: number }>('client-journal', 'head'))?.seq ?? 0
+    return { ...this.binding(state), messages, links, unread, handoffs, journalPosition, health: await this.health(tx, state),
       mainRollover, ...(cursor === undefined ? {} : { cursor }),
       ...(activeTurn ? { activeTurn } : {}) }
   }
 
-  private async withTranscript({ messages, unread, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
-    prefix: MainMessage[], offset: number): Promise<MainPage> {
-    const { projected, unavailable } = await this.projectTranscript(page, [...messages, ...unread])
-    const visible = projected.slice(0, messages.length).map(message => ({ ...message, sequence: message.sequence + offset }))
+  private async withTranscript({ messages, links, unread, handoffs, mainRollover, ...page }: Awaited<ReturnType<MainConversation['historyPage']>>,
+    prefix: MainMessage[], offset: number, localDetails: boolean): Promise<MainPage> {
+    const { projected, unavailable } = await this.projectTranscript(page, [...messages, ...unread], localDetails)
+    const visible = projected.slice(0, messages.length).map(({ workUpdate: _stored, ...message }, index) => {
+      const link = links[index]
+      const verified = link && ('text' in link.reply ? link.reply.text === message.text
+        : link.reply.digest === createHash('sha256').update(message.text).digest('hex'))
+      return { ...message, sequence: message.sequence + offset, ...(handoffs[index] ? { handoff: handoffs[index] } : {}), ...(verified ? { workUpdate: link.workUpdate } : {}) }
+    })
     const unreadInputs = projected.slice(messages.length).map(({ id, sequence, text }) => ({ id, sequence: sequence + offset, text }))
     const health = unavailable ? { ...page.health, state: 'degraded' as const, errorCode: 'MAIN_SESSION_UNAVAILABLE',
       errorMessage: 'A Main Session generation is unavailable. Restore its Session history and reopen this conversation.' } : page.health
-    return { ...page, health, messages: [...prefix, ...visible], ...(mainRollover ? { mainRollover: { ...mainRollover, unreadInputs } } : {}) }
+    if (!mainRollover) return { ...page, health, messages: [...prefix, ...visible] }
+    const { checkpoint: _internal, ...rollover } = mainRollover
+    return { ...page, health, messages: [...prefix, ...visible], mainRollover: { ...rollover, unreadInputs } }
   }
 
-  private async projectTranscript({ mainSessionId, generation }: MainBinding, messages: MainMessageRecord[]) {
+  async originalInput(mainId: string, messageId: string, sequence: number) {
+    const snapshot = await this.storage.transaction(this.instanceId, async tx => {
+      const state = await this.state(tx)
+      const message = await tx.get<MainMessageRecord>('main-message', messageKey(sequence))
+      if (state.mainId !== mainId || message?.role !== 'user' || message.id !== messageId || message.sequence !== sequence
+        || message.source && message.source.kind !== 'client') return
+      return { binding: this.binding(state), message }
+    })
+    if (!snapshot) return
+    const { projected } = await this.projectTranscript(snapshot.binding, [snapshot.message])
+    return projected[0]?.text
+  }
+
+  private async projectTranscript({ mainSessionId, generation }: MainBinding, messages: MainMessageRecord[], localDetails = false) {
     if (!this.sessions) return { projected: messages, unavailable: false }
     const fallback = await this.transcriptFallbackTexts(messages)
     const sessionIds = new Set<string>()
@@ -726,43 +895,50 @@ export class MainConversation {
     }
     // Forks inherit their parent's events. Use that copy if the original log is offline.
     const current = sessions.get(mainSessionId) ?? []
+    const tools = new Map<readonly MainEvent[], Map<number, string>>()
+    if (localDetails) for (const events of sessions.values()) tools.set(events, visibleTools(events))
     const projected = messages.map(({ inputFrom, replyFrom, directionCommand, ...message }) => {
       if (message.role === 'system') return message
       if (directionCommand) return { ...message, text: fallback.get(message.id) ?? message.text }
       const turn = message.role === 'user'
         ? projectMainTurn(sessions.get(inputFrom ?? mainSessionId) ?? current, message.id) : undefined
       const input = turn?.input
-      const text = message.role === 'main'
-        ? replyFrom ? projectMainTurn(sessions.get(replyFrom.sessionId) ?? current, replyFrom.messageId).answer
-          : message.id.startsWith('reply:') ? projectMainTurn(current, message.id.slice('reply:'.length)).answer : undefined
+      const events = replyFrom ? sessions.get(replyFrom.sessionId) ?? current : current
+      const replyId = replyFrom?.messageId ?? (message.id.startsWith('reply:') ? message.id.slice('reply:'.length) : undefined)
+      const reply = message.role === 'main' && replyId ? projectMainTurn(events, replyId, tools.get(events)) : undefined
+      const text = message.role === 'main' ? reply?.answer
         : (input !== undefined && message.source && message.source.kind !== 'client' ? mainSourceText(input) : input)
           ?? fallback.get(message.id)
       return { ...message, text: text ?? message.text,
+        ...(reply?.details ? { details: reply.details } : {}),
         ...(turn?.inputAttachments?.length ? { nativeAttachments: turn.inputAttachments } : {}) }
     })
     return { projected, unavailable: generation > 0 && sessions.size < sessionIds.size }
   }
 
-  private async adoptedMessages(mainSessionId: string, mainId: string) {
-    if (!this.sessions) return []
+  private async adoptedMessages(mainSessionId: string, mainId: string, localDetails = false) {
+    const messages: MainMessage[] = []
+    if (!this.sessions) return { messages, missingPrefix: false }
     const sourceSessionId = this.conversationId.startsWith('session:') ? this.conversationId.slice('session:'.length) : mainSessionId
     const link = await this.storage.transaction(this.instanceId, tx =>
       tx.get<MainSessionLink>('main-session-link', sourceSessionId))
-    if (!link?.adopted || link.mainId !== mainId) return []
-    const sourceEvents = await this.sessions.readSessionEvents(sourceSessionId, link.readableThroughSeq) ?? []
+    if (!link?.adopted || link.mainId !== mainId) return { messages, missingPrefix: false }
+    const sourceEvents = await this.sessions.readSessionEvents(sourceSessionId, link.readableThroughSeq)
     const currentEvents = mainSessionId === sourceSessionId ? [] : await this.sessions.readSessionEvents(mainSessionId) ?? []
-    const messages: MainMessage[] = []
     const seen = new Set<string>()
-    for (const events of [sourceEvents, currentEvents] as readonly (readonly MainEvent[])[]) {
+    for (const events of [sourceEvents ?? [], currentEvents] as readonly (readonly MainEvent[])[]) {
       let visibleTurn = false
-      for (const event of events) {
+      const tools = localDetails ? visibleTools(events) : undefined
+      let start = 0
+      for (const [index, event] of events.entries()) {
         if (event.type !== 'user/message' && event.type !== 'assistant/message' && event.type !== 'turn/end') continue
         if (event.type === 'user/message' && event.data.id) {
           const seq = Number((event as MainEvent & { seq?: number }).seq)
-          const hidden = /^(?:main-input-|main-update:|main-continue:|main-source-message:|main-source-recovery:)/u.test(event.data.id)
+          const hidden = internalInput.test(event.data.id)
           if (event.data.source?.kind === 'user') {
             visibleTurn = !hidden && (link.adoptedThroughSeq === undefined || seq <= link.adoptedThroughSeq)
           } else continue
+          start = index + 1
           if (!visibleTurn || seen.has(event.data.id)) continue
           const content = eventText(event.data.content)
           const text = event.data.id.startsWith('main-source-message:') ? mainSourceText(content) ?? '' : content
@@ -775,14 +951,16 @@ export class MainConversation {
         } else if (event.type === 'assistant/message' && event.data.message?.id && visibleTurn && !seen.has(event.data.message.id)) {
           const text = eventText(event.data.message.content)
           if (text.trim()) {
+            const details = tools && mainDetails(events.slice(start, index + 1), tools)
+            start = index + 1
             seen.add(event.data.message.id)
             messages.push({ id: event.data.message.id, sequence: messages.length + 1, role: 'main',
-              text, createdAt: event.time ?? 0, status: 'completed' })
+              text, createdAt: event.time ?? 0, status: 'completed', ...(details?.length ? { details } : {}) })
           }
         } else if (event.type === 'turn/end') visibleTurn = false
       }
     }
-    return messages
+    return { messages, missingPrefix: sourceEvents === undefined && !currentEvents.length }
   }
 
   private async transcriptFallbackTexts(messages: MainMessageRecord[]) {
@@ -809,28 +987,46 @@ export class MainConversation {
     })
   }
 
-  async send(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
-    const accepted = await this.accept(request, authorize)
-    const run = this.enqueue(accepted.binding, accepted.key, request.text, accepted.userSequence, request.mode, false)
-    void run.catch(() => {})
-    try {
-      if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
-    } finally {
-      this.scheduleQueuedRuns()
-    }
-    return run
+  private inputKey(request: MainInputAddress) {
+    identifier(request.commandId, 'commandId')
+    if (request.clientId !== undefined) identifier(request.clientId, 'clientId')
+    return createHash('sha256').update(canonicalJson(request.clientId
+      ? [this.source.sourceInstanceId, this.source.actorId, request.clientId, request.commandId]
+      : [this.source.sourceInstanceId, this.source.actorId, request.commandId])).digest('hex')
   }
 
-  async queue(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
-    const accepted = await this.accept(request, authorize)
-    const run = this.enqueue(accepted.binding, accepted.key, request.text, accepted.userSequence, request.mode, false)
+  async inputReceipt(request: MainInputAddress, authorize?: (tx: AsyncTx) => Promise<void>) {
+    this.authorize(request)
+    const key = this.inputKey(request)
+    return this.storage.transaction(this.instanceId, async tx => {
+      await authorize?.(tx)
+      const command = await tx.get<MainCommand>('main-command', key)
+      return command ? { messageId: command.messageId, status: command.status, userSequence: command.userSequence } : null
+    })
+  }
+
+  async send(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+    const { run, receipt } = await this.submit(request, true, authorize)
+    return run ?? receipt
+  }
+
+  async queue(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>, record?: RecordMainInput) {
+    const { receipt, userSequence } = await this.submit(request, false, authorize, record)
+    return { ...receipt, userSequence }
+  }
+
+  private async submit(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>, record?: RecordMainInput) {
+    const accepted = await this.accept(request, retryFailed, authorize, record)
+    const { binding, key, messageId, status, userSequence } = accepted
+    const receipt = { ...binding, messageId, status }
+    if (status !== 'queued' && status !== 'running' && status !== 'stopping') return { receipt, userSequence }
+    const run = this.enqueue(binding, key, request.text, userSequence, request.mode, false)
     try {
-      if (request.mode === 'steer') await this.stopActiveForSteer(accepted)
+      if (request.mode === 'steer' && accepted.fresh) await this.stopActiveForSteer(accepted)
     } finally {
       this.scheduleQueuedRuns()
     }
-    void run.catch(() => {})
-    return { ...accepted.binding, messageId: accepted.messageId, status: 'queued' as const }
+    return { run, receipt, userSequence }
   }
 
   private async stopActiveForSteer(accepted: { binding: MainBinding; key: string }) {
@@ -851,12 +1047,16 @@ export class MainConversation {
     }
   }
 
-  private async accept(request: MainSend, authorize?: (tx: AsyncTx) => Promise<void>) {
+  private async accept(request: MainSend, retryFailed: boolean, authorize?: (tx: AsyncTx) => Promise<void>, record?: RecordMainInput) {
     this.authorize(request)
-    identifier(request.commandId, 'commandId')
-    if (request.clientId !== undefined) identifier(request.clientId, 'clientId')
+    const key = this.inputKey(request)
     if (request.nativeRequestId !== undefined) identifier(request.nativeRequestId, 'nativeRequestId')
     if (request.environmentId !== undefined) identifier(request.environmentId, 'environmentId')
+    const { expectedPairedAt } = request
+    if (expectedPairedAt !== undefined && (!Number.isSafeInteger(expectedPairedAt) || expectedPairedAt < 0
+      || !request.environmentId || request.target !== 'remote-only')) {
+      throw new CoreError('INVALID_INPUT', 'A pairing date requires a specific remote device.')
+    }
     if (request.workspaceId !== undefined || request.projectId !== undefined) {
       identifier(request.workspaceId, 'workspaceId')
       if (request.projectId !== undefined) identifier(request.projectId, 'projectId')
@@ -874,32 +1074,39 @@ export class MainConversation {
       || !request.text.trim() && !request.attachments?.length) throw new CoreError('INVALID_INPUT', 'Send text or an authorized attachment within the Main message limit.')
     if (request.attachments !== undefined && (!Array.isArray(request.attachments) || request.attachments.length > 10
       || request.attachments.some(id => typeof id !== 'string'))) throw new CoreError('INVALID_INPUT', 'Choose at most ten attachment references.')
-    const binding = await this.open(request)
-    const key = createHash('sha256').update(canonicalJson(request.clientId
-      ? [this.source.sourceInstanceId, this.source.actorId, request.clientId, request.commandId]
-      : [this.source.sourceInstanceId, this.source.actorId, request.commandId])).digest('hex')
     const fingerprint = createHash('sha256').update(canonicalJson([request.instanceId, request.text, request.attachments ?? [],
       ...(request.environmentId === undefined ? [] : [request.environmentId]),
       ...(request.target === undefined ? [] : [request.target]),
       ...(request.clientId === undefined ? [] : [request.clientId]),
       ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
       ...(request.workspaceId ? [{ workspaceId: request.workspaceId, projectId: request.projectId ?? null }] : []),
+      ...(expectedPairedAt === undefined ? [] : [{ expectedPairedAt }]),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
-    const accepted = await commandTransaction(this.storage, this.instanceId, async tx => {
+    return commandTransaction(this.baseStorage, this.instanceId, async root => {
+      const tx = scopedMainTransaction(root, this.conversationId)
       await authorize?.(tx)
+      if (!this.sessions?.mainRoute) throw new CoreError('ROLE_NOT_CONFIGURED', 'Main needs its own explicit model route.')
+      const state = await this.state(tx)
+      const binding = this.binding(state)
       const prior = await tx.get<MainCommand>('main-command', key)
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This Main message identity was already used for different text.')
-        if (prior.status === 'queued' || prior.status === 'running') await this.activeCommand(tx, { ...prior, key })
-        else if (prior.status === 'failed' || prior.status === 'interrupted') {
+        // A lost acceptance response must never turn a replay into a second model attempt.
+        const retry = retryFailed && !prior.asyncAcceptance && (prior.status === 'failed' || prior.status === 'interrupted')
+        if (retry) {
           const { error: _error, ...current } = prior
           await this.updateCommandIn(tx, key, { ...current, status: 'queued', updatedAt: Date.now() })
         }
-        return { messageId: prior.messageId, userSequence: prior.userSequence }
+        return { binding, key, messageId: prior.messageId, userSequence: prior.userSequence,
+          status: retry ? 'queued' as const : prior.status, fresh: retry }
       }
-      const state = await this.state(tx)
+      if (expectedPairedAt !== undefined) {
+        if (!this.assertPairing) throw new CoreError('ENVIRONMENT_DENIED', 'Remote device verification is unavailable.')
+        await this.assertPairing(tx, request.environmentId!, expectedPairedAt)
+      }
       const sequence = state.sequence + 1
       const messageId = `main-input-${randomUUID()}`
+      await record?.(root, messageId, sequence)
       const workspace = request.workspaceId ? await this.resolveWorkspace!(tx, { workspaceId: request.workspaceId,
         ...(request.projectId ? { projectId: request.projectId } : {}), environmentId: request.environmentId! }) : undefined
       const target = request.target ?? workspace?.target ?? 'local-only'
@@ -916,24 +1123,26 @@ export class MainConversation {
         createdAt: Date.now(), status: 'queued', ...(references ? { attachments: references.views } : {}),
         ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } as const } : {}) })
       const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text,
+        ...(retryFailed ? {} : { asyncAcceptance: true }),
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target, ...(workspace ? { workspace } : {}),
+        ...(expectedPairedAt === undefined ? {} : { expectedPairedAt }),
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
+      await recordMainInput(tx, state, request.text, Date.now(), workspace?.projectId)
       await tx.insert<MainCommand>('main-command', key, command)
       await tx.insert('main-message-command', messageId, { commandKey: key })
-      await this.activeCommand(tx, { ...command, key })
+      await this.activeCommand(tx, { ...command, key }, 'queued')
       const health = await this.healthHead(tx)
       await this.saveHealthHead(tx, { ...health, queuedInputs: health.queuedInputs + 1, lastStatus: 'queued', updatedAt: Date.now() })
       await tx.replace('main-state', 'main', { ...state, sequence })
-      return { messageId, userSequence: sequence }
+      return { binding, key, messageId, userSequence: sequence, status: command.status, fresh: true }
     })
-    return { binding, key, ...accepted }
   }
 
-  async directWork(request: MainWorkDirection) {
+  async directWork(request: WorkDirectionCommand, record?: RecordMainInput) {
     this.authorize(request)
     identifier(request.commandId, 'commandId')
     identifier(request.workItemId, 'workItemId')
@@ -948,16 +1157,20 @@ export class MainConversation {
     const text = request.text.trim()
     const key = createHash('sha256').update(canonicalJson([this.source.actorId, request.clientId ?? null,
       request.commandId])).digest('hex')
-    const fingerprint = createHash('sha256').update(canonicalJson([request.workItemId, request.ticketId, text])).digest('hex')
-    return commandTransaction(this.storage, this.instanceId, async tx => {
+    const fingerprint = workDirectionFingerprint(request)
+    return commandTransaction(this.baseStorage, this.instanceId, async root => {
+      const tx = scopedMainTransaction(root, this.conversationId)
       const prior = await tx.get<{ fingerprint: string; receipt: MainWorkFollowUpView }>('main-work-direction', key)
       if (prior) {
+        if (request.clientId !== undefined) await navigationScope(tx, this.source.actorId, request.clientId, true)
         if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This follow-up command already has different input.')
         return prior.receipt
       }
       const state = await this.state(tx)
+      await assertWorkDirectionIn(tx, request, state.mainId)
       const sequence = state.sequence + 1
       const messageId = `main-direction-${randomUUID()}`
+      await record?.(root, messageId, sequence)
       const message: MainMessageRecord = { id: messageId, sequence, role: 'user', text, directionCommand: key,
         createdAt: Date.now(), status: 'completed', ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } } : {}) }
       await tx.insert('main-message', messageKey(sequence), message)
@@ -965,6 +1178,7 @@ export class MainConversation {
         mainSessionId: state.mainSessionId, mainMessageId: messageId, originalUserText: text, workItemId: request.workItemId, text },
       { sequence, ticketId: request.ticketId })
       await tx.replace('main-message', messageKey(sequence), { ...message, text: '' })
+      await recordMainActivity(tx, state)
       await tx.insert('main-work-direction', key, { fingerprint, receipt })
       await tx.replace('main-state', 'main', { ...state, sequence })
       return receipt
@@ -982,14 +1196,14 @@ export class MainConversation {
     const commands: { key: string; command: MainCommand; text: string }[] = []
     await commandTransaction(this.storage, this.instanceId, async tx => {
       let after: string | undefined
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
+      while (true) {
         const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
         for (const item of page.items) {
           // Unscoped queue keys start with '[' and sort before every named conversation's prefix.
           if (this.conversationId === 'main' && item.id.startsWith('main-conversation:')) return
           if (item.id !== activeCommandKey(item.value.userSequence, item.value.key)) continue
           const command = await tx.get<MainCommand>('main-command', item.value.key)
-          if (!command || command.status !== 'queued' && command.status !== 'running') {
+          if (!command || command.status !== 'queued' && command.status !== 'running' && command.status !== 'stopping') {
             await tx.remove('main-active-command', item.id)
             continue
           }
@@ -997,8 +1211,8 @@ export class MainConversation {
           if (message?.role === 'user') commands.push({ key: item.value.key, command, text: command.text ?? message.text })
         }
         if (!page.cursor) break
+        if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main input recovery cursor did not advance.')
         after = page.cursor
-        if (pageCount === 9) throw new CoreError('MAIN_QUEUE_BUDGET', 'The Main active input queue exceeds its 1000-command budget.')
       }
     })
     commands.sort((left, right) => left.command.userSequence - right.command.userSequence)
@@ -1022,17 +1236,19 @@ export class MainConversation {
     const commands: { key: string; command: MainCommand }[] = []
     await commandTransaction(this.storage, this.instanceId, async tx => {
       let after: string | undefined
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
+      while (true) {
         const page = await tx.scan<{ key: string; userSequence: number }>('main-reconcile-command', { limit: 100,
           ...(after === undefined ? {} : { after }) })
         for (const item of page.items) {
+          // The default Main shares the physical index with named conversations.
+          if (item.id !== reconcileCommandKey(item.value.key)) continue
           const command = await tx.get<MainCommand>('main-command', item.value.key)
           if (command?.status === 'failed') commands.push({ key: item.value.key, command })
           else await tx.remove('main-reconcile-command', item.id)
         }
         if (!page.cursor) break
+        if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main receipt recovery cursor did not advance.')
         after = page.cursor
-        if (pageCount === 9) throw new CoreError('MAIN_RECONCILE_BUDGET', 'The Main recovery index exceeds its 1000-command budget.')
       }
     })
     for (const entry of commands.sort((left, right) => left.command.userSequence - right.command.userSequence)) {
@@ -1051,6 +1267,8 @@ export class MainConversation {
       reject = rejectRun
     })
     this.scheduled.set(key, tracked)
+    // Both early receipts and startup recovery detach from the final result. Waiting callers still receive the rejection.
+    void tracked.catch(() => {})
     this.queuedRuns.push({ binding, key, text, userSequence, ...(mode ? { mode } : {}), resolve, reject })
     if (schedule) this.scheduleQueuedRuns()
     return tracked
@@ -1084,7 +1302,7 @@ export class MainConversation {
     })
   }
 
-  async stop(request: MainAddress & { commandId: string; messageId: string }) {
+  async stop(request: MainAddress & { commandId: string; messageId: string }, authorize?: (tx: AsyncTx) => Promise<void>) {
     this.authorize(request)
     identifier(request.commandId, 'commandId')
     identifier(request.messageId, 'messageId')
@@ -1092,6 +1310,7 @@ export class MainConversation {
       'main-turn-stop-v1', this.source.sourceInstanceId, this.source.actorId, request.commandId,
     ])).digest('hex')
     const stop = await commandTransaction(this.storage, this.instanceId, async tx => {
+      await authorize?.(tx)
       const prior = await tx.get<{ fingerprint: string; messageId: string }>('main-turn-stop-command', stopCommandKey)
       if (prior) {
         if (prior.messageId !== request.messageId) {
@@ -1187,6 +1406,7 @@ export class MainConversation {
             configurationRevision, target, ...(capabilities?.length ? { capabilities } : {}),
             ...(args.pathGrants === undefined ? {} : { pathGrants: args.pathGrants }),
             ...(command.workspace ? { workspace: command.workspace } : {}),
+            ...(command.expectedPairedAt === undefined ? {} : { expectedPairedAt: command.expectedPairedAt }),
             ...(command.environmentId ? { environmentId: command.environmentId } : {}) })
           return JSON.stringify(await work.query(binding.mainId, { workBriefId: brief.id }))
         } },
@@ -1348,6 +1568,7 @@ export class MainConversation {
         const sequence = state.sequence + 1
         const messageId = `main-source-message:${handoff.id}`
         const admitted = await this.sourceAttachments(tx, handoff)
+        await recordMainActivity(tx, state)
         await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '', inputFrom: sessionId,
           createdAt: Date.now(), status: 'running', ...(admitted ? { attachments: admitted.views } : {}),
           source: { kind: fromIm ? 'im' : handoff.sourceInstanceId.startsWith('schedule:') ? 'schedule'
@@ -1387,7 +1608,8 @@ export class MainConversation {
         })
       }
       let rolloverPrepared = false
-      const prepareFork = async (childSessionId: string, throughSeq?: number) => {
+      const prepareFork = async (childSessionId: string, throughSeq?: number, timing?: ForkTiming) => {
+        const snapshot = fromIm ? undefined : await this.work?.()?.handoff(binding.mainId)
         prepared = await commandTransaction(this.storage, this.instanceId, async tx => {
           const current = await tx.get<MainSourceCommand>('main-source-command', key)
           if (!current || current.state === 'completed') throw new CoreError('MAIN_SOURCE_FAILED', 'The source recovery receipt disappeared.')
@@ -1404,8 +1626,10 @@ export class MainConversation {
             sessionGeneration, turnMessageId, attempt }
           await tx.replace('main-source-command', key, command)
           if (fromIm) return command
-          await this.linkNextSession(tx, state, childSessionId, throughSeq)
-          await tx.replace('main-state', 'main', { ...state, mainSessionId: childSessionId, generation: sessionGeneration })
+          if (state.mainSessionId !== binding.mainSessionId || state.generation !== binding.generation || state.activeCommand) {
+            throw new CoreError('MAIN_TURN_STALE', 'The source turn no longer owns this Main generation.')
+          }
+          await this.appendRollover(tx, state, childSessionId, throughSeq, snapshot ?? { workIndex: [], evidenceRefs: [] }, 'source', timing)
           const rollover: MainSourceRollover = {
             id: `${JSON.stringify(['main-source-rollover', handoff.id])}:${childSessionId}`,
             version: 1,
@@ -1465,6 +1689,10 @@ export class MainConversation {
         if (!command || command.state === 'completed') return
         const state = await this.state(tx)
         const sequence = state.sequence + 1
+        await recordMainActivity(tx, state, sequence)
+        if (!fromIm && command.sessionId === state.mainSessionId && command.sessionGeneration === state.generation) {
+          await recordMainProgress(tx, state, { sequence })
+        }
         await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `source-reply:${handoff.id}`, sequence, role: 'main',
           text: '', createdAt: Date.now(), status: 'completed',
           replyFrom: { sessionId: prepared.sessionId, messageId: prepared.turnMessageId } })
@@ -1520,12 +1748,17 @@ export class MainConversation {
 
   private async run(binding: MainBinding, key: string, text: string) {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The Main conversation is closed.')
+    await this.restorePreparedFork()
     let state = await commandTransaction(this.storage, this.instanceId, tx => this.state(tx))
     let current = this.binding(state)
     if (current.mainId !== binding.mainId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The durable Main input belongs to another conversation.')
     const command = await commandTransaction(this.storage, this.instanceId, tx => tx.get<MainCommand>('main-command', key))
     if (!command) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing.')
-    if (command.status === 'completed') return { ...current, messageId: command.messageId, status: command.status }
+    if (command.status === 'stopping') {
+      await this.confirmStopped(key, command.messageId, 'host-restart')
+      return { ...current, messageId: command.messageId, status: 'stopped' as const }
+    }
+    if (command.status !== 'queued' && command.status !== 'running') return { ...current, messageId: command.messageId, status: command.status }
     const controller = new AbortController()
     this.controllers.add(controller)
     try {
@@ -1589,7 +1822,11 @@ export class MainConversation {
         ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
         ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
         tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
-        onForkPrepared: async (childSessionId, throughSeq) => { await this.rollover(key, current, childSessionId, throughSeq) },
+        onForkPrepared: async (sessionId, throughSeq, timing) => {
+          const prepared: PreparedMainFork = { key, run: current, sessionId, ...timing,
+            ...(throughSeq === undefined ? {} : { throughSeq }) }
+          await this.prepareRollover(prepared)
+        },
         ...(prepared ? { profile: prepared.profile } : {}) })
       if (await this.confirmStopped(key, command.messageId, 'runtime-cancelled')) {
         return { ...current, messageId: command.messageId, status: 'stopped' as const }
@@ -1631,30 +1868,70 @@ export class MainConversation {
     }
   }
 
-  private async rollover(key: string, run: MainBinding, newSessionId: string, throughSeq: number) {
-    const command = await commandTransaction(this.storage, this.instanceId, tx => tx.get<MainCommand>('main-command', key))
-    if (!command) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing during rollover.')
+  private async prepareRollover(prepared: PreparedMainFork) {
+    const saved = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const state = await this.state(tx)
+      if (state.mainId !== prepared.run.mainId || state.mainSessionId !== prepared.run.mainSessionId
+        || state.generation !== prepared.run.generation || state.activeCommand !== prepared.key) return
+      const prior = await tx.get<PreparedMainFork>('main-session-rollover', 'prepared')
+      if (prior && prior.key === prepared.key && prior.run.mainSessionId === state.mainSessionId
+        && prior.run.generation === state.generation) return prior
+      if (prior) await tx.remove('main-session-rollover', 'prepared')
+      await tx.insert('main-session-rollover', 'prepared', prepared)
+      return prepared
+    })
+    if (saved) await this.rollover(saved)
+  }
+
+  private async restorePreparedFork() {
+    const pending = await commandTransaction(this.storage, this.instanceId,
+      tx => tx.get<PreparedMainFork>('main-session-rollover', 'prepared'))
+    if (pending) await this.rollover(pending)
+  }
+
+  private async rollover(prepared: PreparedMainFork) {
+    const { key, run, sessionId: newSessionId, throughSeq } = prepared
+    const command = await commandTransaction(this.storage, this.instanceId, async tx => {
+      const current = await tx.get<PreparedMainFork>('main-session-rollover', 'prepared')
+      if (!current || current.key !== key || current.sessionId !== newSessionId) return
+      const state = await this.state(tx)
+      const input = await tx.get<MainCommand>('main-command', key)
+      if (input?.status === 'running' && state.activeCommand === key && state.mainId === run.mainId
+        && state.generation === run.generation && state.mainSessionId === run.mainSessionId
+        && input.run?.sessionId === run.mainSessionId && input.run.generation === run.generation) return input
+      await tx.remove('main-session-rollover', 'prepared')
+    })
+    if (!command) return
     return this.commitRollover(run, newSessionId, throughSeq, async (tx, record) => {
       const current = await tx.get<MainCommand>('main-command', key)
       if (!current) throw new CoreError('INCOMPLETE_STATE', 'The Main input receipt is missing during rollover.')
+      await tx.remove('main-session-rollover', 'prepared')
+      if (current.status === 'completed' || current.status === 'stopped' || current.status === 'stopping') return
       const { error: _error, ...settled } = current
       await this.updateCommandIn(tx, key, { ...settled, status: 'interrupted', updatedAt: record.createdAt })
-    }, messageKey(command.userSequence))
+    }, messageKey(command.userSequence), async (tx, state) => {
+      const pending = await tx.get<PreparedMainFork>('main-session-rollover', 'prepared')
+      if (pending?.sessionId !== newSessionId || pending.key !== key) return false
+      if (state.activeCommand === key && (await tx.get<MainCommand>('main-command', key))?.status === 'running') return true
+      await tx.remove('main-session-rollover', 'prepared')
+      return false
+    }, prepared, 'context')
   }
 
-  private async rolloverUpdate(key: string, run: MainBinding, newSessionId: string, throughSeq?: number) {
+  private async rolloverUpdate(key: string, run: MainBinding, newSessionId: string, throughSeq?: number, timing?: ForkTiming) {
     return this.commitRollover(run, newSessionId, throughSeq, async (tx, record) => {
       const prior = await tx.get<MainUpdateCommand>('main-update-command', key)
       if (!prior) throw new CoreError('INCOMPLETE_STATE', 'The Main update receipt is missing during rollover.')
       const next: MainUpdateCommand = { ...prior, state: 'interrupted', updatedAt: record.createdAt }
       await tx.replace('main-update-command', key, next)
       await this.updateHealthState(tx, 'interrupted')
-    })
+    }, undefined, undefined, undefined, 'update', timing)
   }
 
   private async commitRollover(run: MainBinding, newSessionId: string, throughSeq: number | undefined,
     settle: (tx: AsyncTx, record: MainSessionRolloverRecord) => Promise<void>, activeAfterSequence?: string,
-    canCommit?: (tx: AsyncTx, state: MainState) => Promise<boolean>) {
+    canCommit?: (tx: AsyncTx, state: MainState) => Promise<boolean>, prepared?: PreparedMainFork,
+    reason: HandoffCheckpoint['reason'] = 'adoption', timing?: ForkTiming) {
     const rolloverId = `main-session-rollover:${newSessionId}`
     const existing = await commandTransaction(this.storage, this.instanceId, tx =>
       tx.get<MainSessionRolloverRecord>('main-session-rollover', rolloverId))
@@ -1669,51 +1946,65 @@ export class MainConversation {
         return undefined
       }
       if (canCommit && !await canCommit(tx, state)) return undefined
-      const unreadInputs: MainSessionRolloverRecord['unreadInputs'] = []
-      let after: string | undefined
-      for (let pageCount = 0; pageCount < 10; pageCount++) {
-        const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
-        for (const entry of page.items) {
-          if (activeAfterSequence && messageKey(entry.value.userSequence) <= activeAfterSequence) continue
-          const message = await tx.get<MainMessage>('main-message', messageKey(entry.value.userSequence))
-          if (message?.role !== 'user') continue
-          unreadInputs.push({ id: message.id, sequence: message.sequence })
-        }
-        if (!page.cursor) break
-        after = page.cursor
-        if (pageCount === 9) throw new CoreError('MAIN_QUEUE_BUDGET', 'The Main input queue exceeds its 1000-command budget.')
-      }
-      const record: MainSessionRolloverRecord = {
-        id: rolloverId,
-        mainId: state.mainId,
-        previousSessionId: state.mainSessionId,
-        sessionId: newSessionId,
-        generation: state.generation + 1,
-        forked: true,
-        workIndex: structuredClone(handoff.workIndex),
-        evidenceRefs: structuredClone(handoff.evidenceRefs),
-        unreadInputs: structuredClone(unreadInputs.slice(-20)),
-        unreadInputCount: unreadInputs.length,
-        unreadInputsTruncated: unreadInputs.length > 20,
-        createdAt: Date.now(),
-      }
-      const sequence = state.sequence + 1
-      await tx.insert('main-session-rollover', rolloverId, record)
-      await tx.insert<MainMessage>('main-message', messageKey(sequence), {
-        id: rolloverId,
-        sequence,
-        role: 'system',
-        text: `Main context rolled over to generation ${record.generation}. The logical Main, durable work index and evidence references are preserved.`,
-        createdAt: record.createdAt,
-        status: 'completed',
-      })
-      const { activeCommand: _active, ...settledState } = state
-      await tx.replace('main-state', 'main', { ...settledState, mainSessionId: newSessionId,
-        generation: record.generation, sequence })
-      await this.linkNextSession(tx, state, newSessionId, throughSeq)
+      const record = await this.appendRollover(tx, state, newSessionId, throughSeq, handoff, reason, prepared ?? timing, activeAfterSequence)
       await settle(tx, record)
       return record
     })
+  }
+
+  private async appendRollover(tx: AsyncTx, state: MainState, newSessionId: string, throughSeq: number | undefined,
+    handoff: MainWorkHandoff, reason: HandoffCheckpoint['reason'], timing?: ForkTiming, activeAfterSequence?: string) {
+    const rolloverId = `main-session-rollover:${newSessionId}`
+    const unreadInputs: MainSessionRolloverRecord['unreadInputs'] = []
+    let after: string | undefined
+    while (true) {
+      const page = await tx.scan<MainActiveCommand>('main-active-command', { limit: 100, ...(after === undefined ? {} : { after }) })
+      for (const entry of page.items) {
+        if (entry.id !== activeCommandKey(entry.value.userSequence, entry.value.key)) continue
+        if (activeAfterSequence && messageKey(entry.value.userSequence) <= activeAfterSequence) continue
+        const message = await tx.get<MainMessage>('main-message', messageKey(entry.value.userSequence))
+        if (message?.role !== 'user') continue
+        unreadInputs.push({ id: message.id, sequence: message.sequence })
+      }
+      if (!page.cursor) break
+      if (after !== undefined && page.cursor <= after) throw new CoreError('INCOMPLETE_STATE', 'The Main rollover cursor did not advance.')
+      after = page.cursor
+    }
+    const record: MainSessionRolloverRecord = {
+      id: rolloverId,
+      mainId: state.mainId,
+      previousSessionId: state.mainSessionId,
+      sessionId: newSessionId,
+      generation: state.generation + 1,
+      forked: true,
+      workIndex: structuredClone(handoff.workIndex),
+      evidenceRefs: structuredClone(handoff.evidenceRefs),
+      unreadInputs: structuredClone(unreadInputs.slice(-20)),
+      unreadInputCount: unreadInputs.length,
+      unreadInputsTruncated: unreadInputs.length > 20,
+      checkpoint: { reason,
+        throughMessage: state.sequence, ...(throughSeq === undefined ? {} : { throughSeq }),
+        ...(timing?.preparedAt === undefined ? {} : { preparedAt: timing.preparedAt }),
+        ...(timing?.successorAt === undefined ? {} : { successorAt: timing.successorAt }),
+        ...(timing?.checkpointAt === undefined ? {} : { checkpointAt: timing.checkpointAt }),
+        references: await handoffReferences(tx, handoff) },
+      createdAt: Date.now(),
+    }
+    const sequence = state.sequence + 1
+    await tx.insert('main-session-rollover', rolloverId, record)
+    await tx.insert<MainMessage>('main-message', messageKey(sequence), {
+      id: rolloverId,
+      sequence,
+      role: 'system',
+      text: `Main context rolled over to generation ${record.generation}. The logical Main, durable work index and evidence references are preserved.`,
+      createdAt: record.createdAt,
+      status: 'completed',
+    })
+    const { activeCommand: _active, ...settledState } = state
+    await tx.replace('main-state', 'main', { ...settledState, mainSessionId: newSessionId,
+      generation: record.generation, sequence })
+    await this.linkNextSession(tx, state, newSessionId, throughSeq)
+    return record
   }
 
   private async linkNextSession(tx: AsyncTx, state: MainState, newSessionId: string, readableThroughSeq?: number) {
@@ -1768,6 +2059,7 @@ export class MainConversation {
         await record('running')
         let forkedSessionId: string | undefined
         let inheritedThroughSeq: number | undefined
+        let timing: ForkTiming | undefined
         try {
           const receiptTool: NativeTool = { name: 'delegate_work', parameters: delegationParameters,
             description: 'During a Router notification, this tool only returns the existing work receipt. Reply with the verified status. A new or repeated assignment requires a new user request.',
@@ -1777,6 +2069,7 @@ export class MainConversation {
           const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: binding.generation > 0,
             usageScope: { workBriefId: notification.update.workBriefId },
             evidence: this.mainEvidence(binding), phase: 'delivery',
+            onForkPrepared: async (_session, _through, times) => { timing = times },
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
@@ -1800,7 +2093,7 @@ export class MainConversation {
           answer = turn.answer
         }
         if (forkedSessionId) {
-          await this.rolloverUpdate(key, binding, forkedSessionId, inheritedThroughSeq)
+          await this.rolloverUpdate(key, binding, forkedSessionId, inheritedThroughSeq, timing)
           throw new CoreError('MAIN_UPDATE_INTERRUPTED', 'Main rolled over while handling this work update.')
         }
         if (!answer) { await record('failed'); throw new CoreError('MAIN_UPDATE_FAILED', 'Main ended this notification without a visible reply.') }
@@ -1834,6 +2127,10 @@ export class MainConversation {
       const state = await this.state(tx)
       const live = current && (!prior?.run || prior.run.sessionId === state.mainSessionId && prior.run.generation === state.generation)
       const sequence = state.sequence + 1
+      if (live) {
+        await recordMainActivity(tx, state, sequence)
+        await recordMainProgress(tx, state, { sequence })
+      }
       if (live) await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${messageId}`, sequence,
         role: 'main', text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: state.mainSessionId, messageId } })
       const next: MainUpdateCommand = { messageId, sequence, attempt, state: live ? 'completed' : 'discarded', updatedAt: Date.now(),
@@ -1920,6 +2217,8 @@ export class MainConversation {
         return false
       }
       const sequence = state.sequence + 1
+      await recordMainActivity(tx, state, sequence)
+      await recordMainProgress(tx, state, { sequence })
       await tx.insert<MainMessageRecord>('main-message', messageKey(sequence), { id: `reply:${prior.messageId}`, sequence, role: 'main',
         text: '', createdAt: Date.now(), status: 'completed', replyFrom: { sessionId: run.sessionId, messageId: run.messageId } })
       await tx.replace('main-state', 'main', { ...state, sequence })
@@ -1944,12 +2243,15 @@ export class MainConversation {
         ...(inputFrom ? { inputFrom } : {}),
         ...(error ? { error } : {}), ...(errorMessage ? { errorMessage } : {}) })
     }
-    if (command.status === 'queued') await this.activeCommand(tx, { ...command, key })
-    else if (command.status === 'running') await this.runningCommand(tx, { ...command, key })
-    else await this.removeActiveCommand(tx, command, key)
+    if (command.status === 'queued' || command.status === 'running' || command.status === 'stopping') {
+      await this.activeCommand(tx, { ...command, key }, command.status)
+    } else await this.removeActiveCommand(tx, command, key)
     await this.reconcileIndex(tx, command, key, command.status === 'failed')
     await this.updateHealthTransition(tx, before?.status, command.status, error, errorMessage)
     const state = await this.state(tx)
+    if (command.status === 'failed' && command.run?.sessionId === state.mainSessionId && command.run.generation === state.generation) {
+      await recordMainProgress(tx, state, { code: error ?? 'MAIN_TURN_FAILED' })
+    }
     if (command.status === 'running') await tx.replace('main-state', 'main', { ...state, activeCommand: key })
     else if (state.activeCommand === key && command.status !== 'stopping') {
       const { activeCommand: _active, ...settled } = state

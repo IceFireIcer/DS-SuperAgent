@@ -17,9 +17,9 @@ export async function uploadFingerprint(payload, environmentId) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export async function uploadWithRetry(call, store, instanceId, environmentId, payload) {
+export async function uploadWithRetry(call, store, instanceId, environmentId, payload, scope = instanceId) {
   const fingerprint = await uploadFingerprint(payload, environmentId)
-  const key = `superagent:pending-upload:${instanceId}:${fingerprint}`
+  const key = `superagent:pending-upload:${scope}:${fingerprint}`
   let commandId = pendingUploads.get(key)
   if (!commandId) {
     try { commandId = store.getItem(key) } catch { /* The current window still retains its retry identity. */ }
@@ -54,5 +54,5 @@ async function readPages(call, endpoint, request) {
 }
 
 export const readProductAttachment = (call, instanceId, id) => readPages(call, 'attachment-read', { instanceId, id })
-export const readProductArtifact = (call, instanceId, workItemId, path) =>
-  readPages(call, 'artifact-read', { instanceId, workItemId, path })
+export const readProductArtifact = (call, instanceId, workItemId, path, conversationId) =>
+  readPages(call, 'artifact-read', { instanceId, workItemId, path, ...(conversationId ? { conversationId } : {}) })

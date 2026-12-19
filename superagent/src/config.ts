@@ -166,6 +166,18 @@ export class RoleConfigStore {
     const baseRevision = current?.revision ?? 1
     if (baseRevision !== expectedRevision) throw new CoreError('CONFIG_REVISION_CONFLICT', 'The role configuration changed after this update was prepared.')
     const revision = baseRevision + 1
+    const updatedAt = this.now()
+    // Capture the effective defaults before the first save replaces the model routes.
+    if (!current) await this.saveRevision(transaction, baseRevision, this.defaults, updatedAt)
+    const next = await this.saveRevision(transaction, revision, roles, updatedAt)
+    const before = (current?.roles ?? this.defaults).main?.model
+    const after = roles.main?.model
+    if (before?.provider !== after?.provider || before?.model !== after?.model) await invalidateMainFollowers(transaction)
+    if (!await transaction.replace('role-config', configKey, next)) await transaction.insert('role-config', configKey, next)
+    return { revision, roles: structuredClone(roles), updatedAt }
+  }
+
+  private async saveRevision(transaction: AsyncTx, revision: number, roles: RoleConfig, updatedAt: number) {
     const compact = structuredClone(roles)
     const imageChunks: StoredRoleConfigRecord['imageChunks'] = {}
     for (const role of ['main', 'router', 'worker'] as const) {
@@ -179,14 +191,10 @@ export class RoleConfigStore {
       imageChunks[role] = chunks
       delete compact[role]!.appearance!.image
     }
-    const next: StoredRoleConfigRecord = { revision, roles: compact, updatedAt: this.now(),
+    const next: StoredRoleConfigRecord = { revision, roles: compact, updatedAt,
       ...(Object.keys(imageChunks).length ? { imageChunks } : {}) }
-    const before = (current?.roles ?? this.defaults).main?.model
-    const after = roles.main?.model
-    if (before?.provider !== after?.provider || before?.model !== after?.model) await invalidateMainFollowers(transaction)
-    if (!await transaction.replace('role-config', configKey, next)) await transaction.insert('role-config', configKey, next)
     await transaction.insert('role-config-history', historyKey(next.revision), next)
-    return { revision, roles: structuredClone(roles), updatedAt: next.updatedAt }
+    return next
   }
 
   async recordUse(transaction: AsyncTx, request: { sessionId: string; role: 'main' | 'router' | 'worker'; revision: number; router: RoleModel; worker: RoleModel; main?: RoleModel }) {

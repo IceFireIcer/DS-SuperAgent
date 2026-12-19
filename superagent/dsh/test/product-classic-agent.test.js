@@ -9,7 +9,10 @@ const environment = { policy: { defaultTarget: 'local-only' }, environments: [wo
 test('Classic mode returns to the original Main and preserves a new draft even when it repeats the submitted text', async context => {
   const receipt = Promise.withResolvers()
   const works = [{ brief: { id: 'brief', workItemId: 'item', goal: 'Keep working on the note' },
-    receipt: { status: 'accepted', ticketId: 'in-flight-ticket' }, status: 'running' }]
+    receipt: { status: 'accepted', ticketId: 'in-flight-ticket' }, status: 'running',
+    control: { workItemId: 'item', ticketId: 'in-flight-ticket', ticketVersion: 1, permissions: {},
+      assignment: { id: 'in-flight-assignment', sessionId: 'worker-session', generation: 'generation-1', revision: 1, state: 'running' } },
+    progress: { reason: 'worker-running', running: true, verification: 'missing', deliveries: [] } }]
   const messages = []
   const { act, click, document, fill, findButton, key, navigations, requests, slots, window } = await mountProduct(context, {
     native: true,
@@ -27,7 +30,7 @@ test('Classic mode returns to the original Main and preserves a new draft even w
   await click(findButton('Send'))
   await fill(document.querySelector('#main-message'), '')
   await fill(document.querySelector('#main-message'), text)
-  await click(findButton('Account'))
+  await key(findButton('Settings', document.querySelector('.bt-product-footer')), 'ContextMenu')
   const classic = findButton('Classic Agent mode')
   assert.ok(classic)
   await click(classic)
@@ -36,6 +39,7 @@ test('Classic mode returns to the original Main and preserves a new draft even w
   assert.equal(document.querySelector('[role="menu"]'), null)
   assert.equal(slots.entries('conversation.composer').length, 0)
   assert.equal(slots.entries('sidebar.workspaces').length, 0)
+  assert.equal(slots.entries('sidebar.settings').length, 0)
   assert.equal(document.activeElement, findButton('Back to DS SuperAgent'))
   assert.equal(navigations.at(-1), 'main-fixture')
 
@@ -57,7 +61,7 @@ test('Classic mode returns to the original Main and preserves a new draft even w
 })
 
 test('Classic mode preserves the unsent attachment for the original Main and Environment', async context => {
-  const { act, click, document, fill, findButton, navigations, requests, window } = await mountProduct(context, {
+  const { act, click, document, fill, findButton, key, navigations, requests, window } = await mountProduct(context, {
     native: true,
     responses: {
       'classic-open': () => ({ sessionId: 'main-fixture', workspaceId: 'classic-workspace-fixture' }),
@@ -79,7 +83,7 @@ test('Classic mode preserves the unsent attachment for the original Main and Env
   while (!findButton('Remove note.txt') && Date.now() < uploadDeadline) await act(async () => wait(20))
   assert.ok(findButton('Remove note.txt'), document.querySelector('.bt-main-composer [role="alert"]')?.textContent)
   await fill(document.querySelector('#main-message'), 'Review the attached note')
-  await click(findButton('Account'))
+  await key(findButton('Settings', document.querySelector('.bt-product-footer')), 'ContextMenu')
   await click(findButton('Classic Agent mode'))
   await click(findButton('Back to DS SuperAgent'))
 
@@ -97,7 +101,7 @@ test('Classic mode preserves the unsent attachment for the original Main and Env
 })
 
 test('Classic mode pauses product polling until Main returns', async context => {
-  const { act, click, findButton, requests } = await mountProduct(context, {
+  const { act, click, document, findButton, key, requests } = await mountProduct(context, {
     native: true,
     responses: {
       'classic-open': () => ({ sessionId: 'main-fixture', workspaceId: 'classic-workspace-fixture' }),
@@ -105,7 +109,7 @@ test('Classic mode pauses product polling until Main returns', async context => 
     },
   })
   await act(async () => wait(100))
-  await click(findButton('Account'))
+  await key(findButton('Settings', document.querySelector('.bt-product-footer')), 'ContextMenu')
   await click(findButton('Classic Agent mode'))
   await act(async () => wait(250))
   const productPolls = () => requests.filter(request => request.endpoint === 'history' || request.endpoint === 'observe-list').length
@@ -120,7 +124,7 @@ test('Classic mode pauses product polling until Main returns', async context => 
 
 test('Classic opens the selected conversation even when it is not the default Main', async context => {
   const conversations = [{ conversationId: 'main' }, { conversationId: 'second', title: 'Second conversation' }]
-  const { click, findButton, navigations, requests } = await mountProduct(context, { native: true,
+  const { click, document, findButton, key, navigations, requests } = await mountProduct(context, { native: true,
     extensions: window => window.localStorage.setItem('ds-superagent-main-conversation:fixture', 'second'),
     responses: {
       'main-conversations': () => ({ items: conversations }),
@@ -129,7 +133,7 @@ test('Classic opens the selected conversation even when it is not the default Ma
       'classic-close': () => ({ closed: true }),
     },
   })
-  await click(findButton('Account'))
+  await key(findButton('Settings', document.querySelector('.bt-product-footer')), 'ContextMenu')
   await click(findButton('Classic Agent mode'))
   assert.equal(requests.find(request => request.endpoint === 'classic-open').payload.conversationId, 'second')
   assert.equal(navigations.at(-1), 'second-main')
@@ -140,11 +144,11 @@ test('Classic opens the selected conversation even when it is not the default Ma
 })
 
 test('Classic mode stays on Main when no native Session is granted', async context => {
-  const { click, document, findButton, navigations, requests } = await mountProduct(context, { native: true, responses: {
+  const { click, document, findButton, key, navigations, requests } = await mountProduct(context, { native: true, responses: {
     'classic-open': () => { throw new Error('The native Main Session is unavailable.') },
   } })
-  const account = findButton('Account')
-  await click(account)
+  const account = findButton('Settings', document.querySelector('.bt-product-footer'))
+  await key(account, 'ContextMenu')
   await click(findButton('Classic Agent mode'))
   assert.equal(document.activeElement, account)
   assert.match(document.querySelector('[role="alert"]').textContent, /native Main Session is unavailable/u)
@@ -163,7 +167,7 @@ test('a paired client has no Classic Agent mode menu entry', async context => {
 })
 
 test('a failed native navigation releases its grant and restores Main', async context => {
-  const { click, document, findButton, navigations, requests } = await mountProduct(context, {
+  const { click, document, findButton, key, navigations, requests } = await mountProduct(context, {
     native: true,
     classicNavigationError: new Error('The authorized native Session is no longer available.'),
     responses: {
@@ -171,7 +175,7 @@ test('a failed native navigation releases its grant and restores Main', async co
       'classic-close': () => ({ closed: true }),
     },
   })
-  await click(findButton('Account'))
+  await key(findButton('Settings', document.querySelector('.bt-product-footer')), 'ContextMenu')
   await click(findButton('Classic Agent mode'))
   assert.equal(document.activeElement.id, 'main-message')
   assert.equal(findButton('Back to DS SuperAgent'), undefined)

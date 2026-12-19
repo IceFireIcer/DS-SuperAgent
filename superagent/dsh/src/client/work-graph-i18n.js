@@ -1,0 +1,35 @@
+const messages = {
+  'Work relationships': ['协作关系', '協作關係'],
+  Graph: ['关系图', '關係圖'],
+  'Ordered list': ['顺序列表', '順序清單'],
+  'Full screen': ['全屏查看', '全螢幕檢視'],
+  'Exit full screen': ['退出全屏', '結束全螢幕'],
+  'Branches {first}–{last}': ['分支 {first}–{last}', '分支 {first}–{last}'],
+  'Open {role} for {name}': ['打开「{name}」的 {role}', '開啟「{name}」的 {role}'],
+  Delegates: ['委托', '委託'],
+  Routes: ['分派', '分派'],
+  Ticket: ['Ticket', 'Ticket'],
+  'Ticket {id}': ['Ticket {id}', 'Ticket {id}'],
+  'Assigned to': ['交给', '交給'],
+  'Direct subscription': ['订阅直通', '訂閱直達'],
+  'Returns result': ['结果回传', '結果回傳'],
+  'Prerequisite for': ['前置成果用于', '前置成果用於'],
+  'Prerequisite met': ['前置条件已满足', '前置條件已滿足'],
+  'Waiting for the required result': ['等待前置成果', '等待前置成果'],
+  'Prerequisite failed · branch blocked': ['前置工作失败，当前分支受阻', '前置工作失敗，目前分支受阻'],
+  'Version changed · review this branch': ['版本已变更，请复核当前分支', '版本已變更，請複核目前分支'],
+  'Version unconfirmed · branch blocked': ['版本未确认，当前分支受阻', '版本未確認，目前分支受阻'],
+  'Requires v{required} · current v{current}': ['要求 v{required} · 当前 v{current}', '要求 v{required} · 目前 v{current}'],
+  'Required version unknown': ['要求版本未知', '要求版本未知'],
+  'Required report · {id}': ['要求的报告 · {id}', '要求的報告 · {id}'],
+  'View result evidence for {name}': ['查看「{name}」的成果证据', '檢視「{name}」的成果證據'],
+  'View result evidence': ['查看成果证据', '檢視成果證據'],
+  'Show in work list': ['在工作列表中定位', '在工作清單中定位'],
+  'Show {name} in work list': ['在工作列表中定位「{name}」', '在工作清單中定位「{name}」'],
+  'Relationship details are unavailable for this work list.': ['此工作列表暂时无法显示协作关系。', '此工作清單暫時無法顯示協作關係。'],
+  'Checkpoint dependencies are available in the local window.': ['请在本机窗口查看检查点依赖。', '請在本機視窗檢視檢查點相依性。'],
+}
+
+const dictionary = index => Object.fromEntries(Object.entries(messages).map(([key, translations]) => [key, translations[index]]))
+export const workGraphZh = dictionary(0)
+export const workGraphZhTW = dictionary(1)

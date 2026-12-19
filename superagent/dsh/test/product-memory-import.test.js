@@ -122,12 +122,16 @@ test('memory import previews source ownership and requires an explicit item targ
       await change('Saved memory imports', 'batch-fictional')
       await click('Open import')
 
+      await click('Import item legacy-1')
+      assert.equal(doc.querySelector('[aria-label="Import item legacy-1"]').checked, true)
       await click('Cancel import')
       assert.equal(calls.some(([endpoint]) => endpoint === 'memory-import-cancel'), true)
+      assert.equal(calls.some(([endpoint]) => endpoint === 'memory-import-commit'), false)
       assert.ok(doc.body.textContent.includes('Retry import'))
       await click('Retry import')
       assert.equal(calls.some(([endpoint]) => endpoint === 'memory-import-retry'), true)
       assert.match(doc.body.textContent, /Memory import is ready to continue/)
+      assert.equal(doc.querySelector('[aria-label="Import item legacy-1"]').checked, false)
 
       await click('Import item legacy-1')
       await click('Import selected')

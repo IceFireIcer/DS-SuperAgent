@@ -4,6 +4,9 @@ import { DetailList, EmptyState, InlineNotice, StatGrid } from './product-settin
 import { dateLocale, t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { UsageHeatmap } from './usage-heatmap.js'
+import { AutomationWorkLink } from './automation-work.js'
+import { BackgroundCheckpoints } from './usage-budgets.js'
+import { diagnosticSummary, downloadDiagnosticSummary } from './settings-feedback.js'
 
 const number = value => Number(value ?? 0).toLocaleString()
 const byteCount = value => {
@@ -59,11 +62,16 @@ function workUsage(item) {
   return `${usage} · ${t('{count} Session reads unavailable', { count: number(item.unavailableSessions) })}`
 }
 
-function UsageItems({ title, items, workItems = [] }) {
+function UsageItems({ title, items, workItems = [], onViewWork, onNavigate }) {
   return h(Card, { title }, items?.length
     ? items.map(item => h('details', { className: 'bt-usage-work', key: item.id },
       h('summary', null, h('strong', null, item.title), h('span', { className: 'bt-product-operations-note' }, workUsage(item))),
-      workItems.filter(child => child.workId === item.id).map(child => h(Row, { key: child.id, label: child.title }, workUsage(child))),
+      h(AutomationWorkLink, { onViewWork, workBriefId: item.id?.startsWith('brief:') ? item.id.slice(6) : undefined,
+        ticketId: item.ticketId }),
+      !item.ticketId && item.id?.startsWith('proactive:') && onNavigate
+        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('preparations') }, t('Proactive preparation')) : null,
+      workItems.filter(child => child.workId === item.id).map(child => h(Row, { key: child.id, label: child.title }, workUsage(child),
+        child.ticketId && child.ticketId !== item.ticketId ? h(AutomationWorkLink, { onViewWork, ticketId: child.ticketId }) : null)),
       h(UsageRows, { items: item.roles, label: ownerName }), h(UsageRows, { items: item.purposes, label: purposeName }),
       item.total.cost ? h(Row, { label: t('Price basis'), stack: true }, costLine(item.total.cost, true)) : null))
     : h(EmptyState, { title: t('No attributed work usage.') }))
@@ -99,18 +107,18 @@ function filteredUsage(report, rows) {
   const total = sumUsage(rows)
   const itemTotals = groupUsage(rows, 'itemId')
   const works = (report.works ?? []).filter(item => itemTotals[item.id]).map(item => ({
-    id: item.id, workId: item.workId, title: item.title, total: itemTotals[item.id],
+    id: item.id, workId: item.workId, title: item.title, ticketId: item.ticketId, total: itemTotals[item.id],
   }))
   const byWork = (report.byWork ?? []).flatMap(work => {
     const entries = rows.filter(row => row.workId === work.id)
-    return entries.length ? [{ id: work.id, title: work.title, total: sumUsage(entries),
+    return entries.length ? [{ id: work.id, title: work.title, ticketId: work.ticketId, total: sumUsage(entries),
       roles: groupUsage(entries, 'owner'), purposes: groupUsage(entries, 'kind') }] : []
   })
   return { total, cost: total.cost, byWork, works, roles: groupUsage(rows, 'owner'), purposes: groupUsage(rows, 'kind'),
     lanes: groupUsage(rows, 'lane'), unattributed: sumUsage(rows.filter(row => !row.workId)) }
 }
 
-function UsageBreakdown({ report }) {
+function UsageBreakdown({ report, onViewWork, onNavigate }) {
   const [filters, setFilters] = useState({})
   const { owner, model, kind, work, lane, from, to } = filters
   const rows = report.hourly ?? []
@@ -158,16 +166,18 @@ function UsageBreakdown({ report }) {
       h(StatGrid, { columns: 3, items: Object.entries(usage.roles ?? {}).map(([id, value]) => ({ label: ownerName(id),
         value: value.reportedCalls || value.estimatedCalls ? number(value.totalTokens) : '—', detail: usageDetail(value) })) })),
     Object.keys(usage.purposes ?? {}).length ? h(Card, { title: t('What for') }, h(UsageRows, { items: usage.purposes, label: purposeName })) : null,
-    h(UsageItems, { title: t('Work usage'), items: usage.byWork ?? usage.works, workItems: usage.byWork ? usage.works : [] }),
-    !usage.byWork ? h(UsageItems, { title: t('Planning usage'), items: usage.planning }) : null,
+    h(UsageItems, { title: t('Work usage'), items: usage.byWork ?? usage.works, workItems: usage.byWork ? usage.works : [], onViewWork, onNavigate }),
+    !usage.byWork ? h(UsageItems, { title: t('Planning usage'), items: usage.planning, onViewWork, onNavigate }) : null,
     usage.unattributed?.calls ? h(Card, { title: t('Unattributed usage') }, usageDetail(usage.unattributed)) : null)
 }
 
-export function ProductOperationsSettings({ binding, call, onNavigate, section = 'combined', app = globalThis.window?.dsSuperagentApp }) {
+export function ProductOperationsSettings({ binding, call, onNavigate, onViewWork, openHealth, readOnly, showBudgetImpact,
+  section = 'combined', app = globalThis.window?.dsSuperagentApp }) {
   const showStatus = section !== 'usage'
   const showUsage = section !== 'status'
   const [status, setStatus] = useState(null)
   const [usage, setUsage] = useState(null)
+  const [budget, setBudget] = useState(null)
   const [updates, setUpdates] = useState(null)
   const [backups, setBackups] = useState([])
   const [diagnostics, setDiagnostics] = useState(null)
@@ -183,18 +193,20 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
     const results = await Promise.allSettled([
       showStatus ? call('product-status', { instanceId: binding.instanceId }) : null,
       showUsage ? call('usage-breakdown', { instanceId: binding.instanceId }) : null,
-      showStatus ? app?.backups?.list?.() ?? [] : [],
+      showStatus && !readOnly ? app?.backups?.list?.() ?? [] : [],
       showStatus ? app?.diagnostics?.() ?? null : null,
+      showUsage && showBudgetImpact ? call('usage-budget-list', { instanceId: binding.instanceId }) : null,
     ])
     if (current !== request.current) return
     if (results[0].status === 'fulfilled') setStatus(results[0].value)
-    else setError(results[0].reason.message)
+    else { setStatus(null); setError(results[0].reason.message) }
     if (results[1].status === 'fulfilled') setUsage(results[1].value)
     else { setUsage(null); setError(results[1].reason.message) }
     if (results[2].status === 'fulfilled') setBackups(results[2].value)
-    else setError(t('Backups could not be listed.'))
+    else { setBackups([]); setError(t('Backups could not be listed.')) }
     if (results[3].status === 'fulfilled') setDiagnostics(results[3].value)
-    else setError(t('Diagnostics could not be loaded.'))
+    else { setDiagnostics(null); setError(t('Diagnostics could not be loaded.')) }
+    setBudget(results[4].value ?? null)
     if (showStatus && results[0].status === 'fulfilled' || showUsage && results[1].status === 'fulfilled') {
       setCheckedAt(Date.now())
     }
@@ -203,10 +215,14 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
     setError(null)
     setCheckedAt(null)
     setConfirm(null)
+    setStatus(null)
+    setBudget(null)
+    setBackups([])
+    setDiagnostics(null)
     setUsage(null)
     void refresh()
     return () => { request.current++ }
-  }, [binding.instanceId, showStatus, showUsage])
+  }, [binding.instanceId, call, showStatus, showUsage, showBudgetImpact, readOnly, app])
   useEffect(() => {
     if (!showStatus) return
     let current = true
@@ -224,15 +240,8 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
     catch (failure) { setError(t(failure.message)) }
     finally { working.current = false; setBusy(false) }
   }
-  const downloadDiagnostics = async () => {
-    const extraUsage = showUsage ? usage : await call('product-usage', { instanceId: binding.instanceId }).catch(() => null)
-    const diagnostic = { generatedAt: new Date().toISOString(), ...diagnostics, status,
-      usageCoverage: extraUsage?.coverage }
-    const url = URL.createObjectURL(new Blob([`${JSON.stringify(diagnostic, null, 2)}\n`], { type: 'application/json' }))
-    const link = document.createElement('a')
-    link.href = url; link.download = 'ds-superagent-diagnostics.json'; link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 10000)
-  }
+  const summary = showStatus ? diagnosticSummary(status, diagnostics) : null
+  const downloadDiagnostics = () => downloadDiagnosticSummary(`${JSON.stringify(summary, null, 2)}\n`)
   const statusRows = status ? [
     [roleName('main'), `${t({ ready: 'Main ready', running: 'Main running', degraded: 'Main degraded' }[status.main.state])}${status.main.errorCode ? ` · ${status.main.errorCode}` : ''}${status.main.errorMessage ? ` · ${status.main.errorMessage}` : ''}`],
     [t('Processing'), status?.processingPaused ? t('Paused') : t('Running')],
@@ -255,10 +264,17 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
       statusRows.length ? h(DetailList, { items: statusRows.map(([label, value]) => ({ label, value })) })
         : h(EmptyState, { title: error ? t('Status unavailable') : t('Loading…') }),
       h('div', { className: 'bt-product-operations-actions' },
-          h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('supervision') }, t('Open supervision')),
-          h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('roles') }, t('Open role settings')))) : null,
+          typeof openHealth === 'function' ? h('button', { type: 'button', className: 'bt-soft', onClick: openHealth }, t('Runtime health')) : null,
+          onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('supervision') }, t('Open supervision')),
+          onNavigate && !readOnly && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('roles') }, t('Open role settings')))) : null,
     showUsage && !usage && !showStatus ? h(InlineNotice, { tone: 'neutral' }, t(error ? 'Usage unavailable.' : 'Loading…')) : null,
-    showUsage && usage ? h(UsageBreakdown, { report: usage, key: binding.instanceId }) : null,
+    showUsage && showBudgetImpact ? h(Card, { title: t('Usage budgets') },
+      budget ? h('p', { className: 'bt-product-operations-note' }, t('Current budgets: {count} · Background checkpoints: {pending}', {
+        count: budget.budgets.length, pending: budget.background?.length ?? 0 }))
+        : checkedAt ? h(InlineNotice, { tone: 'warn' }, t('Some pause or budget information is unavailable.')) : null,
+      onNavigate && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-budgets') }, t('Usage budgets'))) : null,
+    showUsage && budget ? h(BackgroundCheckpoints, { data: budget, onViewWork }) : null,
+    showUsage && usage ? h(UsageBreakdown, { report: usage, key: binding.instanceId, onViewWork, onNavigate }) : null,
     showUsage && coverage ? h(Card, { title: t('Usage coverage') },
       h(Row, { label: t('Coverage') }, t(coverageCopy(coverage.status))),
       h('p', { className: 'bt-product-operations-note' }, t('Coverage includes recent Main, Router and Worker Sessions, subagents and recorded auxiliary calls.')),
@@ -278,21 +294,21 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
       }))) : null,
     showStatus ? h(Fragment, null, h(Card, { title: t('Updates') },
       h(Row, { label: t('DS SuperAgent') }, t(updateCopy(updates?.phase))),
-      diagnostics?.appVersion ? h(Row, { label: t('Installed version') }, diagnostics.appVersion) : null,
-      diagnostics?.dshVersion ? h(Row, { label: 'DSH' }, diagnostics.dshVersion) : null,
+      summary.appVersion ? h(Row, { label: t('Installed version') }, summary.appVersion) : null,
+      summary.dshVersion ? h(Row, { label: 'DSH' }, summary.dshVersion) : null,
       updates?.version ? h(Row, { label: t('Version') }, updates.version) : null,
       updateError ? h(InlineNotice, { tone: 'danger' }, t(updateError)) : null,
-      updates?.phase === 'downloaded' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
+      !readOnly && typeof app?.updates?.install === 'function' && updates?.phase === 'downloaded' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
         onClick: () => { void run(() => app?.updates?.install?.()) } }, t('Install and restart')) : null,
-      ['failed', 'current', 'available'].includes(updates?.phase) ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
+      !readOnly && typeof app?.updates?.check === 'function' && ['failed', 'current', 'available'].includes(updates?.phase) ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
         onClick: () => { void run(() => app.updates.check()) } }, t('Check for updates')) : null,
-      updates?.phase === 'available' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
+      !readOnly && typeof app?.updates?.open === 'function' && updates?.phase === 'available' ? h('button', { type: 'button', className: 'bt-soft', disabled: busy,
         onClick: () => { void run(() => app.updates.open()) } }, t('Open download page')) : null,
       updates === null ? h('p', { className: 'bt-product-operations-note' }, t('Updates come with the DS SuperAgent app.')) : null),
-    diagnostics?.backupsAvailable ? h(Card, { title: t('Backups') },
+    !readOnly && diagnostics?.backupsAvailable && app?.backups ? h(Card, { title: t('Backups') },
       h('p', { className: 'bt-product-operations-note' }, t('Business state and DSH Sessions are backed up separately. Restores refuse changed authority or unresolved external effects.')),
       h('div', { className: 'bt-product-operations-actions' },
-        h('button', { type: 'button', className: 'bt-soft', disabled: busy,
+        typeof app.backups.create === 'function' && h('button', { type: 'button', className: 'bt-soft', disabled: busy,
           onClick: () => { void run(() => app.backups.create()) } }, t('Create backup'))),
       confirm ? h('div', { className: 'bt-product-operations-actions', role: 'group', 'aria-label': t('Restore this backup') },
         h('p', null, t('Restore the business and Session snapshot from {time}? The Host will restart.', { time: new Date(confirm.createdAt).toLocaleString() })),
@@ -306,16 +322,13 @@ export function ProductOperationsSettings({ binding, call, onNavigate, section =
             records: number(backup.business.recordCount), sessions: number(backup.sessions.sessionCount ?? backup.sessions.fileCount),
             size: byteCount(backup.business.sizeBytes + backup.sessions.totalBytes),
           }))),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !backup.restorable,
+        typeof app.backups.restore === 'function' && h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || !backup.restorable,
           title: backup.restorable ? t('Restore this backup') : t('Unresolved external effects prevent restoring this backup.'),
           onClick: () => setConfirm(backup) }, t('Restore')))))
         : h(EmptyState, { title: t('No backups yet.') })) : null,
     h(Card, { title: t('Diagnostics') },
-      diagnostics?.events?.length ? h('details', null, h('summary', null, t('Recent operational events')),
-        h('ul', { className: 'bt-product-operations-list' }, diagnostics.events.map((event, index) => h('li', { key: index },
-          h('time', { dateTime: new Date(event.at).toISOString() }, new Date(event.at).toLocaleString()),
-          h('span', null, `${event.code}${event.version ? ` · ${event.version}` : ''}`))))) : null,
-      h('button', { type: 'button', className: 'bt-soft', onClick: () => { void downloadDiagnostics() } }, t('Download diagnostic summary')))) : null)
+      h('button', { type: 'button', className: 'bt-soft', onClick: downloadDiagnostics }, t('Download diagnostic summary')),
+      onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('feedback') }, t('Feedback')))) : null)
 }
 
 export const PRODUCT_OPERATIONS_CSS = `

@@ -134,7 +134,13 @@ test('the independent CLI starts the product Host, reads its health and observes
   assert.match(duplicate.error, /Watchdog lock exists/u)
 })
 
-test('Main work gets a semantic proposal; the trusted decision adds one direction only after approval', { timeout: 45000 }, async t => {
+test('Main work gets a semantic proposal; the trusted decision adds one direction only after approval', { timeout: 45000 },
+  t => checkMainSupervision(t, false))
+
+test('a second Main exposes its own proposal through Host history, the decision center and the original receipt', { timeout: 45000 },
+  t => checkMainSupervision(t, true))
+
+async function checkMainSupervision(t, second) {
   const directory = await mkdtemp(join(tmpdir(), 'r5-product-supervision-'))
   const workspace = join(directory, 'work')
   await Promise.all([mkdir(workspace), mkdir(join(directory, 'core'))])
@@ -162,15 +168,18 @@ test('Main work gets a semantic proposal; the trusted decision adds one directio
     router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   t.after(async () => { await host.close(); await native.fiber.dispose(); await rm(directory, { recursive: true, force: true }) })
   const call = (endpoint, payload = {}) => host.dispatch(endpoint, { instanceId: 'private', ...payload })
-  await call('send', { commandId: 'file-review', text: 'Review the file set.' })
+  const address = second ? { conversationId: (await call('main-conversation-create')).binding.conversationId } : {}
+  await call('send', { ...address, commandId: 'file-review', text: 'Review the file set.' })
   let card
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
-    card = (await call('history')).works[0]
-    if (card?.receipt?.status === 'accepted' && card.control?.assignment?.state === 'running') break
+    card = (await call('history', address)).works[0]
+    if (card?.receipt?.status === 'accepted' && card.control?.assignment?.state === 'running'
+      && card.progress?.reason === 'worker-background') break
     await sleep(50)
   }
   assert.equal(card?.receipt?.status, 'accepted')
+  assert.equal(card.progress?.reason, 'worker-background')
   const ticketId = card.receipt.ticketId
   let proposal
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -181,17 +190,26 @@ test('Main work gets a semantic proposal; the trusted decision adds one directio
   }
   assert.ok(proposal, 'the real product supervisor proposed a correction')
   assert.equal(proposal.status, 'proposed')
+  assert.equal(proposal.evidence.snapshot.intentReason, 'worker-background')
   assert.equal(proposal.evidence.snapshot.assignmentId, card.control.assignment.id)
   assert.equal((await call('supervision', { ticketId })).observation.last.proposalId, proposal.id)
-  const before = (await call('history')).works[0].control.ticketVersion
+  const focusId = 'supervision:' + proposal.id
+  if (second) {
+    const center = await call('decision-center', { focusId })
+    assert.equal(center.counts.supervision, 1)
+    assert.equal(center.items[0].work.conversationId, address.conversationId)
+    assert.equal(center.items[0].work.ticketId, ticketId)
+  }
+  const before = (await call('history', address)).works[0].control.ticketVersion
   const approved = await call('supervision-decide', { commandId: 'approve-review', proposalId: proposal.id,
     fingerprint: proposal.fingerprint, decision: 'approve' })
   assert.equal(approved.action.status, 'done')
   assert.equal(approved.action.kind, 'direction')
-  const after = (await call('history')).works[0].control.ticketVersion
+  const after = (await call('history', address)).works[0].control.ticketVersion
   assert.equal(after, before + 1)
   assert.equal((await call('supervision')).proposals.find(item => item.id === proposal.id).status, 'approved')
-})
+  if (second) assert.equal((await call('decision-center', { focusId })).resolved.status, 'approved')
+}
 
 test('a legacy partial inspection needs an explicit trusted restart', { timeout: 20000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'r5-supervision-legacy-'))

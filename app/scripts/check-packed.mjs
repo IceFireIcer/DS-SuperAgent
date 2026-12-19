@@ -406,7 +406,7 @@ async function checkCoexistence(cdp) {
   assert.equal(await evaluate(`typeof window.dsSuperagentApp?.dataLocation === 'function'
     && ['dsBotApp', 'dshDesktop', 'dshBot', 'dshBotQueue'].every(name => window[name] === undefined)`), true)
   await evaluate("document.querySelector('.bt-settings-close')?.click()")
-  await waitFor("!document.querySelector('.bt-superagent-settings[role=dialog]')", 'Settings to close')
+  await waitFor("!document.querySelector('.bt-superagent-settings')", 'Settings to close')
   console.log('check-packed: product Settings, desktop bridge and legacy renderer storage isolation passed')
 }
 
@@ -542,13 +542,15 @@ async function waitForLocalEnvironment(cdp) {
     const [directories, execution] = await Promise.all([call('directory-options', payload), call('execution-options', payload)]);
     const selected = directories?.default;
     const environment = execution?.environments?.find(item => item.id === selected?.environmentId);
+    const location = document.querySelector('.bt-main-composer[data-main-input-ready] button.bt-location');
     return {
       instanceId: binding.instanceId,
       selected: selected?.environmentId, environment: environment?.id,
       matchesFixture: selected?.root === ${JSON.stringify(realpathSync.native(join(work, 'workspace')))},
       eligible: environment?.eligible === true && environment.kind === 'local',
-      target: [...document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]')]
-        .find(button => /^(Execution target|执行目标)[:：]/u.test(button.getAttribute('aria-label') ?? ''))?.dataset.value,
+      target: location?.dataset.executionTarget,
+      displayedEnvironment: location?.dataset.environmentId,
+      visible: Boolean(location?.getClientRects().length),
       warning: document.querySelector('.bt-main-composer .bt-main-directory-warning')?.textContent.trim() ?? null,
     };
   })()`
@@ -557,7 +559,8 @@ async function waitForLocalEnvironment(cdp) {
   while (Date.now() < end) {
     const result = await cdp.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
     last = result.result?.value
-    if (last?.eligible && last.matchesFixture && last.target === 'local-only' && !last.warning) {
+    if (last?.eligible && last.matchesFixture && last.visible && last.target === 'local-only'
+      && last.displayedEnvironment === last.environment && !last.warning) {
       console.log(`check-packed: ${JSON.stringify({ executionEnvironment: 'authorized fixture ready', environmentId: last.environment })}`)
       return last.instanceId
     }
@@ -657,29 +660,31 @@ async function checkWorkControls(cdp) {
   if (visualDir) {
     mkdirSync(visualDir, { recursive: true })
     await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true })
-    await cdp.call('Emulation.setDeviceMetricsOverride', { width: 580, height: 780, deviceScaleFactor: 1, mobile: false })
+    await cdp.call('Emulation.setDeviceMetricsOverride', { width: 1000, height: 780, deviceScaleFactor: 1, mobile: false })
     await cdp.call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
     try {
       await wait(() => evaluate(`(() => {
-        const choice = [...document.querySelectorAll('.bt-q-opt:not(:disabled)')].find(button => button.textContent.trim() === 'Yes');
+        const choice = [...document.querySelectorAll('[data-main-question] .bt-question-option:enabled')].find(button => button.textContent.trim() === 'Yes');
+        choice?.closest('[data-main-question]')?.scrollIntoView({ block: 'center' });
         choice?.focus({ focusVisible: true });
-        const bounds = choice?.closest('.bt-q')?.getBoundingClientRect();
-        return bounds && document.activeElement === choice && bounds.x >= 0 && bounds.right <= innerWidth && bounds.y >= 0 && bounds.bottom <= innerHeight;
-      })()`), 'the focused question card inside the narrow window')
+        const bounds = choice?.closest('[data-main-question]')?.getBoundingClientRect();
+        return bounds && document.activeElement === choice && document.querySelector('#main-message:enabled') &&
+          bounds.x >= 0 && bounds.right <= innerWidth && bounds.y >= 0 && bounds.bottom <= innerHeight;
+      })()`), 'the focused question card at the minimum supported width')
       await cdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
       await cdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
-      assert.equal(await evaluate("document.activeElement.matches('.bt-q-opt:focus-visible') && document.activeElement.textContent.trim() === 'No'"), true)
+      assert.equal(await evaluate("document.activeElement.matches('.bt-question-option:focus-visible') && document.activeElement.textContent.trim() === 'No'"), true)
       const { data } = await cdp.call('Page.captureScreenshot', { format: 'png' })
-      writeFileSync(join(visualDir, '580-question-reduced-motion.png'), Buffer.from(data, 'base64'))
-      console.log('check-packed: the narrow question card fits and supports Tab with visible focus')
+      writeFileSync(join(visualDir, '1000-question-reduced-motion.png'), Buffer.from(data, 'base64'))
+      console.log('check-packed: the question card fits at 1000px and supports Tab with visible focus')
     } finally {
       await cdp.call('Emulation.setEmulatedMedia', { features: [] })
       await cdp.call('Emulation.clearDeviceMetricsOverride')
       await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: false })
     }
   }
-  await activate('.bt-q-dock .bt-q-opt, .bt-main-work-options button', '/^Yes$/u')
-  await activate('.bt-q-dock .bt-q-submit, .bt-main-work-answer button[type=submit]', '/^(Send answer|提交回答)$/u')
+  await activate('[data-main-question] .bt-question-option', '/^Yes$/u')
+  await activate('[data-main-question] .bt-question-send', '/^(Send answer|提交回答)$/u')
   const answered = await wait(async () => {
     const alpha = card(await read(), 'alpha')
     return alpha?.status === 'success' && alpha
@@ -696,7 +701,14 @@ async function checkWorkControls(cdp) {
   assert.equal(card(stoppedReply, 'beta').control.stop, undefined)
   console.log('check-packed: stopping the Main reply preserved the other Work')
   const betaId = card(stoppedReply, 'beta').control.ticketId
-  const betaButtons = `.bt-main-work[data-ticket-id="${betaId}"] .bt-main-work-controls button`
+  const betaItem = `.bt-brief-item[data-ticket-id="${betaId}"]`
+  await wait(() => evaluate(`(() => {
+    const item = document.querySelector(${JSON.stringify(betaItem)})
+    if (!item) return false
+    if (!item.open) item.querySelector('summary').click()
+    return item.open
+  })()`), 'the beta work item to expand')
+  const betaButtons = `${betaItem} .bt-main-work-controls button`
   await wait(() => click(betaButtons, '/^(Stop work|停止工作)$/u'), 'the beta work stop control')
   await wait(async () => {
     const beta = card(await read(), 'beta')
@@ -786,16 +798,16 @@ async function checkPreviewAcceptance(cdp, executable) {
     await evaluate(`document.querySelector('.bt-main-composer button[type="submit"]').click()`)
   }
   const clickOption = async label => {
-    const clicked = await waitFor(() => evaluate(`(() => {
-      const button = [...document.querySelectorAll('.bt-q-dock .bt-q-opt, .bt-main-work-options button')]
+    const questionId = await waitFor(() => evaluate(`(() => {
+      const button = [...document.querySelectorAll('[data-main-question] .bt-question-option')]
         .find(item => !item.disabled && item.textContent.trim() === ${JSON.stringify(label)});
       button?.click();
-      return Boolean(button);
+      return button?.closest('[data-main-question]')?.dataset.mainQuestion;
     })()`), `the ${label} answer choice`)
-    assert.equal(clicked, true)
     await waitFor(() => evaluate(`(() => {
-      const button = [...document.querySelectorAll('.bt-q-dock .bt-q-submit, .bt-main-work-answer button[type="submit"]')]
-        .find(item => !item.disabled);
+      const card = [...document.querySelectorAll('[data-main-question]')]
+        .find(item => item.dataset.mainQuestion === ${JSON.stringify(questionId)});
+      const button = card?.querySelector('.bt-question-send:enabled');
       button?.click();
       return Boolean(button);
     })()`), `the answer submission for ${label}`)
@@ -834,8 +846,7 @@ async function checkPreviewAcceptance(cdp, executable) {
       if (reply) return state
       surface = await evaluate(`({
         alert: [...document.querySelectorAll('[role="alert"]')].map(node => node.textContent.trim()).filter(Boolean),
-        target: [...document.querySelectorAll('.bt-main-directory button[aria-haspopup="menu"]')]
-          .map(node => ({ label: node.getAttribute('aria-label'), value: node.dataset.value })),
+        target: document.querySelector('.bt-main-composer .bt-location')?.dataset.executionTarget,
         composer: document.querySelector('.bt-main-composer')?.innerText ?? null,
       })`)
       await sleep(250)
@@ -866,14 +877,7 @@ async function checkPreviewAcceptance(cdp, executable) {
     expectedRevision: 0, environmentId: directory.id,
   })
   await evaluate('location.reload()')
-  await waitFor(async () => (await call('directory-options', { instanceId: mainOnly.binding.instanceId })).default?.root
-    === realpathSync.native(previewWorkspace),
-    'the selected preview project')
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.bt-main-composer[data-main-input-ready] #main-message'))`),
-    'Main after selecting the preview project')
-  await waitFor(() => evaluate(`[...document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]')]
-    .some(button => /^(Execution target|执行目标)[:：]/u.test(button.getAttribute('aria-label') ?? '')
-      && button.dataset.value === 'local-only')`), 'the local-only execution target after selecting the project')
+  assert.equal(await waitForLocalEnvironment(cdp), mainOnly.binding.instanceId)
   await send(previewParallel)
   const parallelWaiting = await (async () => {
     const deadline = Date.now() + integrationBudget(45_000)
@@ -892,8 +896,7 @@ async function checkPreviewAcceptance(cdp, executable) {
       works: state?.history.works?.map(work => ({ goal: work.brief?.goal, status: work.status,
         attention: work.control?.attention?.question, assignment: work.control?.assignment?.state, error: work.error })),
       surface: await evaluate(`({
-        target: [...document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]')]
-          .map(button => ({ label: button.getAttribute('aria-label'), value: button.dataset.value })),
+        target: document.querySelector('.bt-main-composer .bt-location')?.dataset.executionTarget,
         alerts: [...document.querySelectorAll('[role="alert"]')].map(node => node.textContent.trim()).filter(Boolean),
       })`),
       execution: await call('execution-options', { instanceId: mainOnly.binding.instanceId }).catch(error => error.message),
@@ -924,13 +927,20 @@ async function checkPreviewAcceptance(cdp, executable) {
     const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(node => node.getClientRects().length && !node.disabled);
     button?.click(); return Boolean(button);
   })()`), `the role switch ${selector}`)
-  const roleView = '.bt-role-conversation'
-  const readOnlyRole = role => `document.querySelector('${roleView} .bt-observation-role')?.textContent === '${role}' &&
-    !document.querySelector('${roleView} textarea, ${roleView} [contenteditable=true], ${roleView} .bt-work-stop, ${roleView} .bt-q-submit') &&
-    ![...document.querySelectorAll('#main-message, .bt-q-submit')].some(node => node.getClientRects().length)`
-  await clickRole('[data-role-target="router"]')
-  await waitFor(() => evaluate(`Boolean(${readOnlyRole('Router')} && document.querySelector('${roleView} [data-speaker="Router"]') &&
-    document.querySelector('[data-role-card="router"][aria-current=page]'))`), 'the read-only Router chat and its selected sidebar card')
+  const routerView = '.bt-router-observation'
+  const workerView = '.bt-worker'
+  const readOnlyRole = (view, role) => `document.querySelector('${view} .bt-observation-role')?.textContent === '${role}' &&
+    !document.querySelector('${view} :is(textarea, [contenteditable=true], .bt-work-stop, .bt-q-submit, .bt-question-send)') &&
+    ![...document.querySelectorAll('#main-message, .bt-q-submit, .bt-question-send')].some(node => node.getClientRects().length)`
+  await clickRole('[data-role-card="router"]')
+  const briefId = betaFirst.alpha.brief.id
+  assert.equal(briefId, betaFirst.beta.brief.id)
+  await clickRole(`${routerView} [data-router-brief="${briefId}"]`)
+  await waitFor(() => evaluate(`Boolean(${readOnlyRole(routerView, 'Router')} &&
+    document.querySelector('[data-role-card="router"][aria-current=page]') &&
+    document.querySelector('${routerView} [data-router-selected="${briefId}"] [data-router-item="${betaFirst.alpha.brief.workItemId}"]') &&
+    document.querySelector('${routerView} [data-router-selected="${briefId}"] [data-router-item="${betaFirst.beta.brief.workItemId}"]'))`),
+    'the read-only Router breakdown with both preview work items')
   const captureRole = async role => {
     if (!process.env.DESKTOP_PREVIEW_EVIDENCE_DIR) return
     const output = resolve(process.env.DESKTOP_PREVIEW_EVIDENCE_DIR)
@@ -939,14 +949,17 @@ async function checkPreviewAcceptance(cdp, executable) {
     writeFileSync(join(output, `preview-${role}-conversation.png`), Buffer.from(data, 'base64'))
   }
   await captureRole('router')
-  await clickRole(`[data-card-id="worker:${betaFirst.alpha.control.ticketId}"]`)
-  await waitFor(() => evaluate(`Boolean(${readOnlyRole('Worker')} && document.querySelector('${roleView}')?.innerText.includes(${JSON.stringify(previewAlphaQuestion)}) &&
-    document.querySelector('${roleView} [data-role-target="worker"][aria-current=page]'))`), 'the selected Worker question in its read-only chat')
-  const workerMessages = () => evaluate(`Array.from(document.querySelectorAll('${roleView} .bt-product-message'), row => row.textContent.trim())`)
-  assert.deepEqual(await workerMessages(), [previewAlphaGoal, previewAlphaQuestion], 'the waiting Worker shows only its assignment and question')
+  const workerCard = `[data-card-id="worker:${betaFirst.alpha.control.ticketId}"]`
+  await clickRole(workerCard)
+  await waitFor(() => evaluate(`Boolean(${readOnlyRole(workerView, 'Worker')} &&
+    document.querySelector('${workerCard}[aria-current=page]') &&
+    document.querySelector('${workerView} .bt-worker-progress')?.textContent === ${JSON.stringify(previewAlphaQuestion)})`),
+    'the selected Worker question in its read-only overview')
+  assert.equal(await evaluate(`document.querySelector('${workerView} .bt-worker-content h2').textContent`), previewAlphaGoal)
+  assert.equal(await evaluate(`document.querySelector('${workerView}').innerText.includes(${JSON.stringify(previewBetaGoal)})`), false)
   await captureRole('worker')
-  await clickRole(`${roleView} [data-role-target="main"]`)
-  await waitFor(() => evaluate(`!document.querySelector('${roleView}') && Boolean(document.querySelector('.bt-q-dock .bt-q-opt'))`), 'the original question back in Main')
+  await clickRole(`.bt-pages [data-page="main"]`)
+  await waitFor(() => evaluate(`!document.querySelector('${routerView}, ${workerView}') && Boolean(document.querySelector('[data-main-question] .bt-question-option') && document.querySelector('#main-message:enabled'))`), 'the original question back in Main')
   assert.equal(await evaluate(`document.body.innerText.includes('[Work update]')`), false, 'internal relay inputs stay out of Main chat')
   await clickOption('Approve A')
   const bothDelivered = await waitFor(async () => {
@@ -992,6 +1005,9 @@ async function checkPreviewAcceptance(cdp, executable) {
     const local = join(previewWorkspace, 'preview-after-refusal.txt')
     return path?.control?.attention?.question?.startsWith(previewPathRetryQuestion) && existsSync(local) ? { ...state, path } : undefined
   }, 'the refused write and unrelated local work')
+  assert.equal(pathDenied.path.control.ticketId, pathBefore.path.control.ticketId)
+  assert.notEqual(pathDenied.path.control.attention.id, pathBefore.path.control.attention.id)
+  assert.ok(pathDenied.path.control.attention.version > pathBefore.path.control.attention.version)
   assert.equal(readFileSync(previewExternalFile, 'utf8'), 'preview external note\n')
   assert.equal(readFileSync(join(previewWorkspace, 'preview-after-refusal.txt'), 'utf8'), 'unrelated preview work continued\n')
   await clickOption(previewPathApproval)
@@ -1097,11 +1113,11 @@ async function checkClassicRoundTrip(cdp) {
     const alpha = page.works.find(item => item.brief.goal === 'T55 alpha note')
     return alpha?.control?.attention?.question === t55Question && beta && { alpha, beta }
   }, 'the running Ticket')
-  await wait(() => evaluate(`Boolean([...document.querySelectorAll('.bt-q-opt')].find(option => {
+  await wait(() => evaluate(`Boolean([...document.querySelectorAll('[data-main-question] .bt-question-option')].find(option => {
     if (option.textContent.trim() !== 'Yes') return false;
     option.click(); return true;
   }))`), 'the approved answer choice')
-  await wait(() => evaluate(`Boolean([...document.querySelectorAll('.bt-q-submit:not(:disabled)')].find(button => {
+  await wait(() => evaluate(`Boolean([...document.querySelectorAll('[data-main-question] .bt-question-send:enabled')].find(button => {
     button.click(); return true;
   }))`), 'the question send button')
   await send('#main-message', t55SlowReply)
@@ -1109,13 +1125,15 @@ async function checkClassicRoundTrip(cdp) {
     const page = await history()
     return page.messages.find(message => message.text === t55SlowReply && message.status === 'running')
   }, 'the active Main reply')
-  const account = '.bt-product-side .bt-account[aria-haspopup=menu]'
+  const account = '[data-superagent-settings-trigger]'
   const activeMenu = '.bt-account-menu:not([data-leaving])'
-  await clickByKeyboard(account, 'the product account button')
+  await wait(() => evaluate(`Boolean(document.querySelector('${account}'))`), 'the product settings button')
+  await evaluate(`document.querySelector('${account}').focus()`)
+  await key('ArrowDown', 40)
   await wait(() => evaluate(`document.activeElement?.matches('${activeMenu} [role=menuitem]')`), 'keyboard focus in the product account menu')
   await key('Escape', 27)
-  await wait(() => evaluate(`document.activeElement?.matches('${account}') && !document.querySelector('${activeMenu}')`), 'Escape to restore Account focus')
-  await key('Enter', 13, '\r')
+  await wait(() => evaluate(`document.activeElement?.matches('${account}') && !document.querySelector('${activeMenu}')`), 'Escape to restore Settings focus')
+  await key('ArrowDown', 40)
   await wait(() => evaluate(`document.activeElement?.matches('${activeMenu} [role=menuitem]')`), 'the reopened product account menu')
   for (let index = 0; index < 7; index += 1) {
     if (await evaluate('/^(Classic Agent mode|经典 Agent 模式)$/u.test(document.activeElement?.textContent.trim())')) break
@@ -1177,7 +1195,7 @@ async function checkOperations(cdp, facts) {
     return result.result.value
   }
   const open = async (section, verify) => {
-    const selector = await openSettingsPart(evaluate, section, '.bt-product-operations')
+    const selector = await openSettingsPart(evaluate, section, '.bt-ps-content')
     const deadline = Date.now() + integrationBudget(15_000, 60_000)
     while (Date.now() < deadline) {
       const ready = await evaluate(`(() => {
@@ -1189,16 +1207,22 @@ async function checkOperations(cdp, facts) {
     }
     throw new Error(`Settings did not load the preserved data in the ${section} section.`)
   }
-  await open('status', `page => {
-    const events = page.querySelector('details');
-    if (events && !events.open) events.querySelector('summary')?.click();
-    return page.innerText.includes(${JSON.stringify(facts.version)}) && Boolean(events?.innerText.includes('HOST_READY'))
-      && /Download diagnostic summary|下载诊断摘要|下載診斷摘要/u.test(page.innerText);
+  await open('status', `page => page.innerText.includes(${JSON.stringify(facts.version)})
+    && [...page.querySelectorAll('button:enabled')].some(button =>
+      /^(Download diagnostic summary|下载诊断摘要|下載診斷摘要)$/u.test(button.innerText.trim()))`)
+  await open('feedback', `page => {
+    const preview = page.querySelector('details textarea[readonly]');
+    if (!preview?.value) return false;
+    const details = preview.closest('details');
+    if (!details.open) details.querySelector('summary')?.click();
+    if (!preview.getClientRects().length) return false;
+    const report = JSON.parse(preview.value);
+    return report.appVersion === ${JSON.stringify(facts.version)} && report.events?.some(event => event.code === 'HOST_READY');
   }`)
   await open('usage-overview', `page => [...page.querySelectorAll('.bt-ps-stat')].some(stat =>
     /^(Main|主角色)$/u.test(stat.querySelector('dt')?.textContent.trim())
       && stat.querySelector('dd')?.textContent.trim() === (${JSON.stringify(facts.mainTokens)}).toLocaleString())`)
-  console.log('check-packed: Windows Status and Usage show the preserved diagnostics and Main token count')
+  console.log('check-packed: Windows Status, Feedback and Usage show the installed version, diagnostics and Main token count')
 }
 
 async function checkColdUpgrade(before, env) {

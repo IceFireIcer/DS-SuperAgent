@@ -5,6 +5,7 @@ import { productAvatarImage } from './product-avatar.js'
 import { lookOf, BotMark } from './mark.js'
 import { t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
+import { ROLE_SETTINGS_CSS, RoleChangeReview, RoleComparisonTable, sameProfile, useRoleFacts } from './role-settings.js'
 
 const roles = ROLE_IDS.map(id => [id, roleName(id)])
 const legacyFields = ['name', 'model', 'effort', 'instructions', 'skills', 'color', 'avatar']
@@ -104,7 +105,7 @@ function DraftFields({ draft, onChange, onUploading, busy }) {
     field('Instructions', 'instructions', { maxLength: 16384 }),
     field('Skills', 'skills', { placeholder: t('Comma-separated skill names') }),
     h('div', { className: 'bt-set-row bt-product-preset-appearance' },
-      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Appearance')),
+      h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Preset appearance')),
         h('span', { className: 'bt-set-hint' }, t('The appearance stays with the preset, not role permissions.'))),
       h(BotMark, { look: appearanceOf(draft), size: 36, label: t('Preset appearance') }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy,
@@ -125,9 +126,26 @@ function DraftFields({ draft, onChange, onUploading, busy }) {
       }) }, t('Remove photo')) : null) : null)
 }
 
-/** Settings page content. The parent supplies its authorized productCall and current settings revision. */
-export function ProductPresetSettings({ binding, call, settingsRevision, roleSettings, onApplied, onReload }) {
+export function ProductPresetSettings(props) {
+  if (props.readOnly) return h(InlineNotice, null, t('Role presets require the local authorized product settings.'))
+  return h(PresetEditor, { ...props, key: props.binding.instanceId })
+}
+
+function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSettings, onApplied, onReload, rolesDirty }) {
   const instanceId = binding.instanceId
+  const [revoked, setRevoked] = useState(false)
+  const live = useRef(true)
+  const call = useCallback(async (endpoint, payload) => {
+    try { return await requestProduct(endpoint, payload) }
+    catch (failure) {
+      if (['CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED', 'CLIENT_REVOKED'].includes(failure?.code)) {
+        live.current = false
+        setRevoked(true)
+      }
+      throw failure
+    }
+  }, [requestProduct])
+  const facts = useRoleFacts(instanceId, call, settingsRevision, revoked)
   const [items, setItems] = useState(null)
   const [cursor, setCursor] = useState(null)
   const [listError, setListError] = useState('')
@@ -142,7 +160,10 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
   const [sourceBotId, setSourceBotId] = useState('')
   const [targetRole, setTargetRole] = useState('worker')
   const [applyRole, setApplyRole] = useState('worker')
-  const [revision, setRevision] = useState(settingsRevision)
+  const [review, setReview] = useState(null)
+  const [previous, setPrevious] = useState({})
+  const [confirmed, setConfirmed] = useState(null)
+  const [refreshError, setRefreshError] = useState(false)
   const [stale, setStale] = useState(false)
   const [busy, setBusy] = useState(null)
   const [error, setError] = useState('')
@@ -154,6 +175,11 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
   const request = useRef(0)
   const submitting = useRef(false)
   const uploading = useRef(false)
+  const trigger = useRef(null)
+  const revision = roleSettings?.revision ?? settingsRevision
+  const awaitingRefresh = confirmed !== null && revision < confirmed
+  const blocked = stale || awaitingRefresh || refreshError || Boolean(rolesDirty) || !Number.isSafeInteger(revision)
+    || revision < 1 || !roleSettings?.roles || revision !== settingsRevision
 
   const refresh = useCallback(async (after, append = false) => {
     const own = ++request.current
@@ -166,13 +192,11 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
     } catch (failure) { if (own === request.current) setListError(failure.message) }
   }, [call, instanceId])
   useEffect(() => {
-    setItems(null); setMode(null); setPreview(null); setReplacement(null); setReviewCopy(null); setNotice(''); setError('')
-    setActivity(null); setActivityError('')
-    commands.current = {}
+    live.current = true
     void refresh()
-    return () => { request.current++ }
+    return () => { live.current = false; request.current++ }
   }, [refresh])
-  useEffect(() => { setRevision(settingsRevision); setStale(false) }, [settingsRevision])
+  useEffect(() => { setStale(false); setRefreshError(false) }, [revision])
 
   const commandId = (kind, payload) => {
     const fingerprint = JSON.stringify(payload)
@@ -180,27 +204,28 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
     return commands.current[kind].id
   }
   const submit = async (kind, endpoint, payload, receive) => {
-    if (submitting.current || uploading.current) return
+    if (!live.current || submitting.current || uploading.current) return
     submitting.current = true
     setBusy(kind); setError(''); setNotice('')
     const id = commandId(kind, payload)
     try {
       const result = await call(endpoint, { instanceId, commandId: id, ...payload })
-      await receive(result)
+      if (!live.current) return
+      await receive(result, id)
       delete commands.current[kind]
     } catch (failure) {
+      if (!live.current) return
       if (kind === 'apply' && (failure?.code === 'COMMIT_UNKNOWN' || failure?.code === 'CLIENT_JOURNAL_UNAVAILABLE')) {
         try {
           const recorded = await call('preset-application-read', { instanceId, commandId: id })
-          if (recorded?.presetId === payload.presetId && recorded.targetRole === payload.targetRole
-            && recorded.revision > payload.expectedRevision) {
-            await receive(recorded)
+          if (live.current && recorded) {
+            await receive(recorded, id)
             delete commands.current[kind]
             return
           }
         } catch { /* The original command ID remains available for retry. */ }
       }
-      if (kind === 'apply' && failure?.code === 'CONFIG_REVISION_CONFLICT') setStale(true)
+      if ((kind === 'apply' || kind === 'restore') && failure?.code === 'CONFIG_REVISION_CONFLICT') setStale(true)
       setError(failure?.message ?? t('The preset operation failed.'))
     } finally { submitting.current = false; setBusy(null) }
   }
@@ -222,10 +247,10 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
   }
 
   const reloadSettings = async () => {
-    if (!onReload || submitting.current) return
+    if (!onReload || submitting.current || rolesDirty || !live.current) return
     submitting.current = true
     setBusy('reload'); setError('')
-    try { await onReload() }
+    try { await onReload(); setRefreshError(false) }
     catch (failure) { setError(failure?.message ?? t('Could not refresh role settings.')) }
     finally { submitting.current = false; setBusy(null) }
   }
@@ -282,44 +307,85 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
       await refresh()
     })
   }
-  const apply = presetId => {
-    if (!Number.isSafeInteger(revision) || stale) return
-    const expectedRevision = revision
-    void submit('apply', 'preset-apply', { presetId, targetRole: applyRole, expectedRevision }, result => {
-      if (!Number.isSafeInteger(result?.revision) || result.revision <= expectedRevision) {
+  const startReview = (button, next) => {
+    trigger.current = button
+    setError(''); setNotice('')
+    setReview({ ...next, revision })
+  }
+  const cancelReview = () => {
+    setReview(null)
+    trigger.current?.focus()
+  }
+  const beforeApplication = item => {
+    const role = item.targetRole
+    const saved = previous[role]
+    if (saved?.revision === item.revision - 1) return saved
+    const entry = roleSettings?.history?.find(version => version.revision === item.revision - 1)
+    if (entry?.roles?.[role]) return { profile: entry.roles[role], revision: entry.revision }
+  }
+  const restoreButton = (role, saved) => h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+    disabled: Boolean(busy) || blocked || Boolean(mode) || sameProfile(saved.profile, roleSettings?.roles?.[role]),
+    onClick: event => {
+      setApplyRole(role)
+      startReview(event.currentTarget, { role, profile: saved.profile, restore: true, source: saved.revision })
+    } }, t('Review {role} from v{revision}', { role: roleName(role), revision: saved.revision }))
+  const confirm = () => {
+    if (blocked || !review || review.revision !== revision || review.role !== applyRole) return
+    const { role, entry, restore, profile } = review
+    const next = { ...roleSettings.roles, [role]: profile }
+    const payload = restore ? { roles: next, expectedRevision: revision }
+      : { presetId: entry.id, targetRole: role, expectedRevision: revision }
+    void submit(restore ? 'restore' : 'apply', restore ? 'settings-save' : 'preset-apply', payload, async (result, id) => {
+      const matches = restore ? ROLE_IDS.every(key => sameProfile(next[key], result?.roles?.[key]))
+        : result?.instanceId === instanceId && result.commandId === id && result.presetId === entry.id
+          && result.targetRole === role && result.presetRevision === entry.revision
+      if (!matches || result?.revision !== revision + 1) {
         throw new Error(t('The role configuration revision was not confirmed.'))
       }
-      setRevision(result.revision)
+      setConfirmed(result.revision)
+      setReview(null)
+      setActivity(null)
+      if (!restore && roleSettings.roles[role]) setPrevious(current => ({ ...current,
+        [role]: { revision, profile: roleSettings.roles[role] } }))
       setNotice(t('Configuration v{revision} is active for new turns.', { revision: result.revision }))
-      if (onApplied) void Promise.resolve().then(() => onApplied(result)).catch(failure => {
+      try { await onApplied?.(result) }
+      catch (failure) {
+        setRefreshError(true)
         setError(failure?.message ?? t('Could not refresh role settings.'))
-      })
+      }
     })
   }
 
+  if (revoked) return h(InlineNotice, { tone: 'danger' }, t('Role presets require the local authorized product settings.'))
   return h('section', { className: 'bt-ps-content bt-product-presets', 'aria-label': t('Role presets') },
+    roleSettings?.roles ? h(RoleComparisonTable, { snapshot: roleSettings, facts }) : null,
     h(Card, { title: t('Role presets') },
       h('div', { className: 'bt-set-row bt-product-preset-actions' },
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode || review),
           onClick: () => { setDraft(emptyDraft()); setMode('new'); setError(''); setNotice('') } }, t('New preset')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode || review),
           onClick: () => { setMode('import'); setError(''); setNotice('') } }, t('Review old configuration'))),
       listError ? h(InlineNotice, { tone: 'danger', action:
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void refresh() } }, t('Retry')) }, listError) : null,
       items === null && !listError ? h('p', { className: 'bt-set-row bt-main-status', role: 'status' }, t('Loading…')) : null,
-      items?.length === 0 ? h(EmptyState, { title: t('No role presets yet.') }) : null,
+      items?.length === 0 ? h(EmptyState, { title: t('No role presets yet.'),
+        detail: t('Save a name, model, instructions, skills and appearance for one role at a time.') }) : null,
       items?.length ? h('div', { className: 'bt-set-row bt-product-preset-target' },
         h('label', null, t('Apply to'), h('select', { className: 'bt-select', 'aria-label': t('Apply to'), value: applyRole,
-          disabled: Boolean(busy), onChange: event => setApplyRole(event.target.value) },
+          disabled: Boolean(busy), onChange: event => { setApplyRole(event.target.value); setReview(null) } },
         roles.map(([id, name]) => h('option', { key: id, value: id }, name)))),
-        !Number.isSafeInteger(revision) ? h('span', { className: 'bt-set-hint' }, t('Open role settings to load its current revision.')) : null) : null,
+        !Number.isSafeInteger(revision) ? h('span', { className: 'bt-set-hint' }, t('Open role settings to load its current revision.')) : null,
+        previous[applyRole] ? restoreButton(applyRole, previous[applyRole]) : null) : null,
       items?.map(entry => h('div', { key: entry.id, className: 'bt-set-row bt-product-preset-item' },
         h(BotMark, { look: appearanceOf(entry.preset), size: 36, label: entry.preset.name }),
         h('span', { className: 'bt-set-copy' }, h('strong', null, entry.preset.name),
           h('span', { className: 'bt-set-hint' }, `${entry.preset.model.provider}/${entry.preset.model.model} · ${t('Preset')} v${entry.revision}`),
           entry.origin ? h('span', { className: 'bt-set-hint' }, `${t('From')} ${entry.origin.source.identity} / ${entry.origin.source.botId} → ${roleName(entry.origin.targetRole)}`) : null),
         entry.status === 'active' ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
-          disabled: Boolean(busy) || Boolean(listError) || stale || !Number.isSafeInteger(revision), onClick: () => apply(entry.id) }, t('Apply preset'))
+          disabled: Boolean(busy) || Boolean(listError) || Boolean(mode) || blocked,
+          'aria-label': t('Preview {preset} for {role}', { preset: entry.preset.name, role: roleName(applyRole) }),
+          onClick: event => startReview(event.currentTarget, { role: applyRole, entry, profile: entry.preset,
+            source: `${entry.preset.name} v${entry.revision}` }) }, t('Preview changes'))
           : h(StatusChip, null, t('Deleted')))),
       cursor ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy),
         onClick: () => { void refresh(cursor, true) } }, t('Load more')) : null,
@@ -329,17 +395,28 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
     activity ? h(Card, { title: t('Preset activity') },
       activity.imports.map(item => h('p', { key: item.id, className: 'bt-set-row bt-set-hint' },
         `${item.source.identity} / ${item.source.botId} → ${roleName(item.targetRole)}: ${t(item.status)}${item.reason ? ` (${t(item.reason)})` : ''}`)),
-      activity.applications.map(item => h('p', { key: `${item.sourceInstanceId}:${item.actorId}:${item.commandId}`, className: 'bt-set-row bt-set-hint' },
-        `${item.presetId} v${item.presetRevision} → ${roleName(item.targetRole)}: ${t('Configuration')} v${item.revision}`)),
+      activity.applications.map(item => {
+        const saved = beforeApplication(item)
+        return h('div', { key: `${item.sourceInstanceId}:${item.actorId}:${item.commandId}`, className: 'bt-set-row bt-product-preset-actions' },
+          h('span', { className: 'bt-set-hint' }, `${item.presetId} v${item.presetRevision} → ${roleName(item.targetRole)}: ${t('Configuration')} v${item.revision}`),
+          saved ? restoreButton(item.targetRole, saved) : h('span', { className: 'bt-set-hint' }, t('Previous profile unavailable')))
+      }),
       !activity.imports.length && !activity.applications.length ? h(EmptyState, { title: t('No preset activity yet.') }) : null,
       activity.importsCursor || activity.applicationsCursor ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
         disabled: activityBusy, onClick: () => { void loadActivity(activity) } }, t('Load more')) : null) : null,
-    stale ? h('div', { className: 'bt-set-row' },
-      h('p', { role: 'alert', className: 'bt-main-error' }, t('Role settings changed. Reload settings before applying a preset.')),
-      onReload ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy),
+    rolesDirty ? h(InlineNotice, null, t('Save or discard your role edits before changing a role here.')) : null,
+    stale || refreshError || awaitingRefresh && !busy ? h('div', { className: 'bt-set-row' },
+      h('p', { role: 'alert', className: 'bt-main-error' }, t(stale ? 'Role settings changed. Reload settings before applying a preset.'
+        : 'Configuration saved. Could not refresh model settings.')),
+      onReload ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy || rolesDirty),
         onClick: () => { void reloadSettings() } }, t('Reload settings')) : null) : null,
     error ? h(InlineNotice, { tone: 'danger' }, error) : null,
     notice ? h('p', { role: 'status', className: 'bt-main-status' }, notice) : null,
+    review && review.revision !== revision ? h(InlineNotice, { action: h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+      onClick: () => setReview(current => ({ ...current, revision })) }, t('Review latest version')) },
+    t('The configuration changed elsewhere. Your edits are still here.')) : null,
+    review ? h(RoleChangeReview, { snapshot: roleSettings, review, facts, blocked: blocked || review.revision !== revision,
+      busy: Boolean(busy), onCancel: cancelReview, onConfirm: confirm }) : null,
     mode === 'import' && !preview ? h('form', { className: 'bt-product-preset-form', onSubmit: prepare },
       h(Card, { title: t('Review old configuration') },
         h(Row, { label: t('Copy identity'), hint: t('A name for the explicit copy you provide.') },
@@ -392,9 +469,11 @@ export function ProductPresetSettings({ binding, call, settingsRevision, roleSet
 }
 
 export const PRODUCT_PRESET_CSS = `
+${ROLE_SETTINGS_CSS}
 .bt-product-presets .bt-set-row{min-width:0;overflow-wrap:anywhere}
 .bt-product-preset-actions,.bt-product-preset-target,.bt-product-preset-appearance{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
-.bt-product-preset-target label{display:flex;align-items:center;gap:8px}
+.bt-product-preset-target label{display:flex;align-items:center;gap:8px;white-space:nowrap;max-width:100%}
+.bt-product-preset-target label>.bt-select{width:auto;min-width:0}
 .bt-product-preset-item .bt-set-copy{min-width:0}
 .bt-product-preset-form{display:flex;flex-direction:column;gap:12px}
 .bt-product-preset-form .bt-bs-input,.bt-product-preset-form .bt-select{min-width:0;max-width:100%}
@@ -403,6 +482,6 @@ export const PRODUCT_PRESET_CSS = `
 .bt-product-preset-picker{display:flex;flex-direction:column;gap:12px;margin:0;padding:12px;border:0;border-top:.5px solid var(--bt-line);min-width:0}
 .bt-product-preset-picker .bt-color{width:28px;height:28px}
 .bt-product-presets button:focus-visible,.bt-product-presets input:focus-visible,.bt-product-presets select:focus-visible,
-.bt-product-presets textarea:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-@media(max-width:640px){.bt-product-preset-item{flex-wrap:wrap}.bt-product-preset-item>button{margin-left:48px}}
+.bt-product-presets textarea:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-product-preset-item{flex-wrap:wrap}
 `

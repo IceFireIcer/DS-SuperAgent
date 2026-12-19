@@ -8,12 +8,20 @@ import type { Deliveries } from './deliveries.js'
 import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
 
-export interface Attention {
+export interface QuestionContext {
+  reason?: string
+  impact?: string
+  evidence?: string
+}
+
+export interface Attention extends QuestionContext {
   id: string
   instanceId: string
   ticketId: string
   assignmentId: string
   sessionId: string
+  directionVersion?: number
+  freeText?: boolean
   question: string
   options: string[]
   destination: { sourceInstanceId: string; actorId: string; eventId: string; threadId?: string }
@@ -52,23 +60,31 @@ export class Attentions {
     private readonly now: () => number = Date.now,
   ) {}
 
-  ask(tx: AsyncTx, request: { ticketId: string; assignmentId: string; sessionId: string; question: string; options: string[];
-    input?: WorkInput; pathGrants?: PathGrant[] }) {
+  ask(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; question: string; options: string[];
+    input?: WorkInput; pathGrants?: PathGrant[]; freeText?: boolean }) {
     const pathGrants = normalizePathGrants(request.pathGrants)
     return this.create(tx, { ...request, ...(pathGrants ? { pathGrants } : {}),
       options: pathGrants ? [...request.options, attentionPathApproval] : request.options,
       ...(pathGrants ? { pathGrantApproval: attentionPathApproval } : {}) })
   }
 
-  askView(tx: AsyncTx, request: { ticketId: string; assignmentId: string; sessionId: string; title: string; view: ProductViewCard; input?: WorkInput }) {
+  askView(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; title: string; view: ProductViewCard; input?: WorkInput }) {
     return this.create(tx, { ...request, question: request.title ? `View: ${request.title}` : 'View card', options: [], view: request.view })
   }
 
-  private async create(tx: AsyncTx, request: { ticketId: string; assignmentId: string; sessionId: string; question: string;
-    options: string[]; input?: WorkInput; view?: ProductViewCard; pathGrants?: PathGrant[]; pathGrantApproval?: string }) {
+  private async create(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; question: string;
+    options: string[]; input?: WorkInput; view?: ProductViewCard; pathGrants?: PathGrant[]; pathGrantApproval?: string; freeText?: boolean }) {
     identifier(request.ticketId, 'ticketId'); identifier(request.assignmentId, 'assignmentId'); identifier(request.sessionId, 'sessionId')
     if (!request.question.trim() || Buffer.byteLength(request.question) > 4096) throw new CoreError('INVALID_INPUT', 'A human question needs bounded nonempty text.')
     if (!Array.isArray(request.options) || request.options.length > 10 || request.options.some(option => !option.trim() || Buffer.byteLength(option) > 512)) throw new CoreError('INVALID_ATTENTION', 'Attention options must contain at most ten bounded labels.')
+    if (request.freeText === false && !request.options.length) throw new CoreError('INVALID_ATTENTION', 'A choice is required when text is disabled.')
+    const context: QuestionContext = {}
+    for (const key of ['reason', 'impact', 'evidence'] as const) {
+      const value = request[key]?.trim()
+      if (!value) continue
+      if (Buffer.byteLength(value) > 2048) throw new CoreError('INVALID_ATTENTION', 'Question details must fit in 2 KiB each.')
+      context[key] = value
+    }
     const ticket = await tx.get<Work['ticket']>('ticket', request.ticketId)
     const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
     const intent = await tx.get<Work['intent']>('intent', request.ticketId)
@@ -84,14 +100,16 @@ export class Attentions {
       : { sourceInstanceId: originalEvent?.source.sourceInstanceId ?? defaultTarget.source.sourceInstanceId, actorId: originalEvent?.authorId ?? defaultTarget.source.actorId,
         eventId: originalEvent?.objectId ?? defaultTarget.eventId, ...(defaultTarget.threadId ? { threadId: defaultTarget.threadId } : {}) }
     const id = `${historyPrefix(request.ticketId)}:${randomUUID()}`
-    const sequenceKey = JSON.stringify(['attention-meta', request.ticketId])
-    const sequence = (await tx.get<number>('attention-meta', sequenceKey) ?? 0) + 1
-    if (!Number.isSafeInteger(sequence)) throw new CoreError('ATTENTION_BUDGET', 'The Ticket Attention sequence is exhausted.')
-    if (!await tx.replace('attention-meta', sequenceKey, sequence)) await tx.insert('attention-meta', sequenceKey, sequence)
+    const directionVersion = ticket.directionVersion ?? 1
+    const options = [...new Set(request.options.map(option => option.trim()).filter(Boolean))]
     if (previousHead) {
       const previous = await tx.get<Attention>('attention', previousHead.attentionId)
-      const options = [...new Set(request.options.map(option => option.trim()).filter(Boolean))]
       if (previous?.status === 'waiting' && previous.question.trim() === request.question.trim()
+        && previous.assignmentId === request.assignmentId && previous.sessionId === request.sessionId
+        && previous.directionVersion === directionVersion && (previous.freeText ?? true) === (request.freeText ?? true)
+        && previous.reason === context.reason && previous.impact === context.impact && previous.evidence === context.evidence
+        && previous.destination.actorId === destination.actorId && previous.destination.eventId === destination.eventId
+        && previous.destination.sourceInstanceId === destination.sourceInstanceId && previous.destination.threadId === destination.threadId
         && previous.options.length === options.length && previous.options.every((option, index) => option === options[index])
         && JSON.stringify(previous.view ?? null) === JSON.stringify(request.view ?? null)
         && JSON.stringify(previous.requestedPathGrants ?? null) === JSON.stringify(request.pathGrants ?? null)
@@ -100,8 +118,12 @@ export class Attentions {
       }
       if (previous?.status === 'waiting') await tx.replace('attention', previous.id, { ...previous, status: 'superseded', supersededAt: this.now(), supersededBy: id })
     }
+    const sequenceKey = JSON.stringify(['attention-meta', request.ticketId])
+    const sequence = (await tx.get<number>('attention-meta', sequenceKey) ?? 0) + 1
+    if (!Number.isSafeInteger(sequence)) throw new CoreError('ATTENTION_BUDGET', 'The Ticket Attention sequence is exhausted.')
+    if (!await tx.replace('attention-meta', sequenceKey, sequence)) await tx.insert('attention-meta', sequenceKey, sequence)
     const attention: Attention = { id, instanceId: this.instanceId, ticketId: request.ticketId, assignmentId: request.assignmentId, sessionId: request.sessionId,
-      question: request.question, options: [...new Set(request.options.map(option => option.trim()).filter(Boolean))], destination,
+      question: request.question, options, destination, directionVersion, ...context, ...(request.freeText === false ? { freeText: false } : {}),
       ...(inputEvent || originalEvent ? { questionSourceEventId: inputEvent?.id ?? originalEvent!.id } : {}), status: 'waiting', sequence, createdAt: this.now() }
     if (request.view) attention.view = structuredClone(request.view)
     if (request.pathGrants?.length) attention.requestedPathGrants = structuredClone(request.pathGrants)
@@ -128,17 +150,21 @@ export class Attentions {
     if (!attention || !head || !ticket) throw new CoreError('NOT_FOUND', 'The Attention does not exist.')
     const waitingCurrent = ticket.constraint?.kind === 'waiting-human' && ticket.constraint.attentionId === attention.id
     if (ticket.constraint?.kind === 'stopped') throw new CoreError('TICKET_STOPPED', 'A stopped work item cannot receive an Attention answer.')
-    if (attention.ticketId !== request.ticketId || head.attentionId !== attention.id || !waitingCurrent) {
+    if (attention.ticketId !== request.ticketId || head.attentionId !== attention.id || !waitingCurrent
+      || attention.directionVersion !== undefined && attention.directionVersion !== (ticket.directionVersion ?? 1)) {
       throw new CoreError('ATTENTION_STALE', 'This question is no longer the current waiting-human constraint.')
     }
     const assignment = request.expectedGeneration === undefined ? undefined
-      : await tx.get<{ id: string; generation: string }>('assignment', request.ticketId)
+      : await tx.get<{ id: string; generation: string; sessionId: string }>('assignment', request.ticketId)
     if (request.expectedGeneration !== undefined && (!assignment || assignment.generation !== request.expectedGeneration
-      || attention.assignmentId !== assignment.id)
+      || attention.assignmentId !== assignment.id || attention.sessionId !== assignment.sessionId)
       || request.expectedVersion !== undefined && attention.sequence !== request.expectedVersion) {
       throw new CoreError('ATTENTION_STALE', 'This question version no longer matches the work card.')
     }
     if (attention.status !== 'waiting') throw new CoreError('ATTENTION_STALE', 'This question has already been answered or superseded.')
+    if (attention.freeText === false && !attention.options.includes(request.text)) {
+      throw new CoreError('INVALID_INPUT', 'Choose one of the listed answers.')
+    }
     const answerEventId = request.sourceEventId ?? JSON.stringify(['attention-answer', attention.id, request.commandId])
     const input = await this.inputs.attachSyntheticInput(tx, { ticketId: request.ticketId, sourceEventId: answerEventId,
       threadId: attention.destination.threadId ?? '__attention__', text: request.text, authorId: request.actorId,

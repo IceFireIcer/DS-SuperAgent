@@ -278,6 +278,11 @@ test('one broken interrupted record does not stop the other recoveries', { timeo
   const orphan = await runtime.storage.transaction('private', transaction => transaction.get('handoff-state',
     JSON.stringify(['handoff-state', 'missing-ticket'])))
   assert.equal(orphan.state, 'blocked')
+  assert.equal(orphan.command, undefined)
+  const replay = await runtime.engine.requestHandoff({ commandId: 't41-mixed', ticketId: record.ticketId,
+    targetEnvironmentId: 'target', reason: record.reason })
+  assert.equal(replay.id, record.id)
+  assert.equal(replay.state, 'completed')
   assert.equal(orphan.blockers.some(blocker => blocker.code === 'handoff-recovery-failed'), true)
   assert.equal(orphan.blockers.find(blocker => blocker.code === 'handoff-recovery-failed')?.nextOwner, 'host')
   await closeRuntime(runtime)

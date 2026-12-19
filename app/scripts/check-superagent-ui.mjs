@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright'
+import { openSettingsPart } from './packed-settings.mjs'
 import { desktopEntryUrl } from '../src/profile.mjs'
 
 async function checkRoleDraft(page, ctx, instanceId) {
-  const launcher = page.locator('.bt-native-main-actions .bt-main-settings')
+  const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *)')
   const settings = page.locator('.bt-superagent-settings')
   await launcher.press('Enter')
-  await settings.getByRole('button', { name: /^(Roles|角色)$/u }).press('Enter')
+  await settings.locator('button[data-group=roles]').press('Enter')
   const main = settings.getByRole('textbox', { name: /^(Main instructions|Main 指令)$/u })
   const worker = settings.getByRole('textbox', { name: /^(Worker instructions|Worker 指令)$/u })
   const edited = 'Keep the local Main edit.'
@@ -15,24 +16,26 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await main.press('Escape')
   const confirmation = page.getByRole('alertdialog')
   const keep = confirmation.getByRole('button', { name: /^(Keep editing|继续编辑)$/u })
-  const discard = confirmation.getByRole('button', { name: /^(Discard changes|放弃更改)$/u })
+  const saveAndContinue = confirmation.getByRole('button', { name: /^(Save and continue|保存并继续)$/u })
   await keep.waitFor()
   assert.ok(await keep.evaluate(element => document.activeElement === element))
   await page.keyboard.press('Shift+Tab')
-  assert.ok(await discard.evaluate(element => document.activeElement === element))
+  assert.ok(await saveAndContinue.evaluate(element => document.activeElement === element))
   await page.keyboard.press('Tab')
   assert.ok(await keep.evaluate(element => document.activeElement === element))
   await page.keyboard.press('Escape')
   await confirmation.waitFor({ state: 'hidden' })
   assert.ok(await main.evaluate(element => document.activeElement === element))
-  const search = settings.getByRole('searchbox', { name: /^(Search settings|搜索设置)$/u })
+  await settings.locator('.bt-set-search').press('Enter')
+  const search = settings.getByRole('combobox', { name: /^(Search settings|搜索设置)$/u })
   await search.fill('backup')
-  const status = settings.getByRole('button', { name: /^(Usage › Status|用量 › 状态)$/u })
-  await status.press('Enter')
+  await settings.getByRole('option', { name: /^(Advanced and about › Status|高级与关于 › 状态)$/u, selected: true }).waitFor()
+  await search.press('Enter')
   await keep.press('Enter')
-  assert.ok(await status.evaluate(element => document.activeElement === element))
+  await confirmation.waitFor({ state: 'hidden' })
+  assert.ok(await search.evaluate(element => document.activeElement === element))
   assert.equal(await main.inputValue(), edited)
-  await search.clear()
+  await search.press('Escape')
 
   const call = (endpoint, payload = {}) => ctx.superagentProduct.dispatch(endpoint, { instanceId, ...payload })
   const original = await call('settings', { limit: 1 })
@@ -41,7 +44,7 @@ async function checkRoleDraft(page, ctx, instanceId) {
     roles: { ...original.roles, worker: { ...original.roles.worker, instructions: externalInstructions } } })
   const save = settings.getByRole('button', { name: /^(Save configuration|保存配置)$/u })
   await save.press('Enter')
-  const rebase = settings.getByRole('button', { name: /^(Rebase my edits|重接我的修改)$/u })
+  const rebase = settings.getByRole('button', { name: /^(Merge my edits|合并我的修改)$/u })
   await rebase.waitFor({ timeout: 8000 })
   assert.equal(await main.inputValue(), edited)
   assert.equal((await call('settings', { limit: 1 })).revision, external.revision)
@@ -63,42 +66,46 @@ async function checkRoleDraft(page, ctx, instanceId) {
   assert.deepEqual(persisted.roles, receipt.value.roles)
   assert.equal(persisted.roles.main.instructions, edited)
   assert.equal(persisted.roles.worker.instructions, externalInstructions)
-  await settings.getByRole('button', { name: /^(Close settings|关闭设置)$/u }).press('Enter')
+  await settings.getByRole('button', { name: /^(Back to workbench|返回工作台)$/u }).press('Enter')
   await settings.waitFor({ state: 'hidden' })
 }
 
 export async function checkSettingsSearch(page, resize) {
   const settings = page.locator('.bt-superagent-settings')
-  const launcher = page.locator('.bt-native-main-actions .bt-main-settings')
+  const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *)')
   const chooser = settings.getByRole('button', { name: /^(Choose a page|选择设置页面)$/u })
-  const search = settings.getByRole('searchbox', { name: /^(Search settings|搜索设置)$/u })
+  const search = settings.getByRole('combobox', { name: /^(Search settings|搜索设置)$/u })
   const clear = settings.getByRole('button', { name: /^(Clear search|清除搜索)$/u })
-  const status = settings.getByRole('tab', { name: /^(Status|状态)$/u, selected: true })
-  const result = settings.getByRole('button', { name: /^(Usage › Status|用量 › 状态)$/u })
-  for (const [width, height, compact, zoom] of [[1120, 760, false, 1], [721, 600, false, 1], [719, 600, true, 1],
-    [508, 480, true, 1], [508, 480, true, 1.5]]) {
+  const status = settings.locator('section[data-part=status]:focus')
+  const result = settings.getByRole('option', { name: /^(Advanced and about › Status|高级与关于 › 状态)$/u, selected: true })
+  for (const [width, height, zoom] of [[1120, 760, 1], [1000, 760, 1], [1320, 860, 1.25],
+    [1600, 1000, 1.5], [2100, 1400, 2]]) {
     await resize(width, height, zoom)
+    await page.waitForFunction(() => {
+      const button = document.querySelector('[data-superagent-settings-trigger]')
+      const leading = document.querySelector('[data-slot="shell.leading"] button')
+      return button?.getClientRects().length && !button.closest('[inert]') && button.getBoundingClientRect().left >= 0
+        || leading?.getClientRects().length && (!button || button.closest('[inert]'))
+    })
+    if (!await launcher.isVisible()) await page.locator('[data-slot="shell.leading"] button').first().click()
     await launcher.press('Enter')
     await settings.waitFor()
-    assert.equal(await chooser.isVisible(), compact)
-    if (compact) {
-      assert.ok(await chooser.evaluate(element => document.activeElement === element))
-      await chooser.press('Enter')
-      assert.ok(await search.evaluate(element => document.activeElement === element))
-    }
+    assert.equal(await chooser.isVisible(), false)
+    await settings.locator('.bt-set-search').press('Enter')
+    assert.ok(await search.evaluate(element => document.activeElement === element))
     await search.fill('no-such-destination')
     await settings.getByText(/^(No matching settings|没有匹配的设置)$/u).waitFor()
     await clear.press('Enter')
-    assert.equal(await settings.locator('.bt-settings-group').count(), 5)
-    await search.fill(width === 508 ? '备份' : 'backup')
+    assert.equal(await search.inputValue(), '')
+    await search.fill(zoom === 1 ? 'backup' : '备份')
     await result.waitFor()
+    assert.equal(await search.getAttribute('aria-activedescendant'), await result.getAttribute('id'))
     await search.press('Tab')
     assert.ok(await clear.evaluate(element => document.activeElement === element))
-    await page.keyboard.press('Tab')
-    assert.ok(await result.evaluate(element => document.activeElement === element))
-    await page.keyboard.press('Enter')
+    await page.keyboard.press('Shift+Tab')
+    assert.ok(await search.evaluate(element => document.activeElement === element))
+    await search.press('Enter')
     await status.waitFor()
-    if (compact) assert.ok(await chooser.evaluate(element => document.activeElement === element && element.getAttribute('aria-expanded') === 'false'))
     const layout = await settings.evaluate(dialog => {
       const bounds = dialog.getBoundingClientRect()
       const body = dialog.querySelector('.bt-settings-scroll')
@@ -106,28 +113,34 @@ export async function checkSettingsSearch(page, resize) {
       return { width: innerWidth, height: innerHeight, dialogRight: bounds.right, dialogBottom: bounds.bottom,
         closeRight: close.right, contentWidth: body.clientWidth, contentScrollWidth: body.scrollWidth, contentHeight: body.clientHeight }
     })
-    assert.ok(layout.dialogRight <= layout.width + 1 && layout.dialogBottom <= layout.height + 1
+    assert.ok(layout.width >= 1000 && layout.dialogRight <= layout.width + 1 && layout.dialogBottom <= layout.height + 1
       && layout.closeRight <= layout.width && layout.contentHeight > 0 && layout.contentScrollWidth <= layout.contentWidth + 1,
     `Settings fits ${layout.width}×${layout.height}: ${JSON.stringify(layout)}`)
     if (zoom > 1) {
-      await settings.getByRole('tab', { name: /^(Usage|用量)$/u }).press('Enter')
+      await openSettingsPart(expression => page.evaluate(expression), 'usage-overview')
       const chart = settings.locator('.bt-us-heat-scroll')
       await chart.waitFor()
-      assert.ok(await chart.evaluate(area => area.scrollWidth > area.clientWidth && area.closest('.bt-settings-scroll').scrollLeft === 0))
+      assert.ok(await chart.evaluate(area => {
+        const body = area.closest('.bt-settings-scroll')
+        const plot = area.querySelector('.bt-us-heat-plot')
+        return plot.clientWidth > 0 && plot.clientWidth <= area.scrollWidth + 1
+          && (area.scrollWidth <= area.clientWidth + 1 || getComputedStyle(area).overflowX === 'auto')
+          && body.scrollLeft === 0 && body.scrollWidth <= body.clientWidth + 1
+      }), 'the usage chart fits or scrolls inside its own region')
       await chart.press('End')
       assert.ok(await chart.evaluate(area => document.activeElement === area), 'the chart scroll region accepts keyboard focus')
     }
     await page.keyboard.press('Escape')
     await settings.waitFor({ state: 'hidden' })
-    assert.ok(await launcher.evaluate(element => document.activeElement === element))
+    await launcher.and(page.locator(':focus')).waitFor()
   }
 }
 
 async function checkAccountOnboarding(page, settings, composer) {
-  const account = page.locator('.bt-product-side').getByRole('button', { name: /^(Account|账户|账号)$/u })
+  const account = page.locator('[data-superagent-settings-trigger]')
   const menu = page.getByRole('menu', { name: /^(Account|账户|账号)$/u })
-  const connectors = page.locator('.bt-product-side').getByRole('button', { name: /^(Connectors|连接器)$/u })
-  await account.press('Enter', { timeout: 5000 }).catch(async () => {
+  const connectors = page.locator('.bt-product-footer').getByRole('button', { name: /^(Connectors|连接器)$/u })
+  await account.press('Shift+F10', { timeout: 5000 }).catch(async () => {
     const available = await page.locator('aside, nav').evaluateAll(elements => elements.map(element => ({
       label: element.getAttribute('aria-label'),
       buttons: [...element.querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent),
@@ -140,13 +153,14 @@ async function checkAccountOnboarding(page, settings, composer) {
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
-  await settings.getByRole('tab', { name: /^(Scheduled tasks|定时任务)$/u, selected: true }).waitFor()
+  await settings.locator('[data-part="scheduled-tasks"] .bt-set-part-body').waitFor()
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'hidden' })
   await account.evaluate(element => { if (document.activeElement !== element) throw new Error('Account focus was not restored.') })
   await connectors.click()
-  await settings.locator('[aria-current="page"]').getByText(/^(Connectors|连接器)$/u).waitFor()
-  await page.locator('.bt-settings-layer .bt-scrim').click({ position: { x: 3, y: 3 } })
+  await settings.locator('[data-group="connect"][aria-current="page"]').waitFor()
+  await settings.locator('[data-part="connectors"] .bt-set-part-body').waitFor()
+  await settings.locator('.bt-settings-back').click()
   await settings.waitFor({ state: 'hidden' })
 
   let keyWrites = 0
@@ -269,17 +283,17 @@ export async function checkProductUi(ctx) {
     const opened = await ctx.superagentProduct.dispatch('open')
     assert.equal(Boolean(ctx.agents.get(opened.mainSessionId)), false, 'Opening Main in the browser does not activate its Agent')
     assert.equal(await page.locator('.bt-main-composer textarea:visible').count(), 1)
-    const executionTarget = main.getByRole('button', { name: /^(Execution target|执行目标)[:：]/u })
-    await executionTarget.click()
-    const executionTargetMenu = page.getByRole('menu', { name: /^(Execution target|执行目标)$/u })
+    const executionTarget = main.getByRole('button', { name: /^(Execution location|执行位置|執行位置)[:：]/u })
+    await executionTarget.press('ArrowDown')
+    const executionTargetMenu = page.getByRole('menu', { name: /^(Execution location|执行位置|執行位置)$/u })
     await executionTargetMenu.waitFor()
     const [targetTriggerBox, targetMenuBox, viewportSize] = await Promise.all([
       executionTarget.boundingBox(), executionTargetMenu.boundingBox(), page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
     ])
     assert.ok(targetTriggerBox && targetMenuBox && targetMenuBox.y < targetTriggerBox.y,
       'the Main execution target menu opens upward at the composer')
-    assert.ok(Math.abs(targetMenuBox.x + targetMenuBox.width - targetTriggerBox.x - targetTriggerBox.width) <= 2,
-      'the Main execution target menu aligns with the trigger like the folder menu')
+    assert.ok(targetMenuBox.x <= targetTriggerBox.x + targetTriggerBox.width && targetMenuBox.x + targetMenuBox.width >= targetTriggerBox.x,
+      'the execution location menu stays anchored to its trigger when clamped at the window edge')
     assert.ok(targetMenuBox.y >= 0 && targetMenuBox.x >= 0
       && targetMenuBox.x + targetMenuBox.width <= viewportSize.width
       && targetMenuBox.y + targetMenuBox.height <= viewportSize.height,
@@ -288,15 +302,31 @@ export async function checkProductUi(ctx) {
     await page.keyboard.press('Escape')
     await executionTargetMenu.waitFor({ state: 'hidden' })
     assert.ok(await executionTarget.evaluate(element => document.activeElement === element))
-    const members = main.getByRole('group', { name: /^(Work members|工作成员)$/u })
-    await members.getByText(/^(Main|主角色)$/u).waitFor()
-    await members.getByText(/^(Router|路由角色)$/u).waitFor()
-    const work = transcript.locator('.bt-native-turn-cards .bt-main-work').first()
+    await page.locator('.bt-sidebar-roles [data-role-card="main"]').waitFor()
+    await page.locator('.bt-sidebar-roles [data-role-card="router"]').waitFor()
+    assert.equal(await main.locator('.bt-work-members').count(), 0)
+    const brief = transcript.locator('.bt-native-turn-cards .bt-delegation').first()
+    assert.equal(await transcript.locator('.bt-delegation').count(), 1)
+    assert.equal(await brief.locator('.bt-brief-item').count(), 2)
+    const updates = brief.locator('.bt-brief-updates')
+    await updates.locator('.bt-product-message').nth(3).waitFor({ state: 'attached' })
+    const nativeUpdateReply = transcript.locator('[data-chat-flow-kind="assistant-step"]').filter({ hasText: 'Created profile-beta.txt.' })
+    await nativeUpdateReply.waitFor({ state: 'attached' })
+    await nativeUpdateReply.waitFor({ state: 'hidden' })
+    await updates.locator(':scope > summary').press('Enter')
+    assert.equal(await updates.locator('.bt-product-message:visible').count(), 4)
+    await updates.getByText('Created profile-beta.txt.', { exact: true }).waitFor()
+    await updates.locator('button[aria-pressed]').click()
+    await nativeUpdateReply.waitFor({ state: 'visible' })
+    await updates.locator(':scope > summary').press('Enter')
+    await nativeUpdateReply.waitFor({ state: 'hidden' })
+    const work = brief.locator('.bt-brief-item').first()
+    await work.locator(':scope > summary').click()
     await work.getByRole('button', { name: /View original request|查看原始请求/u }).click()
     await work.locator('.bt-main-evidence pre').getByText('Create and verify two local notes independently.').waitFor()
     await work.getByRole('button', { name: /View tool facts|查看工具事实/u }).click()
     await page.locator('.bt-observation-event').first().waitFor()
-    await page.locator('.bt-observation-header button').first().click()
+    await page.locator('.bt-pages [data-page="main"]').click()
     await transcript.waitFor()
     const message = 'Hello from the browser check.'
     const composer = main.locator('.bt-main-composer textarea')
@@ -351,12 +381,13 @@ export async function checkProductUi(ctx) {
     await page.unroute('**/api/product')
     assert.ok(requests.includes('/api/product'))
     assert.ok(requests.every(path => !path.endsWith('/api/bot')))
-    await page.locator('.bt-native-main-actions .bt-main-settings').click()
+    await page.locator('[data-superagent-settings-trigger]').click()
     const settings = page.locator('.bt-superagent-settings')
-    await settings.locator('.bt-appearance').waitFor()
+    const openPart = (part, target) => openSettingsPart(expression => page.evaluate(expression), part, target)
+    await openPart('appearance', '.bt-appearance select')
     const theme = settings.locator('.bt-appearance select')
     const palettes = [
-      { theme: 'deepseek', light: '#fcfcfc', dark: '#141414' },
+      { theme: 'deepseek', light: '#ffffff', dark: '#181b21' },
       { theme: 'mono', light: '#ffffff', dark: '#0f0f0f' },
       { theme: 'paper', light: '#faf9f5', dark: '#1f1e1b' },
       { theme: 'moonlight', light: '#f7f9fc', dark: '#0b1020' },
@@ -368,54 +399,57 @@ export async function checkProductUi(ctx) {
         await page.waitForFunction(color => getComputedStyle(document.documentElement).getPropertyValue('--bt-main').trim() === color, palette[mode])
       }
     }
-    assert.equal(await settings.locator('.bt-settings-group').count(), 5)
-    assert.equal(await settings.locator('.bt-settings-item').count(), 21)
-    await settings.getByRole('button', { name: /Built-in plugins|内置插件/u }).click()
-    await settings.locator('.bt-settings-page').getByText('ds-superagent', { exact: true }).waitFor()
-    await settings.getByRole('button', { name: /^(Connectors|连接器)$/u }).click()
-    await settings.locator('.bt-settings-page').getByText('GitHub', { exact: true }).waitFor()
-    await settings.getByRole('button', { name: /^(IM|即时通信)$/u }).click()
-    await settings.locator('.bt-settings-page option[value="telegram"]').waitFor({ state: 'attached', timeout: 5000 }).catch(async error => {
-      const pageText = await settings.locator('.bt-settings-page').innerText()
-      throw new Error(`IM settings did not list platform options. ${pageText}`, { cause: error })
-    })
-    await settings.getByRole('button', { name: /^(Capability library|能力库)$/u }).click()
-    await settings.locator('.bt-settings-page').getByRole('button', { name: /^(Save capability|保存能力)$/u }).waitFor()
-    const groups = settings.locator('.bt-settings-item')
-    for (let index = 0; index < await groups.count(); index++) {
-      await groups.nth(index).click()
-      await settings.locator('.bt-settings-page').waitFor()
-      const tabs = settings.getByRole('tab')
-      if (await tabs.count()) {
-        assert.equal(await tabs.count(), 2)
-        await tabs.last().click()
-        assert.equal(await tabs.last().getAttribute('aria-selected'), 'true')
+    const groups = settings.locator('.bt-settings-nav button[data-group]')
+    assert.equal(await groups.count(), 11)
+    await openPart('built-in-plugins')
+    await settings.locator('[data-part="built-in-plugins"]').getByText('ds-superagent', { exact: true }).waitFor()
+    await openPart('connectors')
+    await settings.locator('[data-part="connectors"]').getByText('GitHub', { exact: true }).waitFor()
+    await openPart('im')
+    await settings.locator('[data-part="im"] option[value="telegram"]').waitFor({ state: 'attached' })
+    await openPart('capabilities')
+    await settings.getByRole('button', { name: /^(Save capability|保存能力)$/u }).waitFor()
+    for (const group of await groups.all()) {
+      await group.click()
+      assert.equal(await group.getAttribute('aria-current'), 'page')
+      await settings.locator('.bt-settings-scroll > :is(.bt-set-part, .bt-ov-page)').first().waitFor()
+      for (const anchor of await settings.locator('.bt-settings-anchors .bt-anchor').all()) {
+        await anchor.click()
+        assert.equal(await anchor.getAttribute('aria-current'), 'location')
       }
     }
     await page.keyboard.press('Escape')
     await settings.waitFor({ state: 'hidden' })
-    await page.getByRole('tab', { name: /^(Work|工作)$/u }).click()
+    const workTab = page.locator('.bt-pages [data-page=work]')
+    await workTab.click()
     const board = page.locator('.bt-work-board')
     await board.getByRole('heading', { name: /profile-alpha\.txt/u }).waitFor()
-    assert.equal(await board.getByRole('region').count(), 5)
+    assert.equal(await page.locator('.bt-main-composer').count(), 0)
+    assert.equal(await board.locator('.bt-work-group:not(:has(.bt-work-board-item))').count(), 0)
+    const lastAction = board.locator('.bt-work-board-item').last().getByRole('button', { name: /^(Add note|添加备注)$/u })
+    await lastAction.scrollIntoViewIfNeeded()
+    await lastAction.click()
+    await board.locator('textarea').last().fill('Check the last item.')
     await page.reload()
-    const workTab = page.getByRole('tab', { name: /^(Work|工作)$/u })
     await workTab.waitFor()
-    if (await workTab.getAttribute('aria-selected') === 'false') await workTab.click()
+    if (await workTab.getAttribute('aria-current') !== 'page') await workTab.click()
     await board.getByRole('heading', { name: /profile-beta\.txt/u }).waitFor()
-    await page.getByRole('tab', { name: /^(Activity|活跃度)$/u }).click()
+    await page.locator('.bt-pages [aria-haspopup=menu]').click()
+    await page.locator('.bt-pages-menu').getByRole('menuitem', { name: /^(Activity|活动记录)$/u }).click()
     await page.locator('.bt-observation').waitFor()
-    await page.locator('.bt-observation-header button').first().click()
+    await page.locator('.bt-pages [data-page=main]').click()
     await transcript.waitFor()
     await composer.fill('Preserve this unsent Main draft.')
     await ctx.superagentProduct.dispatch('send', { instanceId: binding.instanceId, commandId: 'browser-question', text: 'Ask a browser fixture question.' })
-    const answer = main.locator('.bt-q textarea')
+    const question = main.locator('[data-main-question]').filter({ hasText: 'Which browser label?' })
+    const answer = question.locator('textarea')
     await answer.waitFor()
-    assert.equal(await composer.count(), 0)
-    assert.equal(await page.locator('textarea:visible').count(), 1)
+    assert.ok(await composer.isEditable())
+    assert.equal(await composer.inputValue(), 'Preserve this unsent Main draft.')
     await answer.fill('Blue')
-    await main.locator('.bt-q button[type="submit"]').click()
-    await composer.waitFor()
+    await question.locator('button[type="submit"]').click()
+    await answer.waitFor({ state: 'detached' })
+    assert.equal(await question.getAttribute('data-state'), 'answered')
     assert.equal(await composer.inputValue(), 'Preserve this unsent Main draft.')
     await composer.fill('Fail this browser fixture turn.')
     await composer.press('Enter')
@@ -437,7 +471,7 @@ export async function checkProductUi(ctx) {
     const viewport = page.viewportSize()
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await checkSettingsSearch(page, async (width, height, zoom) => {
-      await page.setViewportSize({ width: Math.floor(width / zoom), height: Math.floor(height / zoom) })
+      await page.setViewportSize({ width: Math.round(width / zoom), height: Math.round(height / zoom) })
     })
     if (viewport) await page.setViewportSize(viewport)
     await checkRoleDraft(page, ctx, binding.instanceId)

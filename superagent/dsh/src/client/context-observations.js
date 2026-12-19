@@ -1,57 +1,49 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { t } from './i18n.js'
+import { ContextPressureHistory, CONTEXT_PRESSURE_CSS } from './context-pressure.js'
+import { ContextUsage, CONTEXT_USAGE_CSS } from './context-usage.js'
+import { dateLocale, t } from './i18n.js'
 import { roleName } from './roles.js'
 
-const categoryLabels = { system: 'System instructions', history: 'History', task: 'Task', memory: 'Memory',
-  tools: 'Tool definitions', results: 'Tool results' }
 const originLabels = { memory: 'Memory', project: 'Project index', source: 'Source event' }
 const modeLabels = { summary: 'Recalled summary', reference: 'Recalled reference', read: 'Reader call' }
 const pressureLabels = { normal: 'Normal', reduce: 'Reduce recall', externalize: 'Externalize results',
   checkpoint: 'Save checkpoint', compact: 'Compress history' }
 const unavailable = () => t('Unavailable')
-const number = value => Number.isFinite(value) ? value.toLocaleString() : unavailable()
+const number = value => Number.isFinite(value) ? value.toLocaleString(dateLocale()) : unavailable()
 const names = items => items ? items.join(' · ') || t('None') : unavailable()
-const metric = value => value?.kind === 'actual' || value?.kind === 'estimated'
-  ? `${number(value.tokens)} · ${value.kind === 'actual' ? t('Actual') : t('Estimated')}` : unavailable()
-
-function capabilityNames(items) {
-  return names(items?.map(item => [item.kind === 'skill' ? t('Skill') : t('MCP tool'), item.name ?? unavailable(),
-    item.uses ? `×${item.uses}` : null].filter(Boolean).join(' ')))
-}
 
 function rows(entries) {
   return h('dl', { className: 'bt-context-fields' }, entries.map(([label, value]) =>
     h('div', { key: label }, h('dt', null, label), h('dd', null, value))))
 }
 
-function turnName(turn) {
-  const generation = turn.current ? t('Current generation') : t('Historical generation')
-  return [turn.observedAt ? new Date(turn.observedAt).toLocaleString() : null,
-    `${generation} ${turn.generation ?? ''}`.trim(), `#${turn.startSeq}–${turn.endSeq}`].filter(Boolean).join(' · ')
-}
-
 function Evidence({ turn, call, address }) {
   const [result, setResult] = useState(null)
-  const sequence = useRef(0)
-  useEffect(() => () => { sequence.current++ }, [])
+  const request = useRef(null)
+  useLayoutEffect(() => () => request.current?.abort(), [])
   const load = async (evidenceId, after) => {
-    const request = ++sequence.current
+    request.current?.abort()
+    const controller = new window.AbortController()
+    request.current = controller
     setResult({ evidenceId, loading: true })
     try {
       const page = await call('observe-context-evidence', { ...address, turnId: turn.id, evidenceId, maxBytes: 4096,
-        ...(after ? { after } : {}) })
-      if (request !== sequence.current) return
+        ...(after ? { after } : {}) }, controller.signal)
+      if (controller.signal.aborted) return
       if (page?.turnId !== turn.id || page.evidenceId !== evidenceId || typeof page.text !== 'string') throw new Error()
       setResult({ evidenceId, text: page.text, cursor: page.pagination?.cursor })
     } catch {
-      if (request === sequence.current) setResult({ evidenceId, error: true })
+      if (!controller.signal.aborted) setResult({ evidenceId, error: true })
     }
   }
-  if (!turn.evidence?.length) return null
+  // Pressure actions already provide a scoped reader for their own external results.
+  const linked = new Set(turn.pressureHistory?.flatMap(report => report.actions?.map(action => action.evidenceId)))
+  const evidence = turn.evidence?.filter(item => !item.id || !linked.has(item.id))
+  if (!evidence?.length) return null
   return h('section', { className: 'bt-context-evidence' },
     h('h4', null, t('Original evidence')),
     h('p', null, t('Large tool results were stored outside the window.')),
-    turn.evidence.map((item, index) => h('div', { key: item.id ?? index },
+    evidence.map((item, index) => h('div', { key: item.id ?? index },
       h('span', null, [item.source, `${number(item.totalBytes)} B`].filter(Boolean).join(' · ')),
       item.available && item.id ? h('button', { className: 'bt-soft', type: 'button',
         onClick: () => load(item.id), disabled: result?.loading, 'aria-pressed': item.id === result?.evidenceId }, t('View evidence'))
@@ -63,86 +55,69 @@ function Evidence({ turn, call, address }) {
       onClick: () => load(result.evidenceId, result.cursor) }, t('Next evidence page')) : null)
 }
 
-function Turn({ turn, currentCapabilities, call, address }) {
+function Turn({ turn, page, call, address, scopeKey, readOnly }) {
   const origins = turn.origins?.map(item => [t(originLabels[item.kind]), t(modeLabels[item.mode]), item.scope,
     item.id, item.revision == null ? null : `v${item.revision}`].filter(Boolean).join(' · '))
   const actions = [turn.checkpoint && t('Checkpoint saved'), turn.compacted && t('History compressed'),
     turn.handoff && [turn.handoff.reason === 'MAX_TOKENS' ? t('Output limit reached') : t('Context window reached'),
       turn.handoff.generation].filter(Boolean).join(' → ')].filter(Boolean)
+  const facts = [[t('Sources'), names(origins)]]
+  if (!turn.pressureHistory?.length) {
+    facts.push([t('Projected pressure'), Object.hasOwn(pressureLabels, turn.pressure) ? t(pressureLabels[turn.pressure]) : unavailable()])
+  }
+  if (actions.length || !turn.pressureHistory?.length) facts.push([t('Window actions'), names(actions)])
   return h('article', { className: 'bt-context-turn' },
-    h('h4', null, t('Last model request')),
-    rows([[t('Model'), [turn.provider, turn.model].filter(Boolean).join(' / ') || unavailable()],
-      [t('Context window'), number(turn.windowTokens)], [t('Input tokens'), metric(turn.input)],
-      [t('Output tokens'), metric(turn.output)], [t('Output reserve'), number(turn.reserveTokens)],
-      [t('Remaining tokens'), metric(turn.remaining)]]),
-    h('h4', null, t('Estimated input by category')),
-    rows(Object.entries(categoryLabels).map(([key, label]) => [t(label), number(turn.estimates?.[key])])),
-    h('h4', null, t('Turn context')),
-    rows([[t('Context pressure'), pressureLabels[turn.pressure] ? t(pressureLabels[turn.pressure]) : unavailable()],
-      [t('Window actions'), names(actions)], [t('Sources'), names(origins)],
-      [t('Loaded this turn'), capabilityNames(turn.loaded)], [t('Tools exposed'), names(turn.tools)],
-      [t('Tools called'), names(turn.called)], [t('Available now'), capabilityNames(currentCapabilities)]]),
-    h(Evidence, { turn, call, address }))
+    rows(facts),
+    h(ContextPressureHistory, { page, turn, address, call, scope: scopeKey, readOnly }),
+    !readOnly && call ? h(Evidence, { turn, call, address }) : null)
 }
 
-function ContextDialog({ role, address, call, onClose }) {
+export function ContextDialog({ role, address, call, onClose, owner, opener, page, scopeKey, readOnly, showTrend }) {
   const dialog = useRef(null)
-  const sequence = useRef(0)
-  const [page, setPage] = useState(null)
-  const [selection, setSelection] = useState('')
-  const [failed, setFailed] = useState(false)
-  const load = async after => {
-    const request = ++sequence.current
-    setPage(null)
-    setFailed(false)
-    try {
-      const next = await call('observe-context', { ...address, limit: 20, ...(after ? { after } : {}) })
-      if (request !== sequence.current) return
-      if (next?.role !== role || !Array.isArray(next.items)) throw new Error()
-      setPage(next)
-      setSelection(next.items[0]?.id ?? '')
-    } catch {
-      if (request === sequence.current) setFailed(true)
-    }
-  }
   useLayoutEffect(() => {
     const node = dialog.current
+    const trigger = opener ?? node.ownerDocument.activeElement
     if (node.showModal) node.showModal()
-    else node.setAttribute('open', '')
-    void load()
+    else {
+      node.setAttribute('open', '')
+      node.querySelector('header button')?.focus()
+    }
     return () => {
-      sequence.current++
       if (node.open) node.close?.()
+      if (trigger?.isConnected && !trigger.closest('[hidden],[inert]')) trigger.focus({ preventScroll: true })
     }
   }, [])
-  const turn = page?.items.find(item => item.id === selection)
-  const title = `${roleName(role)} · ${t('Turn context')}`
-  return h('dialog', { ref: dialog, className: 'bt-context-dialog', 'aria-label': title, onCancel: onClose },
+  const title = [roleName(role), owner, t('Turn context')].filter(Boolean).join(' · ')
+  return h('dialog', { ref: dialog, className: 'bt-context-dialog', role: 'dialog', 'aria-label': title, onCancel: onClose,
+    onKeyDown: event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    } },
     h('header', null, h('strong', null, title), h('span', null, t('Read-only')),
       h('button', { className: 'bt-soft', type: 'button', onClick: onClose }, t('Close'))),
-    failed ? h('p', { role: 'alert' }, t('Turn context is unavailable.'))
-      : !page ? h('p', { role: 'status' }, t('Loading…'))
-        : !turn ? h('p', { role: 'status' }, t('No turn context recorded.')) : null,
-    page || failed ? h('div', { className: 'bt-context-controls' },
-      turn ? h('select', { 'aria-label': t('Select turn'), value: selection, onChange: event => setSelection(event.target.value) },
-        page.items.map(item => h('option', { key: item.id, value: item.id }, turnName(item)))) : null,
-      page?.cursor ? h('button', { type: 'button', className: 'bt-soft', onClick: () => load(page.cursor) }, t('Earlier turns')) : null,
-      h('button', { type: 'button', className: 'bt-soft', onClick: () => load() }, t('Latest turns'))) : null,
-    turn ? h(Turn, { key: turn.id, turn, currentCapabilities: page.currentCapabilities, call, address }) : null)
+    h(ContextUsage, { page, role, address, call, scopeKey, onClose, showTrend, readOnly,
+      renderTurn: (turn, visiblePage, visibleAddress) => h(Turn, { turn, page: visiblePage, address: visibleAddress,
+        call, scopeKey, readOnly }) }))
 }
 
-export function ContextObserver({ call, instanceId, conversationId = 'main', role = 'main', observationId, generation, wide = true }) {
+export function ContextObserver({ call, instanceId, conversationId = 'main', role = 'main', observationId, generation, turnId,
+  page, scopeKey, readOnly, wide = true }) {
   const [open, setOpen] = useState(null)
-  const address = { instanceId, conversationId, ...(observationId ? { observationId } : {}), ...(generation ? { generation } : {}) }
-  const key = JSON.stringify([role, address])
+  const opener = useRef(null)
+  const address = { instanceId, conversationId, ...(observationId ? { observationId } : {}),
+    ...(generation == null ? {} : { generation: String(generation) }), ...(turnId === undefined ? {} : { turnId }) }
+  const key = JSON.stringify([scopeKey, readOnly, role, address])
   useEffect(() => setOpen(null), [key])
-  if (!call || !instanceId || role !== 'main' && !observationId || role === 'worker' && !generation) return null
+  if (!call || !instanceId || role !== 'main' && !observationId || role === 'worker' && !address.generation) return null
   const label = `${roleName(role)} · ${t('Turn context')}`
   return h('div', { className: 'bt-context-observer' },
-    h('button', { type: 'button', className: 'bt-soft', 'data-context-role': role, 'aria-label': label,
+    h('button', { ref: opener, type: 'button', className: 'bt-soft', 'data-context-role': role, 'aria-label': label,
       'aria-haspopup': 'dialog', 'aria-expanded': open === key, title: label, onClick: () => setOpen(key) },
     wide ? role === 'main' ? label : t('Turn context') : h('span', { 'aria-hidden': true }, '◫')),
-    open === key ? h(ContextDialog, { key, role, address, call, onClose: () => setOpen(null) }) : null)
+    open === key ? h(ContextDialog, { key, role, address, call, page, scopeKey, readOnly, opener: opener.current,
+      onClose: () => setOpen(null) }) : null)
 }
 
 export const CONTEXT_OBSERVER_CSS = `
@@ -161,5 +136,6 @@ export const CONTEXT_OBSERVER_CSS = `
 .bt-context-dialog dd{margin:0;font-variant-numeric:tabular-nums;text-align:end}
 .bt-context-evidence>div{justify-content:space-between}.bt-context-evidence pre{max-height:32vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border-radius:8px;background:var(--bt-hover)}
 .bt-context-dialog :focus-visible,.bt-context-observer>button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-@media(max-width:480px){.bt-context-dialog{padding:0 12px 12px}.bt-context-controls select{flex-basis:100%}}
+${CONTEXT_USAGE_CSS}
+${CONTEXT_PRESSURE_CSS}
 `

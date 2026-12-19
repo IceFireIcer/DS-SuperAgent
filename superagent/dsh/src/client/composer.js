@@ -1,21 +1,76 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
-import { ArrowUpIcon, MicIcon, PaperclipIcon, WaveIcon } from './icons.js'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowUpIcon, ChevronDownIcon, CloseIcon, MicIcon, PaperclipIcon, WaveIcon } from './icons.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
 import { t } from './i18n.js'
 import { VoiceMode } from './main-voice.js'
+import { mainInputStatus } from './main-inputs.js'
+import { attachmentBusy, attachmentMismatch } from './main-input-attachments.js'
+
+function InputProgress({ messages, receipts, pending, busy, draft, activeMessageId, stopping, native, renderAttachments }) {
+  const known = new Set(messages.map(message => message.id))
+  const inputs = messages.filter(message => message.role === 'user' && (message.id.startsWith('main-input-')
+    || message.id === activeMessageId || ['queued', 'running', 'stopping'].includes(message.status)))
+  inputs.push(...receipts.filter(item => !known.has(item.id)))
+  const current = inputs.find(message => message.id === activeMessageId)
+  const queued = inputs.filter(message => message.status === 'queued' && message.id !== activeMessageId)
+  const recent = native ? inputs.filter(message => ['completed', 'stopped', 'interrupted', 'failed'].includes(message.status)).reverse() : []
+  const detail = message => message.text || message.attachments?.map(item => item.name).join(', ')
+  const list = (items, showStatus) => h('ol', null, items.map(message => h('li', { key: message.id },
+    showStatus ? h('span', { className: 'bt-main-receipt' }, mainInputStatus(message.status)) : null,
+    message.text || !renderAttachments ? h('span', null, detail(message)) : null,
+    message.attachments?.length ? renderAttachments?.(message.attachments) : null)))
+  if (!draft && !busy && !pending && !activeMessageId && !queued.length && !recent.length) return null
+  return h('div', { className: 'bt-main-progress' },
+    h('div', { className: 'bt-main-progress-line', role: 'status' },
+      activeMessageId ? h('span', { className: 'bt-main-current', id: 'bt-main-current' },
+        stopping ? t('Stopping this Main reply…') : t('Main is replying…'),
+        current ? h('span', { title: detail(current) }, detail(current)) : null) : null,
+      busy ? h('span', null, t('Sending…')) : pending ? h('span', null, t('Awaiting confirmation'))
+        : draft ? h('span', null, t('Draft')) : null),
+    recent.length ? h('details', { className: 'bt-main-recent' },
+      h('summary', null, t('Recent inputs'), !activeMessageId && !queued.length ? ` · ${mainInputStatus(recent[0].status)}` : null, h(ChevronDownIcon)),
+      list(recent, true)) : null,
+    queued.length ? h('details', { className: 'bt-main-queue' },
+      h('summary', null, queued.length === 1 ? t('1 input queued') : t('{count} inputs queued', { count: queued.length }), h(ChevronDownIcon)),
+      list(queued, false)) : null)
+}
+
+function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInput }) {
+  const working = attachmentBusy(item)
+  const status = item.phase === 'reading' ? t('Reading {name}', { name: item.name })
+    : item.phase === 'uploading' ? t('Uploading…') : item.phase === 'removing' ? t('Removing…') : t('Uploaded')
+  const retry = () => {
+    textInput.current?.focus()
+    onRetry(item)
+  }
+  return h('div', { className: 'bt-main-attachment', 'data-phase': item.phase ?? 'ready', 'data-error': Boolean(mismatch || item.error) || undefined },
+    h(PaperclipIcon),
+    h('span', { className: 'bt-main-file-name', title: item.name }, item.name),
+    h('span', null, `${item.bytes} ${t('bytes')}`),
+    working ? h('progress', { 'aria-label': `${item.name} · ${status}` }) : null,
+    h('span', { role: 'status' }, mismatch || item.error || status),
+    item.error && onRetry && (!mismatch || item.id) ? h('button', { type: 'button', disabled,
+      'aria-label': t('Retry {action}', { action: item.name }), onClick: retry }, t('Retry')) : null,
+    onRemove && !working ? h('button', { type: 'button', disabled,
+      'aria-label': t('Remove {name}', { name: item.name }), onClick: () => {
+        textInput.current?.focus({ preventScroll: true })
+        onRemove(item)
+      } }, h(CloseIcon)) : null)
+}
 
 export function MainComposer({ onSend, onStop, busy, stopping, ready = true, readOnly = false, error, value, onValueChange, directoryControl,
-  errorAction,
-  directoryBusy = false, attachments = [], onFiles, onRemoveAttachment, uploading = false, speechRemote,
+  errorAction, replying, activeMessageId, messages = [], receipts = [], pending, selection, native, renderAttachments,
+  directoryBusy = false, attachments = [], environmentId, onFiles, onRetryAttachment, onRemoveAttachment, uploading = false,
+  speechRemote, dictationActive = true,
   voice, onVoiceStart, onVoicePause, onVoiceResume, onVoiceClose }) {
   const [draft, setDraft] = useState('')
   const [voiceState, setVoiceState] = useState('idle')
   const [voiceError, setVoiceError] = useState(null)
   const fileInput = useRef(null)
   const capture = useRef(null)
-  const voiceGeneration = useRef(0)
   const voiceStart = useRef(null)
   const textInput = useRef(null)
+  const composing = useRef(false)
   const restoreFocus = useRef(false)
   const voiceOpen = Boolean(voice && voice.phase !== 'off')
   useEffect(() => {
@@ -28,121 +83,172 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   const setText = next => onValueChange ? onValueChange(next) : setDraft(next)
   const latestText = useRef(text)
   latestText.current = text
-  useEffect(() => {
+  const caret = useRef(null)
+  const remember = field => {
+    caret.current = [field.selectionStart, field.selectionEnd, field.selectionDirection]
+    selection?.remember(caret.current)
+  }
+  useLayoutEffect(() => {
+    const range = selection ? selection.current : caret.current
+    if (range && textInput.current && !composing.current) textInput.current.setSelectionRange(...range)
+  }, [selection, voiceOpen, text])
+  useLayoutEffect(() => {
     const input = textInput.current
-    if (!input) return
+    if (!input || 'fieldSizing' in input.style) return
     input.style.height = '0px'
     const height = Math.max(32, Math.min(144, input.scrollHeight))
     input.style.height = `${height}px`
     input.style.overflowY = input.scrollHeight > 144 ? 'auto' : 'hidden'
-  }, [text])
+  }, [text, voiceOpen])
   const insertTranscript = words => {
+    if (!words || !textInput.current || composing.current) return
     const current = latestText.current
-    const next = `${current}${current && !/\s$/u.test(current) ? ' ' : ''}${words}`
+    const [start, end] = (selection ? selection.current : caret.current) ?? [current.length, current.length]
+    const before = current.slice(0, start)
+    const after = current.slice(end)
+    const prefix = before && !/\s$/u.test(before) && start === current.length ? ' ' : ''
+    const next = `${before}${prefix}${words}${after}`
+    if (new window.Blob([next]).size > 32768) {
+      setVoiceError(t('The transcript would exceed the Main message limit.'))
+      return
+    }
+    const offset = before.length + prefix.length + words.length
+    caret.current = [offset, offset, 'none']
+    selection?.remember(caret.current)
+    if (current === next) textInput.current.setSelectionRange(...caret.current)
     latestText.current = next
+    setVoiceError(null)
     setText(next)
   }
   const dictation = useDictation((words, final) => { if (final) insertTranscript(words.trim()) })
-  useEffect(() => () => {
-    voiceGeneration.current += 1
-    if (capture.current?.timer) clearTimeout(capture.current.timer)
-    capture.current?.controller.abort()
-    capture.current?.handle.cancel()
-  }, [])
+  const canDictate = dictationActive && !voiceOpen && !readOnly
+  useLayoutEffect(() => {
+    const discard = () => {
+      dictation.discard()
+      const active = capture.current
+      capture.current = null
+      if (active) {
+        clearTimeout(active.timer)
+        active.controller.abort()
+        active.handle?.cancel()
+        setVoiceState('idle')
+      }
+    }
+    const visibility = () => { if (document.hidden) discard() }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', discard)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', discard)
+      discard()
+    }
+  }, [selection, canDictate])
   const finishCapture = async () => {
     const active = capture.current
-    if (!active) return
-    capture.current = null
+    if (!active?.handle || active.finishing) return
+    active.finishing = true
     clearTimeout(active.timer)
     setVoiceState('transcribing')
     try {
       const wave = await active.handle.finish(active.catalog.maxDurationSeconds)
+      if (capture.current !== active) return
       const words = wave ? await transcribeWave(active.speech, active.catalog, wave, active.controller.signal) : ''
-      if (voiceGeneration.current === active.generation && words.trim()) insertTranscript(words.trim())
+      if (capture.current === active) insertTranscript(words.trim())
     } catch (reason) {
-      if (voiceGeneration.current === active.generation) setVoiceError(t(reason?.kind === 'too-long'
+      if (capture.current === active) setVoiceError(t(reason?.kind === 'too-long'
         ? 'The recording is too long.' : "Couldn't hear that"))
-    } finally { if (voiceGeneration.current === active.generation) setVoiceState('idle') }
+    } finally {
+      if (capture.current === active) { capture.current = null; setVoiceState('idle') }
+    }
   }
   const toggleVoice = async () => {
-    if (voiceState === 'preparing' || voiceState === 'transcribing') return
+    if (!canDictate || voiceState === 'preparing' || voiceState === 'transcribing') return
     if (capture.current) { await finishCapture(); return }
-    const speech = speechRemote?.()
-    if (!speech) {
-      if (dictation.listening) dictation.stop()
-      else dictation.start()
-      return
-    }
+    if (dictation.listening) { dictation.stop(); return }
     setVoiceError(null)
+    const speech = speechRemote?.()
+    if (!speech) { dictation.start(); return }
     setVoiceState('preparing')
-    const generation = ++voiceGeneration.current
+    const active = { speech, controller: new AbortController() }
+    capture.current = active
     try {
       const { catalog, usable } = await speechCatalog(speech)
-      if (voiceGeneration.current !== generation) return
-      if (!usable) { setVoiceError(t('The speech provider is not ready.')); setVoiceState('idle'); return }
-      const handle = await openCapture()
-      if (voiceGeneration.current !== generation) { handle.cancel(); return }
-      const timer = setTimeout(() => { void finishCapture() }, catalog.maxDurationSeconds * 1000)
-      capture.current = { handle, catalog, speech, generation, controller: new AbortController(), timer }
+      if (capture.current !== active) return
+      if (!usable) { capture.current = null; setVoiceError(t('The speech provider is not ready.')); setVoiceState('idle'); return }
+      active.catalog = catalog
+      active.handle = await openCapture(active.controller.signal)
+      if (capture.current !== active) { active.handle.cancel(); return }
+      active.timer = setTimeout(() => { if (capture.current === active) void finishCapture() }, catalog.maxDurationSeconds * 1000)
       setVoiceState('recording')
     } catch (reason) {
-      if (voiceGeneration.current === generation) {
+      if (capture.current === active) {
+        capture.current = null
         setVoiceError(t(reason?.kind === 'blocked' ? 'Microphone access is blocked' : "Couldn't start dictation"))
         setVoiceState('idle')
       }
     }
   }
   const hasContent = Boolean(text.trim() || attachments.length)
-  const showVoiceStart = onVoiceStart && !hasContent && !readOnly && !busy
+  const showVoiceStart = onVoiceStart && canDictate && !hasContent && !busy && !replying && !pending
+  const mismatches = attachments.map(item => attachmentMismatch(item, pending ? pending.request.environmentId : environmentId))
+  const filesReady = attachments.every((item, index) => item.id && !item.error && !mismatches[index] && !attachmentBusy(item))
+  const canSubmit = ready && !busy && !directoryBusy && !uploading && voiceState === 'idle' && !dictation.listening
+    && !readOnly && hasContent && filesReady && (!pending || pending.request.text === text)
   const submit = async event => {
     event.preventDefault()
-    if (!ready || busy || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening || readOnly || !hasContent) return
+    if (!canSubmit || composing.current || event.nativeEvent.isComposing) return
+    if (event.nativeEvent.submitter === document.activeElement) textInput.current?.focus({ preventScroll: true })
     if (await onSend(text) && !onValueChange) setDraft(current => current === text ? '' : current)
   }
-  if (voiceOpen) return h(VoiceMode, { state: voice, error, onPause: onVoicePause, onResume: onVoiceResume,
-    onClose: () => { restoreFocus.current = true; onVoiceClose() }, busy: busy || directoryBusy || uploading, onStop, stopping })
+  if (voiceOpen) return h(VoiceMode, { state: voice, error, errorAction, onPause: onVoicePause, onResume: onVoiceResume,
+    onClose: () => { restoreFocus.current = true; onVoiceClose() }, busy: busy || replying || directoryBusy || uploading || Boolean(pending), onStop, stopping })
 
   const sendLabel = t(readOnly ? 'Read-only' : uploading ? 'Uploading…' : busy ? 'Sending…' : 'Send')
   return h('form', { className: 'bt-main-composer bt-main-composer-form', 'data-main-input-ready': ready ? '' : undefined, onSubmit: submit },
-    error ? h('div', { className: `bt-main-error${errorAction ? ' bt-main-error-action' : ''}`, role: 'alert' }, h('p', null, error), errorAction ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: errorAction }, t('Send again')) : null) : null,
+    h(InputProgress, { messages, receipts, pending, busy, draft: hasContent, activeMessageId, stopping, native, renderAttachments }),
+    error || errorAction ? h('div', { className: `bt-main-error${errorAction ? ' bt-main-error-action' : ''}`, role: 'alert' },
+      h('p', null, error, pending && pending.request.text !== text ? h('span', { className: 'bt-main-pending-text', title: pending.request.text }, pending.request.text) : null),
+      errorAction ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { if (!composing.current) errorAction() } }, t('Send again')) : null) : null,
     voiceError || dictation.note ? h('p', { className: 'bt-main-error', role: 'status' }, voiceError ?? dictation.note) : null,
     h('label', { className: 'bt-main-label bt-main-input-label', htmlFor: 'main-message' }, t('Message Main')),
     h('textarea', {
       id: 'main-message', ref: textInput, value: text, rows: 1, maxLength: 32768, placeholder: readOnly ? t('Read-only connection') : t('Message Main'), disabled: readOnly,
-      onChange: event => setText(event.target.value),
-      onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(event) } },
+      onChange: event => { remember(event.target); setText(event.target.value) },
+      onSelect: event => remember(event.target),
+      onBlur: event => { remember(event.target); composing.current = false },
+      onCompositionStart: () => { composing.current = true },
+      onCompositionEnd: event => { composing.current = false; remember(event.target) },
+      onKeyDown: event => {
+        if (event.key === 'Enter' && !event.shiftKey && !composing.current && !event.nativeEvent.isComposing
+          && event.nativeEvent.keyCode !== 229) void submit(event)
+      },
     }),
     attachments.length ? h('div', { className: 'bt-main-attachments', 'aria-label': t('Attached files') },
-      attachments.map(attachment => h('span', { className: 'bt-main-attachment', key: attachment.id },
-        `${attachment.name} · ${attachment.bytes} ${t('bytes')}`,
-        onRemoveAttachment ? h('button', { type: 'button', disabled: busy || uploading,
-          'aria-label': t('Remove {name}', { name: attachment.name }), onClick: () => onRemoveAttachment(attachment) }, '×') : null))) : null,
+      attachments.map((item, index) => h(InputAttachment, { key: item.localId ?? item.id, item, mismatch: mismatches[index],
+        disabled: readOnly || busy || directoryBusy || Boolean(pending), onRetry: item.id || onFiles ? onRetryAttachment : undefined,
+        onRemove: onRemoveAttachment, textInput }))) : null,
     h('div', { className: 'bt-main-send' },
-      h('div', { className: 'bt-main-tools' },
       directoryControl,
-      !readOnly ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || uploading || voiceState === 'preparing' || voiceState === 'transcribing',
-        'aria-pressed': voiceState === 'recording' || dictation.listening,
-        'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
-        title: t(voiceState === 'recording' ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)) : null,
-      onFiles && !readOnly ? h('span', null,
-        h('input', { type: 'file', ref: fileInput, multiple: true, hidden: true,
-          onChange: event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) onFiles(files) } }),
-        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy || uploading,
-          'aria-label': t('Add files'), title: t('Add files'), onClick: () => fileInput.current?.click() }, h(PaperclipIcon))) : null,
-      showVoiceStart ? h('button', { className: 'bt-soft bt-main-icon-btn bt-main-voice-toggle', type: 'button', ref: voiceStart,
-        disabled: !ready || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening,
-        'aria-label': t('Start voice chat'), title: t('Voice chat'), onClick: onVoiceStart }, h(WaveIcon)) : null),
-      busy && onStop && !readOnly ? h('button', { className: 'bt-soft', type: 'button', 'data-action': 'stop-main', disabled: stopping, onClick: onStop },
-        stopping ? t('Stopping…') : t('Stop reply')) : null,
-      h('button', { className: 'bt-main-submit', type: 'submit', disabled: !ready || busy || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening || readOnly || !hasContent,
-        'aria-label': sendLabel, title: sendLabel }, h(ArrowUpIcon)))
+      !readOnly ? h('div', { className: 'bt-main-tools' },
+        h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
+          'aria-pressed': voiceState === 'recording' || dictation.listening,
+          'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),
+          title: t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'), onClick: () => void toggleVoice() }, h(MicIcon)),
+        onFiles ? h('input', { type: 'file', ref: fileInput, multiple: true, hidden: true,
+          onChange: event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; if (files.length) onFiles(files) } }) : null,
+        onFiles ? h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: busy || directoryBusy,
+          'aria-label': t('Add files'), title: t('Add files'), onClick: () => fileInput.current?.click() }, h(PaperclipIcon)) : null,
+        showVoiceStart ? h('button', { className: 'bt-soft bt-main-icon-btn bt-main-voice-toggle', type: 'button', ref: voiceStart,
+          disabled: !ready || directoryBusy || uploading || voiceState !== 'idle' || dictation.listening,
+          'aria-label': t('Start voice chat'), title: t('Voice chat'), onClick: onVoiceStart }, h(WaveIcon)) : null) : null,
+      h('div', { className: 'bt-main-submit-group' },
+        onStop && !readOnly ? h('button', { className: 'bt-soft', type: 'button', 'data-action': 'stop-main',
+          'aria-describedby': activeMessageId ? 'bt-main-current' : undefined, disabled: stopping, onClick: onStop },
+          stopping ? t('Stopping…') : t('Stop reply')) : null,
+        h('button', { className: 'bt-main-submit', type: 'submit', disabled: !canSubmit,
+          'aria-label': sendLabel, title: sendLabel }, h(ArrowUpIcon))))
   )
 }
-
-// -------------------------------------------------------------------------
-// Composer: dictation mic and the voice-chat button. The shell's send
-// button stays the submit path; CSS swaps it with the voice button while the draft is
-// empty (the send button is disabled then).
 
 export const speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition
 
@@ -182,14 +288,18 @@ export function useDictation(onText) {
     engine.onerror = (event) => {
       if (generation.current !== own) return
       if (event.error === 'aborted' || event.error === 'no-speech') return
+      discard()
       setNote(event.error === 'not-allowed' || event.error === 'service-not-allowed' ? t('Microphone access is blocked') : t("Couldn't hear that"))
     }
     engine.onend = () => {
-      if (generation.current === own) { setListening(false); recognition.current = null }
+      if (generation.current !== own) return
+      generation.current += 1
+      setListening(false)
+      recognition.current = null
       onEnd?.()
     }
     recognition.current = engine
-    try { engine.start(); setListening(true); return true } catch { setNote(t("Couldn't start dictation")); return false }
+    try { engine.start(); setListening(true); return true } catch { discard(); setNote(t("Couldn't start dictation")); return false }
   }
   const stop = () => recognition.current?.stop()
   // Drops anything the engine still owes us: Pause and Close use it, while a
@@ -203,3 +313,96 @@ export function useDictation(onText) {
   }
   return { listening, note, start, stop, discard }
 }
+
+export const MAIN_INPUT_CSS = `
+.bt-main-above-input{display:flex;flex:1;flex-direction:column;min-height:0;overflow:auto}
+.bt-main-above-input .bt-main-history{min-height:80px}
+.bt-native-main-input{display:flex;flex-direction:column;min-width:0;max-height:calc(100vh - 160px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.bt-main-composer.bt-main-composer-form{
+  container:bt-input/inline-size;box-sizing:border-box;flex:none;gap:8px;margin:8px auto 16px;padding:12px;
+  max-height:min(50vh,448px);overflow:auto;scrollbar-width:thin;scroll-padding:8px;
+  border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-popover);background:var(--bt-surface-raised,var(--bt-card));
+  color:var(--bt-ink);box-shadow:var(--bt-shadow-sm,var(--bt-card-shadow))
+}
+.bt-main-composer-form:focus-within{outline:none}
+.bt-main-composer-form:has(>textarea:focus){border-color:var(--bt-focus);box-shadow:0 0 0 3px var(--bt-accent-soft),var(--bt-shadow-sm,var(--bt-card-shadow))}
+.bt-main-composer-form>textarea{
+  flex:none;field-sizing:content;min-width:0;min-height:32px;max-height:144px;overflow-y:auto;scrollbar-width:thin;
+  padding:4px;font:400 var(--dsh-content-font-size,15px)/24px var(--bt-font);caret-color:var(--bt-accent-text);overflow-wrap:anywhere
+}
+.bt-main-composer-form>textarea::placeholder{color:var(--bt-ink-3);opacity:1}
+.bt-main-composer-form>textarea:disabled{color:var(--bt-ink-2);cursor:default}
+.bt-main-composer-form>.bt-main-error{flex:none;margin:0 4px;line-height:20px;overflow-wrap:anywhere}
+.bt-main-composer-form>.bt-main-error p{min-width:0;max-width:100%;margin:0}
+.bt-main-composer-form>.bt-main-error-action p{flex:1 1 200px}
+.bt-main-composer-form>.bt-main-send{flex:none;flex-wrap:wrap;gap:8px;margin:0;align-items:center}
+.bt-main-send>.bt-main-location,.bt-main-send>.bt-main-error{flex:1 1 144px;min-width:0;overflow-wrap:anywhere}
+.bt-main-send>.bt-main-tools,.bt-main-submit-group{display:flex;flex:0 0 auto;align-items:center;gap:4px;max-width:100%;margin-inline-start:auto}
+.bt-main-submit-group{gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.bt-main-tools+.bt-main-submit-group{margin-inline-start:0}
+.bt-main-composer-form .bt-main-send :is(.bt-main-icon-btn,.bt-main-submit){flex:none;border-radius:var(--bt-radius-row);box-sizing:border-box}
+.bt-main-composer-form .bt-main-icon-btn svg,.bt-main-submit svg{width:18px;height:18px}
+.bt-main-composer-form .bt-main-send .bt-main-icon-btn{background:transparent;color:var(--bt-ink-2)}
+.bt-main-composer-form .bt-main-icon-btn:hover:not(:disabled){background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-main-composer-form .bt-main-send .bt-main-icon-btn[aria-pressed=true]{background:var(--bt-danger-soft);color:var(--bt-danger)}
+.bt-main-composer-form .bt-main-send .bt-main-voice-toggle:enabled{color:var(--bt-accent-text)}
+.bt-main-composer-form .bt-main-submit:enabled{box-shadow:var(--bt-shadow-sm)}
+.bt-main-composer-form .bt-main-submit:disabled{background:var(--bt-surface-soft);color:var(--bt-ink-3);opacity:1}
+.bt-main-submit-group [data-action=stop-main]{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;height:auto;padding:4px 12px;color:var(--bt-ink);font-size:13px;background:var(--bt-surface-soft)}
+.bt-main-submit-group [data-action=stop-main]::before{content:'';width:10px;height:10px;flex:none;background:currentColor;border-radius:var(--bt-radius-hairline)}
+.bt-main-submit-group [data-action=stop-main]:enabled:hover{background:var(--bt-surface-hover)}
+.bt-main-composer-form :is(button,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
+
+.bt-main-composer-form .bt-main-attachments{gap:8px;min-height:36px;max-height:min(18vh,136px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:0 4px}
+.bt-main-composer-form .bt-main-attachment{box-sizing:border-box;flex-wrap:wrap;min-width:0;padding:4px 4px 4px 8px;gap:4px 8px;border:0;background:var(--bt-surface-soft);border-radius:var(--bt-radius-input);line-height:18px;font-variant-numeric:tabular-nums}
+.bt-main-file-name{min-width:0;max-width:min(40ch,100%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--bt-ink)}
+.bt-main-composer-form .bt-main-attachment progress{width:52px;accent-color:var(--bt-accent)}
+.bt-main-composer-form .bt-main-attachment button{min-width:28px;min-height:28px;display:inline-grid;place-items:center;border-radius:var(--bt-radius-menu-item);color:var(--bt-ink-2)}
+.bt-main-attachment button:enabled:hover{background:var(--bt-surface-hover);color:var(--bt-ink)}
+.bt-main-composer-form .bt-main-attachment[data-error] [role=status]{color:var(--bt-danger)}
+
+.bt-main-input-status,.bt-main-progress{font-size:12px;line-height:18px;color:var(--bt-ink-2)}
+.bt-main-input-status{display:block;text-align:end;margin:0 4px}
+.bt-main-progress{display:flex;align-items:baseline;justify-content:flex-end;gap:4px 8px;flex-wrap:wrap;min-width:0;min-height:28px;max-height:min(24vh,184px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.bt-main-progress-line{display:flex;gap:4px 8px;padding:4px;align-items:baseline;flex:1 1 144px;min-width:0;flex-wrap:wrap}
+.bt-main-progress-line:empty{display:none}
+.bt-main-progress:has(>.bt-main-progress-line:only-child){min-height:18px}
+.bt-main-progress-line:only-child{padding-block:0}
+.bt-main-current{display:flex;gap:8px;align-items:baseline;flex:1 1 144px;min-width:0;color:var(--bt-ink);font-weight:500;overflow-wrap:anywhere}
+.bt-main-current::before{content:'';width:6px;height:6px;align-self:center;flex:none;border-radius:var(--bt-radius-round);corner-shape:round;background:var(--bt-accent)}
+.bt-main-current>span,.bt-main-pending-text{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--bt-ink-2);font-weight:400}
+.bt-main-current>span{flex:1}
+.bt-main-progress details{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.bt-main-progress details[open]{flex-basis:100%}
+.bt-main-progress summary{display:flex;align-items:center;gap:4px;min-height:28px;box-sizing:border-box;cursor:pointer;color:var(--bt-ink-2);padding:4px 8px;width:fit-content;max-width:100%;list-style:none;border-radius:var(--bt-radius-menu-item)}
+.bt-main-progress summary:hover{color:var(--bt-ink);background:var(--bt-surface-hover)}
+.bt-main-progress summary:focus-visible{outline-offset:-2px}
+.bt-main-progress summary svg{flex:none;width:14px;height:14px}
+.bt-main-progress details[open] summary svg{transform:rotate(180deg)}
+.bt-main-queue summary{color:var(--bt-accent-text);font-weight:500}
+.bt-main-progress ol{margin:4px 0 0;padding:4px 12px 4px 32px;background:var(--bt-surface-soft);border-radius:var(--bt-radius-input)}
+.bt-main-progress li{padding:4px 0;color:var(--bt-ink);font-size:13px;line-height:20px}
+.bt-main-receipt{color:var(--bt-ink-2);margin-inline-end:8px;font-size:12px}
+.bt-main-recent ol{list-style:none;padding-inline-start:12px}
+.bt-main-progress .bt-main-message-attachments{margin:4px 0;gap:4px}
+.bt-main-progress .bt-main-message-attachments button{min-height:32px;font-size:13px;white-space:normal;text-align:start}
+@container bt-input (max-width:460px){
+  .bt-main-composer-form>.bt-main-send{row-gap:4px}
+  .bt-main-send>.bt-main-location,.bt-main-send>.bt-main-error{flex-basis:100%}
+  .bt-main-send>.bt-main-tools{margin-inline-start:0}
+  .bt-main-tools+.bt-main-submit-group{margin-inline-start:auto}
+}
+@container bt-input (max-width:320px){
+  .bt-main-progress{gap:0 4px;justify-content:flex-start}
+  .bt-main-progress-line{flex-basis:100%}
+  .bt-main-progress summary{padding-inline:4px}
+  .bt-main-submit-group [data-action=stop-main]{padding-inline:8px}
+}
+@keyframes bt-main-reveal{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-bt-motion=quiet]) .bt-main-composer-form{transition:border-color var(--bt-duration-fast) var(--bt-ease-out),box-shadow var(--bt-duration-base) var(--bt-ease-out)}
+  body:not([data-bt-motion=quiet]) :is(.bt-main-progress summary svg,.bt-main-submit svg){transition:transform var(--bt-duration-base) var(--bt-ease-spring)}
+  body:not([data-bt-motion=quiet]) .bt-main-submit:enabled:hover svg{transform:translateY(-2px)}
+  body:not([data-bt-motion=quiet]) :is(.bt-main-progress details[open]>ol,.bt-main-attachments>.bt-main-attachment){animation:bt-main-reveal var(--bt-duration-enter) var(--bt-ease-out)}
+}
+`

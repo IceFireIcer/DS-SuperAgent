@@ -1,6 +1,7 @@
-import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Card, Row } from './product-card.js'
-import { t } from './i18n.js'
+import { hostText, t } from './i18n.js'
+import { useSettingsEdit } from './settings-edits.js'
 import { ProductBrowserImport, PRODUCT_BROWSER_IMPORT_CSS } from './product-browser-import.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 
@@ -30,62 +31,100 @@ const DETERMINISTIC = new Set(['INVALID_INPUT', 'RESOURCE_STALE', 'SOURCE_NOT_AU
 
 const BROWSER_MODES = { off: 'Basic browsing', refs: 'Link references', script: 'Step script', task: 'Task plan' }
 
-export function ProductBrowserPluginSettings({ binding, call }) {
+export function ProductBrowserPluginSettings(props) {
+  return props.readOnly ? h(InlineNotice, null, t('This setting is unavailable here.'))
+    : h(BrowserPlugin, { ...props, key: props.binding.instanceId })
+}
+
+function BrowserPlugin({ binding, call }) {
   const instanceId = binding.instanceId
   const [setting, setSetting] = useState(null)
-  const [mode, setMode] = useState('off')
+  const [mode, setMode] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
   const pending = useRef(null)
+  const edit = useRef(null)
+  const restore = useRef(false)
+  const [reload, setReload] = useState(0)
+  const editing = mode !== null
   const unavailableText = 'The local Host has no CDP browser bridge. Browser work remains unavailable.'
   const read = async signal => {
     const value = await call('browser-plugin', { instanceId, scope: { role: 'main' } }, signal)
     if (!signal?.aborted) {
       setSetting(value)
-      setMode(value.mode)
       setError(null)
     }
   }
-  const problem = failure => failure.code === 'UNAVAILABLE' ? t(unavailableText) : failure.message
+  const problem = failure => failure.code === 'UNAVAILABLE' ? t(unavailableText) : hostText(failure.message)
   useEffect(() => {
     const controller = new AbortController()
-    pending.current = null
     void read(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(problem(failure)) })
     return () => controller.abort()
-  }, [instanceId, call])
+  }, [instanceId, call, reload])
+  useLayoutEffect(() => {
+    if (restore.current && !editing && !busy) {
+      edit.current?.focus()
+      restore.current = false
+    }
+  }, [editing, busy])
+  const close = () => {
+    restore.current = true
+    setMode(null)
+    setError(null)
+  }
+  const dirty = editing && (mode !== setting?.mode || Boolean(pending.current))
   const save = async () => {
-    if (busy || !setting?.modes.includes(mode)) return
+    if (busy || !setting?.modes.includes(mode) || !dirty) return false
     const next = pending.current ?? { commandId: crypto.randomUUID(), expectedRevision: setting.revision, mode }
     pending.current = next
     setBusy(true); setError(null); setNotice(null)
     try {
       const value = await call('browser-plugin-save', { instanceId, scope: { role: 'main' }, ...next })
       pending.current = null
-      setSetting(value); setMode(value.mode); setNotice(t('Browser plugin saved.'))
+      setSetting(value)
+      close()
+      setNotice(t('Browser plugin saved.'))
+      return true
     } catch (failure) {
       if (DETERMINISTIC.has(failure.code) || failure.code === 'CONFIG_REVISION_CONFLICT') pending.current = null
       if (failure.code === 'CONFIG_REVISION_CONFLICT') await read().catch(() => {})
       setError(problem(failure))
+      return false
     } finally { setBusy(false) }
   }
+  useSettingsEdit({ dirty, saving: () => busy, save, discard: close })
   const interactive = setting && setting.modes.some(value => value !== 'off')
-  return h(SectionCard, { title: t('Browser plugin') },
-    error ? h(InlineNotice, { tone: 'danger' }, error) : null,
+  return h(SectionCard, null,
+    error ? h(InlineNotice, { tone: 'danger', action: !setting ? h('button', { type: 'button', className: 'bt-soft',
+      onClick: () => { setError(null); setReload(value => value + 1) } }, t('Retry')) : null }, error) : null,
     notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
     !setting && !error ? h('p', { role: 'status' }, t('Loading…')) : null,
     setting && !interactive ? h(InlineNotice, { tone: 'warn' }, t('This Host bridge supports only basic browsing.')) : null,
-    setting ? h(FieldRow, { label: t('Worker browser mode'), control: h('select', { className: 'bt-bs-input',
-      value: mode, disabled: busy || Boolean(pending.current) || !interactive, onChange: event => setMode(event.target.value) },
-    Object.entries(BROWSER_MODES).map(([value, label]) => h('option', { key: value, value,
-      disabled: !setting.modes.includes(value) }, t(label)))) }) : null,
-    setting ? h(FieldRow, { label: t('Active mode'), control: h('div', { className: 'bt-ps-actions' },
+    setting ? h(FieldRow, { label: t('Worker browser mode'), hint: t('Requires a browser grant for each work item.'),
+      control: h('div', { className: 'bt-ps-actions' },
       h(StatusChip, null, t(BROWSER_MODES[setting.mode] ?? 'Unavailable')),
-      h('button', { className: 'bt-soft', type: 'button', disabled: busy || !setting.modes.includes(mode) || setting.mode === mode && !pending.current,
-        onClick: () => void save() }, t(pending.current ? 'Retry' : 'Save'))) }) : null)
+      interactive && !editing ? h('button', { ref: edit, type: 'button', className: 'bt-soft', onClick: () => {
+        setMode(pending.current?.mode ?? setting.mode); setNotice(null)
+      } }, t('Edit')) : null) }) : null,
+    editing ? h(Fragment, null,
+      h(FieldRow, { label: t('New mode'), control: h('select', { className: 'bt-bs-input', autoFocus: true,
+        value: mode, 'aria-label': t('New mode'), disabled: busy || Boolean(pending.current), onChange: event => setMode(event.target.value) },
+      Object.entries(BROWSER_MODES).map(([value, label]) => h('option', { key: value, value,
+        disabled: !setting.modes.includes(value) }, t(label)))) }),
+      h('div', { className: 'bt-settings-save' },
+        dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
+        h('button', { className: 'bt-soft', type: 'button', disabled: busy || Boolean(pending.current), onClick: close }, t('Cancel')),
+        h('button', { className: 'bt-soft bt-send', type: 'button', disabled: busy || !setting.modes.includes(mode) || !dirty,
+          onClick: () => void save() }, t(busy ? 'Saving…' : pending.current ? 'Retry' : 'Save')))) : null)
 }
 
-export function ProductBrowserSettings({ binding, works = [], directoryOptions, call, browserBridge }) {
+export function ProductBrowserSettings(props) {
+  return props.readOnly ? h(InlineNotice, null, t('This setting is unavailable here.'))
+    : h(BrowserResources, { ...props, key: props.binding.instanceId })
+}
+
+function BrowserResources({ binding, works = [], directoryOptions, call, browserBridge }) {
   const instanceId = binding.instanceId
   const storageKey = `product-browser-command:${instanceId}`
   const acceptedWorks = works.filter(work => work.receipt?.status === 'accepted' && work.brief?.workItemId)
@@ -102,12 +141,31 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
   const [manual, setManual] = useState(null)
+  const [page, setPage] = useState('list')
+  const [loadError, setLoadError] = useState('')
+  const add = useRef(null)
+  const importButton = useRef(null)
+  const restore = useRef(null)
   const inFlight = useRef({})
   const refreshGeneration = useRef(0)
   const selected = resources?.find(resource => resource.id === selectedId)
   const selectedWorks = acceptedWorks.filter(work => !selected?.environmentId || !work.brief.environmentId
     || work.brief.environmentId === selected.environmentId)
   const activeGrant = selected?.grants?.find(grant => grant.workItemId === workItemId && grant.active)
+  const validWork = selectedWorks.some(work => work.brief.workItemId === workItemId)
+  const canImport = browserBridge?.importPick || browserBridge?.importLive
+
+  useLayoutEffect(() => {
+    if (page !== 'list' || !restore.current || busy) return
+    restore.current.current?.focus()
+    restore.current = null
+  }, [page, busy])
+  const close = () => {
+    restore.current = page === 'import' ? importButton : add
+    setPage('list')
+    setLabel('')
+    setError(null)
+  }
 
   const actionKey = (endpoint, input) => endpoint === 'browser-create' ? `create:${input.environmentId}`
     : endpoint === 'browser-grant' ? `grant:${input.resourceId}:${input.workItemId}`
@@ -138,18 +196,23 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
     try {
       const items = await call('browser-list', { instanceId })
       if (generation !== refreshGeneration.current) return items
+      setLoadError('')
       setResources(items)
-      setSelectedId(current => items.some(resource => resource.id === current) ? current : items[0]?.id ?? '')
+      setSelectedId(current => items.some(resource => resource.id === current) ? current : '')
       setUnavailable(false)
       return items
     } catch (failure) {
       if (generation !== refreshGeneration.current) return []
-      if (failure.code === 'UNAVAILABLE') {
+      if (failure.code === 'UNAVAILABLE' || failure.code === 'SOURCE_NOT_AUTHORIZED') {
         setUnavailable(true)
+        setLoadError(failure.code === 'SOURCE_NOT_AUTHORIZED' ? t('This setting is unavailable here.') : '')
         setResources([])
+        setManual(null)
+        setPage('list')
+        setLabel('')
         return []
       }
-      setError(failure.message)
+      setLoadError(hostText(failure.message))
       return []
     }
   }
@@ -167,10 +230,7 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
       inFlight.current = valid
       setPending(valid)
     } catch { /* The Host receipt remains authoritative when session storage is unavailable. */ }
-    void refresh().then(items => {
-      if (!live) return
-      setSelectedId(current => items.some(resource => resource.id === current) ? current : items[0]?.id ?? '')
-    })
+    void refresh()
     const timer = window.setInterval(() => { if (live && !document.hidden) void refresh() }, 15_000)
     return () => { live = false; refreshGeneration.current += 1; window.clearInterval(timer) }
   }, [call, instanceId])
@@ -179,19 +239,22 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
     if (!directories.some(directory => directory.id === environmentId)) setEnvironmentId(directories[0]?.id ?? '')
   }, [directoryOptions])
   useEffect(() => {
+    if (page === 'import' && !canImport) setPage('list')
+  }, [page, canImport])
+  useEffect(() => {
     if (!selectedWorks.some(work => work.brief.workItemId === workItemId)) setWorkItemId(selectedWorks[0]?.brief?.workItemId ?? '')
-  }, [selectedId, resources, workItemId])
+  }, [selectedId, resources, workItemId, works])
 
   useEffect(() => {
     let live = true
     const control = selected?.control
-    if (control?.state === 'held' && browserBridge) {
+    if (page === 'list' && control?.state === 'held' && browserBridge?.views) {
       void call('browser-control-view', { instanceId, resourceId: selected.id, controlId: control.id })
         .then(result => { if (live) setManual({ resourceId: selected.id, controlId: control.id, profile: result.profileKey }) })
         .catch(failure => { if (live) setError(failure.message) })
     } else setManual(null)
     return () => { live = false }
-  }, [selected?.id, selected?.control?.id, selected?.control?.state, browserBridge, call, instanceId])
+  }, [selected?.id, selected?.control?.id, selected?.control?.state, browserBridge, call, instanceId, page])
 
   const execute = async (endpoint, input, success, retry = false, explicit = null) => {
     const key = actionKey(endpoint, input)
@@ -205,6 +268,8 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
       const result = await call(endpoint, { instanceId, commandId: attempt.commandId, ...attempt.input })
       remember(null, key)
       await refresh()
+      if (endpoint === 'browser-create' && page === 'create' && attempt.input.environmentId === environmentId
+        && attempt.input.label === label.trim()) close()
       setNotice(t(success))
       return result
     } catch (failure) {
@@ -216,14 +281,16 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
     }
   }
 
-  const create = event => {
-    event.preventDefault()
-    if (!label.trim() || !environmentId || busy) return
-    void execute('browser-create', { environmentId, label: label.trim() }, 'Browser resource created.')
-      .then(result => { if (result) setLabel('') })
+  const create = async () => {
+    if (!label.trim() || !environmentId || busy) return false
+    const waiting = pending[actionKey('browser-create', { environmentId })]
+    if (waiting && waiting.input.label !== label.trim()) return false
+    return Boolean(await execute('browser-create', { environmentId, label: label.trim() }, 'Browser resource created.', Boolean(waiting)))
   }
+  const dirty = page === 'create' && Boolean(label || environmentId !== directories[0]?.id && environmentId)
+  useSettingsEdit({ dirty, saving: () => busy, save: create, discard: close })
   const setGrant = active => {
-    if (!selected || !workItemId || busy || selected.state === 'revoked') return
+    if (!selected || !validWork || busy || selected.state === 'revoked') return
     void execute('browser-grant', { resourceId: selected.id, workItemId, expectedRevision: selected.revision, active },
       active ? 'Browser access granted.' : 'Browser access revoked.')
   }
@@ -242,7 +309,7 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
     })
   }
   const take = () => {
-    if (!selected || !workItemId || busy || selected.state === 'revoked' || !browserBridge) return
+    if (!selected || !validWork || busy || selected.state === 'revoked' || !browserBridge?.views) return
     void execute('browser-take', { resourceId: selected.id, workItemId, expectedRevision: selected.revision },
       'Browser control taken.')
   }
@@ -266,18 +333,27 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
       reason: 'Stopped by the user during browser control.' }, 'Work stop requested.')
   }
 
-  if (unavailable) return h(Card, { title: t('Browser resources') },
-    h(InlineNotice, { tone: 'warn' }, t('The local Host has no CDP browser bridge. Browser work remains unavailable.')))
+  const reload = h('button', { type: 'button', className: 'bt-product-browser-refresh bt-soft bt-soft-sm', disabled: busy,
+    onClick: () => { void refresh() } }, t('Refresh browser resources'))
+  if (unavailable) return h(InlineNotice, { tone: 'warn', action: reload },
+    loadError || t('The local Host has no CDP browser bridge. Browser work remains unavailable.'))
+
+  if (page === 'import' && canImport) return h(Card, null,
+    h('button', { type: 'button', className: 'bt-soft', autoFocus: true, onClick: close }, t('Back to browsers')),
+    h(ProductBrowserImport, { binding, call, browserBridge, directoryOptions, onChanged: () => {
+      close(); setNotice(t('Browser data imported into a new isolated resource.')); void refresh()
+    } }))
 
   return h(Fragment, null,
-    h(Card, { title: t('Browser resources') },
-      h('p', { className: 'bt-product-resource-note' },
-        t('Each browser has a separate profile. Approve each local task before it can open pages or read snapshots.')),
-      browserBridge ? h(ProductBrowserImport, { binding, call, browserBridge, directoryOptions,
-        onChanged: () => { void refresh() } }) : null,
-      h('button', { type: 'button', className: 'bt-product-browser-refresh bt-soft bt-soft-sm', disabled: Boolean(busy),
-        onClick: () => { void refresh() } }, t('Refresh browser resources')),
-      !resources ? h('p', { role: 'status' }, t('Loading…'))
+    h(Card, { title: page === 'create' ? t('Add browser') : undefined },
+      page === 'list' ? h('div', { className: 'bt-ps-actions' },
+        resources ? h('button', { ref: add, type: 'button', className: 'bt-soft bt-send', disabled: busy,
+          onClick: () => { setPage('create'); setEnvironmentId(directories[0]?.id ?? ''); setNotice(null); setError(null) } }, t('Add browser')) : null,
+        resources && canImport ? h('button', { ref: importButton, type: 'button', className: 'bt-soft', disabled: busy,
+          onClick: () => { setPage('import'); setNotice(null); setError(null) } }, t('Import browser data')) : null,
+        reload) : null,
+      loadError ? h(InlineNotice, { tone: 'danger' }, loadError) : null,
+      page !== 'list' || !resources && loadError ? null : !resources ? h('p', { role: 'status' }, t('Loading…'))
         : resources.length === 0 ? h(EmptyState, { title: t('No browser resources yet.') })
           : h('div', { className: 'bt-product-resource-list' }, resources.map(resource => h('div', {
             key: resource.id, className: 'bt-product-browser-resource',
@@ -285,8 +361,8 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
           h('button', { type: 'button', className: 'bt-soft', disabled: Boolean(busy),
             'aria-pressed': selectedId === resource.id, onClick: () => setSelectedId(resource.id) }, resource.label),
           h(StatusChip, { tone: BROWSER_STATES[resource.state] ? 'neutral' : 'warn' },
-            `${t(BROWSER_STATES[resource.state] ?? 'Unavailable')} · v${resource.revision} · ${resource.environmentId}`)))),
-      error ? h(InlineNotice, { tone: 'danger' }, error) : null,
+            `${t(BROWSER_STATES[resource.state] ?? 'Unavailable')} · ${directories.find(directory => directory.id === resource.environmentId)?.title ?? resource.environmentId}`)))),
+      error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null,
       notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
       Object.values(pending).map(attempt => h('div', { key: attempt.commandId, className: 'bt-product-resource-row', role: 'status' },
         h('span', null, `${actionLabel(attempt)} · ${t('pending confirmation. Retry the same command.')}`),
@@ -294,8 +370,10 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
           'aria-label': t('Retry {action}', { action: actionLabel(attempt) }),
           onClick: () => void execute(attempt.endpoint, attempt.input, 'Browser change confirmed.', true, attempt) },
         t('Retry pending browser change')))),
-      h('form', { className: 'bt-product-browser-create', onSubmit: create },
-        h(Row, { label: t('Browser name') }, h('input', { className: 'bt-bs-input', value: label, maxLength: 128,
+      page === 'create' ? h('form', { className: 'bt-product-browser-create', onSubmit: event => { event.preventDefault(); void create() } },
+        h('p', { className: 'bt-product-resource-note' },
+          t('Each browser has a separate profile. Approve each local task before it can open pages or read snapshots.')),
+        h(Row, { label: t('Browser name') }, h('input', { className: 'bt-bs-input', value: label, maxLength: 128, autoFocus: true, required: true,
           disabled: Boolean(busy), placeholder: t('Research browser'),
           onChange: event => setLabel(event.target.value) })),
         h(Row, { label: t('Browser Environment') }, h('select', { className: 'bt-bs-input', value: environmentId,
@@ -304,26 +382,28 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
         directories.length === 0 ? h('option', { value: '' }, t('No local Environment')) : null,
         directories.map(directory => h('option', { key: directory.id, value: directory.id },
           directory.title ?? directory.id)))),
-        h('button', { className: 'bt-soft', type: 'submit', disabled: Boolean(busy)
-          || Boolean(pending[actionKey('browser-create', { environmentId })]) || !label.trim() || !environmentId },
-          busy ? t('Saving…') : t('Create browser resource')))),
-    selected ? h(Card, { title: t('Browser work access') },
+        h('div', { className: 'bt-settings-save' },
+          dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
+          h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: close }, t('Cancel')),
+          h('button', { className: 'bt-soft bt-send', type: 'submit', disabled: Boolean(busy)
+            || Boolean(pending[actionKey('browser-create', { environmentId })]) || !label.trim() || !environmentId },
+          busy ? t('Saving…') : t('Create browser resource')))) : null),
+    page === 'list' && selected ? h(Card, { title: t('Browser work access') },
       h('div', { className: 'bt-product-resource-selected' },
         h('h3', null, selected.label),
-        h('p', { role: 'status' }, `${t(BROWSER_STATES[selected.state] ?? 'Unavailable')} · v${selected.revision}`),
         selected.owner ? h('p', { className: 'bt-product-resource-note' },
           `${t('Browser owner')}: ${selected.owner.ticketId} · ${selected.owner.generation}`) : null,
         selected.control ? h('div', { className: 'bt-product-browser-control', role: 'status' },
           h('p', null, t('A person controls this browser. Worker browser calls wait for explicit return.')),
-          selected.control.state === 'held' && manual?.controlId === selected.control.id && manual.profile && browserBridge
+          selected.control.state === 'held' && manual?.resourceId === selected.id && manual.controlId === selected.control.id && manual.profile && browserBridge?.views
             ? h(ManualBrowserView, { browserBridge, profile: manual.profile, label: selected.label }) : null,
           selected.control.state === 'held' || selected.control.state === 'returning'
             ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy)
               || Boolean(pending[actionKey('browser-return', { resourceId: selected.id })]), onClick: giveBack }, t('Give browser back')) : null,
           selected.control.state === 'taking'
             ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy), onClick: reconcileTake }, t('Reconnect browser control')) : null)
-          : selectedWorks.length > 0 && browserBridge ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy)
-            || selected.state === 'revoked' || !workItemId || !activeGrant
+          : selectedWorks.length > 0 && browserBridge?.views ? h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy)
+            || selected.state === 'revoked' || !validWork || !activeGrant
             || Boolean(pending[actionKey('browser-take', { resourceId: selected.id })]), onClick: take }, t('Take over browser')) : null,
         selected.control && works.some(item => item.brief?.workItemId === selected.control.workItemId
           && item.control?.assignment && item.control.stop?.state !== 'stopped')
@@ -345,7 +425,7 @@ export function ProductBrowserSettings({ binding, works = [], directoryOptions, 
             h('div', { className: 'bt-product-resource-row' },
               h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy)
                 || Boolean(selected && pending[actionKey('browser-grant', { resourceId: selected.id, workItemId })])
-                || selected.state === 'revoked' || !workItemId, onClick: () => setGrant(!activeGrant) },
+                || selected.state === 'revoked' || !validWork, onClick: () => setGrant(!activeGrant) },
               t(activeGrant ? 'Revoke browser from this work' : 'Grant browser to this work')))),
         selected.grants?.length ? h('div', { className: 'bt-product-resource-list' },
           selected.grants.map(grant => h('div', { key: grant.workItemId, className: 'bt-product-resource-row' },
@@ -428,14 +508,17 @@ function ManualBrowserView({ browserBridge, profile, label }) {
 }
 
 export const PRODUCT_BROWSER_CSS = PRODUCT_BROWSER_IMPORT_CSS + `
-.bt-product-browser-resource{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bt-product-browser-resource{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0}
+.bt-product-browser-resource :is(button,.bt-ps-chip){max-width:100%;min-width:0;overflow-wrap:anywhere;white-space:normal;height:auto;min-height:34px}
+.bt-product-browser-resource button[aria-pressed=true]{background:var(--bt-hover);font-weight:600;color:var(--bt-accent)}
 .bt-product-browser-control{margin-top:10px;padding:10px;border:1px solid var(--bt-line-2);border-radius:var(--bt-ps-radius-control);background:var(--bt-hover)}
 .bt-product-browser-control>p{margin:0 0 8px;font-size:var(--bt-ps-small);color:var(--bt-ink-2)}
 .bt-product-manual-browser{margin:10px 0}
 .bt-product-manual-browser-form{display:flex;gap:6px;margin-bottom:8px}
 .bt-product-manual-browser-form input{flex:1;min-width:0}
 .bt-product-manual-browser-frame{height:280px;min-height:160px;border:1px solid var(--bt-line-2);border-radius:var(--bt-ps-radius-control);overflow:hidden;background:var(--bt-main)}
-.bt-product-browser-create{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin-top:12px}
+.bt-ps-card>form.bt-product-browser-create{display:flex;flex-direction:column;align-items:stretch;padding:0}
+.bt-product-browser-create>:is(p,.bt-settings-save){margin:0;padding:12px 16px}
 .bt-product-browser-operations{margin-top:12px}
 .bt-product-browser-operations summary{cursor:pointer;font-size:var(--bt-ps-small);color:var(--bt-ink-2)}
 .bt-product-browser-operation{padding:9px 0;border-top:1px solid var(--bt-line-2);font-size:var(--bt-ps-small)}
@@ -443,6 +526,6 @@ export const PRODUCT_BROWSER_CSS = PRODUCT_BROWSER_IMPORT_CSS + `
 .bt-product-browser-resolve{display:flex;gap:8px;align-items:center;margin-top:8px}
 .bt-product-browser-resolve input{flex:1;min-width:0}
 .bt-product-browser-resolve select{flex:1;min-width:0}
-.bt-product-browser-refresh:focus-visible,.bt-product-browser-resource button:focus-visible,.bt-product-browser-create button:focus-visible,.bt-product-browser-create input:focus-visible,.bt-product-browser-create select:focus-visible,.bt-product-resource-selected select:focus-visible,.bt-product-browser-operation button:focus-visible,.bt-product-browser-operation select:focus-visible,.bt-product-manual-browser input:focus-visible,.bt-product-manual-browser button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-@media(max-width:640px){.bt-product-browser-resource{align-items:flex-start;flex-direction:column}.bt-product-browser-resolve{align-items:stretch;flex-direction:column}}
+.bt-product-browser-refresh:focus-visible,:is(.bt-product-browser-resource,.bt-product-browser-create,.bt-product-resource-selected) :is(button,input,select,summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
+@container bt-settings-content (width < 640px){.bt-product-browser-resource{align-items:flex-start;flex-direction:column}.bt-product-browser-resolve{align-items:stretch;flex-direction:column}}
 `

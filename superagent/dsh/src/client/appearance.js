@@ -1,7 +1,8 @@
-import { createElement as h, useCallback, useSyncExternalStore } from 'react'
+import { createElement as h, useCallback, useState, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
 import { ACCENT_INKS, INKS, inkFill, isHex } from './inks.js'
 import { MOTION_LEVELS, Segmented } from './motion.js'
+import { notificationPreferences, saveNotificationPreference, subscribeNotifications } from './notification-preferences.js'
 import { createSource } from './sources.js'
 import { installStyles } from './styles.js'
 import { allThemes, registry, shellTokens, themeCss } from './themes.js'
@@ -108,8 +109,26 @@ function FontSizeRow({ service, size }) {
     h('output', null, `${size}px`)))
 }
 
+function NotificationSettings() {
+  const enabled = useSyncExternalStore(subscribeNotifications, () => notificationPreferences().enabled)
+  const results = useSyncExternalStore(subscribeNotifications, () => notificationPreferences().importantResults)
+  const [failed, setFailed] = useState(false)
+  const toggle = (name, label, checked, disabled = false) => h(AppearanceRow, { label },
+    h('input', { type: 'checkbox', role: 'switch', 'aria-label': label, checked, disabled,
+      onChange: event => setFailed(!saveNotificationPreference(name, event.target.checked)) }))
+  return h('div', { className: 'bt-set-card' },
+    toggle('enabled', t('Decision and authorization notifications'), enabled),
+    toggle('importantResults', t('Notify me about results awaiting my review'), results, !enabled),
+    failed && h('p', { role: 'alert' }, t('Could not save notification preferences.')))
+}
+
 export function AppearanceSettings({ ctx }) {
   const [hostTheme, hostSnapshot] = useHostTheme(ctx)
+  const locale = ctx.get('locale')
+  const subscribeLocale = useCallback(listener => ctx.on('locale/change', listener), [ctx])
+  const activeLocale = useCallback(() => locale?.getLocale?.().active ?? '', [locale])
+  const language = useSyncExternalStore(subscribeLocale, activeLocale)
+  const languages = locale?.getLocale?.()
   const prefs = useSyncExternalStore(appearance.subscribe, appearance.getSnapshot)
   useSyncExternalStore(registry.subscribe, registry.getSnapshot)
   const themes = allThemes()
@@ -124,6 +143,10 @@ export function AppearanceSettings({ ctx }) {
   return h('section', { className: 'bt-set-section bt-appearance' },
     h('h3', null, t('Display appearance')),
     h('div', { className: 'bt-set-card' },
+      languages?.locales?.length && locale.setLocale ? h(AppearanceRow, { label: t('Language') }, h('select', {
+        className: 'bt-select', value: language, 'aria-label': t('Language'),
+        onChange: event => locale.setLocale(event.target.value),
+      }, languages.locales.map(({ id, label }) => h('option', { key: id, value: id, lang: id }, label ?? id)))) : null,
       h(ChoiceRow, { label: t('Color mode'), value: hostSnapshot.preference, labels: MODE_LABELS, onChange: id => hostTheme.setTheme(id) }),
       h(AppearanceRow, { label: t('Theme') }, h('select', {
         className: 'bt-select', value: theme, 'aria-label': t('Theme'),
@@ -136,5 +159,6 @@ export function AppearanceSettings({ ctx }) {
           h('input', { type: 'color', value: prefs.accent ?? themes[theme].light.accent, 'aria-label': t('Custom accent'),
             onChange: event => setAppearance({ accent: event.target.value }) })))),
       h(ChoiceRow, { label: t('Animation'), value: prefs.motion, labels: MOTION_LABELS, onChange: motion => setAppearance({ motion }) }),
-      h(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text })))
+      h(FontSizeRow, { service: hostTheme, size: hostSnapshot.fontSizes.text })),
+    h(NotificationSettings))
 }

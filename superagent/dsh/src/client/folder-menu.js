@@ -12,8 +12,9 @@ const Tick = ({ on }) => h('span', { className: 'bt-model-tick', 'aria-hidden': 
 
 // A one-time choice belongs to the next accepted message. An empty pick restores the saved default.
 export function FolderMenu({ value, defaultPath, group = false, team = false, actions, run, onPick, onNativePick,
-  oneTime = false, wide = false, compact = false, disabled = false, dismiss = false, fallbackLabel, label }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu({ compact, dismiss: dismiss || disabled })
+  oneTime = false, wide = false, compact = false, disabled = false, dismiss = false, fallbackLabel, label,
+  renderTrigger, renderChoices, minWidth, onOpen, choicesLoading = false }) {
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu({ compact, minWidth, dismiss: dismiss || disabled })
   const id = useId()
   const [info, setInfo] = useState(null)
   const [view, setView] = useState('list')
@@ -22,17 +23,25 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
   const [problem, setProblem] = useState('')
   const [loading, setLoading] = useState(false)
   const browseRequest = useRef(0)
+  const folderRequest = useRef(0)
   const currentPath = value ?? defaultPath
   const scope = oneTime && value ? t('Next message only') : undefined
   const fallback = fallbackLabel ?? (group ? t("Each Worker's own folder") : t('SuperAgent workspace'))
   const menuLabel = label ?? (team ? t('SuperAgent workspace') : t('Working folder'))
   const menuItems = () => [...(menu.current?.querySelectorAll('button[role^="menuitem"]:not(:disabled)') ?? [])]
   const showProblem = reason => setProblem(reason?.message ?? String(reason))
+  const waiting = choicesLoading || Boolean(renderChoices && actions && loading)
   useLayoutEffect(() => {
-    if (!isOpen || !shownPlace || menu.current?.contains(document.activeElement)) return
-    const selected = menu.current?.querySelector('input, [aria-checked=true]') ?? menuItems()[0]
+    if (actions || !isOpen || view === 'list') return
+    browseRequest.current++
+    close()
+  }, [Boolean(actions), isOpen, view])
+  useLayoutEffect(() => {
+    if (!isOpen || !shownPlace || menu.current !== document.activeElement && menu.current?.contains(document.activeElement)) return
+    if (waiting && view === 'list') { menu.current?.focus(); return }
+    const selected = menu.current?.querySelector('input, [aria-checked=true]:not(:disabled)') ?? menuItems()[0]
     ;(selected ?? menu.current)?.focus()
-  }, [isOpen, Boolean(shownPlace), view, listing, info])
+  }, [isOpen, Boolean(shownPlace), view, listing, info, waiting])
   const onKeyDown = event => {
     if (event.defaultPrevented) return
     if (event.key === 'Tab' && isOpen) {
@@ -63,14 +72,26 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
     browseRequest.current++
     setView('list')
     setProblem('')
-    setLoading(true)
-    void Promise.resolve(actions.folders()).then(setInfo).catch(showProblem).finally(() => setLoading(false))
+    onOpen?.()
+    const request = ++folderRequest.current
+    setInfo(null)
+    setLoading(Boolean(actions))
+    if (actions) {
+      void Promise.resolve(actions.folders()).then(result => {
+        if (request === folderRequest.current) setInfo(result)
+      }).catch(error => {
+        if (request === folderRequest.current) showProblem(error)
+      }).finally(() => {
+        if (request === folderRequest.current) setLoading(false)
+      })
+    }
     open()
   }
   const choose = (path) => {
+    if (!actions || disabled || dismiss) return
     close()
     const selection = oneTime && path === defaultPath ? '' : path
-    if (selection !== (value ?? '')) void onPick(selection)
+    if (renderChoices || selection !== (value ?? '')) void onPick(selection)
   }
   const browse = async path => {
     const request = ++browseRequest.current
@@ -95,7 +116,7 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
   }
   const known = (info?.folders ?? []).filter(folder => team || folder.path !== defaultPath || folder.path === value)
   const folders = value && !known.some(folder => folder.path === value) ? [{ path: value, title: folderName(value) }, ...known] : known
-  const listView = h('div', { key: 'list', className: 'bt-folder-view' },
+  const choices = !shownPlace ? null : renderChoices ? renderChoices({ close, trigger: button.current, loading }) : h(Fragment, null,
     team ? null : h('button', { type: 'button', role: 'menuitemradio', tabIndex: -1, 'aria-checked': !value,
       title: group ? undefined : defaultPath ?? info?.team ?? undefined, onClick: () => choose('') },
       h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, fallback),
@@ -105,17 +126,23 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
     folders.map(folder => h('button', { key: folder.path, type: 'button', role: 'menuitemradio', tabIndex: -1, 'aria-checked': folder.path === value, title: folder.path, onClick: () => choose(folder.path) },
       h('span', { className: 'bt-folder-copy' }, h('span', { className: 'bt-menu-label' }, folder.title), h('span', { className: 'bt-folder-path' }, folder.path)),
       h(Tick, { on: folder.path === value }))),
-    h('div', { className: 'bt-menu-sep', role: 'separator' }),
+    h('div', { className: 'bt-menu-sep', role: 'separator' }))
+  const listView = h('div', { key: 'list', className: 'bt-folder-view' }, choices, actions ? h(Fragment, null,
     loading ? h('div', { className: 'bt-model-none', role: 'status' }, t('Loading…')) : null,
     info?.picker === 'native' ? h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: pickNative }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Choose a folder…'))) : null,
     info?.picker === 'browse' ? h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => browse(currentPath) }, h(FolderIcon), h('span', { className: 'bt-menu-label' }, t('Browse folders…'))) : null,
-    h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => { browseRequest.current++; setDraft(currentPath ?? ''); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, t('Enter a path…'))))
+    h('button', { type: 'button', role: 'menuitem', tabIndex: -1, onClick: () => { browseRequest.current++; setDraft(currentPath ?? ''); setView('type') } }, h(PencilIcon), h('span', { className: 'bt-menu-label' }, t('Enter a path…')))) : null)
   const typeView = h('div', { key: 'type', className: 'bt-folder-view' },
     h('button', { type: 'button', role: 'menuitem', className: 'bt-folder-back', onClick: () => setView('list') }, h(ChevronLeftIcon), h('span', { className: 'bt-menu-label' }, t('Back'))),
     h('input', {
       className: 'bt-folder-input', value: draft, spellCheck: false, 'aria-label': t('Folder path'), placeholder: t('Full path of a folder'),
       onChange: event => setDraft(event.target.value),
-      onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) typed() },
+      onKeyDown: event => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        typed()
+      },
     }),
     h('button', { type: 'button', role: 'menuitem', className: 'bt-folder-use', disabled: draft.trim() === '', onClick: typed }, t('Use this folder')))
   const parent = listing?.crumbs?.length > 1 ? listing.crumbs.at(-2) : undefined
@@ -131,18 +158,20 @@ export function FolderMenu({ value, defaultPath, group = false, team = false, ac
     h('div', { className: 'bt-menu-sep', role: 'separator' }),
     h('button', { type: 'button', role: 'menuitem', className: 'bt-folder-use', onClick: () => choose(listing.path) }, t('Use this folder'))) : null
   const shownView = view === 'type' ? typeView : view === 'browse' && browseView ? browseView : listView
-  return h(Fragment, null,
-    h('button', {
-      ref: button, type: 'button', className: compact ? 'bt-round bt-folder-trigger' : 'bt-model-trigger bt-folder-trigger', 'data-wide': wide || undefined,
-      'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-controls': isOpen ? id : undefined,
-      'aria-label': `${menuLabel}: ${currentPath ?? fallback}`, 'aria-disabled': disabled || undefined,
-      'aria-description': scope, title: scope ? `${currentPath} · ${scope}` : currentPath ?? menuLabel, onClick: toggle,
-      onKeyDown: event => {
-        if (!isOpen && !disabled && !dismiss && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
-          event.preventDefault(); toggle()
-        } else if (isOpen) onKeyDown(event)
-      },
+  const trigger = {
+    ref: button, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': isOpen, 'aria-controls': isOpen ? id : undefined,
+    'aria-disabled': disabled || undefined, onClick: toggle,
+    onKeyDown: event => {
+      if (!isOpen && !disabled && !dismiss && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault(); toggle()
+      } else if (isOpen) onKeyDown(event)
     },
+  }
+  return h(Fragment, null,
+    renderTrigger ? renderTrigger(trigger) : h('button', { ...trigger,
+      className: compact ? 'bt-round bt-folder-trigger' : 'bt-model-trigger bt-folder-trigger', 'data-wide': wide || undefined,
+      'aria-label': `${menuLabel}: ${currentPath ?? fallback}`, 'aria-description': scope,
+      title: scope ? `${currentPath} · ${scope}` : currentPath ?? menuLabel },
     compact ? h(FolderIcon) : h(Fragment, null, h('span', { className: 'bt-model-copy' },
       h('span', { className: 'bt-model-name' }, currentPath ? folderName(currentPath) : fallback, scope ? ` · ${scope}` : null),
       currentPath ? h('span', { className: 'bt-model-provider' }, currentPath) : null), h(ChevronDownIcon, { className: 'bt-model-caret' }))),

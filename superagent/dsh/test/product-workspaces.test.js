@@ -6,22 +6,21 @@ const web = { id: 'web', root: '/fixture/repo/web', title: 'web' }
 const notes = { id: 'notes', root: '/fixture/notes', title: 'notes' }
 const hint = 'Choose an authorized default work folder to start a new conversation.'
 
-async function general(t, options, responses) {
+async function openWorkspaces(t, options, responses) {
   const product = await mountProduct(t, { responses: { 'directory-options': () => options, ...responses } })
   const { click, document, findButton } = product
   await click(findButton('Settings'))
-  const dialog = document.querySelector('[role="dialog"]')
-  await click([...dialog.querySelectorAll('.bt-settings-item')]
-    .find(button => button.querySelector('.bt-settings-label')?.textContent === 'General'))
-  const pane = dialog.querySelector('[data-part="general"]')
+  const dialog = document.querySelector('.bt-superagent-settings')
+  await click(dialog.querySelector('[data-group="workspaces"]'))
+  const pane = dialog.querySelector('[data-part="workspaces"]')
   assert.ok(pane.textContent.includes('Default work folder'))
   assert.ok(pane.querySelector('button[aria-label^="Default work folder:"]'))
   return { ...product, pane, button: name => findButton(name, pane) }
 }
 
-test('General creates a folderless workspace, keeps the draft on failure and retries the same command', async t => {
+test('Workspaces creates a folderless workspace, keeps the draft on failure and retries the same command', async t => {
   const attempts = []
-  const { button, click, document, fill, key, pane, requests } = await general(t, { default: null, directories: [] }, {
+  const { button, click, document, fill, key, pane, requests } = await openWorkspaces(t, { default: null, directories: [] }, {
     'workspace-list': () => ({ projects: [], workspaces: [] }),
     'workspace-save': input => {
       attempts.push(input)
@@ -55,10 +54,10 @@ test('General creates a folderless workspace, keeps the draft on failure and ret
   assert.equal(requests.some(request => ['directory-register', 'directory-default-save', 'main-conversation-create'].includes(request.endpoint)), false)
 })
 
-test('General shows the repository and saves project and workspace links using IDs only', async t => {
+test('Workspaces shows the repository and saves project and workspace links using IDs only', async t => {
   const project = { id: 'project-web', kind: 'repository', root: '/fixture/repo', name: 'Web', environmentIds: [web.id], revision: 2 }
   const workspace = { id: 'workspace-web', name: 'Team', projectIds: [project.id], revision: 4 }
-  const { button, click, fill, pane, requests } = await general(t, {
+  const { button, click, fill, pane, requests } = await openWorkspaces(t, {
     default: { root: web.root, environmentId: web.id }, directories: [web, notes],
   }, {
     'workspace-list': () => ({ projects: [project], workspaces: [workspace] }),
@@ -94,7 +93,7 @@ test('General shows the repository and saves project and workspace links using I
 })
 
 test('an unavailable default keeps the conversation hint even when a manual project references a registered folder', async t => {
-  const { button, click, fill, pane } = await general(t, { directories: [notes],
+  const { button, click, fill, pane } = await openWorkspaces(t, { directories: [notes],
     default: { environmentId: 'missing', root: null, unavailable: true } }, {
     'workspace-list': () => ({ projects: [], workspaces: [] }),
     'workspace-project-save': input => ({ id: 'manual', revision: 1, kind: 'manual', root: null,
@@ -108,9 +107,9 @@ test('an unavailable default keeps the conversation hint even when a manual proj
   assert.ok(pane.textContent.includes(hint))
 })
 
-test('General follows the Host picker on each open and keeps the saved folder after cancellation', async t => {
+test('Workspaces follows the Host picker on each open and keeps the saved folder after cancellation', async t => {
   const options = { default: { root: web.root, environmentId: web.id }, directories: [web], picker: 'native' }
-  const { click, document, findButton, key, pane, requests } = await general(t, options, {
+  const { click, document, findButton, key, pane, requests } = await openWorkspaces(t, options, {
     'workspace-list': () => ({ projects: [], workspaces: [] }),
     'directory-pick': () => null,
     'directory-list': ({ path }) => ({ path, entries: [], crumbs: [] }),
@@ -168,19 +167,39 @@ test('Workspaces lets a user choose the missing default folder before starting a
   assert.equal(pane.textContent.includes(hint), false)
   assert.equal(requests.filter(({ endpoint }) => endpoint === 'directory-default-save').length, 1)
   assert.equal(requests.some(({ endpoint }) => endpoint === 'main-conversation-create'), false)
-  await click(document.querySelector('[data-group="general"]'))
+  await click(document.querySelector('[data-group="account"]'))
+  await click(document.querySelector('[data-target="general"]'))
   assert.equal(document.querySelector('[data-part="general"] .bt-folder-trigger').title, notes.root)
 })
 
 const remote = { id: 'server', kind: 'remote', deviceId: 'node', deviceIncarnation: 'first', label: 'Build host',
   pairedAt: 10, root: '/work/release' }
 
-test('General links a remote by ID, edits source references and clears the default when unlinking its project', async t => {
+test('an old unpinned project link cannot silently adopt a remote device using the same ID', async t => {
+  const project = { id: 'project-old', name: 'Old', revision: 1, environmentIds: [remote.id] }
+  const { button, click, pane, requests } = await openWorkspaces(t, { directories: [] }, {
+    'workspace-list': () => ({ projects: [project], workspaces: [], targets: [{ ...remote, status: 'available' }] }),
+    'workspace-project-save': input => ({ ...project, revision: 2, environmentIds: input.environmentIds }),
+  })
+  const edit = button('Edit project Old')
+  assert.match(edit.closest('.bt-set-row').textContent, /Device changed/u)
+  await click(edit)
+  const link = pane.querySelector('[aria-label="Linked folders"] input')
+  assert.equal(link.checked, true)
+  await click(link)
+  assert.equal(link.disabled, true)
+  await click(button('Save changes'))
+  assert.deepEqual(requests.find(item => item.endpoint === 'workspace-project-save').payload.environmentIds, [])
+  await click(button('Edit project Old'))
+  assert.equal(pane.querySelector('[aria-label="Linked folders"] input').disabled, false)
+})
+
+test('Workspaces links a remote by ID, edits source references and clears the default when unlinking its project', async t => {
   const github = { kind: 'github', name: 'owner/repo', id: 'github-id', sourceInstanceId: 'github:owner/repo' }
   const thread = { kind: 'im', name: 'slack', threadId: 'im-thread:1234567890', id: 'thread-id', unavailable: true }
   const project = { id: 'project-web', name: 'Web', revision: 1, environmentIds: [web.id], sources: [thread] }
   const workspace = { id: 'workspace-team', name: 'Team', revision: 3, projectIds: [project.id] }
-  const { act, button, click, fill, pane, requests, window } = await general(t, { directories: [web] }, {
+  const { act, button, click, fill, pane, requests, window } = await openWorkspaces(t, { directories: [web] }, {
     'workspace-list': () => ({ projects: [project], workspaces: [workspace], sourceOptions: [github],
       targets: [{ ...remote, status: 'offline' }] }),
     'workspace-project-save': input => ({ ...project, environmentIds: input.environmentIds,
@@ -233,14 +252,15 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
     'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [{ ...local, eligible: true },
       { ...remote, id: 'another', eligible: true }, { ...remote, eligible: false }] }),
     'workspace-list': () => ({ projects: [project], workspaces: [workspace], targets: [local, { ...remote, pairedAt, status: 'offline' }] }),
-    send: () => ({ status: 'completed' }),
+    send: input => ({ messageId: input.commandId, status: 'completed' }),
   } })
-  const trigger = () => document.querySelector('.bt-main-composer button[aria-label^="Workspace target:"]')
+  const trigger = () => document.querySelector('.bt-main-composer button[aria-label^="Execution location:"]')
   const sidebarDirectory = () => document.querySelector('nav[aria-label="Work navigation"] button[aria-label^="Work directory:"]')
-  const choice = text => [...document.querySelectorAll('[role="menu"][aria-label="Workspace target"]:not([inert]) [role="menuitemradio"]')]
-    .find(item => item.textContent.includes(text))
+  const choices = () => [...document.querySelectorAll('[role="menu"][aria-label="Execution location"]:not([inert]) [role="menuitemradio"]')]
+  const choice = text => choices().find(item => item.textContent.includes('Team / Web') && item.textContent.includes(text))
   assert.equal(sidebarDirectory().title, web.root)
   await key(trigger(), 'ArrowDown')
+  assert.equal(choices().filter(item => item.title === web.root).length, 2)
   assert.match(choice(web.root).textContent, /Default project/u)
   assert.match(choice(remote.root).textContent, /Offline/u)
   await click(choice(web.root))
@@ -248,6 +268,8 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
   await click(trigger())
   await click(choice(remote.root))
   assert.match(trigger().textContent, /Build host/u)
+  assert.match(document.querySelector('.bt-main-location [role="status"]').textContent, /Offline · work will wait for this device/u)
+  assert.equal(document.querySelector('.bt-main-composer input[type="file"]'), null)
   assert.equal(sidebarDirectory(), null)
   await fill(document.querySelector('.bt-main-composer textarea'), 'Check this target.')
   await click(document.querySelector('.bt-main-composer button[type="submit"]'))
@@ -256,14 +278,24 @@ test('Main sends the chosen workspace target and keeps a replaced device visible
   assert.equal(sent.projectId, project.id)
   assert.equal(sent.environmentId, remote.id)
   assert.equal(sent.target, 'remote-only')
+  assert.equal(sent.waitFor, 'accepted')
   assert.equal(sent.sources, undefined)
+  assert.equal(sidebarDirectory().title, web.root)
+  assert.equal(trigger().title, web.root)
+  await click(trigger())
+  await click(choice(remote.root))
   pairedAt += 1
   await click(trigger())
-  assert.match(trigger().textContent, /Device changed/u)
+  assert.match(document.querySelector('.bt-main-location [role="status"]').textContent, /Device changed/u)
   assert.equal(sidebarDirectory(), null)
-  assert.equal(choice(remote.root).disabled, true)
-  await click(choice('No workspace'))
-  assert.equal(trigger().textContent, 'No workspace')
+  assert.equal(choice('Device changed').disabled, true)
+  await fill(document.querySelector('.bt-main-composer textarea'), 'Keep this draft.')
+  assert.equal(document.querySelector('.bt-main-composer button[type="submit"]').disabled, true)
+  await click(choices().find(item => item.textContent.includes('Instance default')))
+  assert.equal(document.querySelector('.bt-main-composer textarea').value, 'Keep this draft.')
+  assert.equal(document.querySelector('.bt-main-composer button[type="submit"]').disabled, false)
+  assert.equal(trigger().title, web.root)
   assert.equal(sidebarDirectory().title, web.root)
-  assert.ok(document.querySelector('.bt-main-composer button[aria-label^="Execution target:"]'))
+  assert.equal(document.querySelectorAll('.bt-main-composer button[aria-haspopup="menu"]').length, 1)
+  assert.equal(requests.filter(item => item.endpoint === 'send').length, 1)
 })
