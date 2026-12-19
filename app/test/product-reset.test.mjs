@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { finishProductReset, inspectProductReset, queueProductReset } from '../src/product-reset.mjs'
+import { uninstallProductData } from '../src/uninstall-data.mjs'
 
 const staged = dataDir => join(dataDir, readdirSync(dataDir).find(name => name.startsWith('.ds-superagent-reset-')))
 const snapshot = '1900000000000-49c1f086-c9b4-432b-b2b0-3c6d2443e135'
@@ -54,6 +55,46 @@ for (const name of ['.ds-superagent', '另一个位置', 'moved data']) {
     for (const file of keep) assert.equal(existsSync(file), true, file)
   })
 }
+
+test('offline uninstall follows the saved location after a move and leaves the previous copy alone', t => {
+  const { root, home, desktop, locations, workspace, write } = fixture(t)
+  const old = write(join(root, '.ds-superagent', 'superagent', 'core', 'state.sqlite'))
+  const project = write(join(workspace, 'README'))
+  const backup = write(join(desktop, 'backups', snapshot, 'manifest.json'))
+  const browser = write(join(desktop, 'Network', 'Cookies'))
+  write(join(home, 'sessions', 'history'))
+  rmSync(join(home, 'host.lock'))
+
+  uninstallProductData(root)
+  for (const file of [home, locations, backup, browser]) assert.equal(existsSync(file), false)
+  for (const file of [old, project]) assert.equal(existsSync(file), true)
+})
+
+test('offline uninstall reports a busy Host and refuses a saved location inside a former product', t => {
+  const { root, dataDir, home, database, write } = fixture(t)
+  write(join(home, 'host.lock'), { pid: process.ppid, port: 31234 })
+  assert.throws(() => uninstallProductData(root), error => error.remaining?.includes(dataDir))
+  assert.ok(existsSync(database))
+
+  const legacy = fixture(t, 'DS Bot')
+  assert.throws(() => uninstallProductData(legacy.root), error => error.remaining?.includes(legacy.dataDir))
+  assert.ok(existsSync(legacy.database))
+  assert.ok(existsSync(legacy.locations))
+})
+
+test('offline uninstall can retry an interrupted cleanup without scheduling deletion on reinstall', t => {
+  const { root, desktop, dataDir, workspace, write } = fixture(t)
+  const project = write(join(workspace, 'README'))
+  const partitions = join(desktop, 'Partitions')
+  symlinkSync(workspace, partitions, 'junction')
+  assert.throws(() => uninstallProductData(root), error => error.remaining?.includes(desktop) && error.remaining.includes(dataDir))
+  rmSync(partitions, { recursive: true })
+  assert.equal(finishProductReset({ desktop }), false, 'keeping the remainder must survive another desktop launch')
+  assert.ok(existsSync(join(staged(dataDir), 'core', 'state.sqlite')))
+  uninstallProductData(root)
+  assert.equal(existsSync(join(desktop, 'locations.json')), false)
+  assert.ok(existsSync(project))
+})
 
 test('preserve unrelated projects and files in previously shared folders', t => {
   const { options, desktop, home, manifest, write } = fixture(t)

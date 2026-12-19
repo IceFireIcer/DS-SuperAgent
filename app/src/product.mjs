@@ -18,7 +18,10 @@ export function profileHome(dataDir) {
 }
 
 export function formerDataFolders(app) {
-  const appData = app.getPath('appData')
+  return formerDataPaths(app.getPath('appData'))
+}
+
+export function formerDataPaths(appData) {
   const legacyShellNames = ['DS Bot', 'DeepSeek Bot']
   return [join(homedir(), '.ds-bot'), ...legacyShellNames.map(name => join(appData, name))]
 }

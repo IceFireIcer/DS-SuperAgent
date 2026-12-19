@@ -10,7 +10,9 @@ import { assertHostLockFree, hostLockPath } from './host-lock.mjs'
 import { directoryIdentity, sameDirectory } from './move-data.mjs'
 import { PRODUCT_SLUG, profileHome } from './product.mjs'
 
-const journal = '.ds-superagent-reset.json'
+// Only the uninstall wizard may resume its own cleanup. Choosing to keep the
+// remainder after a failure must not queue another deletion on the next launch.
+const journal = options => options.uninstall ? '.ds-superagent-uninstall.json' : '.ds-superagent-reset.json'
 const locations = 'locations.json'
 const portFile = 'host-port.json'
 const profileEntries = new Set([
@@ -76,26 +78,36 @@ function location({ desktop, fixedDir, dataDir }) {
 }
 
 export function inspectProductReset(options, expected) {
-  const { protectedPaths = [] } = options
   const desktop = selectedDirectory(options.desktop)
   const desktopId = identity(desktop)
   const { dataDir, workspace } = location(options)
+  const protectedPaths = options.protectedPaths ?? []
+  try {
+    const plan = inspectProfile({ desktop, desktopId, dataDir, port: options.port },
+      workspace === undefined ? protectedPaths : [...protectedPaths, workspace])
+    if (expected && !isDeepStrictEqual(plan, expected)) throw invalid()
+    return plan
+  } catch (error) {
+    error.remaining = `${profileHome(dataDir)}\n${desktop}`
+    throw error
+  }
+}
+
+function inspectProfile({ desktop, desktopId, dataDir, port: expectedPort }, protectedPaths) {
   const parentId = identity(dataDir)
   const home = profileHome(dataDir)
   const homeId = identity(home)
   checkRoots([home], [desktop])
-  checkRoots([desktop, home], workspace === undefined ? protectedPaths : [...protectedPaths, workspace])
+  checkRoots([desktop, home], protectedPaths)
   const port = readRecord(join(desktop, portFile))?.port
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || (options.port !== undefined && port !== options.port)) throw invalid()
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || (expectedPort !== undefined && port !== expectedPort)) throw invalid()
   const profiles = join(home, 'profiles')
   const profile = join(profiles, PRODUCT_SLUG)
   identity(profiles)
   identity(profile)
   const bundles = readRecord(join(profile, 'package.json'))?.dsh?.profile?.bundles
   if (!Array.isArray(bundles) || !bundles.includes(PRODUCT_SLUG)) throw invalid()
-  const plan = { desktop, desktopId, dataDir, parentId, homeId, port }
-  if (expected && !isDeepStrictEqual(plan, expected)) throw invalid()
-  return plan
+  return { desktop, desktopId, dataDir, parentId, homeId, port }
 }
 
 function lockOfflineProfile(home, port, partial = false) {
@@ -126,7 +138,7 @@ export function queueProductReset(plan, options) {
   inspectProductReset(options, plan)
   const home = profileHome(plan.dataDir)
   const job = { ...plan, id: randomUUID() }
-  const pending = join(plan.desktop, journal)
+  const pending = join(plan.desktop, journal(options))
   const stage = stagedProfile(job)
   if (info(stage)) throw invalid()
   const temporary = `${pending}.${job.id}.tmp`
@@ -169,9 +181,9 @@ function desktopEntries(desktop) {
 
 /** Run with the desktop single-instance lock before Electron opens any browser storage. */
 export function finishProductReset(options) {
-  if (!info(join(options.desktop, journal))) return false
+  if (!info(join(options.desktop, journal(options)))) return false
   const desktop = selectedDirectory(options.desktop)
-  const pending = join(desktop, journal)
+  const pending = join(desktop, journal(options))
   const plan = readRecord(pending)
   if (plan?.desktop !== desktop || identity(desktop) !== plan.desktopId || typeof plan.id !== 'string'
     || !/^[a-f0-9-]{36}$/u.test(plan.id) || typeof plan.dataDir !== 'string' || !isAbsolute(plan.dataDir)) throw invalid()
