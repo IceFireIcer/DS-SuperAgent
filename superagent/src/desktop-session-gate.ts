@@ -32,6 +32,8 @@ export function apply(context: Context) {
   const classic = () => context.get('superagentClassicSession') as ClassicSessionAccess | undefined
   const sockets = new Set<Duplex>()
   let desktopPeer: PeerScope | undefined
+  const interactiveOwner = (peer: PeerScope | undefined) => peer?.principal.kind === 'owner'
+    && peer.interactions === 'answer' && !peer.signal.aborted
 
   function revoke(detach = false) {
     classic()?.revoke()
@@ -45,12 +47,10 @@ export function apply(context: Context) {
 
   context.provide('superagentDesktopSessionGate', {
     hasDesktopOwner() {
-      return sockets.size > 0 && desktopPeer?.principal.kind === 'owner'
-        && desktopPeer.interactions === 'answer' && !desktopPeer.signal.aborted
+      return sockets.size > 0 && interactiveOwner(desktopPeer)
     },
     bindDesktop(peer: PeerScope | undefined, proof: string) {
-      if (!peer || peer === connection.browserPeer || peer.principal.kind !== 'owner'
-        || peer.interactions !== 'answer' || peer.signal.aborted) return false
+      if (!peer || peer === connection.browserPeer || !interactiveOwner(peer)) return false
       if (peer !== desktopPeer) revoke(true)
       desktopPeer = peer
       classic()?.bindDesktop(peer, proof)

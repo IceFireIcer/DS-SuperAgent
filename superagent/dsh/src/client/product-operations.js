@@ -181,6 +181,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
   const [updates, setUpdates] = useState(null)
   const [backups, setBackups] = useState([])
   const [diagnostics, setDiagnostics] = useState(null)
+  const [resetFailed, setResetFailed] = useState(false)
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [checkedAt, setCheckedAt] = useState(null)
@@ -219,6 +220,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
     setBudget(null)
     setBackups([])
     setDiagnostics(null)
+    setResetFailed(false)
     setUsage(null)
     void refresh()
     return () => { request.current++ }
@@ -239,6 +241,11 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
     try { await operation(); await refresh() }
     catch (failure) { setError(t(failure.message)) }
     finally { working.current = false; setBusy(false) }
+  }
+  const reset = async () => {
+    setResetFailed(false)
+    try { await app.resetApp() }
+    catch { setResetFailed(true) }
   }
   const summary = showStatus ? diagnosticSummary(status, diagnostics) : null
   const downloadDiagnostics = () => downloadDiagnosticSummary(`${JSON.stringify(summary, null, 2)}\n`)
@@ -330,9 +337,10 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
       h('button', { type: 'button', className: 'bt-soft', onClick: downloadDiagnostics }, t('Download diagnostic summary')),
       onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('feedback') }, t('Feedback'))),
     !readOnly && diagnostics?.resetAvailable && typeof app?.resetApp === 'function' && h(Card, { title: t('Reset app') },
-      h('p', { className: 'bt-product-operations-note' }, t('Permanently delete local app data and restart setup. Your project files are kept.')),
+      h('p', { className: 'bt-product-operations-note' }, t('Permanently delete local app data and restart setup while keeping project files.')),
+      resetFailed && h(InlineNotice, { tone: 'danger' }, t('Reset unavailable. Check the local connection and try again after maintenance finishes.')),
       h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: busy,
-        onClick: () => { void run(() => app.resetApp()) } }, t('Reset app and clear data')))) : null)
+        onClick: () => { void run(reset) } }, t('Reset app and clear data')))) : null)
 }
 
 export const PRODUCT_OPERATIONS_CSS = `

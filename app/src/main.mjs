@@ -120,6 +120,7 @@ let origin
 let hostStop
 let updates
 let maintenance
+let resetting = false
 let startup
 let updateLaunchPending = false
 let updateExitAllowed = false
@@ -350,7 +351,7 @@ function stopHost({ forBackup = false, verifyReset, holdLock = forBackup || Bool
       hostLockPid = process.pid
     } else unlockProductData()
   }
-  hostStop ??= Promise.resolve().then(() => host?.stop({ forBackup, forReset: Boolean(verifyReset) })).then(checkpoint => {
+  hostStop ??= Promise.resolve().then(() => host?.stop(verifyReset ? { purpose: 'reset' } : { forBackup })).then(checkpoint => {
     confirmedExit()
     return checkpoint
   }, (error) => {
@@ -705,7 +706,7 @@ async function start() {
   ipcMain.handle(IPC.classicAgent, (event, endpoint, payload) => { assertWindow(event); return classicAgent.call(event.sender, endpoint, payload) })
   ipcMain.handle(IPC.productConnect, (event, connection) => {
     assertWindow(event)
-    if (stopping) throw new Error(text().resetAccess)
+    if (resetting && stopping) throw new Error(text().resetAccess)
     productConnectionRevision++
     clearComputer(true)
     classicAgent.revoke()
@@ -1112,11 +1113,17 @@ async function resetApp(event, ...args) {
   if (busyWithData() || directoryDialog || updates?.state().phase === 'installing') {
     throw new Error('The product is busy or its data is unavailable for maintenance.')
   }
-  maintenance = confirmReset(event).finally(() => { maintenance = undefined })
-  const queued = await maintenance
-  if (queued) app.relaunch()
-  if (stopping) app.quit()
-  return queued
+  resetting = true
+  maintenance = confirmReset(event)
+  try {
+    const queued = await maintenance
+    if (queued) app.relaunch()
+    return queued
+  } finally {
+    maintenance = undefined
+    resetting = false
+    if (stopping) app.quit()
+  }
 }
 
 async function confirmReset(event) {
@@ -1127,16 +1134,17 @@ async function confirmReset(event) {
     && revision === productConnectionRevision && !stopping && !suspended && !shell.isQuitting()
     && host === instance && hostState === HOST_STATE.running && instance?.isRunning()
   const warn = async message => {
-    await dialog.showMessageBox({ type: 'warning', title: PRODUCT_NAME, message, buttons: ['OK'] })
+    if (!windowShown() || !fromWindow(event)) throw new Error(message)
+    await dialog.showMessageBox(mainWindow, { type: 'warning', title: PRODUCT_NAME, message, buttons: ['OK'] })
     return false
   }
-  const current = async () => {
+  const readAuthorizedResetLocations = async () => {
     if (!authorized()) return null
     const roots = await readWorkspace({ forReset: true })
     if (!roots || !authorized()) return null
     return { ...resetLocations(roots), dataDir: places.dataDir, port: hostPortNumber }
   }
-  const options = await current()
+  const options = await readAuthorizedResetLocations()
   if (!options) return warn(t.resetAccess)
   let plan
   try { plan = inspectProductReset(options) }
@@ -1145,7 +1153,7 @@ async function confirmReset(event) {
     message: t.resetQuestion, detail: t.resetDetail(profileHome(plan.dataDir), plan.desktop),
     buttons: [t.cancel, t.reset], defaultId: 0, cancelId: 0, noLink: true })
   if (response !== 1) return false
-  const confirmed = await current()
+  const confirmed = await readAuthorizedResetLocations()
   if (!confirmed || !authorized()) return warn(t.resetAccess)
   const verifyReset = () => {
     inspectProductReset(confirmed, plan)
@@ -1162,8 +1170,8 @@ async function confirmReset(event) {
     // A replaced directory must not receive a new lock or a restarted Host.
     try { verifyReset() }
     catch { return warn(t.resetLocation) }
-    await warn(t.resetStop)
-    await restartAfterMaintenance()
+    try { await warn(t.resetStop) }
+    finally { await restartAfterMaintenance() }
     return false
   }
 }

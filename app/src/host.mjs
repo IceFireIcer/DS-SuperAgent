@@ -33,19 +33,19 @@ async function main() {
     }),
   })
   let stopping
-  const stop = (forBackup = false, forReset = false) => stopping ??= (async () => {
+  const stop = purpose => stopping ??= (async () => {
     const running = await application.catch(() => undefined)
     let checkpoint
     let resetReady = false
     const computerClosed = await computer?.close().then(() => true, () => false)
     if (globalThis[computerAdapter] === computer) delete globalThis[computerAdapter]
-    if (forReset && running && computerClosed !== false) {
+    if (purpose === 'reset' && running && computerClosed !== false) {
       try {
-        await running.ctx.get('superagentProduct').close()
+        await running.ctx.get('superagentProduct').close('reset')
         resetReady = true
       } catch { /* The shell requires a clean close before it can queue a reset. */ }
     }
-    if (forBackup && running) {
+    if (purpose === 'backup' && running) {
       try {
         const product = running.ctx.get('superagentProduct')
         const persistence = running.ctx.get('sessionPersistence')
@@ -60,7 +60,7 @@ async function main() {
     await send({ type: 'shutdown-complete', resetReady, ...(checkpoint ? { checkpoint } : {}) })
     if (process.connected) process.disconnect()
   })()
-  process.on('message', message => { if (message?.type === 'shutdown') void stop(message.forBackup === true, message.forReset === true) })
+  process.on('message', message => { if (message?.type === 'shutdown') void stop(message.purpose) })
   process.once('disconnect', () => { void stop() })
   const { ctx } = await application
   const [webServer, connection] = [ctx.get('webServer'), ctx.get('connection')]

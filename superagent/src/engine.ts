@@ -4465,9 +4465,9 @@ export class Engine {
   }
 
   /** Stops every managed background process range and releases this Host's lease. */
-  async shutdown() {
+  async shutdown(mode?: 'reset') {
     this.evaluations?.stopClassifications()
-    try { await this.closeMainConversations(); await this.execution?.shutdown() }
+    try { await this.closeMainConversations(); await this.execution?.shutdown(mode) }
     finally { await this.host.release().catch(() => {}) }
   }
 

@@ -108,7 +108,7 @@ export interface ProductHost {
     authorizeMainAccess?: (tx: import('./storage.js').AsyncTx) => Promise<void>): Promise<unknown>
   clients: ClientAccess
   clientGateway?: { url: string; secure: boolean }
-  close(): Promise<void>
+  close(mode?: 'reset'): Promise<void>
 }
 declare module '@deepseek-ai/cordis' { interface Context { superagentProduct: ProductHost } }
 
@@ -450,7 +450,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
       ...(preview.reason ? { reason: preview.reason } : {}), capabilities: preview.capabilities ?? [] }, environments: items,
       remoteLoadErrors: [...remoteLoadErrors].map(([id, reason]) => ({ id, reason })) }
   }
-  async function dispose() {
+  async function dispose(mode?: 'reset') {
     if (scheduleTimer) clearInterval(scheduleTimer)
     if (statusTimer) clearInterval(statusTimer)
     engine?.abortProactiveRuns(); feishuEngine?.abortProactiveRuns(); githubEngine?.abortProactiveRuns()
@@ -459,7 +459,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
       () => connectors?.close(), () => phone?.close(), () => computer?.close(), () => imAccounts?.close(),
       () => backgroundResume, () => feishuRuntime?.stop(), () => githubRuntime?.stop(), () => engine?.effects.stop(),
       () => feishuEngine?.effects.stop(), () => githubEngine?.effects.stop(), () => imEngine?.effects.stop(),
-      () => engine?.shutdown(), () => feishuEngine?.shutdown(), () => githubEngine?.shutdown(), () => imEngine?.shutdown(),
+      () => engine?.shutdown(mode), () => feishuEngine?.shutdown(mode), () => githubEngine?.shutdown(mode), () => imEngine?.shutdown(mode),
       () => engine?.closeBrowserResources(), () => workRouter?.close(), () => sessions.close(),
       ...environments.map(environment => () => environment.close()), () => storage.close()]) {
       try { await close() } catch (error) { failures.push(error) }
@@ -2165,8 +2165,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })
         throw new CoreError('UNAVAILABLE', 'This product capability is not connected yet.')
       },
-      close() {
-        return closing ??= dispose()
+      close(mode) {
+        return closing ??= dispose(mode)
       },
     }
     if (config.clientGateway) {

@@ -141,6 +141,7 @@ export class Jobs {
 
   /** Reserve a stable identity before a local start can create a process range. */
   reserveLocalStart(jobId: string) {
+    if (this.closing) throw new CoreError('UNAVAILABLE', 'The Host is shutting down.')
     identifier(jobId, 'jobId')
     let resolve!: (job?: LocalJob) => void
     const ready = new Promise<LocalJob | undefined>(finish => { resolve = finish })
@@ -553,6 +554,21 @@ export class Jobs {
   /** Releases the stop claims once the terminal fact is committed; see `stopRanges`. */
   finishStopped(jobIds: string[]) {
     for (const jobId of jobIds) this.claims.delete(jobId)
+  }
+
+  /** Reset must also observe exit for late starts, pending handles and previews. */
+  async shutdownForReset() {
+    const starts = [...this.starting.values()].map(start => start.ready)
+    const local = [...this.handles.values(), ...this.pending.values()].filter(({ record }) => !record.remote)
+    this.shutdown()
+    const deadline = AbortSignal.timeout(10000)
+    const expired = new Promise<false>(resolve => deadline.addEventListener('abort', () => resolve(false), { once: true }))
+    const confirmed = async () => {
+      const ranges = new Set([...local.map(({ job }) => job), ...await Promise.all(starts)])
+      const exits = await Promise.all([...ranges].map(job => job ? job.waitForExit(deadline) : true))
+      return exits.every(Boolean)
+    }
+    if (!await Promise.race([confirmed(), expired])) throw new CoreError('UNAVAILABLE', 'A local process could not confirm exit.')
   }
 
   /** Terminates every managed range without writing business facts; used when this runtime shuts down. */

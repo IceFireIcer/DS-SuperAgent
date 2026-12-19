@@ -1,7 +1,7 @@
 // Keep this module usable by an offline desktop uninstaller. Only the confirmed,
 // stopped profile can be renamed for removal. Startup never deletes a live profile.
 import { randomUUID } from 'node:crypto'
-import { lstatSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
@@ -13,8 +13,12 @@ import { PRODUCT_SLUG, profileHome } from './product.mjs'
 const journal = '.ds-superagent-reset.json'
 const locations = 'locations.json'
 const portFile = 'host-port.json'
-const owned = new Set([
-  'backups', 'logs', 'bot-views.json', 'tray-close-acknowledged', 'locations.json.tmp',
+const profileEntries = new Set([
+  'profiles', 'sessions', 'storages', 'media', 'attachments', 'logs', 'cache', 'host.lock', 'host.lock.tmp',
+  'cordis.patch.yml', '.env', '.credentials.yaml', '.providers.yaml', '.models.yaml',
+])
+const desktopStorage = new Set([
+  'bot-views.json', 'tray-close-acknowledged', 'locations.json.tmp',
   'Preferences', 'Secure Preferences', 'Local State', 'Network', 'Network Persistent State',
   'Local Storage', 'Session Storage', 'IndexedDB', 'WebStorage', 'Service Worker', 'File System',
   'Cookies', 'Cookies-journal', 'Trust Tokens', 'Trust Tokens-journal', 'TransportSecurity',
@@ -94,20 +98,25 @@ export function inspectProductReset(options, expected) {
   return plan
 }
 
-function assertOffline(home, port) {
+function lockOfflineProfile(home, port, partial = false) {
   const lock = hostLockPath(home)
   if (info(lock)) {
     if (!info(lock).isFile() || assertHostLockFree(lock)?.port !== port) throw invalid()
   }
   const core = join(home, 'core')
+  if (partial && !info(core)) return
   identity(core)
   const file = join(core, 'state.sqlite')
+  if (partial && !info(file)) return
   if (!info(file)?.isFile()) throw invalid()
   for (const suffix of ['-shm', '-wal', '-journal']) {
     if (info(file + suffix)?.isSymbolicLink()) throw invalid()
   }
-  using db = new DatabaseSync(file)
-  db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK')
+  const db = new DatabaseSync(file)
+  try {
+    db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK')
+    return db
+  } catch (error) { db.close(); throw error }
 }
 
 const stagedProfile = plan => join(plan.dataDir, `.ds-superagent-reset-${plan.id}`)
@@ -116,17 +125,21 @@ const stagedProfile = plan => join(plan.dataDir, `.ds-superagent-reset-${plan.id
 export function queueProductReset(plan, options) {
   inspectProductReset(options, plan)
   const home = profileHome(plan.dataDir)
-  assertOffline(home, plan.port)
   const job = { ...plan, id: randomUUID() }
   const pending = join(plan.desktop, journal)
   const stage = stagedProfile(job)
   if (info(stage)) throw invalid()
   const temporary = `${pending}.${job.id}.tmp`
   if (info(pending)) throw invalid()
+  const db = lockOfflineProfile(home, plan.port)
   try {
     writeFileSync(temporary, JSON.stringify(job), { flag: 'wx', mode: 0o600, flush: true })
     renameSync(temporary, pending)
-  } finally { rmSync(temporary, { force: true }) }
+  } finally {
+    // Windows requires the database handle to be closed before a directory rename.
+    db.close()
+    rmSync(temporary, { force: true })
+  }
   try {
     if (!sameDirectory(home, plan.homeId)) throw invalid()
     renameSync(home, stage)
@@ -137,13 +150,18 @@ export function queueProductReset(plan, options) {
 }
 
 function desktopEntries(desktop) {
-  const entries = readdirSync(desktop).filter(name => owned.has(name) || /^bot-views[.]json[.][0-9]+[.][a-f0-9-]{36}[.]tmp$/u.test(name))
+  const entries = readdirSync(desktop).filter(name => desktopStorage.has(name) || /^bot-views[.]json[.][0-9]+[.][a-f0-9-]{36}[.]tmp$/u.test(name))
     .map(name => join(desktop, name))
-  const partitions = join(desktop, 'Partitions')
-  if (info(partitions)) {
-    identity(partitions)
-    for (const name of readdirSync(partitions)) {
-      if (/^ds-superagent-browser-[a-f0-9]{32}$/u.test(name)) entries.push(join(partitions, name))
+  for (const [folder, pattern] of [
+    ['Partitions', /^ds-superagent-browser-[a-f0-9]{32}$/u],
+    ['logs', /^operations[.]jsonl(?:[.][a-f0-9-]{36}[.]tmp)?$/u],
+    ['backups', /^[.]?[0-9]{13}-[a-f0-9-]{36}(?:[.]pending)?$/u],
+  ]) {
+    const parent = join(desktop, folder)
+    if (!info(parent)) continue
+    identity(parent)
+    for (const name of readdirSync(parent)) {
+      if (pattern.test(name)) entries.push(join(parent, name))
     }
   }
   return entries
@@ -160,12 +178,33 @@ export function finishProductReset(options) {
   const stage = stagedProfile(plan)
   let remaining = [desktop, stage]
   try {
-    remaining = pendingEntries(options, plan, stage, pending)
-    while (remaining.length) {
-      if (!sameDirectory(desktop, plan.desktopId) || !sameDirectory(stage, plan.homeId)) throw invalid()
-      const target = remaining[0]
-      if (target !== stage && dirname(target) !== desktop) identity(dirname(target))
-      rmSync(target, { recursive: true, force: true, maxRetries: 3 })
+    remaining = pendingEntries(options, plan, stage)
+    if (remaining.length) {
+      const verify = () => {
+        if (!sameDirectory(desktop, plan.desktopId) || !sameDirectory(stage, plan.homeId)) throw invalid()
+      }
+      const partial = !info(join(desktop, locations)) && !info(join(desktop, portFile))
+      const core = join(stage, 'core')
+      const db = lockOfflineProfile(stage, plan.port, partial)
+      try {
+        while (remaining[0] !== core) {
+          verify()
+          const target = remaining[0]
+          if (dirname(target) !== desktop && dirname(target) !== stage) identity(dirname(target))
+          rmSync(target, { recursive: true, force: true, maxRetries: 3 })
+          remaining.shift()
+        }
+      } finally { db?.close() }
+      verify()
+      rmSync(core, { recursive: true, force: true, maxRetries: 3 })
+      remaining.shift()
+      verify()
+      // Keep unrelated items which predated the profile in a shared folder.
+      if (readdirSync(stage).length) {
+        const home = profileHome(plan.dataDir)
+        if (info(home)) throw invalid()
+        renameSync(stage, home)
+      } else rmdirSync(stage)
       remaining.shift()
     }
     remaining.push(pending)
@@ -177,18 +216,19 @@ export function finishProductReset(options) {
   return true
 }
 
-function pendingEntries(options, plan, stage, pending) {
+function pendingEntries(options, plan, stage) {
   const { desktop, dataDir } = plan
   if (identity(dataDir) !== plan.parentId) throw invalid()
   const home = profileHome(dataDir)
   const file = join(desktop, locations)
   const port = join(desktop, portFile)
   if (!info(stage)) {
-    // An interruption before the rename leaves the live profile intact. Only
-    // discard its intent after checking that it is the original directory.
-    if (sameDirectory(home, plan.homeId)) unlinkSync(pending)
-    if (info(home) || info(file) || info(port)) throw invalid()
-    return []
+    if (!info(file) && !info(port) && (!info(home) || sameDirectory(home, plan.homeId) && !info(join(home, 'core')))) return []
+    // The confirmation was durable, but the shell exited before the rename.
+    if (!isDeepStrictEqual({ ...inspectProductReset(options), id: plan.id }, plan)) throw invalid()
+    lockOfflineProfile(home, plan.port).close()
+    if (!sameDirectory(home, plan.homeId)) throw invalid()
+    renameSync(home, stage)
   }
   if (!sameDirectory(stage, plan.homeId) || info(home)) throw invalid()
   checkRoots([desktop], [stage])
@@ -199,5 +239,6 @@ function pendingEntries(options, plan, stage, pending) {
     if (current.workspace !== undefined) checkRoots([desktop, stage], [current.workspace])
   } else if (info(port)) throw invalid()
   if (info(port) && readRecord(port)?.port !== plan.port) throw invalid()
-  return [...desktopEntries(desktop), port, file, stage]
+  const profile = readdirSync(stage).filter(name => profileEntries.has(name) || /^[.]sessions[.](restore|previous)-[a-f0-9-]{36}$/u.test(name))
+  return [...desktopEntries(desktop), ...profile.map(name => join(stage, name)), port, file, join(stage, 'core'), stage]
 }

@@ -1683,7 +1683,8 @@ var zh_tw_default = {
   "Create backup": "創建備份",
   "Reset app": "重設應用程式",
   "Reset app and clear data": "重設應用程式並清除資料",
-  "Permanently delete local app data and restart setup. Your project files are kept.": "永久刪除本機應用程式資料並重新初始化。專案檔案將保留。",
+  "Permanently delete local app data and restart setup while keeping project files.": "永久刪除本機應用程式資料並重新初始化，保留專案檔案。",
+  "Reset unavailable. Check the local connection and try again after maintenance finishes.": "暫時無法重設。請檢查本機連線，等候維護完成後再試。",
   "Create browser in {environment}": "在 {environment} 中創建瀏覽器",
   "Create browser resource": "創建瀏覽器資源",
   "Create preset": "創建預設",
@@ -6151,7 +6152,8 @@ var ZH = {
   "Restore this backup": "恢复此备份",
   "Reset app": "重置应用",
   "Reset app and clear data": "重置应用并清除数据",
-  "Permanently delete local app data and restart setup. Your project files are kept.": "永久删除本机应用数据并重新初始化。项目文件将保留。",
+  "Permanently delete local app data and restart setup while keeping project files.": "永久删除本机应用数据并重新初始化，保留项目文件。",
+  "Reset unavailable. Check the local connection and try again after maintenance finishes.": "暂时无法重置。请检查本机连接，等待维护完成后重试。",
   "Unresolved external effects prevent restoring this backup.": "尚未对账的外部副作用阻止恢复此备份。",
   "Restore the business and Session snapshot from {time}? The Host will restart.": "恢复 {time} 的业务与 Session 快照？Host 将重新启动。",
   "Confirm restore": "确认恢复",
@@ -35727,6 +35729,7 @@ function ProductOperationsSettings({
   const [updates, setUpdates] = (0, import_react80.useState)(null);
   const [backups, setBackups] = (0, import_react80.useState)([]);
   const [diagnostics, setDiagnostics] = (0, import_react80.useState)(null);
+  const [resetFailed, setResetFailed] = (0, import_react80.useState)(false);
   const [error, setError] = (0, import_react80.useState)(null);
   const [busy, setBusy] = (0, import_react80.useState)(false);
   const [checkedAt, setCheckedAt] = (0, import_react80.useState)(null);
@@ -35776,6 +35779,7 @@ function ProductOperationsSettings({
     setBudget(null);
     setBackups([]);
     setDiagnostics(null);
+    setResetFailed(false);
     setUsage(null);
     void refresh();
     return () => {
@@ -35812,6 +35816,14 @@ function ProductOperationsSettings({
     } finally {
       working.current = false;
       setBusy(false);
+    }
+  };
+  const reset = async () => {
+    setResetFailed(false);
+    try {
+      await app.resetApp();
+    } catch {
+      setResetFailed(true);
     }
   };
   const summary2 = showStatus ? diagnosticSummary(status3, diagnostics) : null;
@@ -35985,13 +35997,14 @@ function ProductOperationsSettings({
       !readOnly && diagnostics?.resetAvailable && typeof app?.resetApp === "function" && (0, import_react80.createElement)(
         SectionCard,
         { title: t("Reset app") },
-        (0, import_react80.createElement)("p", { className: "bt-product-operations-note" }, t("Permanently delete local app data and restart setup. Your project files are kept.")),
+        (0, import_react80.createElement)("p", { className: "bt-product-operations-note" }, t("Permanently delete local app data and restart setup while keeping project files.")),
+        resetFailed && (0, import_react80.createElement)(InlineNotice, { tone: "danger" }, t("Reset unavailable. Check the local connection and try again after maintenance finishes.")),
         (0, import_react80.createElement)("button", {
           type: "button",
           className: "bt-soft bt-danger",
           disabled: busy,
           onClick: () => {
-            void run2(() => app.resetApp());
+            void run2(reset);
           }
         }, t("Reset app and clear data"))
       )

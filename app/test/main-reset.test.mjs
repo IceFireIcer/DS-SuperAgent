@@ -16,7 +16,8 @@ test('only a confirmed local owner can queue one offline reset and restart setup
   const { home: dataDir, workspace } = await startApp({ packaged: false })
   hostState.release()
   await waitFor(() => window()?.visible && state.windows[0].isDestroyed(), 'show the local product')
-  const sender = window().webContents
+  const main = window()
+  const sender = main.webContents
   const event = { sender, senderFrame: sender.mainFrame }
   const reset = state.ipc.get('ds-superagent:reset-app')
   const home = join(dataDir, 'superagent')
@@ -31,6 +32,15 @@ test('only a confirmed local owner can queue one offline reset and restart setup
   await assert.rejects(async () => reset({ ...event, senderFrame: {} }))
   await assert.rejects(async () => reset({ ...event, sender: {} }))
   assert.equal(state.dialogs.length, 0)
+  main.hide()
+  await assert.rejects(reset(event), /local desktop connection/u)
+  assert.equal(state.dialogs.length, 0, 'a hidden window cannot open a native warning')
+  main.show()
+  main.minimize()
+  await assert.rejects(reset(event), /local desktop connection/u)
+  assert.equal(state.dialogs.length, 0, 'a minimized window cannot open a native warning')
+  assert.equal(hostState.stops, 0)
+  main.restore()
   state.dialogAnswer = { response: 0 }
   assert.equal(await reset(event), false)
   const prompt = state.dialogs.at(-1)
@@ -80,6 +90,7 @@ test('only a confirmed local owner can queue one offline reset and restart setup
     return { response: 1 }
   }
   assert.equal(await reset(event), true)
+  assert.deepEqual(hostState.stopPurposes, ['reset', 'reset'])
   assert.equal(hostState.running, false)
   assert.equal(state.relaunches.length, 1)
   assert.equal(state.quitPrevented, false)

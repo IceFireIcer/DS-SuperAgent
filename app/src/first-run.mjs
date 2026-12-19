@@ -124,7 +124,16 @@ async function pick(title, current, signal, owner) {
   const path = await pickDirectory(dialog, owner, { title, defaultPath: existsSync(current) ? current : dirname(current), create: true })
   await new Promise(resolve => setImmediate(resolve))
   if (signal.aborted) throw new Quit()
-  return path ?? current
+  return path
+}
+
+// Moving data leaves the original profile behind. Only a saved or picked path may reopen it.
+function suggestDataDir() {
+  const base = join(homedir(), DATA_DIRECTORY)
+  if (!existsSync(profileHome(base))) return base
+  let suffix = 2
+  while (existsSync(`${base}-${suffix}`)) suffix++
+  return `${base}-${suffix}`
 }
 
 export const programFolder = () => installFolder(app.getPath('exe'))
@@ -187,7 +196,7 @@ export async function chooseLocations(signal, owner) {
   }
   const t = text()
   const file = locationsFile()
-  let dataDir = join(homedir(), DATA_DIRECTORY)
+  let selectedDataDir
   let workspace
   let problem
   if (existsSync(file)) {
@@ -195,23 +204,25 @@ export async function chooseLocations(signal, owner) {
     try { saved = JSON.parse(readFileSync(file, 'utf8')) } catch {}
     if (typeof saved?.dataDir === 'string' && isAbsolute(saved.dataDir)
       && (saved.workspace === undefined || (typeof saved.workspace === 'string' && isAbsolute(saved.workspace)))) {
-      dataDir = saved.dataDir
+      selectedDataDir = saved.dataDir
       workspace = saved.workspace
-      problem = checkLocations(t, dataDir, workspace, { saved: true })
-      if (problem === undefined) return { dataDir, ...(workspace === undefined ? {} : { workspace }) }
+      problem = checkLocations(t, selectedDataDir, workspace, { saved: true })
+      if (problem === undefined) return { dataDir: selectedDataDir, ...(workspace === undefined ? {} : { workspace }) }
     }
   }
   try {
     for (;;) {
+      const dataDir = selectedDataDir ?? suggestDataDir()
       const choice = await ask({ type: problem ? 'warning' : 'info', message: problem ?? t.welcome, detail: t.places(dataDir, workspace),
         buttons: [t.start, t.change, t.quit], defaultId: problem ? 1 : 0, cancelId: 2 }, signal, owner)
       if (choice !== 0 && choice !== 1) return { quit: true }
       if (choice === 1) {
-        dataDir = await pick(t.pickData, dataDir, signal, owner)
-        if (workspace !== undefined) workspace = await pick(t.pickWorkspace, workspace, signal, owner)
+        selectedDataDir = await pick(t.pickData, dataDir, signal, owner) ?? selectedDataDir
+        if (workspace !== undefined) workspace = await pick(t.pickWorkspace, workspace, signal, owner) ?? workspace
         problem = undefined
         continue
       }
+      if (selectedDataDir === undefined && existsSync(profileHome(dataDir))) continue
       problem = checkLocations(t, dataDir, workspace)
       if (problem !== undefined) continue
       try { saveLocations({ dataDir, workspace }) }

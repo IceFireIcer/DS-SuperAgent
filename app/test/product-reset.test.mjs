@@ -6,6 +6,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { finishProductReset, inspectProductReset, queueProductReset } from '../src/product-reset.mjs'
 
+const staged = dataDir => join(dataDir, readdirSync(dataDir).find(name => name.startsWith('.ds-superagent-reset-')))
+const snapshot = '1900000000000-49c1f086-c9b4-432b-b2b0-3c6d2443e135'
+
 function fixture(t, name = 'moved data') {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-superagent-reset-')))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
@@ -36,9 +39,9 @@ for (const name of ['.ds-superagent', '另一个位置', 'moved data']) {
     const keep = [join(dataDir, 'personal.txt'), join(workspace, 'README'), join(root, '.dsh', 'personal'),
       join(root, 'old copy', 'superagent', 'sessions', 'history'), join(desktop, 'unrelated.txt'),
       join(desktop, 'Partitions', 'other-app', 'Cookies')].map(file => write(file))
-    symlinkSync(workspace, join(home, 'linked-project'), 'junction')
-    for (const file of ['sessions/history', 'profiles/credentials', 'media/attachment']) write(join(home, file))
-    const remove = ['backups/snapshot', 'logs/operations.jsonl', 'Local Storage/leveldb/prefs', 'Network/Cookies',
+    for (const file of ['sessions/history', 'storages/state', 'profiles/credentials', 'media/attachment', '.credentials.yaml']) write(join(home, file))
+    symlinkSync(workspace, join(home, 'sessions', 'linked-project'), 'junction')
+    const remove = [`backups/${snapshot}/manifest.json`, 'logs/operations.jsonl', 'Local Storage/leveldb/prefs', 'Network/Cookies',
       'Cache/data', 'GPUPersistentCache/index', 'Dictionaries/spelling', 'declarative_performance_observer.db',
       'Preferences', 'bot-views.json', 'tray-close-acknowledged',
       'Partitions/ds-superagent-browser-0123456789abcdef0123456789abcdef/Network/Cookies'].map(file => write(join(desktop, file)))
@@ -51,6 +54,37 @@ for (const name of ['.ds-superagent', '另一个位置', 'moved data']) {
     for (const file of keep) assert.equal(existsSync(file), true, file)
   })
 }
+
+test('preserve unrelated projects and files in previously shared folders', t => {
+  const { options, desktop, home, manifest, write } = fixture(t)
+  const keep = [join(home, 'project', 'README'), join(home, 'notes.txt'), join(desktop, 'backups', 'project.zip'),
+    join(desktop, 'logs', 'other.log')].map(file => write(file))
+  queueProductReset(inspectProductReset(options), options)
+  assert.ok(finishProductReset(options))
+  assert.equal(existsSync(manifest), false)
+  for (const file of keep) assert.ok(existsSync(file))
+})
+
+test('resume the confirmed reset after interruption immediately before staging', t => {
+  const { options, dataDir, home } = fixture(t)
+  queueProductReset(inspectProductReset(options), options)
+  renameSync(staged(dataDir), home)
+  assert.ok(finishProductReset(options))
+  assert.equal(existsSync(home), false)
+})
+
+test('a reopened staged database blocks cleanup before removing desktop data', t => {
+  const { options, dataDir, desktop, write } = fixture(t)
+  const prefs = write(join(desktop, 'Preferences'))
+  queueProductReset(inspectProductReset(options), options)
+  const db = new DatabaseSync(join(staged(dataDir), 'core', 'state.sqlite'))
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    assert.throws(() => finishProductReset(options))
+    assert.equal(existsSync(prefs), true)
+  } finally { db.close() }
+  assert.ok(finishProductReset(options))
+})
 
 test('a fixed development folder is authoritative without a saved location', t => {
   const { options, locations, dataDir, home } = fixture(t)
@@ -120,7 +154,7 @@ test('retry after a partial reset checks both identities and never traverses lin
   const project = write(join(workspace, 'ds-superagent-browser-0123456789abcdef0123456789abcdef', 'Cookies'))
   const partitions = join(desktop, 'Partitions')
   queueProductReset(inspectProductReset(options), options)
-  const stage = join(dataDir, readdirSync(dataDir).find(name => name.startsWith('.ds-superagent-reset-')))
+  const stage = staged(dataDir)
   symlinkSync(workspace, partitions, 'junction')
   assert.throws(() => finishProductReset(options))
   rmSync(partitions, { recursive: true })
@@ -138,7 +172,7 @@ test('a missing staged folder cannot pass as a completed reset or discard the re
   const { options, dataDir, desktop, write } = fixture(t)
   const prefs = write(join(desktop, 'Preferences'))
   queueProductReset(inspectProductReset(options), options)
-  const stage = join(dataDir, readdirSync(dataDir).find(name => name.startsWith('.ds-superagent-reset-')))
+  const stage = staged(dataDir)
   renameSync(stage, `${stage}.old`)
   assert.throws(() => finishProductReset(options))
   assert.equal(existsSync(prefs), true)
