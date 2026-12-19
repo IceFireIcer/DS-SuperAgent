@@ -9,6 +9,7 @@ on:
       - app/src/uninstall-data.mjs
       - app/src/product-reset.mjs
       - app/scripts/check-windows-uninstall.ps1
+      - app/scripts/windows-installed.ps1
       - app/scripts/uninstall-fixture.mjs
       - .github/actions/windows-installed/action.yml
       - .github/workflows/windows-uninstall.yml

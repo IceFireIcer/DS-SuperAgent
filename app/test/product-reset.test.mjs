@@ -29,7 +29,7 @@ function fixture(t, name = 'moved data') {
   const database = join(home, 'core', 'state.sqlite')
   mkdirSync(dirname(database))
   using db = new DatabaseSync(database)
-  db.exec('CREATE TABLE records (body TEXT)')
+  db.exec('CREATE TABLE records (instance_id TEXT, kind TEXT, id TEXT, body TEXT, PRIMARY KEY(instance_id,kind,id)); PRAGMA user_version=2')
   const options = { desktop, dataDir, port: 31234, protectedPaths: [workspace] }
   return { root, dataDir, home, desktop, workspace, locations, manifest, database, options, write }
 }
@@ -82,19 +82,32 @@ test('offline uninstall reports a busy Host and refuses a saved location inside 
   assert.ok(existsSync(legacy.locations))
 })
 
-test('offline uninstall can retry an interrupted cleanup without scheduling deletion on reinstall', t => {
-  const { root, desktop, dataDir, workspace, write } = fixture(t)
-  const project = write(join(workspace, 'README'))
-  const partitions = join(desktop, 'Partitions')
-  symlinkSync(workspace, partitions, 'junction')
-  assert.throws(() => uninstallProductData(root), error => error.remaining?.includes(desktop) && error.remaining.includes(dataDir))
-  rmSync(partitions, { recursive: true })
-  assert.equal(finishProductReset({ desktop }), false, 'keeping the remainder must survive another desktop launch')
-  assert.ok(existsSync(join(staged(dataDir), 'core', 'state.sqlite')))
-  uninstallProductData(root)
-  assert.equal(existsSync(join(desktop, 'locations.json')), false)
-  assert.ok(existsSync(project))
+test('offline uninstall checks all registered project roots before staging a profile', t => {
+  const { root, database, home, locations } = fixture(t)
+  const db = new DatabaseSync(database)
+  db.prepare("INSERT INTO records VALUES ('test', 'product-directory', 'secondary', ?)")
+    .run(JSON.stringify({ root: join(home, 'sessions', 'my-project') }))
+  db.close()
+  assert.throws(() => uninstallProductData(root))
+  assert.ok(existsSync(database) && existsSync(locations))
 })
+
+for (const interruptedReset of [false, true]) {
+  test(`offline uninstall keeps remaining data on reinstall after an interrupted ${interruptedReset ? 'settings reset' : 'uninstall'}`, t => {
+    const { root, desktop, dataDir, workspace, write, options } = fixture(t)
+    const project = write(join(workspace, 'README'))
+    const partitions = join(desktop, 'Partitions')
+    if (interruptedReset) queueProductReset(inspectProductReset(options), options)
+    symlinkSync(workspace, partitions, 'junction')
+    assert.throws(() => uninstallProductData(root), error => error.remaining?.includes(desktop) && error.remaining.includes(dataDir))
+    rmSync(partitions, { recursive: true })
+    assert.equal(finishProductReset({ desktop }), false, 'keeping the remainder must survive another desktop launch')
+    assert.ok(existsSync(join(staged(dataDir), 'core', 'state.sqlite')))
+    uninstallProductData(root)
+    assert.equal(existsSync(join(desktop, 'locations.json')), false)
+    assert.ok(existsSync(project))
+  })
+}
 
 test('preserve unrelated projects and files in previously shared folders', t => {
   const { options, desktop, home, manifest, write } = fixture(t)

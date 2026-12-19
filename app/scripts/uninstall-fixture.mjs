@@ -2,11 +2,13 @@
 // probe, this fixture uses the current user's registered desktop location.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
 import { PRODUCT_NAME, PRODUCT_SLUG, profileHome } from '../src/product.mjs'
 
-const [, , mode, root] = process.argv
+const [, , mode, root, probe] = process.argv
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted'
   || resolve(root) !== join(process.env.RUNNER_TEMP, 'ds-uninstall-check')) throw new Error('Expected an isolated Windows installer runner.')
 assert.ok(['seed', 'kept', 'cleared'].includes(mode))
@@ -36,7 +38,11 @@ if (mode === 'seed') {
   }
   mkdirSync(dirname(database))
   using db = new DatabaseSync(database)
-  db.exec("CREATE TABLE records (kind TEXT); INSERT INTO records VALUES ('task'), ('memory')")
+  db.exec(`
+    CREATE TABLE records (instance_id TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(instance_id,kind,id));
+    PRAGMA user_version=2;
+    INSERT INTO records VALUES ('fixture', 'task', 'task-1', '{}'), ('fixture', 'memory', 'memory-1', '{}');
+  `)
 }
 
 for (const file of protectedFiles) assert.ok(readFileSync(file, 'utf8') === 'kept', 'An unrelated file changed')
@@ -47,6 +53,45 @@ if (mode === 'cleared') {
 } else {
   for (const [file, value] of managed) assert.ok(readFileSync(file, 'utf8') === value, 'A managed item changed')
   using db = new DatabaseSync(database, { readOnly: true })
-  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM records').get().total, 2)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
+  const records = db.prepare('SELECT kind FROM records ORDER BY kind').all()
+  assert.ok(records.length === 2 && records[0].kind === 'memory' && records[1].kind === 'task', 'Missing fixture records')
 }
+
+async function verifyLocations() {
+  assert.ok(process.versions.electron && process.env.ELECTRON_RUN_AS_NODE === '1', 'Expected installed Electron in Node mode')
+  delete process.env.DS_SUPERAGENT_HOME
+  const electron = 'data:text/javascript,export const app = {}, dialog = {}'
+  const { app, dialog } = await import(electron)
+  const paths = { userData: desktop, appData: process.env.APPDATA, exe: process.execPath }
+  app.getPath = name => paths[name]
+  app.isPackaged = true
+  app.getLocale = () => 'en-US'
+  let welcomed = false
+  dialog.showMessageBox = async options => {
+    assert.ok(mode === 'cleared' && !welcomed, 'Unexpected setup prompt after reinstall')
+    assert.ok(options.type === 'info' && options.message === 'Welcome to ' + PRODUCT_NAME && options.cancelId === 2,
+      'Expected the first-run welcome prompt')
+    welcomed = true
+    return { response: options.cancelId }
+  }
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'electron') return { url: electron, shortCircuit: true }
+      return nextResolve(specifier, context)
+    },
+  })
+  const entry = join(dirname(process.execPath), 'resources', 'app.asar', 'src', 'first-run.mjs')
+  const { chooseLocations } = await import(pathToFileURL(entry).href)
+  const selected = await chooseLocations(new AbortController().signal)
+  if (mode === 'kept') {
+    assert.ok(!welcomed && !selected.quit && selected.dataDir === dataDir && selected.workspace === workspace,
+      'Reinstall did not resume the saved data and workspace locations')
+  } else {
+    assert.ok(welcomed && selected.quit === true && !existsSync(join(desktop, 'locations.json')),
+      'Expected cancellation of first-run setup without saving locations')
+  }
+}
+
+if (probe === '--check-locations') await verifyLocations()
 console.log(`Uninstall fixture ${mode}: profile, desktop, database, backups and protected files verified.`)

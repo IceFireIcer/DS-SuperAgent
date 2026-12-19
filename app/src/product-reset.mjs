@@ -12,7 +12,8 @@ import { PRODUCT_SLUG, profileHome } from './product.mjs'
 
 // Only the uninstall wizard may resume its own cleanup. Choosing to keep the
 // remainder after a failure must not queue another deletion on the next launch.
-const journal = options => options.uninstall ? '.ds-superagent-uninstall.json' : '.ds-superagent-reset.json'
+const settingsJournal = '.ds-superagent-reset.json'
+const journal = options => options.uninstall ? '.ds-superagent-uninstall.json' : settingsJournal
 const locations = 'locations.json'
 const portFile = 'host-port.json'
 const profileEntries = new Set([
@@ -72,10 +73,17 @@ function location({ desktop, fixedDir, dataDir }) {
   const file = join(desktop, locations)
   const saved = fixedDir && !info(file) ? { dataDir: fixedDir } : readRecord(file)
   if (typeof saved?.dataDir !== 'string' || !isAbsolute(saved.dataDir)) throw invalid()
-  const current = selectedDirectory(saved.dataDir)
+  let current
+  try { current = selectedDirectory(saved.dataDir) }
+  catch (error) {
+    error.remaining = resetTargets(saved.dataDir, desktop)
+    throw error
+  }
   if ((dataDir && selectedDirectory(dataDir) !== current) || (fixedDir && selectedDirectory(fixedDir) !== current)) throw invalid()
   return { dataDir: current, workspace: saved.workspace }
 }
+
+export const resetTargets = (dataDir, desktop) => `${profileHome(dataDir)}\n${desktop}`
 
 export function inspectProductReset(options, expected) {
   const desktop = selectedDirectory(options.desktop)
@@ -88,7 +96,7 @@ export function inspectProductReset(options, expected) {
     if (expected && !isDeepStrictEqual(plan, expected)) throw invalid()
     return plan
   } catch (error) {
-    error.remaining = `${profileHome(dataDir)}\n${desktop}`
+    error.remaining = resetTargets(dataDir, desktop)
     throw error
   }
 }
@@ -110,10 +118,10 @@ function inspectProfile({ desktop, desktopId, dataDir, port: expectedPort }, pro
   return { desktop, desktopId, dataDir, parentId, homeId, port }
 }
 
-function lockOfflineProfile(home, port, partial = false) {
+function lockOfflineProfile(home, plan, options, partial = false) {
   const lock = hostLockPath(home)
   if (info(lock)) {
-    if (!info(lock).isFile() || assertHostLockFree(lock)?.port !== port) throw invalid()
+    if (!info(lock).isFile() || assertHostLockFree(lock)?.port !== plan.port) throw invalid()
   }
   const core = join(home, 'core')
   if (partial && !info(core)) return
@@ -127,13 +135,20 @@ function lockOfflineProfile(home, port, partial = false) {
   const db = new DatabaseSync(file)
   try {
     db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK')
+    if (options.uninstall) {
+      // Settings can query the live Host. The offline wizard must check every
+      // registered project, including ones other than the last selected workspace.
+      const directories = db.prepare("SELECT body FROM records WHERE kind = 'product-directory'")
+      const roots = [plan.desktop, profileHome(plan.dataDir), home]
+      for (const { body } of directories.iterate()) checkRoots(roots, [JSON.parse(body).root])
+    }
     return db
   } catch (error) { db.close(); throw error }
 }
 
 const stagedProfile = plan => join(plan.dataDir, `.ds-superagent-reset-${plan.id}`)
 
-/** Called after confirmed shutdown, while the caller still owns the desktop and Host locks. */
+/** Stage the confirmed profile only after the desktop Host has exited. */
 export function queueProductReset(plan, options) {
   inspectProductReset(options, plan)
   const home = profileHome(plan.dataDir)
@@ -143,7 +158,7 @@ export function queueProductReset(plan, options) {
   if (info(stage)) throw invalid()
   const temporary = `${pending}.${job.id}.tmp`
   if (info(pending)) throw invalid()
-  const db = lockOfflineProfile(home, plan.port)
+  const db = lockOfflineProfile(home, plan, options)
   try {
     writeFileSync(temporary, JSON.stringify(job), { flag: 'wx', mode: 0o600, flush: true })
     renameSync(temporary, pending)
@@ -181,9 +196,14 @@ function desktopEntries(desktop) {
 
 /** Run with the desktop single-instance lock before Electron opens any browser storage. */
 export function finishProductReset(options) {
-  if (!info(join(options.desktop, journal(options)))) return false
+  const prior = join(options.desktop, settingsJournal)
+  if (!info(join(options.desktop, journal(options))) && !(options.uninstall && info(prior))) return false
   const desktop = selectedDirectory(options.desktop)
   const pending = join(desktop, journal(options))
+  if (options.uninstall && info(prior)) {
+    if (info(pending) || !info(prior).isFile()) throw invalid()
+    renameSync(prior, pending)
+  }
   const plan = readRecord(pending)
   if (plan?.desktop !== desktop || identity(desktop) !== plan.desktopId || typeof plan.id !== 'string'
     || !/^[a-f0-9-]{36}$/u.test(plan.id) || typeof plan.dataDir !== 'string' || !isAbsolute(plan.dataDir)) throw invalid()
@@ -197,7 +217,7 @@ export function finishProductReset(options) {
       }
       const partial = !info(join(desktop, locations)) && !info(join(desktop, portFile))
       const core = join(stage, 'core')
-      const db = lockOfflineProfile(stage, plan.port, partial)
+      const db = lockOfflineProfile(stage, plan, options, partial)
       try {
         while (remaining[0] !== core) {
           verify()
@@ -222,7 +242,8 @@ export function finishProductReset(options) {
     remaining.push(pending)
     unlinkSync(pending)
   } catch (error) {
-    error.remaining = remaining.join('\n')
+    error.remaining = options.uninstall ? [...new Set(remaining.map(path => within(path, stage) ? stage : desktop))].join('\n')
+      : remaining.join('\n')
     throw error
   }
   return true
@@ -238,7 +259,7 @@ function pendingEntries(options, plan, stage) {
     if (!info(file) && !info(port) && (!info(home) || sameDirectory(home, plan.homeId) && !info(join(home, 'core')))) return []
     // The confirmation was durable, but the shell exited before the rename.
     if (!isDeepStrictEqual({ ...inspectProductReset(options), id: plan.id }, plan)) throw invalid()
-    lockOfflineProfile(home, plan.port).close()
+    lockOfflineProfile(home, plan, options).close()
     if (!sameDirectory(home, plan.homeId)) throw invalid()
     renameSync(home, stage)
   }

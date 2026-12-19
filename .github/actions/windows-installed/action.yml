@@ -24,64 +24,55 @@ runs:
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
-        function Find-Entry($root) {
-          Get-ChildItem "$root\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
-            Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -like 'DS SuperAgent*' }
-        }
+        . ./scripts/windows-installed.ps1
         $installer = Get-Item dist-pack/DS-SuperAgent-*-win-x64.exe
         $installed = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
         if ($installed.ExitCode -ne 0) { throw "The installer exited with $($installed.ExitCode)" }
         $dir = Join-Path $env:LOCALAPPDATA 'Programs\DS SuperAgent'
         $exe = Join-Path $dir 'DS SuperAgent.exe'
         if (-not (Test-Path $exe)) { throw "The installer did not put the app in $dir" }
-        $entry = Find-Entry 'HKCU:'
-        if (-not $entry) { throw 'No uninstall entry for the current user' }
-        if (Find-Entry 'HKLM:') { throw 'The installer installed for all users' }
+        if (-not (Find-ProductRegistration 'HKCU:')) { throw 'No uninstall entry for the current user' }
+        if (Find-ProductRegistration 'HKLM:') { throw 'The installer installed for all users' }
         node scripts/check-packed.mjs $exe
         if ($LASTEXITCODE -ne 0) { throw 'The installed app failed its check' }
-        foreach ($file in ($env:KEPT_FILES -split '\|')) {
-          if ((Get-Content -LiteralPath $file -Raw).Trim() -ne 'kept') { throw "Install changed $file" }
-        }
+        Assert-KeptFiles 'Install'
 
     # Package jobs also run for desktop-only validation. Always exercise the update, including
     # release PRs that changed only the core. The next build supplies the update feed.
     - name: Build the next version
       working-directory: app
-      shell: bash
+      shell: pwsh
       run: |
-        next="$(node -p "const [a, b, c] = require('./package.json').version.split(/[.-]/u); [a, b, Number(c) + 1].join('.')")"
-        echo "NEXT_VERSION=$next" >> "$GITHUB_ENV"
-        npx electron-builder --publish never -c.extraMetadata.version="$next" -c.directories.output=dist-next
+        $package = Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json
+        $version = [semver]$package.version
+        $next = "$($version.Major).$($version.Minor).$($version.Patch + 1)"
+        "NEXT_VERSION=$next" >> $env:GITHUB_ENV
+        npx electron-builder --publish never "-c.extraMetadata.version=$next" '-c.directories.output=dist-next'
+
     - name: Update the installed app and check it
       working-directory: app
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
+        . ./scripts/windows-installed.ps1
         $exe = Join-Path $env:LOCALAPPDATA 'Programs\DS SuperAgent\DS SuperAgent.exe'
         node scripts/check-packed.mjs $exe --update-feed dist-next dist-next/win-unpacked/resources/app.asar
         if ($LASTEXITCODE -ne 0) { throw 'The installed app did not preserve the isolated profile during the update' }
-        function Installed-Version {
-          Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
-            ForEach-Object { Get-ItemProperty $_.PSPath } |
-            Where-Object { $_.DisplayName -like 'DS SuperAgent*' } |
-            Select-Object -ExpandProperty DisplayVersion
-        }
-        if ((Installed-Version) -ne $env:NEXT_VERSION) { throw "The installed version is $(Installed-Version), not $env:NEXT_VERSION" }
-        foreach ($file in ($env:KEPT_FILES -split '\|')) {
-          if ((Get-Content -LiteralPath $file -Raw).Trim() -ne 'kept') { throw "Update changed $file" }
-        }
+        $installedVersion = (Find-ProductRegistration 'HKCU:').DisplayVersion
+        if ($installedVersion -ne $env:NEXT_VERSION) { throw "The installed version is $installedVersion, not $env:NEXT_VERSION" }
+        Assert-KeptFiles 'Update'
 
     - name: Verify the uninstall wizard, silent removal and reinstallation
       shell: pwsh
       working-directory: app
       run: |
+        . ./scripts/windows-installed.ps1
         $fixture = Join-Path $env:RUNNER_TEMP 'ds-uninstall-check'
         $evidence = Join-Path $env:RUNNER_TEMP 'windows-uninstall'
         $installer = Get-Item "dist-next/DS-SuperAgent-$env:NEXT_VERSION-win-x64.exe"
         ./scripts/check-windows-uninstall.ps1 -Installer $installer.FullName -EvidenceDir $evidence -Fixture $fixture
-        foreach ($file in ($env:KEPT_FILES -split '\|')) {
-          if ((Get-Content -LiteralPath $file -Raw).Trim() -ne 'kept') { throw "Uninstall changed $file" }
-        }
+        Assert-KeptFiles 'Uninstall'
+
     - uses: actions/upload-artifact@v4
       if: always()
       with:

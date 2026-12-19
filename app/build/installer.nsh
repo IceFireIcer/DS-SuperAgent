@@ -18,7 +18,7 @@
     LangString dsbUnTitle ${LANG_ENGLISH} "Uninstall DS SuperAgent"
     LangString dsbUnTitle ${LANG_SIMPCHINESE} "卸载 DS SuperAgent"
     LangString dsbUnIntro ${LANG_ENGLISH} "Choose what to remove, then click Uninstall."
-    LangString dsbUnIntro ${LANG_SIMPCHINESE} "选择要移除的内容，然后点击“卸载”。"
+    LangString dsbUnIntro ${LANG_SIMPCHINESE} "请选择卸载时是否同时删除本机用户数据。"
     LangString dsbDeleteLabel ${LANG_ENGLISH} "Delete local DS SuperAgent user data"
     LangString dsbDeleteLabel ${LANG_SIMPCHINESE} "删除 DS SuperAgent 的本机用户数据"
     LangString dsbDeleteHelp ${LANG_ENGLISH} "This permanently deletes settings, sign-in information, session history, memories and in-app backups. This cannot be undone.$\r$\n$\r$\nClear the checkbox to keep your data for a future installation. Project files are kept."
@@ -33,6 +33,8 @@
     LangString dsbCleared ${LANG_SIMPCHINESE} "本机用户数据已清除。"
     LangString dsbPartial ${LANG_ENGLISH} "Cleanup was incomplete. The remaining data was kept."
     LangString dsbPartial ${LANG_SIMPCHINESE} "清理未完成，已保留剩余数据。"
+    LangString dsbLocations ${LANG_ENGLISH} "Full list of remaining locations:"
+    LangString dsbLocations ${LANG_SIMPCHINESE} "剩余位置的完整清单："
   !else
     ; Pass --updated and /KEEP_APP_DATA to the previous uninstaller on both
     ; the copied and in-place paths, including a failed installation attempt.
@@ -154,7 +156,17 @@
           ${If} ${Errors}
             ${ExitDo}
           ${EndIf}
-          StrCpy $dsbRemaining "$dsbRemaining$2" 700
+          StrCpy $dsbRemaining "$dsbRemaining$2"
+          StrLen $3 $dsbRemaining
+          ${If} $3 > 700
+            ; A long location can exceed the message box's string budget.
+            GetTempFileName $4
+            CopyFiles /SILENT "$PLUGINSDIR\remaining.txt" "$4"
+            ${IfNot} ${Errors}
+              StrCpy $dsbRemaining "$(dsbLocations)$\r$\n$4"
+            ${EndIf}
+            ${ExitDo}
+          ${EndIf}
         ${Loop}
         FileClose $1
       ${EndIf}

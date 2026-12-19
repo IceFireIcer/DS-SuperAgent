@@ -20,6 +20,10 @@ $EvidenceDir = (New-Item -ItemType Directory -Force -Path $EvidenceDir).FullName
 $program = Join-Path $env:LOCALAPPDATA 'Programs\DS SuperAgent'
 $exe = Join-Path $program 'DS SuperAgent.exe'
 $uninstaller = Join-Path $program 'Uninstall DS SuperAgent.exe'
+$wizardText = @{
+  1033 = @{ label = 'Delete local DS SuperAgent user data'; warning = 'cannot be undone'; finish = 'Finish|Close' }
+  2052 = @{ label = '删除 DS SuperAgent 的本机用户数据'; warning = '不可撤销'; finish = '完成|关闭' }
+}
 
 function Get-Installation {
   $entries = @(Get-ChildItem -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
@@ -49,8 +53,10 @@ function Wait-For($description, [scriptblock]$probe, $seconds = 45) {
   throw "Timed out waiting for $description."
 }
 
-function Invoke-Checked($file, $arguments) {
-  $process = [Diagnostics.Process]::Start($file, $arguments)
+function Invoke-Checked($file, $arguments, [switch]$RunAsNode) {
+  $start = [Diagnostics.ProcessStartInfo]::new($file, $arguments)
+  if ($RunAsNode) { $start.Environment['ELECTRON_RUN_AS_NODE'] = '1' }
+  $process = [Diagnostics.Process]::Start($start)
   if (!$process.WaitForExit(300000)) { throw "Timed out running $file." }
   if ($process.ExitCode -ne 0) { throw "$file exited with $($process.ExitCode)." }
   $process.ExitCode
@@ -159,26 +165,28 @@ function Get-Controls($window) {
   }
 }
 
-function Invoke-Wizard($action, $language, $report) {
-  $label = if ($language -eq 1033) { 'Delete local DS SuperAgent user data' } else { '删除 DS SuperAgent 的本机用户数据' }
-  $warning = if ($language -eq 1033) { 'cannot be undone' } else { '不可撤销' }
-  $report.page = [ordered]@{ language = $language }
-  $page = $report.page
-  $report.arguments = "/currentuser /LANG=$language"
-  $launcher = [Diagnostics.Process]::Start($uninstaller, $report.arguments)
+function Open-Wizard($arguments, $text) {
+  $launcher = [Diagnostics.Process]::Start($uninstaller, $arguments)
   # NSIS starts a copy in TEMP. Only inspect the launcher and its own child windows.
-  $firstPage = Wait-For "the first NSIS page with '$label' and '$warning'" {
+  Wait-For "the first NSIS page with '$($text.label)' and '$($text.warning)'" {
     $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($launcher.Id)" -Property ProcessId -OperationTimeoutSec 5
     $handle = [NsisPage]::Dialog(@($launcher.Id) + @($children | Select-Object -ExpandProperty ProcessId))
     if ($handle -eq [IntPtr]::Zero) { return }
     $prompt = Get-PromptType $handle
     if ($prompt) { throw "Unexpected NSIS dialog (#32770, $prompt)." }
     $controls = @(Get-Controls $handle)
-    $choices = @($controls | Where-Object { $_.text.Equals($label) -and [NsisPage]::ClassName($_.handle) -eq 'Button' })
+    $choices = @($controls | Where-Object { $_.text.Equals($text.label) -and [NsisPage]::ClassName($_.handle) -eq 'Button' })
     if ($choices.Count -ne 1 -or ![NsisPage]::Ready([NsisPage]::GetDlgItem($handle, 1))) { return }
-    $page.visibleText = @($controls.text)
-    if ($page.visibleText -match $warning) { [pscustomobject]@{ dialog = $handle; choice = $choices[0] } }
+    if ($controls.text -match $text.warning) { [pscustomobject]@{ dialog = $handle; choice = $choices[0]; visibleText = @($controls.text) } }
   }
+}
+
+function Invoke-Wizard($action, $language, $report) {
+  $text = $wizardText[$language]
+  $report.arguments = "/currentuser /LANG=$language"
+  $firstPage = Open-Wizard $report.arguments $text
+  $report.page = [ordered]@{ language = $language; visibleText = $firstPage.visibleText }
+  $page = $report.page
   $checkbox = $firstPage.choice.handle
   $page.checkbox = $firstPage.choice.text
   $dialog = $firstPage.dialog
@@ -207,7 +215,7 @@ function Invoke-Wizard($action, $language, $report) {
       if (!$prompt) { $prompt = 'unexpected modal' }
       if ($action -ne 'cancel' -or $prompt -ne 'Yes/No') { throw "Unexpected NSIS dialog (#32770, $prompt)." }
       [NsisPage]::Click([NsisPage]::GetDlgItem($window, 6))
-    } elseif ($action -ne 'cancel' -and [NsisPage]::Ready($button) -and [NsisPage]::Text($button) -match 'Finish|Close|完成|关闭') {
+    } elseif ($action -ne 'cancel' -and [NsisPage]::Ready($button) -and [NsisPage]::Text($button) -match $text.finish) {
       $report.finishText = @((Get-Controls $dialog).text)
       [NsisPage]::Click($button)
     }
@@ -216,22 +224,21 @@ function Invoke-Wizard($action, $language, $report) {
   if ($owner.ExitCode -ne 0 -and !($action -eq 'cancel' -and $owner.ExitCode -eq 1)) { throw 'Unexpected wizard exit code.' }
 }
 
-function Test-Step($step, $action, $check, $language) {
+function Test-Step($step, $action, $check, $language, [switch]$VerifyLocations) {
   $report = [ordered]@{ step = $step; action = $action; expectedVersion = $version; fixture = $check; result = 'failed' }
   try {
     if ($action -notin 'install', 'updated') { Assert-Installed (Get-Installation) }
-    if ($action -in 'install', 'overwrite') {
+    $installing = $action -in 'install', 'overwrite'
+    if ($installing) {
       $report.arguments = if ($action -eq 'overwrite') { '/currentuser /S --delete-app-data' } else { '/currentuser /S' }
       $report.exitCode = Invoke-Checked $Installer $report.arguments
+    } elseif ($action -in 'silent', 'conflict') {
+      $report.arguments = if ($action -eq 'conflict') { '/currentuser /S /KEEP_APP_DATA --updated --delete-app-data' } else { '/currentuser /S' }
+      $report.launcherExitCode = Invoke-Checked $uninstaller $report.arguments
     } elseif ($action -ne 'updated') {
-      if ($action -in 'silent', 'conflict') {
-        $report.arguments = if ($action -eq 'conflict') { '/currentuser /S /KEEP_APP_DATA --updated --delete-app-data' } else { '/currentuser /S' }
-        $report.launcherExitCode = Invoke-Checked $uninstaller $report.arguments
-      } else {
-        Invoke-Wizard $action $language $report
-      }
+      Invoke-Wizard $action $language $report
     }
-    if ($action -in 'updated', 'install', 'overwrite', 'cancel') {
+    if ($installing -or $action -in 'updated', 'cancel') {
       $report.installation = Get-Installation
       Assert-Installed $report.installation
     } else {
@@ -240,7 +247,13 @@ function Test-Step($step, $action, $check, $language) {
         !$report.installation.executable -and !$report.installation.uninstaller -and !$report.installation.registrations
       } 300
     }
-    $report.fixtureExitCode = Invoke-Checked 'node.exe' ('"{0}" {1} "{2}"' -f $fixtureScript, $check, $Fixture)
+    $fixtureArgs = '"{0}" {1} "{2}"' -f $fixtureScript, $check, $Fixture
+    if ($VerifyLocations) {
+      $report.fixtureExitCode = Invoke-Checked $exe "$fixtureArgs --check-locations" -RunAsNode
+      $report.locations = if ($check -eq 'kept') { 'saved data and workspace resumed' } else { 'welcome shown and cancelled' }
+    } else {
+      $report.fixtureExitCode = Invoke-Checked 'node.exe' $fixtureArgs
+    }
     $report.result = 'passed'
   } catch {
     $report.error = $_.Exception.Message
@@ -259,7 +272,7 @@ Test-Step '05-conflicting-flags' conflict kept
 Test-Step '06-reinstall-after-conflict' install kept
 Test-Step '07-cancel' cancel kept 1033
 Test-Step '08-unchecked' keep kept 2052
-Test-Step '09-reinstall-kept' install kept
+Test-Step '09-reinstall-kept' install kept -VerifyLocations
 Test-Step '10-default-delete' delete cleared 1033
-Test-Step '11-reinstall-cleared' install cleared
+Test-Step '11-reinstall-cleared' install cleared -VerifyLocations
 Test-Step '12-cleanup' silent cleared
