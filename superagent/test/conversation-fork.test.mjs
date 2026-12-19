@@ -8,6 +8,7 @@ import { RemoteProductClient } from '../../app/src/remote-product-client.mjs'
 import { createProductHost, localDeliveryChannel, NativeSessions } from '../dist/index.js'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 
 const instanceId = 'personal'
 const plain = page => page.messages.filter(message => message.role !== 'system').map(message => message.text)
@@ -199,7 +200,7 @@ test('only a currently authorized client may branch a bound Main or replay its r
   assert.equal((await list()).items.length, 2)
 })
 
-test('a waiting question and a delivered result stay with the original work without replaying tools or deliveries', { timeout: 45000 }, async t => {
+test('a waiting question and a delivered result stay with the original work without replaying tools or deliveries', { timeout: integrationBudget(45_000) }, async t => {
   const deliveries = t.mock.method(localDeliveryChannel, 'deliver')
   let delegated = 0
   const { send, history, fork, native } = await fixture(t, function* (request) {
@@ -227,7 +228,7 @@ test('a waiting question and a delivered result stay with the original work with
   })
   const sent = await send('Start both')
   const count = () => deliveries.mock.calls.filter(call => call.arguments[0].purpose === 'result').length
-  const deadline = Date.now() + 12000
+  const deadline = Date.now() + integrationBudget(12_000)
   const waiting = page => page.works.filter(work => work.status === 'waiting' && work.control?.attention)
   while (waiting(await history()).length !== 1 || count() !== 1) {
     if (Date.now() >= deadline) assert.fail(JSON.stringify({ work: (await history()).works.map(item =>
