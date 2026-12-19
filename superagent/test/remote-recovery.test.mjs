@@ -607,9 +607,12 @@ test('an offline stop remains pending and is confirmed after a daemon restart pr
 test('a foreground remote command keeps a durable start intent that an offline stop can reconcile by original ID', { timeout: 40000 }, async context => {
   const device = await fixture(context)
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-remote-foreground-recovery-'))
+  const inspected = Promise.withResolvers()
+  const toolFinished = Promise.withResolvers()
   const releaseWorker = Promise.withResolvers()
   let native, storage, sessions, engine
   context.after(async () => {
+    inspected.resolve()
     releaseWorker.resolve()
     await engine?.shutdown()
     await engine?.effects.stop()
@@ -632,8 +635,30 @@ test('a foreground remote command keeps a durable start intent that an offline s
   const run = sessions.run.bind(sessions)
   sessions.run = async request => {
     try { return await run(request) } finally {
-      if (request.role === 'worker') await releaseWorker.promise
+      if (request.role === 'worker') {
+        toolFinished.resolve()
+        await releaseWorker.promise
+      }
     }
+  }
+  // Deliver the original tool failure between the device's inspection and the Host's commit.
+  const prepare = device.environment.prepare.bind(device.environment)
+  device.environment.prepare = async (...args) => {
+    const bound = await prepare(...args)
+    const invoke = bound.invoke.bind(bound)
+    bound.invoke = async (name, ...rest) => {
+      try { return await invoke(name, ...rest) } finally {
+        if (name === 'run_command') await inspected.promise
+      }
+    }
+    const inspectRange = bound.inspectRange.bind(bound)
+    bound.inspectRange = async jobId => {
+      const range = await inspectRange(jobId)
+      inspected.resolve()
+      await toolFinished.promise
+      return range
+    }
+    return bound
   }
   engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] },
     { retryDelayMs: 10, scanIntervalMs: 20 }, sessions, [device.environment], {}, { waitMs: 60000 })
