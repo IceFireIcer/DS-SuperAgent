@@ -131,9 +131,28 @@ On Windows, use `node scripts/check-packed.mjs "dist-pack/win-unpacked/DS SuperA
 
 electron-builder packs only the packages that it finds through `dependencies` and `optionalDependencies`. The DSH packages ask for many packages as peers, which npm installs but electron-builder would leave out, so `package.json` lists them as dependencies. `npm test` fails when one is missing and names it.
 
-The Windows installer installs for the current user without administrator rights. A fresh install defaults to `%LOCALAPPDATA%\Programs\DS SuperAgent`. The DS SuperAgent installer registers its own product identity. Updates to DS SuperAgent reuse its registered program folder. Uninstall keeps product data and desktop settings. The desktop package check builds the installer, runs the app, checks an update, and uninstalls it.
+The Windows installer installs for the current user without administrator rights. A fresh install defaults to `%LOCALAPPDATA%\Programs\DS SuperAgent`. The DS SuperAgent installer registers its own product identity. Updates to DS SuperAgent reuse its registered program folder. The desktop package check builds the installer, runs the app, checks an update, and uninstalls it.
 
 Linux gets an AppImage and a deb for Debian/Ubuntu. An AppImage mounts through FUSE 2 (`libfuse2t64` on Ubuntu 24.04+/Debian 13+, `libfuse2` on Ubuntu 22.04, `fuse-libs` on Fedora, `fuse2` on Arch). `--appimage-extract-and-run` works without FUSE. On Ubuntu 24.04 and later, AppArmor restrictions can prevent the AppImage from starting. The deb sets up `chrome-sandbox` and its AppArmor profile during installation. The deb installs `/opt/DS SuperAgent/ds-superagent` and the `ds-superagent.desktop` launcher. The desktop package check tests AppImage updates on a temporary copy and installs, checks and removes the deb.
+
+## Uninstall on Windows
+
+Each time you uninstall from Windows Settings or run the uninstall wizard, the option to delete DS SuperAgent's
+local user data is checked by default. **Deletion cannot be undone.**
+
+- Leave it checked and confirm to delete your settings, credentials, sign-ins, session history, tasks, memories and in-app backups. After the local Host and related processes exit, the uninstaller clears your desktop storage and product data at the current location (default, custom or moved). After successful cleanup, reinstalling opens first-run setup.
+- Clear the checkbox to remove only the app. Reinstalling reuses your saved data location and all your data.
+- Cancel or close the wizard before confirming to keep both the app and your data.
+
+Silent uninstall (`/S`) keeps data by default. `/KEEP_APP_DATA` keeps data even if the box is checked. In-place installs
+and automatic updates preserve data even when they run the previous version's uninstaller. Cancelled or failed
+installs and upgrades also preserve data.
+
+Cleanup preserves project and workspace files, personal DSH and legacy DS Bot data, external import sources, copies
+left at previous data locations, remote data and unrelated files in the outer data folder.
+
+If a file is in use, path ownership is unclear or cleanup otherwise fails, the wizard shows the actual location of
+any remaining data. You can retry or keep that data and finish uninstalling.
 
 ## Updates
 

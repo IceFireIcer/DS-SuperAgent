@@ -41,6 +41,22 @@ test('the desktop gate forwards the admitted upgrade peer and the protocol handl
   assert.equal(desktop.signal.aborted, true)
 })
 
+test('desktop maintenance requires a live interactive owner on the bound connection', async () => {
+  const { gate, upgrade } = gateFixture(() => {})
+  const desktop = ownerPeer()
+  assert.equal(gate.hasDesktopOwner(), false)
+  assert.equal(gate.bindDesktop({ ...desktop, interactions: 'observe' }, 'fixture'), false)
+  gate.bindDesktop(desktop, 'fixture')
+  const socket = Object.assign(new EventEmitter(), { destroy() {} })
+  upgrade({}, socket, Buffer.alloc(0), desktop)
+  assert.equal(gate.hasDesktopOwner(), true)
+  socket.emit('close')
+  assert.equal(gate.hasDesktopOwner(), false)
+  upgrade({}, socket, Buffer.alloc(0), desktop)
+  await desktop.dispose()
+  assert.equal(gate.hasDesktopOwner(), false)
+})
+
 test('only the current live desktop peer can upgrade, even when the request names the bound peer', async () => {
   const { gate, browserPeer, upgrade } = gateFixture(() => assert.fail('The upgrade must be refused.'))
   const desktop = ownerPeer()

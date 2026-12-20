@@ -19,6 +19,7 @@ let open
 export const state = {
   starts: 0,
   stops: 0,
+  stopPurposes: [],
   options: undefined,
   stopFails: false,
   fail: false,
@@ -67,16 +68,18 @@ export class HostProcess {
     state.sent ??= []
     state.sent.push(message)
     if (message?.type === 'ds-superagent:workspace-read') this.receive({ type: 'ds-superagent:workspace-read-result',
-      id: message.id, path: state.workspace ?? this.#options.env.DS_SUPERAGENT_WORKSPACE })
+      id: message.id, path: state.workspace ?? this.#options.env.DS_SUPERAGENT_WORKSPACE,
+      roots: state.readOnly ? undefined : state.directories ?? [] })
   }
 
-  stop({ forBackup = false } = {}) {
+  stop({ forBackup = false, purpose = forBackup ? 'backup' : undefined } = {}) {
     this.#stopping = true
     if (current === this) state.release()
     state.stops += 1
+    state.stopPurposes.push(purpose)
     state.running = false
     if (state.stopFails) throw new Error('the Host could not stop')
-    return Promise.resolve(forBackup ? { count: 0, events: 0,
+    return Promise.resolve(purpose === 'backup' ? { count: 0, events: 0,
       digest: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' } : undefined)
   }
 

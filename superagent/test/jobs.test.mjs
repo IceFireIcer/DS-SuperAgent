@@ -9,6 +9,46 @@ import { nativeContext, routerResponse, textResponse, toolResponse } from '../de
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
 
+test('a desktop reset waits for late local ranges and refuses an unconfirmed exit', async () => {
+  const jobs = new core.Jobs({}, 'desktop', 'reset')
+  jobs.reserveLocalStart('pending')
+  const closing = jobs.shutdownForReset()
+  assert.throws(() => jobs.reserveLocalStart('other'))
+  let terminated = false
+  jobs.provideLocalStart('pending', {
+    terminate() { terminated = true },
+    async waitForExit() { return false },
+  })
+  await assert.rejects(closing, /confirm exit/u)
+  assert.equal(terminated, true)
+})
+
+for (const phase of ['pending', 'active']) {
+  test(`a desktop reset waits for ${phase} local jobs to confirm process range exit`, async () => {
+    const jobs = new core.Jobs({}, 'desktop', 'reset')
+    const tx = {
+      async get() { return { id: 'build', ticketId: 'ticket', state: 'starting', runtimeToken: 'reset' } },
+      async replace() { return true },
+    }
+    const exit = Promise.withResolvers()
+    const events = []
+    const job = {
+      done: new Promise(() => {}),
+      terminate() { events.push('terminate') },
+      waitForExit() { events.push('waitForExit'); return exit.promise },
+    }
+    const record = await jobs.activateLocal(tx, { ticketId: 'ticket', jobId: 'build', job })
+    if (phase === 'active') jobs.attach(record)
+
+    const closing = jobs.shutdownForReset().then(() => events.push('closed'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(events, ['terminate', 'waitForExit'])
+    exit.resolve(true)
+    await closing
+    assert.deepEqual(events, ['terminate', 'waitForExit', 'closed'])
+  })
+}
+
 async function until(check, label, timeout = 15000) {
   const deadline = Date.now() + timeout
   while (!await check()) {

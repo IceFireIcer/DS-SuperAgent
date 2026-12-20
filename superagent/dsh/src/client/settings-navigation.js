@@ -76,7 +76,7 @@ const entryLabels = {
   roles: ['Open role settings', 'Choose a model'], capabilities: ['Tool permissions'],
   execution: ['Remote environments'], 'remote-clients': ['Connect to Host'],
   connectors: ['Message channels'], 'scheduled-tasks': ['Automation tasks'],
-  status: ['Advanced settings', 'Open product status'], feedback: ['Report a problem'],
+  status: ['Advanced settings', 'Open product status', 'Reset app and clear data'], feedback: ['Report a problem'],
 }
 
 const searchTerms = {

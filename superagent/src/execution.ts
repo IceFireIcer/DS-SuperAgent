@@ -352,8 +352,9 @@ export class Execution {
   }
 
   /** Terminates managed background processes without writing business facts; the Host owns this shutdown. */
-  async shutdown() {
+  async shutdown(mode?: 'reset') {
     await this.subagents?.shutdown()
+    if (mode === 'reset') return this.jobs?.shutdownForReset()
     try {
       const previews = await this.storage.transaction(this.instanceId, async transaction => {
         const ticketIds: string[] = []

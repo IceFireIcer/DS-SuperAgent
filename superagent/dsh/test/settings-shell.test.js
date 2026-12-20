@@ -115,6 +115,7 @@ test('search matches the task in either language and prioritizes exact matches o
     ['记忆检索', 'memory'], ['memory retrieval', 'memory'],
     ['项目', 'workspaces'], ['设备配对', 'execution'], ['飞书', 'connectors'], ['自动化', 'scheduled-tasks'],
     ['遗忘', 'memory'], ['操作授权', 'operation-policy'], ['预算', 'usage-budgets'], ['backup', 'status'],
+    ['Reset app', 'status'], ['重置应用并清除数据', 'status'], ['重設應用程式', 'status'],
     ['設定', 'overview'], ['預設工作目錄', 'general'], ['工具授權', 'capabilities'], ['裝置配對', 'execution'],
     ['進階設定', 'status'], ['遠端用戶端', 'remote-clients'], ['瀏覽器擴充功能', 'browser-plugin'],
     ['模型與 API 金鑰', 'providers'], ['模型与 API Key', 'providers'], ['自動化任務', 'scheduled-tasks'],

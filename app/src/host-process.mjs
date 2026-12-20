@@ -41,6 +41,7 @@ export class HostProcess {
   #failed = false
   #exited = false
   #shutdownCheckpoint
+  #resetReady = false
   #exitCode
   #messageListeners = new Set()
 
@@ -76,7 +77,10 @@ export class HostProcess {
         if (message?.type === 'ready') resolve({ url: message.url, injections: message.injections })
         else if (message?.type === 'checked') resolve({ unreadable: message.unreadable })
         else if (message?.type === 'fatal') this.#fail(new Error(withLogTail(message.message, this.#stderr)), reject)
-        else if (message?.type === 'shutdown-complete' && this.#stopping) this.#shutdownCheckpoint = message.checkpoint
+        else if (message?.type === 'shutdown-complete' && this.#stopping) {
+          this.#shutdownCheckpoint = message.checkpoint
+          this.#resetReady = message.resetReady === true
+        }
       })
       child.once('error', (error) => { this.#fail(error, reject) })
       this.#exit = new Promise((done) => {
@@ -105,12 +109,12 @@ export class HostProcess {
   }
 
   /** Ask the Host to shut down, then end it if it does not exit in time. */
-  async stop({ forBackup = false } = {}) {
+  async stop({ forBackup = false, purpose = forBackup ? 'backup' : undefined } = {}) {
     const child = this.#child
     if (child === undefined) return
     this.#stopping = true
-    if (child.connected) child.send({ type: 'shutdown', forBackup }, (error) => { if (error) console.error(error) })
-    if (!await settlesWithin(this.#exit, forBackup ? 45_000 : 10_000)) child.kill()
+    if (child.connected) child.send({ type: 'shutdown', purpose }, (error) => { if (error) console.error(error) })
+    if (!await settlesWithin(this.#exit, purpose ? 45_000 : 10_000)) child.kill()
     if (!await settlesWithin(this.#exit, 5_000)) child.kill('SIGKILL')
     // SIGKILL is not an exit: wait for close, so that the lock is not released while the
     // old Host may still be writing.
@@ -121,7 +125,10 @@ export class HostProcess {
     }
     this.#exited = true
     this.#child = undefined
-    if (forBackup) {
+    if (purpose === 'reset' && (this.#exitCode !== 0 || !this.#resetReady)) {
+      throw new Error('The desktop Host did not confirm a clean shutdown for reset.')
+    }
+    if (purpose === 'backup') {
       if (this.#exitCode !== 0 || !validCheckpoint(this.#shutdownCheckpoint)) {
         const error = new Error('The Host did not verify that its Sessions were saved. Try the backup again after checking the Host.')
         error.code = 'BACKUP_SHUTDOWN_UNVERIFIED'

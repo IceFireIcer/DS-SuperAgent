@@ -33,12 +33,19 @@ async function main() {
     }),
   })
   let stopping
-  const stop = (forBackup = false) => stopping ??= (async () => {
+  const stop = purpose => stopping ??= (async () => {
     const running = await application.catch(() => undefined)
     let checkpoint
-    await computer?.close().catch(() => {})
+    let resetReady = false
+    const computerClosed = await computer?.close().then(() => true, () => false)
     if (globalThis[computerAdapter] === computer) delete globalThis[computerAdapter]
-    if (forBackup && running) {
+    if (purpose === 'reset' && running && computerClosed !== false) {
+      try {
+        await running.ctx.get('superagentProduct').close('reset')
+        resetReady = true
+      } catch { /* The shell requires a clean close before it can queue a reset. */ }
+    }
+    if (purpose === 'backup' && running) {
       try {
         const product = running.ctx.get('superagentProduct')
         const persistence = running.ctx.get('sessionPersistence')
@@ -50,10 +57,10 @@ async function main() {
       } catch { /* The parent requires a verified inventory before taking a snapshot. */ }
     }
     await running?.shutdown.shutdown(0)
-    await send({ type: 'shutdown-complete', ...(checkpoint ? { checkpoint } : {}) })
+    await send({ type: 'shutdown-complete', resetReady, ...(checkpoint ? { checkpoint } : {}) })
     if (process.connected) process.disconnect()
   })()
-  process.on('message', message => { if (message?.type === 'shutdown') void stop(message.forBackup === true) })
+  process.on('message', message => { if (message?.type === 'shutdown') void stop(message.purpose) })
   process.once('disconnect', () => { void stop() })
   const { ctx } = await application
   const [webServer, connection] = [ctx.get('webServer'), ctx.get('connection')]
@@ -86,9 +93,13 @@ async function main() {
     if (message?.type !== 'ds-superagent:workspace-read' || typeof message.id !== 'string' || !/^[\da-f-]{36}$/u.test(message.id)) return
     void (async () => {
       const { instanceId } = await product.dispatch('open')
-      const { default: directory } = await product.dispatch('directory-options', { instanceId })
-      return directory?.root ?? null
-    })().catch(() => null).then(path => send({ type: 'ds-superagent:workspace-read-result', id: message.id, path })).catch(() => {})
+      const { default: directory, directories } = await product.dispatch('directory-options', { instanceId })
+      if (message.forReset) {
+        if (!desktopGate?.hasDesktopOwner() || stopping) return null
+        return { roots: directories.map(item => item.root) }
+      }
+      return { path: directory?.root ?? null }
+    })().catch(() => null).then(result => send({ type: 'ds-superagent:workspace-read-result', id: message.id, ...result })).catch(() => {})
   })
   const url = desktopEntryUrl(ctx)
   await send({ type: 'ready', url, injections: webServer.collectIndexInjections(connection.browserPeer) })

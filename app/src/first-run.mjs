@@ -35,6 +35,12 @@ const TEXT = {
     moveConfirm: to => `Move ${PRODUCT_NAME}'s data to ${to}?`,
     moveDetail: from => `${PRODUCT_NAME} copies its data there and starts again. ${from} stays as it is; you can delete it once everything works.`,
     move: 'Move and restart', cancel: 'Cancel',
+    reset: 'Reset app and clear data', resetQuestion: `Reset ${PRODUCT_NAME} on this computer?`,
+    resetDetail: (home, desktop) => `This cannot be undone. The app will stop local work and restart setup. Project files and remote data are kept.\n\n${home}\nModels, credentials, sign-ins, paired devices, conversations, tasks, memory, automations and managed files.\n\n${desktop}\nSettings, browser data, caches, logs, internal backups and saved locations.`,
+    resetAccess: 'The local desktop connection or its permissions changed. Reconnect and try again.',
+    resetLocation: 'Could not verify the app data locations. Check the saved locations and make sure they are separate from your projects.',
+    resetStop: 'Could not verify that the local Host stopped and released its files. Close other processes using this data and try again.',
+    resetPending: 'Reset incomplete. Close other processes using these locations, check access and retry to finish clearing the remaining data.',
     moving: `Copying ${PRODUCT_NAME}'s data…`,
     starting: `Starting ${PRODUCT_NAME}…`,
     computerActive: 'SuperAgent is controlling this computer',
@@ -74,6 +80,12 @@ const TEXT = {
     moveConfirm: to => `把 ${PRODUCT_NAME} 的数据移到 ${to} 吗？`,
     moveDetail: from => `${PRODUCT_NAME} 会把数据复制过去，然后重新启动。${from} 会原样保留，确认一切正常后可以自己删掉。`,
     move: '移动并重启', cancel: '取消',
+    reset: '重置应用并清除数据', resetQuestion: `要重置这台电脑上的 ${PRODUCT_NAME} 吗？`,
+    resetDetail: (home, desktop) => `此操作无法撤销。应用将停止本机运行的任务，清除以下数据并重启，重新进入初始化流程。项目文件和远端数据会保留。\n\n${home}\n模型配置、凭据、登录信息、设备配对、会话、任务、记忆、自动化及托管文件。\n\n${desktop}\n偏好设置、浏览器数据、缓存、日志、内部备份和已保存的位置。`,
+    resetAccess: '本机连接或操作权限已变化。请重新连接后再试。',
+    resetLocation: '无法确认应用数据归属。请检查已保存的数据位置，并确认其与项目目录相互独立。',
+    resetStop: '无法确认本机 Host 已停止并释放文件。请关闭占用数据的其他进程后重试。',
+    resetPending: '重置尚未完成。请关闭占用以下位置的进程，检查访问权限后重试，继续清理剩余数据。',
     moving: `正在复制 ${PRODUCT_NAME} 的数据…`,
     starting: `正在启动 ${PRODUCT_NAME}…`,
     computerActive: 'SuperAgent 正在操控这台电脑',
@@ -112,7 +124,16 @@ async function pick(title, current, signal, owner) {
   const path = await pickDirectory(dialog, owner, { title, defaultPath: existsSync(current) ? current : dirname(current), create: true })
   await new Promise(resolve => setImmediate(resolve))
   if (signal.aborted) throw new Quit()
-  return path ?? current
+  return path
+}
+
+// Moving data leaves the original profile behind. Only a saved or picked path may reopen it.
+function suggestDataDir() {
+  const base = join(homedir(), DATA_DIRECTORY)
+  if (!existsSync(profileHome(base))) return base
+  let suffix = 2
+  while (existsSync(`${base}-${suffix}`)) suffix++
+  return `${base}-${suffix}`
 }
 
 export const programFolder = () => installFolder(app.getPath('exe'))
@@ -175,7 +196,7 @@ export async function chooseLocations(signal, owner) {
   }
   const t = text()
   const file = locationsFile()
-  let dataDir = join(homedir(), DATA_DIRECTORY)
+  let selectedDataDir
   let workspace
   let problem
   if (existsSync(file)) {
@@ -183,23 +204,25 @@ export async function chooseLocations(signal, owner) {
     try { saved = JSON.parse(readFileSync(file, 'utf8')) } catch {}
     if (typeof saved?.dataDir === 'string' && isAbsolute(saved.dataDir)
       && (saved.workspace === undefined || (typeof saved.workspace === 'string' && isAbsolute(saved.workspace)))) {
-      dataDir = saved.dataDir
+      selectedDataDir = saved.dataDir
       workspace = saved.workspace
-      problem = checkLocations(t, dataDir, workspace, { saved: true })
-      if (problem === undefined) return { dataDir, ...(workspace === undefined ? {} : { workspace }) }
+      problem = checkLocations(t, selectedDataDir, workspace, { saved: true })
+      if (problem === undefined) return { dataDir: selectedDataDir, ...(workspace === undefined ? {} : { workspace }) }
     }
   }
   try {
     for (;;) {
+      const dataDir = selectedDataDir ?? suggestDataDir()
       const choice = await ask({ type: problem ? 'warning' : 'info', message: problem ?? t.welcome, detail: t.places(dataDir, workspace),
         buttons: [t.start, t.change, t.quit], defaultId: problem ? 1 : 0, cancelId: 2 }, signal, owner)
       if (choice !== 0 && choice !== 1) return { quit: true }
       if (choice === 1) {
-        dataDir = await pick(t.pickData, dataDir, signal, owner)
-        if (workspace !== undefined) workspace = await pick(t.pickWorkspace, workspace, signal, owner)
+        selectedDataDir = await pick(t.pickData, dataDir, signal, owner) ?? selectedDataDir
+        if (workspace !== undefined) workspace = await pick(t.pickWorkspace, workspace, signal, owner) ?? workspace
         problem = undefined
         continue
       }
+      if (selectedDataDir === undefined && existsSync(profileHome(dataDir))) continue
       problem = checkLocations(t, dataDir, workspace)
       if (problem !== undefined) continue
       try { saveLocations({ dataDir, workspace }) }

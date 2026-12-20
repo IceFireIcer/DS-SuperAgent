@@ -12,8 +12,16 @@ export const DATA_DIRECTORY = '.ds-superagent'
 export const ARTIFACT_PREFIX = 'DS-SuperAgent'
 export const REPOSITORY = 'IceFireIcer/DS-SuperAgent'
 
+/** The product owns this child, never the whole folder selected at first run. */
+export function profileHome(dataDir) {
+  return join(dataDir, 'superagent')
+}
+
 export function formerDataFolders(app) {
-  const appData = app.getPath('appData')
+  return formerDataPaths(app.getPath('appData'))
+}
+
+export function formerDataPaths(appData) {
   const legacyShellNames = ['DS Bot', 'DeepSeek Bot']
   return [join(homedir(), '.ds-bot'), ...legacyShellNames.map(name => join(appData, name))]
 }
