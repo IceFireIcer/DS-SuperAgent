@@ -30000,7 +30000,7 @@ function rebaseRoleDraft(base, draft, latest) {
 // ../package.json
 var package_default = {
   name: "ds-superagent",
-  version: "1.6.0",
+  version: "1.7.0",
   type: "module",
   main: "./dist/index.js",
   description: "DS SuperAgent (ds-superagent): production engine, DSH host and product client",
