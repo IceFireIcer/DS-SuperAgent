@@ -88,7 +88,10 @@ try {
         text: request.messages.filter(message => message.role === 'user').at(-1)?.content?.filter(block => block.type === 'text').map(block => block.text).join(''),
         tools: request.tools?.map(tool => tool.name) })
       if (request.model === 'main') {
-        for (const message of request.messages.slice(request.messages.findLastIndex(item => item.role === 'assistant') + 1)) {
+        const turn = request.messages.slice(request.messages.findLastIndex(item => item.role === 'assistant') + 1)
+        const hasPrompt = prompt => turn.some(message => message.role === 'user'
+          && message.content?.some(block => block.type === 'text' && block.text.includes(prompt)))
+        for (const message of turn) {
           if (message.role !== 'user') continue
           for (const block of message.content ?? []) {
             if (block.type === 'text' && [existingMainText, createdMainText].includes(block.text)) classicInputs.push(block.text)
@@ -108,7 +111,7 @@ try {
           yield* textResponse('Main completed without resubmission.')
           return
         }
-        if (text === 'Hello from the browser check.') {
+        if (hasPrompt('Hello from the browser check.')) {
           const reasoning = 'Consider the browser fixture.'
           yield { type: 'block-start', index: 0, blockType: 'reasoning' }
           yield { type: 'reasoning-delta', index: 0, text: reasoning }
@@ -118,7 +121,7 @@ try {
           }
           return
         }
-        if (text === 'Wait for the browser to stop this reply.') await sleep(20000, undefined, { signal: request.signal })
+        if (hasPrompt('Wait for the browser to stop this reply.')) await sleep(20000, undefined, { signal: request.signal })
         if (text === 'Fail this browser fixture turn.') throw new Error('Browser fixture model failure.')
         if (text === 'Keep the draft across model setup.') {
           yield* textResponse('Main received the draft after model setup.')

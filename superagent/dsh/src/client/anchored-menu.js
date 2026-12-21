@@ -35,7 +35,9 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
   useEffect(() => {
     if (!isOpen) return undefined
     const outside = event => {
-      if (menu.current?.contains(event.target) || button.current?.contains(event.target)) return
+      // An action can replace its own row with a progress indicator before the click reaches window.
+      const path = event.composedPath()
+      if (path.includes(menu.current) || path.includes(button.current)) return
       const active = document.activeElement
       if (active === document.body || menu.current?.contains(active)) close()
       else setTrigger(null)

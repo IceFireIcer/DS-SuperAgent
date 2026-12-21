@@ -1321,6 +1321,7 @@ export function applyProduct(ctx) {
     const input = state.mainInput
     const compose = useMainInput(input ?? idleMainInput)
     const { attachments, uploading, sending } = compose
+    const onDictationChange = useCallback(dictating => input?.update({ dictating }), [input])
     const pending = input?.pendingRequest()
     const directoryBusy = compose.directoryBusy || state.directoryBusy
     const setSendError = error => input?.update({ error })
@@ -1410,7 +1411,7 @@ export function applyProduct(ctx) {
     const stopping = state.activeTurn?.status === 'stopping' || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId)
     const blankVisible = state.messagesComplete && !state.messagesLoading && state.messages.length === 0
     const blankPaused = Boolean(compose.draft.text || attachments.length || uploading || sending || pending || stopping
-      || voiceState.phase !== 'off' || state.activeTurn)
+      || voiceState.phase !== 'off' || compose.dictating || state.activeTurn)
     const stop = async () => {
       if (!input || !state.activeTurn || input !== view.getSnapshot().mainInput) return
       mainVoice.pause()
@@ -1431,7 +1432,7 @@ export function applyProduct(ctx) {
       onVoicePause: () => mainVoice.pause(), onVoiceResume: startVoice, onVoiceClose: mainVoice.close,
       attachments, uploading, environmentId: location.environmentId, onRemoveAttachment: input?.removeAttachment,
       onRetryAttachment: item => input?.retryAttachment(item, location.uploadEnvironmentId),
-      dictationActive: !state.settingsOpen && !state.connectOpen && !state.signInOpen && state.route === 'main',
+      dictationActive: !state.settingsOpen && !state.connectOpen && !state.signInOpen && state.route === 'main', onDictationChange,
       speechRemote: () => ctx.get('remote.speech') ?? undefined,
       onFiles: input && !pending && location.uploadEnvironmentId
         ? files => void input.addFiles(files, location.uploadEnvironmentId) : undefined,
@@ -2719,7 +2720,7 @@ export function applyProduct(ctx) {
       && state.preparations.length === 0 && !state.activeTurn && !state.health?.queuedInputs && !state.health?.failedInputs
       && !state.directoryBusy && !input?.lastAccepted
       && !state.mainEvidence && !state.mainEvidenceLoading && !state.mainEvidenceError && !nativeQuestion(state) && !mainBusy(state)
-      && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading
+      && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading && !input.dictating
       && !input.sending && !input.stopping && !input.receipts?.length && !input.error && !input.nextLocation
       && !input.directoryOverride && !input.executionTarget && !input.localEnvironmentOverride
       && !input.remoteEnvironmentOverride && !input.workspaceTarget && !input.directoryBusy && !input.directoryError

@@ -159,7 +159,7 @@ export const WORKBENCH_CSS = `
 .bt-pages-menu [data-separator-before]{margin-top:4px;border-top:1px solid var(--bt-line)}
 .bt-pages-menu[data-leaving]{opacity:0;scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast);pointer-events:none}
 /* Use the same leading seat at every Session width. The native utilities and corner retain their own controls. */
-[data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-surface-raised)}
+[data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-surface-raised);border-bottom:1px solid var(--bt-line)}
 [data-slot="conversation.header"] header:has(.bt-pages)>:has(>[data-slot="conversation.header.leading"]){flex:1;min-width:0;display:flex}
 [data-slot="conversation.header.leading"]>.bt-workbench-nav{flex:1;min-width:0}
 [data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]>:has(>[role=tablist]),

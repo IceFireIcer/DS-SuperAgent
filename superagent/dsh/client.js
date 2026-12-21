@@ -9072,7 +9072,8 @@ function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 240, ali
   (0, import_react2.useEffect)(() => {
     if (!isOpen) return void 0;
     const outside = (event) => {
-      if (menu.current?.contains(event.target) || button6.current?.contains(event.target)) return;
+      const path = event.composedPath();
+      if (path.includes(menu.current) || path.includes(button6.current)) return;
       const active2 = document.activeElement;
       if (active2 === document.body || menu.current?.contains(active2)) close();
       else setTrigger(null);
@@ -17479,6 +17480,7 @@ function MainComposer({
   uploading = false,
   speechRemote,
   dictationActive = true,
+  onDictationChange,
   voice,
   onVoiceStart,
   onVoicePause,
@@ -17546,6 +17548,12 @@ function MainComposer({
     if (final) insertTranscript(words.trim());
   });
   const canDictate = dictationActive && !voiceOpen && !readOnly;
+  const dictating = voiceState !== "idle" || dictation.listening;
+  (0, import_react24.useLayoutEffect)(() => {
+    if (!dictating || !onDictationChange) return;
+    onDictationChange(true);
+    return () => onDictationChange(false);
+  }, [dictating, onDictationChange]);
   (0, import_react24.useLayoutEffect)(() => {
     const discard = () => {
       dictation.discard();
@@ -17639,7 +17647,7 @@ function MainComposer({
   const showVoiceStart = onVoiceStart && canDictate && !hasContent && !busy && !replying && !pending;
   const mismatches = attachments.map((item) => attachmentMismatch(item, pending ? pending.request.environmentId : environmentId));
   const filesReady = attachments.every((item, index) => item.id && !item.error && !mismatches[index] && !attachmentBusy(item));
-  const canSubmit = ready && !busy && !directoryBusy && !uploading && voiceState === "idle" && !dictation.listening && !readOnly && hasContent && filesReady && (!pending || pending.request.text === text);
+  const canSubmit = ready && !busy && !directoryBusy && !uploading && !dictating && !readOnly && hasContent && filesReady && (!pending || pending.request.text === text);
   const submit = async (event) => {
     event.preventDefault();
     if (!canSubmit || composing.current || event.nativeEvent.isComposing) return;
@@ -33230,7 +33238,7 @@ var WORKBENCH_CSS = `
 .bt-pages-menu [data-separator-before]{margin-top:4px;border-top:1px solid var(--bt-line)}
 .bt-pages-menu[data-leaving]{opacity:0;scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast);pointer-events:none}
 /* Use the same leading seat at every Session width. The native utilities and corner retain their own controls. */
-[data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-surface-raised)}
+[data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-surface-raised);border-bottom:1px solid var(--bt-line)}
 [data-slot="conversation.header"] header:has(.bt-pages)>:has(>[data-slot="conversation.header.leading"]){flex:1;min-width:0;display:flex}
 [data-slot="conversation.header.leading"]>.bt-workbench-nav{flex:1;min-width:0}
 [data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]>:has(>[role=tablist]),
@@ -54118,6 +54126,7 @@ function applyProduct(ctx) {
     const input = state.mainInput;
     const compose = useMainInput(input ?? idleMainInput);
     const { attachments, uploading, sending } = compose;
+    const onDictationChange = (0, import_react122.useCallback)((dictating) => input?.update({ dictating }), [input]);
     const pending = input?.pendingRequest();
     const directoryBusy = compose.directoryBusy || state.directoryBusy;
     const setSendError = (error) => input?.update({ error });
@@ -54223,7 +54232,7 @@ function applyProduct(ctx) {
     };
     const stopping = state.activeTurn?.status === "stopping" || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId);
     const blankVisible = state.messagesComplete && !state.messagesLoading && state.messages.length === 0;
-    const blankPaused = Boolean(compose.draft.text || attachments.length || uploading || sending || pending || stopping || voiceState.phase !== "off" || state.activeTurn);
+    const blankPaused = Boolean(compose.draft.text || attachments.length || uploading || sending || pending || stopping || voiceState.phase !== "off" || compose.dictating || state.activeTurn);
     const stop = async () => {
       if (!input || !state.activeTurn || input !== view.getSnapshot().mainInput) return;
       mainVoice.pause();
@@ -54262,6 +54271,7 @@ function applyProduct(ctx) {
       onRemoveAttachment: input?.removeAttachment,
       onRetryAttachment: (item) => input?.retryAttachment(item, location.uploadEnvironmentId),
       dictationActive: !state.settingsOpen && !state.connectOpen && !state.signInOpen && state.route === "main",
+      onDictationChange,
       speechRemote: () => ctx.get("remote.speech") ?? void 0,
       onFiles: input && !pending && location.uploadEnvironmentId ? (files) => void input.addFiles(files, location.uploadEnvironmentId) : void 0,
       directoryControl: location.directoryControl
@@ -56151,7 +56161,7 @@ function applyProduct(ctx) {
     const item = state.conversations.find((row2) => row2.conversationId === state.conversationId);
     const input = state.mainInput?.getSnapshot();
     const voice = mainVoice.getSnapshot();
-    return Boolean(state.binding && state.conversationId && state.conversationsLoaded && item && state.binding.conversationId === state.conversationId && state.binding.mainId === item.mainId && !item.fork && placeholderConversation(item) && state.messagesComplete && !state.messagesLoading && !state.error && state.messages.length === 0 && state.works.length === 0 && state.sources.length === 0 && state.preparations.length === 0 && !state.activeTurn && !state.health?.queuedInputs && !state.health?.failedInputs && !state.directoryBusy && !input?.lastAccepted && !state.mainEvidence && !state.mainEvidenceLoading && !state.mainEvidenceError && !nativeQuestion(state) && !mainBusy(state) && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading && !input.sending && !input.stopping && !input.receipts?.length && !input.error && !input.nextLocation && !input.directoryOverride && !input.executionTarget && !input.localEnvironmentOverride && !input.remoteEnvironmentOverride && !input.workspaceTarget && !input.directoryBusy && !input.directoryError && voice.phase === "off");
+    return Boolean(state.binding && state.conversationId && state.conversationsLoaded && item && state.binding.conversationId === state.conversationId && state.binding.mainId === item.mainId && !item.fork && placeholderConversation(item) && state.messagesComplete && !state.messagesLoading && !state.error && state.messages.length === 0 && state.works.length === 0 && state.sources.length === 0 && state.preparations.length === 0 && !state.activeTurn && !state.health?.queuedInputs && !state.health?.failedInputs && !state.directoryBusy && !input?.lastAccepted && !state.mainEvidence && !state.mainEvidenceLoading && !state.mainEvidenceError && !nativeQuestion(state) && !mainBusy(state) && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading && !input.dictating && !input.sending && !input.stopping && !input.receipts?.length && !input.error && !input.nextLocation && !input.directoryOverride && !input.executionTarget && !input.localEnvironmentOverride && !input.remoteEnvironmentOverride && !input.workspaceTarget && !input.directoryBusy && !input.directoryError && voice.phase === "off");
   };
   const findCreatedConversation = async (state, conversationId) => {
     let after;

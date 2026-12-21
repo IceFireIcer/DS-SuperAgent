@@ -309,6 +309,24 @@ test('a failed history read must succeed before a new conversation can be create
   assert.equal(creates(), 1)
 })
 
+test('a late creation response leaves the subsequently selected Main and its draft in focus', async t => {
+  const creation = Promise.withResolvers()
+  const ui = await mount(t, list(), {
+    'main-conversation-create': async ({ commandId }) => {
+      await creation.promise
+      return row('new:' + commandId, 'New conversation')
+    },
+  })
+  await ui.click(ui.findButton('New conversation'))
+  await ui.click(key(ui, 'main-second'))
+  const input = ui.document.getElementById('main-message')
+  await ui.fill(input, 'Continue here')
+  await ui.act(async () => creation.resolve())
+  focused(ui, input)
+  assert.equal(input.value, 'Continue here')
+  assert.equal(key(ui, 'main-second').getAttribute('aria-current'), 'page')
+})
+
 test('a lost creation receipt is reconciled from the conversation list', async t => {
   const existing = row('main', 'Named conversation')
   const created = { ...row('created', 'New conversation'), titleSource: 'placeholder' }
