@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -29,7 +30,7 @@ test('product MCP settings use local scoped commands and retry the original unce
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window,
-      document: dom.window.document, crypto: globalThis.crypto, console })
+      document: dom.window.document, crypto: globalThis.crypto, console, setTimeout, clearTimeout })
     const { ProductMcpSettings } = module.exports
     const calls = []
     const receipts = new Map()
@@ -40,7 +41,8 @@ test('product MCP settings use local scoped commands and retry the original unce
     const call = async (endpoint, payload) => {
       calls.push({ endpoint, payload })
       if (endpoint === 'mcp-status') return { ...state }
-      if (endpoint === 'resource-list') return { items: [{ id: 'resource-one', label: 'Fixture MCP', status: 'active', revision: 1,
+      if (endpoint === 'resource-list') return { items: [{ id: 'deployment-resource', label: 'Inactive', status: 'deleted' },
+        { id: 'resource-one', label: 'Fixture MCP', status: 'active', revision: 1,
         grants: [{ purposes: ['tool'], scope: { role: 'worker', workItemId: 'receipt-check' } }] }] }
       if (receipts.has(payload.commandId)) return receipts.get(payload.commandId)
       if (endpoint === 'mcp-connect' && denyConnect) {
@@ -73,15 +75,22 @@ test('product MCP settings use local scoped commands and retry the original unce
       const document = dom.window.document
       assert.equal(calls.some(entry => entry.endpoint === 'resource-delete'), false)
       assert.equal(dom.window.sessionStorage.getItem('product-mcp-command:personal'), null)
-      assert.equal(document.querySelector('select'), null)
+      assert.equal(document.querySelector('.bt-choice-trigger'), null)
       assert.equal(calls.some(entry => entry.endpoint === 'resource-list'), false)
       await click('Edit')
-      const select = document.querySelector('select')
+      const select = document.querySelector('button[aria-label^="MCP credential resource:"]')
       assert.equal(document.activeElement, select)
-      await React.act(async () => { select.value = 'resource-one'; select.dispatchEvent(new dom.window.Event('change', { bubbles: true })) })
+      assert.equal(select.dataset.value, '')
+      const menu = await openMenu(select)
+      assert.equal(menu.querySelector('[data-value="deployment-resource"]'), null)
+      await chooseMenu(select, 'resource-one')
       assert.match(document.body.textContent, /Worker · Work item receipt-check/u)
+      assert.match(document.body.textContent, /Unsaved changes/u)
+      await chooseMenu(select, '')
+      assert.ok(document.querySelector('.bt-settings-save .bt-send').disabled)
+      await chooseMenu(select, 'resource-one')
       await click('Save MCP resource')
-      assert.equal(document.querySelector('select'), null)
+      assert.equal(document.querySelector('.bt-choice-trigger'), null)
       assert.equal(document.activeElement.textContent, 'Edit')
       assert.equal(calls.find(entry => entry.endpoint === 'mcp-save').payload.resourceId, 'resource-one')
       await click('Approve tool')

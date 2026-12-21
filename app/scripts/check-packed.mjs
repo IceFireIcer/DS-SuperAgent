@@ -180,6 +180,21 @@ async function checkSharp(app, launched) {
     ${linux ? "assert.equal(process.versions.electron, undefined, 'Linux image processing must not run in Electron')" : ''}
     const appPath = ${JSON.stringify(join(resources, linux ? 'app' : 'app.asar'))}
     const appRequire = createRequire(join(appPath, 'package.json'))
+    const { dependencies } = appRequire('./package.json')
+    const { OPTIONAL_BUNDLES, ON_DEMAND_BUNDLES, HIDDEN_BUNDLES, DESKTOP_ONLY_BUNDLES } = appRequire('@deepseek-ai/dsh-official-bundles')
+    const exclusions = {}
+    for (const name of OPTIONAL_BUNDLES) {
+      assert.equal(dependencies[name], dependencies['@deepseek-ai/dsh'], name)
+      const { version, dsh } = appRequire(name + '/package.json')
+      assert.equal(version, dependencies[name], name)
+      assert.ok(readFileSync(appRequire.resolve(name + dsh.bundle.patch.slice(1))).length, name)
+      if (HIDDEN_BUNDLES.has(name)) exclusions[name] = 'internal'
+      else if (dsh.bundle.listedByDefault === false) exclusions[name] = 'hidden until selected'
+      else if (dsh.bundle.platforms && !dsh.bundle.platforms.includes(process.platform)) exclusions[name] = 'unsupported on ' + process.platform
+    }
+    for (const name of ON_DEMAND_BUNDLES) assert.ok(!Object.hasOwn(dependencies, name), name)
+    console.log('check-packed: ' + JSON.stringify({ optionalBundles: OPTIONAL_BUNDLES.length, exclusions,
+      desktopOnly: [...DESKTOP_ONLY_BUNDLES], onDemand: ON_DEMAND_BUNDLES }))
     for (const asset of ['status-window.css', 'mica.css', 'fonts.css', 'preload.cjs']) {
       assert.ok(readFileSync(join(appPath, 'src', asset)).length > 0, 'packaged desktop asset: ' + asset)
     }
@@ -1353,7 +1368,7 @@ try {
   Object.assign(env, {
     DS_SUPERAGENT_HOME: join(work, 'home'), DS_SUPERAGENT_SHELL_DATA: join(work, 'shell'),
     DSH_HOME: join(work, 'personal-dsh'),
-    DEEPSEEK_BASE_URL: modelUrl, DEEPSEEK_API_KEY: 'mock-key',
+    DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: modelUrl, DEEPSEEK_API_KEY: 'mock-key',
   })
   if (!preview) env.DS_SUPERAGENT_WORKSPACE = join(work, 'workspace')
   if (updateFeed) {

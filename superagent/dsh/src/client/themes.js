@@ -54,15 +54,20 @@ function readable(color, surfaces, ratio, fallback) {
 const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16)).join(',')},${alpha})`
 function themeVars(mode, dark, accent = mode.accent) {
   const active = mix(mode.card, accent, dark ? 0.2 : 0.1)
-  const surfaces = [mode.bg, mode.sidebar, mode.card, active]
+  const soft = mix(mode.card, mode.text, dark ? 0.05 : 0.035)
+  const hover = mix(mode.card, mode.text, dark ? 0.085 : 0.06)
+  const pressed = mix(mode.card, mode.text, dark ? 0.13 : 0.1)
+  const surfaces = [mode.bg, mode.sidebar, mode.card, active, soft, hover, pressed]
   const secondary = readable(dark ? '#b0b9ca' : '#626b79', surfaces, 4.5, mode.text)
   const focus = readable(accent, surfaces, 3, mode.text)
+  const foreground = accentInk(accent)
+  // Deepen a light-on-dark button and lighten a dark-on-light one without losing text contrast.
+  const tint = foreground === '#ffffff' ? '#000000' : '#ffffff'
   return {
     '--bt-ink': mode.text, '--bt-ink-2': secondary, '--bt-ink-3': secondary,
     '--bt-bubble': mode.bubble, '--bt-sidebar': mode.sidebar, '--bt-main': mode.bg, '--bt-card': mode.card,
     '--bt-surface-raised': mode.card,
-    '--bt-surface-soft': mix(mode.card, mode.text, dark ? 0.05 : 0.035),
-    '--bt-surface-hover': mix(mode.card, mode.text, dark ? 0.085 : 0.06),
+    '--bt-surface-soft': soft, '--bt-surface-hover': hover, '--bt-surface-pressed': pressed,
     '--bt-shadow-sm': dark ? '0 1px 3px rgba(0,0,0,.28)' : '0 1px 3px rgba(28,43,67,.07)',
     '--bt-shadow-md': dark ? '0 4px 18px -4px rgba(0,0,0,.46)' : '0 4px 18px -5px rgba(28,43,67,.13),0 1px 3px rgba(28,43,67,.04)',
     '--bt-shadow-lg': dark ? '0 16px 48px -8px rgba(0,0,0,.58)' : '0 16px 48px -8px rgba(28,43,67,.17),0 2px 6px rgba(28,43,67,.05)',
@@ -71,7 +76,8 @@ function themeVars(mode, dark, accent = mode.accent) {
     '--bt-active': active, '--bt-focus': focus,
     '--bt-control-edge': readable(dark ? '#909bac' : '#818a99', surfaces, 3, mode.text),
     '--bt-accent-text': readable(accent, surfaces, 4.5, mode.text),
-    '--bt-accent': accent, '--bt-accent-ink': accentInk(accent),
+    '--bt-accent': accent, '--bt-accent-ink': foreground,
+    '--bt-accent-hover': mix(accent, tint, 0.12), '--bt-accent-pressed': mix(accent, tint, 0.23),
     '--bt-user': mode.user, '--bt-user-ink': mode.userText,
     '--bt-tag-bg': rgba(mode.text, dark ? 0.09 : 0.06), '--bt-tag-ink': secondary,
     '--bt-warn': readable(dark ? '#f0b84a' : '#8a5000', surfaces, 4.5, mode.text),

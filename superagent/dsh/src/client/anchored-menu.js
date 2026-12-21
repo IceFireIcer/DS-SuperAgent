@@ -8,7 +8,7 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
   const isOpen = Boolean(trigger)
   const [place, setPlace] = useState(null)
   const [kept, leaving] = useLinger(isOpen && place, MENU_EXIT_MS)
-  const shownPlace = reducedMotion() || document.body?.dataset.btMotion === 'quiet' ? isOpen && place : kept
+  const shownPlace = kept && reducedMotion() ? isOpen && place : kept
   const button = useRef(null)
   const menu = useRef(null)
   const tick = useViewport()

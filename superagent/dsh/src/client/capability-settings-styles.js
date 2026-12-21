@@ -7,7 +7,6 @@ export const CAPABILITY_SETTINGS_CSS = `
 .bt-capabilities .bt-set-copy{display:grid;gap:4px}
 .bt-capabilities .bt-set-hint,.bt-capabilities .bt-ps-detail dd{white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-capabilities .bt-ps-control textarea.bt-bs-input{min-height:144px;line-height:1.5}
-.bt-capabilities .bt-ps-control select[multiple]{min-height:112px;padding-block:8px}
 :is(.bt-capabilities,.bt-computer-settings,.bt-plugin-state) :is(.bt-soft,.bt-ps-chip){
   box-sizing:border-box;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;text-align:start
 }

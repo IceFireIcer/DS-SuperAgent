@@ -2,6 +2,13 @@ import { createContext, useContext, useLayoutEffect, useRef, useState } from 're
 
 export const SettingsEdits = createContext(null)
 
+// Portalled choices belong to the trigger's form and don't fire a native change.
+const formChanges = new WeakMap()
+
+export function markSettingsFieldChanged(control) {
+  formChanges.get(control?.form)?.()
+}
+
 // A page owns validation and its command. The workspace can ask it to save, but
 // never reads form values or serializes inputs from third-party sections.
 export function useSettingsEdit(edit, workspace) {
@@ -40,12 +47,17 @@ export function useSettingsForm({ submit, busy, valid = true }) {
   }
   // Adding or removing a row of fields (e.g. a knowledge base) fires no change event.
   const onClickCapture = event => {
+    if (event.target.closest('.bt-choice-trigger, .bt-choice-menu')) return
     if (event.target.closest('button[type="button"]')) fieldsBeforeClick.current = event.currentTarget.elements.length
   }
   useLayoutEffect(() => {
+    const node = form.current
+    if (!node) return
+    formChanges.set(node, markChanged)
     const before = fieldsBeforeClick.current
     fieldsBeforeClick.current = null
-    if (before !== null && form.current && before !== form.current.elements.length) markChanged()
+    if (before !== null && before !== node.elements.length) markChanged()
+    return () => { formChanges.delete(node) }
   })
   const saving = () => busy || submitting.current
   const save = async event => {

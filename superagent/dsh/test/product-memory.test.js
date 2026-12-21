@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { DICTIONARY } from '../src/client/i18n.js'
 import { productMemoryZh, productMemoryZhTW } from '../src/client/product-memory-i18n.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const retrievalDescription = 'Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.'
 
@@ -40,13 +41,16 @@ async function withMemorySettings(call, scenario, initialProps = {}) {
       Intl, Date, AbortController, setTimeout, clearTimeout, console })
     const root = createRoot(dom.window.document.querySelector('#root'))
     const doc = dom.window.document
-    const workspace = { edits: new Set(), drafts: new Map(), target: 'fictional-instance' }
+    const workspace = { edits: new Set(), drafts: new Map(), target: 'fictional-instance', setSaveFailed() {} }
+    const trigger = (label, parent = doc) => parent.querySelector(`button[aria-label^="${label}: "]`)
+    const press = node => React.act(async () => { node.focus(); node.click() })
+    const select = (label, value, parent) => chooseMenu(trigger(label, parent), value, press)
     const change = async (label, value) => React.act(async () => {
       const field = doc.querySelector(`[aria-label="${label}"]`)
       assert.ok(field, `Missing field: ${label}`)
       const proto = Object.getPrototypeOf(field)
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(field, value)
-      field.dispatchEvent(new dom.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
     })
     const click = async label => React.act(async () => {
       const button = [...doc.querySelectorAll('button')].find(item => item.textContent === label && !item.disabled)
@@ -59,7 +63,7 @@ async function withMemorySettings(call, scenario, initialProps = {}) {
         receipt: { status: 'accepted' } }], call, ...initialProps, ...props }))))
     try {
       await render()
-      await scenario({ doc, dom, React, click, change, render, edits: workspace.edits, css: module.exports.PRODUCT_MEMORY_CSS })
+      await scenario({ doc, dom, React, click, change, render, select, press, trigger, edits: workspace.edits, css: module.exports.PRODUCT_MEMORY_CSS })
     } finally { await React.act(async () => root.unmount()) }
   } finally {
     dom.window.close()
@@ -89,12 +93,22 @@ test('memory side query selects a role, searches, and reads bounded pages throug
       : { id: payload.id, text: 'fictional note', pagination: { truncated: true, cursor: 'next' } }
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
-  await withMemorySettings(call, async ({ doc, dom, React, click, change, render }) => {
+  await withMemorySettings(call, async ({ doc, dom, React, click, change, render, select, trigger }) => {
     assert.equal(doc.querySelector('dialog[open]'), null)
     await click('Open memory dialog')
-    assert.ok(doc.querySelector('dialog[open]'))
-    await change('Reader', 'work')
-    await change('Work', 'item-a')
+    const dialog = doc.querySelector('dialog[open]')
+    const reader = trigger('Reader', dialog)
+    const key = key => React.act(async () => {
+      doc.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    reader.focus()
+    await key('Enter')
+    assert.equal(doc.activeElement.dataset.value, 'main')
+    await key('ArrowDown')
+    await key('Enter')
+    assert.equal(doc.activeElement, reader)
+    assert.equal(reader.dataset.value, 'work')
+    await select('Work', 'item-a', dialog)
     await change('Side query', 'fictional')
     await click('Search')
     assert.deepEqual(JSON.parse(JSON.stringify(calls.find(([endpoint]) => endpoint === 'memory-side-query')?.[1])),
@@ -106,7 +120,7 @@ test('memory side query selects a role, searches, and reads bounded pages throug
       { instanceId: 'fictional-instance', target: { kind: 'work', workItemId: 'item-a' }, id: 'fictional-memory', after: 'next', maxBytes: 4096 },
     ])
     assert.equal(doc.querySelector('.bt-product-memory-detail pre')?.textContent, 'fictional note end')
-    await change('Reader', 'main')
+    await select('Reader', 'main', dialog)
     assert.equal(doc.querySelector('.bt-product-memory-detail'), null)
     await React.act(async () => {
       doc.querySelector('dialog[open]').dispatchEvent(new dom.window.Event('cancel', { bubbles: true, cancelable: true }))
@@ -266,7 +280,7 @@ test('read-only context uses the exact Main generation and shows policy sources 
     assert.match(doc.body.textContent, /Projected pressureCompress history/u)
     assert.match(doc.body.textContent, /Recorded actionsCheckpoint saved/u)
     assert.doesNotMatch(doc.body.textContent, /History compressed/u)
-    assert.equal(doc.querySelectorAll('textarea,input,select').length, 0)
+    assert.equal(doc.querySelectorAll('textarea,input,button[aria-haspopup="menu"]').length, 0)
     page = { role: 'main', items: [{ ...page.items[0], generation: '0', current: false, model: 'old-model' }] }
     await render({ binding: { instanceId: 'fictional-instance', generation: 1 } })
     assert.equal(calls.at(-1)[1].generation, '1')
@@ -303,8 +317,8 @@ test('same-instance identity changes abort old queries and revoked access clears
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
   const onRevoked = error => revocations.push(error.code)
-  await withMemorySettings(call, async ({ doc, React, click, change, render }) => {
-    await change('Saved memory imports', 'batch-a')
+  await withMemorySettings(call, async ({ doc, React, click, change, render, select }) => {
+    await select('Saved memory imports', 'batch-a')
     await click('Open import')
     const reads = calls.filter(item => item.endpoint === 'memory-import-read')
     assert.equal(reads.length, 1)
@@ -316,7 +330,7 @@ test('same-instance identity changes abort old queries and revoked access clears
         items: [{ sourceId: 'source-a', status: 'ready', originalScope: { kind: 'main' }, text: 'Old identity import text' }] })
     })
     assert.doesNotMatch(doc.body.textContent, /Old identity|fixture-hash/u)
-    await change('Saved memory imports', 'batch-a')
+    await select('Saved memory imports', 'batch-a')
     await click('Open import')
     assert.match(doc.body.textContent, /Visible import preview/u)
     await click('Open memory dialog')
@@ -331,7 +345,7 @@ test('same-instance identity changes abort old queries and revoked access clears
       { id: 'old-match', scope: { kind: 'main' }, snippet: 'Old identity query result' },
     ]))
     assert.doesNotMatch(doc.body.textContent, /Old identity|Visible import preview|fixture-hash/u)
-    await change('Saved memory imports', 'batch-a')
+    await select('Saved memory imports', 'batch-a')
     await click('Open import')
     assert.match(doc.body.textContent, /Visible import preview/u)
     await click('Open memory dialog')
@@ -357,17 +371,19 @@ test('memory readers preserve same-title Main identities and cancelled previews 
     if (endpoint === 'memory-side-query') return [{ id: 'fixture-match', scope: payload.target, snippet: 'Selected reader result' }]
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
-  await withMemorySettings(call, async ({ doc, click, change }) => {
+  await withMemorySettings(call, async ({ doc, click, change, trigger, press, select }) => {
     await click('Open memory dialog')
-    const field = doc.querySelector('[aria-label="Main conversation"]')
-    assert.equal(field.value, 'conversation-b')
-    assert.deepEqual([...field.options].slice(1).map(option => option.textContent),
+    const field = trigger('Main conversation')
+    assert.equal(field.dataset.value, 'conversation-b')
+    const menu = await openMenu(field, press)
+    assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].slice(1).map(option => option.textContent),
       ['Same title · conversation-a', 'Same title · conversation-b'])
+    await press(field)
     await change('Side query', 'fictional')
     await click('Search')
     assert.deepEqual(calls.find(([endpoint]) => endpoint === 'memory-side-query')[1].target,
       { kind: 'main', conversationId: 'conversation-b' })
-    await change('Main conversation', 'conversation-a')
+    await select('Main conversation', 'conversation-a')
     assert.doesNotMatch(doc.body.textContent, /Selected reader result/u)
     await click('Search')
     assert.deepEqual(calls.filter(([endpoint]) => endpoint === 'memory-side-query').at(-1)[1].target,
@@ -415,6 +431,36 @@ test('correction conflicts keep the user draft and require a new explicit save a
   })
 })
 
+test('saving private memory keeps the owner separate from the access target', async () => {
+  const works = ['item-a', 'item-b'].map(workItemId => ({ brief: { workItemId }, receipt: { status: 'accepted' } }))
+  const calls = []
+  await withMemorySettings(async (endpoint, input) => {
+    calls.push([endpoint, input])
+    if (endpoint === 'memory-access-read') return { revision: 1, enabled: false }
+    if (endpoint === 'memory-save') return { status: 'saved' }
+    if (endpoint === 'memory-proposals') return []
+    return { items: [] }
+  }, async ({ click, change, edits, select, trigger, render }) => {
+    await select('Work', 'item-b')
+    assert.equal(calls.find(([name]) => name === 'memory-access-read')[1].workItemId, 'item-b')
+    assert.equal(edits.size, 0)
+    await select('Owner', 'work')
+    assert.equal(edits.size, 1)
+    const form = trigger('Owner').form
+    await select('Work', 'item-a', form)
+    await change('Memory text', 'Fixture fact')
+    await render({ works: works.slice(1) })
+    assert.equal(trigger('Work', form).dataset.value, '')
+    assert.ok(form.querySelector('[type=submit]').disabled)
+    await render({ works })
+    await select('Work', 'item-a', form)
+    await click('Save')
+    const saved = calls.find(([name]) => name === 'memory-save')[1]
+    assert.deepEqual({ ...saved.scope }, { kind: 'work', workItemId: 'item-a' })
+    assert.equal(edits.size, 0)
+  }, { works })
+})
+
 test('a lost save reply retains its command identity and the current conversation outside the loaded list', async () => {
   const writes = []
   let saved = null
@@ -431,8 +477,8 @@ test('a lost save reply retains its command identity and the current conversatio
     }
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
-  await withMemorySettings(call, async ({ doc, click, change, edits }) => {
-    assert.equal(doc.querySelector('[aria-label="Main"]').value, 'not-in-loaded-page')
+  await withMemorySettings(call, async ({ doc, click, change, edits, trigger }) => {
+    assert.equal(trigger('Main').dataset.value, 'not-in-loaded-page')
     await change('Memory text', 'Fixture lasting note')
     assert.equal(edits.size, 1)
     await click('Save')

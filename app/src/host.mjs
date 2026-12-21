@@ -3,7 +3,7 @@
 import { join } from 'node:path'
 import { loadLayeredEnv, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
-import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfilePatches, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from './profile.mjs'
+import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfileLaunch, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from './profile.mjs'
 import { sessionInventory } from './product-backups.mjs'
 import { createDesktopComputer } from './computer-bridge.mjs'
 import { resolveConversationDirectory } from './conversation-directory.mjs'
@@ -19,11 +19,12 @@ async function main() {
   const profile = loadAppProfile()
   reportSkippedBundles('dsh', profile)
   const desktop = process.env.DS_SUPERAGENT_APP === '1'
-  const patchFiles = appProfilePatches(profile, { desktop })
+  const { environment, patchFiles, completeGatewayRecovery } = appProfileLaunch(profile, { desktop, environment: loadLayeredEnv('dsh') })
+  if (completeGatewayRecovery) globalThis[Symbol.for('ds-superagent.gateway-recovery')] = completeGatewayRecovery
   const computer = desktop && process.connected ? createDesktopComputer(send) : undefined
   if (computer) globalThis[computerAdapter] = computer
   const application = runProfile({
-    environment: loadLayeredEnv('dsh'),
+    environment,
     profile: SUPERAGENT_PROFILE,
     resolvedProfile: { profile, installAnchor: INSTALL_ANCHOR },
     patchFiles,

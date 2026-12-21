@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
+import { mainModelTrigger, openChoiceMenu } from './packed-settings.mjs'
 
 const pixelRoundingTolerance = 2
 
@@ -43,13 +44,14 @@ export async function checkPackedModelSetup(port) {
     await choose.waitFor({ timeout: integrationBudget(10_000) })
     await choose.press('Enter')
     const settings = page.locator('.bt-superagent-settings')
-    const model = page.getByRole('combobox', { name: /^(Main model|Main 模型)$/u })
+    const model = mainModelTrigger(page)
     await model.waitFor({ timeout: integrationBudget(5000) })
     assert.ok(await model.evaluate(element => element === document.activeElement))
-    const available = await model.locator('option:not([disabled])').evaluateAll(options => options
-      .map(option => option.value).filter(value => value && value !== '' && !value.endsWith('/unconfigured')))
-    assert.ok(available.length, 'the isolated profile exposes at least one authorized Main model')
-    await model.selectOption(available[0])
+    const menu = await openChoiceMenu(model)
+    const available = menu.locator('[role="menuitemradio"]:enabled[data-value]:not([data-value=""],[data-value$="/unconfigured"])')
+    assert.ok(await available.count(), 'the isolated profile exposes at least one authorized Main model')
+    await available.first().click()
+    await menu.waitFor({ state: 'hidden' })
     await page.getByRole('button', { name: /^(Save configuration|保存配置)$/u }).press('Enter')
     const hidden = { state: 'hidden', timeout: integrationBudget(10_000) }
     await Promise.race([modelDock.waitFor(hidden), settings.waitFor(hidden)])

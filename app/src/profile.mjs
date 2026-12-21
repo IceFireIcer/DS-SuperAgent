@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { stringify } from 'yaml'
 import { PROFILE_TEMPLATES, RETIRED_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
-import { composeEntries, initProfile, loadOptionalPatches, loadProfileDirectory, readProfileManifest, resolveProfileDir, writeProfileBundles,
+import { composeEntries, initProfile, loadLayeredEnv, loadOptionalPatches, loadProfileDirectory, readProfileManifest, resolveProfileDir, writeProfileBundles,
   writeProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { reconcileOfficeRuntime } from './office-patch.mjs'
+import { desktopGatewayJournal, desktopProviderRoutes } from './provider-routes.mjs'
 import { reconcileSearchSelector } from './search-patch.mjs'
 import { reconcileSuperagentProfile } from './superagent-patch.mjs'
 
@@ -57,22 +58,30 @@ export function loadAppProfile() {
 }
 
 /** Apply the same product overlays for the desktop Host and the isolated profile probe. */
-export function appProfilePatches(profile, { desktop = false } = {}) {
+export function appProfilePatches(profile, options) {
+  return appProfileLaunch(profile, options).patchFiles
+}
+
+export function appProfileLaunch(profile, { desktop = false, environment } = {}) {
   const profiles = dirname(profile.dir)
   const homeLayer = loadOptionalPatches('dsh', join(dirname(profiles), 'cordis.patch.yml')) ?? []
+  const routes = desktop ? desktopProviderRoutes(profile, homeLayer, environment ?? loadLayeredEnv('dsh', profile.dir),
+    desktopGatewayJournal(profile)) : undefined
   const office = reconcileOfficeRuntime(profile)
   if (office.node) process.env.DS_SUPERAGENT_OFFICE_NODE = office.node
   else delete process.env.DS_SUPERAGENT_OFFICE_NODE
   const file = join(profiles, 'desktop.patch.yml')
   writeFileSync(file, stringify([
+    ...(routes?.patches ?? []),
     // Only the shell receives the launch URL. The web bundle normally prints it on readiness.
     { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: true } },
     // Both native paths can write Sessions outside the product Main controller.
     { id: 'deepseek-chat-import', disabled: true },
     { id: 'tool-session-control', disabled: true },
   ]), 'utf8')
-  return [...reconcileSearchSelector(profile, homeLayer), ...office.patchFiles,
+  const patchFiles = [...reconcileSearchSelector(profile, homeLayer), ...office.patchFiles,
     ...reconcileSuperagentProfile(profile, true, { desktop }), file]
+  return { patchFiles, environment: routes?.environment ?? environment, completeGatewayRecovery: routes?.completeGatewayRecovery }
 }
 
 /** Collect the token provider's browser handoff in the listener's own Cordis isolation. */

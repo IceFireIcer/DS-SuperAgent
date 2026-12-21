@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { chromium } from 'playwright'
-import { openSettingsPart } from './packed-settings.mjs'
-import { desktopEntryUrl } from '../src/profile.mjs'
+import { DESKTOP_ONLY_BUNDLES, HIDDEN_BUNDLES, ON_DEMAND_BUNDLES, OPTIONAL_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
+import { mainModelTrigger, openChoiceMenu, openSettingsPart } from './packed-settings.mjs'
+import { BUNDLES, desktopEntryUrl } from '../src/profile.mjs'
 
 async function checkRoleDraft(page, ctx, instanceId) {
   const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *)')
@@ -52,7 +53,7 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await rebase.waitFor({ state: 'hidden' })
   assert.equal(await main.inputValue(), edited)
   assert.equal(await worker.inputValue(), externalInstructions)
-  assert.ok(await settings.getByRole('combobox', { name: /^(Main model|Main 模型)$/u }).evaluate(element => document.activeElement === element))
+  assert.ok(await mainModelTrigger(settings).evaluate(element => document.activeElement === element))
   assert.equal((await call('settings', { limit: 1 })).revision, external.revision)
 
   const write = page.waitForResponse(response => response.url().endsWith('/api/product') && response.request().method() === 'POST'
@@ -236,10 +237,11 @@ async function checkAccountOnboarding(page, settings, composer) {
       throw new Error(`Model selection was not offered after the catalog refresh: ${await dock.innerText({ timeout: 1000 })}`)
     })
     await choose.press('Enter')
-    const picker = settings.getByRole('combobox', { name: /^(Main model|Main 模型)$/u })
+    const picker = mainModelTrigger(settings)
     await picker.waitFor()
     assert.ok(await picker.evaluate(element => document.activeElement === element), 'the guide focuses the Main model control')
-    await picker.selectOption('mock/main')
+    const models = await openChoiceMenu(picker)
+    await models.locator('[role="menuitemradio"][data-value="mock/main"]').click()
     await settings.getByRole('button', { name: /^(Save configuration|保存配置)$/u }).press('Enter')
     await settings.getByText(/Configuration saved\. Could not refresh|配置已保存，但无法刷新/u).waitFor()
     await settings.getByRole('button', { name: /^(Retry|重试)$/u }).press('Enter')
@@ -254,6 +256,68 @@ async function checkAccountOnboarding(page, settings, composer) {
     await page.unroute('**/api/product', setupRoute)
   }
   return { draft, sampleKey }
+}
+
+async function checkPluginCatalog(page, ctx, settings) {
+  const list = () => ctx.typertGateway.invoke({ namespace: 'pluginManager', method: 'listBundles', args: {},
+    peer: ctx.connection.browserPeer })
+  const bundles = await list()
+  const byName = new Map(bundles.map(bundle => [bundle.name, bundle]))
+  for (const name of OPTIONAL_BUNDLES) {
+    const bundle = byName.get(name)
+    assert.ok(bundle?.official && bundle.optional && !bundle.removable, name)
+    assert.equal(bundle.availability, 'installation', name)
+    assert.equal(bundle.enabled, BUNDLES.includes(name), name)
+  }
+  for (const name of ON_DEMAND_BUNDLES) {
+    const bundle = byName.get(name)
+    assert.ok(bundle?.official && bundle.installTarget && !bundle.installed && !bundle.enabled, name)
+    assert.equal(bundle.availability, 'missing', name)
+  }
+  const desktop = await page.evaluate(() => 'dshDesktop' in globalThis)
+  const official = bundles.filter(bundle => bundle.official)
+  const visible = official.filter(bundle => !HIDDEN_BUNDLES.has(bundle.name) && (desktop || !DESKTOP_ONLY_BUNDLES.has(bundle.name))
+    && (bundle.listedByDefault !== false || bundle.enabled || bundle.installed || bundle.rows.some(row => row.entryId)))
+  const expected = visible.map(bundle => bundle.name).sort()
+  const main = page.locator('.bt-sidebar-roles [data-role-card="main"]')
+  const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *)')
+  const returnToMain = async () => {
+    await main.click()
+    await page.locator('.bt-native-main-input').waitFor()
+  }
+  const readCatalog = async () => {
+    await page.getByText(/^(Experimental plugins|实验性插件|實驗性外掛)$/u).first().waitFor()
+    await page.getByRole('button', { name: /^(More|更多)$/u }).click()
+    const entries = page.locator('[data-plugin-group="more"] [data-plugin-package]')
+    await entries.first().waitFor()
+    return entries.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-plugin-package')).filter(Boolean).sort())
+  }
+  const openFromSettings = async currentSettings => {
+    await currentSettings.locator('button[data-group=tools]').click()
+    await currentSettings.locator('[data-target="built-in-plugins"]').press('Enter')
+    await currentSettings.waitFor({ state: 'hidden' })
+    return readCatalog()
+  }
+  const fromSettings = await openFromSettings(settings)
+  assert.deepEqual(fromSettings, expected)
+  await returnToMain()
+  await launcher.press('Enter')
+  const reopenedSettings = page.locator('.bt-superagent-settings')
+  await reopenedSettings.waitFor()
+  assert.deepEqual(await openFromSettings(reopenedSettings), fromSettings)
+  await returnToMain()
+  const moreTools = page.getByRole('button', { name: /^(More tools|更多工具)$/u })
+  if (!await moreTools.isVisible()) {
+    await page.getByRole('button', { name: /^(Open right sidebar|打开右侧边栏)$/u }).click()
+  }
+  await moreTools.waitFor()
+  await moreTools.click()
+  await page.getByRole('menuitem', { name: /^(Browse other plugins|浏览更多插件|瀏覽更多插件)$/u }).click()
+  assert.deepEqual(await readCatalog(), fromSettings)
+  await returnToMain()
+  const selections = items => items.filter(item => item.official).map(({ name, enabled, installed }) => [name, enabled, installed])
+  assert.deepEqual(selections(await list()), selections(bundles))
+  console.log('Host official plugins visible through both Web entries:', fromSettings)
 }
 
 export async function checkProductUi(ctx) {
@@ -384,16 +448,21 @@ export async function checkProductUi(ctx) {
     await page.locator('[data-superagent-settings-trigger]').click()
     const settings = page.locator('.bt-superagent-settings')
     const openPart = (part, target) => openSettingsPart(expression => page.evaluate(expression), part, target)
-    await openPart('appearance', '.bt-appearance select')
-    const theme = settings.locator('.bt-appearance select')
+    await openPart('appearance', '.bt-appearance [data-choice="theme"]')
+    const theme = settings.locator('.bt-appearance [data-choice="theme"]')
     const palettes = [
-      { theme: 'deepseek', light: '#ffffff', dark: '#181b21' },
+      { theme: 'deepseek', light: '#fafbfd', dark: '#181b21' },
       { theme: 'mono', light: '#ffffff', dark: '#0f0f0f' },
       { theme: 'paper', light: '#faf9f5', dark: '#1f1e1b' },
       { theme: 'moonlight', light: '#f7f9fc', dark: '#0b1020' },
     ]
     for (const palette of palettes) {
-      await theme.selectOption(palette.theme)
+      const choices = await openChoiceMenu(theme)
+      await choices.getByRole('menuitemradio', { checked: true }).waitFor()
+      await choices.locator(`[role="menuitemradio"][data-value="${palette.theme}"]`).press('Enter')
+      await choices.waitFor({ state: 'hidden' })
+      assert.equal(await theme.getAttribute('data-value'), palette.theme)
+      assert.ok(await theme.evaluate(element => document.activeElement === element))
       for (const mode of ['light', 'dark']) {
         await settings.locator(`.bt-appearance button[data-choice="${mode}"]`).click()
         await page.waitForFunction(color => getComputedStyle(document.documentElement).getPropertyValue('--bt-main').trim() === color, palette[mode])
@@ -401,19 +470,21 @@ export async function checkProductUi(ctx) {
     }
     const groups = settings.locator('.bt-settings-nav button[data-group]')
     assert.equal(await groups.count(), 11)
-    await openPart('built-in-plugins')
-    await settings.locator('[data-part="built-in-plugins"]').getByText('ds-superagent', { exact: true }).waitFor()
+    await checkPluginCatalog(page, ctx, settings)
     await openPart('connectors')
     await settings.locator('[data-part="connectors"]').getByText('GitHub', { exact: true }).waitFor()
     await openPart('im')
-    await settings.locator('[data-part="im"] option[value="telegram"]').waitFor({ state: 'attached' })
+    const platforms = await openChoiceMenu(settings.locator('[data-part="im"] .bt-choice-trigger'))
+    await platforms.getByRole('menuitemradio', { name: 'Telegram' }).waitFor()
+    await page.keyboard.press('Escape')
+    await platforms.waitFor({ state: 'hidden' })
     await openPart('capabilities')
     await settings.getByRole('button', { name: /^(Save capability|保存能力)$/u }).waitFor()
     for (const group of await groups.all()) {
       await group.click()
       assert.equal(await group.getAttribute('aria-current'), 'page')
       await settings.locator('.bt-settings-scroll > :is(.bt-set-part, .bt-ov-page)').first().waitFor()
-      for (const anchor of await settings.locator('.bt-settings-anchors .bt-anchor').all()) {
+      for (const anchor of await settings.locator('.bt-settings-anchors .bt-anchor:not([data-target="built-in-plugins"])').all()) {
         await anchor.click()
         assert.equal(await anchor.getAttribute('aria-current'), 'location')
       }

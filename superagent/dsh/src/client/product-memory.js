@@ -7,7 +7,8 @@ import { dateLocale, t } from './i18n.js'
 import { useLinger } from './motion.js'
 import { MemoryContextSettings } from './product-memory-context.js'
 import { roleName } from './roles.js'
-import { useSettingsEdit } from './settings-edits.js'
+import { MenuSelect } from './menu-select.js'
+import { useSettingsEdit, useSettingsForm } from './settings-edits.js'
 
 function MemoryRetrieval() {
   return h(InlineNotice, { title: t('Memory retrieval') },
@@ -165,11 +166,15 @@ const describe = (title, id) => title && title !== id ? `${title} · ${id}` : id
 function ConversationChoice({ conversations, value, onChange, label, disabled }) {
   const others = conversations.filter(item => item.conversationId !== 'main')
   if (!others.length && value === 'main') return null
-  return h('label', null, t('Main conversation'), h('select', { value, 'aria-label': label, disabled,
-    onChange: event => onChange(event.target.value) },
-  h('option', { value: 'main' }, roleName('main')),
-  value !== 'main' && !others.some(item => item.conversationId === value) ? h('option', { value }, value) : null,
-  others.map(item => h('option', { key: item.conversationId, value: item.conversationId }, describe(item.title, item.conversationId)))))
+  const options = [{ value: 'main', label: roleName('main') }]
+  if (value !== 'main' && !others.some(item => item.conversationId === value)) options.push({ value, label: value })
+  for (const item of others) options.push({ value: item.conversationId, label: describe(item.title, item.conversationId) })
+  return h('label', null, t('Main conversation'), h(MenuSelect, { value, label, disabled, onChange, options }))
+}
+
+function WorkChoice({ workItems, value, label = t('Work'), onChange, disabled }) {
+  return h(MenuSelect, { label, disabled, onChange, value: workItems.some(work => work.id === value) ? value : '',
+    options: [{ value: '', label: t('Choose work') }, ...workItems.map(work => ({ value: work.id, label: describe(work.goal, work.id) }))] })
 }
 
 function MemoryReaders({ value, onChange, workItems, conversations, disabled, sourceId }) {
@@ -313,14 +318,12 @@ function MemorySideQuery({ instanceId, workItems, conversations, initialConversa
   const detailScope = detail && matches?.find(match => match.id === detail.id)?.scope
   return h(Card, { title: t('Side query') },
     h('form', { className: 'bt-product-memory-form', onSubmit: search },
-      h('select', { value: reader, 'aria-label': t('Reader'), onChange: event => { setReader(event.target.value); clear() } },
-        h('option', { value: 'main' }, roleName('main')), h('option', { value: 'work' }, t('Work'))),
+      h(MenuSelect, { value: reader, label: t('Reader'), onChange: next => { setReader(next); clear() },
+        options: [{ value: 'main', label: roleName('main') }, { value: 'work', label: t('Work') }] }),
       reader === 'main' ? h(ConversationChoice, { conversations, value: conversationId, label: t('Main conversation'),
         onChange: id => { setConversationId(id); clear() } }) : null,
-      reader === 'work' ? h('select', { value: workItemId, 'aria-label': t('Work'),
-        onChange: event => { setWorkItemId(event.target.value); clear() } },
-        h('option', { value: '' }, t('Choose work')),
-        workItems.map(work => h('option', { key: work.id, value: work.id }, describe(work.goal, work.id)))) : null,
+      reader === 'work' ? h(WorkChoice, { workItems, value: workItemId,
+        onChange: id => { setWorkItemId(id); clear() } }) : null,
       h('input', { type: 'search', value: query, maxLength: 256, 'aria-label': t('Side query'),
         placeholder: t('Ask about saved memory'), onChange: event => { setQuery(event.target.value); clear() } }),
       h('button', { type: 'submit', className: 'bt-soft', disabled: busy || !query.trim() || reader === 'work' && !workItemId }, t('Search'))),
@@ -542,10 +545,9 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
   const scope = () => kind === 'main' ? mainScope(conversationId)
     : kind === 'work' ? { kind: 'work', workItemId: workId }
       : { kind: 'shared', ...readers }
-  const canSave = text.trim() && (kind !== 'work' || workId) && (kind !== 'shared' || hasReaders(readers))
-  const save = event => {
-    event?.preventDefault()
-    if (!canSave) return false
+  const canSave = text.trim() && (kind !== 'work' || workItems.some(work => work.id === workId))
+    && (kind !== 'shared' || hasReaders(readers))
+  const save = () => {
     const input = { scope: scope(), text: text.trim(), ...(expires ? { expiresAt: new Date(expires).getTime() } : {}) }
     return run(async () => {
       const result = await command('memory-save', input)
@@ -553,7 +555,7 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
       setText(''); setExpires('')
     }, 'Memory saved.')
   }
-  useSettingsEdit({ dirty: Boolean(text.trim() || expires), saving: () => busy || importBusy, save })
+  const memoryForm = useSettingsForm({ submit: save, busy: busy || importBusy, valid: canSave })
   const open = async (entry, draft) => {
     const request = ++detailRequest.current
     setError(''); setFull(null); setSelected(entry); setConflict(draft ?? null)
@@ -662,7 +664,7 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
       const selections = chosen.map(item => {
         const choice = importChoices[item.sourceId]
         if (choice.kind === 'main') return { sourceId: item.sourceId, scope: mainScope(choice.conversationId) }
-        if (choice.kind === 'worker' && choice.workId) return { sourceId: item.sourceId,
+        if (choice.kind === 'worker' && workItems.some(work => work.id === choice.workId)) return { sourceId: item.sourceId,
           scope: { kind: 'work', workItemId: choice.workId } }
         if (choice.kind === 'shared' && hasReaders(choice.readers)) return { sourceId: item.sourceId,
           scope: { kind: 'shared', ...choice.readers } }
@@ -741,14 +743,14 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
     h(Card, { title: t('Import memory') },
       h('p', null, t('Preview a portable JSON memory copy before importing selected items.')),
       importBatches?.length ? h('div', { className: 'bt-product-memory-form' },
-        h('select', { value: savedImportId, 'aria-label': t('Saved memory imports'), disabled: saving,
-          onChange: event => {
-            setSavedImportId(event.target.value)
+        h(MenuSelect, { value: savedImportId, label: t('Saved memory imports'), disabled: saving,
+          onChange: id => {
+            setSavedImportId(id)
             setImportBatch(null); setImportChoices({}); setNotice(''); setError('')
-          } },
-          h('option', { value: '' }, t('Choose saved import')),
-          importBatches.map(batch => h('option', { key: batch.id, value: batch.id },
-            `${batch.sourceName} · ${importStatusLabel(batch.status)}`))),
+          },
+          options: [{ value: '', label: t('Choose saved import') }, ...importBatches.map(batch => ({
+            value: batch.id, label: `${batch.sourceName} · ${importStatusLabel(batch.status)}`,
+          }))] }),
         h('button', { type: 'button', className: 'bt-soft', disabled: saving || !savedImportId,
           onClick: () => { setError(''); void openSavedImport() } }, t('Open import')),
         savedName && !importBatch ? h('span', { className: 'bt-memory-filename' }, savedName) : null) : null,
@@ -787,20 +789,18 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
               `${t('Conflicts with')}: ${item.existingMemoryId ?? item.existingBatchId ?? t('Earlier import')}`) : null,
             choice.checked && active ? h('div', { className: 'bt-product-memory-form' },
               h('label', null, t('Target role'),
-                h('select', { value: choice.kind, 'aria-label': `${t('Target role')} ${item.sourceId}`, disabled: saving,
-                  onChange: event => updateImportChoice(item.sourceId, { ...emptyChoice(), checked: true, kind: event.target.value }) },
-                  h('option', { value: '' }, t('Choose target')),
-                  (importBatch.targetRoles ?? ['main', 'worker', 'shared']).map(role => h('option', {
-                    key: role, value: role,
-                  }, role === 'main' || role === 'worker' ? roleName(role) : t('Explicitly shared'))))),
+                h(MenuSelect, { value: choice.kind, label: `${t('Target role')} ${item.sourceId}`, disabled: saving,
+                  onChange: kind => updateImportChoice(item.sourceId, { ...emptyChoice(), checked: true, kind }),
+                  options: [{ value: '', label: t('Choose target') },
+                    ...(importBatch.targetRoles ?? ['main', 'worker', 'shared']).map(role => ({
+                      value: role, label: role === 'main' || role === 'worker' ? roleName(role) : t('Explicitly shared'),
+                    }))] })),
               choice.kind === 'main' ? h(ConversationChoice, { conversations, value: choice.conversationId, disabled: saving,
                 label: `${t('Main conversation')} ${item.sourceId}`,
                 onChange: conversationId => updateImportChoice(item.sourceId, { conversationId }) }) : null,
               choice.kind === 'worker' ? h('label', null, `${t('Target work')} `,
-                h('select', { value: choice.workId, 'aria-label': `${t('Target work')} ${item.sourceId}`, disabled: saving,
-                  onChange: event => updateImportChoice(item.sourceId, { workId: event.target.value }) },
-                  h('option', { value: '' }, t('Choose work')),
-                  workItems.map(work => h('option', { key: work.id, value: work.id }, describe(work.goal, work.id))))) : null,
+                h(WorkChoice, { workItems, value: choice.workId, label: `${t('Target work')} ${item.sourceId}`, disabled: saving,
+                  onChange: workId => updateImportChoice(item.sourceId, { workId }) })) : null,
               choice.kind === 'shared' ? h(MemoryReaders, { value: choice.readers, sourceId: item.sourceId,
                 workItems, conversations, disabled: saving, onChange: readers => updateImportChoice(item.sourceId, { readers }) }) : null,
               h('span', null, `${t('Target instance')}: ${importBatch.targetInstanceId}`)) : null)
@@ -814,15 +814,13 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
           importBatch.status === 'cancelled' ? h('button', { type: 'button', className: 'bt-soft', disabled: saving,
             onClick: () => void changeImportStatus(true) }, t('Retry import')) : null)) : null),
     h(Card, { title: t('Save memory') },
-      h('form', { className: 'bt-product-memory-form', onSubmit: save },
-        h(Row, { label: t('Owner') }, h('select', { value: kind, 'aria-label': t('Owner'), disabled: saving, onChange: event => setKind(event.target.value) },
-          h('option', { value: 'main' }, roleName('main')), h('option', { value: 'work' }, t('Work private')),
-          h('option', { value: 'shared' }, t('Explicitly shared')))),
+      h('form', { className: 'bt-product-memory-form', ...memoryForm },
+        h(Row, { label: t('Owner') }, h(MenuSelect, { value: kind, label: t('Owner'), disabled: saving, onChange: setKind,
+          options: [{ value: 'main', label: roleName('main') }, { value: 'work', label: t('Work private') },
+            { value: 'shared', label: t('Explicitly shared') }] })),
         kind === 'main' ? h(ConversationChoice, { value: conversationId, label: roleName('main'),
           onChange: setConversationId, conversations, disabled: saving }) : null,
-        kind === 'work' ? h('select', { value: workId, 'aria-label': t('Work'), disabled: saving, onChange: event => setWorkId(event.target.value) },
-          h('option', { value: '' }, t('Choose work')),
-          workItems.map(work => h('option', { key: work.id, value: work.id }, describe(work.goal, work.id)))) : null,
+        kind === 'work' ? h(WorkChoice, { workItems, value: workId, disabled: saving, onChange: setWorkId }) : null,
         kind === 'shared' ? h(MemoryReaders, { value: readers, onChange: setReaders, workItems, conversations, disabled: saving }) : null,
         h('label', { className: 'bt-memory-multiline' }, t('Memory text'),
           h('textarea', { value: text, maxLength: 4096, disabled: saving, 'aria-label': t('Memory text'), placeholder: t('One lasting fact'),
@@ -833,10 +831,8 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
     h(Card, { title: t('Work memory access') },
       h('p', null, t('Worker memory access is off until you grant it for this work. Revoking blocks later reads and proposals.')),
       h('div', { className: 'bt-product-memory-form' },
-        h('select', { value: accessWorkId, 'aria-label': t('Work'), disabled: saving,
-          onChange: event => { setAccess(null); setAccessWorkId(event.target.value) } },
-          h('option', { value: '' }, t('Choose work')),
-          workItems.map(work => h('option', { key: work.id, value: work.id }, describe(work.goal, work.id)))),
+        h(WorkChoice, { workItems, value: accessWorkId, disabled: saving,
+          onChange: id => { setAccess(null); setAccessWorkId(id) } }),
         accessWorkId && access ? h('button', { type: 'button', className: 'bt-soft', disabled: locked, onClick: toggleAccess },
           t(access.enabled ? 'Revoke Worker access' : 'Grant Worker access')) : null)),
     h(Card, { title: t('Learning proposals') }, proposals?.length
@@ -855,7 +851,7 @@ export const PRODUCT_MEMORY_CSS = `
 .bt-product-memory{container:bt-memory / inline-size;box-sizing:border-box;min-width:0;width:100%;max-width:100%;overflow-wrap:anywhere}
 .bt-product-memory.bt-ps-content{grid-template-columns:minmax(0,1fr)}
 .bt-product-memory.bt-mem-body>.bt-ps-section{flex:none}
-.bt-product-memory :is(.bt-ps-section,.bt-ps-card>*,.bt-product-memory-form>*,label,fieldset,legend,li,pre,select,textarea,input){box-sizing:border-box;min-width:0;max-width:100%}
+.bt-product-memory :is(.bt-ps-section,.bt-ps-card>*,.bt-product-memory-form>*,label,fieldset,legend,li,pre,.bt-choice,textarea,input){box-sizing:border-box;min-width:0;max-width:100%}
 .bt-product-memory :is(p,.bt-ps-description,.bt-ps-chip,.bt-mem-entry-text,legend,.bt-soft){white-space:normal;overflow-wrap:anywhere;line-height:1.5}
 .bt-product-memory p:not(.bt-ps-empty p){font-size:var(--bt-ps-small);color:var(--bt-ink-2)}
 .bt-product-memory .bt-soft{height:auto;min-height:36px;padding-block:6px}
@@ -864,11 +860,11 @@ export const PRODUCT_MEMORY_CSS = `
 .bt-product-memory-form+.bt-product-memory-form,.bt-product-memory-detail .bt-product-memory-form{margin-top:10px}
 .bt-product-memory-form label:not(.bt-ps-row){display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:var(--bt-ps-small)}
 .bt-product-memory-form>.bt-ps-row.bt-set-row{flex-basis:100%;padding:0}
-.bt-product-memory-form :is(select,input[type=search]){flex:1 1 14em}
+.bt-product-memory-form :is(.bt-choice,input[type=search]){flex:1 1 14em}
 .bt-product-memory-form>:is(label:not(.bt-ps-row),strong){flex:1 1 16em}
 .bt-product-memory-form>:is(.bt-memory-multiline,.bt-memory-filename,.bt-ps-notice,fieldset){flex:1 1 100%}
 .bt-product-memory-form>label.bt-memory-multiline{flex-basis:100%;display:grid;grid-template-columns:minmax(0,1fr)}
-.bt-product-memory :is(select,input[type=search],input[type=datetime-local],textarea){min-height:36px;padding:7px 10px;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-control);background:var(--bt-card);color:var(--bt-ink);font:inherit}
+.bt-product-memory :is(input[type=search],input[type=datetime-local],textarea){min-height:36px;padding:7px 10px;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-control);background:var(--bt-card);color:var(--bt-ink);font:inherit}
 .bt-product-memory textarea{width:100%;min-height:88px;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .bt-product-memory pre{max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 .bt-product-memory .bt-mem-entry{flex-wrap:wrap}
@@ -899,10 +895,10 @@ export const PRODUCT_MEMORY_CSS = `
 .bt-memory-policy .bt-ps-detail{padding-inline:0;font-variant-numeric:tabular-nums}
 .bt-product-memory :focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
 @container bt-memory (width < 640px){
-  .bt-product-memory-form>:is(select,label:not(.bt-ps-row),input[type=search]),.bt-product-memory-entry>div{flex-basis:100%}
-  .bt-product-memory-form>label:not(.bt-ps-row)>:is(select,input[type=datetime-local]){flex-basis:100%;width:100%}
+  .bt-product-memory-form>:is(.bt-choice,label:not(.bt-ps-row),input[type=search]),.bt-product-memory-entry>div{flex-basis:100%}
+  .bt-product-memory-form>label:not(.bt-ps-row)>:is(.bt-choice,input[type=datetime-local]){flex-basis:100%;width:100%}
   .bt-product-memory .bt-ps-detail{flex-direction:column;align-items:stretch;gap:4px}
   .bt-product-memory .bt-ps-detail dd{max-width:100%;text-align:start}
 }
-@media(pointer:coarse){.bt-product-memory :is(.bt-soft,select,input:not([type=checkbox])),.bt-product-memory .bt-product-memory-import-sharing label{min-height:44px}}
+@media(pointer:coarse){.bt-product-memory :is(.bt-soft,.bt-choice-trigger,input:not([type=checkbox])),.bt-product-memory .bt-product-memory-import-sharing label{min-height:44px}}
 `

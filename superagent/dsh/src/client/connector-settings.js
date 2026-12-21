@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { ChannelAccess, ConnectorPage, SensitiveField, settingsConflict, takeSecret } from './connector-settings-access.js'
 import { useSettingsForm } from './settings-edits.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
@@ -51,9 +52,9 @@ function Field({ label, hint, value, update, type = 'text', required, disabled, 
       onChange: event => update(event.target.value) }) })
 }
 
-function selectControl(value, onChange, options, disabled) {
-  return h('select', { className: 'bt-bs-input', value, disabled, onChange: event => onChange(event.target.value) },
-    options.map(([id, label]) => h('option', { key: id, value: id }, label)))
+function selectControl(value, onChange, options, disabled, label) {
+  return h(MenuSelect, { value, onChange, disabled, label,
+    options: options.map(([id, text]) => ({ value: id, label: text })) })
 }
 
 function SourceConnectionControl({ provider, instanceId, call, run, locked, recheck, expectedRevision }) {
@@ -205,7 +206,7 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
     control: h(Action, { label: 'Choose export', action: pick, disabled: disabled || editing || !!batch || !canImport || !credentialImportBridge }) }) : null,
     !readOnly && canImport && batch ? h(FieldRow, { label: t('Exported token'), control: h('div', { className: 'bt-ps-actions' },
       h('label', null, h('span', { className: 'bt-ps-description' }, t('Exported token')),
-        selectControl(selected, setSelected, batch.entries.map(entry => [entry.id, entry.label]), disabled)),
+        selectControl(selected, setSelected, batch.entries.map(entry => [entry.id, entry.label]), disabled, t('Exported token'))),
       h(Action, { label: 'Verify and import', action: importSelected, disabled }),
       h(Action, { label: 'Cancel', action: closeImport, disabled })) }) : null)
 }

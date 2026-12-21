@@ -5,6 +5,7 @@ import { useSettingsEdit } from './settings-edits.js'
 import { Card, SwitchRow } from './product-card.js'
 import { EmptyState, FieldRow, InlineNotice, StatusChip } from './product-settings-components.js'
 import { t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { roleName } from './roles.js'
 
 const stateText = { running: 'Preparing', observed: 'Would prepare', prepared: 'Ready for review',
@@ -280,10 +281,10 @@ export function ProductProactiveSettings({ binding, call, readOnly, onViewWork }
     draft ? h('form', { className: 'bt-set-card bt-product-preparation-form', onSubmit: submit },
       h('label', null, t('Name'), h('input', { className: 'bt-bs-input', value: draft.name, maxLength: 128, required: true,
         onChange: event => update(['name'], event.target.value) })),
-      h('label', null, t('Source'), h('select', { className: 'bt-select', value: draft.match.sourceInstanceIds[0],
-        onChange: event => setDraft(current => ({ ...current,
-          match: { ...current.match, ...proactiveMatch(sourceFor(event.target.value)) } })) },
-      snapshot.sources.map(source => h('option', { key: source.sourceInstanceId, value: source.sourceInstanceId }, source.label)))),
+      h('label', null, t('Source'), h(MenuSelect, { label: t('Source'), value: draft.match.sourceInstanceIds[0],
+        disabled: busy || readOnly, placeholder: t('Unavailable'),
+        onChange: id => setDraft(current => ({ ...current, match: { ...current.match, ...proactiveMatch(sourceFor(id)) } })),
+        options: snapshot.sources.map(source => ({ value: source.sourceInstanceId, label: source.label })) })),
       sourceFor(draft.match.sourceInstanceIds[0])?.kind === 'github'
         ? h('fieldset', null, h('legend', null, t('Event actors')),
           ['bot', 'ci'].map(kind => h('label', { key: kind }, h('input', { type: 'checkbox', checked: draft.match.actorKinds.includes(kind),

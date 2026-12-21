@@ -1,5 +1,5 @@
 import { RoleInstructions, roleInstructionsProblem, ROLE_INSTRUCTIONS_CSS } from './role-instructions.js'
-import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, createElement as h, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ConversationNav as ConversationList, CONVERSATION_NAV_CSS, conversationTitle, updateConversation,
   readConversationList, selectionKey } from './conversation-nav.js'
 import { MAIN_CHAT_CSS, MainMessageActions, ProductChatRow } from './product-chat.js'
@@ -33,7 +33,7 @@ import { ProductWorkspacesSettings } from './product-workspaces.js'
 import { PRODUCT_SUPERVISION_CSS } from './product-supervision.js'
 import { FolderMenu, FOLDER_CSS } from './folder-menu.js'
 import { MENU_TRIGGER_CSS } from './anchored-menu.js'
-import { MENU_SELECT_CSS } from './menu-select.js'
+import { MenuSelect, MENU_SELECT_CSS } from './menu-select.js'
 import { createSource } from './sources.js'
 import { mainMarkState, mergeMessages, mergeObservationItems, projectNativeTurnCards, projectRoleCards, projectRouterOverview,
   projectTurnCards, rebaseRoleDraft, roleCardIdForObservation } from './product-state.js'
@@ -62,7 +62,7 @@ import { AuxiliaryModelSettings } from './auxiliary-models.js'
 import { ConnectorSettings } from './connector-settings.js'
 import { ProductImSettings } from './im-settings.js'
 import { ProductComputerSettings, PRODUCT_COMPUTER_CSS } from './product-computer-settings.js'
-import { RuntimeHealth, healthIndicator, RUNTIME_HEALTH_CSS } from './runtime-health.js'
+import { HealthWorkReturn, RuntimeHealth, healthIndicator, RUNTIME_HEALTH_CSS } from './runtime-health.js'
 import { connectionFailure, createRuntimeMonitor, runtimeConnectionKey } from './runtime-monitor.js'
 import { handoffAnchor, isMainHandoff, MainHandoff, MAIN_HANDOFF_CSS } from './main-handoff.js'
 import { CollaborationOverview, collaborationLanding, COLLABORATION_OVERVIEW_CSS } from './collaboration-overview.js'
@@ -200,6 +200,7 @@ export function applyProduct(ctx) {
   let rememberedMainScrollTop = 0
   let rememberedMainFollow = true
   let boardPosition = createBoardPosition()
+  let healthPosition = {}
   let conversationRequest = 0
   let historyRequest = 0
   let appliedHistory = 0
@@ -239,6 +240,7 @@ export function applyProduct(ctx) {
     rememberedMainFollow = true
     boardPosition.reset()
     boardPosition = createBoardPosition()
+    healthPosition = {}
     observationListRequest++
     roleObservationListRequest++
     observationRequest++
@@ -247,7 +249,7 @@ export function applyProduct(ctx) {
     nextMemberPoll = nextMainPoll = nextObservationPoll = nextRoleObservationPoll = 0
     boardFlight = undefined
     return { ...monitor.reset(), ...noObservationState(), route: 'main', messages: [], works: [], collaborationSummary: null,
-      collaborationPage: null, journalPosition: null, boardItems: null, boardError: '',
+      collaborationPage: null, healthWork: null, journalPosition: null, boardItems: null, boardError: '',
       messageBefore: null, messagesComplete: false, messagesLoading: false, activeTurn: null, mainInput: null, health: null,
       workerMembers: [], roleNavigation: null,
       sources: [], preparations: [], mainEvidence: null, mainEvidenceWorkItemId: null, mainEvidenceLoading: false,
@@ -1674,7 +1676,7 @@ export function applyProduct(ctx) {
       finally { setBusy(false) }
     }
     const revoke = async client => {
-      if (busy || !confirm(t('Revoke this client’s access now?'))) return
+      if (busy || !window.confirm(t('Revoke this client’s access now?'))) return
       setBusy(true); setError(null); setIssued(null)
       try {
         await productCall('client-revoke', { instanceId: binding.instanceId,
@@ -1690,10 +1692,9 @@ export function applyProduct(ctx) {
         h('input', { id: 'client-label', className: 'bt-bs-input', value: label, maxLength: 128, required: true,
           onChange: event => setLabel(event.currentTarget.value) }),
         h('label', { htmlFor: 'client-scope' }, t('Client access')),
-        h('select', { id: 'client-scope', className: 'bt-select', value: readOnly ? 'read' : 'command',
-          onChange: event => setReadOnly(event.currentTarget.value === 'read') },
-          h('option', { value: 'command' }, t('Read and command')),
-          h('option', { value: 'read' }, t('Read-only'))),
+        h(MenuSelect, { id: 'client-scope', label: t('Client access'), value: readOnly ? 'read' : 'command', disabled: busy,
+          onChange: value => setReadOnly(value === 'read'),
+          options: [{ value: 'command', label: t('Read and command') }, { value: 'read', label: t('Read-only') }] }),
         h('button', { type: 'submit', className: 'bt-soft', disabled: busy || !label.trim() }, t('Issue credential'))),
       issued ? h('div', { className: 'bt-main-client-issued', role: 'status' },
         h('p', null, t('This credential is shown once. Transfer it to the desktop client securely.')),
@@ -1747,7 +1748,7 @@ export function applyProduct(ctx) {
         try { return [ref, await productCall('settings-efforts', { instanceId: binding.instanceId, provider, model: model.join('/') })] }
         catch { return [ref, { efforts: [] }] }
       }))
-      setEfforts(Object.fromEntries(values))
+      setEfforts(current => ({ ...current, ...Object.fromEntries(values) }))
     }
     const applySnapshot = (value, preserve = false) => {
       setSnapshot(value)
@@ -1793,7 +1794,7 @@ export function applyProduct(ctx) {
         rebaseFocus.current = false
         mainModelField.current?.focus()
       }
-    }, [saving])
+    }, [saving, draft])
     const updateRole = (role, change) => {
       if (savingRef.current) return
       draftVersion.current += 1
@@ -1925,8 +1926,30 @@ export function applyProduct(ctx) {
       }
       finally { view.set(current => ({ ...current, directoryBusy: false })) }
     }
-    const models = snapshot?.providers.flatMap(selectableModels) ?? []
+    const modelOptions = snapshot?.providers.flatMap(provider => {
+      const group = provider.name || provider.id
+      const available = selectableModels(provider)
+      if (!available.length) return [{ group, label: t('No models'), value: provider.id + '/', disabled: true }]
+      return available.map(model => {
+        const label = model.name || model.model || model.id
+        const value = model.ref ?? provider.id + '/' + (model.model ?? model.id)
+        return { group, value, label, detail: value, title: label + ' · ' + value }
+      })
+    }) ?? []
+    const modelCount = modelOptions.filter(option => !option.disabled).length
+    const hasModels = modelCount > 0
     const viewWork = target => leaveSettingsFor(() => locateWork(target).catch(reportError))
+    const openPluginList = useCallback(() => {
+      const current = view.getSnapshot()
+      if (!current.settingsOpen || current.settingsPage !== 'built-in-plugins' || current.settingsVisit !== viewState.settingsVisit
+        || current.connection?.connected || current.binding?.instanceId !== binding.instanceId) return false
+      const navigation = ctx.get('pluginNavigation')
+      if (typeof navigation?.openList !== 'function') return false
+      // The panel observer redirects outside navigation while settings are open.
+      closeSettings({ restoreFocus: false })
+      navigation.openList()
+      return true
+    }, [binding.instanceId, viewState.settingsVisit])
     const loadingSettings = loading ? h(SettingsSectionState, { status: 'loading' }) : h(Fragment, null,
       h(SettingsSectionState, { status: 'error', message: error }),
       h('button', { type: 'button', className: 'bt-soft', onClick: () => { void load() } }, t('Retry')))
@@ -1971,7 +1994,7 @@ export function applyProduct(ctx) {
               h('p', { className: 'bt-main-status', role: 'status' }, t('Configuration saved. Could not refresh model settings.')),
               h('button', { type: 'button', className: 'bt-soft', ref: rolesRetry, 'aria-disabled': saving,
                 onClick: () => { void retrySavedRoles() } }, t('Retry'))) : null,
-            models.length === 0 ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
+            !hasModels ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
               t('No models are available. Configure a provider in DSH settings, then reopen this panel to select the role models.'))
               : rolesNeedingModels({ roles: draft, providers: snapshot.providers }).length ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
                 t('Select an available model for each role before saving.')) : null,
@@ -1982,25 +2005,26 @@ export function applyProduct(ctx) {
               const reasoning = efforts[ref]
               return h(Card, { key: role, title: label },
                 h(Row, { label: t('Model') },
-                  h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} model', { role: label }), value: ref,
-                    ref: role === 'main' ? mainModelField : undefined,
-                    disabled: saving,
-                    onChange: event => { void updateModel(role, event.target.value) } },
-                  !models.some(model => model.ref === ref) ? h('option', { value: ref }, ref) : null,
-                  snapshot.providers.map(provider => h('optgroup', { key: provider.id, label: provider.name },
-                    selectableModels(provider).map(model => h('option', { key: model.ref, value: model.ref }, model.name)))))),
+                  h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} model', { role: label }), value: ref,
+                    ref: role === 'main' ? mainModelField : undefined, minWidth: 320, disabled: saving || !hasModels,
+                    options: modelOptions.some(option => option.value === ref) ? modelOptions
+                      : [{ value: ref, label: ref, detail: t('Unavailable'), disabled: true }, ...modelOptions],
+                    onChange: next => { void updateModel(role, next) } })),
                 reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort') },
-                  h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} thinking effort', { role: label }),
-                    value: profile.model.effort ?? '', disabled: saving, onChange: event => updateEffort(role, event.target.value) },
-                  h('option', { value: '' }, t('Provider default')),
-                  reasoning.efforts.map(effort => h('option', { key: effort.id, value: effort.id }, effort.name)))) : null,
+                  h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} thinking effort', { role: label }),
+                    value: profile.model.effort ?? '', disabled: saving, onChange: next => updateEffort(role, next),
+                    placeholder: profile.model.effort,
+                    options: [{ value: '', label: t('Provider default') }, ...reasoning.efforts.map(effort => ({
+                      value: effort.id, label: effort.name || effort.id, detail: effort.description,
+                    }))] })) : null,
                 h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
                   revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }))
             }),
             h('div', { className: 'bt-actions bt-main-settings-save bt-settings-save' },
               rolesDirty ? h('span', { role: 'status' }, t('Unsaved role changes')) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: close }, t('Cancel')),
-              h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: saving || Boolean(conflict) || refreshFailed, onClick: () => { void save() } },
+              h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', 'aria-busy': saving || undefined,
+                disabled: saving || Boolean(conflict) || refreshFailed, onClick: () => { void save() } },
                 saving ? t('Saving…') : t('Save configuration')))) : loadingSettings
     const providers = h(ProviderSettingsPage, {
       instanceId: binding.instanceId,
@@ -2052,8 +2076,8 @@ export function applyProduct(ctx) {
         general: directorySettings,
         appearance: h(AppearanceSettings, { ctx }),
         providers,
-        'auxiliary-models': h(AuxiliaryModelSettings, pageProps),
-        'built-in-plugins': h(BuiltinPluginSettings, pageProps),
+        'auxiliary-models': h(AuxiliaryModelSettings, { ...pageProps, leaveRequest: settingsLeaveRequest }),
+        'built-in-plugins': h(BuiltinPluginSettings, { openList: openPluginList }),
         presets: snapshot ? h(ProductPresetSettings, { ...pageProps, settingsRevision: snapshot.revision,
           roleSettings: snapshot, rolesDirty, onApplied: refreshAfterPreset, onReload: refreshAfterPreset }) : loadingSettings,
         memory: h(ProductMemorySettings, { ...pageProps, works: viewState.works, conversations: viewState.conversations,
@@ -2077,8 +2101,8 @@ export function applyProduct(ctx) {
       onViewWork: viewWork, openHealth: shellActions.openHealth }))
     const overview = {
       loading, snapshot, modelSettingsError: Boolean(error && !snapshot), retryModels: () => void load(),
-      needsModel: !loading && snapshot !== null && models.length === 0,
-      modelCount: models.length,
+      needsModel: !loading && snapshot !== null && !hasModels,
+      modelCount,
       defaultDirectory: viewState.directoryOptions ? viewState.directoryOptions.default ?? null : undefined,
       signIn: canSignIn() ? openSignIn : undefined,
       openClassic: classicAvailable(viewState) ? shellActions.openClassic : undefined,
@@ -2100,15 +2124,24 @@ export function applyProduct(ctx) {
 
   function HealthPage() {
     const state = useView()
-    const openWork = id => {
-      if (id) {
-        boardPosition.filter = ''
-        boardPosition.focusItem = id
-      }
-      shellActions.openWork()
+    const conversationId = state.conversationId ?? 'main'
+    const mainId = state.conversations?.find(item => item.conversationId === conversationId)?.mainId ?? state.binding?.mainId
+    const openWork = (id, section) => {
+      const current = view.getSnapshot()
+      const snapshot = current.runtime?.snapshot
+      const item = snapshot?.work.find(row => row.id === id)
+      if (!item || current.route !== 'health' || current.settingsOpen || snapshot !== state.runtime.snapshot
+        || current.runtime.connection !== 'online' || current.runtime.issue || workScope(state) !== workScope(current)) return
+      const previousPage = boardPosition.page.getSnapshot()
+      boardPosition.history.set(null)
+      boardPosition.focusItem = id
+      boardPosition.showInList(id)
+      navigate({ ...noObservationState(), route: 'work', healthWork: { id, section, previousPage,
+        mainId: snapshot.mainId, conversationId, ticketId: item.ticketId, ticketVersion: item.ticketVersion } })
     }
     return h('section', { className: 'bt-workbench-panel', 'aria-label': t('Runtime health') }, h(Header),
-      h(RuntimeHealth, { runtime: state.runtime, instanceId: state.binding?.instanceId, monitor, openWork,
+      h(RuntimeHealth, { key: conversationEpoch, position: healthPosition, runtime: state.runtime,
+        instanceId: state.binding?.instanceId, conversationId, mainId, monitor, openWork,
         connection: state.connection, desktop: Boolean(clientBridge()), openConnection: shellActions.openConnection,
         openSettings: state.binding && !state.connection?.connected ? shellActions.openSettings : null }))
   }
@@ -2250,7 +2283,10 @@ export function applyProduct(ctx) {
     const state = useView()
     if (state.route === 'collaboration') return h(CollaborationPage, { key: workScope(state) })
     return h(WorkDetailFrame, { details: workDetails, work: true },
-      h('section', { className: 'bt-workbench-panel', 'aria-label': t('Work') }, h(Header), h(BoardSurface)))
+      h('section', { className: 'bt-workbench-panel', 'aria-label': t('Work') }, h(Header),
+        state.healthWork ? h(HealthWorkReturn, { target: state.healthWork, position: boardPosition, details: workDetails,
+          onReturn: () => { workDetails.close(false); shellActions.openHealth() } }) : null,
+        h(BoardSurface)))
   }
 
   function ActivityPage() {
@@ -2410,6 +2446,7 @@ export function applyProduct(ctx) {
       const guide = guideAction && !trigger?.disabled && [...document.querySelectorAll('.bt-superagent-model-dock button')]
         .find(button => button.textContent === guideAction.label)
       guideAction = undefined
+      if (current.route === 'health' && trigger?.dataset?.healthSettings) return
       if (!restoreDrawer?.()) returnTo(guide || trigger)
       const history = document.querySelector('[data-conversation-scroll]')
       if (history && !rememberedMainFollow) history.scrollTop = rememberedMainScrollTop
@@ -2576,7 +2613,7 @@ export function applyProduct(ctx) {
     const panel = panelIds[change.route] ?? null
     if (state.settingsOpen && change.settingsOpen === false) view.set({ ...state, settingsOpen: false, settingsPage: null })
     ctx.layout?.selectPanel?.(panel)
-    view.set(current => ({ ...current, collaborationSummary: null, collaborationPage: null, ...change, restoreMainFocus: !panel }))
+    view.set(current => ({ ...current, collaborationSummary: null, collaborationPage: null, healthWork: null, ...change, restoreMainFocus: !panel }))
   }
   const observationView = (item, returnTo = null) => ({ ...noObservationState(), route: 'observe',
     selectedObservation: item ?? null, observationReturn: returnTo, observationGeneration: item?.generation ?? null })
@@ -3063,7 +3100,7 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-connect-body button{min-height:36px}
 .bt-main-client-form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;padding:10px 12px;font-size:var(--bt-font-small)}
 .bt-main-client-form label{align-self:center;color:var(--bt-ink-2)}
-.bt-main-client-form input{max-width:190px}.bt-main-client-form select{max-width:170px}
+.bt-main-client-form input{max-width:190px}.bt-main-client-form .bt-choice{width:170px}
 .bt-main-client-issued{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;border-top:1px solid var(--bt-line);font-size:var(--bt-font-small)}
 .bt-main-client-issued p{width:100%;margin:0}.bt-main-client-issued input{max-width:300px;min-width:0;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);padding:8px}
 .bt-main-client-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-top:1px solid var(--bt-line);font-size:var(--bt-font-small)}

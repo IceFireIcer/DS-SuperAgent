@@ -2,6 +2,17 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { settingsTarget } from '../../superagent/dsh/src/client/settings-navigation.js'
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 
+export function mainModelTrigger(page) {
+  return page.getByRole('button', { name: /^(Main model|Main 模型)(?:[:：]|$)/u })
+}
+
+export async function openChoiceMenu(trigger) {
+  await trigger.press('ArrowDown')
+  const menu = trigger.page().getByRole('menu').and(trigger.page().locator('.bt-choice-menu'))
+  await menu.waitFor()
+  return menu
+}
+
 // Re-read the DOM after each click because the workspace mounts only the active section.
 function navigate(groupId, partId, selector) {
   const workspace = document.querySelector('.bt-superagent-settings')

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const theme = { preference: 'system', fontSizes: { text: 14 } }
 const remotes = { theme: { getTheme: () => theme, overrideTokens: () => () => {} } }
@@ -17,7 +18,7 @@ async function openEditor(context) {
         router: { ...initial.roles.router, name: 'Router', instructions: 'Plan {{goal}}.' },
         worker: { ...initial.roles.worker, name: 'Worker', instructions: current, skills: ['office'] },
       }
-      state = { ...initial, roles, revision: 3, history: [
+      state = { ...initial, roles, revision: 3, providers: initial.providers.map(provider => ({ ...provider, key: { configured: true } })), history: [
         { revision: 3, updatedAt: 300, roles },
         { revision: 2, updatedAt: 200, roles: { ...roles, worker: { ...roles.worker, instructions: previous,
           model: { provider: 'older', model: 'previous' }, skills: [] } } },
@@ -108,22 +109,20 @@ test('the editor prevents invalid saves, reports missing placeholders and counts
 })
 
 test('version comparison restores only the selected instructions into the draft and keeps the normal revision check', async context => {
-  const { act, click, document, fill, field, editor, action, save, saves, window } = await openEditor(context)
+  const { click, document, fill, field, editor, action, save, saves } = await openEditor(context)
   await fill(field('Main'), 'An unrelated draft edit.')
   await click(action('Worker', 'Compare versions'))
   const section = editor('Worker')
-  const select = section.querySelector('select[aria-label="Worker instruction version"]')
-  assert.equal(select.value, '2')
+  const version = section.querySelector('button[aria-label^="Worker instruction version:"]')
+  assert.equal(version.dataset.value, '2')
   assert.deepEqual([...section.querySelectorAll('pre')].map(entry => entry.textContent), [previous, current])
   assert.equal(section.querySelector('del').textContent, 'Draft')
   assert.equal(section.querySelector('ins').textContent, 'Check')
-  const choose = revision => act(async () => {
-    select.value = String(revision)
-    select.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
-  await choose(3)
+  await chooseMenu(version, 3, click)
+  assert.ok(document.activeElement === version)
+  assert.equal(field('Worker').value, current)
   assert.equal(action('Worker', 'Restore version').disabled, true)
-  await choose(2)
+  await chooseMenu(version, 2, click)
   await click(action('Worker', 'Restore version'))
   assert.equal(document.activeElement, field('Worker'))
   assert.equal(field('Worker').value, previous)
@@ -137,7 +136,8 @@ test('version comparison restores only the selected instructions into the draft 
   assert.equal(submitted.roles.worker.model.provider, 'deepseek-official')
   assert.equal(submitted.roles.worker.model.model, 'chat')
   assert.deepEqual([...submitted.roles.worker.skills], ['office'])
-  assert.equal(editor('Worker').querySelector('select').options[0].value, '4')
+  const menu = await openMenu(editor('Worker').querySelector('button[aria-label^="Worker instruction version:"]'), click)
+  assert.equal(menu.querySelector('[role=menuitemradio]').dataset.value, '4')
   await click(action('Worker', 'Restore default'))
   assert.equal(field('Worker').value, '')
   assert.equal(saves().length, 1)
@@ -157,6 +157,7 @@ test('a conflicting restore keeps the draft for review and saves against the new
   assert.equal(field('Worker').value, previous)
   assert.equal(saves()[0].expectedRevision, 3)
   await click(findButton('Merge my edits', dialog))
+  assert.ok(dialog.ownerDocument.activeElement === dialog.querySelector('button[aria-label^="Main model:"]'))
   assert.equal(saves().length, 1)
   assert.equal(field('Main').value, other.main.instructions)
   assert.equal(field('Worker').value, previous)

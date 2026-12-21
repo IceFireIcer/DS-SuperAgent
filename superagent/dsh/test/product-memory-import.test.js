@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -72,13 +73,8 @@ test('memory import previews source ownership and requires an explicit item targ
     }
     const root = createRoot(dom.window.document.querySelector('#root'))
     const doc = dom.window.document
-    const change = async (label, value) => React.act(async () => {
-      const field = doc.querySelector(`[aria-label="${label}"]`)
-      assert.ok(field, `Missing field: ${label}`)
-      const proto = field.tagName === 'SELECT' ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype
-      Object.getOwnPropertyDescriptor(proto, 'value').set.call(field, value)
-      field.dispatchEvent(new dom.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
-    })
+    const trigger = label => doc.querySelector(`button[aria-label^="${label}: "]`)
+    const change = (label, value) => chooseMenu(trigger(label), value, node => React.act(async () => { node.focus(); node.click() }))
     const click = async label => React.act(async () => {
       const control = [...doc.querySelectorAll('button, input[type=checkbox]')]
         .find(item => item.textContent === label || item.getAttribute('aria-label') === label)
@@ -105,7 +101,6 @@ test('memory import previews source ownership and requires an explicit item targ
       assert.match(doc.body.textContent, /Legacy Alice/)
       assert.match(doc.body.textContent, /Legacy Writer/)
       assert.match(doc.body.textContent, /Fictional portable fact/)
-      assert.match(doc.body.textContent, /Fictional target work/)
 
       await change('Saved memory imports', 'batch-fictional')
       await click('Open import')
@@ -118,7 +113,7 @@ test('memory import previews source ownership and requires an explicit item targ
       await change('Saved memory imports', 'batch-other')
       await click('Open import')
       assert.equal(doc.querySelector('[aria-label="Import item legacy-1"]')?.checked, false)
-      assert.equal(doc.querySelector('[aria-label="Target role legacy-1"]'), null)
+      assert.equal(trigger('Target role legacy-1'), null)
       await change('Saved memory imports', 'batch-fictional')
       await click('Open import')
 
@@ -138,6 +133,12 @@ test('memory import previews source ownership and requires an explicit item targ
       assert.match(doc.body.textContent, /Choose a target for every selected item/)
       assert.equal(calls.some(([endpoint]) => endpoint === 'memory-import-commit'), false)
       await change('Target role legacy-1', 'worker')
+      await change('Target work legacy-1', 'item-a')
+      assert.match(trigger('Target work legacy-1').textContent, /Fictional target work/)
+      await change('Target role legacy-1', 'main')
+      assert.equal(trigger('Target work legacy-1'), null)
+      await change('Target role legacy-1', 'worker')
+      assert.equal(trigger('Target work legacy-1').dataset.value, '')
       await change('Target work legacy-1', 'item-a')
       await click('Import selected')
       const commit = calls.find(([endpoint]) => endpoint === 'memory-import-commit')

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
 import { ExecutionPauseSettings } from '../src/client/execution-pauses.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 async function mount(t, call) {
   const { window } = new JSDOM('<main></main>', { url: 'http://localhost/' })
@@ -24,11 +25,7 @@ async function mount(t, call) {
   await render('local')
   const button = label => [...document.querySelectorAll('button')].find(element => (element.getAttribute('aria-label') ?? element.textContent) === label)
   const click = label => act(async () => button(label).click())
-  const select = (label, value) => act(async () => {
-    const element = document.querySelector(`select[aria-label="${label}"]`)
-    element.value = value
-    element.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const select = (label, value) => chooseMenu(document.querySelector(`button[aria-label^="${label}: "]`), value)
   return { document, button, click, select, render }
 }
 

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { createProductHost } from 'ds-superagent'
-import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfilePatches, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from '../src/profile.mjs'
+import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfileLaunch, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from '../src/profile.mjs'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, realpath, rmdir } from 'node:fs/promises'
@@ -48,12 +48,14 @@ writeFileSync(routePatch, [
 let application
 async function boot() {
   const profile = loadAppProfile()
-  const patchFiles = [...appProfilePatches(profile, { desktop: checkClassic }), routePatch]
+  const { environment, patchFiles } = appProfileLaunch(profile, {
+    desktop: checkClassic, environment: loadLayeredEnv('dsh', workspace),
+  })
   return runProfile({
-    environment: loadLayeredEnv('dsh', workspace),
+    environment,
     profile: SUPERAGENT_PROFILE,
     resolvedProfile: { profile, installAnchor: INSTALL_ANCHOR },
-    patchFiles,
+    patchFiles: [...patchFiles, routePatch],
     args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
   })
 }

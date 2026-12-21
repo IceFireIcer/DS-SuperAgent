@@ -1,4 +1,5 @@
 import { useSettingsForm } from './settings-edits.js'
+import { MenuSelect } from './menu-select.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { DetailList, EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
@@ -25,11 +26,11 @@ function RuleEditor({ rule, busy, cancel, save }) {
   const valid = [draft.capability, draft.resource, draft.action, ...(draft.level === 'global' ? [] : [draft.targetId])]
     .every(value => value.trim())
   const field = (key, label, options) => {
-    const props = { 'aria-label': label, value: draft[key], disabled: busy, required: key !== 'description',
-      onChange: event => setDraft({ ...draft, [key]: event.currentTarget.value }) }
-    const control = options ? h('select', { ...props, className: 'bt-select' },
-      options.map(value => h('option', { key: value, value }, name(value))))
-      : h('input', { ...props, className: 'bt-bs-input', maxLength: 512 })
+    const update = value => setDraft(previous => ({ ...previous, [key]: value }))
+    const control = options ? h(MenuSelect, { value: draft[key], disabled: busy, onChange: update,
+      options: options.map(value => ({ value, label: name(value) })) })
+      : h('input', { 'aria-label': label, value: draft[key], disabled: busy, required: key !== 'description',
+        className: 'bt-bs-input', maxLength: 512, onChange: event => update(event.currentTarget.value) })
     return h(FieldRow, { label, control })
   }
   const toggle = (key, label, hint) => h(FieldRow, { label, hint, control: h('input', {

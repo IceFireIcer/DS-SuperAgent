@@ -4,6 +4,7 @@ import { Segmented } from './motion.js'
 import { SwitchRow } from './product-card.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { roleName } from './roles.js'
 import { timingText } from './schedule-timing.js'
 import { AutomationWorkLink, checkpointReasons } from './automation-work.js'
@@ -159,13 +160,13 @@ export function ProductScheduleSettings({ binding, works = [], call, onViewWork,
     try {
       await call(`${family}-create`, { ...request, commandId: pending.current.commandId })
       pending.current = null
-      setAdding(false); setTitle(''); setText('')
+      setAdding(false); setTitle(''); setText(''); setTargetId('main')
       await refresh()
       return true
     } catch (failure) { setError(failure.message) }
     finally { setBusy(false) }
   }
-  useSettingsEdit({ dirty: adding && Boolean(title || text), saving: () => busy, save: submit })
+  useSettingsEdit({ dirty: adding && Boolean(title || text || !taskMode && targetId !== 'main'), saving: () => busy, save: submit })
   const cancel = async ruleId => {
     if (confirming !== ruleId) { setConfirming(ruleId); return }
     setBusy(true); setError('')
@@ -200,10 +201,12 @@ export function ProductScheduleSettings({ binding, works = [], call, onViewWork,
     onNavigate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => onNavigate('usage-budgets') }, t('Usage budgets')) : null),
     impact && (!impact.pauses || !impact.budgets || impact.pauses.truncated)
       ? h(InlineNotice, { tone: 'warn' }, t('Some pause or budget information is unavailable.')) : null,
-    adding ? h('form', { className: 'bt-set-card bt-task-form', onSubmit: submit },
-      h(FieldRow, { label: t('Send to'), control: taskMode ? roleName('main') : h('select', { className: 'bt-select bt-task-bot', value: targetId,
-        'aria-label': t('Send to'), onChange: event => setTargetId(event.target.value) },
-      h('option', { value: 'main' }, roleName('main')), available.map(work => h('option', { key: work.brief.workItemId, value: work.brief.workItemId }, work.brief.goal))) }),
+    adding && !readOnly ? h('form', { className: 'bt-set-card bt-task-form', onSubmit: submit },
+      h(FieldRow, { label: t('Send to'), control: taskMode ? roleName('main') : h(MenuSelect, { className: 'bt-task-bot',
+        value: targetId, onChange: setTargetId, disabled: busy, placeholder: t('Choose an authorized work item.'),
+        options: [{ value: 'main', label: roleName('main') }, ...available.map(({ brief }) => ({
+          value: brief.workItemId, label: brief.goal,
+        }))] }) }),
       h(FieldRow, { label: t('Name'), control: h('input', { className: 'bt-bs-input', value: title, maxLength: 120,
         required: true, onChange: event => setTitle(event.target.value) }) }),
       h(FieldRow, { label: t('What to do'), layout: 'stack', control: h('textarea', { className: 'bt-bs-input bt-bs-area', value: text,

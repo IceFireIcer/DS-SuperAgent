@@ -3,7 +3,25 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { join, resolve } from 'node:path'
 import { FileMatcher } from 'app-builder-lib/out/fileMatcher.js'
+import { CONNECTOR_BUNDLES, ON_DEMAND_BUNDLES, OPTIONAL_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { parse } from 'yaml'
+import { BUNDLES, INSTALL_ANCHOR } from '../src/profile.mjs'
+
+test('the desktop installation ships the pinned optional bundles separately from profile selections', () => {
+  const { dependencies } = JSON.parse(readFileSync(INSTALL_ANCHOR, 'utf8'))
+  const { packages } = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  const version = dependencies['@deepseek-ai/dsh']
+  assert.equal(packages['node_modules/@deepseek-ai/dsh'].version, version)
+  for (const name of OPTIONAL_BUNDLES) {
+    assert.equal(dependencies[name], version, name)
+    assert.equal(packages[''].dependencies[name], version, name)
+    assert.equal(packages['node_modules/' + name]?.version, version, name)
+  }
+  assert.deepEqual(OPTIONAL_BUNDLES.filter(name => BUNDLES.includes(name)), ['@deepseek-ai/dsh-experimental-voice-input-bundle'])
+  for (const name of [...ON_DEMAND_BUNDLES, ...CONNECTOR_BUNDLES]) {
+    assert.ok(!Object.hasOwn(dependencies, name) && !BUNDLES.includes(name), name)
+  }
+})
 
 // npm installs the peers that the DSH packages ask for, but electron-builder packs only the
 // dependencies it finds through `dependencies` and `optionalDependencies`. A package that npm

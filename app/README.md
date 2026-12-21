@@ -108,7 +108,7 @@ user data is needed.
 
 ```sh
 DS_SUPERAGENT_HOME=<tmp>/home DS_SUPERAGENT_SHELL_DATA=<tmp>/shell \
-DEEPSEEK_BASE_URL=http://127.0.0.1:<port>/v1 DEEPSEEK_API_KEY=mock-key \
+DS_SUPERAGENT_MOCK_MODEL=1 DEEPSEEK_BASE_URL=http://127.0.0.1:<port>/v1 DEEPSEEK_API_KEY=mock-key \
 node scripts/shot.mjs <tmp>/shot.png 20
 ```
 

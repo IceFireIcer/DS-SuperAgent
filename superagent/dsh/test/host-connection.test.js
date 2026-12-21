@@ -1,14 +1,25 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const hostTrigger = document => document.querySelector('.bt-sidebar-tools .bt-host-connection')
 const hostMenu = document => document.querySelector('.bt-host-menu:not([inert])')
 const dialog = document => document.querySelector('.bt-main-connect-dialog')
 
 test('local Host status offers explicit connection and the existing remote clients settings', async context => {
-  const { click, document, findButton, key, requests, setWide } = await mountProduct(context, {
-    responses: { 'clients-list': () => [] },
+  const clientsList = []
+  let confirmRevoke = false
+  const { click, document, fill, findButton, key, requests, setWide } = await mountProduct(context, {
+    extensions: window => { window.confirm = () => confirmRevoke },
+    responses: {
+      'clients-list': () => clientsList,
+      'client-enroll': ({ label, capabilities }) => {
+        clientsList.push({ id: 'fixture-client', label, grants: [{ capabilities }] })
+        return {}
+      },
+      'client-revoke': () => { clientsList[0].revokedAt = 1; return {} },
+    },
   })
   const trigger = hostTrigger(document)
   assert.equal(trigger.title, 'Host connection')
@@ -49,6 +60,20 @@ test('local Host status offers explicit connection and the existing remote clien
   assert.ok(clients)
   assert.match(clients.textContent, /Authorized clients/u)
   assert.ok(requests.some(request => request.endpoint === 'clients-list' && request.payload.instanceId === 'fixture'))
+  const scope = clients.querySelector('#client-scope')
+  assert.equal(scope.dataset.value, 'command')
+  await chooseMenu(scope, 'read', click)
+  await fill(clients.querySelector('#client-label'), 'Reader')
+  await click(findButton('Issue credential', clients))
+  const enrollment = requests.find(entry => entry.endpoint === 'client-enroll')
+  assert.deepEqual([...enrollment.payload.capabilities], ['read'])
+  assert.equal(clients.querySelector('.bt-main-client-row span:last-child').textContent, 'Read-only')
+  await click(findButton('Revoke', clients))
+  assert.equal(requests.some(entry => entry.endpoint === 'client-revoke'), false)
+  confirmRevoke = true
+  await click(findButton('Revoke', clients))
+  assert.equal(requests.find(entry => entry.endpoint === 'client-revoke').payload.clientId, 'fixture-client')
+  assert.equal(findButton('Revoke', clients), undefined)
   assert.equal(dialog(document), null)
 })
 

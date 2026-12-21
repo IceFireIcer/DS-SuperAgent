@@ -1,10 +1,11 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { useSettingsEdit } from './settings-edits.js'
 import { roleName } from './roles.js'
 
-export function McpResourceField({ instanceId, call, resourceId, disabled, onChange, autoFocus }) {
+export function McpResourceField({ instanceId, call, resourceId, disabled, onChange, onResolved, autoFocus }) {
   const [resources, setResources] = useState(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -25,20 +26,24 @@ export function McpResourceField({ instanceId, call, resourceId, disabled, onCha
     })().catch(failure => { if (live) setError(failure.message) })
     return () => { live = false }
   }, [call, instanceId, attempt])
+  const resource = resources?.find(item => item.id === resourceId)
+  useLayoutEffect(() => {
+    onResolved?.(resource?.id)
+    return () => onResolved?.(undefined)
+  }, [onResolved, resource?.id])
   if (error) return h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft',
     onClick: () => setAttempt(value => value + 1) }, t('Retry')) }, hostText(error))
   if (!resources) return h('p', { role: 'status' }, t('Loading…'))
-  const resource = resources.find(item => item.id === resourceId)
   const grants = resource?.grants?.filter(grant => grant.scope.role === 'worker' && grant.purposes.includes('tool'))
   const scope = grants?.map(({ scope }) => [roleName(scope.role), scope.workItemId && `${t('Work item')} ${scope.workItemId}`,
     scope.environmentId && `${t('Execution environment')} ${scope.environmentId}`,
     scope.sourceInstanceId && `${t('Source')} ${scope.sourceInstanceId}`].filter(Boolean).join(' · '))
   return h(Fragment, null,
-    h(FieldRow, { label: t('MCP credential resource'), control: h('select', { className: 'bt-bs-input',
-      value: resource ? resourceId : '', autoFocus, required: true, disabled, 'aria-label': t('MCP credential resource'),
-      onChange: event => onChange(event.target.value) },
-    h('option', { value: '' }, t(resources.length ? 'Choose a resource' : 'No credential resources yet.')),
-    resources.map(item => h('option', { key: item.id, value: item.id }, item.label))) }),
+    h(FieldRow, { label: t('MCP credential resource'), control: h(MenuSelect, {
+      value: resource?.id ?? '', autoFocus, disabled, onChange,
+      options: [{ value: '', label: t(resources.length ? 'Choose a resource' : 'No credential resources yet.') },
+        ...resources.map(item => ({ value: item.id, label: item.label }))],
+    }) }),
     scope ? h(FieldRow, { label: t('Credential grant'), control: scope.join(' / ') || t('No matching credential grant') }) : null)
 }
 
@@ -50,6 +55,7 @@ function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy }) {
   const instanceId = binding.instanceId
   const [status, setStatus] = useState(null)
   const [resourceId, setResourceId] = useState(null)
+  const [resolvedId, setResolvedId] = useState()
   const [pending, setPending] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -153,7 +159,8 @@ function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy }) {
     } finally { setBusy(false); onBusy?.(false) }
   }
 
-  const save = () => dirty && resourceId && execute('mcp-save', { resourceId })
+  const canSave = dirty && Boolean(resourceId) && resourceId === resolvedId
+  const save = () => canSave && execute('mcp-save', { resourceId })
   useSettingsEdit({ dirty, saving: () => busy, save, discard: close })
   if (!status) return error ? h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft',
     onClick: () => setAttempt(value => value + 1) }, t('Retry')) }, hostText(error)) : h('p', { role: 'status' }, t('Loading…'))
@@ -178,11 +185,11 @@ function HostMcpTool({ binding, call, onConfigured, onEditing, onBusy }) {
           } }, t('Edit'))) }),
     editing ? h(Fragment, null,
       h('p', { className: 'bt-ps-description' }, t('Grant Worker/tool for the intended work item or Environment in Credential resources. The MCP endpoint is checked when work calls it.')),
-      h(McpResourceField, { instanceId, call, resourceId, disabled: locked, onChange: setResourceId, autoFocus: true }),
+      h(McpResourceField, { instanceId, call, resourceId, disabled: locked, onChange: setResourceId, onResolved: setResolvedId, autoFocus: true }),
       h('div', { className: 'bt-settings-save' },
         dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
         h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: close }, t('Cancel')),
-        h('button', { type: 'button', className: 'bt-soft bt-send', disabled: locked || !dirty || !resourceId,
+        h('button', { type: 'button', className: 'bt-soft bt-send', disabled: locked || !canSave,
           onClick: () => void save() }, t('Save MCP resource'))))
       : h('div', { className: 'bt-ps-actions' },
         h('button', { type: 'button', className: 'bt-soft', disabled: locked || status.state === 'error' && !status.approved,

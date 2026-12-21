@@ -5,6 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { FileUploads } from '@deepseek-ai/dsh-client-file-upload'
 import type { SessionController } from '@deepseek-ai/dsh-api-session-controller'
+import type { TerminalController } from '@deepseek-ai/dsh-api-terminal-controller'
 import type { SessionAddress, SessionAssistantStreamAttempt, SessionAssistantStreamFrame, SessionCancelRequest, SessionControlFrame,
   SessionFollowFrame, SessionFollowRequest, SessionHistoryRecord, SessionListRequest,
   SessionPageRequest, SessionPromptRequest, SessionProjectionsRequest,
@@ -16,6 +17,7 @@ import type { MainBinding } from './main-conversation.js'
 import { mainSourceText } from './main-source-text.js'
 import { CoreError } from './model.js'
 import type { ProductHost } from './product-host.js'
+import type { MainTerminals } from './main-terminal.js'
 import { maxProductAttachmentBytes } from './environment-assets.js'
 
 type SessionReads = Pick<SessionController, 'list' | 'events' | 'follow' | 'control' | 'projections'>
@@ -25,6 +27,10 @@ export const inject = ['sessionController']
 
 export function apply(context: Context) {
   context.provide('superagentSessionReader', context.get('sessionController'))
+  context.inject(['terminalController', 'superagentMainTerminals'], scope => {
+    const manager = scope.get('superagentMainTerminals') as MainTerminals
+    manager.createController(scope, scope.get('terminalController') as TerminalController)
+  })
 }
 
 function requireOwner(context: Context) {

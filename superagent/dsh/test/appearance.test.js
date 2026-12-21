@@ -7,6 +7,7 @@ import { AppearanceSettings, installAppearance, normalizeAppearance, setAppearan
 import { ACCENT_INKS, INKS, luminance } from '../src/client/inks.js'
 import { CONVERSATION_CSS, SHELL_CSS } from '../src/client/styles.js'
 import { allThemes, themeCss } from '../src/client/themes.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 function browser(context, body = '') {
   const { window } = new JSDOM(`<!doctype html>${body}`, { url: 'https://appearance.test', pretendToBeVisual: true })
@@ -54,11 +55,11 @@ test('text, focus and necessary control edges stay legible on workbench surfaces
           assert.ok(Math.max(...values) / Math.min(...values) >= minimum,
             [theme.label, accent, ink, colors[ink], surface, colors[surface]].join(' '))
         }
-        for (const surface of ['main', 'sidebar', 'card', 'active']) {
+        for (const surface of ['main', 'sidebar', 'card', 'active', 'surface-soft', 'surface-hover', 'surface-pressed']) {
           for (const text of ['ink', 'ink-2', 'ink-3', 'accent-text', 'warn', 'danger', 'green']) check(text, surface, 4.5)
           for (const boundary of ['focus', 'control-edge']) check(boundary, surface, 3)
         }
-        check('accent-ink', 'accent', 4.5)
+        for (const surface of ['accent', 'accent-hover', 'accent-pressed']) check('accent-ink', surface, 4.5)
         check('user-ink', 'user', 4.5)
       }
     }
@@ -106,6 +107,7 @@ test('appearance restores saved settings, updates root colors, and cleans up', (
 test('the settings selectors write through the DSH theme service and follow its events', async (context) => {
   const window = browser(context, '<div id="settings"></div>')
   const root = createRoot(window.document.getElementById('settings'))
+  const cleanup = installAppearance()
   const listeners = new Set()
   let snapshot = { preference: 'system', fontSizes: { text: 14 } }
   const publish = next => { snapshot = { ...snapshot, ...next }; for (const listener of listeners) listener(snapshot) }
@@ -135,16 +137,26 @@ test('the settings selectors write through the DSH theme service and follow its 
   try {
     await act(() => root.render(createElement(AppearanceSettings, { ctx })))
     const { document } = window
-    const language = document.querySelector('select[aria-label="Language"]')
-    assert.deepEqual([...language.options].map(option => option.text), ['English', '繁體中文'])
-    await act(() => {
-      language.value = 'zh-TW'
-      language.dispatchEvent(new window.Event('change', { bubbles: true }))
-    })
+    const language = document.querySelector('.bt-appearance button[data-choice="language"]')
+    const languages = await openMenu(language)
+    assert.equal(languages.getAttribute('aria-label'), 'Language')
+    assert.deepEqual([...languages.querySelectorAll('[role=menuitemradio]')].map(item => [item.textContent, item.lang]),
+      [['English', 'en'], ['繁體中文', 'zh-TW']])
+    await chooseMenu(language, 'zh-TW')
     assert.equal(locale.active, 'zh-TW')
-    assert.equal(language.value, 'zh-TW')
+    assert.equal(language.dataset.value, 'zh-TW')
+    assert.equal(language.getAttribute('aria-label'), 'Language: 繁體中文')
     await act(() => locale.setLocale('en'))
-    assert.equal(language.value, 'en')
+    assert.equal(language.dataset.value, 'en')
+    const theme = document.querySelector('.bt-appearance button[data-choice="theme"]')
+    const themes = await openMenu(theme)
+    assert.equal(themes.getAttribute('aria-label'), 'Theme')
+    assert.equal(themes.querySelector('[aria-checked=true]').dataset.value, 'deepseek')
+    await chooseMenu(theme, 'paper')
+    assert.equal(theme.getAttribute('aria-label'), 'Theme: ' + allThemes().paper.label)
+    assert.equal(theme.dataset.value, 'paper')
+    assert.equal(JSON.parse(window.localStorage.getItem('ds-superagent:appearance')).theme, 'paper')
+    assert.equal(window.getComputedStyle(document.documentElement).getPropertyValue('--bt-main').trim(), allThemes().paper.light.bg)
     const modeButton = label => [...document.querySelectorAll('button')].find(button => button.textContent === label)
     assert.equal(modeButton('Follow system').getAttribute('aria-pressed'), 'true')
     await act(() => modeButton('Dark mode').click())
@@ -169,6 +181,7 @@ test('the settings selectors write through the DSH theme service and follow its 
     assert.equal(results.disabled, false)
   } finally {
     await act(() => root.unmount())
+    cleanup()
     assert.equal(listeners.size, 0)
     assert.equal(localeListeners.size, 0)
   }

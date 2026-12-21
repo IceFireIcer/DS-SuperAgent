@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const theme = { preference: 'system', fontSizes: { text: 14 } }
 const remotes = { theme: { getTheme: () => theme, overrideTokens: () => () => {} } }
@@ -54,7 +55,7 @@ test('settings search reaches the saved folder, role model and tool approval in 
   const alternateModel = 'deepseek-official/alternate'
   let folder = { environmentId: folders[0].id, root: folders[0].root, revision: 4 }
   let saved
-  const { act, click, document, fill, findButton, key, requests, window } = await mountProduct(context, { remotes,
+  const { act, click, document, fill, findButton, key, requests } = await mountProduct(context, { remotes,
     settings(initial) {
       if (saved) return saved
       const provider = initial.providers[0]
@@ -70,6 +71,7 @@ test('settings search reaches the saved folder, role model and tool approval in 
         return folder
       },
       'workspace-list': () => ({ workspaces: [], projects: [] }),
+      'settings-efforts': ({ model }) => ({ efforts: model === 'alternate' ? [{ id: 'high', name: 'High' }] : [] }),
       'settings-save': ({ roles }) => {
         saved = { ...saved, roles, revision: saved.revision + 1 }
         return saved
@@ -94,10 +96,6 @@ test('settings search reaches the saved folder, role model and tool approval in 
     assertFocused(document, pane)
     return pane
   }
-  const select = (field, value) => act(async () => {
-    field.value = value
-    field.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
   const general = await openResult('默认工作文件夹', 'general')
   const picker = general.querySelector('.bt-folder-trigger')
   assert.equal(picker.getAttribute('aria-label'), `Default work folder: ${folders[0].root}`)
@@ -113,11 +111,22 @@ test('settings search reaches the saved folder, role model and tool approval in 
   assert.ok(findButton('New workspace', workspaces))
 
   const roles = await openResult('role model', 'roles')
-  const model = roles.querySelector('select[aria-label="Main model"]')
-  await select(model, alternateModel)
+  const model = roles.querySelector('button[aria-label^="Main model:"]')
+  await chooseMenu(model, alternateModel, click)
+  assertFocused(document, model)
+  await key(model, 'Escape')
+  assert.equal(document.activeElement.textContent, 'Keep editing')
+  await click(findButton('Keep editing'))
+  assert.equal(model.dataset.value, alternateModel)
+  const effort = roles.querySelector('button[aria-label^="Main thinking effort:"]')
+  await chooseMenu(effort, 'high', click)
+  assertFocused(document, effort)
+  assert.equal(roles.querySelector('button[aria-label^="Router thinking effort:"]'), null)
   assert.equal(roles.querySelector('.bt-set-effective dd').textContent, 'deepseek-official/chat')
   await click(findButton('Save configuration', roles))
   assert.equal(roles.querySelector('.bt-set-effective dd').textContent, alternateModel)
+  assert.deepEqual(saved.roles.main.model, { provider: 'deepseek-official', model: 'alternate', effort: 'high' })
+  assert.equal(saved.roles.router.model.model, 'chat')
   assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
 
   const tools = await openResult('工具授权', 'capabilities')
@@ -263,7 +272,7 @@ test('the model chooser opens Roles for an instance with a usable catalog', asyn
   const selected = document.querySelector('.bt-superagent-settings [aria-current=page]')
   assert.equal(selected.querySelector('.bt-settings-label').textContent, 'Roles')
   assert.equal(document.querySelector('.bt-anchor[aria-current=location]').textContent, 'Roles')
-  assert.equal(document.activeElement.getAttribute('aria-label'), 'Main model')
+  assertFocused(document, document.querySelector('button[aria-label^="Main model:"]'))
   await key(document.activeElement, 'Escape')
   await act(async () => delay(30))
   assertFocused(document, findButton('Choose a model'))

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
-import { Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
+import { createProductHost, Engine, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
 import { integrationBudget } from './integration-budget.mjs'
@@ -17,6 +17,85 @@ async function until(check) {
     await sleep(20)
   }
 }
+
+test('the sidebar can create and close a local shell on an idle new Main before the first prompt', async t => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'main-terminal-'))
+  const workspaceRoot = join(base, 'workspace')
+  await mkdir(workspaceRoot)
+  await mkdir(join(base, 'core'))
+  let calls = 0
+  const native = await nativeContext(join(base, 'sessions'), function* () { calls++; yield* textResponse('Main reply') })
+  let host
+  t.after(async () => {
+    await host?.close()
+    await native.fiber.dispose()
+    await rm(base, { recursive: true, force: true })
+  })
+  const routes = new Map()
+  const owner = { signal: new AbortController().signal, interactions: 'answer', principal: { kind: 'owner' } }
+  let peer = owner
+  const connection = { allowsRemoteAuthorities: false, admit: () => ({ peer }),
+    fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } }
+  native.provide('connection', connection)
+  native.provide('connection.authentication', {})
+  native.provide('superagentClassicSession', { isDesktopPeer: candidate => candidate === owner, forPeer: () => undefined })
+  let shells = [{ path: 'preferred' }, { path: 'default' }]
+  const open = new Map()
+  const environment = agent => ({ cwd: agent.session.header.cwd })
+  native.provide('terminalController', { list: () => [...open.values()], environment })
+  native.provide('typertGateway', { async invoke({ method, args }) {
+    const agent = native.agents.get(args.agentId)
+    if (!agent) throw new Error('Agent lookup failed before terminal creation')
+    if (method === 'environment') return environment(agent)
+    if (method === 'shells') return shells
+    if (method === 'close') { open.delete(args.id); return }
+    assert.equal(method, 'create')
+    const terminal = { ...environment(agent), id: args.request.id, state: 'running', shell: args.request.shellPath ?? 'default' }
+    open.set(terminal.id, terminal)
+    return terminal
+  } })
+  host = await createProductHost(native, { databasePath: join(base, 'core', 'state.sqlite'), workspaceRoot,
+    main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  const { instanceId } = await host.dispatch('open')
+  const { binding } = await host.dispatch('main-conversation-create', { instanceId })
+  const agentId = binding.mainSessionId
+  const call = async (method, options = {}) => {
+    const path = '/api/terminal/' + method
+    const response = await routes.get(path).fetch(new Request('http://localhost' + path, { method: 'POST',
+      body: JSON.stringify({ type: 'client-request', rpcId: 'fixture', method: 'terminal/' + method, payload: { args: { agentId, ...options } } }) }))
+    return (await response.json()).result
+  }
+  assert.equal(native.agents.get(agentId), undefined)
+  for (const denied of [{ ...owner, interactions: 'none' }, { ...owner, principal: { kind: 'remote' } }]) {
+    peer = denied
+    assert.equal((await call('environment')).ok, false)
+  }
+  peer = owner
+  connection.allowsRemoteAuthorities = true
+  assert.equal((await call('environment')).ok, false)
+  connection.allowsRemoteAuthorities = false
+  assert.equal((await call('environment', { agentId: binding.routerSessionId })).ok, false)
+  assert.equal((await call('environment')).value.cwd, workspaceRoot)
+  assert.equal((await call('shells')).value.length, 2)
+  assert.equal(native.agents.get(agentId), undefined)
+  const create = (id, shellPath) => call('create', { request: { id, shellPath, cols: 80, rows: 24 } })
+  const first = await create('first', 'preferred')
+  assert.equal(first.value.shell, 'preferred')
+  assert.equal(first.value.cwd, workspaceRoot)
+  const agent = native.agents.get(agentId)
+  assert.ok(agent)
+  assert.equal((await create('second', 'missing')).value.shell, 'default')
+  assert.equal((await call('close', { id: 'first' })).ok, true)
+  assert.equal(native.agents.get(agentId), agent)
+  assert.equal((await call('close', { id: 'second' })).ok, true)
+  assert.equal(native.agents.get(agentId), undefined)
+  shells = []
+  assert.match((await call('shells')).error.message, /shell.*retry/iu)
+  assert.equal(native.agents.get(agentId), undefined)
+  await rmdir(workspaceRoot)
+  assert.match((await call('environment')).error.message, /directory.*retry/iu)
+  assert.equal(calls, 0)
+})
 
 test('a selected work directory owns a terminal job and wakes only its original Worker', { timeout: integrationBudget(50_000) }, async t => {
   const base = await mkdtemp(join(tmpdir(), 'r5-product-terminal-'))

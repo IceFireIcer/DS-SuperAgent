@@ -443,7 +443,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
           h('button', { ref: keepEditing, type: 'button', className: 'bt-soft', disabled: savingLeave, onClick: keep }, t('Keep editing')),
           h('button', { type: 'button', className: 'bt-soft bt-danger', disabled: savingLeave, onClick: discard }, t('Discard changes')),
           confirmation.dirty.every(ref => ref.current?.save) ? h('button', { type: 'button', className: 'bt-send bt-soft', disabled: savingLeave,
-            onClick: saveAndLeave }, t(savingLeave ? 'Saving…' : 'Save and continue')) : null))) : null))
+            'aria-busy': savingLeave || undefined, onClick: saveAndLeave }, t(savingLeave ? 'Saving…' : 'Save and continue')) : null))) : null))
 }
 
 export function SettingsShell({ open = true, sections, readOnly = false, ...props }) {
@@ -455,13 +455,13 @@ export const SETTINGS_SHELL_CSS = `
   container: bt-settings-workspace / inline-size;
   position: relative; display: flex; min-width: 0; min-height: 0; width: 100%; height: 100%;
   overflow: hidden; box-sizing: border-box; font: var(--bt-font-body)/var(--bt-line-body) var(--bt-font);
-  color: var(--bt-ink); background: var(--bt-main);
+  color: var(--bt-ink); background: var(--bt-surface-soft);
 }
 .bt-settings-rail {
   --bt-rail-inset: 12px;
   flex: none; width: clamp(200px, 22%, 240px); min-height: 0; display: flex; flex-direction: column;
   box-sizing: border-box; border-inline-end: 1px solid var(--bt-line);
-  background: color-mix(in srgb, var(--bt-sidebar) 70%, var(--bt-surface-raised));
+  background: var(--bt-sidebar);
 }
 .bt-superagent-settings .bt-settings-back, .bt-set-search {
   position: static; flex: none; display: flex; gap: 8px; align-items: center; justify-content: flex-start;
@@ -494,7 +494,7 @@ export const SETTINGS_SHELL_CSS = `
   content: ''; position: absolute; inset: -10px 12px auto; height: 1px; background: var(--bt-line);
 }
 .bt-superagent-settings .bt-settings-item:hover { color: var(--bt-ink); background: var(--bt-surface-hover); }
-.bt-settings-nav .bt-settings-item[aria-current=page] { background: var(--bt-accent-soft); color: var(--bt-ink); font-weight: 600; }
+.bt-settings-nav .bt-settings-item[aria-current=page] { background: var(--bt-active); color: var(--bt-accent-text); font-weight: 600; }
 .bt-settings-nav .bt-settings-item[aria-current=page] > svg { color: var(--bt-accent-text); }
 .bt-settings-nav .bt-settings-item::after {
   content: ''; position: absolute; inset-inline-start: 0; top: calc(50% - 8px); width: 3px; height: 16px;
@@ -512,7 +512,7 @@ export const SETTINGS_SHELL_CSS = `
   display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; min-width: 0;
 }
 .bt-superagent-settings .bt-ps-page > .bt-settings-head {
-  flex: none; padding: 20px var(--bt-set-inset) 8px; background: var(--bt-surface-raised);
+  flex: none; padding: 20px var(--bt-set-inset) 8px; background: var(--bt-main);
 }
 .bt-superagent-settings .bt-settings-head:not(:has(+ .bt-settings-anchors)) { padding-bottom: 16px; border-bottom: 1px solid var(--bt-line); }
 .bt-superagent-settings .bt-settings-head h2 { font-size: var(--bt-font-page); line-height: 28px; font-weight: 600; letter-spacing: -.02em; animation: none; }
@@ -520,7 +520,7 @@ export const SETTINGS_SHELL_CSS = `
 .bt-settings-anchors {
   display: flex; align-items: stretch; flex: none; flex-wrap: wrap; gap: 0 24px; max-height: 30%;
   padding-inline: var(--bt-set-inset); overflow: auto; scrollbar-width: thin; overscroll-behavior: contain;
-  background: var(--bt-surface-raised); border-bottom: 1px solid var(--bt-line);
+  background: var(--bt-main); border-bottom: 1px solid var(--bt-line);
 }
 .bt-anchor {
   position: relative; flex: none; max-width: 100%; min-height: 40px; padding: 8px 0 12px; box-sizing: border-box;
@@ -576,7 +576,7 @@ export const SETTINGS_SHELL_CSS = `
   border: 0; border-radius: var(--bt-radius-input); background: transparent; color: var(--bt-ink);
   font: inherit; font-weight: 500; text-align: start; cursor: pointer;
 }
-.bt-set-search-hit[data-active] { background: var(--bt-accent-soft); }
+.bt-set-search-hit[data-active] { background: var(--bt-active); }
 .bt-set-hit-icon { flex: none; display: flex; color: var(--bt-ink-2); }
 .bt-set-search-hit[data-active] .bt-set-hit-icon { color: var(--bt-accent-text); }
 .bt-set-search-title { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
@@ -603,7 +603,8 @@ export const SETTINGS_SHELL_CSS = `
 .bt-ov-links { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 4px; }
 .bt-ov-bot, .bt-ov-tile {
   display: flex; align-items: center; gap: 12px; min-width: 0; padding: 16px; text-align: start;
-  background: var(--bt-surface-soft); color: var(--bt-ink); border: 0; border-radius: var(--bt-radius-row);
+  background: var(--bt-surface-raised); color: var(--bt-ink); border: 1px solid var(--bt-line);
+  border-radius: var(--bt-radius-card); box-shadow: var(--bt-card-shadow); overflow-wrap: anywhere;
   font: 500 var(--bt-font-body)/20px var(--bt-font); cursor: pointer;
 }
 .bt-ov-bot, .bt-ov-tile-copy { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; }
@@ -611,7 +612,12 @@ export const SETTINGS_SHELL_CSS = `
 .bt-ov-value, .bt-ov-bot-model { color: var(--bt-ink-2); font-size: 13px; font-weight: 400; line-height: 18px; overflow-wrap: anywhere; }
 .bt-ov-links .bt-settings-item { min-height: 40px; padding-inline: 16px; color: var(--bt-ink); }
 .bt-ov-links .bt-settings-item > svg, .bt-ov-tile > svg { color: var(--bt-ink-2); }
-.bt-ov-bot:hover, .bt-ov-tile:hover { background: var(--bt-surface-hover); }
+.bt-ov-bot:hover, .bt-ov-tile:hover { background: var(--bt-surface-hover); border-color: var(--bt-line-2); }
+.bt-superagent-settings :is(.bt-settings-item, .bt-settings-back, .bt-set-search, .bt-ov-bot, .bt-ov-tile):active {
+  background: var(--bt-surface-pressed); color: var(--bt-ink);
+}
+.bt-settings-nav .bt-settings-item[aria-current=page]:hover { box-shadow: inset 0 0 0 1px var(--bt-line-2); }
+.bt-anchor:active { color: var(--bt-ink); }
 .bt-ov-page :is(.bt-settings-item, .bt-ov-tile):is(:hover, :focus-visible) > svg { color: var(--bt-accent-text); }
 @container bt-settings-content (width < 640px) {
   .bt-ov-tiles, .bt-ov-links { grid-template-columns: minmax(0, 1fr); }

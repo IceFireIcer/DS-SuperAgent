@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const protocols = ['openai-completions', 'openai-responses', 'anthropic-messages']
 const models = [{ id: 'family/chat', name: 'Chat' }, { id: 'family/reply', name: 'Reply' }]
@@ -21,13 +22,30 @@ async function openProviders(context, responses) {
   await ui.click(ui.findButton('Models and API keys', ui.document.querySelector('[role=menu]')))
   const page = ui.document.querySelector('.bt-provider-settings')
   assert.ok(page)
-  const select = (label, value) => ui.act(async () => {
-    const field = page.querySelector(`select[aria-label="${label}"]`)
-    field.value = value
-    field.dispatchEvent(new ui.window.Event('change', { bubbles: true }))
-  })
+  const select = (label, value) => chooseMenu(page.querySelector(`button[aria-label^="${label}:"]`), value, ui.click)
   return { ...ui, page, select }
 }
+
+test('a previous gateway opens on the affected model and retries verification in place', async context => {
+  let attempts = 0
+  const recovery = { provider: relay.id, token: 'fixture-revision', affected: [{ name: 'main', model: 'family/chat' }] }
+  const { page, click, findButton } = await openProviders(context, {
+    providers: () => ({ ...view, recovery: attempts === 2 ? { provider: relay.id, restored: true } : recovery }),
+    'provider-recover': body => {
+      assert.equal(body.token, recovery.token)
+      if (++attempts === 1) throw Object.assign(new Error('upstream detail'), { code: 'PROVIDER_AUTH_FAILED' })
+      return { saved: true }
+    },
+  })
+  assert.match(page.textContent, /Restore previous gateway/u)
+  assert.match(page.textContent, /Main · family\/chat/u)
+  await click(findButton('Verify and restore', page))
+  assert.match(page.textContent, /Check the provider API key/u)
+  assert.doesNotMatch(page.textContent, /upstream detail/u)
+  await click(findButton('Verify and restore', page))
+  assert.match(page.textContent, /Gateway restored/u)
+  assert.equal(attempts, 2)
+})
 
 test('Models shows the saved endpoint, protocol, role model and role revision separately from the provider revision', async context => {
   const { click, findButton, page, requests, select } = await openProviders(context, {
@@ -43,7 +61,7 @@ test('Models shows the saved endpoint, protocol, role model and role revision se
   assert.match(details, /turn already running keeps the version/u)
   assert.match(page.textContent, /Reply · family\/reply/u)
   assert.match(page.textContent, /may incur a charge/u)
-  assert.equal(page.querySelector('select[aria-label="Model ID"]').value, 'family/reply')
+  assert.equal(page.querySelector('button[aria-label^="Model ID:"]').dataset.value, 'family/reply')
   assert.equal(requests.filter(item => item.endpoint === 'provider-check').length, 0)
   await click(findButton('Check connection', page))
   const checks = requests.filter(item => item.endpoint === 'provider-check')
@@ -113,12 +131,19 @@ test('rejected changes clear credential input and revocation removes the editor'
 })
 
 test('changing provider kind drops the previous form and its sensitive input', async context => {
-  const { page, click, fill, select, findButton } = await openProviders(context, {
-    providers: () => ({ ...view, addable: [{ id: 'other', name: 'Other' }] }),
+  const { page, click, fill, select, findButton, key, requests } = await openProviders(context, {
+    providers: () => ({ ...view, addable: [{ id: 'other', name: 'Other' }, { id: 'second', name: 'Second' }] }),
   })
   await click(findButton('Add a provider', page))
   await select('Provider', 'other')
+  await key(page.querySelector('button[aria-label^="Provider:"]'), 'Escape')
+  await click(findButton('Keep editing'))
+  assert.equal(page.querySelector('button[aria-label^="Provider:"]').dataset.value, 'other')
+  assert.equal(requests.some(request => request.endpoint === 'provider-add'), false)
   const input = () => page.querySelector('.bt-provider-add input[aria-label="API key"]')
+  await fill(input(), 'fixture-only')
+  await select('Provider', 'second')
+  assert.equal(input().value, '')
   await fill(input(), 'fixture-only')
   await click(findButton('Custom API', page))
   assert.equal(input().value, '')
@@ -173,8 +198,8 @@ test('a saved model stays visible while connection checks select only the curren
   await click(page.querySelector('.bt-provider-summary'))
   assert.match(page.textContent, /Reply · family\/reply/u)
   assert.doesNotMatch(page.textContent, /Needs an API key/u)
-  const choices = page.querySelector('select[aria-label="Model ID"]')
-  assert.deepEqual([...choices.options].map(option => option.value), ['family/chat'])
+  const choices = await openMenu(page.querySelector('button[aria-label^="Model ID:"]'), click)
+  assert.deepEqual([...choices.querySelectorAll('[role=menuitemradio]')].map(option => option.dataset.value), ['family/chat'])
   await click(findButton('Check connection', page))
   assert.equal(requests.find(item => item.endpoint === 'provider-check').payload.model, 'family/chat')
 })
