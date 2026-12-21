@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -34,7 +35,8 @@ test('product browser settings manage isolated resources, work grants and unknow
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window,
-      document: dom.window.document, crypto: globalThis.crypto, AbortController: globalThis.AbortController, console })
+      document: dom.window.document, crypto: globalThis.crypto, AbortController: globalThis.AbortController,
+      setTimeout, clearTimeout, console })
     const { ProductBrowserSettings } = module.exports
     const calls = []
     const receipts = new Map()
@@ -105,13 +107,16 @@ test('product browser settings manage isolated resources, work grants and unknow
       throw new Error(`Unexpected endpoint: ${endpoint}`)
     }
     const props = { binding: { instanceId: 'personal' }, call,
-      works: [{ receipt: { status: 'accepted' }, brief: { workItemId: 'item-one', environmentId: 'local', goal: 'Research the fixture.' } }],
+      works: [{ receipt: { status: 'accepted' }, brief: { workItemId: 'item-one', environmentId: 'local', goal: 'Research the fixture.' } },
+        { receipt: { status: 'accepted' }, brief: { workItemId: 'item-two', environmentId: 'local',
+          goal: 'Long work item '.repeat(20) } }],
       directoryOptions: { directories: [{ id: 'local', title: 'Project' }, { id: 'other', title: 'Other project' }] } }
     const click = async label => {
       const button = [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === label)
       assert.ok(button, `Missing ${label}`)
       await React.act(async () => button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     }
+    const clickNode = async node => React.act(async () => { node.focus(); node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     const change = async (field, value) => React.act(async () => {
       const prototype = field instanceof dom.window.HTMLSelectElement
         ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype
@@ -137,10 +142,10 @@ test('product browser settings manage isolated resources, work grants and unknow
       assert.match(dom.window.document.body.textContent, /Create response lost/u)
       assert.equal(dom.window.document.querySelector('.bt-product-browser-create input').value, 'Private research')
       assert.ok(dom.window.sessionStorage.getItem('product-browser-command:personal'))
-      const environment = dom.window.document.querySelector('.bt-product-browser-create select')
-      await change(environment, 'other')
-      assert.equal(environment.value, 'other', 'a pending create must not lock another Environment')
-      await change(environment, 'local')
+      const environment = dom.window.document.querySelector('.bt-product-browser-create button[aria-label^="Browser Environment:"]')
+      await chooseMenu(environment, 'other', clickNode)
+      assert.equal(environment.dataset.value, 'other', 'a pending create must not lock another Environment')
+      await chooseMenu(environment, 'local', clickNode)
       await click('Cancel')
       assert.equal(dom.window.document.activeElement.textContent, 'Add browser')
       await click('Grant browser to this work')
@@ -152,13 +157,18 @@ test('product browser settings manage isolated resources, work grants and unknow
       assert.equal(creates[0].payload.commandId, creates[1].payload.commandId)
       assert.equal(dom.window.sessionStorage.getItem('product-browser-command:personal'), null)
       await click('Private research')
+      const workItem = dom.window.document.querySelector('button[aria-label^="Browser work item:"]')
+      await chooseMenu(workItem, 'item-two', clickNode)
+      assert.equal(workItem.dataset.value, 'item-two')
+      assert.match(workItem.title, /Long work item/u)
+      await chooseMenu(workItem, 'item-one', clickNode)
       await click('Grant browser to this work')
       assert.equal(calls.find(entry => entry.endpoint === 'browser-grant').payload.active, true)
       await click('Revoke browser from this work')
       assert.equal(calls.filter(entry => entry.endpoint === 'browser-grant').at(-1).payload.active, false)
       await click('Research browser')
-      const reason = dom.window.document.querySelector('.bt-product-browser-resolve select')
-      await change(reason, 'UNCHANGED')
+      const reason = dom.window.document.querySelector('.bt-product-browser-resolve button[aria-label^="Observed browser state:"]')
+      await chooseMenu(reason, 'UNCHANGED', clickNode)
       await click('Record browser check')
       assert.equal(calls.find(entry => entry.endpoint === 'browser-resolve').payload.operationId, 'operation-one')
       assert.equal(calls.find(entry => entry.endpoint === 'browser-resolve').payload.reason, 'UNCHANGED')
@@ -282,7 +292,8 @@ test('browser plugin configuration is explicit and retains the selected mode aft
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window,
-      document: dom.window.document, crypto: globalThis.crypto, AbortController: globalThis.AbortController, console })
+      document: dom.window.document, crypto: globalThis.crypto, AbortController: globalThis.AbortController,
+      setTimeout, clearTimeout, console })
     const { ProductBrowserPluginSettings } = module.exports
     let setting = { mode: 'off', modes: ['off', 'refs', 'script'], revision: 1 }
     let conflict = true
@@ -308,23 +319,23 @@ test('browser plugin configuration is explicit and retains the selected mode aft
       assert.equal(button.disabled, false)
       button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     })
+    const clickNode = async node => React.act(async () => { node.focus(); node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     try {
       await React.act(async () => root.render(React.createElement(ProductBrowserPluginSettings,
         { binding: { instanceId: 'personal' }, call })))
       const document = dom.window.document
       assert.equal(document.querySelector('select'), null)
       await click('Edit')
-      const mode = document.querySelector('select[aria-label="New mode"]')
+      const mode = document.querySelector('button[aria-label^="New mode:"]')
       assert.equal(document.activeElement, mode)
-      Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(mode, 'script')
-      await React.act(async () => mode.dispatchEvent(new dom.window.Event('change', { bubbles: true })))
+      await chooseMenu(mode, 'script', clickNode)
       await click('Save')
-      assert.equal(document.querySelector('select[aria-label="New mode"]').value, 'script')
+      assert.equal(mode.dataset.value, 'script')
       assert.match(document.body.textContent, /Unsaved changes/u)
       assert.doesNotMatch(document.body.textContent, /v2/u)
       assert.match(document.body.textContent, /Browser settings changed/u)
       await click('Save')
-      assert.equal(document.querySelector('select'), null)
+      assert.equal(document.querySelector('button[aria-label^="New mode:"]'), null)
       assert.equal(document.activeElement.textContent, 'Edit')
       assert.equal(calls.filter(entry => entry.endpoint === 'browser-plugin-save').at(-1).payload.expectedRevision, 2)
       assert.match(document.body.textContent, /Step script/u)

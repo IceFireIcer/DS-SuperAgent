@@ -4,6 +4,7 @@ import { Card } from './product-card.js'
 import { FieldRow, InlineNotice } from './product-settings-components.js'
 import { DeviceGroups, DeviceSettings, HostConnectionSummary, capabilityReadErrorCopy, deviceScopeKey,
   permissionLabel, useDeviceCall } from './device-settings.js'
+import { MenuSelect } from './menu-select.js'
 import { t } from './i18n.js'
 
 const targets = [['local', 'Local'], ['remote-only', 'Remote only'], ['auto', 'Auto']]
@@ -255,15 +256,15 @@ function ExecutionSettings({ binding, call: request, onChanged, connection, runt
       disabled: busy, onClick: retryCleanup }, t('Retry credential cleanup')) }, cleanup.message) : null,
     refreshPending && !busy ? h(InlineNotice, { tone: 'warn' }, t('Saved. Refresh to see the latest values.')) : null,
     h(Card, { title: t('Execution policy') },
-      h(FieldRow, { label: t('Default target'), control: h('select', { className: 'bt-select', value: draft.defaultTarget,
-        onChange: event => update(['defaultTarget'], event.target.value) }, targets.map(([value, label]) =>
-        h('option', { key: value, value }, t(label)))) }),
+      h(FieldRow, { label: t('Default target'), control: h(MenuSelect, { label: t('Default target'), value: draft.defaultTarget,
+        disabled: busy || refreshPending, onChange: value => update(['defaultTarget'], value),
+        options: targets.map(([value, label]) => ({ value, label: t(label), detail: value })) }) }),
       labels.size || preferredId || policy.preferredEnvironmentId ? h(FieldRow, { label: t('Preferred Environment'),
-        control: h('select', { className: 'bt-select', value: preferredId ?? '',
-          onChange: event => update(['preferredEnvironmentId'], event.target.value || undefined) },
-        h('option', { value: '' }, t('No preference')),
-        missingPreferred ? h('option', { value: preferredId, disabled: true }, t('Unavailable')) : null,
-        [...labels].map(([id, label]) => h('option', { key: id, value: id }, label))) }) : null,
+        control: h(MenuSelect, { label: t('Preferred Environment'), value: preferredId ?? '',
+          disabled: busy || refreshPending, onChange: value => update(['preferredEnvironmentId'], value || undefined),
+          options: [{ value: '', label: t('No preference') },
+            ...(missingPreferred ? [{ value: preferredId, label: t('Unavailable'), detail: preferredId, disabled: true }] : []),
+            ...[...labels].map(([id, label]) => ({ value: id, label, detail: id, title: label }))] }) }) : null,
       h('fieldset', null, h('legend', null, t('Required capabilities')),
         permissions.map(permission => h('label', { key: permission },
           h('input', { type: 'checkbox', checked: draft.requiredPermissions.includes(permission),
@@ -334,7 +335,7 @@ function ExecutionSettings({ binding, call: request, onChanged, connection, runt
 }
 
 export const PRODUCT_EXECUTION_CSS = `
-.bt-product-execution .bt-ps-control > select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.bt-product-execution .bt-ps-control > .bt-choice { width: 100%; min-width: 0; }
 .bt-product-execution fieldset {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; gap: 8px 16px;
   margin: 0; padding: 8px 16px 16px; border: 0;

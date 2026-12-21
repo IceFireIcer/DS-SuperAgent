@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
@@ -76,6 +77,7 @@ test('product execution settings save a policy, pair a device and revoke it', as
     }
     const root = createRoot(dom.window.document.querySelector('#root'))
     const click = async node => React.act(async () => { node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    const clickNode = async node => React.act(async () => { node.focus(); node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     const change = async (field, value) => React.act(async () => {
       const type = field.tagName === 'SELECT' ? dom.window.HTMLSelectElement : dom.window.HTMLInputElement
       Object.getOwnPropertyDescriptor(type.prototype, 'value').set.call(field, value)
@@ -85,12 +87,14 @@ test('product execution settings save a policy, pair a device and revoke it', as
       await React.act(async () => { root.render(React.createElement(ProductExecutionSettings,
         { binding: { instanceId: 'private' }, call, onChanged: () => { changes++ } })) })
       const document = dom.window.document
-      const defaultTarget = document.querySelectorAll('select')[0]
-      const preferred = document.querySelectorAll('select')[1]
-      assert.equal(preferred.options[1].value, 'local-work')
-      assert.equal(preferred.options[1].textContent, 'This Host · /work')
-      assert.doesNotMatch(preferred.options[1].textContent, /local-work/u)
-      await change(defaultTarget, 'auto')
+      const defaultTarget = document.querySelector('button[aria-label^="Default target:"]')
+      const preferred = document.querySelector('button[aria-label^="Preferred Environment:"]')
+      const initialPreferred = await openMenu(preferred, clickNode)
+      const localChoice = initialPreferred.querySelector('[data-value="local-work"]')
+      assert.equal(localChoice.querySelector('.bt-choice-label').textContent, 'This Host · /work')
+      assert.doesNotMatch(localChoice.querySelector('.bt-choice-label').textContent, /local-work/u)
+      await clickNode(preferred)
+      await chooseMenu(defaultTarget, 'auto', clickNode)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Save execution policy'))
       assert.equal(calls.find(([endpoint]) => endpoint === 'execution-policy-save')[1].policy.defaultTarget, 'auto')
       assert.equal(calls.find(([endpoint]) => endpoint === 'execution-policy-save')[1].policy.preferredEnvironmentId, null)
@@ -126,8 +130,10 @@ test('product execution settings save a policy, pair a device and revoke it', as
       assert.equal(paired.environmentId, 'remote-build')
       assert.equal(paired.expectedDeviceKey, 'a'.repeat(64))
       assert.equal(document.body.textContent.includes('Build device'), true)
-      assert.equal(preferred.options[2].value, 'remote-build')
-      assert.doesNotMatch(preferred.options[2].textContent, /remote-build|device-one/u)
+      const pairedPreferred = await openMenu(preferred, clickNode)
+      const pairedChoice = pairedPreferred.querySelector('[data-value="remote-build"]')
+      assert.doesNotMatch(pairedChoice.querySelector('.bt-choice-label').textContent, /remote-build|device-one/u)
+      await clickNode(preferred)
       const revoke = [...document.querySelectorAll('button')].find(button => button.textContent === 'Revoke device')
       await click(revoke)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Confirm revoke device'))
@@ -145,8 +151,11 @@ test('product execution settings save a policy, pair a device and revoke it', as
         'Environment capacity is unknown', 'missing capability: write',
       ] }]
       await refresh()
-      assert.notEqual(preferred.options[1].textContent, preferred.options[2].textContent)
-      assert.equal(preferred.options[2].value, 'other-work')
+      const refreshedPreferred = await openMenu(preferred, clickNode)
+      const refreshedChoices = [...refreshedPreferred.querySelectorAll('[role="menuitemradio"]')]
+      assert.notEqual(refreshedChoices[1].textContent, refreshedChoices[2].textContent)
+      assert.equal(refreshedChoices[2].dataset.value, 'other-work')
+      await clickNode(preferred)
       const other = document.querySelector('[data-environment-id="other-work"]')
       assert.match(other.textContent, /excludes Local Environments/u)
       assert.doesNotMatch(other.textContent, /static eligibility|capacity is unknown|Missing capability/u)
@@ -154,7 +163,7 @@ test('product execution settings save a policy, pair a device and revoke it', as
       remoteLoadErrors = ['internal-one', 'internal-two'].map(id => ({ id, reason: 'RESOURCE_UNAVAILABLE' }))
       await refresh()
       assert.equal(document.querySelector('.bt-device-groups'), null)
-      assert.equal(document.querySelectorAll('select').length, 1)
+      assert.equal(document.querySelectorAll('button[aria-label^="Preferred Environment:"]').length, 0)
       assert.doesNotMatch(document.body.textContent, /internal-one|internal-two|No execution environments/u)
       assert.match(document.body.textContent, /Unavailable remote devices · 2/u)
       assert.equal(document.body.textContent.match(/credential record is unavailable/gu)?.length, 1)

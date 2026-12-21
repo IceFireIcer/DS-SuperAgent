@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const web = { id: 'web', root: '/fixture/repo/web', title: 'web' }
 const notes = { id: 'notes', root: '/fixture/notes', title: 'notes' }
@@ -199,7 +200,7 @@ test('Workspaces links a remote by ID, edits source references and clears the de
   const thread = { kind: 'im', name: 'slack', threadId: 'im-thread:1234567890', id: 'thread-id', unavailable: true }
   const project = { id: 'project-web', name: 'Web', revision: 1, environmentIds: [web.id], sources: [thread] }
   const workspace = { id: 'workspace-team', name: 'Team', revision: 3, projectIds: [project.id] }
-  const { act, button, click, fill, pane, requests, window } = await openWorkspaces(t, { directories: [web] }, {
+  const { button, click, fill, pane, requests } = await openWorkspaces(t, { directories: [web] }, {
     'workspace-list': () => ({ projects: [project], workspaces: [workspace], sourceOptions: [github],
       targets: [{ ...remote, status: 'offline' }] }),
     'workspace-project-save': input => ({ ...project, environmentIds: input.environmentIds,
@@ -220,11 +221,9 @@ test('Workspaces links a remote by ID, edits source references and clears the de
   assert.deepEqual(saved.sources, [github.id])
   assert.equal(saved.remoteLinks, undefined)
   await click(button('Edit workspace Team'))
-  const select = pane.querySelector('select[aria-label="Default project"]')
-  await act(async () => {
-    select.value = project.id
-    select.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const select = pane.querySelector('button[aria-label^="Default project:"]')
+  await chooseMenu(select, project.id, click)
+  assert.equal(select.dataset.value, project.id)
   await click(button('Add knowledge base'))
   await fill(pane.querySelector('[aria-label="Knowledge base name"]'), 'Runbook')
   await fill(pane.querySelector('[aria-label="Knowledge base ID or HTTPS link"]'), 'release-guide')

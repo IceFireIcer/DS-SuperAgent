@@ -3,6 +3,7 @@ import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useSt
 import { Card, Row, SwitchRow } from './product-card.js'
 import { InlineNotice, StatusChip } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { useSettingsEdit } from './settings-edits.js'
 
 const states = { off: 'Off', ready: 'Ready', unavailable: 'Unavailable', 'permission-required': 'Desktop permission required' }
@@ -117,14 +118,14 @@ function ComputerControl({ binding, call }) {
           button('Revoke', () => policy('revoke', { appId: app.id })))),
         h('div', { className: 'bt-computer-grant' },
           h(Row, { label: t('Running application') },
-            h('select', { className: 'bt-bs-input', 'aria-label': t('Running application'), value: selection,
-              disabled: busy || !apps.length, onChange: event => { setSelection(event.target.value); setLevel('view') } },
-            h('option', { value: '' }, t('Select an application')),
-            apps.map(app => h('option', { key: app.id, value: app.id }, app.name))),
+            h(MenuSelect, { className: 'bt-bs-input', label: t('Running application'), value: selection,
+              disabled: busy || !apps.length, onChange: value => { setSelection(value); setLevel('view') },
+              options: [{ value: '', label: t('Select an application') },
+                ...apps.map(app => ({ value: app.id, label: app.name, detail: app.id, title: app.name }))] }),
           button('Refresh applications', () => policy('apps'))),
           h(Row, { label: t('Access level') },
-            h('select', { className: 'bt-bs-input', 'aria-label': t('Access level'), value: level, disabled: busy || !selection,
-              onChange: event => setLevel(event.target.value) }, Object.entries(levels).map(([id, label]) => h('option', { key: id, value: id }, t(label)))),
+            h(MenuSelect, { className: 'bt-bs-input', label: t('Access level'), value: level, disabled: busy || !selection,
+              onChange: setLevel, options: Object.entries(levels).map(([id, label]) => ({ value: id, label: t(label), detail: id })) }),
           button('Allow application', () => policy('allow', { appId: selection, level }), !selection)))),
       model?.pending?.length ? h(Card, { title: t('Pending computer actions') },
         model.pending.map(entry => h(Row, { key: entry.operationId,
@@ -146,7 +147,7 @@ export const PRODUCT_COMPUTER_CSS = `
 .bt-computer-grant .bt-ps-row .bt-ps-control {
   display: grid; grid-template-columns: minmax(0, 1fr) 11em; width: 100%; max-width: 100%;
 }
-.bt-computer-grant .bt-ps-control > :is(select, button) { width: 100%; min-width: 0; }
+.bt-computer-grant .bt-ps-control > :is(.bt-choice, button) { width: 100%; min-width: 0; }
 .bt-computer-grant .bt-ps-control > button { white-space: normal; }
 @container (max-width: 348px) {
   .bt-computer-grant .bt-ps-row .bt-ps-control { grid-template-columns: minmax(0, 1fr); }

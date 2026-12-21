@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -34,7 +35,7 @@ test('computer control mounts dependent controls only while enabled and restores
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window,
-      document: dom.window.document, console })
+      document: dom.window.document, setTimeout, clearTimeout, console })
     const { ProductComputerSettings } = module.exports
     const off = { available: true, enabled: false, provider: 'off', apps: [] }
     let status = off
@@ -51,11 +52,13 @@ test('computer control mounts dependent controls only while enabled and restores
         return structuredClone(status)
       }
       if (endpoint === 'computer-policy' && payload.operation === 'apps') {
-        return { ...status, discovered: [{ id: 'editor', name: 'Editor' }] }
+        return { ...status, discovered: [{ id: 'editor', name: 'Editor' },
+          { id: 'editor-long', name: 'Editor ' + 'long '.repeat(20).trim() }] }
       }
       throw new Error(`Unexpected endpoint: ${endpoint}`)
     }
     const root = createRoot(dom.window.document.querySelector('#root'))
+    const clickNode = async node => React.act(async () => { node.focus(); node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     const click = async label => React.act(async () => {
       const button = [...dom.window.document.querySelectorAll('button')].find(entry => entry.getAttribute('aria-label') === label
         || entry.textContent === label)
@@ -79,14 +82,15 @@ test('computer control mounts dependent controls only while enabled and restores
       assert.doesNotMatch(document.body.textContent, /internal-work-id|No current computer session/u)
       assert.match(document.body.textContent, /Release control.*Stop/u)
       assert.match(document.body.textContent, /Editor.*View only.*Revoke/u)
-      const appSelect = document.querySelector('select[aria-label="Running application"]')
+      const appSelect = document.querySelector('button[aria-label^="Running application:"]')
       assert.equal(appSelect.disabled, true)
       await click('Refresh applications')
-      assert.equal(appSelect.value, '')
-      assert.equal(document.querySelector('select[aria-label="Access level"]').disabled, true)
-      Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(appSelect, 'editor')
-      await React.act(async () => appSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true })))
-      assert.equal(document.querySelector('select[aria-label="Access level"]').value, 'view')
+      assert.equal(appSelect.dataset.value, '')
+      const access = document.querySelector('button[aria-label^="Access level:"]')
+      assert.equal(access.disabled, true)
+      await chooseMenu(appSelect, 'editor-long', clickNode)
+      assert.match(appSelect.title, /Editor long/u)
+      assert.equal(access.dataset.value, 'view')
       status = { ...status, lease: null, pending: [{ appName: 'Editor', appId: 'editor', action: 'click',
         operationId: 'internal-operation-id', recordedAt: 1234 }] }
       await React.act(async () => scheduled.at(-1)())
@@ -101,11 +105,11 @@ test('computer control mounts dependent controls only while enabled and restores
         scheduled.at(-1)()
         await new Promise(resolve => setImmediate(resolve))
       })
-      assert.equal(document.querySelector('select, input, textarea'), null)
+      assert.equal(document.querySelector('button[aria-label^="Running application:"], input, textarea'), null)
       assert.equal(document.querySelectorAll('button').length, 1)
       assert.equal(document.activeElement, document.querySelector('[role="switch"]'))
       await click('Enable computer control')
-      assert.equal(document.querySelector('select[aria-label="Running application"]').value, '')
+      assert.equal(document.querySelector('button[aria-label^="Running application:"]').dataset.value, '')
       delayedPoll = Promise.withResolvers()
       const stale = structuredClone(status)
       scheduled.at(-1)()
@@ -115,7 +119,7 @@ test('computer control mounts dependent controls only while enabled and restores
       await React.act(async () => delayedPoll.resolve(stale))
       assert.equal(toggle.getAttribute('aria-checked'), 'false')
       assert.equal(document.activeElement, toggle)
-      assert.equal(document.querySelectorAll('button, select, input, textarea').length, 1)
+      assert.equal(document.querySelectorAll('button, input, textarea').length, 1)
       assert.doesNotMatch(document.body.textContent, /Editor|Human control|Browser/u)
     } finally { await React.act(async () => root.unmount()) }
   } finally {
