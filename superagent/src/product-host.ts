@@ -907,7 +907,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                 : endpoint === 'main-conversation-export' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'part', 'after', 'limit']
                 : endpoint === 'main-conversation-directory' ? ['instanceId', 'conversationId', 'mainId', 'scope']
                 : endpoint === 'main-conversations' ? ['instanceId', 'after', 'limit', 'collection']
-                  : endpoint === 'main-conversation-create' ? ['instanceId']
+                  : endpoint === 'main-conversation-create' ? ['instanceId', 'commandId']
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
@@ -1136,7 +1136,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint.startsWith('main-session') || endpoint === 'main-conversation-create')) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Main commands require the local authorized product window.')
         }
-        if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId })
+        if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId, commandId })
         if (endpoint === 'main-sessions') return engine!.listMainSessions({ instanceId })
         if (endpoint === 'main-session-adopt') return engine!.adoptMainSession({ instanceId, sessionId: payload.sessionId as string })
         if (endpoint === 'main-session-read') {

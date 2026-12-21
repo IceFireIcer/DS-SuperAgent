@@ -238,12 +238,15 @@ test('new conversation reuses a fully loaded empty placeholder and focuses Main'
 test('all new-conversation entry points share one creation flight', async t => {
   const created = row('created', 'New conversation')
   const creation = Promise.withResolvers()
+  const firstHistory = Promise.withResolvers()
   const data = { scope, items: [], organization: { revision: 1, view: 'flat', placements: [], groups: [], attention: [] } }
   let creates = 0
   const ui = await mount(t, data, {
     'main-conversations': () => ({ ...data, items: data.items }),
-    'main-conversation-create': async () => {
+    history: () => firstHistory.promise,
+    'main-conversation-create': async ({ commandId }) => {
       creates += 1
+      created.conversationId = 'new:' + commandId
       await creation.promise
       data.items.unshift(created)
       return created
@@ -255,7 +258,55 @@ test('all new-conversation entry points share one creation flight', async t => {
   await ui.click(empty)
   assert.equal(creates, 1)
   await ui.act(async () => creation.resolve())
+  assert.equal(sidebar.disabled, true)
+  await ui.click(sidebar)
+  assert.equal(creates, 1)
+  await ui.act(async () => firstHistory.resolve({ mainSessionId: 'new-session', messages: [], works: [] }))
+  assert.equal(sidebar.disabled, false)
   assert.equal(ui.document.querySelector('[data-nav-key="main-created"]')?.getAttribute('aria-current'), 'page')
+})
+
+for (const reason of ['named', 'branch', 'draft', 'queued', 'active turn']) {
+  test('new conversation keeps the previous Main with only a ' + reason, async t => {
+    const previous = { ...row('main', 'New conversation'), titleSource: reason === 'named' ? 'manual' : 'placeholder' }
+    if (reason === 'branch') previous.fork = { conversationId: 'original', sequence: 2 }
+    const history = { mainSessionId: 'main-session', messages: [], works: [] }
+    if (reason === 'queued') history.health = { queuedInputs: 1 }
+    if (reason === 'active turn') history.activeTurn = { messageId: 'one', status: 'running' }
+    const data = { scope, items: [previous] }
+    const ui = await mount(t, data, {
+      history: ({ conversationId }) => conversationId === 'main' ? history : { mainSessionId: 'next', messages: [], works: [] },
+      'main-conversation-create': ({ commandId }) => {
+        const next = row('new:' + commandId, 'New conversation')
+        data.items.unshift(next)
+        return next
+      },
+    })
+    const input = () => ui.document.getElementById('main-message')
+    if (reason === 'draft') await ui.fill(input(), 'Saved on the original Main')
+    await ui.click(ui.findButton('New conversation'))
+    assert.equal(data.items.length, 2)
+    assert.equal(input().value, '')
+    await ui.click(key(ui, 'main-main'))
+    assert.equal(input().value, reason === 'draft' ? 'Saved on the original Main' : '')
+  })
+}
+
+test('a failed history read must succeed before a new conversation can be created', async t => {
+  let ready = false
+  const ui = await mount(t, { scope, items: [row('main', 'Named')] }, {
+    history: () => {
+      if (!ready) throw new Error('History unavailable')
+      return { mainSessionId: 'main-session', messages: [], works: [] }
+    },
+    'main-conversation-create': ({ commandId }) => row('new:' + commandId, 'New conversation'),
+  })
+  const creates = () => ui.requests.filter(request => request.endpoint === 'main-conversation-create').length
+  await ui.click(ui.findButton('New conversation'))
+  assert.equal(creates(), 0)
+  ready = true
+  await ui.click(ui.findButton('New conversation'))
+  assert.equal(creates(), 1)
 })
 
 test('a lost creation receipt is reconciled from the conversation list', async t => {
@@ -264,8 +315,10 @@ test('a lost creation receipt is reconciled from the conversation list', async t
   const data = { scope, items: [existing] }
   let visible = false
   const ui = await mount(t, data, {
-    'main-conversations': () => ({ ...data, items: visible ? [created, existing] : [existing] }),
-    'main-conversation-create': () => {
+    'main-conversations': ({ after }) => after ? { scope, items: [created] }
+      : { ...data, items: visible ? [row('other', 'Another window'), existing] : [existing], cursor: visible ? 'older' : null },
+    'main-conversation-create': ({ commandId }) => {
+      created.conversationId = 'new:' + commandId
       visible = true
       throw new Error('Lost response')
     },

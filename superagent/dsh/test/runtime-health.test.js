@@ -314,6 +314,7 @@ test('health drilldown ignores a work response received after changing Main conv
   await click(link('device:lab', 'build'))
   const read = requests.find(call => call.endpoint === 'work-detail')
   assert.ok(read)
+  await click(findButton('Conversations'))
   await click(document.querySelectorAll('.bt-conversation-row')[1])
   await act(async () => pending.resolve({ ...read.payload, directionVersion: 3, goal: 'Superseded job' }))
   assert.equal(findButton('Back to runtime health'), undefined)

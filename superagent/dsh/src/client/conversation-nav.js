@@ -17,7 +17,7 @@ export function conversationTitle(item) {
   return !item?.title || item.titleSource === 'placeholder' || legacy ? t('New conversation') : item.title
 }
 
-function RenameField({ item, onCancel, onSave }) {
+export function RenameField({ item, onCancel, onSave }) {
   const input = useRef(null)
   const command = useRef(null)
   const feedback = useId()

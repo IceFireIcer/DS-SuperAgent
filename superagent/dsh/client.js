@@ -8197,6 +8197,10 @@ var ZH = {
   "Execution location": "执行位置",
   "Workspace pages": "工作台页面",
   "More pages": "更多页面",
+  Outline: "大纲",
+  "Right tools": "右侧工具",
+  Views: "视图",
+  "Conversation actions": "对话操作",
   "Pin {page}": "固定{page}",
   "Unpin {page}": "取消固定{page}",
   "No work matches this filter.": "没有符合筛选条件的工作。",
@@ -33004,146 +33008,77 @@ function navigateByKey(event) {
   event.preventDefault();
   buttons[(next + buttons.length) % buttons.length].focus();
 }
-function actionList(source2, target) {
-  const resolved = typeof source2 === "function" ? source2(target) : source2;
-  const entries = Array.isArray(resolved) ? resolved : resolved?.actions ?? resolved?.items ?? resolved?.entries;
-  return Array.isArray(entries) ? entries : [];
-}
-function actionBinding(action2) {
-  return action2?.sessionId ?? action2?.conversationId ?? action2?.bindingId;
-}
-function isBound(action2, binding2) {
-  const target = actionBinding(action2);
-  return target === void 0 || binding2 === void 0 || String(target) === String(binding2);
-}
-function actionRun(action2) {
-  if (typeof action2 === "function") return action2;
-  return action2?.run ?? action2?.open ?? action2?.onSelect;
-}
-function normalizeAction(action2, id, label2) {
-  if (typeof action2 === "function") return { id, label: label2, run: action2 };
-  if (!action2 || typeof action2 !== "object") return null;
-  return { ...action2, id: action2.id ?? id, label: action2.label ?? label2, run: actionRun(action2) };
-}
-function actionIcon(action2) {
-  if (typeof action2?.icon === "function") return (0, import_react65.createElement)(action2.icon);
-  return action2?.icon ?? null;
-}
-function menuActionButton(action2, run2, options2 = {}) {
+function menuRow({ id, name: name2, icon, open, selected, pinned, pin }, close) {
+  const label2 = t(pinned ? "Unpin {page}" : "Pin {page}", { page: name2 });
   return (0, import_react65.createElement)(
-    "button",
-    {
+    "div",
+    { key: id, role: "none" },
+    (0, import_react65.createElement)("button", {
       type: "button",
       role: "menuitem",
-      key: options2.key ?? action2.id,
-      "data-menu-action": action2.id,
-      "aria-current": action2.active ? "page" : void 0,
-      disabled: action2.disabled,
-      "aria-disabled": action2.disabled || void 0,
-      "data-separator-before": action2.separatorBefore || void 0,
-      onClick: () => run2(action2)
-    },
-    actionIcon(action2),
-    (0, import_react65.createElement)("span", null, action2.label)
+      "data-menu-action": id,
+      "aria-current": selected ? "page" : void 0,
+      onClick: () => {
+        close();
+        open();
+      }
+    }, icon && (0, import_react65.createElement)(icon), (0, import_react65.createElement)("span", null, name2)),
+    (0, import_react65.createElement)("button", {
+      type: "button",
+      role: "menuitemcheckbox",
+      "aria-checked": pinned,
+      "aria-label": label2,
+      title: label2,
+      onClick: () => pin(!pinned)
+    }, (0, import_react65.createElement)(PinIcon))
   );
 }
-function menuGroup(id, label2, content) {
-  if (!content.length) return null;
-  return (0, import_react65.createElement)("div", { key: id, className: "bt-pages-menu-group", role: "group", "aria-label": label2 }, content);
+function WorkbenchNav(props) {
+  const { conversation, current } = props;
+  return (0, import_react65.createElement)(PageBar, { ...props, key: JSON.stringify([conversation?.key, current]) });
 }
-function WorkbenchNav({
-  actions: actions5 = {},
-  current,
-  title: title2,
-  healthLabel,
-  modalOpen,
-  children,
-  sessionId,
-  conversation,
-  views: views2,
-  contextActions,
-  moreActions,
-  moreGroups,
-  outlineAction,
-  toolsAction,
-  moreLabel
-}) {
+function PageBar({ actions: actions5, current, title: title2, healthLabel, modalOpen, children, conversation, views: views2 }) {
   const [pinned, setPinned] = (0, import_react65.useState)(readPins);
-  const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: 242 });
-  const menuFirst = (0, import_react65.useRef)(null);
-  const menuTarget = (0, import_react65.useRef)(null);
-  const binding2 = sessionId ?? conversation?.sessionId ?? conversation?.conversationId ?? actions5.sessionId ?? actions5.conversationId;
-  const targetKey = [binding2 ?? "", current ?? ""].join(":");
+  const [editing, setEditing] = (0, import_react65.useState)(false);
+  const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: 264 });
+  const active2 = current === "main" ? views2?.entries.find((view) => view.active) : null;
   const currentTitle = title2 ?? conversation?.title;
-  const glide = useGlide(current, { selector: "[aria-current=page]" });
+  const glide = useGlide(active2?.id ?? current, { selector: "[aria-current=page]" });
   const primary = [
     { id: "main", name: t("Conversation"), icon: ChatsIcon, open: actions5.openMain },
     { id: "collaboration", name: t("Collaboration overview"), icon: PeopleIcon, open: actions5.openCollaboration },
     { id: "work", name: t("Work"), icon: FolderIcon, open: actions5.openWork }
   ];
-  const extra = [
+  const pages4 = [
     { id: "activity", name: t("Activity"), icon: GaugeIcon, open: actions5.openActivity },
     { id: "health", name: t("Runtime health"), icon: PlugIcon, open: actions5.openHealth }
-  ].filter((page) => typeof page.open === "function");
-  const viewSource = views2 ?? actions5.views;
-  const viewEntries = actionList(viewSource, { sessionId: binding2, current }).filter((view) => isBound(view, binding2));
-  const viewOpen = typeof viewSource?.onOpen === "function" ? viewSource.onOpen : actions5.openView;
-  const viewPin = typeof viewSource?.onPinnedChange === "function" ? viewSource.onPinnedChange : actions5.onViewPinnedChange;
-  const suppliedContext = contextActions ?? conversation?.actions ?? actions5.contextActions ?? actions5.conversationActions;
-  const contextEntries = actionList(suppliedContext, { sessionId: binding2, current }).map((action2, index) => normalizeAction(action2, "context-" + index, t("Action"))).filter((action2) => action2 && isBound(action2, binding2));
-  const suppliedMore = actionList(moreActions, { sessionId: binding2, current }).map((action2, index) => normalizeAction(action2, "more-" + index, t("Action"))).filter((action2) => action2 && isBound(action2, binding2));
-  const independent = [
-    normalizeAction(outlineAction ?? actions5.outlineAction ?? actions5.outline ?? actions5.openOutline, "outline", t("Outline")),
-    normalizeAction(toolsAction ?? actions5.toolsAction ?? actions5.rightTools ?? actions5.openRightTools, "right-tools", t("Right tools"))
-  ].filter((action2) => action2 && isBound(action2, binding2));
-  const customGroups = (moreGroups ?? actions5.moreGroups ?? []).map((group, index) => ({
-    id: group.id ?? "group-" + index,
-    label: group.label ?? t("Actions"),
-    actions: actionList(group.actions ?? group.items, { sessionId: binding2, current }).map((action2, actionIndex) => normalizeAction(action2, (group.id ?? index) + "-" + actionIndex, t("Action"))).filter((action2) => action2 && isBound(action2, binding2))
-  })).filter((group) => group.actions.length);
-  const hasMore = extra.length || viewEntries.length || contextEntries.length || suppliedMore.length || customGroups.length;
-  const activeMenu = menuTarget.current?.key === targetKey;
-  (0, import_react65.useEffect)(() => {
-    if (menu.isOpen && menu.shownPlace) {
-      menuFirst.current = menu.menu.current?.querySelector('[role^="menuitem"]:not(:disabled)') ?? null;
-      menuFirst.current?.focus({ preventScroll: true });
+  ].filter((page) => typeof page.open === "function").map((page) => ({
+    ...page,
+    selected: current === page.id,
+    pinned: pinned.includes(page.id),
+    pin: (enabled) => {
+      const next = enabled ? [...pinned, page.id] : pinned.filter((id) => id !== page.id);
+      setPinned(next);
+      try {
+        window.localStorage.setItem(pinnedKey, JSON.stringify(next));
+      } catch {
+      }
     }
-  }, [menu.isOpen, Boolean(menu.shownPlace), targetKey]);
+  }));
+  const extensions = (views2?.entries ?? []).map((view) => ({
+    id: "view:" + view.id,
+    name: view.label,
+    selected: active2 === view,
+    pinned: view.pinned,
+    open: () => views2.onOpen(view.id),
+    pin: (enabled) => views2.onPinnedChange(view.id, enabled)
+  }));
   (0, import_react65.useEffect)(() => {
-    if (menuTarget.current && menuTarget.current.key !== targetKey) {
-      menuTarget.current = null;
-      menu.close();
-    }
-  }, [targetKey]);
-  (0, import_react65.useEffect)(() => {
-    if (!menu.isOpen) menuTarget.current = null;
-  }, [menu.isOpen]);
-  const togglePin = (id) => {
-    const next = pinned.includes(id) ? pinned.filter((value) => value !== id) : [...pinned, id];
-    setPinned(next);
-    try {
-      window.localStorage.setItem(pinnedKey, JSON.stringify(next));
-    } catch {
-    }
-  };
-  const closeMenu = () => {
-    if (menu.isOpen) menu.close();
-  };
-  const openMenu = () => {
-    menuTarget.current = { key: targetKey };
-    menu.open();
-  };
-  const runMenuAction = (action2) => {
-    if (!activeMenu || menuTarget.current?.key !== targetKey || action2.disabled) return;
-    menuTarget.current = null;
-    menu.close();
-    const run2 = actionRun(action2);
-    if (typeof run2 === "function") run2();
-  };
-  const pageButton = (page, secondary = false) => {
-    const back = page.id === "main" && current !== "main";
-    const label2 = back ? t("Back to Main") : page.name;
-    const available = typeof page.open === "function";
+    if (menu.isOpen && menu.shownPlace) menu.menu.current?.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+  }, [menu.isOpen, Boolean(menu.shownPlace)]);
+  function pageButton(page, secondary = false) {
+    const label2 = page.id === "main" && (current !== "main" || active2) ? t("Back to Main") : page.name;
+    const selected = secondary ? page.selected : !active2 && current === page.id;
     return (0, import_react65.createElement)(
       "button",
       {
@@ -33152,118 +33087,79 @@ function WorkbenchNav({
         "data-page": page.id,
         "aria-label": label2,
         title: label2,
-        "aria-current": current === page.id ? "page" : void 0,
+        "aria-current": selected ? "page" : void 0,
         className: secondary ? "bt-page-extra" : void 0,
-        disabled: !available,
+        disabled: !page.open,
         onClick: () => {
-          if (available) {
-            closeMenu();
-            page.open();
-          }
+          if (menu.isOpen) menu.close();
+          page.open();
         },
         "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0
       },
-      (0, import_react65.createElement)(page.icon),
-      (0, import_react65.createElement)("span", null, back ? "Main" : page.name)
+      page.icon && (0, import_react65.createElement)(page.icon),
+      (0, import_react65.createElement)("span", null, page.name)
     );
-  };
-  const pageMenu = extra.map((page, index) => {
-    const selected = pinned.includes(page.id);
-    const pinLabel = t(selected ? "Unpin {page}" : "Pin {page}", { page: page.name });
-    return (0, import_react65.createElement)(
-      "div",
-      { key: page.id, role: "none" },
-      menuActionButton(
-        { id: page.id, label: page.name, icon: page.icon, active: page.id === current },
-        runMenuAction,
-        { key: page.id + ":open" }
-      ),
-      (0, import_react65.createElement)("button", {
-        type: "button",
-        role: "menuitemcheckbox",
-        key: page.id + ":pin",
-        "aria-checked": selected,
-        "aria-label": pinLabel,
-        title: pinLabel,
-        onClick: () => togglePin(page.id),
-        ref: index === 0 ? menuFirst : void 0
-      }, (0, import_react65.createElement)(PinIcon))
-    );
-  });
-  const viewMenu = viewEntries.map((view, index) => {
-    const id = view.id ?? "view-" + index;
-    const label2 = view.label ?? id;
-    const open = normalizeAction({ id, label: label2, run: () => viewOpen?.(id), active: view.active }, id, label2);
-    const pinnedView = view.pinned !== false;
-    const pinLabel = t(pinnedView ? "Unpin {page}" : "Pin {page}", { page: label2 });
-    return (0, import_react65.createElement)(
-      "div",
-      { key: id, role: "none" },
-      menuActionButton(open, runMenuAction, { key: id + ":open" }),
-      viewPin ? (0, import_react65.createElement)("button", {
-        type: "button",
-        role: "menuitemcheckbox",
-        key: id + ":pin",
-        "aria-checked": pinnedView,
-        "aria-label": pinLabel,
-        title: pinLabel,
-        onClick: () => viewPin(id, !pinnedView)
-      }, (0, import_react65.createElement)(PinIcon)) : null
-    );
-  });
-  const actionMenu = (entries) => entries.map((action2) => menuActionButton(action2, runMenuAction));
-  const groups2 = [
-    menuGroup("pages", t("Workspace pages"), pageMenu),
-    menuGroup("views", t("Views"), viewMenu),
-    menuGroup("conversation", t("Conversation actions"), actionMenu(contextEntries)),
-    menuGroup("more", t("Actions"), actionMenu(suppliedMore)),
-    ...customGroups.map((group) => menuGroup(group.id, group.label, actionMenu(group.actions)))
-  ].filter(Boolean);
-  const more = hasMore ? (0, import_react65.createElement)("button", {
-    type: "button",
-    className: "bt-workbench-more",
-    ref: menu.button,
-    "aria-label": moreLabel ?? t("More pages"),
-    title: moreLabel ?? t("More pages"),
-    "aria-haspopup": "menu",
-    "aria-expanded": menu.isOpen && activeMenu,
-    onClick: menu.isOpen ? menu.close : openMenu,
-    onKeyDown: (event) => {
-      if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
-        event.preventDefault();
-        openMenu();
+  }
+  const popup = menu.shownPlace ? (0, import_react_dom7.createPortal)((0, import_react65.createElement)(
+    "div",
+    {
+      className: "bt-pages-menu",
+      ref: menu.menu,
+      role: "menu",
+      "aria-label": t("More pages"),
+      style: menu.shownPlace,
+      inert: !menu.isOpen,
+      "data-leaving": menu.leaving || void 0,
+      onKeyDown: (event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Escape" || event.key === "Tab") {
+          event.preventDefault();
+          event.stopPropagation();
+          menu.close();
+        } else focusMenuItem(event, menu.menu.current);
       }
+    },
+    (0, import_react65.createElement)(
+      "div",
+      { className: "bt-pages-menu-group", role: "group", "aria-label": t("Workspace pages") },
+      pages4.map((page) => menuRow(page, menu.close))
+    ),
+    extensions.length ? (0, import_react65.createElement)(
+      "div",
+      { className: "bt-pages-menu-group", role: "group", "aria-label": t("Views") },
+      extensions.map((page) => menuRow(page, menu.close))
+    ) : null,
+    conversation ? (0, import_react65.createElement)(
+      "div",
+      { className: "bt-pages-menu-group", role: "group", "aria-label": t("Conversation actions") },
+      (0, import_react65.createElement)(
+        ConversationActions,
+        { item: conversation.item, access: conversation.access, open: menu.isOpen, close: menu.close },
+        conversation.onRename ? (0, import_react65.createElement)("button", {
+          type: "button",
+          role: "menuitem",
+          "data-menu-action": "rename",
+          onClick: () => {
+            menu.close();
+            setEditing(true);
+          }
+        }, (0, import_react65.createElement)(PencilIcon), t("Rename")) : null,
+        conversation.onFork ? (0, import_react65.createElement)(ConversationForkAction, {
+          item: conversation.item,
+          onFork: conversation.onFork,
+          close: menu.close
+        }) : null
+      )
+    ) : null
+  ), document.body) : null;
+  const heading = editing && conversation?.onRename ? (0, import_react65.createElement)(RenameField, {
+    item: conversation.item,
+    onSave: conversation.onRename,
+    onCancel: () => {
+      setEditing(false);
+      menu.button.current?.focus();
     }
-  }, (0, import_react65.createElement)(DotsIcon)) : null;
-  const popup = menu.shownPlace ? (0, import_react_dom7.createPortal)((0, import_react65.createElement)("div", {
-    className: "bt-pages-menu",
-    ref: menu.menu,
-    role: "menu",
-    "aria-label": moreLabel ?? t("More pages"),
-    style: menu.shownPlace,
-    inert: !menu.isOpen || !activeMenu,
-    "data-leaving": menu.leaving || void 0,
-    onKeyDown: (event) => {
-      if (event.nativeEvent.isComposing) return;
-      if (event.key === "Escape" || event.key === "Tab") {
-        event.preventDefault();
-        event.stopPropagation();
-        menu.close();
-      } else focusMenuItem(event, menu.menu.current);
-    }
-  }, activeMenu ? groups2 : null), document.body) : null;
-  const tools = [
-    independent.map((action2) => (0, import_react65.createElement)("button", {
-      type: "button",
-      key: action2.id,
-      className: "bt-workbench-tool",
-      "aria-label": action2.label,
-      title: action2.label,
-      onClick: actionRun(action2)
-    }, actionIcon(action2), (0, import_react65.createElement)("span", null, action2.label))),
-    current !== "health" && healthLabel && actions5.openHealth ? (0, import_react65.createElement)(HealthButton, { key: "health", label: healthLabel, open: actions5.openHealth }) : null,
-    children
-  ];
+  }) : currentTitle && (0, import_react65.createElement)("strong", { className: "bt-page-title", title: currentTitle }, currentTitle);
   return (0, import_react65.createElement)(
     "div",
     { className: "bt-workbench-nav", "data-window-drag": "" },
@@ -33272,10 +33168,30 @@ function WorkbenchNav({
       { className: "bt-pages", ref: glide.box, "aria-label": t("Workspace pages"), onKeyDown: navigateByKey },
       (0, import_react65.createElement)("span", { ref: glide.thumb, className: "bt-page-thumb", "aria-hidden": true }),
       primary.map((page) => pageButton(page)),
-      extra.filter((page) => current === page.id || pinned.includes(page.id)).map((page) => pageButton(page, true)),
-      currentTitle ? (0, import_react65.createElement)("strong", { className: "bt-page-title", title: currentTitle, "aria-label": currentTitle }, currentTitle) : null,
-      (0, import_react65.createElement)("span", { className: "bt-workbench-tools" }, tools),
-      more
+      [...pages4, ...extensions].filter((page) => page.selected || page.pinned).map((page) => pageButton(page, true)),
+      heading,
+      (0, import_react65.createElement)(
+        "span",
+        { className: "bt-workbench-tools" },
+        children,
+        current !== "health" && healthLabel && actions5.openHealth ? (0, import_react65.createElement)(HealthButton, { label: healthLabel, open: actions5.openHealth }) : null
+      ),
+      pages4.length || extensions.length || conversation ? (0, import_react65.createElement)("button", {
+        type: "button",
+        className: "bt-workbench-more",
+        ref: menu.button,
+        "aria-label": t("More pages"),
+        title: t("More pages"),
+        "aria-haspopup": "menu",
+        "aria-expanded": menu.isOpen,
+        onClick: menu.isOpen ? menu.close : menu.open,
+        onKeyDown: (event) => {
+          if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            menu.open();
+          }
+        }
+      }, (0, import_react65.createElement)(DotsIcon)) : null
     ),
     popup
   );
@@ -33286,7 +33202,7 @@ var WORKBENCH_CSS = `
 .bt-workbench-nav{display:flex;align-items:center;gap:16px;box-sizing:border-box;min-width:0;max-width:100%;font:var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);color:var(--bt-ink);flex:none}
 .bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-surface-raised)}
 .bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
-.bt-pages,.bt-pages-menu>div{display:flex;align-items:center;gap:4px;min-width:0}
+.bt-pages{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-pages{isolation:isolate;position:relative;flex:1;width:100%}
 .bt-page-thumb{position:absolute;inset:0 auto 0 0;z-index:-1;pointer-events:none;background:var(--bt-active);border-radius:var(--bt-radius-input)}
 .bt-page-thumb[data-hidden]{display:none}
@@ -33300,7 +33216,9 @@ var WORKBENCH_CSS = `
 .bt-pages button:focus-visible,.bt-pages-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-page-title{flex:1;min-width:0;margin-inline:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .bt-workbench-tools{display:flex;align-items:center;gap:4px;min-width:0;margin-left:auto}
-.bt-workbench-tool{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-pages>.bt-conversation-edit{flex:1;margin-inline:8px}
+.bt-pages .bt-page-extra{max-width:min(16vw,180px)}
+.bt-page-extra span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-workbench-more{margin-left:4px}
 .bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center;animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages-menu-group{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -33311,23 +33229,21 @@ var WORKBENCH_CSS = `
 .bt-pages-menu [role=menuitemcheckbox]{min-width:34px;padding-inline:8px}
 .bt-pages-menu [data-separator-before]{margin-top:4px;border-top:1px solid var(--bt-line)}
 .bt-pages-menu[data-leaving]{opacity:0;scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast);pointer-events:none}
-/* The host supplies the drawer opener in shell.leading, above every page. */
-[data-slot="conversation.header"] header:has(.bt-pages){align-items:center;min-height:54px;padding-block:8px;padding-inline:18px;background:var(--bt-surface-raised)}
-[data-slot="conversation.header"] header:has(.bt-pages):has([role=tablist]){grid-template-columns:auto auto minmax(0,1fr);grid-template-rows:auto;gap:8px}
-[data-slot="conversation.header"]:has([role=tablist]) .bt-pages [data-page=main]{display:none}
-[data-slot="conversation.header"] header:has([role=tablist])>:has(>[data-slot="conversation.header.leading"]){grid-area:1/2}
-[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]:has([role=tablist])>:not(:has([role=tablist])){grid-area:1/3;min-width:0}
-[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]>:has(>[role=tablist]){grid-area:1/1;min-width:0;align-items:center;margin:0;padding:0}
-[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"] [role=tablist]{padding:0;margin-inline:8px}
-[data-slot="conversation.header"]:has(.bt-pages) [role=tab]{color:var(--bt-ink-2)}
-[data-slot="conversation.header"]:has(.bt-pages) [role=tab][aria-selected=true]{color:var(--bt-accent-text);font-weight:600}
-[data-slot="conversation.session.header"] nav span:has(+[data-slot="conversation.session.header.lineage"]>.bt-page-title){display:none}
+/* Use the same leading seat at every Session width. The native utilities and corner retain their own controls. */
+[data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-surface-raised)}
+[data-slot="conversation.header"] header:has(.bt-pages)>:has(>[data-slot="conversation.header.leading"]){flex:1;min-width:0;display:flex}
+[data-slot="conversation.header.leading"]>.bt-workbench-nav{flex:1;min-width:0}
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]>:has(>[role=tablist]),
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"] nav,
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header.utilities"]~* >button[aria-haspopup=menu]{display:none}
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]>:has([data-slot="conversation.session.header.corner"]){display:contents}
+[data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"] :has(>nav){flex:0 1 auto;min-width:0}
 /* An empty Environment section still leaves a docked panel frame in the host. */
 [data-slot="conversation.chat.aside"] [data-session-panel]:has(>[data-session-panel-section]:only-child [data-slot="conversation.session.panel.environment.row"]):not(:has([data-slot="conversation.session.panel.environment.row"]>[data-slot-item]>*)){display:none}
 body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
 @media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
 @media(max-width:1279px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}
-@media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:2px}.bt-pages button{padding-inline:8px}.bt-workbench-tool{max-width:132px}}
+@media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:2px}.bt-pages button{padding-inline:8px}}
 `;
 
 // src/client/shell-palette.js
@@ -34491,9 +34407,12 @@ var SIDEBAR_CSS = `
 .bt-side.bt-product-side{height:100%;width:100%;box-sizing:border-box;min-width:0;padding:0 var(--dsh-sidebar-inline-padding,8px);gap:4px}
 .bt-sidebar-tools{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding-block:4px}
 .bt-sidebar-directory{position:relative;min-width:0;flex:1}
+.bt-product-side:not(.bt-rail) .bt-sidebar-tools{flex-wrap:wrap}
+.bt-product-side:not(.bt-rail) .bt-sidebar-new{order:1;flex-basis:100%;justify-content:flex-start;color:var(--bt-accent-text);background:var(--bt-accent-soft,var(--bt-active))}
+.bt-product-side:not(.bt-rail) .bt-sidebar-new:hover{background:var(--bt-hover)}
 .bt-sidebar-tools .bt-host-connection{flex:0 1 auto;margin-inline-end:auto;justify-content:flex-start}
 .bt-host-connection span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-sidebar-directory+.bt-host-connection span{display:none}
+.bt-sidebar-directory~.bt-host-connection span{display:none}
 .bt-product-side.bt-rail .bt-host-connection{margin-inline-end:0}
 .bt-menu.bt-host-menu{z-index:1000;min-width:0;overflow:auto;overscroll-behavior:contain}
 @media (min-width:360px){.bt-menu.bt-host-menu[data-rail]{margin-inline-start:44px}}
@@ -34801,13 +34720,13 @@ function ShellSidebar({ wide = true, useShell, actions: actions5, openPalette, l
       WorkDirectory ? (0, import_react73.createElement)(WorkDirectory, { wide }) : null,
       actions5.createConversation && canCreateConversation !== false ? (0, import_react73.createElement)("button", {
         type: "button",
-        className: "bt-sidebar-action",
+        className: "bt-sidebar-action bt-sidebar-new",
         title: t("New conversation"),
         "aria-label": t("New conversation"),
         "aria-busy": creating || conversationCreating || void 0,
         disabled: creating || conversationCreating,
         onClick: create
-      }, (0, import_react73.createElement)(PlusIcon)) : null,
+      }, (0, import_react73.createElement)(PlusIcon), wide ? (0, import_react73.createElement)("span", null, t("New conversation")) : null) : null,
       connectLabel && actions5.openConnection ? (0, import_react73.createElement)(HostConnectionMenu, {
         wide,
         modalOpen,
@@ -34906,7 +34825,15 @@ function installProductShell(ctx, { useShell, actions: actions5, Overlay, overla
   const Header = (props) => {
     const state = useShell();
     const current = state.collaboration ? "collaboration" : state.runtimeHealth ? "health" : state.work ? "work" : state.observing || state.activity ? "activity" : "main";
-    return (0, import_react73.createElement)(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen, actions: actions5, ...props });
+    return (0, import_react73.createElement)(WorkbenchNav, {
+      current,
+      healthLabel: state.healthLabel,
+      modalOpen: state.modalOpen,
+      actions: actions5,
+      conversation: state.conversation,
+      views: state.views,
+      ...props
+    });
   };
   const Overlays = ({ renderSlot }) => {
     const { connectLabel, modalOpen, settingsAvailable } = useShell();
@@ -52529,12 +52456,8 @@ function offerDownload(data, name2, mediaType = "application/octet-stream") {
   setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
 var rolesNeedingModels = ({ roles, providers }) => ["main", "router", "worker"].filter((role) => !roleModelReady(roles[role]?.model, providers));
-function blankVariant(value) {
-  let hash2 = 0;
-  for (const character of String(value ?? "main")) hash2 = (hash2 * 31 + character.codePointAt(0)) % 3;
-  return hash2;
-}
-function MainBlankState({ conversationId, visible, paused }) {
+function MainBlankState({ visible, paused }) {
+  const [scene] = (0, import_react122.useState)(() => ({ variant: Math.floor(Math.random() * 3), drift: (Math.random() - 0.5) * 42 }));
   const [hidden, setHidden] = (0, import_react122.useState)(() => document.visibilityState === "hidden");
   (0, import_react122.useEffect)(() => {
     const update = () => setHidden(document.visibilityState === "hidden");
@@ -52547,10 +52470,10 @@ function MainBlankState({ conversationId, visible, paused }) {
     {
       className: "bt-main-blank",
       "data-visible": visible ? "true" : "false",
-      "data-variant": blankVariant(conversationId),
+      "data-variant": scene.variant,
       "data-paused": inactive ? "" : void 0,
-      role: "img",
-      "aria-label": roleName("main")
+      style: { "--bt-whale-drift": scene.drift + "px" },
+      "aria-hidden": true
     },
     (0, import_react122.createElement)(
       "div",
@@ -52666,6 +52589,8 @@ function applyProduct(ctx) {
   let healthPosition = {};
   let conversationRequest = 0;
   let createConversationFlight;
+  let creationAttempt;
+  let pendingView;
   let historyRequest = 0;
   let appliedHistory = 0;
   const questionEdits = createQuestionEdits();
@@ -52715,6 +52640,8 @@ function applyProduct(ctx) {
   });
   function resetConversation() {
     invalidateEvidence();
+    creationAttempt = void 0;
+    pendingView = void 0;
     conversationEpoch++;
     organizer.invalidate();
     workDetails.reset();
@@ -54166,7 +54093,7 @@ function applyProduct(ctx) {
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes("command");
     const voiceState = (0, import_react122.useSyncExternalStore)(mainVoice.subscribe, mainVoice.getSnapshot);
     (0, import_react122.useEffect)(() => {
-      if (!state.restoreMainFocus) return;
+      if (!state.restoreMainFocus || !state.mainInput) return;
       const input2 = document.getElementById("main-message");
       if (!focusAvailable(input2)) return;
       input2.focus({ preventScroll: true, focusVisible: true });
@@ -54174,7 +54101,9 @@ function applyProduct(ctx) {
         const history2 = document.querySelector("[data-conversation-scroll]");
         if (history2) history2.scrollTop = rememberedMainScrollTop;
       }
-      view.set((current) => ({ ...current, restoreMainFocus: false }));
+      if (composerOnly || !nativeSession || usesProductHistory(state)) {
+        view.set((current) => ({ ...current, restoreMainFocus: false }));
+      }
     }, [state.restoreMainFocus, state.mainInput]);
     const history = linkedMessages(state.messages, state.works, state.sources);
     const onQuote = canCommand ? quoteMessage : void 0;
@@ -54388,7 +54317,7 @@ function applyProduct(ctx) {
           renderCards(unplaced)
         ) : null,
         (0, import_react122.createElement)(MainQuestions, { state }),
-        (0, import_react122.createElement)(MainBlankState, { conversationId: state.conversationId, visible: blankVisible, paused: blankPaused }),
+        (0, import_react122.createElement)(MainBlankState, { key: state.conversationId, visible: blankVisible, paused: blankPaused }),
         modelChoice,
         composer
       );
@@ -54443,7 +54372,7 @@ function applyProduct(ctx) {
               await loadEarlierMessages(state.binding);
             }
           }, state.messagesLoading ? t("Loading…") : t("Load earlier messages")) : null,
-          (0, import_react122.createElement)(MainBlankState, { conversationId: state.conversationId, visible: blankVisible, paused: blankPaused }),
+          (0, import_react122.createElement)(MainBlankState, { key: state.conversationId, visible: blankVisible, paused: blankPaused }),
           history.visible.map((message) => (0, import_react122.createElement)(
             "div",
             { key: message.id, "data-main-message-id": message.id },
@@ -55814,12 +55743,35 @@ function applyProduct(ctx) {
     }
     return (0, import_react122.createElement)(WorkDetailFrame, { details: workDetails }, (0, import_react122.createElement)(MainConversation));
   }
-  function MainTitle({ displayTitle }) {
-    const state = useView();
-    const item = state.conversations.find((entry) => entry.conversationId === state.conversationId);
-    if (!item) return null;
-    const title2 = conversationTitle(item);
-    return title2 === displayTitle ? null : (0, import_react122.createElement)("span", { className: "bt-page-title", title: title2 }, title2);
+  const nativeViews = createSource(null);
+  function SessionViews({ sessionId, useConversationViews, useEntryPins, useStore, setPinned, selectView }) {
+    const tabs = useConversationViews((value) => value);
+    const unpinned = useEntryPins((value) => value);
+    const active2 = useStore((state) => state.view);
+    (0, import_react122.useLayoutEffect)(() => {
+      if (sessionId !== view.getSnapshot().binding?.mainSessionId) return;
+      const entries = tabs.filter((tab) => tab.id !== "chat").map((tab) => ({
+        ...tab,
+        pinned: !unpinned.includes(tab.id),
+        active: tab.id === active2
+      }));
+      nativeViews.set({ entries, sessionId, selectView, setPinned });
+      if (pendingView?.sessionId === sessionId) {
+        const { id } = pendingView;
+        pendingView = null;
+        if (id !== active2 && tabs.some((tab) => tab.id === id)) selectView(id);
+      }
+      return () => nativeViews.set((last) => last?.sessionId === sessionId ? { ...last, selectView: null } : last);
+    }, [sessionId, tabs, unpinned, active2, selectView, setPinned]);
+    return null;
+  }
+  function selectNativeView(id) {
+    const state = view.getSnapshot();
+    const sessionId = state.binding?.mainSessionId;
+    const native = nativeViews.getSnapshot();
+    if (!sessionId || native?.sessionId !== sessionId || usesProductHistory(state)) return;
+    if (state.route === "main" && native.selectView) native.selectView(id);
+    else pendingView = { id, sessionId };
   }
   const usesProductHistory = (state) => state.connection?.connected || state.binding?.mainSessionMode === "product-history";
   const openNativeMain = (sessionId) => {
@@ -55841,10 +55793,11 @@ function applyProduct(ctx) {
       ) : null
     );
   }
-  function NativeComposer({ pendingInteraction }) {
+  function NativeComposer({ sessionId, pendingInteraction }) {
     const state = useView();
     const sessionEvents = useNativeSessionEvents(state.binding?.mainSessionId);
-    return pendingInteraction ? null : (0, import_react122.createElement)(MainConversation, { composerOnly: true, sessionEvents });
+    if (pendingInteraction || sessionId !== state.binding?.mainSessionId) return null;
+    return (0, import_react122.createElement)(MainConversation, { composerOnly: true, sessionEvents });
   }
   function useNativeSessionEvents(sessionId) {
     const source2 = sessionId && ctx.sessions.binding(sessionId)?.eventSource;
@@ -56185,7 +56138,7 @@ function applyProduct(ctx) {
     }
     localStorage.setItem(selectionKey(state.binding?.instanceId, state.conversationScope), conversationId);
     navigate({ ...resetConversation(), conversationId });
-    void refresh();
+    return refresh();
   };
   const forkConversation = createConversationFork({
     view,
@@ -56193,20 +56146,20 @@ function applyProduct(ctx) {
     selectConversation,
     clearRevokedRead
   });
-  const placeholderConversation = (item) => !item?.title || item.titleSource === "placeholder" || !item.titleSource && ["Main conversation", "New conversation"].includes(item.title);
+  const placeholderConversation = (item) => item.titleSource === "placeholder" || !item.titleSource && (!item.title || ["Main conversation", "New conversation"].includes(item.title));
   const reusableConversation = (state) => {
     const item = state.conversations.find((row2) => row2.conversationId === state.conversationId);
     const input = state.mainInput?.getSnapshot();
     const voice = mainVoice.getSnapshot();
-    return Boolean(state.binding && state.conversationId && state.conversationsLoaded && item && state.binding.conversationId === state.conversationId && state.binding.mainId === item.mainId && placeholderConversation(item) && state.messagesComplete && !state.messagesLoading && !state.error && state.messages.length === 0 && state.works.length === 0 && state.sources.length === 0 && state.preparations.length === 0 && !state.activeTurn && !state.health?.queuedInputs && !state.mainEvidence && !state.mainEvidenceLoading && !state.mainEvidenceError && !nativeQuestion(state) && !mainBusy(state) && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading && !input.sending && !input.stopping && !input.receipts?.length && !input.error && !input.nextLocation && !input.directoryOverride && !input.executionTarget && !input.localEnvironmentOverride && !input.remoteEnvironmentOverride && !input.workspaceTarget && !input.directoryBusy && !input.directoryError && voice.phase === "off");
+    return Boolean(state.binding && state.conversationId && state.conversationsLoaded && item && state.binding.conversationId === state.conversationId && state.binding.mainId === item.mainId && !item.fork && placeholderConversation(item) && state.messagesComplete && !state.messagesLoading && !state.error && state.messages.length === 0 && state.works.length === 0 && state.sources.length === 0 && state.preparations.length === 0 && !state.activeTurn && !state.health?.queuedInputs && !state.health?.failedInputs && !state.directoryBusy && !input?.lastAccepted && !state.mainEvidence && !state.mainEvidenceLoading && !state.mainEvidenceError && !nativeQuestion(state) && !mainBusy(state) && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading && !input.sending && !input.stopping && !input.receipts?.length && !input.error && !input.nextLocation && !input.directoryOverride && !input.executionTarget && !input.localEnvironmentOverride && !input.remoteEnvironmentOverride && !input.workspaceTarget && !input.directoryBusy && !input.directoryError && voice.phase === "off");
   };
-  const findCreatedConversation = async (state, knownIds) => {
+  const findCreatedConversation = async (state, conversationId) => {
     let after;
     const cursors = /* @__PURE__ */ new Set();
     while (true) {
       const page = await productCall("main-conversations", { instanceId: state.binding.instanceId, ...after ? { after } : {} });
-      if (state.conversationScope && page.scope && page.scope !== state.conversationScope) return null;
-      const created = page.items?.find((item) => typeof item.conversationId === "string" && typeof item.mainId === "string" && !knownIds.has(item.conversationId));
+      if (state.conversationScope && page.scope !== state.conversationScope) return null;
+      const created = page.items?.find((item) => item.conversationId === conversationId && item.mainId);
       if (created) return created;
       if (!page.cursor || cursors.has(page.cursor)) return null;
       cursors.add(page.cursor);
@@ -56218,43 +56171,48 @@ function applyProduct(ctx) {
     const navigation = navigationId;
     view.set((state2) => ({ ...state2, conversationCreating: true }));
     let state = initial2;
-    if (!state.conversationsLoaded || state.conversationId && (!state.mainInput || state.messagesLoading)) {
+    if (!state.conversationsLoaded || state.error || state.conversationId && (!state.mainInput || state.messagesLoading)) {
       await refresh();
-      if (stopped2 || epoch !== conversationEpoch) return;
+      if (stopped2 || epoch !== conversationEpoch || navigation !== navigationId) return;
       state = view.getSnapshot();
-      if (!state.conversationsLoaded) {
-        if (state.error) throw new Error(state.error);
-        return;
+      if (state.error) throw new Error(state.error);
+      if (!state.conversationsLoaded || state.conversationId && (!state.mainInput || state.messagesLoading)) {
+        throw new Error(t("Refresh the conversation list and try again."));
       }
-      if (state.conversationId && (!state.mainInput || state.messagesLoading)) return;
     }
     if (stopped2 || epoch !== conversationEpoch || !state.binding || state.connection?.connected) return;
-    if (reusableConversation(state)) {
+    if (state.conversationId && state.binding.conversationId !== state.conversationId) {
+      throw new Error(t("Refresh the conversation list and try again."));
+    }
+    if (!creationAttempt && reusableConversation(state)) {
       selectConversation(state.conversationId);
       return state.conversationId;
     }
-    const knownIds = new Set(state.conversations.map((item) => item.conversationId));
+    const commandId = creationAttempt ??= crypto.randomUUID();
+    const conversationId = "new:" + commandId;
     let created;
     try {
-      const response = await productCall("main-conversation-create", { instanceId: state.binding.instanceId });
+      const response = await productCall("main-conversation-create", { instanceId: state.binding.instanceId, commandId });
       const candidate = response?.conversation ?? response;
-      if (candidate?.conversationId && candidate?.mainId && !knownIds.has(candidate.conversationId)) created = candidate;
+      if (candidate?.conversationId === conversationId && candidate.mainId) created = candidate;
       else throw new Error(t("Refresh the conversation list and try again."));
     } catch (error) {
+      if (stopped2 || epoch !== conversationEpoch || clearRevokedRead(error)) return;
       try {
-        created = await findCreatedConversation(state, knownIds);
+        created = await findCreatedConversation(state, conversationId);
       } catch {
         created = null;
       }
       if (!created) throw error;
     }
     const current = view.getSnapshot();
-    if (stopped2 || current.binding?.instanceId !== state.binding.instanceId || current.conversationScope !== state.conversationScope) return;
+    if (stopped2 || epoch !== conversationEpoch || current.binding?.instanceId !== state.binding.instanceId || current.conversationScope !== state.conversationScope) return;
+    creationAttempt = void 0;
     view.set((latest) => ({
       ...latest,
       conversations: [created, ...latest.conversations.filter((item) => item.mainId !== created.mainId)]
     }));
-    if (epoch === conversationEpoch && navigation === navigationId) selectConversation(created.conversationId);
+    if (navigation === navigationId) await selectConversation(created.conversationId);
     return created.conversationId;
   };
   const createConversation = async () => {
@@ -56433,6 +56391,7 @@ function applyProduct(ctx) {
         return;
       }
       leaveSettingsFor(() => {
+        selectNativeView("chat");
         navigate({ ...noObservationState(), route: "main" });
         void refresh();
       });
@@ -56617,11 +56576,36 @@ function applyProduct(ctx) {
     useShell() {
       useModelSlots();
       const state = useView();
+      const native = (0, import_react122.useSyncExternalStore)(nativeViews.subscribe, nativeViews.getSnapshot);
+      const item = state.conversations.find((row2) => row2.conversationId === state.conversationId);
+      const access = conversationAccess(state);
+      const writable = canFork(state);
+      const conversation = access && item && state.binding.conversationId === item.conversationId && state.binding.mainId === item.mainId ? {
+        key: [access.instanceId, access.scope, item.mainId, state.binding.mainSessionId, state.connectionGeneration, writable],
+        item,
+        access,
+        title: conversationTitle(item),
+        onRename: writable ? renameConversation : null,
+        onFork: writable ? forkConversation : null
+      } : null;
+      const views2 = conversation && !usesProductHistory(state) && native && native.sessionId === state.binding.mainSessionId ? {
+        entries: native.entries,
+        onOpen(id) {
+          selectNativeView(id);
+          if (state.route !== "main") navigate({ ...noObservationState(), route: "main" });
+        },
+        onPinnedChange(id, pinned) {
+          native.setPinned(id, pinned);
+          if (!native.selectView) nativeViews.set({ ...native, entries: native.entries.map((tab) => tab.id === id ? { ...tab, pinned } : tab) });
+        }
+      } : null;
       useMainInput(state.mainInput ?? idleMainInput);
       const lastReply = state.messages.findLast((message) => message.role === "main");
       const question = state.works.find((work) => work.control?.attention?.status === "waiting");
       const roleActive = Boolean(state.roleTarget) || state.route === "observe" && Boolean(roleCardIdForObservation(state.selectedObservation));
       return {
+        conversation,
+        views: views2,
         inSettings: state.settingsOpen,
         runtimeHealth: state.route === "health",
         healthLabel: healthIndicator(state.runtime, state.health),
@@ -56636,7 +56620,7 @@ function applyProduct(ctx) {
         markState: mainMarkState(state),
         preview: lastReply?.text,
         unread: lastReply?.id === state.readReplyId ? void 0 : lastReply?.id,
-        conversationUnread: state.conversations.some((item) => item.placement?.unread),
+        conversationUnread: state.conversations.some((item2) => item2.placement?.unread),
         pending: question?.control?.attention?.id,
         notificationScope: state.binding?.instanceId,
         notificationIdentity: state.binding && JSON.stringify([
@@ -56690,8 +56674,15 @@ function applyProduct(ctx) {
   if (!nativeSession) conversationSteps.push(() => register("main.conversation", ProductSurface));
   else {
     conversationSteps.push(() => installMainCells(ctx), () => register("conversation.header.leading", NativeHeader));
-    conversationSteps.push(() => register("conversation.session.header.lineage", MainTitle, {
-      select: (owner2) => !owner2.openTitle && owner2.lineageSessionId === view.getSnapshot().binding?.mainSessionId ? true : null
+    conversationSteps.push(() => ctx.slots.inject("conversation.session.header.actions", () => {
+      const header = ctx.slots.entriesOfSlot?.("conversation.session.header")[0];
+      if (!header?.store || !header.inject) return;
+      return ctx.slots.register({
+        name: "conversation.session.header.actions",
+        id: "superagent-views",
+        store: header.store,
+        inject: header.inject
+      }, SessionViews);
     }));
     conversationSteps.push(() => register("conversation.session.panel.environment.row", () => null, { id: "project", order: 0 }));
     conversationSteps.push(
@@ -56824,7 +56815,7 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-settings{margin-left:2px}
 .bt-main-history{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px}
 .bt-main-messages{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-.bt-main-blank{display:flex;justify-content:center;min-height:188px;margin:8px 0 20px;opacity:1;translate:0 0;transition:opacity var(--bt-duration-enter) var(--bt-ease-out),translate var(--bt-duration-enter) var(--bt-ease-out),max-height var(--bt-duration-enter) var(--bt-ease-out),min-height var(--bt-duration-enter) var(--bt-ease-out),margin var(--bt-duration-enter) var(--bt-ease-out);overflow:hidden}
+.bt-main-blank{pointer-events:none;display:flex;max-height:188px;justify-content:center;min-height:188px;margin:8px 0 20px;opacity:1;translate:0 0;transition:opacity var(--bt-duration-enter) var(--bt-ease-out),translate var(--bt-duration-enter) var(--bt-ease-out),max-height var(--bt-duration-enter) var(--bt-ease-out),min-height var(--bt-duration-enter) var(--bt-ease-out),margin var(--bt-duration-enter) var(--bt-ease-out);overflow:hidden}
 .bt-main-blank[data-visible=false]{min-height:0;max-height:0;margin-block:0;opacity:0;translate:0 12px;pointer-events:none}
 .bt-main-blank-scene{position:relative;width:min(100%,360px);height:188px;isolation:isolate}
 .bt-main-blank-glow{position:absolute;left:50%;top:48px;width:136px;height:88px;translate:-50% 0;border-radius:50%;background:var(--bt-accent-soft);opacity:.72;filter:blur(20px)}
@@ -56835,8 +56826,14 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-blank-bubble-a{left:calc(50% - 100px);top:54px;width:7px;height:7px}.bt-main-blank-bubble-b{left:calc(50% + 82px);top:76px;width:11px;height:11px}.bt-main-blank-bubble-c{left:calc(50% + 108px);top:44px;width:5px;height:5px}
 .bt-main-blank[data-variant="1"] .bt-main-blank-mark{top:30px;rotate:-3deg}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-a{left:calc(50% - 116px);top:72px}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-c{opacity:0}
 .bt-main-blank[data-variant="2"] .bt-main-blank-mark{top:20px;rotate:3deg}.bt-main-blank[data-variant="2"] .bt-main-blank-bubble-b{left:calc(50% + 98px);top:52px}.bt-main-blank[data-variant="2"] .bt-main-blank-wave-front{translate:12px 0}
-@keyframes bt-main-blank-float{0%,100%{translate:-50% 0}50%{translate:-50% -5px}}@keyframes bt-main-blank-wave{0%,100%{translate:0 0}50%{translate:-8px 2px}}@keyframes bt-main-blank-bubble{0%,100%{translate:0 0;opacity:.35}50%{translate:4px -10px;opacity:.82}}
-@media(prefers-reduced-motion:no-preference){body:not([data-bt-motion=quiet]) .bt-main-blank[data-visible=true] .bt-main-blank-mark{animation:bt-main-blank-float 4.8s ease-in-out infinite}body:not([data-bt-motion=quiet]) .bt-main-blank[data-visible=true] .bt-main-blank-wave{animation:bt-main-blank-wave 5.6s ease-in-out infinite}body:not([data-bt-motion=quiet]) .bt-main-blank[data-visible=true] .bt-main-blank-bubble{animation:bt-main-blank-bubble 3.8s ease-in-out infinite}.bt-main-blank[data-variant="1"] .bt-main-blank-wave{animation-delay:-1.8s}.bt-main-blank[data-variant="2"] .bt-main-blank-bubble{animation-delay:-1.1s}}
+@keyframes bt-main-blank-float{0%,100%{translate:-50% 0}50%{translate:calc(-50% + var(--bt-whale-drift)) -7px}}@keyframes bt-main-blank-wave{0%,100%{translate:0 0}50%{translate:-8px 2px}}@keyframes bt-main-blank-bubble{0%,100%{translate:0 0;opacity:.35}50%{translate:4px -10px;opacity:.82}}
+@media(prefers-reduced-motion:no-preference){
+  .bt-main-blank[data-visible=true] .bt-main-blank-mark{animation:bt-main-blank-float 4.8s ease-in-out infinite}
+  .bt-main-blank[data-visible=true] .bt-main-blank-wave{animation:bt-main-blank-wave 5.6s ease-in-out infinite}
+  .bt-main-blank[data-visible=true] .bt-main-blank-bubble{animation:bt-main-blank-bubble 3.8s ease-in-out infinite}
+  .bt-main-blank[data-variant="1"] .bt-main-blank-wave{animation-delay:-1.8s}
+  .bt-main-blank[data-variant="2"] .bt-main-blank-bubble{animation-delay:-1.1s}
+}
 .bt-main-blank[data-paused] :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation-play-state:paused}
 @media(prefers-reduced-motion:reduce){.bt-main-blank{transition:none}.bt-main-blank[data-visible=false]{translate:none}.bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}}
 body[data-bt-motion=quiet] .bt-main-blank{transition:none}body[data-bt-motion=quiet] .bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}

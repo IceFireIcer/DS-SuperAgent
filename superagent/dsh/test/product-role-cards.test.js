@@ -216,6 +216,7 @@ test('an old work-members response cannot reinsert roles after switching convers
     'main-conversations': () => ({ items: [{ conversationId: 'main', title: 'First' }, { conversationId: 'other', title: 'Second' }] }),
     'work-members': ({ conversationId }) => conversationId === 'main' ? late.promise : members([navigationRow(1)], [], 'other'),
   } })
+  await click(findButton('Conversations'))
   await click(findButton('Second'))
   const current = roleCard(document, 'worker', 'worker:ticket-1')
   assert.ok(current)
@@ -346,6 +347,7 @@ test('changing Main discards the old activity, cursor, members and pending tool 
     },
     'observe-read': readObservation,
   } })
+  await click(findButton('Conversations'))
   await click(findButton('Second Main'))
   await settle(act)
   assert.ok(roleCard(document, 'worker'))

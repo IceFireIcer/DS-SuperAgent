@@ -74,9 +74,9 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer
     h('div', { className: 'bt-sidebar-tools' },
       WorkDirectory ? h(WorkDirectory, { wide }) : null,
       actions.createConversation && canCreateConversation !== false ? h('button', {
-        type: 'button', className: 'bt-sidebar-action', title: t('New conversation'), 'aria-label': t('New conversation'),
+        type: 'button', className: 'bt-sidebar-action bt-sidebar-new', title: t('New conversation'), 'aria-label': t('New conversation'),
         'aria-busy': creating || conversationCreating || undefined, disabled: creating || conversationCreating, onClick: create,
-      }, h(PlusIcon)) : null,
+      }, h(PlusIcon), wide ? h('span', null, t('New conversation')) : null) : null,
       connectLabel && actions.openConnection ? h(HostConnectionMenu, {
         wide, modalOpen, canCreateConversation, instanceId: notificationScope,
         leaveDrawer, openConnection: actions.openConnection,
@@ -134,7 +134,8 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
     const state = useShell()
     const current = state.collaboration ? 'collaboration' : state.runtimeHealth ? 'health' : state.work ? 'work'
       : state.observing || state.activity ? 'activity' : 'main'
-    return h(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen, actions, ...props })
+    return h(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen, actions,
+      conversation: state.conversation, views: state.views, ...props })
   }
   const Overlays = ({ renderSlot }) => {
     const { connectLabel, modalOpen, settingsAvailable } = useShell()

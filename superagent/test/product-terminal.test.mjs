@@ -139,6 +139,7 @@ test('the sidebar can create and close a local shell on an idle new Main before 
   shells = []
   assert.match((await call('shells')).error.message, /shell.*retry/iu)
   assert.equal(native.agents.get(agentId), undefined)
+  shells = [{ path: 'default' }]
   await rmdir(workspaceRoot)
   assert.match((await call('environment')).error.message, /directory.*retry/iu)
   await mkdir(workspaceRoot)

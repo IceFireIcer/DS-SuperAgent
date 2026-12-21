@@ -16,7 +16,7 @@ test('the empty Main uses one animated whale scene and pauses it while composing
   const blank = () => ui.document.querySelector('.bt-main-blank')
   assert.ok(blank())
   assert.equal(ui.document.querySelectorAll('.bt-main-blank').length, 1)
-  assert.equal(blank().getAttribute('role'), 'img')
+  assert.equal(blank().getAttribute('aria-hidden'), 'true')
   assert.equal(blank().querySelector('.bt-main-blank-waves').getAttribute('viewBox'), '0 0 360 120')
   assert.equal(blank().dataset.paused, undefined)
   await ui.fill(ui.document.getElementById('main-message'), 'Draft')

@@ -142,9 +142,12 @@ export const SIDEBAR_CSS = `
 .bt-side.bt-product-side{height:100%;width:100%;box-sizing:border-box;min-width:0;padding:0 var(--dsh-sidebar-inline-padding,8px);gap:4px}
 .bt-sidebar-tools{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding-block:4px}
 .bt-sidebar-directory{position:relative;min-width:0;flex:1}
+.bt-product-side:not(.bt-rail) .bt-sidebar-tools{flex-wrap:wrap}
+.bt-product-side:not(.bt-rail) .bt-sidebar-new{order:1;flex-basis:100%;justify-content:flex-start;color:var(--bt-accent-text);background:var(--bt-accent-soft,var(--bt-active))}
+.bt-product-side:not(.bt-rail) .bt-sidebar-new:hover{background:var(--bt-hover)}
 .bt-sidebar-tools .bt-host-connection{flex:0 1 auto;margin-inline-end:auto;justify-content:flex-start}
 .bt-host-connection span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-sidebar-directory+.bt-host-connection span{display:none}
+.bt-sidebar-directory~.bt-host-connection span{display:none}
 .bt-product-side.bt-rail .bt-host-connection{margin-inline-end:0}
 .bt-menu.bt-host-menu{z-index:1000;min-width:0;overflow:auto;overscroll-behavior:contain}
 @media (min-width:360px){.bt-menu.bt-host-menu[data-rail]{margin-inline-start:44px}}

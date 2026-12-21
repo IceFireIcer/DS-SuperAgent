@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const item = { id: 'work-one', ticketId: 'ticket-one', goal: 'Read the report', state: 'running', detail: 'running', createdAt: 2 }
 const page = (document, id) => document.querySelector(`.bt-pages [data-page="${id}"]`)
@@ -19,10 +20,7 @@ for (const native of [true, false]) {
     assert.equal(document.querySelectorAll('.bt-work-group').length, 1)
     const filter = document.querySelector('.bt-work-filter')
     assert.equal(document.activeElement, filter)
-    await act(async () => {
-      filter.value = 'delivered'
-      filter.dispatchEvent(new window.Event('change', { bubbles: true }))
-    })
+    await chooseMenu(filter, 'delivered')
     assert.equal(document.querySelector('.bt-work-group'), null)
     await click(findButton('Clear filter'))
     await click(findButton('Add note'))

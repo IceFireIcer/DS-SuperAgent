@@ -2121,9 +2121,15 @@ export class Engine {
     return result
   }
 
-  async createMainConversation(request: { instanceId: string }) {
+  async createMainConversation(request: { instanceId: string; commandId?: string }) {
     this.checkNavigation(request?.instanceId)
-    return this.withMainRegistry(() => this.createMain())
+    const { commandId } = request
+    if (commandId !== undefined && (typeof commandId !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(commandId))) {
+      throw new CoreError('INVALID_INPUT', 'A Main creation command needs a new UUID.')
+    }
+    // A lost acknowledgement can be matched to exactly one list entry, even with concurrent windows.
+    return this.withMainRegistry(() => this.createMain(commandId ? `new:${commandId}` : randomUUID()))
   }
 
   async forkMainConversation(request: ForkConversation, clientId?: string) {
@@ -2150,9 +2156,10 @@ export class Engine {
     }))
   }
 
-  private async createMain() {
+  private async createMain(conversationId: string) {
     if (!this.sessions) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'Native Sessions are unavailable in this Host.')
-    const conversationId = randomUUID()
+    const existing = await this.storage.transaction(this.instanceId, tx => tx.get('main-conversation', conversationId))
+    if (existing) throw new CoreError('IDENTITY_CONFLICT', 'Refresh the conversation list to recover the created Main.')
     const main = this.mainFor({ instanceId: this.instanceId, conversationId })
     await main.prepareNativeSession()
     const binding = await main.open({ instanceId: this.instanceId, conversationId })
