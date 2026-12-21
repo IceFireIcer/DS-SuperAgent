@@ -4,6 +4,7 @@ import { WidgetCard, WidgetView, ViewUi } from 'deep-view/react'
 import { choiceValue, inputDefault, isFormula, resolve, viewInputs, viewScope } from 'deep-view/core'
 import { CheckIcon } from './icons.js'
 import { t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 
 const viewT = (key, params) => (key === 'Send' ? t('Send to Main') : t(key, params))
 const VIEW_UI = { t: viewT, Markdown: MarkdownText }
@@ -11,7 +12,7 @@ const Card = props => h(ViewUi.Provider, { value: VIEW_UI }, h(WidgetCard, props
 
 export function ProductWorkView({ title, view, answer, onSubmit, busy = false }) {
   return h('div', { className: 'bt-main-work-view' },
-    h(Card, { title, view, ...(onSubmit ? { onSubmit, busy } : { settled: true, answer }) }))
+    h(Card, { title, view, ...(onSubmit ? { onSubmit, busy } : { settled: true, answer, busy: true }) }))
 }
 
 // The stock widget owns transient input state. Keep answer controls in the versioned
@@ -35,9 +36,8 @@ export function WorkAnswerFields({ view, draft, change, submit, busy }) {
       if (type === 'toggle') return h('label', { key, className: 'bt-question-check' },
         h('input', { type: 'checkbox', checked: value, disabled: busy, onChange: event => update(event.target.checked) }), label)
       if (type === 'choice') return h('label', { key, className: 'bt-question-field' }, label,
-        h('select', { className: 'bt-select', disabled: busy, value: node.options.findIndex(option => choiceValue(option) === value),
-          onChange: event => update(choiceValue(node.options[event.target.selectedIndex])) },
-        node.options.map((option, index) => h('option', { key: index, value: index }, option.label))))
+        h(MenuSelect, { className: 'bt-select', label, disabled: busy, value,
+          onChange: update, options: node.options.map(option => ({ value: choiceValue(option), label: option.label })) }))
       return h('label', { key, className: 'bt-question-field' }, `${label} ${type === 'slider' ? value : ''} ${node.unit ?? ''}`.trim(),
         h('input', { className: 'bt-input', type: type === 'slider' ? 'range' : 'number', disabled: busy,
           min: node.min, max: node.max, step: node.step ?? 'any', value,

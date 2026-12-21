@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { DESKTOP_ONLY_BUNDLES, HIDDEN_BUNDLES, ON_DEMAND_BUNDLES, OPTIONAL_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
 import { mainModelTrigger, openChoiceMenu, openSettingsPart } from './packed-settings.mjs'
@@ -324,7 +326,11 @@ export async function checkProductUi(ctx) {
   const channel = process.env.PLAYWRIGHT_CHANNEL
   const browser = await chromium.launch(channel ? { channel } : {})
   try {
-    const page = await browser.newPage()
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    const evidenceDirectory = process.env.SUPERAGENT_UI_EVIDENCE_DIR
+    if (evidenceDirectory) await mkdir(evidenceDirectory, { recursive: true })
+    const captureEvidence = file => evidenceDirectory
+      ? page.screenshot({ path: join(evidenceDirectory, file), animations: 'disabled' }) : Promise.resolve()
     const errors = []
     const requests = []
     page.on('pageerror', error => errors.push(error.message))
@@ -337,11 +343,60 @@ export async function checkProductUi(ctx) {
     await page.goto(url).catch(() => { throw new Error('Could not load the isolated DSH profile in Chromium.') })
     const main = page.locator('.bt-native-main-input')
     const transcript = page.locator('[data-chat-flow]').first()
+    if (evidenceDirectory) {
+      await page.locator('.bt-workbench-nav').waitFor()
+      await page.locator('.bt-pages [data-page="main"]').click()
+    }
     await main.locator('.bt-main-composer textarea').waitFor({ timeout: 12000 }).catch(async () => {
       const diagnostic = JSON.stringify({ errors, requests: [...new Set(requests)],
         screen: (await page.locator('body').innerText()).slice(0, 800) }).replace(/([?&]token=)[^\s"]+/gu, '$1[redacted]')
       throw new Error(`Product Main did not mount in Chromium. ${diagnostic}`)
     })
+    if (evidenceDirectory) {
+      const pageButtons = page.locator('.bt-pages button[data-page]')
+      const pagePosition = () => page.locator('.bt-pages').evaluate(nav =>
+        [...nav.querySelectorAll('button[data-page="collaboration"],button[data-page="work"],.bt-workbench-more')]
+          .map(button => {
+            const rect = button.getBoundingClientRect()
+            return [rect.x, rect.y, rect.width, rect.height]
+          }))
+      for (const width of [1000, 1120, 1440]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.locator('.bt-workbench-nav').waitFor()
+        assert.deepEqual(await pageButtons.evaluateAll(buttons => buttons.map(button => button.dataset.page)),
+          ['main', 'collaboration', 'work'])
+        assert.equal(await page.locator('.bt-workbench-nav .bt-pages [aria-haspopup="menu"]').count(), 1)
+        if (width === 1440) await captureEvidence('ux01-main-1440.png')
+        await page.locator('.bt-pages [data-page="collaboration"]').click()
+        await page.locator('.bt-pages [data-page="collaboration"][aria-current="page"]').waitFor()
+        const collaborationPosition = await pagePosition()
+        if (width === 1440) await captureEvidence('ux01-collaboration-1440.png')
+        await page.locator('.bt-pages [data-page="work"]').click()
+        await page.locator('.bt-pages [data-page="work"][aria-current="page"]').waitFor()
+        assert.deepEqual(await pagePosition(), collaborationPosition)
+        if (width === 1440) await captureEvidence('ux01-work-1440.png')
+        const mainLink = page.locator('.bt-pages [data-page="main"]')
+        if (await mainLink.isVisible()) await mainLink.click()
+        else await page.locator('.bt-sidebar-roles [data-role-card="main"]').click()
+      }
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.getByRole('button', { name: /^(New conversation|新建对话)$/u }).click()
+      await page.locator('.bt-main-blank[data-visible="true"]').waitFor()
+      assert.equal(await page.locator('.bt-main-blank').count(), 1)
+      await captureEvidence('ux04-main-empty-1440.png')
+      await main.locator('.bt-main-composer textarea').fill('Hello from the browser check.')
+      await main.locator('.bt-main-composer textarea').press('Enter')
+      await page.locator('.bt-main-blank[data-visible="false"]').waitFor()
+      await captureEvidence('ux04-main-first-message-1440.png')
+      const stop = main.locator('[data-action="stop-main"]')
+      await stop.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+      if (await stop.isVisible()) {
+        await stop.click()
+        await stop.waitFor({ state: 'hidden' })
+      }
+      console.log('Main navigation and blank-state evidence passed in Chromium.')
+      return
+    }
     await transcript.locator('.bt-native-turn-cards .bt-main-work').first().waitFor()
     await transcript.locator('[data-chat-flow-kind="tool-call"]').first().waitFor()
     const opened = await ctx.superagentProduct.dispatch('open')

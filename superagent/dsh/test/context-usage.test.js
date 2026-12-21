@@ -6,6 +6,7 @@ import { act, createElement as h } from 'react'
 import { ContextUsage, CONTEXT_USAGE_CSS } from '../src/client/context-usage.js'
 import { contextUsageZh, contextUsageZhTW } from '../src/client/context-usage-i18n.js'
 import { DICTIONARY, installLocale } from '../src/client/i18n.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const address = { instanceId: 'fixture', conversationId: 'work' }
 const actual = tokens => ({ kind: 'actual', tokens })
@@ -56,10 +57,7 @@ function mount(context) {
     node.focus()
     node.dispatchEvent(new window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }))
   })
-  const choose = (node, value) => act(async () => {
-    node.value = value
-    node.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const choose = (node, value) => chooseMenu(node, value)
   return { document, find, button, render, click, key, choose }
 }
 
@@ -114,13 +112,13 @@ test('trend values follow generation and request order, with selectable categori
   assert.match(rows[1].textContent, /small.*4,000 tokens.*≈40 · Estimated/u)
   assert.match(rows[2].textContent, /Current generation 1.*wide.*10,000 tokens.*≈2,400 · Estimated/u)
   assert.equal(rows[2].querySelector('.bt-usage-track>span').style.width, '100%')
-  await choose(find('.bt-usage-trend select'), 'output')
+  await choose(find('.bt-usage-trend [aria-haspopup="menu"]'), 'output')
   assert.match(rows[1].textContent, /60 · Actual/u)
   assert.equal(rows[2].querySelector('.bt-usage-track>span'), null)
   await click(rows[1].querySelector('button'))
-  assert.equal(find('[aria-label="Select turn"]').value, previous.id)
+  assert.equal(find('.bt-context-controls [aria-haspopup="menu"]').dataset.value, previous.id)
   assert.equal(find('#evidence').textContent, 'previous main')
-  await choose(find('[aria-label="Select turn"]'), latest.id)
+  await choose(find('.bt-context-controls [aria-haspopup="menu"]'), latest.id)
   assert.equal(find('#evidence').textContent, 'latest main')
 })
 
@@ -142,7 +140,7 @@ test('an exact Worker link loads adjacent pages only by request and preserves it
   await click(button('Compare turns'))
   assert.deepEqual(calls, [{ method: 'observe-context', payload: { ...scope, limit: 20 } },
     { method: 'observe-context', payload: { ...scope, limit: 20, after: 'older' } }])
-  assert.equal(find('select').value, previous.id)
+  assert.equal(find('.bt-context-controls [aria-haspopup="menu"]').dataset.value, previous.id)
   assert.match(find('.bt-usage-composition').textContent, /#1–12/u)
   await click(button('Previous turn'))
   assert.equal(find('#evidence').textContent, 'legacy worker')

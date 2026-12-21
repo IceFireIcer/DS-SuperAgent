@@ -4,6 +4,7 @@ import { ChatsIcon, CheckIcon, ChevronRightIcon, ClockIcon, GaugeIcon, InfoIcon 
 import { dateLocale, t } from './i18n.js'
 import { activityAccessError, ReturnSummary, RETURN_SUMMARY_CSS } from './return-summary.js'
 import { roleName } from './roles.js'
+import { MenuSelect } from './menu-select.js'
 
 export const COLLABORATION_OVERVIEW_CSS = overviewStyles + RETURN_SUMMARY_CSS
 
@@ -230,10 +231,10 @@ function Overview({ binding, call, position, onOpen, onRevoked, initialScope, in
     h('div', { className: 'bt-collab-head' },
       h('h1', null, t('Collaboration overview')),
       summary && h(Totals, { counts: summary.counts }),
-      h('select', { ref: selector, className: 'bt-select', value: scope, 'aria-label': t('Collaboration scope'),
-        disabled: Boolean(failure?.revoked), onChange: event => void load(event.target.value) },
-      Object.entries(scopes).map(([key, label]) => h('option', { key, value: key,
-        disabled: key === 'project' && summary?.hasProject === false }, t(label)))),
+      h(MenuSelect, { ref: selector, className: 'bt-select', value: scope, label: t('Collaboration scope'),
+        disabled: Boolean(failure?.revoked), onChange: value => void load(value),
+        options: Object.entries(scopes).map(([key, label]) => ({ value: key, label: t(label),
+          disabled: key === 'project' && summary?.hasProject === false })) }),
       h('button', { type: 'button', className: 'bt-soft', 'aria-disabled': loading, disabled: Boolean(failure?.revoked),
         onClick: () => { if (!loading) void load(scope) } }, t('Refresh'))),
     !activity && h('div', { role: 'status', className: 'bt-collab-notice' }, loading ? t('Loading…') : updates ? t('New changes available') : null),

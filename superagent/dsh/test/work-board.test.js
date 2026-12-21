@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { act, createElement as h, useContext } from 'react'
 import { BoardPosition, createBoardPosition, WorkBoard } from '../src/client/work-board.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const context = call => ({ instanceId: 'personal', conversationId: 'here', call, publish() {} })
 const work = (id, state = 'running', status = 'running') => ({ id, state, status, ticketId: `ticket-${id}`,
@@ -33,11 +34,7 @@ async function mount(t, position, props = {}) {
   await act(async () => root.render(h(WorkBoard, { position, ...props })))
   const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label)
   const click = label => act(async () => button(label).click())
-  const change = (label, value) => act(async () => {
-    const field = document.querySelector(`select[aria-label="${label}"]`)
-    field.value = value
-    field.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const change = (label, value) => chooseMenu(document.querySelector(`[aria-label^="${label}:"]`), value)
   return { window, document, click, change, scrolled }
 }
 
@@ -64,10 +61,10 @@ test('the same authorized page, selection and originating conversation are share
   assert.deepEqual(visible(), ['A', 'B', 'C', 'D', 'E'])
   assert.equal(scrolled.at(-1).dataset.openWork, 'E')
   assert.equal(scrolled.at(-1).textContent, 'other')
-  assert.equal(document.querySelector('.bt-board-scope').value, 'all')
-  assert.equal(document.querySelector('.bt-work-sort').value, 'oldest')
+  assert.equal(document.querySelector('.bt-board-scope').dataset.value, 'all')
+  assert.equal(document.querySelector('.bt-work-sort').dataset.value, 'oldest')
   assert.equal(document.querySelector('.bt-work-search').value, 'Verify')
-  assert.equal(document.querySelector('[aria-label="Project"]').value, 'desktop')
+  assert.equal(document.querySelector('[aria-label^="Project:"]').dataset.value, 'desktop')
   const waiting = document.querySelector('[data-work-group=waiting]')
   assert.ok(waiting.textContent.includes(rows[2].evidence))
   assert.match(waiting.textContent, /Direction v3.*Execution device.*Check the blocker/su)

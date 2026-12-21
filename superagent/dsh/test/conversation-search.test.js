@@ -5,6 +5,7 @@ import { act, createElement as h, Fragment } from 'react'
 import { ConversationNav } from '../src/client/conversation-nav.js'
 import { ConversationSearch, createConversationSearch } from '../src/client/conversation-search.js'
 import { createSource } from '../src/client/sources.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const access = { instanceId: 'personal', scope: 'viewer', remote: true }
 const organization = { revision: 6, view: 'flat', groups: [{ id: 'docs', name: 'Docs' }, { id: 'ungrouped', name: '' }] }
@@ -61,11 +62,14 @@ async function mount(context, respond) {
   const key = (node, name, extra) => act(async () => {
     node.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...extra }))
   })
-  const edit = (name, value) => act(async () => {
+  const edit = async (name, value) => {
     const node = find(`[name="${name}"]`)
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value)
-    node.dispatchEvent(new window.Event(node.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
-  })
+    if (node.matches('[aria-haspopup="menu"]')) return chooseMenu(node, value)
+    return act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value)
+      node.dispatchEvent(new window.Event(node.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+    })
+  }
   await render()
   const trigger = find('[data-nav-key="search"]')
   await click(trigger)
@@ -101,8 +105,8 @@ test('keyboard search from the conversation bar restores filters, page, selected
   assert.equal(ui.document.activeElement, ui.find('[data-main-message-id]'))
   await ui.back()
   assert.equal(ui.input().value, 'Decision')
-  assert.equal(ui.find('[name=groupId]').value, 'docs')
-  assert.equal(ui.find('[name=field]').value, 'message')
+  assert.equal(ui.find('[name=groupId]').dataset.value, 'docs')
+  assert.equal(ui.find('[name=field]').dataset.value, 'message')
   assert.equal(ui.find('[name=to]').value, '2026-05-01')
   assert.equal(ui.find('.bt-search-results').scrollTop, 173)
   assert.equal(ui.document.activeElement, ui.find('[data-search-hit][aria-current=true]'))

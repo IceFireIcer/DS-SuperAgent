@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CheckIcon, ClockIcon } from './icons.js'
 import { dateLocale, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 
 const periods = { since: 'Since last visit', today: 'Today', '24h': 'Last 24 hours', all: 'All changes' }
 const labels = {
@@ -183,9 +184,9 @@ export function ReturnSummary({ summary, call, onOpen, onRevoked, list, loading,
         onClick: () => showChanges(false) }, t('Open items')),
       h('button', { type: 'button', className: 'bt-soft', 'aria-pressed': changes, 'aria-controls': `${id}-changes`,
         onClick: () => showChanges(true) }, h(ClockIcon), t('Changes'), unread && h('span', { className: 'bt-return-unread' }, t('Unread'))),
-      h('select', { ref: period, className: 'bt-select', 'aria-label': t('Change period'), hidden: !changes,
-        disabled: !page, value: filter, onChange: event => void load(event.target.value, page.snapshot) },
-      Object.entries(periods).map(([key, label]) => h('option', { key, value: key }, t(label)))),
+      h(MenuSelect, { ref: period, className: 'bt-select', label: t('Change period'), hidden: !changes,
+        disabled: !page, value: filter, onChange: value => void load(value, page.snapshot),
+        options: Object.entries(periods).map(([key, label]) => ({ value: key, label: t(label) })) }),
       h('div', { role: 'status' }, page && h('time', { dateTime: new Date(page.syncedAt).toISOString() },
         t('Last synced {time}', { time: formatTime(page.syncedAt) })), status && h('span', null, status))),
     h('div', { id: `${id}-pending`, className: 'bt-collab-list', ref: list, hidden: changes, 'aria-busy': loading }, children),

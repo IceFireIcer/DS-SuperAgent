@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useState } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, FolderIcon, SearchIcon, SlidersIcon } from './icons.js'
 import { t } from './i18n.js'
 import { roleName } from './roles.js'
+import { MenuSelect } from './menu-select.js'
 
 export const boardGroups = [
   ['unassigned', 'Awaiting assignment'], ['running', 'In progress'], ['waiting', 'Waiting'],
@@ -35,14 +36,18 @@ export function sourceName(value) {
 function filterSelect(label, name, criteria, position, entries, empty, className, ref, disabled) {
   const values = criteria[name] && !entries.some(([id]) => id === criteria[name])
     ? [...entries, [criteria[name], t('Unavailable')]] : entries
-  const select = h('select', { className: `bt-select ${className ?? ''}`, 'aria-label': t(label), value: criteria[name], ref, disabled,
-    onChange(event) {
-      const value = event.currentTarget.value
+  const options = [
+    ...(empty ? [{ value: '', label: t(empty) }] : []),
+    ...values.map(([id, text]) => ({ value: id, label: text?.trim() || id || t('Unavailable'),
+      disabled: id === criteria[name] && !entries.some(([entry]) => entry === id) })),
+  ]
+  const select = h(MenuSelect, { className: ['bt-select', className].filter(Boolean).join(' '), 'aria-label': t(label),
+    label: t(label), value: criteria[name] ?? '', ref, disabled, options,
+    onChange(value) {
       if (name === 'scope') position.change({ scope: value, projectId: '', originConversationId: '', source: '', deviceId: '' })
       else position.change({ [name]: value })
-    } }, empty ? h('option', { value: '' }, t(empty)) : null,
-  values.map(([id, text]) => h('option', { value: id, key: id }, text?.trim() || id || t('Unavailable'))))
-  return h('div', { className: 'bt-board-select', 'data-field': name }, select, h(ChevronDownIcon))
+    } })
+  return h('div', { className: 'bt-board-select', 'data-field': name }, select)
 }
 
 function Search({ position, query, disabled }) {

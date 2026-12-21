@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { dateLocale, t } from './i18n.js'
 import { roleName } from './roles.js'
+import { MenuSelect } from './menu-select.js'
 export { SOURCE_CENTER_CSS } from './source-center-styles.js'
 
 const types = { created: 'Created', edited: 'Edited', deleted: 'Withdrawn' }
@@ -162,9 +163,10 @@ function EventDetail({ event, sources, choose, back, onOpenWork, onOpenMain }) {
   })
   return h('section', { className: 'bt-source-detail', 'aria-label': t('Source event details') },
     h('div', { className: 'bt-source-line' }, h('button', { type: 'button', className: 'bt-soft', onClick: back }, t('Back to events')),
-      h('label', null, t('Event version'), h('select', { value: event.eventId, onChange: input => choose(input.target.value) },
-        versions.map(version => h('option', { key: version.eventId, value: version.eventId },
-          t('Version {version}', { version: version.version.value }), ' · ', t(types[version.type]), version.current ? ` · ${t('Current')}` : ''))))),
+      h('label', null, t('Event version'), h(MenuSelect, { className: 'bt-select', label: t('Event version'), value: event.eventId,
+        onChange: choose, options: versions.map(version => ({ value: version.eventId,
+          label: [t('Version {version}', { version: version.version.value }), t(types[version.type]),
+            version.current && t('Current')].filter(Boolean).join(' · ') })) }))),
     h('h2', { ref: heading, tabIndex: -1 }, t(types[event.type]), ' · ', t('Version {version}', { version: event.version.value })),
     h(Fields, { rows: [['Source', sourceName(sources.find(source => source.id === event.sourceInstanceId))],
       ['Version state', t(!event.verified ? 'Unverified version' : event.projection === 'deleted' ? 'Object withdrawn'
@@ -293,9 +295,9 @@ function SourceCenterPage({ binding, call, eventId, ticketId, refreshKey, onOpen
   const selected = page?.selected?.eventId === selection ? page.selected : null
   return h('section', { className: `bt-source-center${selected ? ' has-selection' : ''}`, 'aria-label': t('Source events') },
     h('header', { className: 'bt-source-toolbar' }, onBack ? h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, t('Back')) : null,
-      h('h1', null, t('Source events')), h('label', null, t('Source'), h('select', { value: source, disabled: owner.current.revoked,
-        onChange: input => { setSource(input.target.value); setHistory([]); setSelection(''); setPage(null) } },
-      h('option', { value: '' }, t('All connected sources')), page?.sources.map(item => h('option', { key: item.id, value: item.id }, sourceName(item))))),
+      h('h1', null, t('Source events')), h('label', null, t('Source'), h(MenuSelect, { className: 'bt-select', label: t('Source'), value: source,
+        disabled: owner.current.revoked, onChange: value => { setSource(value); setHistory([]); setSelection(''); setPage(null) },
+        options: [{ value: '', label: t('All connected sources') }, ...(page?.sources ?? []).map(item => ({ value: item.id, label: sourceName(item) }))] })),
       h('button', { type: 'button', className: 'bt-soft', disabled: loading || owner.current.revoked,
         onClick: () => setRevision(value => value + 1) }, t('Refresh'))),
     error ? h('div', { role: 'alert' }, h('p', null, error), !owner.current.revoked ? h('button', { type: 'button',

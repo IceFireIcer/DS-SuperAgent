@@ -120,8 +120,11 @@ export class MainTerminals {
     if (!connection) throw denied()
     const session = this.sessions.get(id)
     if (session && session.peer !== peer) throw denied()
-    const root = await this.check(id, peer, connection).catch(async error => {
-      if (session) await this.revoke(id)
+    const root = await this.check(id, peer, connection).catch(error => {
+      // An HTTP call may already hold this Session's queue while the Gateway rechecks its peer.
+      if (session) void this.serial(id, async () => {
+        if (this.sessions.get(id) === session) await this.release(id)
+      }).catch(() => {})
       throw error
     })
     if (terminal === undefined) return peer.signal
@@ -218,10 +221,10 @@ export class MainTerminals {
   }
 
   register() {
-    this.routes = this.context.inject(['connection', 'connection.authentication', 'typertGateway', 'terminalController'], scope => {
+    this.routes = this.context.inject(['connection', 'connection.authentication', 'typertGateway', 'superagentNativeTerminals'], scope => {
       const connection = scope.get('connection')!
       const gateway = scope.get('typertGateway')!
-      const terminals = scope.get('terminalController')!
+      const terminals = scope.get('superagentNativeTerminals') as TerminalController
       for (const method of methods) {
         const endpoint = 'terminal/' + method
         scope.effect(() => connection.fetch.register({ path: '/api/' + endpoint, methods: ['POST'], requestBody: 'buffered',

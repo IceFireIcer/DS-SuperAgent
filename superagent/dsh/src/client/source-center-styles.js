@@ -4,7 +4,7 @@ export const SOURCE_CENTER_CSS = `
 .bt-source-toolbar{margin-bottom:20px;align-items:end}
 .bt-source-toolbar h1{font-size:20px;line-height:1.4;margin:0 auto 0 0}
 .bt-source-center label{min-width:0;max-width:100%;display:grid;gap:6px;font-size:13px}
-.bt-source-center select{min-width:0;max-width:min(100%,320px);min-height:36px;padding:6px 10px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-card);color:inherit;font:inherit}
+.bt-source-center .bt-choice-trigger{min-width:0;max-width:min(100%,320px);min-height:36px;padding:6px 10px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-card);color:inherit;font:inherit}
 .bt-source-columns{display:grid;grid-template-columns:minmax(230px,.5fr) minmax(0,1fr);align-items:start;gap:24px}
 .bt-source-center:not(.has-selection) .bt-source-columns{grid-template-columns:minmax(0,1fr)}
 .bt-source-list{min-width:0}.bt-source-list>ol{list-style:none;margin:12px 0;padding:0;display:grid;gap:8px}
@@ -22,7 +22,7 @@ export const SOURCE_CENTER_CSS = `
 .bt-source-target strong{font-size:12px}.bt-source-receipts{display:grid;gap:12px;padding-inline-start:18px;font-size:13px}
 .bt-source-receipts>li>time{display:block;color:var(--bt-ink-2);margin:4px 0}
 .bt-source-technical{font-size:12px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;margin-top:12px}.bt-source-technical summary{cursor:pointer;padding:4px 0}
-.bt-source-center button:focus-visible,.bt-source-center select:focus-visible,.bt-source-center summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:3px}
+.bt-source-center button:focus-visible,.bt-source-center summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:3px}
 .bt-source-list li>button:hover{background:var(--bt-hover)}
 .bt-source-list li>button>strong{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .bt-source-list li>button[aria-pressed=true] strong,.bt-source-target strong{color:var(--bt-ink-cyan)}

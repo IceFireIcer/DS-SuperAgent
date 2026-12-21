@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { ResultReviewWithPreview, RESULT_PREVIEW_CSS } from '../src/client/result-preview.js'
 import { completePreview, MAX_VIEW_BYTES, previewSelection, previewTable } from '../src/client/result-preview-content.js'
 import { resultPreviewZh, resultPreviewZhTW } from '../src/client/result-preview-i18n.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const work = { instanceId: 'product', workBriefId: 'brief', workItemId: 'item', ticketId: 'ticket' }
 const origin = { ...work, mainId: 'owner', conversationId: 'main', criterionId: 'condition' }
@@ -72,11 +73,7 @@ async function mount(context, selection, respond, { defaultReview = false, ...op
     assert.ok(node, 'Missing ' + target)
     node.click()
   })
-  const select = (index, value) => act(async () => {
-    const node = document.querySelectorAll('dialog select')[index]
-    node.value = String(value)
-    node.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const select = (index, value) => chooseMenu(document.querySelectorAll('dialog [aria-haspopup="menu"]')[index], value)
   const dispatch = name => act(async () => { window.dispatchEvent(new window.Event(name)) })
   const dialog = () => document.querySelector('dialog.bt-result-preview[open]')
   await render()

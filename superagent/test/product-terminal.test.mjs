@@ -24,7 +24,14 @@ test('the sidebar can create and close a local shell on an idle new Main before 
   await mkdir(workspaceRoot)
   await mkdir(join(base, 'core'))
   let calls = 0
-  const native = await nativeContext(join(base, 'sessions'), function* () { calls++; yield* textResponse('Main reply') })
+  const native = await nativeContext(join(base, 'sessions'), async function* (request) {
+    calls++
+    if (lastUserText(request) === 'Hold') {
+      if (!request.signal.aborted) await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }))
+      return
+    }
+    yield* textResponse('Main reply')
+  })
   let host
   t.after(async () => {
     await host?.close()
@@ -38,11 +45,19 @@ test('the sidebar can create and close a local shell on an idle new Main before 
     fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } } }
   native.provide('connection', connection)
   native.provide('connection.authentication', {})
-  native.provide('superagentClassicSession', { isDesktopPeer: candidate => candidate === owner, forPeer: () => undefined })
+  let grant
+  native.provide('superagentClassicSession', { isDesktopPeer: candidate => candidate === owner, forPeer: () => grant })
   let shells = [{ path: 'preferred' }, { path: 'default' }]
   const open = new Map()
   const environment = agent => ({ cwd: agent.session.header.cwd })
-  native.provide('terminalController', { list: () => [...open.values()], environment })
+  const retained = new Map()
+  native.provide('superagentNativeTerminals', { list: () => [...open.values()], environment,
+    close: (_agent, id) => open.delete(id),
+    async *retain(sessionId, id, signal) {
+      retained.set(id, { sessionId, signal })
+      yield { type: 'retained' }
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    } })
   native.provide('typertGateway', { async invoke({ method, args }) {
     const agent = native.agents.get(args.agentId)
     if (!agent) throw new Error('Agent lookup failed before terminal creation')
@@ -54,9 +69,15 @@ test('the sidebar can create and close a local shell on an idle new Main before 
     open.set(terminal.id, terminal)
     return terminal
   } })
-  host = await createProductHost(native, { databasePath: join(base, 'core', 'state.sqlite'), workspaceRoot,
+  host = await createProductHost(native, { databasePath: join(base, 'core', 'state.sqlite'), workspaceRoot, instanceId: 'terminals',
     main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   const { instanceId } = await host.dispatch('open')
+  const originalRoute = routes.get('/api/terminal/create')
+  const auxiliary = await createProductHost(native, { instanceId: 'auxiliary', workspaceRoot,
+    databasePath: join(base, 'core', 'auxiliary.sqlite'), main: { provider: 'mock', model: 'main' },
+    router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  await auxiliary.close()
+  assert.ok(originalRoute && originalRoute === routes.get('/api/terminal/create'))
   const { binding } = await host.dispatch('main-conversation-create', { instanceId })
   const agentId = binding.mainSessionId
   const call = async (method, options = {}) => {
@@ -84,17 +105,56 @@ test('the sidebar can create and close a local shell on an idle new Main before 
   assert.equal(first.value.cwd, workspaceRoot)
   const agent = native.agents.get(agentId)
   assert.ok(agent)
-  assert.equal((await create('second', 'missing')).value.shell, 'default')
+  assert.equal(calls, 0)
+  const address = { instanceId, conversationId: binding.conversationId }
+  const send = text => host.dispatch('send', { ...address, text, commandId: text })
+  const [second, firstReply] = await Promise.all([create('second', 'missing'), send('First')])
+  assert.equal(second.value.shell, 'default')
+  assert.equal(firstReply.status, 'completed')
+  assert.equal((await send('Next')).status, 'completed')
+  const receipt = await host.dispatch('send', { ...address, commandId: 'hold', text: 'Hold', waitFor: 'accepted' })
+  await until(() => calls === 3)
+  await host.dispatch('stop-main', { ...address, commandId: 'stop', messageId: receipt.messageId })
+  await until(async () => (await host.dispatch('history', { ...address, commandId: 'hold' })).receipt.status === 'stopped')
+  const manager = native.get('superagentMainTerminals')
+  for (const id of ['first', 'second']) {
+    const lifetime = await manager.authorizeStream(owner, agentId, id)
+    assert.ok(lifetime === retained.get(id).signal && !lifetime.aborted)
+    await assert.rejects(manager.authorizeStream({ ...owner }, agentId, id), { code: 'SOURCE_NOT_AUTHORIZED' })
+  }
   assert.equal((await call('close', { id: 'first' })).ok, true)
-  assert.equal(native.agents.get(agentId), agent)
+  assert.ok(retained.get('first').signal.aborted)
+  assert.equal(retained.get('second').sessionId, agentId)
+  assert.equal(retained.get('second').signal.aborted, false)
+  assert.ok(native.agents.get(agentId) === agent, 'the second terminal still owns the original Main writer')
   assert.equal((await call('close', { id: 'second' })).ok, true)
   assert.equal(native.agents.get(agentId), undefined)
+  assert.ok((await create('third')).ok)
+  const stream = await manager.authorizeStream(owner, agentId, 'third')
+  grant = { mainIds: new Set(['unrelated-main']) }
+  await assert.rejects(manager.authorizeStream(owner, agentId, 'third'), { code: 'SOURCE_NOT_AUTHORIZED' })
+  await until(() => stream.aborted && !native.agents.get(agentId))
+  assert.equal(open.size, 0)
+  grant = undefined
   shells = []
   assert.match((await call('shells')).error.message, /shell.*retry/iu)
   assert.equal(native.agents.get(agentId), undefined)
   await rmdir(workspaceRoot)
   assert.match((await call('environment')).error.message, /directory.*retry/iu)
-  assert.equal(calls, 0)
+  await mkdir(workspaceRoot)
+  assert.equal(calls, 3)
+  assert.ok((await create('fourth')).ok)
+  const replacedSession = await manager.authorizeStream(owner, agentId, 'fourth')
+  await manager.revoke(agentId)
+  await until(() => replacedSession.aborted && !native.agents.get(agentId))
+  assert.equal(open.size, 0)
+  assert.ok((await create('fifth')).ok)
+  const hostExit = await manager.authorizeStream(owner, agentId, 'fifth')
+  await host.close()
+  host = undefined
+  await until(() => hostExit.aborted && !native.agents.get(agentId))
+  assert.equal(open.size, 0)
+  await assert.rejects(manager.authorizeStream(owner, agentId, 'fifth'), { code: 'SOURCE_NOT_AUTHORIZED' })
 })
 
 test('a selected work directory owns a terminal job and wakes only its original Worker', { timeout: integrationBudget(50_000) }, async t => {

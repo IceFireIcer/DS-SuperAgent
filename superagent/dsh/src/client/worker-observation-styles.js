@@ -1,6 +1,6 @@
 export const WORKER_OBSERVATION_CSS = `
 .bt-worker{min-width:0;overflow-wrap:anywhere;font-size:var(--bt-font-body);line-height:1.55}
-.bt-worker :is(button,select,summary){cursor:pointer;max-width:100%}
+.bt-worker :is(button,summary){cursor:pointer;max-width:100%}
 .bt-worker :focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-worker-top,.bt-worker-actions,.bt-worker-picker,.bt-worker nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bt-worker-top{min-height:56px;padding:8px 20px;box-sizing:border-box;flex:none;border-bottom:1px solid var(--bt-line)}
@@ -18,7 +18,7 @@ export const WORKER_OBSERVATION_CSS = `
 .bt-worker-picker{align-items:end;margin:16px 0 12px;gap:12px}
 .bt-worker-picker label{flex:1 1 11em;min-width:0}
 .bt-worker-picker label:first-child{flex-grow:2}
-.bt-worker-picker select{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:36px;margin-top:4px;padding:6px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);font:inherit;text-overflow:ellipsis}
+.bt-worker-picker .bt-choice-trigger{display:flex;box-sizing:border-box;width:100%;min-width:0;min-height:36px;margin-top:4px;padding:6px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);font:inherit;text-overflow:ellipsis}
 .bt-worker nav{border-bottom:1px solid var(--bt-line);gap:0 14px;margin-bottom:16px}
 .bt-worker nav button,.bt-worker-runs button{background:transparent;border:0;color:var(--bt-ink-2);font:inherit;text-align:start;overflow-wrap:anywhere}
 .bt-worker nav button{padding:8px 0;border-bottom:2px solid transparent;min-height:38px}

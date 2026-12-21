@@ -27,9 +27,8 @@ export const inject = ['sessionController']
 
 export function apply(context: Context) {
   context.provide('superagentSessionReader', context.get('sessionController'))
-  context.inject(['terminalController', 'superagentMainTerminals'], scope => {
-    const manager = scope.get('superagentMainTerminals') as MainTerminals
-    manager.createController(scope, scope.get('terminalController') as TerminalController)
+  context.inject(['terminalController'], scope => {
+    scope.provide('superagentNativeTerminals', scope.get('terminalController'))
   })
 }
 
@@ -280,6 +279,10 @@ async function uploadMainPromptAttachments(scope: Context, host: ProductHost, bi
 }
 
 export function exposeMainSession(context: Context, host: ProductHost, desktop = false) {
+  context.inject(['superagentNativeTerminals', 'superagentMainTerminals'], scope => {
+    const manager = scope.get('superagentMainTerminals') as MainTerminals
+    manager.createController(scope, scope.get('superagentNativeTerminals') as TerminalController)
+  })
   return context.inject(desktop ? ['superagentSessionReader', 'connection', 'workspaceRegistry'] : ['superagentSessionReader'], scope => {
     const controller = scope.get('superagentSessionReader') as SessionReads
     const connection = scope.get('connection') as { browserPeer?: object; allowsRemoteAuthorities?: boolean } | undefined

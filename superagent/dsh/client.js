@@ -13563,18 +13563,19 @@ var CONVERSATION_SEARCH_CSS = `
 .bt-conversation-search header,.bt-search-query,.bt-search-notice,.bt-search-result,.bt-search-return{display:flex;align-items:center;gap:8px}
 .bt-conversation-search header{justify-content:space-between}
 .bt-conversation-search :is(h2,h3){margin:0;font:600 16px/1.4 var(--bt-font);overflow-wrap:anywhere}
-:is(.bt-conversation-search,.bt-search-return) button,.bt-search-filters :is(input,select){box-sizing:border-box;min-width:0;min-height:36px;padding:6px 10px;font:500 13px/1.45 var(--bt-font);border-radius:8px;color:var(--bt-ink);background:transparent;border:0;cursor:pointer}
+:is(.bt-conversation-search,.bt-search-return) button,.bt-search-filters :is(input,.bt-choice-trigger){box-sizing:border-box;min-width:0;min-height:36px;padding:6px 10px;font:500 13px/1.45 var(--bt-font);border-radius:8px;color:var(--bt-ink);background:transparent;border:0;cursor:pointer}
 :is(.bt-conversation-search,.bt-search-return) button{display:inline-flex;justify-content:center;align-items:center;gap:6px}
 :is(.bt-conversation-search,.bt-search-return) button:hover:enabled{background:var(--bt-hover)}
 :is(.bt-conversation-search,.bt-search-return) button:disabled{cursor:default;opacity:.55}
-:is(.bt-conversation-search,.bt-search-return) :is(button,select,input,article):focus-visible,.bt-native-message-actions [data-main-message-id]:focus{outline:2px solid var(--bt-focus);outline-offset:-2px}
+:is(.bt-conversation-search,.bt-search-return) :is(button,input,article):focus-visible,.bt-conversation-search .bt-choice-trigger:focus-visible,.bt-native-message-actions [data-main-message-id]:focus{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-search-query{padding:4px 4px 4px 12px;border:1px solid var(--bt-line-2);border-radius:12px;color:var(--bt-ink-2);background:var(--bt-main)}
 .bt-search-query input{flex:1;min-width:0;min-height:36px;background:transparent;border:0;color:var(--bt-ink);font:inherit}
 .bt-search-query button,.bt-search-query button:hover:enabled{background:var(--bt-accent);color:var(--bt-accent-ink);padding-inline:16px}
 .bt-search-query button:hover:enabled{filter:brightness(.95)}
 .bt-search-filters{display:grid;grid-template-columns:1fr 1.2fr 1fr 1.05fr 1.05fr;gap:10px;margin-top:12px}
 .bt-search-filters label{display:grid;min-width:0;gap:4px;font-size:13px;color:var(--bt-ink-2)}
-.bt-search-filters :is(input,select){width:100%;padding-inline:8px;background:var(--bt-main);border:1px solid var(--bt-line-2);font-weight:400}
+.bt-search-filters :is(input,.bt-choice-trigger){width:100%;padding-inline:8px;background:var(--bt-main);border:1px solid var(--bt-line-2);font-weight:400}
+.bt-search-filters .bt-choice{width:100%}
 .bt-search-count,.bt-search-meta{color:var(--bt-ink-2);font-size:13px;font-variant-numeric:tabular-nums}
 .bt-search-notice{justify-content:space-between;overflow-wrap:anywhere;font-size:13px}
 .bt-search-notice[role=alert]{border-inline-start:2px solid var(--bt-danger);padding-inline-start:10px}
@@ -13590,7 +13591,7 @@ var CONVERSATION_SEARCH_CSS = `
 .bt-search-original p{margin:4px 0;white-space:pre-wrap}
 .bt-search-return{position:fixed;z-index:90;inset-block-start:64px;inset-inline-start:50%;transform:translateX(-50%);padding:4px;gap:0;border-radius:12px}
 @keyframes bt-search-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
-@media (pointer:coarse){:is(.bt-conversation-search,.bt-search-return) :is(button,input,select),.bt-conversation-bar [data-nav-key=search]{min-height:44px}.bt-conversation-search input{font-size:16px}}
+@media (pointer:coarse){:is(.bt-conversation-search,.bt-search-return) :is(button,input),.bt-conversation-search .bt-choice-trigger,.bt-conversation-bar [data-nav-key=search]{min-height:44px}.bt-conversation-search input{font-size:16px}}
 body[data-bt-motion=quiet] .bt-conversation-search[open]{animation:none}
 @media (prefers-reduced-motion:reduce){.bt-conversation-search[open]{animation:none}}
 `;
@@ -15238,11 +15239,14 @@ function SearchForm({ search, state, groups: groups2, input, composing }) {
     "label",
     null,
     label2,
-    (0, import_react20.createElement)(
-      "select",
-      { name: name2, value: filters2[name2], onChange: (event) => search.edit({ [name2]: event.target.value }) },
-      options2.map(([value, text]) => (0, import_react20.createElement)("option", { value, key: value }, text))
-    )
+    (0, import_react20.createElement)(MenuSelect, {
+      name: name2,
+      label: label2,
+      className: "bt-select",
+      value: filters2[name2],
+      onChange: (value) => search.edit({ [name2]: value }),
+      options: options2.map(([value, text]) => ({ value, label: text }))
+    })
   );
   const date = (name2, label2) => (0, import_react20.createElement)("label", null, label2, (0, import_react20.createElement)("input", {
     type: "date",
@@ -20458,7 +20462,7 @@ function ProductWorkView({ title: title2, view, answer, onSubmit, busy = false }
   return (0, import_react30.createElement)(
     "div",
     { className: "bt-main-work-view" },
-    (0, import_react30.createElement)(Card, { title: title2, view, ...onSubmit ? { onSubmit, busy } : { settled: true, answer } })
+    (0, import_react30.createElement)(Card, { title: title2, view, ...onSubmit ? { onSubmit, busy } : { settled: true, answer, busy: true } })
   );
 }
 function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
@@ -20487,16 +20491,14 @@ function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
         "label",
         { key: key2, className: "bt-question-field" },
         label2,
-        (0, import_react30.createElement)(
-          "select",
-          {
-            className: "bt-select",
-            disabled: busy,
-            value: node.options.findIndex((option) => choiceValue(option) === value),
-            onChange: (event) => update(choiceValue(node.options[event.target.selectedIndex]))
-          },
-          node.options.map((option, index) => (0, import_react30.createElement)("option", { key: index, value: index }, option.label))
-        )
+        (0, import_react30.createElement)(MenuSelect, {
+          className: "bt-select",
+          label: label2,
+          disabled: busy,
+          value,
+          onChange: update,
+          options: node.options.map((option) => ({ value: choiceValue(option), label: option.label }))
+        })
       );
       return (0, import_react30.createElement)(
         "label",
@@ -22831,7 +22833,7 @@ var SOURCE_CENTER_CSS = `
 .bt-source-toolbar{margin-bottom:20px;align-items:end}
 .bt-source-toolbar h1{font-size:20px;line-height:1.4;margin:0 auto 0 0}
 .bt-source-center label{min-width:0;max-width:100%;display:grid;gap:6px;font-size:13px}
-.bt-source-center select{min-width:0;max-width:min(100%,320px);min-height:36px;padding:6px 10px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-card);color:inherit;font:inherit}
+.bt-source-center .bt-choice-trigger{min-width:0;max-width:min(100%,320px);min-height:36px;padding:6px 10px;border:1px solid var(--bt-line);border-radius:6px;background:var(--bt-card);color:inherit;font:inherit}
 .bt-source-columns{display:grid;grid-template-columns:minmax(230px,.5fr) minmax(0,1fr);align-items:start;gap:24px}
 .bt-source-center:not(.has-selection) .bt-source-columns{grid-template-columns:minmax(0,1fr)}
 .bt-source-list{min-width:0}.bt-source-list>ol{list-style:none;margin:12px 0;padding:0;display:grid;gap:8px}
@@ -22849,7 +22851,7 @@ var SOURCE_CENTER_CSS = `
 .bt-source-target strong{font-size:12px}.bt-source-receipts{display:grid;gap:12px;padding-inline-start:18px;font-size:13px}
 .bt-source-receipts>li>time{display:block;color:var(--bt-ink-2);margin:4px 0}
 .bt-source-technical{font-size:12px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums;margin-top:12px}.bt-source-technical summary{cursor:pointer;padding:4px 0}
-.bt-source-center button:focus-visible,.bt-source-center select:focus-visible,.bt-source-center summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:3px}
+.bt-source-center button:focus-visible,.bt-source-center summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:3px}
 .bt-source-list li>button:hover{background:var(--bt-hover)}
 .bt-source-list li>button>strong{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .bt-source-list li>button[aria-pressed=true] strong,.bt-source-target strong{color:var(--bt-ink-cyan)}
@@ -23117,18 +23119,20 @@ function EventDetail({ event, sources, choose, back, onOpenWork, onOpenMain }) {
       "div",
       { className: "bt-source-line" },
       (0, import_react39.createElement)("button", { type: "button", className: "bt-soft", onClick: back }, t("Back to events")),
-      (0, import_react39.createElement)("label", null, t("Event version"), (0, import_react39.createElement)(
-        "select",
-        { value: event.eventId, onChange: (input) => choose(input.target.value) },
-        versions.map((version2) => (0, import_react39.createElement)(
-          "option",
-          { key: version2.eventId, value: version2.eventId },
-          t("Version {version}", { version: version2.version.value }),
-          " · ",
-          t(types[version2.type]),
-          version2.current ? ` · ${t("Current")}` : ""
-        ))
-      ))
+      (0, import_react39.createElement)("label", null, t("Event version"), (0, import_react39.createElement)(MenuSelect, {
+        className: "bt-select",
+        label: t("Event version"),
+        value: event.eventId,
+        onChange: choose,
+        options: versions.map((version2) => ({
+          value: version2.eventId,
+          label: [
+            t("Version {version}", { version: version2.version.value }),
+            t(types[version2.type]),
+            version2.current && t("Current")
+          ].filter(Boolean).join(" · ")
+        }))
+      }))
     ),
     (0, import_react39.createElement)("h2", { ref: heading, tabIndex: -1 }, t(types[event.type]), " · ", t("Version {version}", { version: event.version.value })),
     (0, import_react39.createElement)(Fields, { rows: [
@@ -23280,21 +23284,19 @@ function SourceCenterPage({ binding: binding2, call: call2, eventId, ticketId, r
       { className: "bt-source-toolbar" },
       onBack ? (0, import_react39.createElement)("button", { type: "button", className: "bt-soft", onClick: onBack }, t("Back")) : null,
       (0, import_react39.createElement)("h1", null, t("Source events")),
-      (0, import_react39.createElement)("label", null, t("Source"), (0, import_react39.createElement)(
-        "select",
-        {
-          value: source2,
-          disabled: owner2.current.revoked,
-          onChange: (input) => {
-            setSource(input.target.value);
-            setHistory([]);
-            setSelection("");
-            setPage(null);
-          }
+      (0, import_react39.createElement)("label", null, t("Source"), (0, import_react39.createElement)(MenuSelect, {
+        className: "bt-select",
+        label: t("Source"),
+        value: source2,
+        disabled: owner2.current.revoked,
+        onChange: (value) => {
+          setSource(value);
+          setHistory([]);
+          setSelection("");
+          setPage(null);
         },
-        (0, import_react39.createElement)("option", { value: "" }, t("All connected sources")),
-        page?.sources.map((item) => (0, import_react39.createElement)("option", { key: item.id, value: item.id }, sourceName(item)))
-      )),
+        options: [{ value: "", label: t("All connected sources") }, ...(page?.sources ?? []).map((item) => ({ value: item.id, label: sourceName(item) }))]
+      })),
       (0, import_react39.createElement)("button", {
         type: "button",
         className: "bt-soft",
@@ -26771,11 +26773,12 @@ function UsageTrend({ items, turn, onSelect }) {
   return (0, import_react46.createElement)(
     "section",
     { className: "bt-usage-trend", "aria-label": t("Usage trend") },
-    (0, import_react46.createElement)("label", null, t("Trend in tokens"), (0, import_react46.createElement)(
-      "select",
-      { value: category, onChange: (event) => setCategory(event.target.value) },
-      Object.entries(labels6).map(([key2, label2]) => (0, import_react46.createElement)("option", { key: key2, value: key2 }, t(label2)))
-    )),
+    (0, import_react46.createElement)("label", null, t("Trend in tokens"), (0, import_react46.createElement)(MenuSelect, {
+      label: t("Trend in tokens"),
+      value: category,
+      onChange: setCategory,
+      options: Object.entries(labels6).map(([key2, label2]) => ({ value: key2, label: t(label2) }))
+    })),
     (0, import_react46.createElement)("ol", null, items.map((item, index) => {
       const value = readings[index];
       const difference = change(item, items[index + 1]);
@@ -27124,7 +27127,7 @@ function TurnBrowser({ page: initial2, role, address: address5, call: call2, sco
     else if (next === page.items.length && page.cursor) void load("earlier");
   }
   function navigate(event) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.target.tagName === "SELECT") return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest?.('[aria-haspopup="menu"], [role="menu"]')) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       select(index + (event.key === "ArrowLeft" ? 1 : -1));
@@ -27142,16 +27145,13 @@ function TurnBrowser({ page: initial2, role, address: address5, call: call2, sco
   const controls = !turn ? null : (0, import_react48.createElement)(
     "div",
     { className: "bt-context-controls", onKeyDown: navigate },
-    exact ? null : (0, import_react48.createElement)(
-      "select",
-      {
-        ref: selector,
-        "aria-label": t("Select turn"),
-        value: turn.id,
-        onChange: (event) => select(event.target.selectedIndex)
-      },
-      page.items.map((item) => (0, import_react48.createElement)("option", { key: item.id, value: item.id }, turnLabel(item)))
-    ),
+    exact ? null : (0, import_react48.createElement)(MenuSelect, {
+      ref: selector,
+      label: t("Select turn"),
+      value: turn.id,
+      onChange: (value) => select(page.items.findIndex((item) => item.id === value)),
+      options: page.items.map((item) => ({ value: item.id, label: turnLabel(item) }))
+    }),
     exact ? null : button6(t("Previous turn"), () => select(index + 1), !previous && !page.cursor),
     exact ? null : button6(t("Next turn"), () => select(index - 1), index === 0),
     canLoad && (exact || !previous && page.cursor) ? button6(searchAfter ? t("Continue finding this turn") : t("Compare turns"), () => load("compare")) : null,
@@ -27206,10 +27206,10 @@ var CONTEXT_USAGE_CSS = CONTEXT_EVIDENCE_CHAIN_CSS + `
 .bt-context-dialog:has(.bt-context-usage){width:min(912px,calc(100vw - 48px));font-variant-numeric:tabular-nums}
 .bt-context-dialog:has(.bt-context-usage)>header{z-index:2}
 .bt-context-usage{min-width:0;overflow-wrap:anywhere}
-.bt-context-usage :is(button,select){scroll-margin-block:72px 12px}
+.bt-context-usage :is(button,.bt-choice-trigger){scroll-margin-block:72px 12px}
 .bt-context-usage button[aria-disabled=true]{cursor:default;opacity:.6}
 .bt-context-usage .bt-context-controls{gap:6px}
-.bt-context-usage .bt-context-controls select{flex-basis:100%}
+.bt-context-usage .bt-context-controls .bt-choice-trigger{flex-basis:100%}
 .bt-context-usage .bt-usage-position{margin:12px 0 0;font-weight:600}
 .bt-usage-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
 .bt-usage-summary .bt-context-fields>div{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
@@ -27222,7 +27222,7 @@ var CONTEXT_USAGE_CSS = CONTEXT_EVIDENCE_CHAIN_CSS + `
 .bt-usage-composition [role=row]:first-child{background:var(--bt-hover);font-weight:600}
 .bt-usage-trend{margin:12px 0;border-block:1px solid var(--bt-line);padding:12px 0}
 .bt-usage-trend label{display:flex;align-items:center;gap:12px;font-weight:600}
-.bt-usage-trend select{font:inherit;color:inherit;background:var(--bt-card);border:1px solid var(--bt-line);border-radius:6px;padding:6px}
+.bt-usage-trend .bt-choice-trigger{font:inherit;color:inherit;background:var(--bt-card);border:1px solid var(--bt-line);border-radius:6px;padding:6px}
 .bt-usage-trend ol{list-style:none;max-height:32vh;overflow:auto;margin:8px 0 0;padding:4px}
 .bt-usage-trend button{display:grid;width:100%;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,.8fr);align-items:center;gap:12px;padding:8px;border:0;border-inline-start:3px solid transparent;border-radius:4px;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
 .bt-usage-trend button:hover,.bt-usage-trend button[aria-pressed=true]{background:var(--bt-hover)}
@@ -29446,13 +29446,13 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
         })
       }))
     ) : null,
-    !project && links.length ? (0, import_react53.createElement)(FieldRow, { label: t("Default project"), control: (0, import_react53.createElement)("select", {
-      className: "bt-select",
-      "aria-label": t("Default project"),
+    !project && links.length ? (0, import_react53.createElement)(FieldRow, { label: t("Default project"), control: (0, import_react53.createElement)(MenuSelect, {
+      label: t("Default project"),
       value: defaultProjectId,
       disabled: busy,
-      onChange: (event) => setDefaultProjectId(event.currentTarget.value)
-    }, (0, import_react53.createElement)("option", { value: "" }, t("None")), choices.filter((choice) => links.includes(choice.id)).map((choice) => (0, import_react53.createElement)("option", { key: choice.id, value: choice.id }, choice.label))) }) : null,
+      onChange: setDefaultProjectId,
+      options: [{ value: "", label: t("None") }, ...choices.filter((choice) => links.includes(choice.id)).map((choice) => ({ value: choice.id, label: choice.label, detail: choice.hint, title: choice.label }))]
+    }) }) : null,
     !links.length ? (0, import_react53.createElement)("p", { className: "bt-ps-description" }, t("No folder")) : null,
     (0, import_react53.createElement)(SourceFields, { options: [...options2.values()], sources, setSources, busy }),
     error ? (0, import_react53.createElement)(
@@ -33004,23 +33004,120 @@ function navigateByKey(event) {
   event.preventDefault();
   buttons[(next + buttons.length) % buttons.length].focus();
 }
-function WorkbenchNav({ actions: actions5, current, title: title2, healthLabel, modalOpen, children }) {
+function actionList(source2, target) {
+  const resolved = typeof source2 === "function" ? source2(target) : source2;
+  const entries = Array.isArray(resolved) ? resolved : resolved?.actions ?? resolved?.items ?? resolved?.entries;
+  return Array.isArray(entries) ? entries : [];
+}
+function actionBinding(action2) {
+  return action2?.sessionId ?? action2?.conversationId ?? action2?.bindingId;
+}
+function isBound(action2, binding2) {
+  const target = actionBinding(action2);
+  return target === void 0 || binding2 === void 0 || String(target) === String(binding2);
+}
+function actionRun(action2) {
+  if (typeof action2 === "function") return action2;
+  return action2?.run ?? action2?.open ?? action2?.onSelect;
+}
+function normalizeAction(action2, id, label2) {
+  if (typeof action2 === "function") return { id, label: label2, run: action2 };
+  if (!action2 || typeof action2 !== "object") return null;
+  return { ...action2, id: action2.id ?? id, label: action2.label ?? label2, run: actionRun(action2) };
+}
+function actionIcon(action2) {
+  if (typeof action2?.icon === "function") return (0, import_react65.createElement)(action2.icon);
+  return action2?.icon ?? null;
+}
+function menuActionButton(action2, run2, options2 = {}) {
+  return (0, import_react65.createElement)(
+    "button",
+    {
+      type: "button",
+      role: "menuitem",
+      key: options2.key ?? action2.id,
+      "data-menu-action": action2.id,
+      "aria-current": action2.active ? "page" : void 0,
+      disabled: action2.disabled,
+      "aria-disabled": action2.disabled || void 0,
+      "data-separator-before": action2.separatorBefore || void 0,
+      onClick: () => run2(action2)
+    },
+    actionIcon(action2),
+    (0, import_react65.createElement)("span", null, action2.label)
+  );
+}
+function menuGroup(id, label2, content) {
+  if (!content.length) return null;
+  return (0, import_react65.createElement)("div", { key: id, className: "bt-pages-menu-group", role: "group", "aria-label": label2 }, content);
+}
+function WorkbenchNav({
+  actions: actions5 = {},
+  current,
+  title: title2,
+  healthLabel,
+  modalOpen,
+  children,
+  sessionId,
+  conversation,
+  views: views2,
+  contextActions,
+  moreActions,
+  moreGroups,
+  outlineAction,
+  toolsAction,
+  moreLabel
+}) {
   const [pinned, setPinned] = (0, import_react65.useState)(readPins);
   const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: 242 });
   const menuFirst = (0, import_react65.useRef)(null);
+  const menuTarget = (0, import_react65.useRef)(null);
+  const binding2 = sessionId ?? conversation?.sessionId ?? conversation?.conversationId ?? actions5.sessionId ?? actions5.conversationId;
+  const targetKey = [binding2 ?? "", current ?? ""].join(":");
+  const currentTitle = title2 ?? conversation?.title;
   const glide = useGlide(current, { selector: "[aria-current=page]" });
   const primary = [
     { id: "main", name: t("Conversation"), icon: ChatsIcon, open: actions5.openMain },
     { id: "collaboration", name: t("Collaboration overview"), icon: PeopleIcon, open: actions5.openCollaboration },
     { id: "work", name: t("Work"), icon: FolderIcon, open: actions5.openWork }
-  ].filter((page) => page.open);
+  ];
   const extra = [
     { id: "activity", name: t("Activity"), icon: GaugeIcon, open: actions5.openActivity },
     { id: "health", name: t("Runtime health"), icon: PlugIcon, open: actions5.openHealth }
-  ].filter((page) => page.open);
+  ].filter((page) => typeof page.open === "function");
+  const viewSource = views2 ?? actions5.views;
+  const viewEntries = actionList(viewSource, { sessionId: binding2, current }).filter((view) => isBound(view, binding2));
+  const viewOpen = typeof viewSource?.onOpen === "function" ? viewSource.onOpen : actions5.openView;
+  const viewPin = typeof viewSource?.onPinnedChange === "function" ? viewSource.onPinnedChange : actions5.onViewPinnedChange;
+  const suppliedContext = contextActions ?? conversation?.actions ?? actions5.contextActions ?? actions5.conversationActions;
+  const contextEntries = actionList(suppliedContext, { sessionId: binding2, current }).map((action2, index) => normalizeAction(action2, "context-" + index, t("Action"))).filter((action2) => action2 && isBound(action2, binding2));
+  const suppliedMore = actionList(moreActions, { sessionId: binding2, current }).map((action2, index) => normalizeAction(action2, "more-" + index, t("Action"))).filter((action2) => action2 && isBound(action2, binding2));
+  const independent = [
+    normalizeAction(outlineAction ?? actions5.outlineAction ?? actions5.outline ?? actions5.openOutline, "outline", t("Outline")),
+    normalizeAction(toolsAction ?? actions5.toolsAction ?? actions5.rightTools ?? actions5.openRightTools, "right-tools", t("Right tools"))
+  ].filter((action2) => action2 && isBound(action2, binding2));
+  const customGroups = (moreGroups ?? actions5.moreGroups ?? []).map((group, index) => ({
+    id: group.id ?? "group-" + index,
+    label: group.label ?? t("Actions"),
+    actions: actionList(group.actions ?? group.items, { sessionId: binding2, current }).map((action2, actionIndex) => normalizeAction(action2, (group.id ?? index) + "-" + actionIndex, t("Action"))).filter((action2) => action2 && isBound(action2, binding2))
+  })).filter((group) => group.actions.length);
+  const hasMore = extra.length || viewEntries.length || contextEntries.length || suppliedMore.length || customGroups.length;
+  const activeMenu = menuTarget.current?.key === targetKey;
   (0, import_react65.useEffect)(() => {
-    if (menu.isOpen && menu.shownPlace) menuFirst.current?.focus({ preventScroll: true });
-  }, [menu.isOpen, Boolean(menu.shownPlace)]);
+    if (menu.isOpen && menu.shownPlace) {
+      menuFirst.current = menu.menu.current?.querySelector('[role^="menuitem"]:not(:disabled)') ?? null;
+      menuFirst.current?.focus({ preventScroll: true });
+    }
+  }, [menu.isOpen, Boolean(menu.shownPlace), targetKey]);
+  (0, import_react65.useEffect)(() => {
+    if (menuTarget.current && menuTarget.current.key !== targetKey) {
+      menuTarget.current = null;
+      menu.close();
+    }
+  }, [targetKey]);
+  (0, import_react65.useEffect)(() => {
+    if (!menu.isOpen) menuTarget.current = null;
+  }, [menu.isOpen]);
   const togglePin = (id) => {
     const next = pinned.includes(id) ? pinned.filter((value) => value !== id) : [...pinned, id];
     setPinned(next);
@@ -33029,9 +33126,24 @@ function WorkbenchNav({ actions: actions5, current, title: title2, healthLabel, 
     } catch {
     }
   };
+  const closeMenu = () => {
+    if (menu.isOpen) menu.close();
+  };
+  const openMenu = () => {
+    menuTarget.current = { key: targetKey };
+    menu.open();
+  };
+  const runMenuAction = (action2) => {
+    if (!activeMenu || menuTarget.current?.key !== targetKey || action2.disabled) return;
+    menuTarget.current = null;
+    menu.close();
+    const run2 = actionRun(action2);
+    if (typeof run2 === "function") run2();
+  };
   const pageButton = (page, secondary = false) => {
     const back = page.id === "main" && current !== "main";
     const label2 = back ? t("Back to Main") : page.name;
+    const available = typeof page.open === "function";
     return (0, import_react65.createElement)(
       "button",
       {
@@ -33042,25 +33154,84 @@ function WorkbenchNav({ actions: actions5, current, title: title2, healthLabel, 
         title: label2,
         "aria-current": current === page.id ? "page" : void 0,
         className: secondary ? "bt-page-extra" : void 0,
-        onClick: page.open,
+        disabled: !available,
+        onClick: () => {
+          if (available) {
+            closeMenu();
+            page.open();
+          }
+        },
         "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0
       },
       (0, import_react65.createElement)(page.icon),
       (0, import_react65.createElement)("span", null, back ? "Main" : page.name)
     );
   };
-  const more = extra.length ? (0, import_react65.createElement)("button", {
+  const pageMenu = extra.map((page, index) => {
+    const selected = pinned.includes(page.id);
+    const pinLabel = t(selected ? "Unpin {page}" : "Pin {page}", { page: page.name });
+    return (0, import_react65.createElement)(
+      "div",
+      { key: page.id, role: "none" },
+      menuActionButton(
+        { id: page.id, label: page.name, icon: page.icon, active: page.id === current },
+        runMenuAction,
+        { key: page.id + ":open" }
+      ),
+      (0, import_react65.createElement)("button", {
+        type: "button",
+        role: "menuitemcheckbox",
+        key: page.id + ":pin",
+        "aria-checked": selected,
+        "aria-label": pinLabel,
+        title: pinLabel,
+        onClick: () => togglePin(page.id),
+        ref: index === 0 ? menuFirst : void 0
+      }, (0, import_react65.createElement)(PinIcon))
+    );
+  });
+  const viewMenu = viewEntries.map((view, index) => {
+    const id = view.id ?? "view-" + index;
+    const label2 = view.label ?? id;
+    const open = normalizeAction({ id, label: label2, run: () => viewOpen?.(id), active: view.active }, id, label2);
+    const pinnedView = view.pinned !== false;
+    const pinLabel = t(pinnedView ? "Unpin {page}" : "Pin {page}", { page: label2 });
+    return (0, import_react65.createElement)(
+      "div",
+      { key: id, role: "none" },
+      menuActionButton(open, runMenuAction, { key: id + ":open" }),
+      viewPin ? (0, import_react65.createElement)("button", {
+        type: "button",
+        role: "menuitemcheckbox",
+        key: id + ":pin",
+        "aria-checked": pinnedView,
+        "aria-label": pinLabel,
+        title: pinLabel,
+        onClick: () => viewPin(id, !pinnedView)
+      }, (0, import_react65.createElement)(PinIcon)) : null
+    );
+  });
+  const actionMenu = (entries) => entries.map((action2) => menuActionButton(action2, runMenuAction));
+  const groups2 = [
+    menuGroup("pages", t("Workspace pages"), pageMenu),
+    menuGroup("views", t("Views"), viewMenu),
+    menuGroup("conversation", t("Conversation actions"), actionMenu(contextEntries)),
+    menuGroup("more", t("Actions"), actionMenu(suppliedMore)),
+    ...customGroups.map((group) => menuGroup(group.id, group.label, actionMenu(group.actions)))
+  ].filter(Boolean);
+  const more = hasMore ? (0, import_react65.createElement)("button", {
     type: "button",
+    className: "bt-workbench-more",
     ref: menu.button,
-    "aria-label": t("More pages"),
-    title: t("More pages"),
+    "aria-label": moreLabel ?? t("More pages"),
+    title: moreLabel ?? t("More pages"),
     "aria-haspopup": "menu",
-    "aria-expanded": menu.isOpen,
-    onClick: menu.isOpen ? menu.close : menu.open,
+    "aria-expanded": menu.isOpen && activeMenu,
+    onClick: menu.isOpen ? menu.close : openMenu,
     onKeyDown: (event) => {
       if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
         event.preventDefault();
-        menu.open();
+        openMenu();
       }
     }
   }, (0, import_react65.createElement)(DotsIcon)) : null;
@@ -33068,9 +33239,9 @@ function WorkbenchNav({ actions: actions5, current, title: title2, healthLabel, 
     className: "bt-pages-menu",
     ref: menu.menu,
     role: "menu",
-    "aria-label": t("More pages"),
+    "aria-label": moreLabel ?? t("More pages"),
     style: menu.shownPlace,
-    inert: !menu.isOpen,
+    inert: !menu.isOpen || !activeMenu,
     "data-leaving": menu.leaving || void 0,
     onKeyDown: (event) => {
       if (event.nativeEvent.isComposing) return;
@@ -33080,32 +33251,19 @@ function WorkbenchNav({ actions: actions5, current, title: title2, healthLabel, 
         menu.close();
       } else focusMenuItem(event, menu.menu.current);
     }
-  }, extra.map((page, index) => {
-    const selected = pinned.includes(page.id);
-    const pinLabel = t(selected ? "Unpin {page}" : "Pin {page}", { page: page.name });
-    return (0, import_react65.createElement)(
-      "div",
-      { key: page.id, role: "none" },
-      (0, import_react65.createElement)("button", {
-        type: "button",
-        ref: index === 0 ? menuFirst : void 0,
-        role: "menuitem",
-        "aria-current": page.id === current ? "page" : void 0,
-        onClick: () => {
-          menu.close();
-          page.open();
-        }
-      }, (0, import_react65.createElement)(page.icon), page.name),
-      (0, import_react65.createElement)("button", {
-        type: "button",
-        role: "menuitemcheckbox",
-        "aria-checked": selected,
-        "aria-label": pinLabel,
-        title: pinLabel,
-        onClick: () => togglePin(page.id)
-      }, (0, import_react65.createElement)(PinIcon))
-    );
-  })), document.body) : null;
+  }, activeMenu ? groups2 : null), document.body) : null;
+  const tools = [
+    independent.map((action2) => (0, import_react65.createElement)("button", {
+      type: "button",
+      key: action2.id,
+      className: "bt-workbench-tool",
+      "aria-label": action2.label,
+      title: action2.label,
+      onClick: actionRun(action2)
+    }, actionIcon(action2), (0, import_react65.createElement)("span", null, action2.label))),
+    current !== "health" && healthLabel && actions5.openHealth ? (0, import_react65.createElement)(HealthButton, { key: "health", label: healthLabel, open: actions5.openHealth }) : null,
+    children
+  ];
   return (0, import_react65.createElement)(
     "div",
     { className: "bt-workbench-nav", "data-window-drag": "" },
@@ -33115,11 +33273,10 @@ function WorkbenchNav({ actions: actions5, current, title: title2, healthLabel, 
       (0, import_react65.createElement)("span", { ref: glide.thumb, className: "bt-page-thumb", "aria-hidden": true }),
       primary.map((page) => pageButton(page)),
       extra.filter((page) => current === page.id || pinned.includes(page.id)).map((page) => pageButton(page, true)),
+      currentTitle ? (0, import_react65.createElement)("strong", { className: "bt-page-title", title: currentTitle, "aria-label": currentTitle }, currentTitle) : null,
+      (0, import_react65.createElement)("span", { className: "bt-workbench-tools" }, tools),
       more
     ),
-    title2 ? (0, import_react65.createElement)("strong", { className: "bt-page-title", title: title2 }, title2) : null,
-    current !== "health" && healthLabel && actions5.openHealth ? (0, import_react65.createElement)(HealthButton, { label: healthLabel, open: actions5.openHealth }) : null,
-    children,
     popup
   );
 }
@@ -33130,7 +33287,7 @@ var WORKBENCH_CSS = `
 .bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-surface-raised)}
 .bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-pages,.bt-pages-menu>div{display:flex;align-items:center;gap:4px;min-width:0}
-.bt-pages{isolation:isolate;position:relative}
+.bt-pages{isolation:isolate;position:relative;flex:1;width:100%}
 .bt-page-thumb{position:absolute;inset:0 auto 0 0;z-index:-1;pointer-events:none;background:var(--bt-active);border-radius:var(--bt-radius-input)}
 .bt-page-thumb[data-hidden]{display:none}
 .bt-pages button,.bt-pages-menu button{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;min-height:35px;min-width:34px;max-width:100%;padding:6px 11px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-spring)}
@@ -33141,9 +33298,18 @@ var WORKBENCH_CSS = `
 .bt-pages button[aria-current],.bt-pages-menu :is([aria-checked=true],[aria-current]){background:var(--bt-active);color:var(--bt-accent-text);font-weight:600}
 .bt-pages[data-glide] button[aria-current]{background:transparent}
 .bt-pages button:focus-visible,.bt-pages-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
-.bt-page-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.bt-page-title{flex:1;min-width:0;margin-inline:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.bt-workbench-tools{display:flex;align-items:center;gap:4px;min-width:0;margin-left:auto}
+.bt-workbench-tool{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-workbench-more{margin-left:4px}
 .bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center;animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
+.bt-pages-menu-group{display:flex;flex-direction:column;gap:2px;min-width:0}
+.bt-pages-menu-group+.bt-pages-menu-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--bt-line)}
+.bt-pages-menu>[role=group]>[role=none]{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-pages-menu [role=menuitem]{flex:1;min-width:0;justify-content:flex-start;gap:10px;overflow-wrap:anywhere;color:var(--bt-ink)}
+.bt-pages-menu [role=menuitem] span{min-width:0;overflow-wrap:anywhere;text-align:start}
+.bt-pages-menu [role=menuitemcheckbox]{min-width:34px;padding-inline:8px}
+.bt-pages-menu [data-separator-before]{margin-top:4px;border-top:1px solid var(--bt-line)}
 .bt-pages-menu[data-leaving]{opacity:0;scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast);pointer-events:none}
 /* The host supplies the drawer opener in shell.leading, above every page. */
 [data-slot="conversation.header"] header:has(.bt-pages){align-items:center;min-height:54px;padding-block:8px;padding-inline:18px;background:var(--bt-surface-raised)}
@@ -33161,7 +33327,7 @@ var WORKBENCH_CSS = `
 body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
 @media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
 @media(max-width:1279px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}
-@media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:2px}.bt-pages button{padding-inline:8px}}
+@media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:2px}.bt-pages button{padding-inline:8px}.bt-workbench-tool{max-width:132px}}
 `;
 
 // src/client/shell-palette.js
@@ -33542,19 +33708,16 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
         "aria-controls": `${id}-changes`,
         onClick: () => showChanges(true)
       }, (0, import_react67.createElement)(ClockIcon), t("Changes"), unread && (0, import_react67.createElement)("span", { className: "bt-return-unread" }, t("Unread"))),
-      (0, import_react67.createElement)(
-        "select",
-        {
-          ref: period,
-          className: "bt-select",
-          "aria-label": t("Change period"),
-          hidden: !changes2,
-          disabled: !page,
-          value: filter,
-          onChange: (event) => void load(event.target.value, page.snapshot)
-        },
-        Object.entries(periods).map(([key2, label2]) => (0, import_react67.createElement)("option", { key: key2, value: key2 }, t(label2)))
-      ),
+      (0, import_react67.createElement)(MenuSelect, {
+        ref: period,
+        className: "bt-select",
+        label: t("Change period"),
+        hidden: !changes2,
+        disabled: !page,
+        value: filter,
+        onChange: (value) => void load(value, page.snapshot),
+        options: Object.entries(periods).map(([key2, label2]) => ({ value: key2, label: t(label2) }))
+      }),
       (0, import_react67.createElement)("div", { role: "status" }, page && (0, import_react67.createElement)(
         "time",
         { dateTime: new Date(page.syncedAt).toISOString() },
@@ -34184,13 +34347,20 @@ function rememberShare(share) {
   } catch {
   }
 }
-function SidebarSections({ wide, scope: scope2, positions: positions2, conversations, children }) {
+function SidebarSections({ wide, scope: scope2, positions: positions2, unread, conversations, children }) {
   const rolesId = (0, import_react71.useId)();
+  const conversationsId = (0, import_react71.useId)();
   const roles = (0, import_react71.useRef)(null);
   const chats = (0, import_react71.useRef)(null);
+  const toggle = (0, import_react71.useRef)(null);
   const [share, setShare] = (0, import_react71.useState)(readShare);
+  const [expanded, setExpanded] = (0, import_react71.useState)(() => Boolean(positions2[wide ? "wide" : "rail"]?.drawerOpen));
+  const [focusList, setFocusList] = (0, import_react71.useState)(false);
+  const expandedRef = (0, import_react71.useRef)(expanded);
   const drag = (0, import_react71.useRef)(null);
   const mode = wide ? "wide" : "rail";
+  const hasConversations = wide && Boolean(conversations);
+  expandedRef.current = expanded;
   (0, import_react71.useLayoutEffect)(() => {
     const saved = positions2[mode];
     const roleList = roles.current;
@@ -34198,10 +34368,31 @@ function SidebarSections({ wide, scope: scope2, positions: positions2, conversat
     roleList.scrollTop = saved && saved.scope === scope2 ? saved.roles : 0;
     if (chatList) chatList.scrollTop = saved && saved.scope === scope2 ? saved.chats : 0;
     return () => {
-      positions2[mode] = { scope: scope2, roles: roleList.scrollTop, chats: chatList?.scrollTop ?? 0 };
+      positions2[mode] = { scope: scope2, roles: roleList.scrollTop, chats: chatList?.scrollTop ?? 0, drawerOpen: expandedRef.current };
       drag.current = null;
     };
   }, [positions2, mode, scope2]);
+  (0, import_react71.useLayoutEffect)(() => {
+    if (!focusList || !expanded) return;
+    setFocusList(false);
+    const target = chats.current?.querySelector(".bt-conversation-row:not([disabled])") ?? toggle.current;
+    target?.focus({ preventScroll: true });
+  }, [expanded, focusList]);
+  (0, import_react71.useEffect)(() => {
+    if (!hasConversations) return void 0;
+    const onKeyDown2 = (event) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || !event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "h" || event.keyCode === 229) return;
+      if (document.querySelector('[aria-modal="true"], [role=menu]:not([inert])')) return;
+      if (event.target?.closest?.("[contenteditable=true], input, textarea, [role=menu]:not([inert])")) return;
+      if (event.target?.closest?.("[role=dialog]") && !event.target.closest(".bt-product-side")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(true);
+      setFocusList(true);
+    };
+    document.addEventListener("keydown", onKeyDown2);
+    return () => document.removeEventListener("keydown", onKeyDown2);
+  }, [hasConversations]);
   const change2 = (value) => {
     const next = clamp(value);
     setShare(next);
@@ -34233,13 +34424,18 @@ function SidebarSections({ wide, scope: scope2, positions: positions2, conversat
     else rememberShare(drag.current.next);
     drag.current = null;
   };
+  const toggleDrawer = () => setExpanded((value) => {
+    expandedRef.current = !value;
+    return !value;
+  });
+  const rows3 = hasConversations && expanded ? `minmax(min(40px, 42%), ${share}fr) 12px minmax(min(34px, 36%), ${100 - share}fr)` : hasConversations ? "minmax(0,1fr) auto" : void 0;
   return (0, import_react71.createElement)(
     "div",
     { className: "bt-sidebar-sections", style: conversations ? {
-      gridTemplateRows: `minmax(min(40px, 42%), ${share}fr) 12px minmax(min(34px, 36%), ${100 - share}fr)`
+      gridTemplateRows: rows3
     } : void 0 },
     (0, import_react71.createElement)("div", { ref: roles, id: rolesId, className: "bt-sidebar-roles", "data-layout": mode }, children),
-    conversations ? (0, import_react71.createElement)("div", {
+    hasConversations && expanded ? (0, import_react71.createElement)("div", {
       role: "separator",
       tabIndex: 0,
       className: "bt-sidebar-split",
@@ -34258,7 +34454,30 @@ function SidebarSections({ wide, scope: scope2, positions: positions2, conversat
       onLostPointerCapture: finish,
       onDoubleClick: () => change2(defaultShare)
     }) : null,
-    conversations ? (0, import_react71.createElement)("div", { ref: chats, className: "bt-sidebar-conversations" }, conversations) : null
+    hasConversations ? (0, import_react71.createElement)(
+      "div",
+      { className: "bt-sidebar-conversation-drawer", "data-open": expanded || void 0 },
+      (0, import_react71.createElement)(
+        "button",
+        {
+          ref: toggle,
+          type: "button",
+          className: "bt-sidebar-action bt-sidebar-conversation-toggle",
+          "data-sidebar-conversations-toggle": true,
+          "aria-label": t("Conversations"),
+          "aria-expanded": expanded,
+          "aria-controls": conversationsId,
+          "aria-keyshortcuts": "Control+Shift+H Meta+Shift+H",
+          title: t("Conversations"),
+          onClick: toggleDrawer
+        },
+        (0, import_react71.createElement)(ChatsIcon),
+        (0, import_react71.createElement)("span", { className: "bt-sidebar-conversation-label" }, t("Conversations")),
+        unread ? (0, import_react71.createElement)("span", { className: "bt-sidebar-conversation-unread", role: "img", "aria-label": t("Unread activity") }) : null,
+        (0, import_react71.createElement)(ChevronDownIcon)
+      ),
+      (0, import_react71.createElement)("div", { ref: chats, id: conversationsId, className: "bt-sidebar-conversations", hidden: !expanded }, conversations)
+    ) : null
   );
 }
 var SIDEBAR_CSS = `
@@ -34291,6 +34510,14 @@ var SIDEBAR_CSS = `
 .bt-sidebar-action:disabled{opacity:.5;cursor:progress}
 .bt-sidebar-sections{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);min-height:0;min-width:0;flex:1;align-self:stretch}
 .bt-sidebar-roles,.bt-sidebar-conversations{min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;padding-block:4px;scroll-padding-block:8px;box-sizing:border-box}
+.bt-sidebar-conversation-drawer{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.bt-sidebar-conversation-toggle{width:100%;justify-content:flex-start;text-align:start}
+.bt-sidebar-conversation-toggle .bt-sidebar-conversation-label{min-width:0;margin-inline-end:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-sidebar-conversation-toggle>svg:last-child{rotate:180deg}
+.bt-sidebar-conversation-toggle[aria-expanded=true]>svg:last-child{rotate:0deg}
+.bt-sidebar-conversation-toggle .bt-sidebar-conversation-unread{flex:none;width:7px;height:7px;margin-inline:8px 4px;border-radius:var(--bt-radius-round);background:var(--bt-accent)}
+.bt-sidebar-conversation-toggle .bt-sidebar-conversation-unread[role=img]{font-size:0}
+.bt-sidebar-conversation-drawer[data-open] .bt-sidebar-conversations{flex:1}
 .bt-sidebar-roles{--bt-main-axis:32px;--bt-tree-line:color-mix(in srgb,var(--bt-ink-3) 36%,transparent);position:relative}
 .bt-sidebar-roles .bt-main-role{position:relative}
 .bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards)>.bt-tile::after{content:'';pointer-events:none;position:absolute;inset-inline-start:var(--bt-main-axis);top:calc(50% + 24px);bottom:0;border-inline-start:1px solid var(--bt-tree-line)}
@@ -34544,8 +34771,10 @@ function ShellSidebar({ wide = true, useShell, actions: actions5, openPalette, l
     preview,
     pending,
     unread,
+    conversationUnread,
     notificationScope,
     canCreateConversation,
+    conversationCreating,
     connectLabel,
     modalOpen,
     settingsAvailable
@@ -34553,7 +34782,7 @@ function ShellSidebar({ wide = true, useShell, actions: actions5, openPalette, l
   const [creating, setCreating] = (0, import_react73.useState)(false);
   const mainSelected = !inSettings && !activity && !work && !collaboration && !runtimeHealth && !roleActive;
   const create = async () => {
-    if (creating || canCreateConversation === false) return;
+    if (creating || conversationCreating || canCreateConversation === false) return;
     setCreating(true);
     try {
       await actions5.createConversation();
@@ -34570,6 +34799,15 @@ function ShellSidebar({ wide = true, useShell, actions: actions5, openPalette, l
       "div",
       { className: "bt-sidebar-tools" },
       WorkDirectory ? (0, import_react73.createElement)(WorkDirectory, { wide }) : null,
+      actions5.createConversation && canCreateConversation !== false ? (0, import_react73.createElement)("button", {
+        type: "button",
+        className: "bt-sidebar-action",
+        title: t("New conversation"),
+        "aria-label": t("New conversation"),
+        "aria-busy": creating || conversationCreating || void 0,
+        disabled: creating || conversationCreating,
+        onClick: create
+      }, (0, import_react73.createElement)(PlusIcon)) : null,
       connectLabel && actions5.openConnection ? (0, import_react73.createElement)(HostConnectionMenu, {
         wide,
         modalOpen,
@@ -34585,16 +34823,7 @@ function ShellSidebar({ wide = true, useShell, actions: actions5, openPalette, l
         title: t("Search"),
         "aria-label": t("Search"),
         onClick: openPalette
-      }, (0, import_react73.createElement)(SearchIcon)),
-      actions5.createConversation && canCreateConversation !== false ? (0, import_react73.createElement)("button", {
-        type: "button",
-        className: "bt-sidebar-action",
-        title: t("New conversation"),
-        "aria-label": t("New conversation"),
-        "aria-busy": creating || void 0,
-        disabled: creating,
-        onClick: create
-      }, (0, import_react73.createElement)(PlusIcon)) : null
+      }, (0, import_react73.createElement)(SearchIcon))
     ),
     (0, import_react73.createElement)(
       SidebarSections,
@@ -34602,6 +34831,7 @@ function ShellSidebar({ wide = true, useShell, actions: actions5, openPalette, l
         wide,
         positions: positions2,
         scope: notificationScope,
+        unread: conversationUnread || unread,
         conversations: wide && ConversationNav2 ? (0, import_react73.createElement)(ConversationNav2, { wide }) : null
       },
       (0, import_react73.createElement)(MainRole, {
@@ -40583,33 +40813,33 @@ function ComputerControl({ binding: binding2, call: call2 }) {
           (0, import_react94.createElement)(
             Row,
             { label: t("Running application") },
-            (0, import_react94.createElement)(
-              "select",
-              {
-                className: "bt-bs-input",
-                "aria-label": t("Running application"),
-                value: selection,
-                disabled: busy || !apps.length,
-                onChange: (event) => {
-                  setSelection(event.target.value);
-                  setLevel("view");
-                }
+            (0, import_react94.createElement)(MenuSelect, {
+              className: "bt-bs-input",
+              label: t("Running application"),
+              value: selection,
+              disabled: busy || !apps.length,
+              onChange: (value) => {
+                setSelection(value);
+                setLevel("view");
               },
-              (0, import_react94.createElement)("option", { value: "" }, t("Select an application")),
-              apps.map((app) => (0, import_react94.createElement)("option", { key: app.id, value: app.id }, app.name))
-            ),
+              options: [
+                { value: "", label: t("Select an application") },
+                ...apps.map((app) => ({ value: app.id, label: app.name, detail: app.id, title: app.name }))
+              ]
+            }),
             button6("Refresh applications", () => policy("apps"))
           ),
           (0, import_react94.createElement)(
             Row,
             { label: t("Access level") },
-            (0, import_react94.createElement)("select", {
+            (0, import_react94.createElement)(MenuSelect, {
               className: "bt-bs-input",
-              "aria-label": t("Access level"),
+              label: t("Access level"),
               value: level,
               disabled: busy || !selection,
-              onChange: (event) => setLevel(event.target.value)
-            }, Object.entries(levels5).map(([id, label2]) => (0, import_react94.createElement)("option", { key: id, value: id }, t(label2)))),
+              onChange: setLevel,
+              options: Object.entries(levels5).map(([id, label2]) => ({ value: id, label: t(label2), detail: id }))
+            }),
             button6("Allow application", () => policy("allow", { appId: selection, level }), !selection)
           )
         )
@@ -40641,7 +40871,7 @@ var PRODUCT_COMPUTER_CSS = `
 .bt-computer-grant .bt-ps-row .bt-ps-control {
   display: grid; grid-template-columns: minmax(0, 1fr) 11em; width: 100%; max-width: 100%;
 }
-.bt-computer-grant .bt-ps-control > :is(select, button) { width: 100%; min-width: 0; }
+.bt-computer-grant .bt-ps-control > :is(.bt-choice, button) { width: 100%; min-width: 0; }
 .bt-computer-grant .bt-ps-control > button { white-space: normal; }
 @container (max-width: 348px) {
   .bt-computer-grant .bt-ps-row .bt-ps-control { grid-template-columns: minmax(0, 1fr); }
@@ -41094,22 +41324,19 @@ function Overview({ binding: binding2, call: call2, position, onOpen, onRevoked,
       { className: "bt-collab-head" },
       (0, import_react96.createElement)("h1", null, t("Collaboration overview")),
       summary2 && (0, import_react96.createElement)(Totals, { counts: summary2.counts }),
-      (0, import_react96.createElement)(
-        "select",
-        {
-          ref: selector,
-          className: "bt-select",
-          value: scope2,
-          "aria-label": t("Collaboration scope"),
-          disabled: Boolean(failure?.revoked),
-          onChange: (event) => void load(event.target.value)
-        },
-        Object.entries(scopes2).map(([key2, label2]) => (0, import_react96.createElement)("option", {
-          key: key2,
+      (0, import_react96.createElement)(MenuSelect, {
+        ref: selector,
+        className: "bt-select",
+        value: scope2,
+        label: t("Collaboration scope"),
+        disabled: Boolean(failure?.revoked),
+        onChange: (value) => void load(value),
+        options: Object.entries(scopes2).map(([key2, label2]) => ({
           value: key2,
+          label: t(label2),
           disabled: key2 === "project" && summary2?.hasProject === false
-        }, t(label2)))
-      ),
+        }))
+      }),
       (0, import_react96.createElement)("button", {
         type: "button",
         className: "bt-soft",
@@ -41792,24 +42019,28 @@ function sourceName2(value) {
 }
 function filterSelect(label2, name2, criteria, position, entries, empty3, className, ref, disabled) {
   const values = criteria[name2] && !entries.some(([id]) => id === criteria[name2]) ? [...entries, [criteria[name2], t("Unavailable")]] : entries;
-  const select = (0, import_react99.createElement)(
-    "select",
-    {
-      className: `bt-select ${className ?? ""}`,
-      "aria-label": t(label2),
-      value: criteria[name2],
-      ref,
-      disabled,
-      onChange(event) {
-        const value = event.currentTarget.value;
-        if (name2 === "scope") position.change({ scope: value, projectId: "", originConversationId: "", source: "", deviceId: "" });
-        else position.change({ [name2]: value });
-      }
-    },
-    empty3 ? (0, import_react99.createElement)("option", { value: "" }, t(empty3)) : null,
-    values.map(([id, text]) => (0, import_react99.createElement)("option", { value: id, key: id }, text?.trim() || id || t("Unavailable")))
-  );
-  return (0, import_react99.createElement)("div", { className: "bt-board-select", "data-field": name2 }, select, (0, import_react99.createElement)(ChevronDownIcon));
+  const options2 = [
+    ...empty3 ? [{ value: "", label: t(empty3) }] : [],
+    ...values.map(([id, text]) => ({
+      value: id,
+      label: text?.trim() || id || t("Unavailable"),
+      disabled: id === criteria[name2] && !entries.some(([entry]) => entry === id)
+    }))
+  ];
+  const select = (0, import_react99.createElement)(MenuSelect, {
+    className: ["bt-select", className].filter(Boolean).join(" "),
+    "aria-label": t(label2),
+    label: t(label2),
+    value: criteria[name2] ?? "",
+    ref,
+    disabled,
+    options: options2,
+    onChange(value) {
+      if (name2 === "scope") position.change({ scope: value, projectId: "", originConversationId: "", source: "", deviceId: "" });
+      else position.change({ [name2]: value });
+    }
+  });
+  return (0, import_react99.createElement)("div", { className: "bt-board-select", "data-field": name2 }, select);
 }
 function Search({ position, query, disabled }) {
   const [text, setText] = (0, import_react99.useState)(query);
@@ -43536,13 +43767,12 @@ var WORK_BOARD_CSS = `
 .bt-board-modes button:hover{color:var(--bt-ink);background:var(--bt-board-hover)}
 .bt-board-modes button[aria-pressed=true]{background:var(--bt-board-paper);box-shadow:var(--bt-board-shadow);color:var(--bt-accent-text)}
 .bt-board-select,.bt-board-search{display:flex;align-items:center;position:relative;min-width:0;max-width:100%;color:var(--bt-ink-2)}
-.bt-board-select>svg,.bt-board-search>svg{position:absolute;pointer-events:none;width:16px;height:16px}
-.bt-board-select>svg{inset-inline-end:10px}
+.bt-board-search>svg{position:absolute;pointer-events:none;width:16px;height:16px}
 .bt-board-search>svg{inset-inline-start:12px}
 .bt-board-search{flex:1 1 164px}
 .bt-work-toolbar :is(.bt-work-search,.bt-select){width:100%;height:36px;min-width:0;max-width:100%;background:var(--bt-board-paper);border-color:var(--bt-board-edge);font-size:var(--bt-font-body)}
 .bt-work-toolbar .bt-work-search{padding-inline-start:36px}
-.bt-work-toolbar .bt-select{appearance:none;padding-inline:12px 32px;cursor:pointer;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.bt-work-toolbar .bt-select{padding-inline:12px 32px;cursor:pointer;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .bt-work-toolbar :is(.bt-work-search,.bt-select):hover{border-color:var(--bt-control-edge)}
 .bt-work-toolbar :is(.bt-work-search,.bt-select):focus{border-color:var(--bt-focus)}
 .bt-work-toolbar .bt-board-scope{background:transparent;border-color:transparent;padding-inline-start:8px;color:var(--bt-ink-2);font-weight:500}
@@ -43557,15 +43787,6 @@ var WORK_BOARD_CSS = `
 .bt-board-filters [aria-expanded=true],.bt-board-empty-actions .bt-soft:first-child,.bt-board-footer>.bt-soft{color:var(--bt-accent-text);background:var(--bt-board-tint)}
 .bt-board-filters [aria-expanded=true] svg:last-child{rotate:180deg}
 .bt-board-more{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,164px),1fr));gap:8px;min-width:0}
-@supports (appearance:base-select){
-  .bt-work-toolbar .bt-select,.bt-work-toolbar .bt-select::picker(select){appearance:base-select}
-  .bt-work-toolbar .bt-select{align-items:center}
-  .bt-work-toolbar .bt-select::picker-icon{display:none}
-  .bt-work-toolbar .bt-select::picker(select){box-sizing:border-box;max-width:min(420px,90vw);max-height:min(360px,50vh);overflow:auto;overscroll-behavior:contain;padding:4px;margin-block:4px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-popover);box-shadow:var(--bt-shadow-md,var(--bt-board-shadow));color:var(--bt-ink);background:var(--bt-board-paper);font:400 var(--bt-font-body)/1.45 var(--bt-font)}
-  .bt-work-toolbar option{display:flex;gap:8px;align-items:center;min-height:34px;padding:6px 10px;box-sizing:border-box;border-radius:var(--bt-radius-input);white-space:normal;overflow-wrap:anywhere;cursor:pointer}
-  .bt-work-toolbar option:checked{color:var(--bt-accent-text);background:var(--bt-board-tint);font-weight:500}
-  .bt-work-toolbar option:is(:hover,:focus-visible){background:var(--bt-board-hover);outline-offset:-2px}
-}
 .bt-board-message,.bt-board-footer{color:var(--bt-ink-2);font-size:var(--bt-font-small);margin:0}
 .bt-work-results{flex:1;min-height:0;min-width:0;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scroll-padding:16px;scrollbar-gutter:stable;padding:16px var(--bt-board-gutter) max(24px,env(safe-area-inset-bottom,0px))}
 .bt-work-results>.bt-main-error{display:flex;align-items:center;flex-wrap:wrap;gap:12px;overflow-wrap:anywhere;padding-block:12px}
@@ -45518,16 +45739,14 @@ function PauseReview({ data, detail, view, busy, submit, cancel, initialScope })
   return (0, import_react106.createElement)(
     "div",
     { className: "bt-control-review" },
-    (0, import_react106.createElement)("label", null, t("Pause scope"), (0, import_react106.createElement)("select", {
+    (0, import_react106.createElement)("label", null, t("Pause scope"), (0, import_react106.createElement)(MenuSelect, {
       className: "bt-select",
-      "aria-label": t("Pause scope"),
+      label: t("Pause scope"),
       value: scope2,
       disabled: busy,
-      onChange: (event) => setScope(event.currentTarget.value)
-    }, Object.entries(scopes4).map(([key2, label3]) => {
-      if (key2 === "project" && !project) return null;
-      return (0, import_react106.createElement)("option", { key: key2, value: key2 }, key2 === "project" ? `${t(label3)} · ${project.name}` : t(label3));
-    }))),
+      onChange: setScope,
+      options: Object.entries(scopes4).filter(([key2]) => key2 !== "project" || project).map(([key2, label3]) => ({ value: key2, label: key2 === "project" ? t(label3) + " · " + project.name : t(label3) }))
+    })),
     (0, import_react106.createElement)("p", null, fields8.paused ? t("Pause blocks new work, follow-ups and schedules in this scope. Operations already started may continue. Stop generating ends only the current reply.") : t("Clear only this pause. Other pauses and manual stops stay in effect.")),
     (0, import_react106.createElement)("strong", null, t("Affected work"), " · ", t(
       "{work} work items · {schedules} schedules · {operations} operations in flight",
@@ -45949,10 +46168,10 @@ var WORK_CONTROL_CSS = SUPERVISION_DIAGNOSTICS_CSS + `
 .bt-control-heading,.bt-control-buttons{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-control-heading{justify-content:space-between}.bt-control-buttons:empty{display:none}
 .bt-work-control .bt-soft{min-height:34px;max-width:100%;height:auto;white-space:normal}
-.bt-work-control :is(button,summary,select,ul):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
+.bt-work-control :is(button,summary,ul):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
 .bt-control-status,.bt-control-review,.bt-control-operations{display:grid;gap:6px;min-width:0}
 .bt-control-status:empty{display:none}.bt-control-review{padding:12px;border-radius:10px;background:var(--bt-sidebar);gap:10px}
-.bt-control-review label{display:grid;gap:6px;min-width:0}.bt-control-review select{width:100%;min-height:34px;min-width:0}
+.bt-control-review label{display:grid;gap:6px;min-width:0}.bt-control-review .bt-choice-trigger{width:100%;min-height:34px;min-width:0}
 .bt-work-control ul{margin:0;padding-inline-start:18px;max-height:180px;overflow:auto;overscroll-behavior:contain;font-size:13px}
 .bt-work-control li+li{margin-top:4px}.bt-work-control pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 `;
@@ -46455,18 +46674,17 @@ function MigrationPanel(props) {
       "label",
       null,
       t("Handoff target"),
-      (0, import_react108.createElement)(
-        "select",
-        {
-          className: "bt-select",
-          "aria-label": t("Handoff target"),
-          value: target?.id ?? "",
-          disabled: !!busy,
-          onChange: (event) => setChoice(locationKey2(targets2.find((item) => item.id === event.target.value)) ?? "")
-        },
-        (0, import_react108.createElement)("option", { value: "" }, t("Choose a handoff target")),
-        targets2.map((item) => (0, import_react108.createElement)("option", { key: item.id, value: item.id }, placeName(item)))
-      )
+      (0, import_react108.createElement)(MenuSelect, {
+        className: "bt-select",
+        label: t("Handoff target"),
+        value: target?.id ?? "",
+        disabled: !!busy,
+        onChange: (id) => setChoice(locationKey2(targets2.find((item) => item.id === id)) ?? ""),
+        options: [
+          { value: "", label: t("Choose a handoff target") },
+          ...targets2.map((item) => ({ value: item.id, label: placeName(item) }))
+        ]
+      })
     ) : null,
     selectable && !targets2.length ? (0, import_react108.createElement)("p", null, t("No other Environment is available for handoff.")) : null,
     selectable && selected && !target ? (0, import_react108.createElement)("p", { role: "status" }, t(locationChanged)) : null,
@@ -46528,7 +46746,7 @@ var styles2 = `
 .bt-migration-confirm{padding:10px;border-radius:var(--bt-radius-card);background:var(--bt-sidebar);border:1px solid var(--bt-line)}
 .bt-migration-confirm strong,.bt-migration-confirm p{flex-basis:100%}
 .bt-migration button.bt-soft{justify-self:start;min-height:32px;height:auto;max-width:100%;white-space:normal}
-.bt-migration :is(button,select,summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
+.bt-migration :is(button,summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
 `;
 
 // src/client/result-preview-content.js
@@ -46860,14 +47078,14 @@ var RESULT_PREVIEW_CSS = `
 .bt-preview-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px 20px 20px;container:result-preview / inline-size}
 .bt-preview-body :is(small,summary,label){color:var(--bt-ink-2);font-size:13px}
 .bt-preview-body summary{cursor:pointer;padding-block:4px}
-.bt-result-preview :is(button,select){font:inherit;cursor:pointer;min-height:36px;max-width:100%}
+.bt-result-preview button{font:inherit;cursor:pointer;min-height:36px;max-width:100%}
 .bt-result-preview button.bt-soft{white-space:normal;overflow-wrap:anywhere;color:var(--bt-accent-text)}
 .bt-result-preview :disabled{cursor:default;opacity:.55}
 .bt-result-preview :focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-preview-choices,.bt-preview-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .bt-preview-choices{margin-block:10px 14px}
 .bt-preview-choices label{display:grid;gap:4px;min-width:0}
-.bt-preview-choices select{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);padding:6px 10px;text-overflow:ellipsis}
+.bt-preview-choices .bt-choice-trigger{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);padding:6px 10px;text-overflow:ellipsis}
 .bt-preview-pair>*,.bt-preview-single>*{min-width:0}
 .bt-preview-scope{padding:10px 0;border-block-start:1px solid var(--bt-line);font-size:13px}
 .bt-preview-scope h4{margin-block-end:4px}
@@ -46885,7 +47103,7 @@ var RESULT_PREVIEW_CSS = `
 .bt-preview-diff pre{height:40vh}
 .bt-result-preview[data-full=true] .bt-preview-diff pre{height:65vh}
 @container result-preview (max-width:680px){.bt-preview-choices,.bt-preview-pair{grid-template-columns:minmax(0,1fr)}}
-@media(pointer:coarse){.bt-result-preview :is(button,select){min-height:44px}}
+@media(pointer:coarse){.bt-result-preview button{min-height:44px}}
 `;
 
 // src/client/result-preview.js
@@ -46920,16 +47138,17 @@ function VersionChoice({ side, versions, compare, session, disabled }) {
     "label",
     null,
     t(compare ? "Compare with" : "Selected result"),
-    (0, import_react109.createElement)(
-      "select",
-      { disabled, value: index, onChange: (event) => session.select(versions[Number(event.currentTarget.value)], compare) },
-      compare || index === -1 ? (0, import_react109.createElement)(
-        "option",
-        { value: -1, disabled: !compare },
-        compare ? t("No comparison") : versionLabel(side.selection)
-      ) : null,
-      versions.map((version2, i) => (0, import_react109.createElement)("option", { key: i, value: i }, versionLabel(version2)))
-    )
+    (0, import_react109.createElement)(MenuSelect, {
+      className: "bt-select",
+      label: t(compare ? "Compare with" : "Selected result"),
+      disabled,
+      value: index,
+      onChange: (value) => session.select(versions[Number(value)], compare),
+      options: [
+        ...compare || index === -1 ? [{ value: -1, label: compare ? t("No comparison") : versionLabel(side.selection), disabled: !compare }] : [],
+        ...versions.map((version2, i) => ({ value: i, label: versionLabel(version2) }))
+      ]
+    })
   );
 }
 function Scope({ side, compare, session, busy, hasPrevious }) {
@@ -48391,17 +48610,19 @@ function ProductBrowserImport({ binding: binding2, call: call2, browserBridge, d
     sources.length ? (0, import_react113.createElement)(
       "div",
       { className: "bt-product-resource-row" },
-      (0, import_react113.createElement)(
-        "select",
-        {
-          className: "bt-bs-input",
-          value: sourceId,
-          "aria-label": t("Installed browser profile"),
-          disabled: busy,
-          onChange: (event) => setSourceId(event.target.value)
-        },
-        sources.map((source2) => (0, import_react113.createElement)("option", { key: source2.id, value: source2.id }, source2.label))
-      ),
+      (0, import_react113.createElement)(MenuSelect, {
+        className: "bt-bs-input",
+        label: t("Installed browser profile"),
+        value: sourceId,
+        disabled: busy,
+        onChange: setSourceId,
+        options: sources.map((source2) => ({
+          value: source2.id,
+          label: source2.label || source2.id,
+          detail: source2.id,
+          title: source2.label || source2.id
+        }))
+      }),
       (0, import_react113.createElement)("button", {
         type: "button",
         className: "bt-soft",
@@ -48418,20 +48639,25 @@ function ProductBrowserImport({ binding: binding2, call: call2, browserBridge, d
       (0, import_react113.createElement)("p", null, `${t("Target instance")}: ${instanceId} · ${t("Target role")}: ${t("Local browser")}`),
       (0, import_react113.createElement)("p", null, t("After import, choose which tasks can use this browser. Each task needs separate approval.")),
       pending.preview.sites?.length ? (0, import_react113.createElement)("ul", null, pending.preview.sites.slice(0, 20).map((site) => (0, import_react113.createElement)("li", { key: site.site }, `${site.site} · ${site.cookies} cookies · ${site.httpOnly} HTTP-only`))) : null,
-      (0, import_react113.createElement)(Row, { label: t("Browser Environment") }, (0, import_react113.createElement)("select", {
+      (0, import_react113.createElement)(Row, { label: t("Browser Environment") }, (0, import_react113.createElement)(MenuSelect, {
         className: "bt-bs-input",
+        label: t("Browser Environment"),
         value: environmentId,
         disabled: busy || pending.targetLocked || directories.length === 0,
-        onChange: (event) => {
-          const value = event.target.value;
+        onChange: (value) => {
           setEnvironmentId(value);
           persist({ ...pending, environmentId: value, label: label2.trim() || pending.label });
-        }
-      }, (0, import_react113.createElement)("option", { value: "" }, t("Choose Environment")), directories.map((directory) => (0, import_react113.createElement)(
-        "option",
-        { key: directory.id, value: directory.id },
-        directory.title ?? directory.id
-      )))),
+        },
+        options: [
+          { value: "", label: t("Choose Environment") },
+          ...directories.map((directory) => ({
+            value: directory.id,
+            label: directory.title ?? directory.id,
+            detail: directory.id,
+            title: directory.title ?? directory.id
+          }))
+        ]
+      })),
       (0, import_react113.createElement)(Row, { label: t("Browser name") }, (0, import_react113.createElement)("input", {
         className: "bt-bs-input",
         value: label2,
@@ -48507,7 +48733,7 @@ var PRODUCT_BROWSER_IMPORT_CSS = `
 .bt-product-browser-import-preview ul{padding-left:18px;margin:6px 0;font-size:var(--bt-ps-small)}
 .bt-product-browser-import-history{display:flex;flex-direction:column;gap:6px}
 .bt-product-browser-import-row{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--bt-line)}
-.bt-product-browser-import button:focus-visible,.bt-product-browser-import select:focus-visible,.bt-product-browser-import input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-product-browser-import :is(button,input):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 @media(max-width:640px){.bt-product-browser-import-row{align-items:flex-start;flex-direction:column}}
 `;
 
@@ -48647,22 +48873,19 @@ function BrowserPlugin({ binding: binding2, call: call2 }) {
     editing ? (0, import_react114.createElement)(
       import_react114.Fragment,
       null,
-      (0, import_react114.createElement)(FieldRow, { label: t("New mode"), control: (0, import_react114.createElement)(
-        "select",
-        {
-          className: "bt-bs-input",
-          autoFocus: true,
-          value: mode,
-          "aria-label": t("New mode"),
-          disabled: busy || Boolean(pending.current),
-          onChange: (event) => setMode(event.target.value)
-        },
-        Object.entries(BROWSER_MODES).map(([value, label2]) => (0, import_react114.createElement)("option", {
-          key: value,
+      (0, import_react114.createElement)(FieldRow, { label: t("New mode"), control: (0, import_react114.createElement)(MenuSelect, {
+        className: "bt-bs-input",
+        label: t("New mode"),
+        autoFocus: true,
+        value: mode,
+        disabled: busy || Boolean(pending.current),
+        onChange: setMode,
+        options: Object.entries(BROWSER_MODES).map(([value, label2]) => ({
           value,
+          label: t(label2),
           disabled: !setting.modes.includes(value)
-        }, t(label2)))
-      ) }),
+        }))
+      }) }),
       (0, import_react114.createElement)(
         "div",
         { className: "bt-settings-save" },
@@ -49021,21 +49244,19 @@ function BrowserResources({ binding: binding2, works = [], directoryOptions, cal
           placeholder: t("Research browser"),
           onChange: (event) => setLabel(event.target.value)
         })),
-        (0, import_react114.createElement)(Row, { label: t("Browser Environment") }, (0, import_react114.createElement)(
-          "select",
-          {
-            className: "bt-bs-input",
-            value: environmentId,
-            disabled: Boolean(busy) || directories.length === 0,
-            onChange: (event) => setEnvironmentId(event.target.value)
-          },
-          directories.length === 0 ? (0, import_react114.createElement)("option", { value: "" }, t("No local Environment")) : null,
-          directories.map((directory) => (0, import_react114.createElement)(
-            "option",
-            { key: directory.id, value: directory.id },
-            directory.title ?? directory.id
-          ))
-        )),
+        (0, import_react114.createElement)(Row, { label: t("Browser Environment") }, (0, import_react114.createElement)(MenuSelect, {
+          className: "bt-bs-input",
+          label: t("Browser Environment"),
+          value: environmentId,
+          disabled: Boolean(busy) || directories.length === 0,
+          onChange: setEnvironmentId,
+          options: directories.length ? directories.map((directory) => ({
+            value: directory.id,
+            label: directory.title ?? directory.id,
+            detail: directory.id,
+            title: directory.title ?? directory.id
+          })) : [{ value: "", label: t("No local Environment"), disabled: true }]
+        })),
         (0, import_react114.createElement)(
           "div",
           { className: "bt-settings-save" },
@@ -49092,16 +49313,19 @@ function BrowserResources({ binding: binding2, works = [], directoryOptions, cal
         ) : (0, import_react114.createElement)(
           import_react114.Fragment,
           null,
-          (0, import_react114.createElement)(Row, { label: t("Browser work item") }, (0, import_react114.createElement)(
-            "select",
-            {
-              className: "bt-bs-input",
-              value: workItemId,
-              disabled: Boolean(busy) || selected.state === "revoked",
-              onChange: (event) => setWorkItemId(event.target.value)
-            },
-            selectedWorks.map((work) => (0, import_react114.createElement)("option", { key: work.brief.workItemId, value: work.brief.workItemId }, work.brief.goal))
-          )),
+          (0, import_react114.createElement)(Row, { label: t("Browser work item") }, (0, import_react114.createElement)(MenuSelect, {
+            className: "bt-bs-input",
+            label: t("Browser work item"),
+            value: workItemId,
+            disabled: Boolean(busy) || selected.state === "revoked",
+            onChange: setWorkItemId,
+            options: selectedWorks.map((work) => ({
+              value: work.brief.workItemId,
+              label: work.brief.goal || work.brief.workItemId,
+              detail: work.brief.workItemId,
+              title: work.brief.goal || work.brief.workItemId
+            }))
+          })),
           (0, import_react114.createElement)(
             "div",
             { className: "bt-product-resource-row" },
@@ -49142,18 +49366,17 @@ function BrowserResources({ binding: binding2, works = [], directoryOptions, cal
             operation.state === "unknown" || selected.state === "unknown" && operation.state === "pending" ? (0, import_react114.createElement)(
               "div",
               { className: "bt-product-browser-resolve" },
-              (0, import_react114.createElement)(
-                "select",
-                {
-                  className: "bt-bs-input",
-                  value: reasons9[operation.id] ?? "",
-                  "aria-label": t("Observed browser state"),
-                  disabled: Boolean(busy),
-                  onChange: (event) => setReasons((current) => ({ ...current, [operation.id]: event.target.value }))
-                },
-                (0, import_react114.createElement)("option", { value: "" }, t("Choose the observed browser state")),
-                Object.entries(OBSERVATIONS).map(([value, label3]) => (0, import_react114.createElement)("option", { key: value, value }, t(label3)))
-              ),
+              (0, import_react114.createElement)(MenuSelect, {
+                className: "bt-bs-input",
+                label: t("Observed browser state"),
+                value: reasons9[operation.id] ?? "",
+                disabled: Boolean(busy),
+                onChange: (value) => setReasons((current) => ({ ...current, [operation.id]: value })),
+                options: [
+                  { value: "", label: t("Choose the observed browser state") },
+                  ...Object.entries(OBSERVATIONS).map(([value, label3]) => ({ value, label: t(label3) }))
+                ]
+              }),
               (0, import_react114.createElement)(
                 "button",
                 { className: "bt-soft", type: "button", disabled: Boolean(busy) || Boolean(pending[actionKey("browser-resolve", { resourceId: selected.id, operationId: operation.id })]) || !(reasons9[operation.id] ?? "").trim(), onClick: () => resolve2(operation) },
@@ -49247,7 +49470,7 @@ var PRODUCT_BROWSER_CSS = PRODUCT_BROWSER_IMPORT_CSS + `
 .bt-product-browser-operation>p{margin:3px 0;overflow-wrap:anywhere}
 .bt-product-browser-resolve{display:flex;gap:8px;align-items:center;margin-top:8px}
 .bt-product-browser-resolve input{flex:1;min-width:0}
-.bt-product-browser-resolve select{flex:1;min-width:0}
+.bt-product-browser-resolve .bt-choice{flex:1;min-width:0}
 .bt-product-browser-refresh:focus-visible,:is(.bt-product-browser-resource,.bt-product-browser-create,.bt-product-resource-selected) :is(button,input,select,summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
 @container bt-settings-content (width < 640px){.bt-product-browser-resource{align-items:flex-start;flex-direction:column}.bt-product-browser-resolve{align-items:stretch;flex-direction:column}}
 `;
@@ -49570,24 +49793,26 @@ function ExecutionSettings({ binding: binding2, call: request, onChanged, connec
     (0, import_react115.createElement)(
       SectionCard,
       { title: t("Execution policy") },
-      (0, import_react115.createElement)(FieldRow, { label: t("Default target"), control: (0, import_react115.createElement)("select", {
-        className: "bt-select",
+      (0, import_react115.createElement)(FieldRow, { label: t("Default target"), control: (0, import_react115.createElement)(MenuSelect, {
+        label: t("Default target"),
         value: draft.defaultTarget,
-        onChange: (event) => update(["defaultTarget"], event.target.value)
-      }, targets.map(([value, label2]) => (0, import_react115.createElement)("option", { key: value, value }, t(label2)))) }),
+        disabled: busy || refreshPending,
+        onChange: (value) => update(["defaultTarget"], value),
+        options: targets.map(([value, label2]) => ({ value, label: t(label2), detail: value }))
+      }) }),
       labels6.size || preferredId || policy.preferredEnvironmentId ? (0, import_react115.createElement)(FieldRow, {
         label: t("Preferred Environment"),
-        control: (0, import_react115.createElement)(
-          "select",
-          {
-            className: "bt-select",
-            value: preferredId ?? "",
-            onChange: (event) => update(["preferredEnvironmentId"], event.target.value || void 0)
-          },
-          (0, import_react115.createElement)("option", { value: "" }, t("No preference")),
-          missingPreferred ? (0, import_react115.createElement)("option", { value: preferredId, disabled: true }, t("Unavailable")) : null,
-          [...labels6].map(([id, label2]) => (0, import_react115.createElement)("option", { key: id, value: id }, label2))
-        )
+        control: (0, import_react115.createElement)(MenuSelect, {
+          label: t("Preferred Environment"),
+          value: preferredId ?? "",
+          disabled: busy || refreshPending,
+          onChange: (value) => update(["preferredEnvironmentId"], value || void 0),
+          options: [
+            { value: "", label: t("No preference") },
+            ...missingPreferred ? [{ value: preferredId, label: t("Unavailable"), detail: preferredId, disabled: true }] : [],
+            ...[...labels6].map(([id, label2]) => ({ value: id, label: label2, detail: id, title: label2 }))
+          ]
+        })
       }) : null,
       (0, import_react115.createElement)(
         "fieldset",
@@ -49759,7 +49984,7 @@ function ExecutionSettings({ binding: binding2, call: request, onChanged, connec
   );
 }
 var PRODUCT_EXECUTION_CSS = `
-.bt-product-execution .bt-ps-control > select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.bt-product-execution .bt-ps-control > .bt-choice { width: 100%; min-width: 0; }
 .bt-product-execution fieldset {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; gap: 8px 16px;
   margin: 0; padding: 8px 16px 16px; border: 0;
@@ -50688,7 +50913,7 @@ var WORKER_HANDOFF_CSS = `
 // src/client/worker-observation-styles.js
 var WORKER_OBSERVATION_CSS = `
 .bt-worker{min-width:0;overflow-wrap:anywhere;font-size:var(--bt-font-body);line-height:1.55}
-.bt-worker :is(button,select,summary){cursor:pointer;max-width:100%}
+.bt-worker :is(button,summary){cursor:pointer;max-width:100%}
 .bt-worker :focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-worker-top,.bt-worker-actions,.bt-worker-picker,.bt-worker nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .bt-worker-top{min-height:56px;padding:8px 20px;box-sizing:border-box;flex:none;border-bottom:1px solid var(--bt-line)}
@@ -50706,7 +50931,7 @@ var WORKER_OBSERVATION_CSS = `
 .bt-worker-picker{align-items:end;margin:16px 0 12px;gap:12px}
 .bt-worker-picker label{flex:1 1 11em;min-width:0}
 .bt-worker-picker label:first-child{flex-grow:2}
-.bt-worker-picker select{display:block;box-sizing:border-box;width:100%;min-width:0;min-height:36px;margin-top:4px;padding:6px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);font:inherit;text-overflow:ellipsis}
+.bt-worker-picker .bt-choice-trigger{display:flex;box-sizing:border-box;width:100%;min-width:0;min-height:36px;margin-top:4px;padding:6px 8px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);font:inherit;text-overflow:ellipsis}
 .bt-worker nav{border-bottom:1px solid var(--bt-line);gap:0 14px;margin-bottom:16px}
 .bt-worker nav button,.bt-worker-runs button{background:transparent;border:0;color:var(--bt-ink-2);font:inherit;text-align:start;overflow-wrap:anywhere}
 .bt-worker nav button{padding:8px 0;border-bottom:2px solid transparent;min-height:38px}
@@ -50799,29 +51024,29 @@ function RunPicker({ runs, run: run2, choose }) {
       "label",
       null,
       t("Execution assignment"),
-      (0, import_react120.createElement)(
-        "select",
-        { value: run2.arrangementId ?? run2.assignmentId, onChange: (event) => choose(assignments.get(event.target.value)) },
-        [...assignments].map(([id, row2]) => (0, import_react120.createElement)(
-          "option",
-          { key: id, value: id },
-          [runName(row2), changeName(byId.get(id)), bindingName(row2)].filter(Boolean).join(" · ")
-        ))
-      )
+      (0, import_react120.createElement)(MenuSelect, {
+        label: t("Execution assignment"),
+        value: run2.arrangementId ?? run2.assignmentId,
+        onChange: (id) => choose(assignments.get(id)),
+        options: [...assignments].map(([id, row2]) => ({
+          value: id,
+          label: [runName(row2), changeName(byId.get(id)), bindingName(row2)].filter(Boolean).join(" · ")
+        }))
+      })
     ),
     (0, import_react120.createElement)(
       "label",
       null,
       t("Physical session"),
-      (0, import_react120.createElement)(
-        "select",
-        { value: run2.sessionId, onChange: (event) => choose(sessions.get(event.target.value)) },
-        [...sessions.values()].map((row2) => (0, import_react120.createElement)(
-          "option",
-          { key: row2.sessionId, value: row2.sessionId },
-          [sessionName(row2), row2.change === "rollover" && changeName(row2), row2.arrangementId && bindingName(row2)].filter(Boolean).join(" · ")
-        ))
-      )
+      (0, import_react120.createElement)(MenuSelect, {
+        label: t("Physical session"),
+        value: run2.sessionId,
+        onChange: (id) => choose(sessions.get(id)),
+        options: [...sessions.values()].map((row2) => ({
+          value: row2.sessionId,
+          label: [sessionName(row2), row2.change === "rollover" && changeName(row2), row2.arrangementId && bindingName(row2)].filter(Boolean).join(" · ")
+        }))
+      })
     ),
     current && !run2.current ? (0, import_react120.createElement)("button", { className: "bt-soft", type: "button", onClick: () => choose(current) }, t("View current run")) : null
   );
@@ -52304,6 +52529,46 @@ function offerDownload(data, name2, mediaType = "application/octet-stream") {
   setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
 var rolesNeedingModels = ({ roles, providers }) => ["main", "router", "worker"].filter((role) => !roleModelReady(roles[role]?.model, providers));
+function blankVariant(value) {
+  let hash2 = 0;
+  for (const character of String(value ?? "main")) hash2 = (hash2 * 31 + character.codePointAt(0)) % 3;
+  return hash2;
+}
+function MainBlankState({ conversationId, visible, paused }) {
+  const [hidden, setHidden] = (0, import_react122.useState)(() => document.visibilityState === "hidden");
+  (0, import_react122.useEffect)(() => {
+    const update = () => setHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  const inactive = paused || hidden;
+  return (0, import_react122.createElement)(
+    "div",
+    {
+      className: "bt-main-blank",
+      "data-visible": visible ? "true" : "false",
+      "data-variant": blankVariant(conversationId),
+      "data-paused": inactive ? "" : void 0,
+      role: "img",
+      "aria-label": roleName("main")
+    },
+    (0, import_react122.createElement)(
+      "div",
+      { className: "bt-main-blank-scene", "aria-hidden": true },
+      (0, import_react122.createElement)("span", { className: "bt-main-blank-glow" }),
+      (0, import_react122.createElement)("span", { className: "bt-main-blank-bubble bt-main-blank-bubble-a" }),
+      (0, import_react122.createElement)("span", { className: "bt-main-blank-bubble bt-main-blank-bubble-b" }),
+      (0, import_react122.createElement)("span", { className: "bt-main-blank-bubble bt-main-blank-bubble-c" }),
+      (0, import_react122.createElement)(
+        "svg",
+        { className: "bt-main-blank-waves", viewBox: "0 0 360 120", focusable: "false" },
+        (0, import_react122.createElement)("path", { className: "bt-main-blank-wave bt-main-blank-wave-back", d: "M18 78 C72 52 111 103 166 78 S258 55 342 77" }),
+        (0, import_react122.createElement)("path", { className: "bt-main-blank-wave bt-main-blank-wave-front", d: "M18 91 C74 69 113 116 169 91 S260 69 342 90" })
+      ),
+      (0, import_react122.createElement)("div", { className: "bt-main-blank-mark" }, (0, import_react122.createElement)(BotMark, { look: MAIN_LOOK, size: 88 }))
+    )
+  );
+}
 function applyProduct(ctx) {
   ctx.effect(() => installLocale(ctx.get("locale")), "superagent: interface copy");
   const nativeSession = Boolean(ctx.sessions?.binding && ctx.uiWorkspace?.openSession);
@@ -52369,7 +52634,8 @@ function applyProduct(ctx) {
     connectOpen: false,
     directoryOptions: null,
     directoryBusy: false,
-    directoryError: null
+    directoryError: null,
+    conversationCreating: false
   });
   const useView = () => (0, import_react122.useSyncExternalStore)(view.subscribe, view.getSnapshot);
   ctx.effect(() => ctx.on?.("locale/change", () => view.set((current) => ({ ...current }))), "superagent: update interface language");
@@ -52399,6 +52665,7 @@ function applyProduct(ctx) {
   let boardPosition = createBoardPosition();
   let healthPosition = {};
   let conversationRequest = 0;
+  let createConversationFlight;
   let historyRequest = 0;
   let appliedHistory = 0;
   const questionEdits = createQuestionEdits();
@@ -52648,7 +52915,12 @@ function applyProduct(ctx) {
     return (0, import_react122.createElement)(
       "section",
       { className: "bt-main-questions", "aria-label": t("Work questions") },
-      works.map((work) => renderWorkQuestion(state, work.control, work.brief.goal, work === first))
+      works.map((work) => renderWorkQuestion(
+        state,
+        work.control,
+        work.brief.goal,
+        work === first || work.control.attention.status === "answered" && Boolean(work.control.attention.answerView)
+      ))
     );
   }
   function inputFor(binding2, conversationId, page) {
@@ -53896,14 +54168,14 @@ function applyProduct(ctx) {
     (0, import_react122.useEffect)(() => {
       if (!state.restoreMainFocus) return;
       const input2 = document.getElementById("main-message");
-      if (!input2) return;
+      if (!focusAvailable(input2)) return;
       input2.focus({ preventScroll: true, focusVisible: true });
       if (composerOnly && !rememberedMainFollow) {
         const history2 = document.querySelector("[data-conversation-scroll]");
         if (history2) history2.scrollTop = rememberedMainScrollTop;
       }
       view.set((current) => ({ ...current, restoreMainFocus: false }));
-    }, [state.restoreMainFocus]);
+    }, [state.restoreMainFocus, state.mainInput]);
     const history = linkedMessages(state.messages, state.works, state.sources);
     const onQuote = canCommand ? quoteMessage : void 0;
     const turnCards = projectTurnCards(state);
@@ -54021,6 +54293,8 @@ function applyProduct(ctx) {
       mainVoice.start((text) => latestSend.current(text));
     };
     const stopping = state.activeTurn?.status === "stopping" || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId);
+    const blankVisible = state.messagesComplete && !state.messagesLoading && state.messages.length === 0;
+    const blankPaused = Boolean(compose.draft.text || attachments.length || uploading || sending || pending || stopping || voiceState.phase !== "off" || state.activeTurn);
     const stop = async () => {
       if (!input || !state.activeTurn || input !== view.getSnapshot().mainInput) return;
       mainVoice.pause();
@@ -54114,6 +54388,7 @@ function applyProduct(ctx) {
           renderCards(unplaced)
         ) : null,
         (0, import_react122.createElement)(MainQuestions, { state }),
+        (0, import_react122.createElement)(MainBlankState, { conversationId: state.conversationId, visible: blankVisible, paused: blankPaused }),
         modelChoice,
         composer
       );
@@ -54168,7 +54443,7 @@ function applyProduct(ctx) {
               await loadEarlierMessages(state.binding);
             }
           }, state.messagesLoading ? t("Loading…") : t("Load earlier messages")) : null,
-          state.messages.length === 0 ? (0, import_react122.createElement)("p", { className: "bt-main-empty" }, t("What would you like to discuss?")) : null,
+          (0, import_react122.createElement)(MainBlankState, { conversationId: state.conversationId, visible: blankVisible, paused: blankPaused }),
           history.visible.map((message) => (0, import_react122.createElement)(
             "div",
             { key: message.id, "data-main-message-id": message.id },
@@ -55514,6 +55789,8 @@ function applyProduct(ctx) {
       state.connection?.connected ? null : (0, import_react122.createElement)("button", {
         type: "button",
         className: "bt-soft",
+        "aria-busy": state.conversationCreating || void 0,
+        disabled: state.conversationCreating,
         onClick: () => createConversation().catch(reportError)
       }, t("New conversation"))
     );
@@ -55916,14 +56193,82 @@ function applyProduct(ctx) {
     selectConversation,
     clearRevokedRead
   });
+  const placeholderConversation = (item) => !item?.title || item.titleSource === "placeholder" || !item.titleSource && ["Main conversation", "New conversation"].includes(item.title);
+  const reusableConversation = (state) => {
+    const item = state.conversations.find((row2) => row2.conversationId === state.conversationId);
+    const input = state.mainInput?.getSnapshot();
+    const voice = mainVoice.getSnapshot();
+    return Boolean(state.binding && state.conversationId && state.conversationsLoaded && item && state.binding.conversationId === state.conversationId && state.binding.mainId === item.mainId && placeholderConversation(item) && state.messagesComplete && !state.messagesLoading && !state.error && state.messages.length === 0 && state.works.length === 0 && state.sources.length === 0 && state.preparations.length === 0 && !state.activeTurn && !state.health?.queuedInputs && !state.mainEvidence && !state.mainEvidenceLoading && !state.mainEvidenceError && !nativeQuestion(state) && !mainBusy(state) && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading && !input.sending && !input.stopping && !input.receipts?.length && !input.error && !input.nextLocation && !input.directoryOverride && !input.executionTarget && !input.localEnvironmentOverride && !input.remoteEnvironmentOverride && !input.workspaceTarget && !input.directoryBusy && !input.directoryError && voice.phase === "off");
+  };
+  const findCreatedConversation = async (state, knownIds) => {
+    let after;
+    const cursors = /* @__PURE__ */ new Set();
+    while (true) {
+      const page = await productCall("main-conversations", { instanceId: state.binding.instanceId, ...after ? { after } : {} });
+      if (state.conversationScope && page.scope && page.scope !== state.conversationScope) return null;
+      const created = page.items?.find((item) => typeof item.conversationId === "string" && typeof item.mainId === "string" && !knownIds.has(item.conversationId));
+      if (created) return created;
+      if (!page.cursor || cursors.has(page.cursor)) return null;
+      cursors.add(page.cursor);
+      after = page.cursor;
+    }
+  };
+  const createConversationNow = async (initial2) => {
+    const epoch = conversationEpoch;
+    const navigation = navigationId;
+    view.set((state2) => ({ ...state2, conversationCreating: true }));
+    let state = initial2;
+    if (!state.conversationsLoaded || state.conversationId && (!state.mainInput || state.messagesLoading)) {
+      await refresh();
+      if (stopped2 || epoch !== conversationEpoch) return;
+      state = view.getSnapshot();
+      if (!state.conversationsLoaded) {
+        if (state.error) throw new Error(state.error);
+        return;
+      }
+      if (state.conversationId && (!state.mainInput || state.messagesLoading)) return;
+    }
+    if (stopped2 || epoch !== conversationEpoch || !state.binding || state.connection?.connected) return;
+    if (reusableConversation(state)) {
+      selectConversation(state.conversationId);
+      return state.conversationId;
+    }
+    const knownIds = new Set(state.conversations.map((item) => item.conversationId));
+    let created;
+    try {
+      const response = await productCall("main-conversation-create", { instanceId: state.binding.instanceId });
+      const candidate = response?.conversation ?? response;
+      if (candidate?.conversationId && candidate?.mainId && !knownIds.has(candidate.conversationId)) created = candidate;
+      else throw new Error(t("Refresh the conversation list and try again."));
+    } catch (error) {
+      try {
+        created = await findCreatedConversation(state, knownIds);
+      } catch {
+        created = null;
+      }
+      if (!created) throw error;
+    }
+    const current = view.getSnapshot();
+    if (stopped2 || current.binding?.instanceId !== state.binding.instanceId || current.conversationScope !== state.conversationScope) return;
+    view.set((latest) => ({
+      ...latest,
+      conversations: [created, ...latest.conversations.filter((item) => item.mainId !== created.mainId)]
+    }));
+    if (epoch === conversationEpoch && navigation === navigationId) selectConversation(created.conversationId);
+    return created.conversationId;
+  };
   const createConversation = async () => {
+    if (createConversationFlight) return createConversationFlight;
     const state = view.getSnapshot();
     if (!state.binding || state.connection?.connected) return;
-    const epoch = conversationEpoch;
-    const created = await productCall("main-conversation-create", { instanceId: state.binding.instanceId });
-    if (stopped2 || view.getSnapshot().binding?.instanceId !== state.binding.instanceId || view.getSnapshot().conversationScope !== state.conversationScope) return;
-    view.set((current) => ({ ...current, conversations: [created, ...current.conversations.filter((item) => item.mainId !== created.mainId)] }));
-    if (epoch === conversationEpoch) selectConversation(created.conversationId);
+    const flight = createConversationNow(state);
+    let settled;
+    settled = flight.finally(() => {
+      if (createConversationFlight === settled) createConversationFlight = void 0;
+      if (!stopped2) view.set((current) => ({ ...current, conversationCreating: false }));
+    });
+    createConversationFlight = settled;
+    return settled;
   };
   const loadMoreConversations = async () => {
     try {
@@ -56291,6 +56636,7 @@ function applyProduct(ctx) {
         markState: mainMarkState(state),
         preview: lastReply?.text,
         unread: lastReply?.id === state.readReplyId ? void 0 : lastReply?.id,
+        conversationUnread: state.conversations.some((item) => item.placement?.unread),
         pending: question?.control?.attention?.id,
         notificationScope: state.binding?.instanceId,
         notificationIdentity: state.binding && JSON.stringify([
@@ -56301,6 +56647,7 @@ function applyProduct(ctx) {
           state.conversationScope
         ]),
         notificationPosition: JSON.stringify([state.journalPosition, state.workRefresh]),
+        conversationCreating: state.conversationCreating,
         connectLabel: clientBridge() ? state.connection?.connected ? t("Connection") : t("Connect to Host") : null,
         settingsAvailable: Boolean(state.binding),
         signIn: !state.connection?.connected && canSignIn() ? openSignIn : void 0,
@@ -56477,6 +56824,22 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-settings{margin-left:2px}
 .bt-main-history{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px}
 .bt-main-messages{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.bt-main-blank{display:flex;justify-content:center;min-height:188px;margin:8px 0 20px;opacity:1;translate:0 0;transition:opacity var(--bt-duration-enter) var(--bt-ease-out),translate var(--bt-duration-enter) var(--bt-ease-out),max-height var(--bt-duration-enter) var(--bt-ease-out),min-height var(--bt-duration-enter) var(--bt-ease-out),margin var(--bt-duration-enter) var(--bt-ease-out);overflow:hidden}
+.bt-main-blank[data-visible=false]{min-height:0;max-height:0;margin-block:0;opacity:0;translate:0 12px;pointer-events:none}
+.bt-main-blank-scene{position:relative;width:min(100%,360px);height:188px;isolation:isolate}
+.bt-main-blank-glow{position:absolute;left:50%;top:48px;width:136px;height:88px;translate:-50% 0;border-radius:50%;background:var(--bt-accent-soft);opacity:.72;filter:blur(20px)}
+.bt-main-blank-mark{position:absolute;left:50%;top:24px;translate:-50% 0;z-index:2;filter:drop-shadow(0 8px 12px color-mix(in srgb,var(--bt-accent) 14%,transparent))}
+.bt-main-blank-waves{position:absolute;inset:56px 0 auto;width:100%;height:120px;overflow:visible;z-index:1;fill:none;stroke:var(--bt-accent);stroke-linecap:round;stroke-width:2}
+.bt-main-blank-wave-back{opacity:.28;stroke-width:1.5}.bt-main-blank-wave-front{opacity:.62}
+.bt-main-blank-bubble{position:absolute;z-index:3;width:8px;height:8px;border:1.5px solid var(--bt-accent);border-radius:50%;opacity:.64}
+.bt-main-blank-bubble-a{left:calc(50% - 100px);top:54px;width:7px;height:7px}.bt-main-blank-bubble-b{left:calc(50% + 82px);top:76px;width:11px;height:11px}.bt-main-blank-bubble-c{left:calc(50% + 108px);top:44px;width:5px;height:5px}
+.bt-main-blank[data-variant="1"] .bt-main-blank-mark{top:30px;rotate:-3deg}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-a{left:calc(50% - 116px);top:72px}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-c{opacity:0}
+.bt-main-blank[data-variant="2"] .bt-main-blank-mark{top:20px;rotate:3deg}.bt-main-blank[data-variant="2"] .bt-main-blank-bubble-b{left:calc(50% + 98px);top:52px}.bt-main-blank[data-variant="2"] .bt-main-blank-wave-front{translate:12px 0}
+@keyframes bt-main-blank-float{0%,100%{translate:-50% 0}50%{translate:-50% -5px}}@keyframes bt-main-blank-wave{0%,100%{translate:0 0}50%{translate:-8px 2px}}@keyframes bt-main-blank-bubble{0%,100%{translate:0 0;opacity:.35}50%{translate:4px -10px;opacity:.82}}
+@media(prefers-reduced-motion:no-preference){body:not([data-bt-motion=quiet]) .bt-main-blank[data-visible=true] .bt-main-blank-mark{animation:bt-main-blank-float 4.8s ease-in-out infinite}body:not([data-bt-motion=quiet]) .bt-main-blank[data-visible=true] .bt-main-blank-wave{animation:bt-main-blank-wave 5.6s ease-in-out infinite}body:not([data-bt-motion=quiet]) .bt-main-blank[data-visible=true] .bt-main-blank-bubble{animation:bt-main-blank-bubble 3.8s ease-in-out infinite}.bt-main-blank[data-variant="1"] .bt-main-blank-wave{animation-delay:-1.8s}.bt-main-blank[data-variant="2"] .bt-main-blank-bubble{animation-delay:-1.1s}}
+.bt-main-blank[data-paused] :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){.bt-main-blank{transition:none}.bt-main-blank[data-visible=false]{translate:none}.bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}}
+body[data-bt-motion=quiet] .bt-main-blank{transition:none}body[data-bt-motion=quiet] .bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}
 .bt-main-composer{box-sizing:border-box;min-width:0;width:min(880px,100% - 32px);margin:16px auto 20px;padding:12px;border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-popover);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-main-composer textarea{display:block;width:100%;resize:vertical;min-height:80px;max-height:200px;padding:4px;border:0;background:transparent;color:var(--bt-ink);font:inherit;font-size:14px;line-height:22px;box-sizing:border-box}
 .bt-main-composer:focus-within{outline:2px solid var(--bt-focus);outline-offset:1px}.bt-main-composer textarea:focus-visible{outline:none}

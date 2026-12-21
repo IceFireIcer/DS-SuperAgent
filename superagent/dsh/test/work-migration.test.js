@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { WorkMigration } from '../src/client/work-migration.js'
 import { workMigrationZh, workMigrationZhTW } from '../src/client/work-migration-i18n.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const origin = { instanceId: 'personal', conversationId: 'other', workItemId: 'item', ticketId: 'ticket' }
 const current = { id: 'here', kind: 'local', root: 'E:\\source', permissions: ['read', 'write'] }
@@ -51,17 +52,13 @@ async function mount(t, props = {}) {
   await show(model)
   const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label)
   const click = label => act(async () => button(label).click())
-  const select = value => act(async () => {
-    const field = document.querySelector('select')
-    field.value = value
-    field.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const select = value => chooseMenu(document.querySelector('[aria-label^="Handoff target:"]'), value)
   return { window, document, show, render, button, click, calls, select }
 }
 
 test('only an explicit target starts preparation, verification uses the saved copy and Escape cancels with focus', async t => {
   const ui = await mount(t, { detail: { ...detail, migration: { ...migration, copy: undefined } } })
-  assert.equal(ui.document.querySelector('select').value, '')
+  assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]').dataset.value, '')
   assert.equal(ui.button('Prepare handoff'), undefined)
   await ui.select(target.id)
   assert.match(ui.document.body.textContent, /Studio.*target.*Read access · Command access/su)
@@ -94,7 +91,7 @@ test('only an explicit target starts preparation, verification uses the saved co
 test('an offline copy stays pinned across a change in directory order, recheck and replacement of the pairing', async t => {
   const other = { ...target, id: 'elsewhere', root: 'D:\\default' }
   const ui = await mount(t, { detail: { ...work, migration: { ...migration, targets: [other, { ...target, online: false }] } } })
-  assert.equal(ui.document.querySelector('select').value, target.id)
+  assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]').dataset.value, target.id)
   assert.equal(ui.button('Verify handoff copy').disabled, true)
   await ui.click('Check device and jobs')
   assert.deepEqual(ui.calls, [['execution-options', { instanceId: origin.instanceId }], ['work-control-read', address]])
@@ -104,7 +101,7 @@ test('an offline copy stays pinned across a change in directory order, recheck a
   await ui.show({ ...work, migration: { ...migration, targets: [{ ...target, expectedMigration: 'new' }] } })
   assert.equal(ui.button('Confirm handoff'), undefined)
   await ui.show({ ...work, migration: { ...migration, targets: [other] } })
-  assert.equal(ui.document.querySelector('select').value, '')
+  assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]').dataset.value, '')
   assert.equal(ui.button('Hand off work'), undefined)
   assert.equal(ui.calls.length, 2)
 })
@@ -149,7 +146,7 @@ test('stops, unknown processes, read-only access and old details withhold handof
   assert.match(ui.document.body.textContent, /Work stopped/u)
   assert.equal(ui.button('Hand off work'), undefined)
   await ui.show({ ...detail, migration: { ...migration, writable: false } })
-  assert.equal(ui.document.querySelector('select'), null)
+  assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]'), null)
   await ui.show({ ...detail, migration: undefined })
   assert.equal(ui.document.querySelectorAll('button').length, 1)
   await ui.click('Retry')
@@ -162,7 +159,9 @@ test('same device directories and same-name devices are distinct, changing a gra
   const other = { ...target, id: 'different', deviceId: 'device-two' }
   const view = { ...detail, migration: { ...migration, targets: [sibling, other, target] } }
   const ui = await mount(t, { detail: view })
-  const labels = [...ui.document.querySelectorAll('option')].map(node => node.textContent)
+  const targetMenu = await openMenu(ui.document.querySelector('[aria-label^="Handoff target:"]'))
+  const labels = [...targetMenu.querySelectorAll('[role="menuitemradio"]')].map(node => node.textContent)
+  await act(async () => ui.document.activeElement.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   assert.match(labels[1], /Studio · device-one · other · D:\\review/u)
   assert.match(labels[2], /Studio · device-two · different · D:\\target/u)
   await ui.select(sibling.id)
@@ -176,7 +175,7 @@ test('same device directories and same-name devices are distinct, changing a gra
     await ui.click('Hand off work')
     const replacement = { ...target, ...change }
     await ui.show({ ...detail, migration: { ...migration, targets: [replacement], copy: { ...copy, target: replacement } } })
-    assert.equal(ui.document.querySelector('select').value, '')
+    assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]').dataset.value, '')
     assert.equal(ui.button('Confirm handoff'), undefined)
     assert.match(ui.document.body.textContent, /Choose the handoff target again/u)
   }
@@ -201,9 +200,9 @@ test('reopening a lost preparation retains its identity, checks the receipt and 
   assert.deepEqual(requests[0], { migrationCommandId: id })
   assert.doesNotMatch(JSON.stringify(ui.window.sessionStorage), /target\\|device-one|Studio/u)
   await ui.show(start, { scope: 'host-b' })
-  assert.equal(ui.document.querySelector('select').value, '')
+  assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]').dataset.value, '')
   await ui.show(start)
-  assert.equal(ui.document.querySelector('select').value, target.id)
+  assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]').dataset.value, target.id)
   assert.equal(ui.button('Prepare handoff').disabled, true)
   assert.equal(sent.length, 1)
   await ui.click('Check device and jobs')
@@ -292,7 +291,7 @@ test('explicit recovery reconciles the original jobs through versioned work cont
   await ui.show(busy, { canCommand: false })
   await ui.click('Check device and jobs')
   assert.deepEqual(requests.slice(3).map(([endpoint]) => endpoint), ['execution-options', 'work-control-read'])
-  assert.equal(ui.document.querySelector('select'), null)
+  assert.equal(ui.document.querySelector('[aria-label^="Handoff target:"]'), null)
 })
 
 test('a late probe after a Host switch cannot read jobs, refresh work or carry over a confirmation', async t => {

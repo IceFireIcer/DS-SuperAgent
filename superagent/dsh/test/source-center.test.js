@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { SourceCenter } from '../src/client/source-center.js'
 import { sourceCenterZh, sourceCenterZhTW } from '../src/client/source-center-i18n.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const binding = { instanceId: 'fixture' }
 const source = { kind: 'github', id: 'github:acme/demo', name: 'GitHub · acme/demo' }
@@ -57,11 +58,7 @@ async function mount(t, props) {
     assert.ok(button && !button.disabled, label)
     await act(async () => button.click())
   }
-  const select = async (selector, value) => act(async () => {
-    const control = by(selector)
-    control.value = value
-    control.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const select = (selector, value) => chooseMenu(by(selector), value)
   await render()
   return { document, render, by, click, select, text: () => by('main').textContent }
 }
@@ -80,7 +77,7 @@ test('a work opens its visible discussions, processing decisions, separate targe
   await click('Next')
   assert.equal(calls.at(-1).after, 'older')
   assert.equal(by('[data-source-event]').dataset.sourceEvent, edit.eventId)
-  await select('.bt-source-toolbar select', source.id)
+  await select('[aria-label^="Source:"]', source.id)
   assert.deepEqual(calls.at(-1), { ...binding, sourceInstanceId: source.id, ticketId: 'ticket', limit: 25 })
   await act(async () => by('[data-source-event]').click())
   assert.equal(calls.at(-1).eventId, first.eventId)
@@ -92,8 +89,10 @@ test('a work opens its visible discussions, processing decisions, separate targe
   await click('Open work')
   assert.deepEqual(opened[0], [{ id: 'item', workItemId: 'item', workBriefId: 'brief', ticketId: 'ticket', conversationId: 'main',
     mainId: 'm', directionVersion: 4 }, 'Open work'])
-  assert.deepEqual([...by('.bt-source-detail select').options].map(row => row.value), [first.eventId, edit.eventId])
-  await select('.bt-source-detail select', edit.eventId)
+  const versionMenu = await openMenu(by('[aria-label^="Event version:"]'))
+  assert.deepEqual([...versionMenu.querySelectorAll('[role="menuitemradio"]')].map(row => row.dataset.value), [first.eventId, edit.eventId])
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await select('[aria-label^="Event version:"]', edit.eventId)
   assert.match(text(), /linked through another version/u)
   assert.doesNotMatch(text(), /Platform message ID/u)
   await click('Open Main')
@@ -122,7 +121,7 @@ test('refresh drops the previous scope immediately and a late success cannot res
   await act(async () => late.resolve(response({ eventId: first.eventId })))
   assert.match(by('[role=alert]').textContent, /Source access changed/u)
   assert.doesNotMatch(text(), /private error|Original message|Review changes/u)
-  assert.equal(by('.bt-source-toolbar select').disabled, true)
+  assert.equal(by('[aria-label^="Source:"]').disabled, true)
   await render({ scopeKey: 'other-reader' })
   assert.match(text(), /Original message/u)
 })
@@ -138,7 +137,7 @@ test('a stale filter result and mismatched response are discarded, and retry rea
   }
   const { click, by, select, text } = await mount(t, { call })
   await click('Refresh')
-  await select('.bt-source-toolbar select', source.id)
+  await select('[aria-label^="Source:"]', source.id)
   await act(async () => stale.resolve(response({})))
   assert.ok(by('[role=alert]'))
   assert.doesNotMatch(text(), /Original message/u)

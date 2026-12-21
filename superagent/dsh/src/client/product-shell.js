@@ -59,11 +59,12 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
 
 function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer, reportError, WorkDirectory, RoleCards, ConversationNav, positions }) {
   const { activity, work, collaboration, runtimeHealth, inSettings, roleActive, roleNavigation, mainGeneration, markState, preview, pending, unread,
-    notificationScope, canCreateConversation, connectLabel, modalOpen, settingsAvailable } = useShell()
+    conversationUnread,
+    notificationScope, canCreateConversation, conversationCreating, connectLabel, modalOpen, settingsAvailable } = useShell()
   const [creating, setCreating] = useState(false)
   const mainSelected = !inSettings && !activity && !work && !collaboration && !runtimeHealth && !roleActive
   const create = async () => {
-    if (creating || canCreateConversation === false) return
+    if (creating || conversationCreating || canCreateConversation === false) return
     setCreating(true)
     try { await actions.createConversation() }
     catch (error) { reportError(error) }
@@ -72,6 +73,10 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer
   return h('nav', { className: `bt-side bt-product-side${wide ? '' : ' bt-rail'}`, 'aria-label': t('Work navigation') },
     h('div', { className: 'bt-sidebar-tools' },
       WorkDirectory ? h(WorkDirectory, { wide }) : null,
+      actions.createConversation && canCreateConversation !== false ? h('button', {
+        type: 'button', className: 'bt-sidebar-action', title: t('New conversation'), 'aria-label': t('New conversation'),
+        'aria-busy': creating || conversationCreating || undefined, disabled: creating || conversationCreating, onClick: create,
+      }, h(PlusIcon)) : null,
       connectLabel && actions.openConnection ? h(HostConnectionMenu, {
         wide, modalOpen, canCreateConversation, instanceId: notificationScope,
         leaveDrawer, openConnection: actions.openConnection,
@@ -80,11 +85,8 @@ function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer
       }) : null,
       h('button', { type: 'button', className: 'bt-sidebar-action', title: t('Search'), 'aria-label': t('Search'),
         onClick: openPalette }, h(SearchIcon)),
-      actions.createConversation && canCreateConversation !== false ? h('button', {
-        type: 'button', className: 'bt-sidebar-action', title: t('New conversation'), 'aria-label': t('New conversation'),
-        'aria-busy': creating || undefined, disabled: creating, onClick: create,
-      }, h(PlusIcon)) : null),
-    h(SidebarSections, { wide, positions, scope: notificationScope,
+    ),
+    h(SidebarSections, { wide, positions, scope: notificationScope, unread: conversationUnread || unread,
       conversations: wide && ConversationNav ? h(ConversationNav, { wide }) : null },
     h(MainRole, { wide, selected: mainSelected, markState, preview, pending, unread,
       navigation: roleNavigation, generation: mainGeneration, openMain: actions.openMain, openDecisions: actions.openDecisions }),

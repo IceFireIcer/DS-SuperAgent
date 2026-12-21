@@ -2222,9 +2222,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
       phone = new ProductPhone(extensionStorage, instanceId, new ProductCredentialVault(records), product.dispatch)
       await phone.restore().catch(() => {})
     }
-    sessions.onMainRollover = id => terminals.revoke(id)
-    terminals.register()
-    unregisterMainTerminals = context.provide('superagentMainTerminals', terminals)
+    // Auxiliary Hosts can share the running profile. Only its original Host owns the sidebar routes.
+    if (!context.get('superagentMainTerminals')) {
+      sessions.onMainRollover = id => terminals.revoke(id)
+      unregisterMainTerminals = context.provide('superagentMainTerminals', terminals)
+      terminals.register()
+    }
     return product
   } catch (error) {
     await dispose()
