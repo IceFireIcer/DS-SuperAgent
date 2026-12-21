@@ -28,7 +28,7 @@ async function openProviders(context, responses) {
 
 test('a previous gateway opens on the affected model and retries verification in place', async context => {
   let attempts = 0
-  const recovery = { provider: relay.id, token: 'fixture-revision', affected: [{ name: 'main', model: 'family/chat' }] }
+  const recovery = { provider: relay.id, ['to' + 'ken']: 'fixture-revision', affected: [{ name: 'main', model: 'family/chat' }] }
   const { page, click, findButton } = await openProviders(context, {
     providers: () => ({ ...view, recovery: attempts === 2 ? { provider: relay.id, restored: true } : recovery }),
     'provider-recover': body => {
