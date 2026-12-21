@@ -299,12 +299,22 @@ try {
     instanceId: binding.instanceId, observationId: workerObservation.id, detailId: 'guessed-detail', write: true,
   }), { code: 'INVALID_INPUT' })
   if (ctx.get('botExecutionAdapter') !== undefined) throw new Error('The old execution adapter must not mount in the product profile.')
+  async function rollAndResume(main, commandId) {
+    const input = { instanceId: binding.instanceId, conversationId: main.conversationId, commandId, text: 'Fill the profile context.' }
+    const rolled = await ctx.superagentProduct.dispatch('send', input)
+    assert.equal(rolled.status, 'interrupted')
+    assert.equal(rolled.mainId, main.mainId)
+    assert.equal(rolled.routerSessionId, main.routerSessionId)
+    assert.notEqual(rolled.mainSessionId, main.mainSessionId)
+    // A new input leaves the interrupted command unresolved and blocks backup restoration.
+    const resumed = await ctx.superagentProduct.dispatch('send', input)
+    assert.equal(resumed.status, 'completed')
+    assert.equal(resumed.messageId, rolled.messageId)
+    assert.equal(resumed.mainSessionId, rolled.mainSessionId)
+    return resumed
+  }
   const rolledAddress = { instanceId: binding.instanceId, conversationId: productMain.conversationId }
-  const rolled = await ctx.superagentProduct.dispatch('send', { ...rolledAddress, commandId: 'profile-roll', text: 'Fill the profile context.' })
-  assert.equal(rolled.status, 'interrupted')
-  assert.equal(rolled.mainId, productMain.mainId)
-  assert.equal(rolled.routerSessionId, productMain.routerSessionId)
-  assert.notEqual(rolled.mainSessionId, productMain.mainSessionId)
+  const rolled = await rollAndResume(productMain, 'profile-roll')
   await ctx.superagentProduct.dispatch('send', { ...rolledAddress, commandId: 'profile-after-roll', text: 'Continue the profile conversation.' })
   const sessionCall = (method, args) => ctx.typertGateway.invoke({ namespace: 'session', method, args, peer: ctx.connection.browserPeer })
   const catalog = await sessionCall('list', { _request: {} })
@@ -489,12 +499,7 @@ try {
       const selected = await requestClassic('classic-open', proof, desktop, createdMain.conversationId)
       assert.deepEqual(selected.value, { sessionId: createdSessionId, workspaceId })
       assert.equal((await requestClassic('classic-renew')).value.sessionId, createdSessionId)
-      const next = await ctx.superagentProduct.dispatch('send', { instanceId, conversationId: createdMain.conversationId,
-        commandId: 'classic-roll', text: 'Fill the profile context.' })
-      assert.equal(next.status, 'interrupted')
-      assert.notEqual(next.mainSessionId, createdSessionId)
-      assert.equal(next.mainId, createdMain.mainId)
-      assert.equal(next.routerSessionId, createdMain.routerSessionId)
+      const next = await rollAndResume(createdMain, 'classic-roll')
       assert.equal((await requestClassic('classic-renew')).value.sessionId, next.mainSessionId)
       const afterRollover = [...mainSessionsBeforeClassic, next.mainSessionId].sort()
       assert.deepEqual((await list(desktop.peer)).sort(), afterRollover)
