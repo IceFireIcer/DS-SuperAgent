@@ -316,11 +316,18 @@ describe('claimBundles', () => {
 
   test('puts product bundles first, keeps user bundles and drops every retired runtime', () => {
     const legacyBundles = ['@deepseek-ai/dsh-base', 'deepseek-bot-engine', 'dsbot-engine',
-      'ds-superagent-host', 'ds-superagent-ui', 'ds-bot', 'a-plugin']
+      'ds-superagent-host', 'ds-superagent-ui', 'ds-bot', '@deepseek-ai/dsh-experimental-voice-input-bundle', 'a-plugin']
     write(legacyBundles, true)
     claimBundles(dir)
     assert.deepEqual(read().dsh.profile.bundles, [...BUNDLES, 'a-plugin'])
     assert.deepEqual(read().dependencies, { 'a-plugin': '1.0.0' })
+  })
+
+  test('keeps a manually disabled optional bundle disabled', () => {
+    const voiceBundle = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+    write(BUNDLES.filter(name => name !== voiceBundle))
+    claimBundles(dir)
+    assert.deepEqual(read().dsh.profile.bundles, BUNDLES.filter(name => name !== voiceBundle))
   })
 
   test('leaves the single product profile unchanged when already claimed', () => {

@@ -15,6 +15,7 @@ import { reconcileSuperagentProfile } from './superagent-patch.mjs'
 export const SUPERAGENT_PROFILE = 'ds-superagent'
 export const BUNDLES = [...new Set([...PROFILE_TEMPLATES.web.bundles,
   '@deepseek-ai/dsh-experimental-voice-input-bundle', 'ds-superagent'])]
+const OPTIONAL_BUNDLES = ['@deepseek-ai/dsh-experimental-voice-input-bundle']
 
 // Bundles that earlier builds put in this profile and that no current profile may load.
 const LEGACY_BUNDLES = ['ds-bot', 'deepseek-bot-engine', 'dsbot-engine', 'ds-superagent-host', 'ds-superagent-ui']
@@ -30,7 +31,8 @@ export const INSTALL_ANCHOR = fileURLToPath(new URL('../package.json', import.me
 export function claimBundles(dir, bundles = BUNDLES) {
   const manifest = readProfileManifest('dsh', dir)
   const listed = manifest.dsh?.profile?.bundles ?? []
-  const next = [...bundles, ...listed.filter(name => !bundles.includes(name) && !LEGACY_BUNDLES.includes(name) && !RETIRED_BUNDLES.has(name))]
+  const claimed = bundles.filter(name => !OPTIONAL_BUNDLES.includes(name) || listed.includes(name))
+  const next = [...claimed, ...listed.filter(name => !claimed.includes(name) && !LEGACY_BUNDLES.includes(name) && !RETIRED_BUNDLES.has(name))]
   const updated = next.join('\n') !== listed.join('\n') ? writeProfileBundles(dir, manifest, next) : manifest
   let changed = updated !== manifest
   const cleaned = { ...updated }

@@ -14,6 +14,7 @@ describe('an upgrade on the app data', () => {
   let business
   let session
   let beforeProfile
+  const voiceBundle = '@deepseek-ai/dsh-experimental-voice-input-bundle'
   before(() => {
     home = mkdtempSync(join(tmpdir(), 'ds-superagent-app-upgrade-'))
     profile = join(home, 'profiles', 'ds-superagent')
@@ -28,7 +29,7 @@ describe('an upgrade on the app data', () => {
       name: 'dsh-profile-ds-superagent', private: true,
       dependencies: { 'a-plugin': '1.0.0' },
       dsh: {
-        profile: { bundles: ['@deepseek-ai/dsh-base', 'ds-superagent', 'a-plugin'], preset: 'team', settings: { model: 'a-model' } },
+        profile: { bundles: [...BUNDLES, 'a-plugin'], preset: 'team', settings: { model: 'a-model' } },
         custom: { keep: true },
       },
     }, undefined, 2)}\n`)
@@ -47,6 +48,17 @@ describe('an upgrade on the app data', () => {
     assert.deepEqual(manifest.dependencies, { 'a-plugin': '1.0.0' }, 'the user dependencies are kept')
     assert.deepEqual(readFileSync(business), beforeProfile, 'the business state is untouched')
     assert.deepEqual(readFileSync(session), beforeSession, 'the Sessions are untouched')
+  })
+
+  test('keeps a manually disabled optional bundle across an upgrade', () => {
+    const manifestPath = join(profile, 'package.json')
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    manifest.dsh.profile.bundles = manifest.dsh.profile.bundles.filter(name => name !== voiceBundle)
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, undefined, 2)}\n`)
+    claimBundles(profile)
+    const upgraded = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    assert.equal(upgraded.dsh.profile.bundles.includes(voiceBundle), false)
+    assert.deepEqual(upgraded.dsh.profile.settings, { model: 'a-model' })
   })
 
   test('a second upgrade on the same profile changes nothing', () => {
