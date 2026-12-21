@@ -365,6 +365,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
   let runtimeHealth: ReturnType<typeof createRuntimeHealth> | undefined
   let supervision: ReturnType<typeof createProductSupervision> | undefined
   let closing: Promise<void> | undefined
+  let unregisterMainTerminals: (() => Promise<void> | void) | undefined
   let backgroundResume: Promise<void> | undefined
   let scheduleTimer: ReturnType<typeof setInterval> | undefined
   let credentialRecovery: Promise<void> | undefined
@@ -483,6 +484,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
       () => feishuEngine?.effects.stop(), () => githubEngine?.effects.stop(), () => imEngine?.effects.stop(),
       () => engine?.shutdown(mode), () => feishuEngine?.shutdown(mode), () => githubEngine?.shutdown(mode), () => imEngine?.shutdown(mode),
       () => engine?.closeBrowserResources(), () => workRouter?.close(), () => terminals.close(), () => sessions.close(),
+      () => {
+        const unregister = unregisterMainTerminals
+        unregisterMainTerminals = undefined
+        return unregister?.()
+      },
       ...environments.map(environment => () => environment.close()), () => storage.close()]) {
       try { await close() } catch (error) { failures.push(error) }
     }
@@ -2218,7 +2224,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
     }
     sessions.onMainRollover = id => terminals.revoke(id)
     terminals.register()
-    context.provide('superagentMainTerminals', terminals)
+    unregisterMainTerminals = context.provide('superagentMainTerminals', terminals)
     return product
   } catch (error) {
     await dispose()
