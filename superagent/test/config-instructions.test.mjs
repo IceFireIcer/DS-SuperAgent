@@ -116,6 +116,22 @@ test('an instruction cannot change the role model routes', async t => {
   assert.equal((await engine.getRoleConfig()).revision, 1)
 })
 
+test('a behavior instruction cannot change the model source without changing the effective route', async t => {
+  const { engine } = await open(t)
+  const model = { provider: 'mock', model: 'same' }
+  const profile = { name: 'Role', model, skills: [], instructions: '' }
+  const saved = await engine.updateRoleConfig({ commandId: 'follow-main', expectedRevision: 1,
+    roles: { main: profile, router: { ...profile, modelSource: 'main' }, worker: profile } })
+  const record = await engine.updateBehaviorFromInstruction(
+    { commandId: 'switch-source', instruction: 'Change a role.', expectedRoleRevision: saved.revision },
+    async ({ roles }) => ({ target: 'roles', summary: 'Pin the same route.',
+      roles: { ...roles.roles, router: { ...roles.roles.router, modelSource: 'custom' } } }),
+  )
+  assert.equal(record.status, 'failed')
+  assert.match(record.error, /model routes/u)
+  assert.deepEqual(await engine.getRoleConfig(), saved)
+})
+
 test('an instruction must keep the documented prompt placeholders', async t => {
   const { engine } = await open(t)
   const record = await engine.updateBehaviorFromInstruction(

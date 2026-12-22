@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { parseRoleAppearance, validateRoleConfig, type RoleAppearance, type RoleConfig, type RoleConfigView, type RoleModel, type RoleProfile } from './config.js'
 import { CoreError, identifier } from './model.js'
+import { resolveRoleModels } from './role-models.js'
 
 export type PresetRole = 'main' | 'router' | 'worker'
 export type PresetAppearance = RoleAppearance
@@ -169,8 +170,8 @@ export function prepareRolePresetApplication(input: { commandId: string; current
   safeId(input.commandId, 'commandId'); role(input.targetRole)
   validateRoleConfig(input.current.roles)
   const { name, model, instructions, skills, appearance: look } = createRolePreset(input.preset)
-  const roles: RoleConfig = { ...structuredClone(input.current.roles), [input.targetRole]: { name, model, instructions, skills,
-    ...(look === undefined ? {} : { appearance: look }) } }
+  const roles = resolveRoleModels({ ...structuredClone(input.current.roles), [input.targetRole]: { name, model, instructions, skills,
+    ...(look === undefined ? {} : { appearance: look }) } })
   validateRoleConfig(roles)
   return { commandId: input.commandId, expectedRevision: input.current.revision, roles }
 }

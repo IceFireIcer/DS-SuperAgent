@@ -52,7 +52,10 @@ export interface NativeSessionRequest {
   phase?: string
   injections?: readonly string[]
   sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; revalidate?: () => Promise<void>; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
-export interface NativeSessionsOptions { contextWindowPolicy?: ContextWindowPolicy; main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number }
+export interface NativeSessionsOptions {
+  contextWindowPolicy?: ContextWindowPolicy; main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number
+  followMain?: { router: boolean; worker: boolean }
+}
 interface NativeSessionResult { contextPlan?: ContextWindowPlan; sessionId: string; status: string; events: readonly unknown[]; forkedSessionId?: string
   turnStartSeq?: number; turnEndSeq?: number; stepCount: number }
 export interface SessionTokenUsage {
@@ -161,6 +164,7 @@ export class NativeSessions {
   readonly workerRoute: { provider: string; model: string }
   readonly routerRoute: { provider: string; model: string }
   readonly mainRoute: RoleModel | undefined
+  readonly followMain: NativeSessionsOptions['followMain']
   private readonly routes: { main?: RoleModel; router: RoleModel; worker: RoleModel }
   private roleInstructions: Record<NativeSessionRequest['role'], Pick<RoleProfile, 'instructions' | 'skills'>> = {
     main: { instructions: '', skills: [] }, router: { instructions: '', skills: [] }, worker: { instructions: '', skills: [] },
@@ -183,6 +187,7 @@ export class NativeSessions {
     }
     for (const route of [options.router, options.worker]) if (!route.provider || !route.model) throw new CoreError('INVALID_CONFIG', 'Both roles require an explicit provider and model route.')
     this.options = structuredClone(options)
+    this.followMain = this.options.followMain
     this.timeoutMs = timeout
     this.workerRoute = { provider: options.worker.provider!, model: options.worker.model!, ...(options.worker.reasoningEffort ? { effort: String(options.worker.reasoningEffort) } : {}) }
     this.routerRoute = { provider: options.router.provider!, model: options.router.model!, ...(options.router.reasoningEffort ? { effort: String(options.router.reasoningEffort) } : {}) }

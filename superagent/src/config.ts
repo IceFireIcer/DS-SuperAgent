@@ -1,11 +1,12 @@
 import { instructionProblem } from './instruction-history.js'
 import { randomUUID } from 'node:crypto'
 import { CoreError, identifier } from './model.js'
+import { resolveRoleModels } from './role-models.js'
 import type { AsyncTx, Storage } from './storage.js'
 
 export interface RoleModel { provider: string; model: string; effort?: string }
 export interface RoleAppearance { shape?: string; color?: string; image?: string }
-export interface RoleProfile { name: string; model: RoleModel; instructions: string; skills: string[]; appearance?: RoleAppearance }
+export interface RoleProfile { name: string; model: RoleModel; modelSource?: 'main' | 'custom'; instructions: string; skills: string[]; appearance?: RoleAppearance }
 export interface RoleConfig { main?: RoleProfile; router: RoleProfile; worker: RoleProfile }
 export interface StoredRoleConfig { revision: number; roles: RoleConfig; updatedAt: number }
 export interface RoleConfigView { revision: number; roles: RoleConfig; updatedAt: number }
@@ -80,8 +81,11 @@ function validateModel(model: RoleModel, label: string) {
 
 function validateProfile(profile: RoleProfile, label: string) {
   if (!profile || typeof profile !== 'object' || Array.isArray(profile) ||
-    Object.keys(profile).some(key => !['name', 'model', 'instructions', 'skills', 'appearance'].includes(key))) {
-    throw new CoreError('INVALID_CONFIG', `${label} accepts name, model, instructions, skills and appearance only.`)
+    Object.keys(profile).some(key => !['name', 'model', 'modelSource', 'instructions', 'skills', 'appearance'].includes(key))) {
+    throw new CoreError('INVALID_CONFIG', `${label} accepts name, model, modelSource, instructions, skills and appearance only.`)
+  }
+  if (profile.modelSource !== undefined && profile.modelSource !== 'custom' && (profile.modelSource !== 'main' || label === 'Main')) {
+    throw new CoreError('INVALID_CONFIG', `${label} has an invalid model source.`)
   }
   if (typeof profile.name !== 'string' || !profile.name.trim() || Buffer.byteLength(profile.name) > 128) throw new CoreError('INVALID_CONFIG', `${label} needs a bounded nonempty name.`)
   validateModel(profile.model, label)
@@ -101,6 +105,9 @@ export function validateRoleConfig(roles: RoleConfig) {
   if (!roles || Object.keys(roles).some(key => !['main', 'router', 'worker'].includes(key))) throw new CoreError('INVALID_CONFIG', 'Role configuration accepts main, router and worker only.')
   if (roles.main !== undefined) validateProfile(roles.main, 'Main')
   validateProfile(roles.router, 'Router'); validateProfile(roles.worker, 'Worker')
+  if (!roles.main && (roles.router.modelSource === 'main' || roles.worker.modelSource === 'main')) {
+    throw new CoreError('INVALID_CONFIG', 'Following Main requires a Main profile.')
+  }
 }
 
 export async function effectiveMainModel(tx: AsyncTx, fallback?: RoleModel) {
@@ -141,14 +148,17 @@ export class RoleConfigStore {
     private readonly instanceId: string,
     private readonly defaults: RoleConfig,
     private readonly now: () => number = Date.now,
-  ) { validateRoleConfig(defaults) }
+  ) {
+    this.defaults = resolveRoleModels(defaults)
+    validateRoleConfig(this.defaults)
+  }
 
   async ensure(): Promise<RoleConfigView> {
     const stored = await this.storage.transaction(this.instanceId, async transaction => {
       const record = await transaction.get<StoredRoleConfigRecord>('role-config', configKey)
       return record && this.view(transaction, record)
     })
-    if (stored) return stored
+    if (stored) return { ...stored, roles: resolveRoleModels(stored.roles) }
     // Defaults are virtual until the first explicit save. Persisting them from a
     // session-less source engine would clobber another engine's model routes.
     const initial: StoredRoleConfig = { revision: 1, roles: structuredClone(this.defaults), updatedAt: this.now() }
@@ -160,6 +170,7 @@ export class RoleConfigStore {
   }
 
   async write(transaction: AsyncTx, expectedRevision: number, roles: RoleConfig): Promise<RoleConfigView> {
+    roles = resolveRoleModels(roles)
     validateRoleConfig(roles)
     if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new CoreError('INVALID_CONFIG', 'Role configuration needs a positive expected revision.')
     const current = await transaction.get<StoredRoleConfig>('role-config', configKey)
