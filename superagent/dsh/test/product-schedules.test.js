@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -98,19 +99,19 @@ test('product schedules create an explicit work target and guard source and canc
       await click(document.querySelector('button[aria-label="Click again to delete"]'))
       assert.equal(calls.some(([endpoint]) => endpoint === 'schedule-cancel'), true)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'New task'))
-      assert.ok(document.querySelector('form select[aria-label="Send to"] option[value="main"]'))
+      const target = document.querySelector('form button[aria-label^="Send to: "]')
+      assert.equal(target.dataset.value, 'main')
       assert.ok(document.querySelector('form [aria-label="When"]'))
       const change = async (field, value) => {
         await React.act(async () => {
-          const prototype = field.tagName === 'TEXTAREA' ? dom.window.HTMLTextAreaElement.prototype
-            : field.tagName === 'SELECT' ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype
-          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value)
-          field.dispatchEvent(new dom.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, value)
+          field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
         })
       }
       await change(document.querySelector('form input[maxlength="120"]'), 'Work check')
       await change(document.querySelector('form textarea'), 'Check the existing work again.')
-      await change(document.querySelector('form select[aria-label="Send to"]'), 'work-a')
+      await chooseMenu(target, 'work-a', click)
+      assert.equal(target.dataset.value, 'work-a')
       await click(document.querySelector('form button[type="submit"]'))
       const created = calls.find(([endpoint]) => endpoint === 'schedule-create')?.[1]
       assert.deepEqual(JSON.parse(JSON.stringify(created?.target)), { kind: 'work', workItemId: 'work-a', ticketId: 'ticket-a' })

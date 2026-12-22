@@ -11,14 +11,14 @@ export const RESULT_PREVIEW_CSS = `
 .bt-preview-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px 20px 20px;container:result-preview / inline-size}
 .bt-preview-body :is(small,summary,label){color:var(--bt-ink-2);font-size:13px}
 .bt-preview-body summary{cursor:pointer;padding-block:4px}
-.bt-result-preview :is(button,select){font:inherit;cursor:pointer;min-height:36px;max-width:100%}
+.bt-result-preview button{font:inherit;cursor:pointer;min-height:36px;max-width:100%}
 .bt-result-preview button.bt-soft{white-space:normal;overflow-wrap:anywhere;color:var(--bt-accent-text)}
 .bt-result-preview :disabled{cursor:default;opacity:.55}
 .bt-result-preview :focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
 .bt-preview-choices,.bt-preview-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .bt-preview-choices{margin-block:10px 14px}
 .bt-preview-choices label{display:grid;gap:4px;min-width:0}
-.bt-preview-choices select{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);padding:6px 10px;text-overflow:ellipsis}
+.bt-preview-choices .bt-choice-trigger{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);padding:6px 10px;text-overflow:ellipsis}
 .bt-preview-pair>*,.bt-preview-single>*{min-width:0}
 .bt-preview-scope{padding:10px 0;border-block-start:1px solid var(--bt-line);font-size:13px}
 .bt-preview-scope h4{margin-block-end:4px}
@@ -36,5 +36,5 @@ export const RESULT_PREVIEW_CSS = `
 .bt-preview-diff pre{height:40vh}
 .bt-result-preview[data-full=true] .bt-preview-diff pre{height:65vh}
 @container result-preview (max-width:680px){.bt-preview-choices,.bt-preview-pair{grid-template-columns:minmax(0,1fr)}}
-@media(pointer:coarse){.bt-result-preview :is(button,select){min-height:44px}}
+@media(pointer:coarse){.bt-result-preview button{min-height:44px}}
 `

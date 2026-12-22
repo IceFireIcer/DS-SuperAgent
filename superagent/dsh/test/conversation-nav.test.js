@@ -21,9 +21,13 @@ const more = ui => [...ui.document.querySelectorAll('.bt-conversation-more')]
 const menu = ui => ui.document.querySelector('[role="menu"]:not([inert])')
 const editor = ui => ui.document.querySelector('.bt-conversation-edit input')
 const selection = ui => ui.document.querySelector('.bt-conversation-row[aria-current="page"]')
-const mounts = (context, overrides, options) => mountProduct(context, { ...options, responses: {
-  'main-conversations': () => ({ scope, items: conversations() }), ...overrides,
-} })
+async function mounts(context, overrides, options) {
+  const ui = await mountProduct(context, { ...options, responses: {
+    'main-conversations': () => ({ scope, items: conversations() }), ...overrides,
+  } })
+  await ui.click(ui.findButton('Conversations'))
+  return ui
+}
 
 async function mountConversationNav(context, props) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })

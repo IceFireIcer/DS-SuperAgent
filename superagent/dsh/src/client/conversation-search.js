@@ -5,6 +5,7 @@ import { ChevronLeftIcon, CloseIcon, SearchIcon } from './icons.js'
 import { t } from './i18n.js'
 import { reducedMotion } from './motion.js'
 import { roleName } from './roles.js'
+import { MenuSelect } from './menu-select.js'
 export { createConversationSearch } from './conversation-search-state.js'
 
 const dateLabel = time => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -23,8 +24,9 @@ function highlight(text, term) {
 function SearchForm({ search, state, groups, input, composing }) {
   const { filters, busy } = state
   const field = (name, label, options) => h('label', null, label,
-    h('select', { name, value: filters[name], onChange: event => search.edit({ [name]: event.target.value }) },
-      options.map(([value, text]) => h('option', { value, key: value }, text))))
+    h(MenuSelect, { name, label, className: 'bt-select', value: filters[name],
+      onChange: value => search.edit({ [name]: value }),
+      options: options.map(([value, text]) => ({ value, label: text })) }))
   const date = (name, label) => h('label', null, label, h('input', { type: 'date', name, value: filters[name],
     onChange: event => search.edit({ [name]: event.target.value }) }))
   return h('form', { role: 'search', onSubmit: event => {

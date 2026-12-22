@@ -38,6 +38,21 @@ async function waitForRefresh(act, ready) {
   while (!ready() && Date.now() < deadline) await act(async () => delay(30))
 }
 
+test('active dictation pauses the scene and prevents reuse of a blank conversation', async context => {
+  const { extensions } = voiceFixture()
+  const { click, document, findButton, requests } = await mountProduct(context, {
+    extensions, responses: { ...voiceHost,
+      'main-conversations': () => ({ items: [{ conversationId: 'main', mainId: 'logical-main', titleSource: 'placeholder' }] }),
+      history: ({ conversationId }) => voiceHistory(conversationId),
+      'main-conversation-create': ({ commandId }) => ({ conversationId: 'new:' + commandId, mainId: 'logical-new:' + commandId }),
+    },
+  })
+  await click(findButton('Start dictation'))
+  assert.equal(document.querySelector('.bt-main-blank').dataset.paused, '')
+  await click(findButton('New conversation'))
+  assert.equal(requests.filter(request => request.endpoint === 'main-conversation-create').length, 1)
+})
+
 test('dictation replaces the selection without sending and releases recognition on a switch or hide', async context => {
   const { recognitions, extensions } = voiceFixture()
   const { act, click, document, fill, findButton, requests, window } = await mountProduct(context, {

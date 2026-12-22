@@ -1,6 +1,7 @@
 import { createElement as h, useCallback, useState, useSyncExternalStore } from 'react'
 import { t } from './i18n.js'
 import { ACCENT_INKS, INKS, inkFill, isHex } from './inks.js'
+import { MenuSelect } from './menu-select.js'
 import { MOTION_LEVELS, Segmented } from './motion.js'
 import { notificationPreferences, saveNotificationPreference, subscribeNotifications } from './notification-preferences.js'
 import { createSource } from './sources.js'
@@ -143,15 +144,15 @@ export function AppearanceSettings({ ctx }) {
   return h('section', { className: 'bt-set-section bt-appearance' },
     h('h3', null, t('Display appearance')),
     h('div', { className: 'bt-set-card' },
-      languages?.locales?.length && locale.setLocale ? h(AppearanceRow, { label: t('Language') }, h('select', {
-        className: 'bt-select', value: language, 'aria-label': t('Language'),
-        onChange: event => locale.setLocale(event.target.value),
-      }, languages.locales.map(({ id, label }) => h('option', { key: id, value: id, lang: id }, label ?? id)))) : null,
+      languages?.locales?.length && locale.setLocale ? h(AppearanceRow, { label: t('Language') }, h(MenuSelect, {
+        'data-choice': 'language', label: t('Language'), value: language, onChange: id => locale.setLocale(id),
+        options: languages.locales.map(({ id, label }) => ({ value: id, label: label ?? id, lang: id })),
+      })) : null,
       h(ChoiceRow, { label: t('Color mode'), value: hostSnapshot.preference, labels: MODE_LABELS, onChange: id => hostTheme.setTheme(id) }),
-      h(AppearanceRow, { label: t('Theme') }, h('select', {
-        className: 'bt-select', value: theme, 'aria-label': t('Theme'),
-        onChange: event => setAppearance({ theme: event.target.value }),
-      }, Object.entries(themes).map(([id, palette]) => h('option', { key: id, value: id }, t(palette.label))))),
+      h(AppearanceRow, { label: t('Theme') }, h(MenuSelect, {
+        'data-choice': 'theme', label: t('Theme'), value: theme, onChange: id => setAppearance({ theme: id }),
+        options: Object.entries(themes).map(([id, palette]) => ({ value: id, label: t(palette.label) })),
+      })),
       h(AppearanceRow, { label: t('Accent') }, h('div', { className: 'bt-swatches', role: 'group', 'aria-label': t('Accent') },
         accentButton(null, t('Theme accent')),
         ACCENT_INKS.map(ink => accentButton(INKS[ink][0], t(ink === 'deepseek' ? 'DeepSeek' : ink[0].toUpperCase() + ink.slice(1)), ink)),

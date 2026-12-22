@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { createElement as h } from 'react'
 import { createSource } from '../src/client/sources.js'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const message = { id: 'request', sequence: 7, role: 'user', text: 'Check both builds', status: 'completed' }
 const reader = { connected: true, address: 'host', instanceId: 'fixture', client: { id: 'reader', label: 'Reader' }, capabilities: ['read'] }
@@ -88,11 +89,7 @@ test('the Work page restores criteria, selected row and scroll across a paged or
     connection: reader, responses: { history: payload => payload.before ? history() : recent },
   })
   await click(findButton('Work'))
-  const change = (selector, value) => act(async () => {
-    const field = document.querySelector(selector)
-    field.value = value
-    field.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const change = (selector, value) => chooseMenu(document.querySelector(selector), value)
   await change('.bt-work-filter', 'running')
   await change('.bt-work-sort', 'oldest')
   const list = document.querySelector('.bt-work-results')
@@ -109,8 +106,8 @@ test('the Work page restores criteria, selected row and scroll across a paged or
   await click(findButton('Back to work list'))
   await frame()
   assert.equal(reads().length, 3)
-  assert.equal(document.querySelector('.bt-work-filter').value, 'running')
-  assert.equal(document.querySelector('.bt-work-sort').value, 'oldest')
+  assert.equal(document.querySelector('.bt-work-filter').dataset.value, 'running')
+  assert.equal(document.querySelector('.bt-work-sort').dataset.value, 'oldest')
   assert.equal(document.querySelector('.bt-work-results').scrollTop, 235)
   assert.equal(document.activeElement.dataset.openWork, 'B')
   assert.equal(document.activeElement.getAttribute('aria-current'), 'true')

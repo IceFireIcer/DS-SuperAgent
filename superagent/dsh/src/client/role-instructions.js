@@ -4,6 +4,7 @@ import {
   instructionProblem, renderRoleInstructions,
 } from '../../../src/instruction-history.ts'
 import { dateLocale, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { Row } from './product-card.js'
 import { ROLE_IDS, roleName } from './roles.js'
 
@@ -52,11 +53,10 @@ function InstructionComparison({ versions, value, role, label, disabled, restore
       change.prefix || text || change.suffix ? null : t('Built-in instructions only')))
   return h('div', { className: 'bt-role-instruction-panel' },
     h('div', { className: 'bt-ps-actions' },
-      h('select', { className: 'bt-select', 'aria-label': t('{role} instruction version', { role: label }),
-        value: saved.revision, onChange: event => setRevision(Number(event.target.value)) },
-      versions.map(entry => h('option', { key: entry.revision, value: entry.revision },
-        t('Version {version}', { version: entry.revision }),
-        Number.isFinite(entry.updatedAt) ? ` · ${new Date(entry.updatedAt).toLocaleString(dateLocale())}` : ''))),
+      h(MenuSelect, { label: t('{role} instruction version', { role: label }),
+        value: saved.revision, disabled, onChange: setRevision,
+        options: versions.map(entry => ({ value: entry.revision, label: t('Version {version}', { version: entry.revision }),
+          detail: Number.isFinite(entry.updatedAt) ? new Date(entry.updatedAt).toLocaleString(dateLocale()) : undefined })) }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || same || Boolean(problem),
         onClick: () => restore(saved.instructions) }, t('Restore version'))),
     problem ? h('p', { className: 'bt-main-error', role: 'alert' }, t(problem)) : null,
@@ -103,7 +103,7 @@ export const ROLE_INSTRUCTIONS_CSS = `
 .bt-role-instructions, .bt-role-instruction-panel, .bt-role-instruction-example { display: grid; gap: 8px; min-width: 0; }
 .bt-role-instructions { width: 100%; }
 .bt-role-instructions p { margin: 0; }
-.bt-role-instructions .bt-select { min-width: 0; max-width: 100%; }
+.bt-role-instructions .bt-choice { min-width: 0; max-width: 100%; }
 .bt-role-instructions .bt-ps-actions > .bt-ps-hint { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .bt-role-instruction-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; }
 .bt-role-instruction-comparison > div { min-width: 0; }

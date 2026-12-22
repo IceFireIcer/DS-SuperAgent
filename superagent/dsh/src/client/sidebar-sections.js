@@ -1,4 +1,5 @@
-import { createElement as h, useId, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { ChatsIcon, ChevronDownIcon } from './icons.js'
 import { t } from './i18n.js'
 
 const shareKey = 'ds-superagent:sidebar-role-share'
@@ -19,13 +20,20 @@ function rememberShare(share) {
   try { window.localStorage.setItem(shareKey, String(share)) } catch { /* Keep the in-window value. */ }
 }
 
-export function SidebarSections({ wide, scope, positions, conversations, children }) {
+export function SidebarSections({ wide, scope, positions, unread, conversations, children }) {
   const rolesId = useId()
+  const conversationsId = useId()
   const roles = useRef(null)
   const chats = useRef(null)
+  const toggle = useRef(null)
   const [share, setShare] = useState(readShare)
+  const [expanded, setExpanded] = useState(() => Boolean(positions[wide ? 'wide' : 'rail']?.drawerOpen))
+  const [focusList, setFocusList] = useState(false)
+  const expandedRef = useRef(expanded)
   const drag = useRef(null)
   const mode = wide ? 'wide' : 'rail'
+  const hasConversations = wide && Boolean(conversations)
+  expandedRef.current = expanded
 
   // A drawer can unmount both outlets while a settings page has focus.
   useLayoutEffect(() => {
@@ -35,10 +43,34 @@ export function SidebarSections({ wide, scope, positions, conversations, childre
     roleList.scrollTop = saved && saved.scope === scope ? saved.roles : 0
     if (chatList) chatList.scrollTop = saved && saved.scope === scope ? saved.chats : 0
     return () => {
-      positions[mode] = { scope, roles: roleList.scrollTop, chats: chatList?.scrollTop ?? 0 }
+      positions[mode] = { scope, roles: roleList.scrollTop, chats: chatList?.scrollTop ?? 0, drawerOpen: expandedRef.current }
       drag.current = null
     }
   }, [positions, mode, scope])
+
+  useLayoutEffect(() => {
+    if (!focusList || !expanded) return
+    setFocusList(false)
+    const target = chats.current?.querySelector('.bt-conversation-row:not([disabled])') ?? toggle.current
+    target?.focus({ preventScroll: true })
+  }, [expanded, focusList])
+
+  useEffect(() => {
+    if (!hasConversations) return undefined
+    const onKeyDown = event => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || !event.shiftKey
+        || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'h' || event.keyCode === 229) return
+      if (document.querySelector('[aria-modal="true"], [role=menu]:not([inert])')) return
+      if (event.target?.closest?.('[contenteditable=true], input, textarea, [role=menu]:not([inert])')) return
+      if (event.target?.closest?.('[role=dialog]') && !event.target.closest('.bt-product-side')) return
+      event.preventDefault()
+      event.stopPropagation()
+      setExpanded(true)
+      setFocusList(true)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [hasConversations])
 
   const change = value => {
     const next = clamp(value)
@@ -71,17 +103,32 @@ export function SidebarSections({ wide, scope, positions, conversations, childre
     else rememberShare(drag.current.next)
     drag.current = null
   }
+  const toggleDrawer = () => setExpanded(value => {
+    expandedRef.current = !value
+    return !value
+  })
+  const rows = hasConversations && expanded
+    ? `minmax(min(40px, 42%), ${share}fr) 12px minmax(min(34px, 36%), ${100 - share}fr)`
+    : hasConversations ? 'minmax(0,1fr) auto' : undefined
 
   return h('div', { className: 'bt-sidebar-sections', style: conversations ? {
-    gridTemplateRows: `minmax(min(40px, 42%), ${share}fr) 12px minmax(min(34px, 36%), ${100 - share}fr)`,
+    gridTemplateRows: rows,
   } : undefined },
   h('div', { ref: roles, id: rolesId, className: 'bt-sidebar-roles', 'data-layout': mode }, children),
-  conversations ? h('div', { role: 'separator', tabIndex: 0, className: 'bt-sidebar-split',
+  hasConversations && expanded ? h('div', { role: 'separator', tabIndex: 0, className: 'bt-sidebar-split',
     'aria-label': t('Resize roles and conversations'), title: t('Resize roles and conversations'),
     'aria-controls': rolesId, 'aria-orientation': 'horizontal', 'aria-valuemin': minShare, 'aria-valuemax': maxShare,
     'aria-valuenow': share, onKeyDown, onPointerDown, onPointerMove, onPointerUp: finish, onPointerCancel: finish,
     onLostPointerCapture: finish, onDoubleClick: () => change(defaultShare) }) : null,
-  conversations ? h('div', { ref: chats, className: 'bt-sidebar-conversations' }, conversations) : null)
+  hasConversations ? h('div', { className: 'bt-sidebar-conversation-drawer', 'data-open': expanded || undefined },
+    h('button', { ref: toggle, type: 'button', className: 'bt-sidebar-action bt-sidebar-conversation-toggle',
+      'data-sidebar-conversations-toggle': true, 'aria-label': t('Conversations'), 'aria-expanded': expanded,
+      'aria-controls': conversationsId, 'aria-keyshortcuts': 'Control+Shift+H Meta+Shift+H',
+      title: t('Conversations'), onClick: toggleDrawer },
+    h(ChatsIcon), h('span', { className: 'bt-sidebar-conversation-label' }, t('Conversations')),
+    unread ? h('span', { className: 'bt-sidebar-conversation-unread', role: 'img', 'aria-label': t('Unread activity') }) : null,
+    h(ChevronDownIcon)),
+    h('div', { ref: chats, id: conversationsId, className: 'bt-sidebar-conversations', hidden: !expanded }, conversations)) : null)
 }
 
 export const SIDEBAR_CSS = `
@@ -95,9 +142,12 @@ export const SIDEBAR_CSS = `
 .bt-side.bt-product-side{height:100%;width:100%;box-sizing:border-box;min-width:0;padding:0 var(--dsh-sidebar-inline-padding,8px);gap:4px}
 .bt-sidebar-tools{display:flex;flex:none;align-items:center;justify-content:flex-end;gap:4px;min-width:0;padding-block:4px}
 .bt-sidebar-directory{position:relative;min-width:0;flex:1}
+.bt-product-side:not(.bt-rail) .bt-sidebar-tools{flex-wrap:wrap}
+.bt-product-side:not(.bt-rail) .bt-sidebar-new{order:1;flex-basis:100%;justify-content:flex-start;color:var(--bt-accent-text);background:var(--bt-accent-soft,var(--bt-active))}
+.bt-product-side:not(.bt-rail) .bt-sidebar-new:hover{background:var(--bt-hover)}
 .bt-sidebar-tools .bt-host-connection{flex:0 1 auto;margin-inline-end:auto;justify-content:flex-start}
 .bt-host-connection span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-sidebar-directory+.bt-host-connection span{display:none}
+.bt-sidebar-directory~.bt-host-connection span{display:none}
 .bt-product-side.bt-rail .bt-host-connection{margin-inline-end:0}
 .bt-menu.bt-host-menu{z-index:1000;min-width:0;overflow:auto;overscroll-behavior:contain}
 @media (min-width:360px){.bt-menu.bt-host-menu[data-rail]{margin-inline-start:44px}}
@@ -114,6 +164,14 @@ export const SIDEBAR_CSS = `
 .bt-sidebar-action:disabled{opacity:.5;cursor:progress}
 .bt-sidebar-sections{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);min-height:0;min-width:0;flex:1;align-self:stretch}
 .bt-sidebar-roles,.bt-sidebar-conversations{min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;padding-block:4px;scroll-padding-block:8px;box-sizing:border-box}
+.bt-sidebar-conversation-drawer{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.bt-sidebar-conversation-toggle{width:100%;justify-content:flex-start;text-align:start}
+.bt-sidebar-conversation-toggle .bt-sidebar-conversation-label{min-width:0;margin-inline-end:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-sidebar-conversation-toggle>svg:last-child{rotate:180deg}
+.bt-sidebar-conversation-toggle[aria-expanded=true]>svg:last-child{rotate:0deg}
+.bt-sidebar-conversation-toggle .bt-sidebar-conversation-unread{flex:none;width:7px;height:7px;margin-inline:8px 4px;border-radius:var(--bt-radius-round);background:var(--bt-accent)}
+.bt-sidebar-conversation-toggle .bt-sidebar-conversation-unread[role=img]{font-size:0}
+.bt-sidebar-conversation-drawer[data-open] .bt-sidebar-conversations{flex:1}
 .bt-sidebar-roles{--bt-main-axis:32px;--bt-tree-line:color-mix(in srgb,var(--bt-ink-3) 36%,transparent);position:relative}
 .bt-sidebar-roles .bt-main-role{position:relative}
 .bt-sidebar-roles[data-layout=wide] .bt-main-role:has(+.bt-role-cards)>.bt-tile::after{content:'';pointer-events:none;position:absolute;inset-inline-start:var(--bt-main-axis);top:calc(50% + 24px);bottom:0;border-inline-start:1px solid var(--bt-tree-line)}

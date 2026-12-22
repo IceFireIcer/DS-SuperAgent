@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
 import { WorkControl } from '../src/client/work-control.js'
 import { workControlZh, workControlZhTw } from '../src/client/work-control-locales.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const target = { instanceId: 'personal', conversationId: 'main', mainId: 'review', workBriefId: 'brief', workItemId: 'check', ticketId: 'ticket' }
 const detail = { ...target, goal: 'Check build', directionVersion: 2, assignment: { generation: 'g1' } }
@@ -29,11 +30,7 @@ async function mount(t, call, props = {}) {
   const render = overrides => act(async () => root.render(createElement(WorkControl, { call, detail, canCommand: true, ...props, ...overrides })))
   const button = label => [...document.querySelectorAll('button')].find(element => element.textContent === label)
   const click = label => act(async () => button(label).click())
-  const scope = value => act(async () => {
-    const select = document.querySelector('select')
-    select.value = value
-    select.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const scope = value => chooseMenu(document.querySelector('[aria-label^="Pause scope:"]'), value)
   await render()
   return { document, window, render, button, click, scope }
 }
@@ -207,7 +204,7 @@ test('a mismatched pause response keeps its identity and only its own matching r
   assert.doesNotMatch(document.body.textContent, /unverified/u)
   await render({ scope: 'profile-one' })
   await click('Execution pauses')
-  assert.equal(document.querySelector('select').value, 'background')
+  assert.equal(document.querySelector('[aria-label^="Pause scope:"]').dataset.value, 'background')
   await click('Confirm pause')
   assert.deepEqual(requests[0], requests[1])
   reply = { ...requests[0], revision: 2 }

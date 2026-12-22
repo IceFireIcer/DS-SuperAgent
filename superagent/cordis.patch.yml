@@ -11,6 +11,7 @@
       name: ds-superagent/session-reader
       isolate:
         sessionController: product-native-session
+        terminalController: product-native-terminal
     # Web search with the current conversation route's own key, else a keyless
     # results-page fallback.
     - id: web-search-auto
@@ -36,6 +37,11 @@
 - id: session-controller
   isolate:
     sessionController: product-native-session
+    typert: product-native-session
+
+- id: terminal-controller
+  isolate:
+    terminalController: product-native-terminal
     typert: product-native-session
 
 - id: ui-settings-general

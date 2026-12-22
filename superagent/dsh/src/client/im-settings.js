@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { dateLocale, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { ChannelAccess, ConnectorPage, SensitiveField, settingsConflict, takeSecret } from './connector-settings-access.js'
 
@@ -115,10 +116,10 @@ function ImSettings({ instanceId, call, readOnly, onOpenReceipts, platform: init
         h('button', { key: item.platform, type: 'button', disabled: busy, 'aria-pressed': item.platform === platform,
           onClick: () => { setPlatform(item.platform); setError(null) } }, h('strong', null, t(names[item.platform])),
         h('span', null, t(statuses[item.state] ?? 'Unavailable'), ' · ', t(item.paired ? 'Paired' : 'Not paired'))))) : null,
-      accounts.length ? h(FieldRow, { label: t('Platform'), control: h('select', { className: 'bt-bs-input', value: platform ?? '', disabled: busy,
-        'aria-label': t('Platform'), onChange: event => { setPlatform(event.target.value); setError(null) } },
-      !account ? h('option', { value: '', disabled: true }, t('Unavailable')) : null,
-      accounts.map(candidate => h('option', { value: candidate.platform, key: candidate.platform }, t(names[candidate.platform])))) }) : null,
+      accounts.length ? h(FieldRow, { label: t('Platform'), control: h(MenuSelect, { value: platform ?? '', disabled: busy,
+        onChange: next => { setPlatform(next); setError(null) },
+        options: [...(account ? [] : [{ value: '', label: t('Unavailable'), disabled: true }]),
+          ...accounts.map(({ platform }) => ({ value: platform, label: t(names[platform]) }))] }) }) : null,
       account ? h(ChannelAccess, { audience: t(account.paired ? 'Paired direct chat' : 'No paired conversation'),
         target: account.configured ? { instanceId, channel: 'im', platform } : null, readOnly: account.readOnly, onOpenReceipts }) : null,
       account ? h(AccountSettings, { key: `${platform}:${!!account.readOnly}`, account, busy, clock, run })

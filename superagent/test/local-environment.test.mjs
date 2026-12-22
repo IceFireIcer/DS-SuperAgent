@@ -30,6 +30,18 @@ test('bound filesystem, search and a real command see the same local files throu
   assert.equal(artifact.sha256, '5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03')
 })
 
+test('a shell verification can finish after ten seconds without being cancelled by the local deadline', async context => {
+  const { environment } = await fixture(context, { allowShell: true })
+  const bound = await environment.prepare({ instanceId: 'private', actorId: 'user' })
+  const command = process.platform === 'win32'
+    ? 'Start-Sleep -Milliseconds 10500; Write-Output shell-finished'
+    : 'sleep 10.5; printf shell-finished'
+  const result = await bound.invoke('run_shell', { command })
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.cancelled, false)
+  assert.equal(result.stdout.trim(), 'shell-finished')
+})
+
 test('two directory bindings reject traversal, links, protected files, foreign actors and unsupported tools', async context => {
   const first = await fixture(context)
   const second = await fixture(context)

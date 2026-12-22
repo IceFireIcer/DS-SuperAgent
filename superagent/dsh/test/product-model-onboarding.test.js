@@ -7,6 +7,7 @@ import { JSDOM } from 'jsdom'
 import { mainModelSetup, SuperagentModelChoice } from '../src/client/product-model-onboarding.js'
 
 import { main, mountProduct, official } from './helpers/mount-product.js'
+import { openMenu } from './helpers/menu-select.js'
 
 async function showMethods({ click, findButton }) {
   await click(findButton('Set up a model') ?? findButton('Set up another model'))
@@ -127,7 +128,7 @@ test('losing the provider write target clears the key editor and exposes model s
   await click(findButton('Settings'))
   const dialog = document.querySelector('.bt-superagent-settings')
   await click(dialog.querySelector('[data-target="appearance"]'))
-  assert.ok(dialog.querySelector('[aria-label="Theme"]'))
+  assert.ok(dialog.querySelector('button[aria-label^="Theme:"]'))
   assert.ok(!document.querySelector('.bt-main-model-key input'))
   await click(findButton('Back to workbench', dialog))
   assert.ok(findButton('Choose a model'))
@@ -303,6 +304,48 @@ test('the public sign-in slot can hand off to the product API key settings', asy
   assert.equal(requests.filter(({ endpoint }) => endpoint === 'open').length, 1)
 })
 
+test('first model selection skips unavailable choices and returns the original draft to Main after readback', async context => {
+  const name = 'Family / ' + 'long model name '.repeat(8).trim()
+  const ref = 'custom/family/chat'
+  let saved
+  const { act, click, document, fill, findButton, key, requests } = await mountProduct(context, {
+    settings(initial) {
+      saved ??= { ...initial, roles: { ...initial.roles, main: { ...initial.roles.main, model: { provider: 'old', model: 'missing' } } },
+        providers: [{ ...initial.providers[0], key: { configured: true } }, { id: 'empty', name: 'Empty', models: [] },
+          { id: 'custom', name: 'Custom', models: [{ model: 'family/chat', name, ref }] }] }
+      return saved
+    },
+    responses: { 'settings-save': ({ roles }) => {
+      saved = { ...saved, roles, revision: saved.revision + 1 }
+      return saved
+    } },
+  })
+  await fill(document.querySelector('#main-message'), 'Resume after model selection')
+  await click(findButton('Choose a model'))
+  const trigger = document.querySelector('button[aria-label^="Main model:"]')
+  assert.ok(document.activeElement === trigger)
+  await key(trigger, 'ArrowDown')
+  const menu = await openMenu(trigger, click)
+  assert.deepEqual([...menu.querySelectorAll('[role=group]')].map(group => group.getAttribute('aria-label')), ['DeepSeek', 'Empty', 'Custom'])
+  assert.ok(menu.querySelector('[data-value="old/missing"]:disabled'))
+  assert.ok(menu.querySelector('[aria-label="Empty"] button:disabled'))
+  assert.equal(document.activeElement.dataset.value, 'deepseek-official/chat')
+  await key(document.activeElement, 'ArrowDown')
+  assert.equal(document.activeElement.dataset.value, ref)
+  assert.ok(document.activeElement.title.includes(name))
+  await key(document.activeElement, 'Enter')
+  assert.ok(document.activeElement === trigger)
+  assert.equal(trigger.dataset.value, ref)
+  await click(findButton('Save configuration'))
+  await act(async () => delay(30))
+  assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
+  assert.deepEqual(saved.roles.main.model, { provider: 'custom', model: 'family/chat' })
+  assert.equal(document.querySelector('.bt-superagent-settings'), null)
+  const composer = document.querySelector('#main-message')
+  assert.ok(document.activeElement === composer)
+  assert.equal(composer.value, 'Resume after model selection')
+})
+
 test('custom model setup prefers the available native editor and rechecks Main on return', async context => {
   const product = await mountProduct(context)
   const { act, click, document, fill, findButton, key, responses, slots, snapshot } = product
@@ -334,10 +377,14 @@ test('custom model setup prefers the available native editor and rechecks Main o
     .find(button => button.querySelector('.bt-settings-label')?.textContent === 'Roles')
   await click(roles)
   await click(findButton('Roles', nativeDialog.querySelector('.bt-settings-anchors')))
-  const customModel = () => nativeDialog.querySelector('select[aria-label="Main model"] option[value="custom/chat"]')
+  const picker = nativeDialog.querySelector('button[aria-label^="Main model:"]')
+  const menu = await openMenu(picker, click)
+  const customModel = () => menu.querySelector('[role=menuitemradio][data-value="custom/chat"]:enabled')
   assert.ok(customModel(), 'the latest native catalog is selectable')
   await act(async () => firstRead.resolve(oldCatalog))
   assert.ok(customModel(), 'the older settings response does not replace the new catalog')
+  await key(document.activeElement, 'Escape')
+  assert.ok(document.activeElement === picker)
   await key(nativeDialog, 'Escape')
   await act(async () => delay(30))
   assert.ok(!document.querySelector('.bt-superagent-settings'))

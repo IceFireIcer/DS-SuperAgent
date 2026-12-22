@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const requireHarness = createRequire(new URL('../dev/harness/package.json', import.meta.url))
@@ -11,8 +12,8 @@ test('the settings page renders field names, help, status, details, statistics a
   const { createElement: h } = requireHarness('react')
   const { renderToStaticMarkup } = requireHarness('react-dom/server')
   const { JSDOM } = requireHarness('jsdom')
-  const { outputFiles } = await build({ stdin: { contents: readFileSync(new URL('product-settings-components.js', clientDir), 'utf8') },
-    bundle: true, format: 'cjs', external: ['react'], write: false })
+  const { outputFiles } = await build({ entryPoints: [fileURLToPath(new URL('product-settings-components.js', clientDir))],
+    bundle: true, format: 'cjs', external: ['react', 'react-dom'], write: false })
   const module = { exports: {} }
   new Function('module', 'require', outputFiles[0].text)(module, requireHarness)
   const { SettingsPage, FieldRow, SectionCard, EmptyState, InlineNotice, StatusChip, DetailList, StatGrid } = module.exports

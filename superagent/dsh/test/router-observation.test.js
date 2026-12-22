@@ -110,6 +110,7 @@ test('the product opens Router without a session read, switches delegations mid-
   await click(findButton('Back to Router'))
   assert.equal(selected(document), null)
   assert.equal(document.activeElement, brief(document, 'review'))
+  await click(findButton('Conversations'))
   await click(findButton('Second Main'))
   await settle(act)
   await click(router(document))

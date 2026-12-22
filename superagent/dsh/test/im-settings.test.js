@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ProductImSettings } from '../src/client/im-settings.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 test('IM settings sign in, approve a scoped pairing and manage a local WeChat QR', async () => {
   const { window } = new JSDOM('<main></main>', { url: 'https://product.invalid/' })
@@ -49,17 +50,14 @@ test('IM settings sign in, approve a scoped pairing and manage a local WeChat QR
     assert.ok(button, `Missing ${label}`)
     await act(async () => button.click())
   }
-  const select = async value => {
-    const select = document.querySelector('select')
-    await act(async () => {
-      select.value = value
-      select.dispatchEvent(new window.Event('change', { bubbles: true }))
-    })
-  }
+  const platform = () => document.querySelector('button[aria-label^="Platform: "]')
+  const select = value => chooseMenu(platform(), value)
   try {
     await act(async () => root.render(h(ProductImSettings, { binding: { instanceId: 'profile' }, call })))
-    assert.deepEqual([...document.querySelector('select').options].map(option => option.value), accounts.map(account => account.platform))
+    const menu = await openMenu(platform())
+    assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].map(option => option.dataset.value), accounts.map(account => account.platform))
     await select('telegram')
+    assert.equal(platform().dataset.value, 'telegram')
     const credential = document.querySelector('input[type=password]')
     credential.value = 'mock-im-value'
     await click('Connect')

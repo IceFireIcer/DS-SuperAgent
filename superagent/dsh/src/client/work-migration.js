@@ -1,6 +1,7 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
 import { Blockers, CopyFacts, Operations, Place, placeName, RecordFacts } from './work-migration-facts.js'
+import { MenuSelect } from './menu-select.js'
 
 const phases = {
   requested: 'Handoff requested', flushing: 'Flushing source Session', switching: 'Switching execution Environment',
@@ -248,10 +249,10 @@ function MigrationPanel(props) {
     current ? h(Place, { label: detail.migration.authority === 'assigned' ? 'Execution location' : 'Last assignment', place: current }) : null,
     !writable ? h('p', null, t('Read-only connection')) : null,
     selectable && targets.length ? h('label', null, t('Handoff target'),
-      h('select', { className: 'bt-select', 'aria-label': t('Handoff target'), value: target?.id ?? '', disabled: !!busy,
-        onChange: event => setChoice(locationKey(targets.find(item => item.id === event.target.value)) ?? '') },
-      h('option', { value: '' }, t('Choose a handoff target')),
-      targets.map(item => h('option', { key: item.id, value: item.id }, placeName(item))))) : null,
+      h(MenuSelect, { className: 'bt-select', label: t('Handoff target'), value: target?.id ?? '', disabled: !!busy,
+        onChange: id => setChoice(locationKey(targets.find(item => item.id === id)) ?? ''),
+        options: [{ value: '', label: t('Choose a handoff target') },
+          ...targets.map(item => ({ value: item.id, label: placeName(item) }))] })) : null,
     selectable && !targets.length ? h('p', null, t('No other Environment is available for handoff.')) : null,
     selectable && selected && !target ? h('p', { role: 'status' }, t(locationChanged)) : null,
     selectable && target ? h(Place, { label: 'Target', place: target }) : null,
@@ -297,5 +298,5 @@ const styles = `
 .bt-migration-confirm{padding:10px;border-radius:var(--bt-radius-card);background:var(--bt-sidebar);border:1px solid var(--bt-line)}
 .bt-migration-confirm strong,.bt-migration-confirm p{flex-basis:100%}
 .bt-migration button.bt-soft{justify-self:start;min-height:32px;height:auto;max-width:100%;white-space:normal}
-.bt-migration :is(button,select,summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
+.bt-migration :is(button,summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
 `

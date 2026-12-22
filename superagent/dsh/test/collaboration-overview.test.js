@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { CollaborationOverview, collaborationLanding } from '../src/client/collaboration-overview.js'
 import { collaborationOverviewZh, collaborationOverviewZhTw } from '../src/client/collaboration-overview-locales.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const binding = { instanceId: 'personal', conversationId: 'home', mainId: 'main-home' }
 const work = { instanceId: 'personal', conversationId: 'other', mainId: 'main-other', workBriefId: 'brief',
@@ -44,11 +45,7 @@ async function mount(context, call = async () => summary, initial = {}) {
   const render = updates => act(async () => root.render(h(CollaborationOverview, Object.assign(props, updates))))
   await render(initial)
   const click = node => act(async () => { node.focus(); node.click() })
-  const select = scope => act(async () => {
-    const control = document.querySelector('select')
-    control.value = scope
-    control.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const select = scope => chooseMenu(document.querySelector('.bt-collab-head [aria-haspopup="menu"]'), scope)
   const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label)
   return { document, opened, requests, revoked, render, click, select, button }
 }
@@ -124,7 +121,7 @@ for (const [field, value] of [['scope', 'all'], ['instanceId', 'elsewhere'], ['c
 test('explicit all-project startup reuses a matching summary and switching scope always reads again', async context => {
   const { requests, select, document } = await mount(context, async ({ scope }) => ({ ...summary, scope }),
     { initialSummary: { ...summary, scope: 'all' }, initialScope: 'all' })
-  assert.equal(document.querySelector('select').value, 'all')
+  assert.equal(document.querySelector('.bt-collab-head [aria-haspopup="menu"]').dataset.value, 'all')
   assert.equal(requests.length, 0)
   await select('conversation')
   await select('all')
@@ -180,7 +177,7 @@ test('scope and credential changes discard delayed reads and revocation clears a
   assert.equal(document.querySelector('[data-workbench-ready]'), null)
   await select('conversation')
   await act(async () => pending.resolve({ ...summary, scope: 'all' }))
-  assert.equal(document.querySelector('select').value, 'conversation')
+  assert.equal(document.querySelector('.bt-collab-head [aria-haspopup="menu"]').dataset.value, 'conversation')
   assert.match(document.body.textContent, /No pending work/u)
   await select('project')
   assert.ok(button(row.title))

@@ -8,6 +8,7 @@ import { runtimeConnectionKey } from './runtime-monitor.js'
 import { workStatusCopy, workStatusMark } from './work-feedback.js'
 import { changeName, runName, sessionName, WorkerAuthority, WorkerEvidence, WorkerHandoff, WORKER_HANDOFF_CSS } from './worker-handoff.js'
 import { WORKER_OBSERVATION_CSS as baseStyles } from './worker-observation-styles.js'
+import { MenuSelect } from './menu-select.js'
 
 export const WORKER_OBSERVATION_CSS = baseStyles + WORKER_HANDOFF_CSS
 
@@ -66,13 +67,15 @@ function RunPicker({ runs, run, choose }) {
   const current = runs.find(row => row.current)
   return h('div', { className: 'bt-worker-picker' },
     h('label', null, t('Execution assignment'),
-      h('select', { value: run.arrangementId ?? run.assignmentId, onChange: event => choose(assignments.get(event.target.value)) },
-        [...assignments].map(([id, row]) => h('option', { key: id, value: id },
-          [runName(row), changeName(byId.get(id)), bindingName(row)].filter(Boolean).join(' · '))))),
+      h(MenuSelect, { label: t('Execution assignment'), value: run.arrangementId ?? run.assignmentId,
+        onChange: id => choose(assignments.get(id)),
+        options: [...assignments].map(([id, row]) => ({ value: id,
+          label: [runName(row), changeName(byId.get(id)), bindingName(row)].filter(Boolean).join(' · ') })) })),
     h('label', null, t('Physical session'),
-      h('select', { value: run.sessionId, onChange: event => choose(sessions.get(event.target.value)) },
-        [...sessions.values()].map(row => h('option', { key: row.sessionId, value: row.sessionId },
-          [sessionName(row), row.change === 'rollover' && changeName(row), row.arrangementId && bindingName(row)].filter(Boolean).join(' · '))))),
+      h(MenuSelect, { label: t('Physical session'), value: run.sessionId,
+        onChange: id => choose(sessions.get(id)),
+        options: [...sessions.values()].map(row => ({ value: row.sessionId,
+          label: [sessionName(row), row.change === 'rollover' && changeName(row), row.arrangementId && bindingName(row)].filter(Boolean).join(' · ') })) })),
     current && !run.current ? h('button', { className: 'bt-soft', type: 'button', onClick: () => choose(current) }, t('View current run')) : null)
 }
 

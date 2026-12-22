@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DetailList, EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { hostText, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { McpResourceField, ProductMcpSettings } from './product-mcp-settings.js'
 import { useSettingsEdit } from './settings-edits.js'
@@ -11,6 +12,7 @@ export { CAPABILITY_SETTINGS_CSS } from './capability-settings-styles.js'
 const blank = { name: '', kind: 'skill', instructions: '', serverName: '', toolName: '', url: '', resourceId: '', members: [] }
 const kindLabels = { skill: 'Skill', mcp: 'MCP tool', bundle: 'Capability bundle' }
 const blankScope = { role: 'worker', workItemId: '', environmentId: '' }
+const maxBundleMembers = 16
 const row = (label, control, layout) => h(FieldRow, { label: t(label), control, layout })
 const scopeLabel = scope => [roleName(scope.role), scope.workItemId && `${t('Work item')} ${scope.workItemId}`,
   scope.environmentId && `${t('Execution environment')} ${scope.environmentId}`].filter(Boolean).join(' · ')
@@ -23,8 +25,12 @@ const reasons = {
   members: 'No available bundle members', partial: 'Some bundle members are unavailable', 'on-demand': 'Available on demand',
 }
 const demands = { user: 'User selection', always: 'Always load', task: 'Task only', requested: 'Requested', bundle: 'Capability bundle' }
-const roleOptions = ROLE_IDS.map(id => ({ id, name: roleName(id) }))
-const options = labels => Object.entries(labels).map(([id, label]) => ({ id, name: t(label) }))
+const roleOptions = () => ROLE_IDS.map(id => ({ id, name: roleName(id) }))
+const options = labels => Object.entries(labels).map(([value, label]) => ({ value, label: t(label) }))
+const choicesFor = (items, placeholder) => [
+  { value: '', label: t(placeholder) },
+  ...items.map(({ id, label, name }) => ({ value: id, label: label ?? name ?? id })),
+]
 
 function policyLabel(policy, choices) {
   const target = choices[policy.level]?.find(item => item.id === policy.targetId)?.name ?? policy.targetId
@@ -42,7 +48,7 @@ function LoadingPolicy({ current, call, instanceId, scope, works, run, action, b
   const [refresh, setRefresh] = useState(0)
   const { role, workItemId, environmentId } = scope
   const status = resolved?.statuses?.find(item => item.id === current.id)
-  const choices = { workspace: registry.workspaces, project: registry.projects, role: roleOptions, work: works }
+  const choices = { workspace: registry.workspaces, project: registry.projects, role: roleOptions(), work: works }
   const address = { id: current.id, expectedRevision: current.revision }
   const selected = current.selectedWorkItemIds?.includes(workItemId)
   useEffect(() => {
@@ -62,10 +68,7 @@ function LoadingPolicy({ current, call, instanceId, scope, works, run, action, b
     return () => { live = false }
   }, [call, instanceId, current.id, current.revision, role, workItemId, environmentId, refresh])
 
-  const select = (label, value, update, items, placeholder) => row(label, h('select', {
-    className: 'bt-bs-input', 'aria-label': t(label), disabled: busy, value, onChange: event => update(event.target.value),
-  }, placeholder ? h('option', { value: '' }, t(placeholder)) : null,
-  items.map(item => h('option', { key: item.id, value: item.id }, item.name))))
+  const select = (label, value, onChange, options) => row(label, h(MenuSelect, { disabled: busy, value, onChange, options }))
   const target = level === 'work' ? workItemId : targetId
   const policy = { level, mode, ...(level === 'global' ? {} : { targetId: target }), ...(mode === 'task' ? { workItemId } : {}) }
   const update = (value, enabled) => run('capability-policy', { ...address, policy: value, enabled })
@@ -92,7 +95,7 @@ function LoadingPolicy({ current, call, instanceId, scope, works, run, action, b
     (current.policies ?? []).map(item => h('div', { key: JSON.stringify(item) },
       h(FieldRow, { label: policyLabel(item, choices), control: action('Remove policy', () => update(item, false)) }))),
     select('Policy scope', level, value => { setLevel(value); setTarget('') }, options(levels)),
-    level !== 'global' && level !== 'work' ? select('Policy target', targetId, setTarget, choices[level], 'Choose a target') : null,
+    level !== 'global' && level !== 'work' ? select('Policy target', targetId, setTarget, choicesFor(choices[level], 'Choose a target')) : null,
     select('Loading mode', mode, setMode, options(modes)),
     row('Actions', action('Save policy', () => update(policy, true), level !== 'global' && !target || mode === 'task' && !workItemId)),
     row('Manual selection', action(selected ? 'Clear selection' : 'Select for this work', () =>
@@ -100,6 +103,18 @@ function LoadingPolicy({ current, call, instanceId, scope, works, run, action, b
     row('Execution scope', action('Refresh status', () => setRefresh(value => value + 1))),
     error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null,
     details ? h(DetailList, { items: details }) : null)
+}
+
+function BundleMembers({ items, originalId, members, busy, onChange }) {
+  const options = items.filter(item => item.id !== originalId && item.definition.kind !== 'bundle')
+    .map(item => ({ value: item.id, label: item.name, detail: t(kindLabels[item.definition.kind]),
+      disabled: item.disabled || (members.length >= maxBundleMembers && !members.includes(item.id)) }))
+  return row('Bundle members', h(MenuSelect, {
+    multiple: true, value: members, disabled: busy || !options.length, options,
+    placeholder: t(options.length ? 'Not selected' : 'No available bundle members'),
+    // Preserve the catalog order previously supplied by selectedOptions.
+    onChange: next => onChange(options.filter(option => next.includes(option.value)).map(option => option.value)),
+  }), 'stack')
 }
 
 function readDraft(item) {
@@ -129,11 +144,12 @@ function definitionFor(draft, current) {
   return { kind: 'bundle', members: draft.members }
 }
 
-function canSave(draft) {
+function canSave(draft, resolvedId) {
   if (!draft.name.trim()) return false
   if (draft.kind === 'skill') return Boolean(draft.instructions.trim())
-  if (draft.kind === 'mcp') return Boolean(draft.resourceId && draft.url.trim() && draft.serverName.trim() && draft.toolName.trim())
-  return draft.members.length > 0 && draft.members.length <= 16
+  if (draft.kind === 'mcp') return Boolean(draft.resourceId && draft.resourceId === resolvedId
+    && draft.url.trim() && draft.serverName.trim() && draft.toolName.trim())
+  return draft.members.length > 0 && draft.members.length <= maxBundleMembers
 }
 
 function capabilityName(value) {
@@ -152,6 +168,7 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
   const [editingHost, setEditingHost] = useState(false)
   const [hostBusy, setHostBusy] = useState(false)
   const [draft, setDraft] = useState(blank)
+  const [resolvedId, setResolvedId] = useState()
   const [original, setOriginal] = useState(null)
   const [scope, setScope] = useState(blankScope)
   const [board, setBoard] = useState([])
@@ -264,8 +281,9 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
     } finally { setBusy(false) }
   }
 
+  const validDraft = dirty && !duplicateName && canSave(draft, resolvedId)
   const save = (asNew = false) => {
-    if (duplicateName || !canSave(draft) || !dirty || (conflict && !asNew)) return false
+    if (!validDraft || (conflict && !asNew)) return false
     return run('capability-save', { ...(asNew || !draft.id ? {} : { id: draft.id }), expectedRevision: asNew ? 0 : draft.revision ?? 0,
       name: draft.name, definition: definitionFor(draft, current ?? original) })
   }
@@ -275,9 +293,10 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
     'aria-label': t(label), autoFocus: key === 'name', required: true, autoComplete: 'off',
     maxLength: key === 'name' ? 128 : key === 'instructions' ? 16384 : undefined,
     onChange: event => setDraft(value => ({ ...value, [key]: event.target.value })) }), input === 'textarea' ? 'stack' : undefined)
-  const scopeField = (label, key, choices) => row(label, h('select', { className: 'bt-bs-input', 'aria-label': t(label), value: scope[key], disabled: busy,
-    onChange: event => setScope(value => ({ ...value, [key]: event.target.value })) },
-  h('option', { value: '' }, t('Any')), choices.map(({ id, label: title, name }) => h('option', { key: id, value: id }, title ?? name ?? id))))
+  const scopeField = (label, key, choices) => row(label, h(MenuSelect, {
+    value: scope[key], disabled: busy, options: choicesFor(choices, 'Any'),
+    onChange: next => setScope(value => ({ ...value, [key]: next })),
+  }))
   const action = (label, onClick, disabled = false, props) => h('button', { className: 'bt-soft', type: 'button', onClick, disabled: busy || disabled, ...props }, t(label))
   const bind = () => run('capability-bind', { ...address, enabled: true, scope: { role: scope.role,
     ...(scope.role === 'worker' && scope.workItemId ? { workItemId: scope.workItemId } : {}),
@@ -341,17 +360,14 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
     h('form', { onSubmit: event => { event.preventDefault(); void save() } },
     h(SectionCard, { title: original ? t('Edit {name}', { name: original.name }) : t('New capability') },
       field('Name', 'name'),
-      row('Kind', h('select', { className: 'bt-bs-input', value: draft.kind, disabled: busy, 'aria-label': t('Kind'), onChange: event => {
-        setDraft(value => ({ ...value, kind: event.target.value }))
-      } }, Object.entries(kindLabels).map(([value, label]) => h('option', { key: value, value }, t(label))))),
+      row('Kind', h(MenuSelect, { value: draft.kind, disabled: busy, options: options(kindLabels),
+        onChange: kind => setDraft(value => ({ ...value, kind })) })),
       draft.kind === 'skill' ? field('Instructions', 'instructions', 'textarea') : null,
       draft.kind === 'mcp' ? h(Fragment, null, field('MCP server name', 'serverName'), field('MCP tool name', 'toolName'), field('MCP endpoint', 'url'),
-        h(McpResourceField, { call, instanceId, resourceId: draft.resourceId, disabled: busy,
+        h(McpResourceField, { call, instanceId, resourceId: draft.resourceId, disabled: busy, onResolved: setResolvedId,
           onChange: resourceId => setDraft(value => ({ ...value, resourceId })) })) : null,
-      draft.kind === 'bundle' ? row('Bundle members', h('select', { className: 'bt-bs-input', multiple: true, value: draft.members,
-        disabled: busy, onChange: event => setDraft(value => ({ ...value, members: Array.from(event.target.selectedOptions, option => option.value) })) },
-      items.filter(item => item.id !== original?.id && item.definition.kind !== 'bundle')
-        .map(item => h('option', { key: item.id, value: item.id }, item.name))), 'stack') : null,
+      draft.kind === 'bundle' ? h(BundleMembers, { items, originalId: original?.id, members: draft.members, busy,
+        onChange: members => setDraft(value => ({ ...value, members })) }) : null,
       duplicateName ? h(InlineNotice, { tone: 'danger' }, t('A capability with this name already exists.')) : null,
       current?.approved ? h('p', { className: 'bt-ps-description' }, t('Saving the definition requires a new approval.')) : null),
       h('div', { className: 'bt-settings-save' },
@@ -362,10 +378,10 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
           void run('capability-delete', address)
         }, false, { className: 'bt-soft bt-danger' }) : null,
         action('Cancel', back),
-        conflict && !current ? action('Save as new capability', () => save(true), !dirty || !canSave(draft) || duplicateName,
+        conflict && !current ? action('Save as new capability', () => save(true), !validDraft,
           { className: 'bt-soft bt-send' })
-          : h('button', { type: 'submit', className: 'bt-soft bt-send', disabled: busy || Boolean(conflict) || Boolean(duplicateName)
-            || !dirty || !canSave(draft) }, t(busy ? 'Saving…' : 'Save capability')))))
+          : h('button', { type: 'submit', className: 'bt-soft bt-send', disabled: busy || Boolean(conflict) || !validDraft },
+            t(busy ? 'Saving…' : 'Save capability')))))
 
   return h('div', pageProps, messages,
     h('div', { className: 'bt-ps-actions' }, action('Back to library', back, false, { autoFocus: true }),
@@ -377,9 +393,9 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
       action(current.approved ? 'Revoke approval' : 'Approve', () => run('capability-approve', { ...address, approved: !current.approved })))),
       current.bindings.map(bindingScope => h(FieldRow, { key: JSON.stringify(bindingScope), label: scopeLabel(bindingScope),
         control: action('Unbind', () => run('capability-bind', { ...address, enabled: false, scope: bindingScope })) })),
-      row('Role', h('select', { className: 'bt-bs-input', value: scope.role, disabled: busy,
-        onChange: event => setScope({ ...blankScope, role: event.target.value }) },
-      ROLE_IDS.map(role => h('option', { value: role, key: role }, roleName(role))))),
+      row('Role', h(MenuSelect, { value: scope.role, disabled: busy,
+        options: ROLE_IDS.map(value => ({ value, label: roleName(value) })),
+        onChange: role => setScope({ ...blankScope, role }) })),
       scopeField('Work item', 'workItemId', workOptions),
       scope.role === 'worker' ? scopeField('Execution environment', 'environmentId', environments ?? []) : null,
       row('Binding', action('Bind capability', bind, scope.role !== 'worker' && Boolean(scope.workItemId)

@@ -1,14 +1,36 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { git } from './ci-github.mjs'
 import { artifactName, candidateKind, checkHandoff, collectFiles, releaseFiles, createValidationRecord, verifyValidationRecord, validationJobs,
   checkNpmIntegrity, reusableValidation, checkPublicRelease, checkTreeIdentity } from './ci-release.mjs'
 
 const candidate = { repository: 'owner/repo', prNumber: 12, commitSha: 'a'.repeat(40), treeSha: 'b'.repeat(40),
   version: '1.2.3', prepareRunId: 50, prepareRunAttempt: 1 }
+
+test('the release merge keeps client modules and tests syntactically valid', t => {
+  if (process.env.GITHUB_REF && process.env.GITHUB_REF !== 'refs/heads/dev') return t.skip('Only dev prepares the release merge')
+  const main = git('for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/main')
+  if (!main || git('rev-parse', '--is-shallow-repository') === 'true') return t.skip('Requires full main and dev history')
+
+  // A clean -X ours merge can silently reinsert old declarations from a squashed release.
+  const tree = git('merge-tree', '--write-tree', '-X', 'ours', 'HEAD', main)
+  const changed = git('diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', 'HEAD', tree, '--',
+    'superagent/dsh/src/client', 'superagent/dsh/test')
+  const failures = []
+  for (const file of changed.split('\0').filter(path => path.endsWith('.js'))) {
+    const result = spawnSync(process.execPath, ['--input-type=module', '--check'], {
+      input: git('show', `${tree}:${file}`), encoding: 'utf8',
+    })
+    if (result.error) throw result.error
+    if (result.status !== 0) failures.push(`${file} ${result.stderr.trim()}`)
+  }
+  assert.equal(failures.length, 0, failures.join('\n'))
+})
 
 test('only a same-repository main release branch is a formal candidate', () => {
   const pr = head => ({ base: { ref: 'main' }, head: { ref: head, repo: { full_name: 'owner/repo' } } })

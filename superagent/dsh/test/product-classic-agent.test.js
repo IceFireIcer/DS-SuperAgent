@@ -139,6 +139,7 @@ test('Classic opens the selected conversation even when it is not the default Ma
   assert.equal(navigations.at(-1), 'second-main')
   conversations.push({ conversationId: 'created', title: 'Created in Classic' })
   await click(findButton('Back to DS SuperAgent'))
+  await click(findButton('Conversations'))
   assert.ok(findButton('Created in Classic'))
   assert.equal(findButton('Second conversation').getAttribute('aria-current'), 'page')
 })

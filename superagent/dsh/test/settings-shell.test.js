@@ -6,12 +6,14 @@ import { JSDOM } from 'jsdom'
 import { createElement as h, act } from 'react'
 import { createPortal } from 'react-dom'
 import { DICTIONARY, installLocale } from '../src/client/i18n.js'
+import { MenuSelect } from '../src/client/menu-select.js'
 import { useSettingsDraft, useSettingsEdit, useSettingsForm } from '../src/client/settings-edits.js'
 import { FeedbackSettings } from '../src/client/settings-feedback.js'
 import { installSettingsSections, SETTINGS_CHILDREN, SettingsShell } from '../src/client/settings-shell.js'
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS, searchSettings, settingsTarget } from '../src/client/settings-navigation.js'
 import { openSettingsPart } from '../../../app/scripts/packed-settings.mjs'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const readySections = () => Object.fromEntries(SETTINGS_SECTIONS.map(({ id }) => [id, {
   render: () => h('p', { 'data-section': id }, `Section ${id}`),
@@ -428,6 +430,43 @@ test('a fallback tab keeps its editor when the preferred target appears, and dis
   await clickAnchor('Providers')
   assert.deepEqual(submitted, ['saved'])
   assert.ok(document.querySelector('[data-part=providers]'))
+}))
+
+test('menu-only edits support keeping, discarding and retrying a failed save on leave', async () => withShell(async ({ document, render, clickLabel, clickNav, clickAnchor }) => {
+  const submitted = []
+  function Editor() {
+    const [value, setValue] = useSettingsDraft('target', 'local')
+    const form = useSettingsForm({ submit: () => { submitted.push(value); return submitted.length > 1 } })
+    return h('form', form, h(MenuSelect, { label: 'Target', value, onChange: setValue,
+      options: [{ value: 'local', label: 'Local' }, { value: 'remote', label: 'Remote' }] }))
+  }
+  await render({ sections: { general: { render: () => h(Editor) } }, initialPage: 'general' })
+  const trigger = () => document.querySelector('form .bt-choice-trigger')
+  const leave = () => clickNav('Advanced and about')
+  await chooseMenu(trigger(), 'local')
+  await leave()
+  assert.ok(document.querySelector('[data-part=about]'))
+  const back = async () => {
+    await clickNav('General and account')
+    await clickAnchor('Default work folder')
+  }
+  await back()
+  await chooseMenu(trigger(), 'remote')
+  await leave()
+  await clickLabel('Keep editing')
+  assert.equal(trigger().dataset.value, 'remote')
+  await leave()
+  await clickLabel('Discard changes')
+  await back()
+  assert.equal(trigger().dataset.value, 'local')
+  await chooseMenu(trigger(), 'remote')
+  await leave()
+  await clickLabel('Save and continue')
+  assert.equal(trigger().dataset.value, 'remote')
+  await leave()
+  await clickLabel('Save and continue')
+  assert.deepEqual(submitted, ['remote', 'remote'])
+  assert.ok(document.querySelector('[data-part=about]'))
 }))
 
 test('removing a linked knowledge base alone is guarded and saves the removal once', async context => {

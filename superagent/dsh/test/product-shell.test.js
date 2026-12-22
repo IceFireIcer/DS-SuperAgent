@@ -56,7 +56,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
         register({ name }, component) { slots.set(name, component); return () => slots.delete(name) },
       },
     }
-    let state = { notificationScope: 'local', unread: 'cached-reply' }
+    let state = { notificationScope: 'local', unread: 'cached-reply', conversationUnread: false }
     const opened = []
     const listeners = new Set()
     const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener) }
@@ -75,7 +75,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
     installProductShell(ctx, { actions, useShell: () => useSyncExternalStore(subscribe, snapshot), nativeHeader: true,
       WorkDirectory: () => render('button', null, 'Work directory'),
       RoleCards: () => render('button', null, 'Worker'),
-      ConversationNav: () => render('button', null, 'Last conversation'),
+      ConversationNav: () => render('button', { className: 'bt-conversation-row' }, 'Last conversation'),
     })
     assert.deepEqual([...slots.keys()], ['sidebar.workspaces', 'sidebar.settings', 'sidebar.brand.mark', 'sidebar.brand.name', 'conversation.session.header', 'shell.overlay'])
     const show = (wide = true, drawer = true) => act(async () => root.render(render(React.Fragment, null,
@@ -86,6 +86,12 @@ test('product shell keeps work navigation and settings in separate slots with sh
     const button = name => [...document.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === name)
     assert.equal(document.querySelector('.bt-product-brand-name').textContent, 'DS SuperAgent')
     assert.match(document.querySelector('.bt-product-side [aria-current=page]').textContent, /Main/u)
+    const historyToggle = button('Conversations')
+    const history = nav.querySelector('.bt-sidebar-conversations')
+    assert.equal(historyToggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(history.hidden, true)
+    assert.equal(nav.querySelector('.bt-sidebar-split'), null)
+    assert.ok(historyToggle.querySelector('.bt-sidebar-conversation-unread'))
     assert.equal(posted.length, 0, 'cached history must not announce on startup')
     const settlePalette = () => new Promise(resolve => setTimeout(resolve, 20))
     const choose = async name => {
@@ -108,9 +114,20 @@ test('product shell keeps work navigation and settings in separate slots with sh
     const key = (target, value, modifiers = {}) => target.dispatchEvent(new window.KeyboardEvent('keydown', {
       key: value, bubbles: true, cancelable: true, ...modifiers,
     }))
+    await act(async () => { key(document.body, 'h', { ctrlKey: true, shiftKey: true }) })
+    assert.equal(historyToggle.getAttribute('aria-expanded'), 'false', 'the shortcut waits until the search dialog closes')
     await act(async () => { key(search, 'Enter'); await settlePalette() })
     assert.equal(document.querySelector('dialog'), null)
     assert.match(document.querySelector('.bt-product-side [aria-current=page]').textContent, /Main/u)
+    await act(async () => { key(document.body, 'h', { ctrlKey: true, shiftKey: true }) })
+    assert.equal(historyToggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(history.hidden, false)
+    assert.equal(document.activeElement, history.querySelector('.bt-conversation-row'))
+    await act(async () => history.querySelector('.bt-conversation-row').click())
+    assert.equal(historyToggle.getAttribute('aria-expanded'), 'true', 'selecting a conversation keeps the drawer open')
+    await act(async () => historyToggle.click())
+    assert.equal(historyToggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(history.hidden, true)
 
     await act(async () => { key(document.body, 'k', { ctrlKey: true }) })
     const dialog = document.querySelector('dialog')
@@ -133,7 +150,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
     assert.ok(!nav.contains(footer))
     assert.deepEqual([...footer.querySelectorAll('button')].map(item => item.getAttribute('aria-label')), ['Settings', 'Connectors'])
     assert.deepEqual([...nav.querySelectorAll('.bt-sidebar-tools button')].map(item => item.getAttribute('aria-label') ?? item.textContent),
-      ['Work directory', 'Search', 'New conversation'])
+      ['Work directory', 'New conversation', 'Search'])
     await act(async () => button('New conversation').click())
     assert.ok(button('New conversation').disabled)
     await act(async () => button('New conversation').click())
@@ -150,6 +167,7 @@ test('product shell keeps work navigation and settings in separate slots with sh
     assert.equal(nav.querySelector('[data-role-card=main]').getAttribute('aria-current'), null)
     await act(async () => update({ canCreateConversation: true, work: false }))
 
+    await act(async () => historyToggle.click())
     const split = nav.querySelector('[role=separator]')
     const roles = document.getElementById(split.getAttribute('aria-controls'))
     const chats = nav.querySelector('.bt-sidebar-conversations')
@@ -164,6 +182,12 @@ test('product shell keeps work navigation and settings in separate slots with sh
     }
     roles.scrollTop = 137
     chats.scrollTop = 505
+    await act(async () => historyToggle.click())
+    assert.equal(chats.hidden, true)
+    assert.equal(chats.scrollTop, 505)
+    await act(async () => historyToggle.click())
+    assert.equal(chats.hidden, false)
+    assert.equal(chats.scrollTop, 505)
     await show(false)
     assert.equal(nav.querySelector('[role=separator]'), null)
     assert.equal(document.querySelector('.bt-sidebar-roles').scrollTop, 0)
@@ -206,6 +230,8 @@ test('product shell keeps work navigation and settings in separate slots with sh
     await act(async () => update({ unread: 'private reply identifier', pending: 'private question identifier' }))
     assert.equal(JSON.stringify(posted), JSON.stringify([{ sessionId: 'main', title: 'DS SuperAgent', body: 'Waiting for your answer' }]))
     assert.equal(badges.at(-1), 1)
+    await act(async () => update({ unread: undefined, conversationUnread: true }))
+    assert.ok(button('Conversations').querySelector('.bt-sidebar-conversation-unread'))
     window.localStorage.setItem('ds-superagent:notify', JSON.stringify({ enabled: false }))
     await act(async () => update({ pending: 'another question' }))
     assert.equal(posted.length, 1)

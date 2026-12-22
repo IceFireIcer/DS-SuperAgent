@@ -16,7 +16,7 @@ export const PRODUCT_SETTINGS_CSS = `
 .bt-ps-page > .bt-settings-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--bt-ps-title); line-height: 28px; overflow-wrap: anywhere; }
 .bt-ps-page > .bt-settings-scroll { min-height: 0; padding: 4px 24px 24px; gap: var(--bt-ps-gap); }
 :is(.bt-ps-page, .bt-superagent-settings) .bt-settings-scroll { container: bt-settings-content / inline-size; }
-.bt-superagent-settings .bt-settings-scroll { background: color-mix(in srgb, var(--bt-sidebar) 48%, var(--bt-main)); }
+.bt-superagent-settings .bt-settings-scroll { background: var(--bt-surface-soft); }
 .bt-set-part-body, .bt-set-effective { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .bt-set-part-body[hidden], .bt-set-palette .bt-set-search-list[hidden] { display: none; }
 .bt-set-part-body > .bt-ps-description, .bt-set-effective > .bt-ps-description { margin: 0; }
@@ -42,15 +42,17 @@ export const PRODUCT_SETTINGS_CSS = `
   margin: 0; padding: 0; font-size: var(--bt-font-heading); line-height: var(--bt-line-control); font-weight: 600; color: var(--bt-ink);
 }
 .bt-set-part .bt-set-section:not(.bt-ps-section) > h3 { margin-bottom: 8px; }
+.bt-set-section:not(.bt-ps-section) > .bt-set-card + .bt-set-card { margin-block-start: 16px; }
 .bt-ps-hint, .bt-ps-description, .bt-set-part .bt-set-hint {
   font-size: var(--bt-ps-small); line-height: 19px; color: var(--bt-ink-2); overflow-wrap: anywhere;
 }
 .bt-ps-section > .bt-ps-description { margin: 0 0 4px; }
 .bt-ps-section > h3 + .bt-ps-description { margin-top: -4px; }
 .bt-ps-card, .bt-set-part .bt-set-card {
-  min-width: 0; background: var(--bt-surface-raised); border: 0; border-radius: var(--bt-ps-radius-card); box-shadow: none;
+  min-width: 0; background: var(--bt-surface-raised); border: 1px solid var(--bt-line);
+  border-radius: var(--bt-ps-radius-card); box-shadow: var(--bt-card-shadow);
 }
-.bt-set-part .bt-set-card .bt-set-card { background: var(--bt-surface-soft); border-radius: var(--bt-ps-radius-control); }
+.bt-set-part .bt-set-card .bt-set-card { background: var(--bt-surface-soft); border-radius: var(--bt-ps-radius-control); box-shadow: none; }
 .bt-ps-card > :not(.bt-set-row, .bt-ps-empty, .bt-ps-details, .bt-ps-notice) { padding: 12px 16px; }
 .bt-ps-card > p { margin: 0; }
 .bt-ps-card > button.bt-soft { margin: 8px 16px; align-self: flex-start; padding: 4px 12px; }
@@ -148,7 +150,74 @@ export const PRODUCT_SETTINGS_CSS = `
 .bt-superagent-settings .bt-set-part .bt-ps-detail dd { text-align: start; }
 .bt-superagent-settings .bt-settings-save { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-block: 12px; border-top: 1px solid var(--bt-line); }
 .bt-settings-save [role=status] { margin-inline-end: auto; color: var(--bt-ink-2); font-size: var(--bt-ps-small); }
-.bt-settings-save .bt-send { min-height: 36px; }
+.bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger) {
+  --bt-button-bg: var(--bt-surface-soft);
+  --bt-button-hover: var(--bt-surface-hover);
+  --bt-button-pressed: var(--bt-surface-pressed);
+  box-sizing: border-box; min-height: 36px; height: auto; max-width: 100%; padding: 6px 12px;
+  font: 500 var(--bt-font-control)/var(--bt-line-heading) var(--bt-font); white-space: normal; overflow-wrap: anywhere;
+  border: 1px solid var(--bt-line-2); border-radius: var(--bt-ps-radius-control); cursor: pointer;
+  background: var(--bt-button-bg); color: var(--bt-ink);
+}
+.bt-superagent-settings button.bt-soft-sm { min-height: 32px; padding: 4px 10px; }
+.bt-superagent-settings button:is(.bt-send, .bt-primary, .bt-soft:where([type=submit])) {
+  --bt-button-bg: var(--bt-accent);
+  --bt-button-hover: var(--bt-accent-hover);
+  --bt-button-pressed: var(--bt-accent-pressed);
+  color: var(--bt-accent-ink); font-weight: 600; border-color: var(--bt-focus);
+}
+.bt-superagent-settings button:is(.bt-danger, .bt-bs-danger) {
+  --bt-button-bg: var(--bt-surface-raised);
+  --bt-button-hover: color-mix(in srgb, var(--bt-danger) 5%, var(--bt-surface-raised));
+  --bt-button-pressed: color-mix(in srgb, var(--bt-danger) 10%, var(--bt-surface-raised));
+  color: var(--bt-danger); border-color: color-mix(in srgb, var(--bt-danger) 40%, transparent);
+}
+.bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger):enabled:not([aria-disabled=true], [aria-busy=true]):hover {
+  background: var(--bt-button-hover); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+}
+.bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger):enabled:not([aria-disabled=true], [aria-busy=true]):active {
+  background: var(--bt-button-pressed); box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 32%, transparent);
+}
+.bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger):is(:disabled, [aria-disabled=true]) {
+  background: var(--bt-surface-soft); color: var(--bt-ink-2); border-color: var(--bt-line); cursor: not-allowed; opacity: 1;
+}
+.bt-superagent-settings button:is(.bt-soft, .bt-send, .bt-primary, .bt-bs-danger)[aria-busy=true] {
+  background: var(--bt-active); border-color: var(--bt-focus); color: var(--bt-accent-text); cursor: progress; opacity: 1;
+}
+.bt-superagent-settings button[aria-busy=true]::before {
+  content: ''; display: inline-block; width: .8em; height: .8em; margin-inline-end: 6px; vertical-align: -.12em;
+  border: 2px solid currentColor; border-inline-end-color: transparent; border-radius: var(--bt-radius-round);
+}
+.bt-superagent-settings .bt-appearance .bt-seg { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.bt-superagent-settings .bt-appearance .bt-seg button {
+  flex: 1 1 auto; min-height: 32px; height: auto; padding: 4px 10px; line-height: var(--bt-line-heading);
+}
+.bt-superagent-settings .bt-seg button:enabled:hover { color: var(--bt-ink); background: var(--bt-surface-hover); }
+.bt-superagent-settings .bt-seg button[aria-pressed=true] { color: var(--bt-accent-text); font-weight: 600; }
+.bt-superagent-settings .bt-seg button:enabled:active { background: var(--bt-surface-pressed); }
+.bt-superagent-settings .bt-soft[aria-pressed=true]:enabled {
+  --bt-button-bg: var(--bt-active); border-color: var(--bt-focus); color: var(--bt-accent-text); font-weight: 600;
+}
+.bt-superagent-settings :is(input[type=checkbox], input[type=radio]) { accent-color: var(--bt-focus); }
+.bt-superagent-settings input[type=checkbox][role=switch] {
+  appearance: none; flex: none; width: 36px; height: 20px; margin: 0; padding: 2px; box-sizing: border-box;
+  border: 0; border-radius: var(--bt-radius-pill); background: var(--bt-control-edge); cursor: pointer;
+}
+.bt-superagent-settings input[type=checkbox][role=switch]::before {
+  content: ''; display: block; width: 16px; height: 16px; border-radius: var(--bt-radius-round);
+  background: var(--bt-knob); box-shadow: var(--bt-shadow-sm);
+}
+.bt-superagent-settings input[type=checkbox][role=switch]:checked,
+.bt-superagent-settings .bt-ps-control > .bt-switch[aria-checked=true] { background: var(--bt-focus); }
+.bt-superagent-settings input[type=checkbox][role=switch]:checked::before { transform: translateX(16px); }
+.bt-superagent-settings input[type=checkbox][role=switch]:disabled { opacity: .5; cursor: not-allowed; }
+.bt-superagent-settings [role=switch]:enabled:hover { box-shadow: 0 0 0 3px var(--bt-hover); }
+.bt-superagent-settings [role=switch]:enabled:active { box-shadow: 0 0 0 3px var(--bt-line-2); }
+@media (forced-colors: active) {
+  .bt-superagent-settings input[type=checkbox][role=switch] { appearance: auto; }
+  .bt-superagent-settings input[type=checkbox][role=switch]::before { content: none; }
+}
+@keyframes bt-settings-busy { to { rotate: 1turn; } }
 @container bt-settings-content (width < 640px) {
   .bt-superagent-settings .bt-set-part :is(.bt-set-row:has(> .bt-set-copy):has(> .bt-set-control), .bt-ps-detail) { grid-template-columns: minmax(0, 1fr); }
   .bt-superagent-settings .bt-main-settings-use { grid-template-columns: auto minmax(0, 1fr); }
@@ -159,6 +228,8 @@ export const PRODUCT_SETTINGS_CSS = `
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  body:not([data-bt-motion=quiet]) .bt-superagent-settings input[role=switch]::before { transition: transform var(--bt-duration-base) var(--bt-ease-spring); }
+  body:not([data-bt-motion=quiet]) .bt-superagent-settings button[aria-busy=true]::before { animation: bt-settings-busy .85s linear infinite; }
   body:not([data-bt-motion=quiet]) .bt-set-effective summary::before { transition: rotate var(--bt-duration-base) var(--bt-ease-spring); }
   body:not([data-bt-motion=quiet]) .bt-set-part .bt-set-row,
   body:not([data-bt-motion=quiet]) .bt-ps-control > .bt-switch { transition: background-color var(--bt-duration-fast); }

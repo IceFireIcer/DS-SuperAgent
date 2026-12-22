@@ -8,6 +8,7 @@ import { automationSettingsZh, automationSettingsZhTW } from '../src/client/auto
 import { DICTIONARY } from '../src/client/i18n.js'
 import { SettingsShell } from '../src/client/settings-shell.js'
 import { searchSettings, settingsTarget } from '../src/client/settings-navigation.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const binding = { instanceId: 'local', conversationId: 'main-a', actorId: 'actor-a' }
 const pauseState = { at: 100, projects: [], work: [], schedules: [], layers: [], inFlight: [] }
@@ -105,6 +106,49 @@ test('all eleven settings open by search and deep link and return to the workben
       assert.deepEqual(text.match(/\{\w+\}/gu), key.match(/\{\w+\}/gu))
     }
   }
+})
+
+test('a budget period alone can be kept, discarded or saved on leave', async t => {
+  const { document, window, click, render } = await mount(t)
+  const rule = { id: 'daily', revision: 3, level: 'global', period: 'day', limits: { calls: 8 }, foregroundReserve: {},
+    used: { calls: 1 }, reserved: { calls: 0 }, remaining: { calls: 7 }, backgroundRemaining: { calls: 7 } }
+  const writes = []
+  const call = async (endpoint, input) => {
+    if (endpoint === 'usage-budget-list') return { ...budgetState, budgets: [rule] }
+    if (endpoint === 'usage-budget-save') writes.push(input)
+    return responses[endpoint]
+  }
+  const sections = createAutomationSections({ binding, call })
+  let closed = 0
+  const open = async key => {
+    await render(h(SettingsShell, { key, sections, initialPage: 'usage-budgets', onClose: () => { closed++ } }))
+    await click('Edit', document.querySelector('[data-part="usage-budgets"]'))
+    return document.querySelector('form button[aria-label^="Reset period: "]')
+  }
+  const period = await open('discard')
+  await openMenu(period)
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown',
+    { key: 'Escape', bubbles: true, cancelable: true })))
+  assert.equal(document.activeElement, period)
+  assert.equal(closed, 0)
+  await chooseMenu(period, 'month')
+  await click('Back to workbench')
+  await click('Keep editing')
+  assert.equal(period.dataset.value, 'month')
+  await click('Back to workbench')
+  await click('Discard changes')
+  assert.equal(closed, 1)
+  assert.equal(writes.length, 0)
+  const reopened = await open('save')
+  assert.equal(reopened.dataset.value, 'day')
+  await chooseMenu(reopened, 'lifetime')
+  await click('Back to workbench')
+  await click('Save and continue')
+  assert.equal(closed, 2)
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].period, 'lifetime')
+  assert.equal(writes[0].expectedRevision, rule.revision)
+  assert.deepEqual(writes[0].limits, rule.limits)
 })
 
 test('a scheduled delivery links the exact ticket, manual stop, pause conflict and budget checkpoint', async t => {

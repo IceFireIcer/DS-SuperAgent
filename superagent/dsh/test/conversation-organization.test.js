@@ -15,6 +15,8 @@ function list() {
 }
 const nav = ui => ui.document.querySelector('.bt-conversation-nav')
 const key = (ui, id) => nav(ui).querySelector(`[data-nav-key="${id}"]`)
+const findNavButton = (ui, text) => [...nav(ui).querySelectorAll('button')].find(button =>
+  (button.getAttribute('aria-label') ?? button.textContent) === text)
 const menu = ui => ui.document.querySelector('.bt-conversation-menu:not([inert])')
 const open = (ui, id) => ui.key(key(ui, id), 'ContextMenu')
 const act = (ui, text) => ui.click(ui.findButton(text, menu(ui)))
@@ -34,7 +36,7 @@ test('one menu for keyboard, pointer and More moves the intended row and restore
     return { status: 'saved', savedRevision: ++data.organization.revision }
   } })
   const trigger = key(ui, 'main-second')
-  const more = ui.findButton('More actions for Spec')
+  const more = findNavButton(ui, 'More actions for Spec')
   const expected = ['Rename', 'Pin', 'Move to group', 'Mark as read', 'Move down',
     'Branch from last complete turn', 'Export as Markdown', 'Export as JSON', 'Copy conversation ID', 'Archive', 'Move to Trash']
   for (const show of [() => ui.click(more), () => ui.act(async () => trigger.dispatchEvent(
@@ -77,7 +79,7 @@ test('archiving the selected Main selects its neighbor, supports undo and restor
   await act(ui, 'Archive')
   assert.equal(key(ui, 'main-main'), null)
   assert.equal(key(ui, 'main-second').getAttribute('aria-current'), 'page')
-  await ui.click(ui.findButton('Undo', nav(ui)))
+  await ui.click(findNavButton(ui, 'Undo'))
   assert.equal(key(ui, 'main-main').getAttribute('aria-current'), 'page')
   await open(ui, 'main-second')
   await act(ui, 'Archive')
@@ -90,7 +92,7 @@ test('archiving the selected Main selects its neighbor, supports undo and restor
   assert.equal(ui.document.querySelector('.bt-empty-conversations')?.textContent, 'No active conversationsNew conversation')
   const trash = [...nav(ui).querySelectorAll('.bt-removed-section button')].find(node => node.textContent.includes('Trash'))
   await ui.click(trash)
-  await ui.click(ui.findButton('Restore “Release notes”', nav(ui)))
+  await ui.click(findNavButton(ui, 'Restore “Release notes”'))
   assert.equal(key(ui, 'main-main').getAttribute('aria-current'), 'page')
   assert.deepEqual(changes, ['archive', 'restore', 'archive', 'trash', 'restore'])
 })
@@ -127,12 +129,12 @@ test('a stale reorder refreshes the list and retains its anchor through review a
   assert.match(key(ui, 'alpha').textContent, /Updated/u)
   assert.match(nav(ui).querySelector('[role=alert]').textContent, /Move up/u)
   assert.equal(writes.length, 1)
-  focused(ui, ui.findButton('Review and apply'))
-  await ui.click(ui.findButton('Review and apply'))
+  focused(ui, findNavButton(ui, 'Review and apply'))
+  await ui.click(findNavButton(ui, 'Review and apply'))
   assert.notEqual(writes[0].commandId, writes[1].commandId)
   assert.deepEqual(writes[1], { ...writes[0], expectedRevision: 8, commandId: writes[1].commandId })
   assert.equal(writes[1].anchorId, 'main-second')
-  await ui.click(ui.findButton('Retry', nav(ui)))
+  await ui.click(findNavButton(ui, 'Retry'))
   assert.deepEqual(writes[1], writes[2])
   assert.deepEqual([...nav(ui).querySelectorAll('.bt-conversation-row')].map(node => node.textContent), ['Release notes', 'Plans', 'Spec'])
   focused(ui, key(ui, 'main-third'))
@@ -222,4 +224,124 @@ test('project buckets use project IDs, omit pinned duplicates and keep equal lab
   const sections = conversationSections(rows, { ...organization, view: 'project' })
   assert.deepEqual(sections.map(section => section.id), ['pinned', 'p-main-second', 'p-main-third'])
   assert.deepEqual(sections.flatMap(section => section.items), rows)
+})
+
+test('new conversation reuses a fully loaded empty placeholder and focuses Main', async t => {
+  const data = { scope, items: [{ conversationId: 'main', mainId: 'main-main', title: 'Main conversation' }] }
+  let creates = 0
+  const ui = await mount(t, data, { 'main-conversation-create': () => { creates += 1 } })
+  await ui.click(ui.findButton('New conversation'))
+  assert.equal(creates, 0)
+  assert.equal(ui.document.activeElement, ui.document.getElementById('main-message'))
+})
+
+test('all new-conversation entry points share one creation flight', async t => {
+  const created = row('created', 'New conversation')
+  const creation = Promise.withResolvers()
+  const firstHistory = Promise.withResolvers()
+  const data = { scope, items: [], organization: { revision: 1, view: 'flat', placements: [], groups: [], attention: [] } }
+  let creates = 0
+  const ui = await mount(t, data, {
+    'main-conversations': () => ({ ...data, items: data.items }),
+    history: () => firstHistory.promise,
+    'main-conversation-create': async ({ commandId }) => {
+      creates += 1
+      created.conversationId = 'new:' + commandId
+      await creation.promise
+      data.items.unshift(created)
+      return created
+    },
+  })
+  const sidebar = ui.document.querySelector('.bt-sidebar-action[aria-label="New conversation"]')
+  const empty = ui.document.querySelector('.bt-empty-conversations button')
+  await ui.click(sidebar)
+  await ui.click(empty)
+  assert.equal(creates, 1)
+  await ui.act(async () => creation.resolve())
+  assert.equal(sidebar.disabled, true)
+  await ui.click(sidebar)
+  assert.equal(creates, 1)
+  await ui.act(async () => firstHistory.resolve({ mainSessionId: 'new-session', messages: [], works: [] }))
+  assert.equal(sidebar.disabled, false)
+  assert.equal(ui.document.querySelector('[data-nav-key="main-created"]')?.getAttribute('aria-current'), 'page')
+})
+
+for (const reason of ['named', 'branch', 'draft', 'queued', 'active turn']) {
+  test('new conversation keeps the previous Main with only a ' + reason, async t => {
+    const previous = { ...row('main', 'New conversation'), titleSource: reason === 'named' ? 'manual' : 'placeholder' }
+    if (reason === 'branch') previous.fork = { conversationId: 'original', sequence: 2 }
+    const history = { mainSessionId: 'main-session', messages: [], works: [] }
+    if (reason === 'queued') history.health = { queuedInputs: 1 }
+    if (reason === 'active turn') history.activeTurn = { messageId: 'one', status: 'running' }
+    const data = { scope, items: [previous] }
+    const ui = await mount(t, data, {
+      history: ({ conversationId }) => conversationId === 'main' ? history : { mainSessionId: 'next', messages: [], works: [] },
+      'main-conversation-create': ({ commandId }) => {
+        const next = row('new:' + commandId, 'New conversation')
+        data.items.unshift(next)
+        return next
+      },
+    })
+    const input = () => ui.document.getElementById('main-message')
+    if (reason === 'draft') await ui.fill(input(), 'Saved on the original Main')
+    await ui.click(ui.findButton('New conversation'))
+    assert.equal(data.items.length, 2)
+    assert.equal(input().value, '')
+    await ui.click(key(ui, 'main-main'))
+    assert.equal(input().value, reason === 'draft' ? 'Saved on the original Main' : '')
+  })
+}
+
+test('a failed history read must succeed before a new conversation can be created', async t => {
+  let ready = false
+  const ui = await mount(t, { scope, items: [row('main', 'Named')] }, {
+    history: () => {
+      if (!ready) throw new Error('History unavailable')
+      return { mainSessionId: 'main-session', messages: [], works: [] }
+    },
+    'main-conversation-create': ({ commandId }) => row('new:' + commandId, 'New conversation'),
+  })
+  const creates = () => ui.requests.filter(request => request.endpoint === 'main-conversation-create').length
+  await ui.click(ui.findButton('New conversation'))
+  assert.equal(creates(), 0)
+  ready = true
+  await ui.click(ui.findButton('New conversation'))
+  assert.equal(creates(), 1)
+})
+
+test('a late creation response leaves the subsequently selected Main and its draft in focus', async t => {
+  const creation = Promise.withResolvers()
+  const ui = await mount(t, list(), {
+    'main-conversation-create': async ({ commandId }) => {
+      await creation.promise
+      return row('new:' + commandId, 'New conversation')
+    },
+  })
+  await ui.click(ui.findButton('New conversation'))
+  await ui.click(key(ui, 'main-second'))
+  const input = ui.document.getElementById('main-message')
+  await ui.fill(input, 'Continue here')
+  await ui.act(async () => creation.resolve())
+  focused(ui, input)
+  assert.equal(input.value, 'Continue here')
+  assert.equal(key(ui, 'main-second').getAttribute('aria-current'), 'page')
+})
+
+test('a lost creation receipt is reconciled from the conversation list', async t => {
+  const existing = row('main', 'Named conversation')
+  const created = { ...row('created', 'New conversation'), titleSource: 'placeholder' }
+  const data = { scope, items: [existing] }
+  let visible = false
+  const ui = await mount(t, data, {
+    'main-conversations': ({ after }) => after ? { scope, items: [created] }
+      : { ...data, items: visible ? [row('other', 'Another window'), existing] : [existing], cursor: visible ? 'older' : null },
+    'main-conversation-create': ({ commandId }) => {
+      created.conversationId = 'new:' + commandId
+      visible = true
+      throw new Error('Lost response')
+    },
+  })
+  await ui.click(ui.findButton('New conversation'))
+  assert.equal(ui.requests.filter(request => request.endpoint === 'main-conversation-create').length, 1)
+  assert.equal(ui.document.querySelector('[data-nav-key="main-created"]')?.getAttribute('aria-current'), 'page')
 })

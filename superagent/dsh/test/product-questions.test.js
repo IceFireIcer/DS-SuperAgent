@@ -48,6 +48,55 @@ async function fixture(t, works, responses = {}, options = {}) {
   return { ...app, card, waitFor, sent: endpoint => app.requests.filter(call => call.endpoint === endpoint).map(call => call.payload) }
 }
 
+for (const reason of ['attachment', 'upload', 'question', 'work', 'source handoff']) {
+  test('a new discussion preserves the original Main with only a ' + reason, async t => {
+    const original = { conversationId: 'second', mainId: 'second-main', titleSource: 'placeholder' }
+    const items = [original]
+    const upload = Promise.withResolvers()
+    const work = question('review')
+    if (reason === 'work') delete work.control.attention
+    const works = ['work', 'question'].includes(reason) ? [work] : []
+    const sources = reason === 'source handoff' ? [{ id: 'source', state: 'presented', sourceInstanceId: 'github:fixture',
+      sourceEventId: 'event', authorId: 'alice', objectId: 'issue', reference: 'fixture', text: 'Review this request', conditions: [] }] : []
+    const ui = await fixture(t, works, {
+      'main-conversations': () => ({ items }),
+      'main-conversation-create': ({ commandId }) => {
+        const next = { conversationId: 'new:' + commandId, mainId: 'created', titleSource: 'placeholder' }
+        items.unshift(next)
+        return next
+      },
+      history: ({ conversationId }) => ({ mainSessionId: 'session-' + conversationId, messages: [],
+        ...(conversationId === 'second' ? { works, sources } : { works: [], sources: [] }) }),
+      'attachment-upload': () => upload.promise,
+    })
+    const attached = reason === 'upload' || reason === 'attachment'
+    const finish = () => upload.resolve({ id: 'file', name: 'note.txt', bytes: 4, environmentId: workspace.id })
+    if (attached) {
+      const file = new ui.window.File(['note'], 'note.txt', { type: 'text/plain' })
+      file.arrayBuffer = async () => new TextEncoder().encode('note').buffer
+      const picker = ui.document.querySelector('.bt-main-composer input[type=file]')
+      await ui.act(async () => {
+        Object.defineProperty(picker, 'files', { value: [file] })
+        picker.dispatchEvent(new ui.window.Event('change', { bubbles: true }))
+      })
+      await ui.waitFor(() => ui.sent('attachment-upload').length === 1)
+      if (reason === 'attachment') {
+        await ui.act(async () => finish())
+        await ui.waitFor(() => ui.findButton('Remove note.txt'))
+      }
+    }
+    await ui.click(ui.findButton('New conversation'))
+    assert.equal(ui.sent('main-conversation-create').length, 1)
+    assert.ok(!ui.card('review') && !ui.findButton('Remove note.txt'))
+    if (reason === 'upload') await ui.act(async () => finish())
+    await ui.click(ui.document.querySelector('[data-nav-key="second-main"]'))
+    if (attached) await ui.waitFor(() => ui.findButton('Remove note.txt'))
+    if (reason === 'question') assert.ok(ui.card('review'))
+    if (reason === 'source handoff') assert.ok(ui.document.querySelector('[data-source-id="source"]'))
+    assert.equal(ui.sent('history').at(-1).conversationId, 'second')
+  })
+}
+
 test('parallel questions preserve the Main text, file and focus while the first answer is in flight', async t => {
   const alpha = question('alpha', { reason: 'Two editions exist.', impact: 'Only the note will change.', evidence: 'Draft revision 3.' })
   const beta = question('beta', { view: { title: 'Choose sections', view: { type: 'options', id: 'sections', multi: true,

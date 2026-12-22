@@ -2,6 +2,7 @@ import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { AutomationWorkLink, checkpointReasons, workForBudget } from './automation-work.js'
 
 const levels = { global: 'Global', workspace: 'Workspace', project: 'Project', work: 'Work', goal: 'Goal',
@@ -48,9 +49,9 @@ function BudgetEditor({ rule, busy, save, cancel, conflict }) {
     && (values.amount === undefined || /^[A-Z]{3}$/u.test(currency))
     && keys.every(key => [values[key], holds[key] ?? 0].every(value => value >= 0
       && (key === 'amount' ? Number.isFinite(value) : Number.isSafeInteger(value))))
-  const select = (label, value, options, update) => h(FieldRow, { label, control: h('select', {
-    className: 'bt-select', 'aria-label': label, value, disabled: busy, onChange: event => update(event.currentTarget.value),
-  }, Object.entries(options).map(([key, text]) => h('option', { key, value: key }, t(text)))) })
+  const select = (label, value, options, onChange) => h(FieldRow, { label, control: h(MenuSelect, {
+    value, disabled: busy, onChange, options: Object.entries(options).map(([id, text]) => ({ value: id, label: t(text) })),
+  }) })
   const input = (label, value, update, props, hint) => h(FieldRow, { label, hint, control: h('input', {
     className: 'bt-bs-input', 'aria-label': label, value, disabled: busy, onChange: event => update(event.currentTarget.value), ...props,
   }) })
@@ -195,7 +196,7 @@ function Budgets({ instanceId, call, readOnly, works, onViewWork, onNavigate }) 
       description: t('Each request must fit every matching budget. Daily and monthly limits reset at midnight UTC. Foreground reserves limit how much background work can use.') },
       data.at ? h('p', { className: 'bt-set-hint' }, t('Last checked {time}', { time: new Date(data.at).toLocaleString(dateLocale()) })) : null,
       data.pending ? h('p', { className: 'bt-set-hint' }, t('Pending reservations: {count}', { count: data.pending })) : null,
-      editor ? h(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {
+      editor && !readOnly ? h(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {
         if (conflict) reload()
         else { setEditor(null); setError(null) }
       } })

@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -63,14 +64,17 @@ async function withPresets(call, settingsRevision, inspect, onReload) {
       assert.equal(button.disabled, false, `${label} should be enabled`)
       await clickNode(button)
     }
-    const change = async (label, value) => React.act(async () => {
-      const field = [...dom.window.document.querySelectorAll('input,select,textarea')].find(item => item.getAttribute('aria-label') === label)
+    const change = async (label, value) => {
+      const trigger = dom.window.document.querySelector(`button[aria-label^="${label}:"]`)
+      if (trigger) return chooseMenu(trigger, value, clickNode)
+      const field = dom.window.document.querySelector(`:is(input,textarea)[aria-label="${label}"]`)
       assert.ok(field, `Missing field: ${label}`)
-      const prototype = field.tagName === 'TEXTAREA' ? dom.window.HTMLTextAreaElement.prototype
-        : field.tagName === 'SELECT' ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype
-      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value)
-      field.dispatchEvent(new dom.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
-    })
+      await React.act(async () => {
+        const prototype = field.tagName === 'TEXTAREA' ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype
+        Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value)
+        field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      })
+    }
     try {
       await render(settingsRevision)
       await inspect({ doc: dom.window.document, click, clickNode, change, render, applied })

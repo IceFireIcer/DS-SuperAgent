@@ -1,6 +1,7 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Card, Row } from './product-card.js'
 import { hostText, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { useSettingsEdit } from './settings-edits.js'
 import { ProductBrowserImport, PRODUCT_BROWSER_IMPORT_CSS } from './product-browser-import.js'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
@@ -108,10 +109,10 @@ function BrowserPlugin({ binding, call }) {
         setMode(pending.current?.mode ?? setting.mode); setNotice(null)
       } }, t('Edit')) : null) }) : null,
     editing ? h(Fragment, null,
-      h(FieldRow, { label: t('New mode'), control: h('select', { className: 'bt-bs-input', autoFocus: true,
-        value: mode, 'aria-label': t('New mode'), disabled: busy || Boolean(pending.current), onChange: event => setMode(event.target.value) },
-      Object.entries(BROWSER_MODES).map(([value, label]) => h('option', { key: value, value,
-        disabled: !setting.modes.includes(value) }, t(label)))) }),
+      h(FieldRow, { label: t('New mode'), control: h(MenuSelect, { className: 'bt-bs-input', label: t('New mode'), autoFocus: true,
+        value: mode, disabled: busy || Boolean(pending.current), onChange: setMode,
+        options: Object.entries(BROWSER_MODES).map(([value, label]) => ({ value, label: t(label),
+          disabled: !setting.modes.includes(value) })) }) }),
       h('div', { className: 'bt-settings-save' },
         dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
         h('button', { className: 'bt-soft', type: 'button', disabled: busy || Boolean(pending.current), onClick: close }, t('Cancel')),
@@ -376,12 +377,12 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
         h(Row, { label: t('Browser name') }, h('input', { className: 'bt-bs-input', value: label, maxLength: 128, autoFocus: true, required: true,
           disabled: Boolean(busy), placeholder: t('Research browser'),
           onChange: event => setLabel(event.target.value) })),
-        h(Row, { label: t('Browser Environment') }, h('select', { className: 'bt-bs-input', value: environmentId,
-          disabled: Boolean(busy) || directories.length === 0,
-          onChange: event => setEnvironmentId(event.target.value) },
-        directories.length === 0 ? h('option', { value: '' }, t('No local Environment')) : null,
-        directories.map(directory => h('option', { key: directory.id, value: directory.id },
-          directory.title ?? directory.id)))),
+        h(Row, { label: t('Browser Environment') }, h(MenuSelect, { className: 'bt-bs-input', label: t('Browser Environment'),
+          value: environmentId, disabled: Boolean(busy) || directories.length === 0,
+          onChange: setEnvironmentId,
+          options: directories.length ? directories.map(directory => ({ value: directory.id,
+            label: directory.title ?? directory.id, detail: directory.id, title: directory.title ?? directory.id }))
+            : [{ value: '', label: t('No local Environment'), disabled: true }] })),
         h('div', { className: 'bt-settings-save' },
           dirty ? h('span', { role: 'status' }, t('Unsaved changes')) : null,
           h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: close }, t('Cancel')),
@@ -418,10 +419,11 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
         selectedWorks.length === 0 ? h('p', { className: 'bt-main-status' },
           t('No accepted work item is available in this Environment.'))
           : h(Fragment, null,
-            h(Row, { label: t('Browser work item') }, h('select', { className: 'bt-bs-input', value: workItemId,
-              disabled: Boolean(busy) || selected.state === 'revoked',
-              onChange: event => setWorkItemId(event.target.value) },
-            selectedWorks.map(work => h('option', { key: work.brief.workItemId, value: work.brief.workItemId }, work.brief.goal)))),
+            h(Row, { label: t('Browser work item') }, h(MenuSelect, { className: 'bt-bs-input', label: t('Browser work item'),
+              value: workItemId, disabled: Boolean(busy) || selected.state === 'revoked', onChange: setWorkItemId,
+              options: selectedWorks.map(work => ({ value: work.brief.workItemId,
+                label: work.brief.goal || work.brief.workItemId, detail: work.brief.workItemId,
+                title: work.brief.goal || work.brief.workItemId })) })),
             h('div', { className: 'bt-product-resource-row' },
               h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy)
                 || Boolean(selected && pending[actionKey('browser-grant', { resourceId: selected.id, workItemId })])
@@ -443,11 +445,11 @@ function BrowserResources({ binding, works = [], directoryOptions, call, browser
               t(OBSERVATIONS[operation.resolution] ?? 'Browser operation checked')) : null,
             operation.state === 'unknown' || selected.state === 'unknown' && operation.state === 'pending'
               ? h('div', { className: 'bt-product-browser-resolve' },
-                h('select', { className: 'bt-bs-input', value: reasons[operation.id] ?? '',
-                  'aria-label': t('Observed browser state'), disabled: Boolean(busy),
-                  onChange: event => setReasons(current => ({ ...current, [operation.id]: event.target.value })) },
-                h('option', { value: '' }, t('Choose the observed browser state')),
-                Object.entries(OBSERVATIONS).map(([value, label]) => h('option', { key: value, value }, t(label)))),
+                h(MenuSelect, { className: 'bt-bs-input', label: t('Observed browser state'),
+                  value: reasons[operation.id] ?? '', disabled: Boolean(busy),
+                  onChange: value => setReasons(current => ({ ...current, [operation.id]: value })),
+                  options: [{ value: '', label: t('Choose the observed browser state') },
+                    ...Object.entries(OBSERVATIONS).map(([value, label]) => ({ value, label: t(label) }))] }),
                 h('button', { className: 'bt-soft', type: 'button', disabled: Boolean(busy)
                   || Boolean(pending[actionKey('browser-resolve', { resourceId: selected.id, operationId: operation.id })])
                   || !(reasons[operation.id] ?? '').trim(), onClick: () => resolve(operation) },
@@ -525,7 +527,7 @@ export const PRODUCT_BROWSER_CSS = PRODUCT_BROWSER_IMPORT_CSS + `
 .bt-product-browser-operation>p{margin:3px 0;overflow-wrap:anywhere}
 .bt-product-browser-resolve{display:flex;gap:8px;align-items:center;margin-top:8px}
 .bt-product-browser-resolve input{flex:1;min-width:0}
-.bt-product-browser-resolve select{flex:1;min-width:0}
+.bt-product-browser-resolve .bt-choice{flex:1;min-width:0}
 .bt-product-browser-refresh:focus-visible,:is(.bt-product-browser-resource,.bt-product-browser-create,.bt-product-resource-selected) :is(button,input,select,summary):focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
 @container bt-settings-content (width < 640px){.bt-product-browser-resource{align-items:flex-start;flex-direction:column}.bt-product-browser-resolve{align-items:stretch;flex-direction:column}}
 `

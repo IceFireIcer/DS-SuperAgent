@@ -4,10 +4,12 @@ import { createElement as h, useContext, useEffect, useRef, useState } from 'rea
 import { KeyIcon, MaskedInput } from './chat-secrets.js'
 import { CheckIcon, PlusIcon, TrashIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { roleModelReady, selectableModels } from './model-readiness.js'
 import { Segmented, SPRING_SHAPE } from './motion.js'
 import { InlineNotice } from './product-settings-components.js'
 import { roleName } from './roles.js'
+import { useSettingsEdit } from './settings-edits.js'
 import { SettingsSectionContext } from './settings-sections.js'
 
 const PROTOCOL_NAMES = {
@@ -124,6 +126,7 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged 
   }
   const actions = {
     providers: () => request('providers'),
+    recover: token => request('provider-recover', { token }),
     providerModels: body => request('provider-models', body),
     checkProviderModel: body => request('provider-check', body),
     addProvider: async body => {
@@ -172,7 +175,7 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged 
       const next = await write()
       if (!active.current) return false
       if (next?.saved && next.refreshRequired) setSavedPendingRead(true)
-      else await read(true, keyChange ? null : next)
+      else await read(true, keyChange || view?.recovery ? null : next)
       return true
     } catch (failure) {
       setError(keyChange ? 'The provider key could not be changed.' : providerMessage(failure))
@@ -186,7 +189,8 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged 
   }, [])
   useEffect(() => {
     if (!view || open !== null) return
-    const missing = view.providers.find(provider => provider.key?.writable && !provider.key.optional && provider.key.configured === false)
+    const missing = view.providers.find(provider => provider.id === view.recovery?.provider && !view.recovery.restored)
+      ?? view.providers.find(provider => provider.key?.writable && !provider.key.optional && provider.key.configured === false)
     if (missing) setOpen(missing.id)
   }, [view])
   if (revoked) return h(InlineNotice, { tone: 'danger' }, t('This setting is unavailable here.'))
@@ -199,6 +203,8 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged 
     onClick: () => { setOpen(null); setAdding(true); setError('') } }, h(PlusIcon), t('Add a provider'))
   return h('div', { className: 'bt-ps-content bt-provider-settings' },
     error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
+    view.recovery?.reason && h(InlineNotice, { tone: 'danger', action: retry }, hostText(view.recovery.reason)),
+    view.recovery?.restored && h(InlineNotice, null, t('Gateway restored. Restart the app to enable the official API. Recheck any affected auxiliary models.')),
     savedPendingRead && h(InlineNotice, { tone: 'warn', action: retry }, t('Saved. Refresh to see the latest values.')),
     !savedPendingRead && !busy && canChoose && needsMain && settings?.sections?.roles && !settings.readOnly && !settings.sections.roles.readOnly
       ? h(InlineNotice, { action: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => settings.navigate('roles') },
@@ -209,6 +215,7 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged 
         h(ProviderSection, { title: t('Model providers · {count}', { count: view.providers.length }), action: addBtn },
           view.providers.length
             ? view.providers.map(provider => h(ProviderRow, { key: provider.id, provider, actions, roles, roleRevision, apply, revision: view.revision,
+              recovery: view.recovery?.provider === provider.id && view.recovery.token ? view.recovery : null,
               open: open === provider.id, onToggle: () => { setAdding(false); setError(''); setOpen(open === provider.id ? null : provider.id) } }))
             : h('p', { className: 'bt-ps-empty' }, t('No providers yet')),
           adding ? h(AddProvider, { key: 'add', view, apply, actions, onDone: provider => {
@@ -237,9 +244,9 @@ function ModelCheck({ provider, revision, actions, users }) {
   }
   return h('div', { className: 'bt-secret-edit-block' },
     h('div', { className: 'bt-provider-check' },
-      h('select', { className: 'bt-select', 'aria-label': t('Model ID'), value: model, disabled: checking,
-        onChange: event => { setModel(event.target.value); setResult(null) } },
-      models.map(option => h('option', { key: option.id, value: option.id }, modelLabel(option)))),
+      h(MenuSelect, { label: t('Model ID'), value: model, disabled: checking,
+        options: models.map(option => ({ value: option.id, label: modelLabel(option) })),
+        onChange: next => { setModel(next); setResult(null) } }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: checking, 'aria-busy': checking,
         onClick: check }, checking ? t('Checking…') : t('Check connection'))),
     h('div', { className: 'bt-set-hint' }, t('The check sends a short sample to this model and may incur a charge.')),
@@ -247,7 +254,7 @@ function ModelCheck({ provider, revision, actions, users }) {
       result.ok ? t('Model responded.') : result.message) : null)
 }
 
-function ProviderRow({ provider, actions, roles, roleRevision, apply, revision, open, onToggle }) {
+function ProviderRow({ provider, actions, roles, roleRevision, apply, revision, open, onToggle, recovery }) {
   const [confirm, setConfirm] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
@@ -337,11 +344,21 @@ function ProviderRow({ provider, actions, roles, roleRevision, apply, revision, 
         users.length ? h('div', { className: 'bt-set-hint' },
           roleRevision !== undefined ? `${t('Configuration')} v${roleRevision} · ` : null,
           t('Configuration versions apply at request boundaries. A turn already running keeps the version it started with.')) : null),
+      recovery && h('div', { className: 'bt-secret-edit-block', role: 'status' },
+        h('strong', null, t('Restore previous gateway')),
+        recovery.affected.map(item => h('div', { key: item.name },
+          item.name === 'classification' ? t('Event classification') : item.name === 'summary' ? t('Summary and compression') : roleName(item.name),
+          ' · ', h('code', null, item.model))),
+        h('div', { className: 'bt-set-hint' }, key?.configured
+          ? t('Send a short sample to each affected model. Restore bindings only after all checks pass. Charges may apply.')
+          : t('Enter a separate API key for this gateway before restoring the previous bindings.')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !key?.configured,
+          onClick: () => void apply(() => actions.recover(recovery.token)) }, t('Verify and restore'))),
       key?.writable ? h(KeyEditor, { provider, apply, actions }) : null,
       key && !key.writable ? h('div', { className: 'bt-set-hint' },
         t('This key comes from outside this product, such as an environment variable, and cannot be changed here.')) : null,
       modelsBlock,
-      provider.checkable && selectableModels(provider).length > 0 && !draft && (key?.optional || key?.configured !== false)
+      !recovery && provider.checkable && selectableModels(provider).length > 0 && !draft && (key?.optional || key?.configured !== false)
         ? h(ModelCheck, { key: revision, provider, revision, actions, users }) : null,
       provider.removable ? h('div', { className: 'bt-provider-actions' },
         confirm
@@ -422,15 +439,18 @@ function KnownForm({ view, apply, actions, onDone }) {
   const [key, setKey] = useState('')
   const acceptsKey = view.addable.find(option => option.id === provider)?.acceptsKey !== false
   const options = [...view.addable].sort((a, b) => a.name.localeCompare(b.name))
-  const add = () => {
-    if (!provider) return
+  const add = async () => {
+    if (!provider) return false
     setKey('')
-    void apply(() => actions.addProvider({ provider, ...(acceptsKey ? { key } : {}) })).then(ok => { if (ok) onDone(provider) })
+    const ok = await apply(() => actions.addProvider({ provider, ...(acceptsKey ? { key } : {}) }))
+    if (ok) onDone(provider)
+    return ok
   }
+  useSettingsEdit({ dirty: Boolean(provider || key), save: provider ? add : undefined })
   return h('div', { className: 'bt-provider-form' },
-    h('select', { className: 'bt-select', 'aria-label': t('Provider'), value: provider, onChange: event => { setKey(''); setProvider(event.target.value) } },
-      h('option', { value: '', disabled: true }, t('Choose a provider')),
-      options.map(option => h('option', { key: option.id, value: option.id }, option.name))),
+    h(MenuSelect, { label: t('Provider'), value: provider, onChange: next => { setKey(''); setProvider(next) },
+      options: [{ value: '', label: t('Choose a provider'), disabled: true },
+        ...options.map(option => ({ value: option.id, label: option.name, detail: option.id, title: option.name }))] }),
     acceptsKey ? h('label', { className: 'bt-secret-field' }, h(KeyIcon),
       h(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t('API key') })) : null,
     h(FormActions, { onCancel: onDone, onAdd: add, ready: provider !== '' }))
@@ -480,14 +500,18 @@ export function CustomForm({ view, apply, actions, onDone }) {
     }
   }
   const toggle = id => setPicked(list => list.includes(id) ? list.filter(item => item !== id) : [...list, id])
-  const add = () => {
-    if (!ready) return
+  const add = async () => {
+    if (!ready) return false
     discovery.current++
     setAsking(false)
     setDraft(current => ({ ...current, key: '' }))
-    void apply(() => actions.addProvider({ custom: true, provider: draft.provider.trim(), name: draft.name,
-      baseURL: draft.baseURL, api: draft.api, key: draft.key, models })).then(ok => { if (ok) onDone(draft.provider.trim()) })
+    const ok = await apply(() => actions.addProvider({ custom: true, provider: draft.provider.trim(), name: draft.name,
+      baseURL: draft.baseURL, api: draft.api, key: draft.key, models }))
+    if (ok) onDone(draft.provider.trim())
+    return ok
   }
+  const dirty = Boolean(draft.api !== protocols[0] || draft.provider || draft.name || draft.baseURL || draft.key || draft.typed || picked.length)
+  useSettingsEdit({ dirty, save: ready ? add : undefined })
   const input = (field, label, placeholder) => h('input', { className: 'bt-input', 'aria-label': label,
     placeholder, value: draft[field], spellCheck: false, autoComplete: 'off', onChange: event => set(field, event.target.value) })
   return h('div', { className: 'bt-provider-form' },
@@ -496,8 +520,8 @@ export function CustomForm({ view, apply, actions, onDone }) {
       input('name', t('Name'), t('Name (optional)'))),
     h('div', { className: 'bt-provider-pair' },
       input('baseURL', t('Endpoint'), ENDPOINT_HINTS[draft.api] ?? 'https://gateway.example/v1'),
-      h('select', { className: 'bt-select', 'aria-label': t('Protocol'), value: draft.api, onChange: event => set('api', event.target.value) },
-        protocols.map(api => h('option', { key: api, value: api }, PROTOCOL_NAMES[api] ?? api)))),
+      h(MenuSelect, { label: t('Protocol'), value: draft.api, onChange: next => set('api', next),
+        options: protocols.map(api => ({ value: api, label: PROTOCOL_NAMES[api] ?? api })) })),
     h('label', { className: 'bt-secret-field' }, h(KeyIcon),
       h(MaskedInput, { value: draft.key, onChange: value => set('key', value), onEnter: add, label: t('API key') })),
     h('div', { className: 'bt-secret-edit-block' },
@@ -543,7 +567,7 @@ export const PROVIDER_SETTINGS_CSS = `
 .bt-provider-edit{padding:0 16px 14px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
 .bt-provider-route{display:grid;gap:4px;overflow-wrap:anywhere;color:var(--bt-ink);font-size:13px;line-height:18px}
 .bt-provider-check{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-.bt-provider-check .bt-select{min-width:0;max-width:100%;flex:1 1 180px}
+.bt-provider-check .bt-choice{min-width:0;max-width:100%;flex:1 1 180px}
 .bt-provider-roles{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
 .bt-provider-role{padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:18px}
 .bt-provider-key-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -561,7 +585,7 @@ export const PROVIDER_SETTINGS_CSS = `
 .bt-provider-form .bt-secret-input{border:0;padding:0;background:none}
 .bt-provider-form .bt-secret-field>svg{flex:none;color:var(--bt-ink-3)}
 .bt-provider-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.bt-provider-pair .bt-input,.bt-provider-pair .bt-select{min-width:0;width:100%}
+.bt-provider-pair .bt-input,.bt-provider-pair .bt-choice{min-width:0;width:100%}
 .bt-provider-missing{color:var(--bt-danger)}
 .bt-provider-draft{display:flex;flex-direction:column;gap:8px}
 .bt-provider-draft-group{display:flex;flex-direction:column;gap:6px}

@@ -1,12 +1,21 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { Card, Row } from './product-card.js'
 import { InlineNotice } from './product-settings-components.js'
+import { MenuSelect } from './menu-select.js'
 import { t } from './i18n.js'
 import { ROLE_IDS, roleName } from './roles.js'
 
 const credentialImportStatusText = status => t(({ pending: 'Credential import pending', importing: 'Credential import in progress',
   unknown: 'Credential import result unknown', applied: 'Credential import completed', conflict: 'Credential import conflict',
   cancelled: 'Credential import cancelled' })[status] ?? 'Credential import status unavailable')
+
+function authorizationChoice(label, value, disabled, onChange, choices, placeholder) {
+  const options = placeholder ? [{ value: '', label: t(placeholder) }, ...choices] : choices
+  return h('label', null, t(label), h(MenuSelect, { label: t(label), value, disabled, onChange, options }))
+}
+
+const roleOptions = () => ROLE_IDS.map(value => ({ value, label: roleName(value) }))
+const purposeOptions = purposes => purposes.map(value => ({ value, label: t(value) }))
 
 export function ProductCredentialSettings({ binding, call, credentialImportBridge }) {
   const [resources, setResources] = useState(null)
@@ -427,14 +436,11 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
             canImport ? h('div', { className: 'bt-product-resource-grant' },
               h('label', null, t('New resource name'), h('input', { value: target.label ?? '', maxLength: 128,
                 disabled: credentialImportBusy, onChange: event => updateCredentialImportTarget(entry.sourceRef, { label: event.target.value }) })),
-              h('label', null, t('New authorization role'), h('select', { value: target.role ?? '', disabled: credentialImportBusy,
-                onChange: event => updateCredentialImportTarget(entry.sourceRef, { role: event.target.value }) },
-                h('option', { value: '' }, t('Choose target role')),
-                ...ROLE_IDS.map(value => h('option', { key: value, value }, roleName(value))))),
-              h('label', null, t('New authorization purpose'), h('select', { value: target.purpose ?? '', disabled: credentialImportBusy,
-                onChange: event => updateCredentialImportTarget(entry.sourceRef, { purpose: event.target.value }) },
-                h('option', { value: '' }, t('Choose purpose')),
-                ...['source', 'tool', 'outbound'].map(value => h('option', { key: value, value }, t(value))))),
+              authorizationChoice('New authorization role', target.role ?? '', credentialImportBusy,
+                role => updateCredentialImportTarget(entry.sourceRef, { role }), roleOptions(), 'Choose target role'),
+              authorizationChoice('New authorization purpose', target.purpose ?? '', credentialImportBusy,
+                purpose => updateCredentialImportTarget(entry.sourceRef, { purpose }),
+                purposeOptions(['source', 'tool', 'outbound']), 'Choose purpose'),
               h('label', null, t('Target work item ID'), h('input', { value: target.workItemId ?? '', maxLength: 512,
                 disabled: credentialImportBusy, onChange: event => updateCredentialImportTarget(entry.sourceRef, { workItemId: event.target.value }) })),
               h('label', null, t('Target Environment ID'), h('input', { value: target.environmentId ?? '', maxLength: 512,
@@ -520,10 +526,8 @@ export function ProductCredentialSettings({ binding, call, credentialImportBridg
           disabled: Boolean(busy) || !rotationValue.trim() || Boolean(rotationAttempt && rotationAttempt.resourceId !== selected.id) },
         busy === 'rotate' ? t('Saving…') : t(rotationAttempt ? 'Retry rotation' : 'Rotate credential'))),
       h('form', { className: 'bt-product-resource-grant', onSubmit: grant },
-        h('label', null, t('Role'), h('select', { value: role, disabled: Boolean(busy), onChange: event => setRole(event.target.value) },
-          ROLE_IDS.map(item => h('option', { key: item, value: item }, roleName(item))))),
-        h('label', null, t('Purpose'), h('select', { value: purpose, disabled: Boolean(busy), onChange: event => setPurpose(event.target.value) },
-          ['tool', 'source', 'outbound'].map(item => h('option', { key: item, value: item }, t(item))))),
+        authorizationChoice('Role', role, Boolean(busy), setRole, roleOptions()),
+        authorizationChoice('Purpose', purpose, Boolean(busy), setPurpose, purposeOptions(['tool', 'source', 'outbound'])),
         h('label', null, t('Work item ID'), h('input', { value: workItemId, disabled: Boolean(busy), onChange: event => setWorkItemId(event.target.value) })),
         h('label', null, t('Environment ID'), h('input', { value: environmentId, disabled: Boolean(busy), onChange: event => setEnvironmentId(event.target.value) })),
         h('label', null, t('Source Instance ID'), h('input', { value: sourceInstanceId, disabled: Boolean(busy),
@@ -570,8 +574,8 @@ export const PRODUCT_CREDENTIAL_CSS = `
 .bt-product-resource-row>span{min-width:0;overflow-wrap:anywhere;color:var(--bt-ink-2)}
 .bt-product-resource-grant{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%}
 .bt-product-resource-grant label{display:flex;flex-direction:column;gap:4px;min-width:0;font-size:var(--bt-ps-small);color:var(--bt-ink-2)}
-.bt-product-resource-grant input,.bt-product-resource-grant select{height:32px;min-width:0;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-control);background:var(--bt-card);color:var(--bt-ink);font:inherit;padding:0 8px}
-.bt-product-resource-grant button{justify-self:start}.bt-product-resource-create button:focus-visible,.bt-product-resource-row button:focus-visible,.bt-product-resource-selected button:focus-visible,.bt-product-resource-grant button:focus-visible,.bt-product-resource-create input:focus-visible,.bt-product-resource-selected input:focus-visible,.bt-product-resource-grant input:focus-visible,.bt-product-resource-grant select:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-product-resource-grant input{height:36px;min-width:0;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:var(--bt-ps-radius-control);background:var(--bt-card);color:var(--bt-ink);font:inherit;padding:0 8px}
+.bt-product-resource-grant button{justify-self:start}.bt-product-resource-create button:focus-visible,.bt-product-resource-row button:focus-visible,.bt-product-resource-selected button:focus-visible,.bt-product-resource-grant button:focus-visible,.bt-product-resource-create input:focus-visible,.bt-product-resource-selected input:focus-visible,.bt-product-resource-grant input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-product-resource-request-actions{display:flex;flex-wrap:wrap;gap:8px}
 .bt-product-credential-import{display:flex;flex-direction:column;gap:8px;margin:14px 0;padding:10px 0;border-top:1px solid var(--bt-line-2)}
 .bt-product-credential-import>button:focus-visible,.bt-product-credential-import-preview>button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

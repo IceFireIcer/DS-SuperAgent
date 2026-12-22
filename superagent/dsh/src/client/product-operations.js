@@ -2,6 +2,7 @@ import { createElement as h, Fragment, useEffect, useRef, useState } from 'react
 import { Card, Row } from './product-card.js'
 import { DetailList, EmptyState, InlineNotice, StatGrid } from './product-settings-components.js'
 import { dateLocale, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { UsageHeatmap } from './usage-heatmap.js'
 import { AutomationWorkLink } from './automation-work.js'
@@ -134,12 +135,13 @@ function UsageBreakdown({ report, onViewWork, onNavigate }) {
   const usage = filtered ? filteredUsage(report, selected) : report
   const { cost, total } = usage
   const coverage = report.coverage
-  const change = key => event => setFilters({ ...filters, [key]: event.target.value })
+  const change = (key, value) => setFilters({ ...filters, [key]: value })
   const select = (label, key, entries) => h('label', { className: 'bt-set-copy' }, t(label),
-    h('select', { className: 'bt-select', 'aria-label': t(label), value: filters[key] ?? '', onChange: change(key) },
-      h('option', { value: '' }, t('Any')), entries.map(([id, text]) => h('option', { value: id, key: id }, text))))
+    h(MenuSelect, { label: t(label), value: filters[key] ?? '', onChange: value => change(key, value),
+      options: [{ value: '', label: t('Any') }, ...entries.map(([id, text]) => ({ value: id, label: text }))] }))
   const date = (label, key, bounds) => h('label', { className: 'bt-set-copy' }, t(label),
-    h('input', { className: 'bt-select', type: 'date', 'aria-label': t(label), value: filters[key] ?? '', onChange: change(key), ...bounds }))
+    h('input', { className: 'bt-select', type: 'date', 'aria-label': t(label), value: filters[key] ?? '',
+      onChange: event => change(key, event.target.value), ...bounds }))
   return h(Fragment, null,
     h('div', { className: 'bt-us bt-product-usage-heatmap' },
       h('div', { className: 'bt-product-operations-actions', role: 'group', 'aria-label': t('Activity filters') },

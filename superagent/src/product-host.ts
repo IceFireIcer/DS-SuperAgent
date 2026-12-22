@@ -1,4 +1,4 @@
-import { isOrganizationEndpoint, organizationFields, type OrganizationCommand } from './conversation-organization.js'
+import { conversationCollectionsIn, isOrganizationEndpoint, organizationFields, type OrganizationCommand } from './conversation-organization.js'
 import { contextObservationFields, type ContextObservationRequest, type ContextObservationEvidenceRequest } from './context-observations.js'
 import { contextEvidenceChainFields, type ContextEvidenceChainRequest } from './context-evidence-chain.js'
 import { dispatchPreparationReview, preparationReviewFields } from './preparation-review.js'
@@ -33,6 +33,8 @@ import { createClientGateway, type ClientGatewayOptions } from './client-gateway
 import type { ClientAccess, ClientCapability, ClientIdentity } from './client-access.js'
 import type { ContextWindowPolicy } from './context-window.js'
 import { NativeSessions } from './native-sessions.js'
+import { MainTerminals } from './main-terminal.js'
+import { navigationScope } from './main-navigation.js'
 import { SqliteStorage, type AsyncTx } from './storage.js'
 import { PostgresStorage, type PostgresOptions } from './postgres-storage.js'
 import { LocalEnvironment } from './local-environment.js'
@@ -76,6 +78,7 @@ import { createRuntimeHealth, type HealthRequest } from './runtime-health.js'
 import { createProductSupervision } from './product-supervision.js'
 import { otherMainSupervisionIn, supervisionGrantedIn } from './supervision-diagnostics.js'
 import { createProductProviders } from './product-providers.js'
+import { createGatewayRecovery } from './gateway-recovery.js'
 import { ProductWorkspaces, workspaceFields } from './product-workspaces.js'
 import type { ProductUsagePrice } from './product-usage.js'
 
@@ -270,6 +273,25 @@ export async function createProductHost(context: Context, config: ProductHostCon
     ? await PostgresStorage.open(config.postgres)
     : await SqliteStorage.open(config.databasePath!)
   const environments: ExecutionEnvironment[] = []
+  const terminals = new MainTerminals(context, sessions, async sessionId => {
+    if (!engine || closing) throw new CoreError('RUNTIME_CLOSED', 'Reopen the local Host and retry the terminal.')
+    const directory = await engine.getInstanceDirectory({ instanceId })
+    const local = engine.listEnvironments().find(item => item.kind === 'local' && item.id === directory.environmentId)
+    if (!directory.root || !local?.permissions.includes('command')) {
+      throw new CoreError('ENVIRONMENT_DENIED', 'Select a local work directory with command access and retry.')
+    }
+    const binding = await engine.getMainSession({ instanceId, sessionId })
+    if (binding?.mainSessionMode === 'product-history') {
+      throw new CoreError('PATH_DENIED', 'Restore the Main session and its local work directory, then retry.')
+    }
+    if (!binding || binding.mainSessionId !== sessionId || binding.readableThroughSeq !== undefined) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Open the current Main session in its authorized work directory and retry.')
+    }
+    const removed = await storage.transaction(instanceId, async tx =>
+      (await conversationCollectionsIn(tx, await navigationScope(tx, actorId))).has(binding.mainId))
+    if (removed) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Restore the Main conversation before opening a terminal.')
+    return { mainId: binding.mainId, root: directory.root }
+  }, process.env.DS_SUPERAGENT_APP === '1')
   const remoteEnvironments = new Map<string, { environment: RemoteEnvironment; label: string; pairedAt: number;
     credentialReference: string }>()
   const remoteLoadErrors = new Map<string, string>()
@@ -343,6 +365,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
   let runtimeHealth: ReturnType<typeof createRuntimeHealth> | undefined
   let supervision: ReturnType<typeof createProductSupervision> | undefined
   let closing: Promise<void> | undefined
+  let unregisterMainTerminals: (() => Promise<void> | void) | undefined
   let backgroundResume: Promise<void> | undefined
   let scheduleTimer: ReturnType<typeof setInterval> | undefined
   let credentialRecovery: Promise<void> | undefined
@@ -460,7 +483,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
       () => backgroundResume, () => feishuRuntime?.stop(), () => githubRuntime?.stop(), () => engine?.effects.stop(),
       () => feishuEngine?.effects.stop(), () => githubEngine?.effects.stop(), () => imEngine?.effects.stop(),
       () => engine?.shutdown(mode), () => feishuEngine?.shutdown(mode), () => githubEngine?.shutdown(mode), () => imEngine?.shutdown(mode),
-      () => engine?.closeBrowserResources(), () => workRouter?.close(), () => sessions.close(),
+      () => engine?.closeBrowserResources(), () => workRouter?.close(), () => terminals.close(), () => sessions.close(),
+      () => {
+        const unregister = unregisterMainTerminals
+        unregisterMainTerminals = undefined
+        return unregister?.()
+      },
       ...environments.map(environment => () => environment.close()), () => storage.close()]) {
       try { await close() } catch (error) { failures.push(error) }
     }
@@ -625,6 +653,8 @@ export async function createProductHost(context: Context, config: ProductHostCon
         ...(config.leaseMs === undefined ? {} : { leaseMs: config.leaseMs }) }, proactive, attachments)
     await engine.acquireHost({ initializeMain: true })
     const extensionStorage = engine.productExtensionStorage()
+    const recovery = createGatewayRecovery(context, productProviders, extensionStorage, instanceId, () => engine!.getRoleConfig())
+    if (recovery) await recovery.status()
     const pauses = new ExecutionPauses(extensionStorage, instanceId)
     const usageBudgets = new UsageBudgets(extensionStorage, instanceId, config.usagePrices)
     workRouter = new ProactiveWork(storage, instanceId, engine, sessions, actorId, usageBudgets.background)
@@ -877,7 +907,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                 : endpoint === 'main-conversation-export' ? ['instanceId', 'conversationId', 'mainId', 'scope', 'part', 'after', 'limit']
                 : endpoint === 'main-conversation-directory' ? ['instanceId', 'conversationId', 'mainId', 'scope']
                 : endpoint === 'main-conversations' ? ['instanceId', 'after', 'limit', 'collection']
-                  : endpoint === 'main-conversation-create' ? ['instanceId']
+                  : endpoint === 'main-conversation-create' ? ['instanceId', 'commandId']
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
@@ -934,6 +964,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                       : endpoint === 'settings-efforts' ? ['instanceId', 'provider', 'model']
                         : endpoint === 'provider-key' ? ['instanceId', 'provider', 'value']
                           : endpoint === 'providers' ? ['instanceId']
+                            : endpoint === 'provider-recover' ? ['instanceId', 'token']
                             : endpoint === 'provider-check' ? ['instanceId', 'provider', 'model', 'revision']
                           : endpoint === 'provider-models' ? ['instanceId', 'provider', 'baseURL', 'api', 'key']
                               : endpoint === 'provider-add' ? ['instanceId', 'provider', 'custom', 'name', 'baseURL', 'api', 'key', 'models']
@@ -952,7 +983,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint.startsWith('schedule-') || endpoint.startsWith('scheduled-task-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Schedule administration requires the local authorized product settings.')
         }
-        if (client && new Set(['provider-check', 'provider-models', 'provider-add', 'provider-models-save', 'provider-remove']).has(endpoint)) {
+        if (client && new Set(['provider-check', 'provider-recover', 'provider-models', 'provider-add', 'provider-models-save', 'provider-remove']).has(endpoint)) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Provider administration requires the local authorized product settings.')
         }
         if (client && (endpoint === 'execution-policy-save' || endpoint.startsWith('remote-environment-'))) {
@@ -1075,8 +1106,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
         const commandId = client && payload.commandId !== undefined
           ? (() => { identifier(payload.commandId, 'commandId'); return `client:${client.id}:${createHash('sha256').update(payload.commandId).digest('hex')}` })()
           : payload.commandId as string
-        if (isOrganizationEndpoint(endpoint)) return engine!.organizeConversations(endpoint,
-          { ...payload, instanceId, commandId } as OrganizationCommand, client?.id)
+        if (isOrganizationEndpoint(endpoint)) {
+          const result = await engine!.organizeConversations(endpoint, { ...payload, instanceId, commandId } as OrganizationCommand, client?.id)
+          if (payload.action === 'archive' || payload.action === 'trash') await terminals.revalidate()
+          return result
+        }
         if (endpoint === 'main-conversation-search') return searchConversations(engine!, payload as unknown as ConversationSearchQuery, client?.id)
         if (endpoint === 'main-conversation-export') return engine!.exportMainConversation({ instanceId,
           conversationId: payload.conversationId as string, mainId: payload.mainId as string, scope: payload.scope as string,
@@ -1102,7 +1136,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint.startsWith('main-session') || endpoint === 'main-conversation-create')) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Native Main commands require the local authorized product window.')
         }
-        if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId })
+        if (endpoint === 'main-conversation-create') return engine!.createMainConversation({ instanceId, commandId })
         if (endpoint === 'main-sessions') return engine!.listMainSessions({ instanceId })
         if (endpoint === 'main-session-adopt') return engine!.adoptMainSession({ instanceId, sessionId: payload.sessionId as string })
         if (endpoint === 'main-session-read') {
@@ -1860,9 +1894,13 @@ export async function createProductHost(context: Context, config: ProductHostCon
             return record
           } catch (error) { await opened?.close(); throw error }
         }
-        if (endpoint === 'directory-default-save') return engine!.setInstanceDirectory({ instanceId,
-          commandId: payload.commandId as string, expectedRevision: payload.expectedRevision as number,
-          environmentId: payload.environmentId as string })
+        if (endpoint === 'directory-default-save') {
+          const directory = await engine!.setInstanceDirectory({ instanceId,
+            commandId: payload.commandId as string, expectedRevision: payload.expectedRevision as number,
+            environmentId: payload.environmentId as string })
+          await terminals.revalidate()
+          return directory
+        }
         if (endpoint === 'attachment-upload' || endpoint === 'attachment-read' || endpoint === 'attachment-revoke') {
           if (!attachments) throw new CoreError('UNAVAILABLE', 'The public DSH attachment service is not mounted in this profile.')
           if (endpoint === 'attachment-upload') return attachments.upload({ instanceId, actorId,
@@ -2124,7 +2162,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
               ...(latest.error ? { errorCode: latest.error } : {}), ...(latest.coverage ? { coverage: latest.coverage } : {}) } } : {}) } }
         }
         if (endpoint === 'provider-key') return setProviderKey(payload.provider as string, payload.value)
-        if (endpoint === 'providers') return productProviders.providersView()
+        if (endpoint === 'provider-recover') {
+          if (!recovery) throw new CoreError('INVALID_CONFIG', 'No gateway is awaiting verification.')
+          await engine!.assertProductAdmission()
+          await recovery.restore(payload.token)
+          return { saved: true }
+        }
+        if (endpoint === 'providers') return recovery && !client
+          ? { ...await productProviders.providersView(), recovery: await recovery.status() } : productProviders.providersView()
         if (endpoint === 'provider-check') {
           await engine!.assertProductAdmission()
           return productProviders.checkProviderModel(payload)
@@ -2176,6 +2221,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
     if (remoteSecrets && records) {
       phone = new ProductPhone(extensionStorage, instanceId, new ProductCredentialVault(records), product.dispatch)
       await phone.restore().catch(() => {})
+    }
+    // Auxiliary Hosts can share the running profile. Only its original Host owns the sidebar routes.
+    if (!context.get('superagentMainTerminals')) {
+      sessions.onMainRollover = id => terminals.revoke(id)
+      unregisterMainTerminals = context.provide('superagentMainTerminals', terminals)
+      terminals.register()
     }
     return product
   } catch (error) {

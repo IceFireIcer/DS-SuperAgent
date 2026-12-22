@@ -4,6 +4,7 @@ import { CONTEXT_PRESSURE_CSS } from '../src/client/context-pressure.js'
 import { CONTEXT_USAGE_CSS } from '../src/client/context-usage.js'
 import { ROLE_CARDS_CSS } from '../src/client/role-cards.js'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const turn = { id: 'new', role: 'main', current: true, generation: '1', startSeq: 12, endSeq: 17, observedAt: 500,
   model: 'mock-model', windowTokens: 4096, reserveTokens: 512, input: { kind: 'actual', tokens: 631 },
@@ -118,18 +119,14 @@ test('late evidence and turn responses are discarded after changing turn or clos
   const spill = Promise.withResolvers()
   const refresh = Promise.withResolvers()
   let opened = 0
-  const { act, document, click, findButton, window } = await mountProduct(t, { responses: {
+  const { act, document, click, findButton } = await mountProduct(t, { responses: {
     'observe-context': () => ++opened === 1 ? { role: 'main', items: [turn, previous] } : refresh.promise,
     'observe-context-evidence': () => spill.promise,
   } })
   await click(document.querySelector('[data-context-role="main"]'))
   const dialog = document.querySelector('.bt-context-dialog')
   await click(findButton('View evidence', dialog))
-  await act(async () => {
-    const selector = dialog.querySelector('select')
-    selector.value = previous.id
-    selector.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  await chooseMenu(dialog.querySelector('[aria-label^="Select turn:"]'), previous.id)
   await act(async () => spill.resolve({ turnId: turn.id, evidenceId: 'file', text: 'Late evidence' }))
   assert.doesNotMatch(dialog.textContent, /Late evidence|mock-model/u)
   assert.match(dialog.textContent, /old-model/u)

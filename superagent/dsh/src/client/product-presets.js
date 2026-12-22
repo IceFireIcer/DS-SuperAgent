@@ -4,10 +4,11 @@ import { EmptyState, InlineNotice, StatusChip } from './product-settings-compone
 import { productAvatarImage } from './product-avatar.js'
 import { lookOf, BotMark } from './mark.js'
 import { t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { ROLE_IDS, roleName } from './roles.js'
 import { ROLE_SETTINGS_CSS, RoleChangeReview, RoleComparisonTable, sameProfile, useRoleFacts } from './role-settings.js'
 
-const roles = ROLE_IDS.map(id => [id, roleName(id)])
+const roleOptions = ROLE_IDS.map(value => ({ value, label: roleName(value) }))
 const legacyFields = ['name', 'model', 'effort', 'instructions', 'skills', 'color', 'avatar']
 const emptyDraft = () => ({ id: crypto.randomUUID(), name: '', provider: '', model: '', effort: '', instructions: '', skills: '', appearance: {} })
 const appearanceOf = preset => lookOf({ id: preset.id, color: preset.appearance?.color, avatar: preset.appearance })
@@ -371,9 +372,8 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
       items?.length === 0 ? h(EmptyState, { title: t('No role presets yet.'),
         detail: t('Save a name, model, instructions, skills and appearance for one role at a time.') }) : null,
       items?.length ? h('div', { className: 'bt-set-row bt-product-preset-target' },
-        h('label', null, t('Apply to'), h('select', { className: 'bt-select', 'aria-label': t('Apply to'), value: applyRole,
-          disabled: Boolean(busy), onChange: event => { setApplyRole(event.target.value); setReview(null) } },
-        roles.map(([id, name]) => h('option', { key: id, value: id }, name)))),
+        h('label', null, t('Apply to'), h(MenuSelect, { label: t('Apply to'), value: applyRole, options: roleOptions,
+          disabled: Boolean(busy), onChange: role => { setApplyRole(role); setReview(null) } })),
         !Number.isSafeInteger(revision) ? h('span', { className: 'bt-set-hint' }, t('Open role settings to load its current revision.')) : null,
         previous[applyRole] ? restoreButton(applyRole, previous[applyRole]) : null) : null,
       items?.map(entry => h('div', { key: entry.id, className: 'bt-set-row bt-product-preset-item' },
@@ -428,9 +428,8 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
           h(BotMark, { look: lookOf({ id: `role-${targetRole}`, color: roleSettings?.roles?.[targetRole]?.appearance?.color,
             avatar: roleSettings?.roles?.[targetRole]?.appearance }), size: 32,
             label: roleName(targetRole) }),
-          h('select', { className: 'bt-select', 'aria-label': t('Target role'), value: targetRole,
-            disabled: Boolean(busy), onChange: event => setTargetRole(event.target.value) },
-          roles.map(([id, name]) => h('option', { key: id, value: id }, name))))),
+          h(MenuSelect, { label: t('Target role'), value: targetRole, options: roleOptions,
+            disabled: Boolean(busy), onChange: setTargetRole }))),
         h(Row, { label: t('Legacy role configuration'), hint: t('Paste a legacy role profile copy. Only the selected configuration fields are reviewed.'), stack: true },
           h('textarea', { className: 'bt-bs-input bt-bs-area', 'aria-label': t('Legacy role configuration'), rows: 5,
             required: true, value: sourceText, disabled: Boolean(busy), onChange: event => setSourceText(event.target.value) }))),
@@ -473,10 +472,10 @@ ${ROLE_SETTINGS_CSS}
 .bt-product-presets .bt-set-row{min-width:0;overflow-wrap:anywhere}
 .bt-product-preset-actions,.bt-product-preset-target,.bt-product-preset-appearance{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
 .bt-product-preset-target label{display:flex;align-items:center;gap:8px;white-space:nowrap;max-width:100%}
-.bt-product-preset-target label>.bt-select{width:auto;min-width:0}
+.bt-product-preset-target label>.bt-choice{width:auto;min-width:0}
 .bt-product-preset-item .bt-set-copy{min-width:0}
 .bt-product-preset-form{display:flex;flex-direction:column;gap:12px}
-.bt-product-preset-form .bt-bs-input,.bt-product-preset-form .bt-select{min-width:0;max-width:100%}
+.bt-product-preset-form .bt-bs-input,.bt-product-preset-form .bt-choice{min-width:0;max-width:100%}
 .bt-product-preset-form .bt-bs-area{width:100%;box-sizing:border-box}
 .bt-product-preset-form .bt-actions{justify-content:flex-end;flex-wrap:wrap;gap:8px}
 .bt-product-preset-picker{display:flex;flex-direction:column;gap:12px;margin:0;padding:12px;border:0;border-top:.5px solid var(--bt-line);min-width:0}

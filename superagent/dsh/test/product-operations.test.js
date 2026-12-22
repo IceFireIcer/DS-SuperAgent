@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const requireHarness = createRequire(join(plugin, 'dev', 'harness', 'package.json'))
@@ -23,7 +24,7 @@ test('the existing operations page installs, backs up and restores without sendi
   const { outputFiles } = await build({ entryPoints: [join(plugin, 'src/client/product-operations.js')], bundle: true,
     platform: 'browser', format: 'cjs', write: false, external: ['react'] })
   const module = { exports: {} }
-  runInNewContext(outputFiles[0].text, { module, exports: module.exports, require: id => id === 'react' ? React : requireHarness(id),
+  runInNewContext(outputFiles[0].text, { window: dom.window, document: dom.window.document, module, exports: module.exports, require: id => id === 'react' ? React : requireHarness(id),
     setTimeout, clearTimeout, setInterval, clearInterval, Intl, Date, console })
 
   const calls = []
@@ -94,11 +95,12 @@ test('the existing operations page installs, backs up and restores without sendi
         { at: day, owner: 'auxiliary', provider: 'mock', model: 'helper', kind: 'classification', lane: 'background', usage: unknown },
       ], unattributed: unknown, coverage: { ...usage.coverage, status: 'partial', missingTimeCalls: 1, duplicateReports: 2 } }
     await React.act(async () => button('Refresh status and usage').click())
+    const select = (label, value) => chooseMenu(document.querySelector(`button[aria-label^="${label}: "]`), value,
+      node => React.act(async () => { node.focus(); node.click() }))
     const change = (label, value) => React.act(async () => {
       const field = document.querySelector(`[aria-label="${label}"]`)
-      const prototype = field.tagName === 'SELECT' ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype
-      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value)
-      field.dispatchEvent(new dom.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(field, value)
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
     })
     const sectionText = title => [...document.querySelectorAll('.bt-ps-section')].find(item => item.querySelector('h3')?.textContent === title)?.textContent
     const reset = () => React.act(async () => button('Clear filters').click())
@@ -114,12 +116,12 @@ test('the existing operations page installs, backs up and restores without sendi
     await React.act(async () => first.querySelector('summary').click())
     assert.equal(first.open, true)
     assert.match(first.textContent, /Worker.*Provider invoice/u)
-    await change('Work', 'b')
+    await select('Work', 'b')
     assert.match(sectionText('Work usage'), /Read code/u)
     assert.doesNotMatch(sectionText('Work usage'), /Verify sum/u)
     assert.match(sectionText('Token usage by role'), /Subagent7/u)
     assert.doesNotMatch(sectionText('Cost'), /USD|Unknown cost/u)
-    await change('Role', 'worker')
+    await select('Role', 'worker')
     assert.match(sectionText('Cost'), /Nothing in this range/u)
     await reset()
     await change('Through (UTC)', '2026-12-01')
@@ -129,8 +131,9 @@ test('the existing operations page installs, backs up and restores without sendi
     assert.doesNotMatch(sectionText('Cost'), /EUR|Unknown cost/u)
     await reset()
     await change('From (UTC)', '2026-12-02')
-    await change('Purpose', 'classification')
-    await change('Activity', 'background')
+    await select('Purpose', 'classification')
+    await select('Activity', 'background')
+    await select('Model', 'mock/helper')
     assert.match(sectionText('Cost'), /Unknown cost for 2 calls/u)
     assert.doesNotMatch(sectionText('Cost'), /USD|EUR|0\.00/u)
     assert.match(sectionText('Unattributed usage'), /2 tokens/u)

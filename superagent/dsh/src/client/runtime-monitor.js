@@ -1,6 +1,9 @@
 import { productCall } from './api.js'
 import { t } from './i18n.js'
 
+const pollInterval = 10_000
+export const healthMaxAge = 3 * pollInterval
+
 export const runtimeConnectionKey = value => value?.connected
   ? JSON.stringify([value.address, value.instanceId, value.client?.id]) : 'local'
 
@@ -81,10 +84,12 @@ async function readPages(call, target, count, request, current) {
       || mainId && page.mainId !== mainId || latest && latest.mainId !== page.mainId) {
       return { invalid: true }
     }
-    if (!/^\d+$/u.test(page.position) || !Number.isFinite(page.checkedAt) || !Array.isArray(page.work)
+    if (!/^\d+$/u.test(page.position) || !Number.isFinite(page.checkedAt) || !Number.isFinite(new Date(page.checkedAt).getTime())
+      || !Array.isArray(page.work)
       || page.epoch !== undefined && !Number.isSafeInteger(page.epoch)
       || !Array.isArray(page.devices) || !Array.isArray(page.models) || !Array.isArray(page.channels)
-      || !page.main || !page.supervision || !page.watchdog || page.cursor && (typeof page.cursor !== 'string' || seen.has(page.cursor))) {
+      || !page.main || !page.supervision || !page.watchdog
+      || page.cursor != null && (typeof page.cursor !== 'string' || !page.cursor || seen.has(page.cursor))) {
       throw new Error('Invalid health snapshot')
     }
     if (latest && (latest.epoch !== page.epoch || latest.position !== page.position || latest.checkedAt > page.checkedAt)) return { moved: true }
@@ -153,6 +158,15 @@ export function createRuntimeMonitor({ view, epoch, active, revoke, call = produ
     const request = new AbortController()
     pending = request
     const current = () => active() && pending === request && scopeKey(view.getSnapshot()) === scope
+    // A desktop bridge call may outlive its signal. Release this read and fence its late reply.
+    const deadline = setTimeout(() => {
+      if (!current()) return
+      request.abort()
+      pending = undefined
+      next = Date.now() + pollInterval
+      update({ loading: false, issue: 'stale', connection: 'unobservable' })
+    }, healthMaxAge)
+    request.signal.addEventListener('abort', () => clearTimeout(deadline), { once: true })
     const catchingUp = disconnected(state.runtime?.connection) || state.runtime?.issue === 'storage'
     update({ loading: true, ...(catchingUp ? { connection: 'catchup', issue: null } : {}) })
     try {
@@ -176,10 +190,11 @@ export function createRuntimeMonitor({ view, epoch, active, revoke, call = produ
         update({ snapshot: null, issue: 'unavailable', connection: 'online' })
       } else update({ issue: 'stale', connection: 'unobservable' })
     } finally {
+      clearTimeout(deadline)
       if (pending === request) {
         const valid = current()
         pending = undefined
-        next = Date.now() + 10_000
+        next = Date.now() + pollInterval
         if (valid) update({ loading: false })
         else if (active()) currentState()
       }

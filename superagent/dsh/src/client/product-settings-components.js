@@ -1,4 +1,5 @@
 import { cloneElement, createElement as h, isValidElement, useId } from 'react'
+import { MenuSelect } from './menu-select.js'
 
 export function SettingsPage({ title, actions, children, scrollRef, tabs }) {
   return h('div', { className: 'bt-settings-main bt-ps-page' },
@@ -17,18 +18,23 @@ export function SectionCard({ title, description, children }) {
 
 export function FieldRow({ label, hint, control, layout }) {
   const id = useId()
-  const nativeField = isValidElement(control) && ['input', 'select', 'textarea'].includes(control.type)
-  const field = nativeField && hint ? cloneElement(control, {
-    'aria-labelledby': control.props['aria-label'] || control.props['aria-labelledby'] ? control.props['aria-labelledby'] : `${id}-label`,
-    'aria-describedby': [control.props['aria-describedby'], `${id}-hint`].filter(Boolean).join(' '),
-  }) : control
-  return h(nativeField ? 'label' : 'div', {
+  const menu = isValidElement(control) && control.type === MenuSelect
+  const labelable = menu || (isValidElement(control) && ['input', 'select', 'textarea'].includes(control.type))
+  let field = control
+  if (labelable) {
+    const props = {}
+    if (menu) props.label = control.props.label ?? control.props['aria-label'] ?? label
+    else if (hint && !control.props['aria-label'] && !control.props['aria-labelledby']) props['aria-labelledby'] = `${id}-label`
+    if (hint) props['aria-describedby'] = [control.props['aria-describedby'], `${id}-hint`].filter(Boolean).join(' ')
+    field = cloneElement(control, props)
+  }
+  return h(labelable ? 'label' : 'div', {
     className: `bt-set-row bt-ps-row${layout === 'stack' ? ' bt-ps-stack' : ''}`,
   },
   h('span', { className: 'bt-set-copy' },
     h('span', { className: 'bt-ps-label', id: `${id}-label` }, label),
     hint ? h('span', { className: 'bt-set-hint bt-ps-hint', id: `${id}-hint` }, hint) : null),
-  h(nativeField ? 'span' : 'div', { className: 'bt-set-control bt-ps-control' }, field))
+  h(labelable ? 'span' : 'div', { className: 'bt-set-control bt-ps-control' }, field))
 }
 
 export function EmptyState({ title, detail, action }) {

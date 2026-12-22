@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { mkdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { openSettingsPart } from './packed-settings.mjs'
-import { desktopEntryUrl } from '../src/profile.mjs'
+import { DESKTOP_ONLY_BUNDLES, HIDDEN_BUNDLES, ON_DEMAND_BUNDLES, OPTIONAL_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
+import { mainModelTrigger, openChoiceMenu, openSettingsPart } from './packed-settings.mjs'
+import { BUNDLES, desktopEntryUrl } from '../src/profile.mjs'
 
 async function checkRoleDraft(page, ctx, instanceId) {
   const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *)')
@@ -52,7 +55,7 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await rebase.waitFor({ state: 'hidden' })
   assert.equal(await main.inputValue(), edited)
   assert.equal(await worker.inputValue(), externalInstructions)
-  assert.ok(await settings.getByRole('combobox', { name: /^(Main model|Main 模型)$/u }).evaluate(element => document.activeElement === element))
+  assert.ok(await mainModelTrigger(settings).evaluate(element => document.activeElement === element))
   assert.equal((await call('settings', { limit: 1 })).revision, external.revision)
 
   const write = page.waitForResponse(response => response.url().endsWith('/api/product') && response.request().method() === 'POST'
@@ -236,10 +239,11 @@ async function checkAccountOnboarding(page, settings, composer) {
       throw new Error(`Model selection was not offered after the catalog refresh: ${await dock.innerText({ timeout: 1000 })}`)
     })
     await choose.press('Enter')
-    const picker = settings.getByRole('combobox', { name: /^(Main model|Main 模型)$/u })
+    const picker = mainModelTrigger(settings)
     await picker.waitFor()
     assert.ok(await picker.evaluate(element => document.activeElement === element), 'the guide focuses the Main model control')
-    await picker.selectOption('mock/main')
+    const models = await openChoiceMenu(picker)
+    await models.locator('[role="menuitemradio"][data-value="mock/main"]').click()
     await settings.getByRole('button', { name: /^(Save configuration|保存配置)$/u }).press('Enter')
     await settings.getByText(/Configuration saved\. Could not refresh|配置已保存，但无法刷新/u).waitFor()
     await settings.getByRole('button', { name: /^(Retry|重试)$/u }).press('Enter')
@@ -256,11 +260,145 @@ async function checkAccountOnboarding(page, settings, composer) {
   return { draft, sampleKey }
 }
 
+async function checkPluginCatalog(page, ctx, settings) {
+  const list = () => ctx.typertGateway.invoke({ namespace: 'pluginManager', method: 'listBundles', args: {},
+    peer: ctx.connection.browserPeer })
+  const bundles = await list()
+  const byName = new Map(bundles.map(bundle => [bundle.name, bundle]))
+  for (const name of OPTIONAL_BUNDLES) {
+    const bundle = byName.get(name)
+    assert.ok(bundle?.official && bundle.optional && !bundle.removable, name)
+    assert.equal(bundle.availability, 'installation', name)
+    assert.equal(bundle.enabled, BUNDLES.includes(name), name)
+  }
+  for (const name of ON_DEMAND_BUNDLES) {
+    const bundle = byName.get(name)
+    assert.ok(bundle?.official && bundle.installTarget && !bundle.installed && !bundle.enabled, name)
+    assert.equal(bundle.availability, 'missing', name)
+  }
+  const desktop = await page.evaluate(() => 'dshDesktop' in globalThis)
+  const official = bundles.filter(bundle => bundle.official)
+  const visible = official.filter(bundle => !HIDDEN_BUNDLES.has(bundle.name) && (desktop || !DESKTOP_ONLY_BUNDLES.has(bundle.name))
+    && (bundle.listedByDefault !== false || bundle.enabled || bundle.installed || bundle.rows.some(row => row.entryId)))
+  const expected = visible.map(bundle => bundle.name).sort()
+  const main = page.locator('.bt-sidebar-roles [data-role-card="main"]')
+  const launcher = page.locator('[data-superagent-settings-trigger]:not([inert] *)')
+  const returnToMain = async () => {
+    await main.click()
+    await page.locator('.bt-native-main-input').waitFor()
+  }
+  const readCatalog = async () => {
+    await page.getByText(/^(Experimental plugins|实验性插件|實驗性外掛)$/u).first().waitFor()
+    await page.getByRole('button', { name: /^(More|更多)$/u }).click()
+    const entries = page.locator('[data-plugin-group="more"] [data-plugin-package]')
+    await entries.first().waitFor()
+    return entries.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-plugin-package')).filter(Boolean).sort())
+  }
+  const openFromSettings = async currentSettings => {
+    await currentSettings.locator('button[data-group=tools]').click()
+    await currentSettings.locator('[data-target="built-in-plugins"]').press('Enter')
+    await currentSettings.waitFor({ state: 'hidden' })
+    return readCatalog()
+  }
+  const fromSettings = await openFromSettings(settings)
+  assert.deepEqual(fromSettings, expected)
+  await returnToMain()
+  await launcher.press('Enter')
+  const reopenedSettings = page.locator('.bt-superagent-settings')
+  await reopenedSettings.waitFor()
+  assert.deepEqual(await openFromSettings(reopenedSettings), fromSettings)
+  await returnToMain()
+  const moreTools = page.getByRole('button', { name: /^(More tools|更多工具)$/u })
+  if (!await moreTools.isVisible()) {
+    await page.getByRole('button', { name: /^(Open right sidebar|打开右侧边栏)$/u }).click()
+  }
+  await moreTools.waitFor()
+  await moreTools.click()
+  await page.getByRole('menuitem', { name: /^(Browse other plugins|浏览更多插件|瀏覽更多插件)$/u }).click()
+  assert.deepEqual(await readCatalog(), fromSettings)
+  await returnToMain()
+  const selections = items => items.filter(item => item.official).map(({ name, enabled, installed }) => [name, enabled, installed])
+  assert.deepEqual(selections(await list()), selections(bundles))
+  console.log('Host official plugins visible through both Web entries:', fromSettings)
+}
+
+async function checkWindowsTerminals(page, workspace, captureEvidence) {
+  const open = page.getByRole('button', { name: /^(Open right sidebar|打开右侧边栏)$/u })
+  const collapse = page.getByRole('button', { name: /^(Collapse right sidebar|Close right sidebar|收起右侧边栏)$/u })
+  const tabs = page.getByText('cmd.exe', { exact: true })
+  const input = page.locator('.xterm-helper-textarea:visible')
+  const processes = new Map()
+  const probe = async (name, first = false) => {
+    await input.waitFor()
+    await input.focus()
+    const file = 'terminal-' + randomUUID() + '.json'
+    if (first) {
+      await page.keyboard.type('set UX_SLOT=' + name)
+      await page.keyboard.press('Enter')
+    }
+    await page.keyboard.type(`node -e "require('fs').writeFileSync('${file}', JSON.stringify([process.ppid,process.env.UX_SLOT]))"`)
+    await page.keyboard.press('Enter')
+    // A relative write to the authorized fixture directory also checks each retained shell's cwd.
+    const target = join(workspace, file)
+    let result
+    for (let attempt = 0; attempt < 80; attempt++) {
+      result = await readFile(target, 'utf8').catch(() => null)
+      if (result) break
+      await page.waitForTimeout(100)
+    }
+    assert.ok(result, 'The ' + name + ' terminal should accept input in the authorized workspace')
+    const [pid, value] = JSON.parse(result)
+    assert.equal(value, name)
+    assert.ok(Number.isSafeInteger(pid) && pid > 0)
+    if (first) processes.set(name, pid)
+    else assert.equal(pid, processes.get(name))
+  }
+  await open.click()
+  await page.getByRole('button', { name: /^(新建终端|New terminal)/u }).first().click()
+  await tabs.first().waitFor()
+  await probe('first', true)
+  await page.keyboard.press('Control+Backquote')
+  await tabs.nth(1).waitFor()
+  await probe('second', true)
+  assert.notEqual(processes.get('first'), processes.get('second'))
+  await collapse.click()
+  console.log('Two Windows terminals accepted independent input before the first message.')
+  return async () => {
+    const toggle = page.locator('[data-sidebar-conversations-toggle]')
+    await toggle.click()
+    const selected = await page.locator('.bt-conversation-row[aria-current=page]').getAttribute('data-nav-key')
+    await captureEvidence('ux03-drawer-1440.png')
+    await page.locator('.bt-conversation-row:not([aria-current])').first().click()
+    await page.locator('.bt-conversation-row[aria-current=page]:not([data-nav-key="' + selected + '"])').waitFor()
+    await page.locator('.bt-native-main-input textarea').waitFor()
+    await page.locator('.bt-conversation-row[data-nav-key="' + selected + '"]').click()
+    await page.getByText('Hello from the browser check.', { exact: true }).first().waitFor()
+    await toggle.click()
+    await open.click()
+    await tabs.first().click()
+    await probe('first')
+    await tabs.nth(1).click()
+    await probe('second')
+    const closeTabs = page.locator('[data-dockkit-tab-close]')
+    await closeTabs.first().press('Enter')
+    await tabs.nth(1).waitFor({ state: 'hidden' })
+    await probe('second')
+    await closeTabs.first().press('Enter')
+    await tabs.first().waitFor({ state: 'hidden' })
+    if (await collapse.isVisible()) await collapse.click()
+    console.log('Windows terminal PIDs, variables, working directories and independent close verified after switching Main.')
+  }
+}
+
 export async function checkProductUi(ctx) {
   const channel = process.env.PLAYWRIGHT_CHANNEL
   const browser = await chromium.launch(channel ? { channel } : {})
   try {
-    const page = await browser.newPage()
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    const evidenceDirectory = process.env.SUPERAGENT_UI_EVIDENCE_DIR
+    if (evidenceDirectory) await mkdir(evidenceDirectory, { recursive: true })
+    const captureEvidence = file => evidenceDirectory
+      ? page.screenshot({ path: join(evidenceDirectory, file), animations: 'disabled' }) : Promise.resolve()
     const errors = []
     const requests = []
     page.on('pageerror', error => errors.push(error.message))
@@ -273,11 +411,159 @@ export async function checkProductUi(ctx) {
     await page.goto(url).catch(() => { throw new Error('Could not load the isolated DSH profile in Chromium.') })
     const main = page.locator('.bt-native-main-input')
     const transcript = page.locator('[data-chat-flow]').first()
+    if (evidenceDirectory) {
+      await page.locator('.bt-workbench-nav').waitFor()
+      await page.locator('.bt-pages [data-page="main"]').click()
+    }
     await main.locator('.bt-main-composer textarea').waitFor({ timeout: 12000 }).catch(async () => {
       const diagnostic = JSON.stringify({ errors, requests: [...new Set(requests)],
         screen: (await page.locator('body').innerText()).slice(0, 800) }).replace(/([?&]token=)[^\s"]+/gu, '$1[redacted]')
       throw new Error(`Product Main did not mount in Chromium. ${diagnostic}`)
     })
+    if (evidenceDirectory) {
+      page.setDefaultTimeout(9000)
+      await transcript.waitFor()
+      const input = main.locator('.bt-main-composer textarea')
+      const navigation = page.locator('.bt-pages')
+      const go = id => navigation.locator('[data-page="' + id + '"]').click()
+      const more = navigation.locator('.bt-workbench-more')
+      const menu = page.locator('.bt-pages-menu:not([inert])')
+      const primary = navigation.locator('[data-page=main],[data-page=collaboration],[data-page=work]')
+      const positions = async () => {
+        await page.evaluate(() => document.fonts.ready)
+        const header = page.locator('[data-slot="conversation.header"] header:has(.bt-pages),.bt-workbench-panel>.bt-workbench-nav').first()
+        assert.equal(await header.locator('button[aria-haspopup=menu]:visible').count(), 1)
+        const buttons = await primary.evaluateAll(elements => elements.map(el => {
+          const { x, y, width, height } = el.getBoundingClientRect()
+          return [el.dataset.page, x, y, width, height]
+        }))
+        assert.deepEqual(buttons.map(row => row[0]), ['main', 'collaboration', 'work'])
+        assert.ok(buttons.every(([, x, y, w, h]) => x > 0 && y >= 0 && w > 0 && h > 0))
+        return buttons
+      }
+      const measure = async width => {
+        await page.setViewportSize({ width, height: 900 })
+        await transcript.waitFor()
+        const reference = await positions()
+        if (width === 1440) await captureEvidence('ux01-main-1440.png')
+        for (const id of ['collaboration', 'work']) {
+          await go(id)
+          await navigation.locator('[data-page="' + id + '"][aria-current=page]').waitFor()
+          assert.deepEqual(await positions(), reference)
+          if (width === 1440) {
+            await page.locator('[data-workbench-ready="' + id + '"]').waitFor()
+            await captureEvidence('ux01-' + id + '-1440.png')
+          }
+        }
+        await go('main')
+        await transcript.waitFor()
+        assert.deepEqual(await positions(), reference)
+      }
+      for (const width of [1000, 1120, 1440]) await measure(width)
+      console.log('One overflow menu and stable primary navigation at 1000, 1120 and 1440 CSS pixels.')
+      await more.press('ArrowDown')
+      const pin = menu.locator('[data-menu-action="view:trajectory"] + button')
+      await pin.click()
+      await pin.and(page.locator('[aria-checked=false]')).waitFor()
+      await pin.click()
+      await pin.and(page.locator('[aria-checked=true]')).waitFor()
+      await captureEvidence('ux01-menu-1440.png')
+      await menu.locator('[data-menu-action="view:trajectory"]').click()
+      await navigation.locator('[data-page="view:trajectory"][aria-current=page]').waitFor()
+      await go('main')
+      await input.waitFor()
+      await more.click()
+      await menu.locator('[data-menu-action=rename]').click()
+      const rename = navigation.locator('.bt-conversation-edit input')
+      const name = 'Workspace navigation and terminal continuity in a conversation with a long title'
+      await rename.fill(name)
+      await rename.press('Enter')
+      await navigation.getByTitle(name).waitFor()
+      await page.setViewportSize({ width: 1000, height: 900 })
+      assert.ok(await more.evaluate(button => button.getBoundingClientRect().right <= innerWidth))
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await go('work')
+      await more.click()
+      const [download] = await Promise.all([page.waitForEvent('download'), menu.getByRole('menuitem', { name: /JSON/u }).click()])
+      assert.match(download.suggestedFilename(), /\.json$/u)
+      await page.keyboard.press('Escape')
+      assert.ok(await more.evaluate(button => button === document.activeElement))
+      await more.click()
+      await menu.locator('[data-menu-action="view:trajectory"]').click()
+      await navigation.locator('[data-page="view:trajectory"][aria-current=page]').waitFor()
+      await go('main')
+      await transcript.waitFor()
+      const outline = page.locator('[data-slot="conversation.session.header.utilities"] button').first()
+      await outline.click()
+      await outline.click()
+      const reference = await positions()
+      const create = page.locator('.bt-sidebar-new')
+      const [creation] = await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/product')
+        && response.request().postDataJSON()?.endpoint === 'main-conversation-create'), create.click()])
+      const { conversationId, binding } = (await creation.json()).value
+      const history = () => ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId, conversationId })
+      const blank = main.locator('.bt-main-blank[data-visible=true]')
+      await blank.waitFor()
+      assert.equal(await page.locator('.bt-main-blank').count(), 1)
+      assert.deepEqual(await positions(), reference)
+      await input.and(page.locator(':focus')).waitFor()
+      await captureEvidence('ux04-main-empty-1440.png')
+      const mark = blank.locator('.bt-main-blank-mark')
+      await input.fill('Draft')
+      assert.equal(await mark.evaluate(el => getComputedStyle(el).animationPlayState), 'paused')
+      await input.fill('')
+      assert.equal(await mark.evaluate(el => getComputedStyle(el).animationPlayState), 'running')
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      assert.equal(await mark.evaluate(el => getComputedStyle(el).animationName), 'none')
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await create.click()
+      await input.and(page.locator(':focus')).waitFor()
+      assert.equal((await history()).messages.length, 0)
+      console.log('Native and product menus, Main focus, and blank scene motion verified.')
+      const verifyTerminals = process.platform === 'win32'
+        ? await checkWindowsTerminals(page, process.env.DS_SUPERAGENT_WORKSPACE, captureEvidence) : null
+      const stop = main.locator('[data-action="stop-main"]')
+      const send = async message => {
+        await input.fill(message)
+        await input.press('Enter')
+        await transcript.getByText(message, { exact: true }).waitFor()
+      }
+      await send('Hello from the browser check.')
+      await transcript.getByText('Main answered the browser check.', { exact: true }).waitFor()
+      await stop.waitFor({ state: 'hidden' })
+      await blank.waitFor({ state: 'hidden' })
+      assert.deepEqual(await positions(), reference)
+      await page.mouse.move(0, 0)
+      await captureEvidence('ux04-main-first-message-1440.png')
+      await send('Second browser turn.')
+      await transcript.getByText('The independent Main answered through the public DSH loop.', { exact: true }).waitFor()
+      await stop.waitFor({ state: 'hidden' })
+      await send('Wait for the browser to stop this reply.')
+      await stop.click()
+      await stop.waitFor({ state: 'hidden' })
+      const finished = await history()
+      assert.equal(finished.mainSessionId, binding.mainSessionId)
+      assert.deepEqual(finished.messages.filter(message => message.role === 'user').map(message => message.status),
+        ['completed', 'completed', 'stopped'])
+      await verifyTerminals?.()
+      await more.click()
+      await menu.locator('[data-menu-action=health]').click()
+      await page.locator('.bt-health-card').nth(4).waitFor()
+      await page.locator('.bt-health-header button:enabled').waitFor()
+      await captureEvidence('ux05-health-1440.png')
+      const settings = page.locator('.bt-superagent-settings')
+      await openSettingsPart(code => page.evaluate(code), 'appearance', '.bt-choice-trigger')
+      const choice = await openChoiceMenu(settings.locator('[data-part=appearance] .bt-choice-trigger').first())
+      await captureEvidence('ux12-settings-menu-1440.png')
+      await choice.press('Escape')
+      await openSettingsPart(code => page.evaluate(code), 'auxiliary-models', '[data-purpose]')
+      assert.equal(await settings.locator('[data-purpose]').count(), 2)
+      await captureEvidence('ux20-auxiliary-1440.png')
+      await checkPluginCatalog(page, ctx, settings)
+      assert.equal(errors.length, 0)
+      console.log('Main navigation and blank-state evidence passed in Chromium.')
+      return
+    }
     await transcript.locator('.bt-native-turn-cards .bt-main-work').first().waitFor()
     await transcript.locator('[data-chat-flow-kind="tool-call"]').first().waitFor()
     const opened = await ctx.superagentProduct.dispatch('open')
@@ -384,16 +670,21 @@ export async function checkProductUi(ctx) {
     await page.locator('[data-superagent-settings-trigger]').click()
     const settings = page.locator('.bt-superagent-settings')
     const openPart = (part, target) => openSettingsPart(expression => page.evaluate(expression), part, target)
-    await openPart('appearance', '.bt-appearance select')
-    const theme = settings.locator('.bt-appearance select')
+    await openPart('appearance', '.bt-appearance [data-choice="theme"]')
+    const theme = settings.locator('.bt-appearance [data-choice="theme"]')
     const palettes = [
-      { theme: 'deepseek', light: '#ffffff', dark: '#181b21' },
+      { theme: 'deepseek', light: '#fafbfd', dark: '#181b21' },
       { theme: 'mono', light: '#ffffff', dark: '#0f0f0f' },
       { theme: 'paper', light: '#faf9f5', dark: '#1f1e1b' },
       { theme: 'moonlight', light: '#f7f9fc', dark: '#0b1020' },
     ]
     for (const palette of palettes) {
-      await theme.selectOption(palette.theme)
+      const choices = await openChoiceMenu(theme)
+      await choices.getByRole('menuitemradio', { checked: true }).waitFor()
+      await choices.locator(`[role="menuitemradio"][data-value="${palette.theme}"]`).press('Enter')
+      await choices.waitFor({ state: 'hidden' })
+      assert.equal(await theme.getAttribute('data-value'), palette.theme)
+      assert.ok(await theme.evaluate(element => document.activeElement === element))
       for (const mode of ['light', 'dark']) {
         await settings.locator(`.bt-appearance button[data-choice="${mode}"]`).click()
         await page.waitForFunction(color => getComputedStyle(document.documentElement).getPropertyValue('--bt-main').trim() === color, palette[mode])
@@ -401,19 +692,21 @@ export async function checkProductUi(ctx) {
     }
     const groups = settings.locator('.bt-settings-nav button[data-group]')
     assert.equal(await groups.count(), 11)
-    await openPart('built-in-plugins')
-    await settings.locator('[data-part="built-in-plugins"]').getByText('ds-superagent', { exact: true }).waitFor()
+    await checkPluginCatalog(page, ctx, settings)
     await openPart('connectors')
     await settings.locator('[data-part="connectors"]').getByText('GitHub', { exact: true }).waitFor()
     await openPart('im')
-    await settings.locator('[data-part="im"] option[value="telegram"]').waitFor({ state: 'attached' })
+    const platforms = await openChoiceMenu(settings.locator('[data-part="im"] .bt-choice-trigger'))
+    await platforms.getByRole('menuitemradio', { name: 'Telegram' }).waitFor()
+    await page.keyboard.press('Escape')
+    await platforms.waitFor({ state: 'hidden' })
     await openPart('capabilities')
     await settings.getByRole('button', { name: /^(Save capability|保存能力)$/u }).waitFor()
     for (const group of await groups.all()) {
       await group.click()
       assert.equal(await group.getAttribute('aria-current'), 'page')
       await settings.locator('.bt-settings-scroll > :is(.bt-set-part, .bt-ov-page)').first().waitFor()
-      for (const anchor of await settings.locator('.bt-settings-anchors .bt-anchor').all()) {
+      for (const anchor of await settings.locator('.bt-settings-anchors .bt-anchor:not([data-target="built-in-plugins"])').all()) {
         await anchor.click()
         assert.equal(await anchor.getAttribute('aria-current'), 'location')
       }

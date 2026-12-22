@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
 import { UsageBudgetSettings } from '../src/client/usage-budgets.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 async function mount(t, call) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
@@ -26,12 +27,14 @@ async function mount(t, call) {
   const button = label => [...document.querySelectorAll('button')].find(element => element.textContent === label)
   const click = label => act(async () => button(label).click())
   const field = label => document.querySelector(`[aria-label="${label}"]`)
+  const trigger = label => document.querySelector(`button[aria-label^="${label}: "]`)
+  const select = (label, value) => chooseMenu(trigger(label), value)
   const change = (label, value) => act(async () => {
     const element = field(label)
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value)
-    element.dispatchEvent(new window.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+    element.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
-  return { document, button, click, field, change, render }
+  return { document, button, click, field, change, select, trigger, render }
 }
 
 const rule = { id: 'shared', revision: 2, level: 'project', targetId: 'repo-a', period: 'month', currency: 'USD',
@@ -44,7 +47,7 @@ const rule = { id: 'shared', revision: 2, level: 'project', targetId: 'repo-a', 
 test('budget settings validate shared reserves, submit real units and retry the same failed command', async t => {
   const writes = []
   let budgets = []
-  const { document, click, button, field, change } = await mount(t, async (endpoint, input) => {
+  const { document, click, button, field, change, select } = await mount(t, async (endpoint, input) => {
     if (endpoint === 'usage-budget-list') return { budgets }
     writes.push({ endpoint, input })
     if (writes.length === 1) throw new Error('Retry this change.')
@@ -55,9 +58,9 @@ test('budget settings validate shared reserves, submit real units and retry the 
   await click('Add budget')
   assert.equal(button('Save budget').disabled, true)
   assert.equal(field('Scope ID'), null)
-  await change('Budget scope', 'project')
+  await select('Budget scope', 'project')
   await change('Scope ID', 'repo-a')
-  await change('Reset period', 'month')
+  await select('Reset period', 'month')
   await change('Amount', '5')
   assert.equal(button('Save budget').disabled, true)
   await change('Currency', 'usd')
@@ -88,20 +91,21 @@ test('budget settings validate shared reserves, submit real units and retry the 
 test('scope changes drop stale values and destructive changes need explicit confirmation', async t => {
   const writes = []
   let budgets = [rule]
-  const { document, change, click, button, field } = await mount(t, async (endpoint, input) => {
+  const { document, change, click, button, field, select, trigger } = await mount(t, async (endpoint, input) => {
     if (endpoint === 'usage-budget-list') return { budgets }
     writes.push({ endpoint, input })
     if (endpoint === 'usage-budget-delete') budgets = []
   })
   await click('Edit')
   assert.equal(field('Run time (seconds)').value, '8')
-  await change('Budget scope', 'work')
+  await select('Budget scope', 'work')
   assert.match(document.body.textContent, /Child calls share this budget/u)
   assert.equal(button('Save budget').disabled, true)
-  await change('Budget scope', 'purpose')
-  assert.equal(field('Purpose').value, 'classification')
-  assert.equal(field('Purpose').querySelector('option[value="embedding"]'), null)
-  await change('Purpose', 'summary')
+  await select('Budget scope', 'purpose')
+  assert.equal(trigger('Purpose').dataset.value, 'classification')
+  const menu = await openMenu(trigger('Purpose'))
+  assert.equal(menu.querySelector('[data-value="embedding"]'), null)
+  await select('Purpose', 'summary')
   await change('Amount', '')
   await change('Tokens', '')
   await change('Run time (seconds)', '1.125')
@@ -110,7 +114,7 @@ test('scope changes drop stale values and destructive changes need explicit conf
   assert.deepEqual(writes[0].input, { id: 'shared', instanceId: 'local', commandId: writes[0].input.commandId, expectedRevision: 2,
     level: 'purpose', targetId: 'summary', period: 'month', limits: { calls: 0, durationMs: 1125, concurrency: 3 }, foregroundReserve: { concurrency: 1 } })
   await click('Edit')
-  await change('Budget scope', 'background')
+  await select('Budget scope', 'background')
   assert.equal(field('Scope ID'), null)
   assert.equal(field('Foreground reserve · Tokens'), null)
   await click('Save budget')
@@ -125,7 +129,7 @@ test('scope changes drop stale values and destructive changes need explicit conf
 })
 
 test('historical embedding budgets show usage and allow removal without offering configuration', async t => {
-  const { document, button, click, change, field } = await mount(t, async endpoint => {
+  const { document, button, click, select, trigger } = await mount(t, async endpoint => {
     assert.equal(endpoint, 'usage-budget-list')
     return { budgets: [{ ...rule, level: 'purpose', targetId: 'embedding' }] }
   })
@@ -134,9 +138,9 @@ test('historical embedding budgets show usage and allow removal without offering
   assert.equal(button('Edit'), undefined)
   assert.ok(button('Remove'))
   await click('Add budget')
-  await change('Budget scope', 'purpose')
-  assert.doesNotMatch(field('Purpose').textContent, /Embedding/u)
-  assert.equal(field('Purpose').value, 'classification')
+  await select('Budget scope', 'purpose')
+  assert.doesNotMatch((await openMenu(trigger('Purpose'))).textContent, /Embedding/u)
+  assert.equal(trigger('Purpose').dataset.value, 'classification')
 })
 
 test('unknown prices, missing reports and interrupted calls are visible only in the active Instance', async t => {

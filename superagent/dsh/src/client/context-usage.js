@@ -3,6 +3,7 @@ import { turnLabel, UsageDetails, UsageTrend } from './context-usage-details.js'
 import { ContextEvidenceChain, CONTEXT_EVIDENCE_CHAIN_CSS } from './context-evidence-chain.js'
 import { t } from './i18n.js'
 import { roleName } from './roles.js'
+import { MenuSelect } from './menu-select.js'
 
 function validPage(page, role, address) {
   if (page?.role !== role || !Array.isArray(page.items) || !address.instanceId) return false
@@ -128,7 +129,7 @@ function TurnBrowser({ page: initial, role, address, call, scopeKey, readOnly, o
   }
 
   function navigate(event) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.target.tagName === 'SELECT') return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest?.('[aria-haspopup="menu"], [role="menu"]')) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
       select(index + (event.key === 'ArrowLeft' ? 1 : -1))
@@ -138,9 +139,9 @@ function TurnBrowser({ page: initial, role, address, call, scopeKey, readOnly, o
   const button = (label, click, disabled = false, props = {}) => h('button', { type: 'button', className: 'bt-soft',
     'aria-disabled': disabled || loading, onClick: () => { if (!disabled && !loading) click() }, ...props }, label)
   const controls = !turn ? null : h('div', { className: 'bt-context-controls', onKeyDown: navigate },
-    exact ? null : h('select', { ref: selector, 'aria-label': t('Select turn'), value: turn.id,
-      onChange: event => select(event.target.selectedIndex) },
-    page.items.map(item => h('option', { key: item.id, value: item.id }, turnLabel(item)))),
+    exact ? null : h(MenuSelect, { ref: selector, label: t('Select turn'), value: turn.id,
+      onChange: value => select(page.items.findIndex(item => item.id === value)),
+      options: page.items.map(item => ({ value: item.id, label: turnLabel(item) })) }),
     exact ? null : button(t('Previous turn'), () => select(index + 1), !previous && !page.cursor),
     exact ? null : button(t('Next turn'), () => select(index - 1), index === 0),
     canLoad && (exact || !previous && page.cursor)
@@ -180,10 +181,10 @@ export const CONTEXT_USAGE_CSS = CONTEXT_EVIDENCE_CHAIN_CSS + `
 .bt-context-dialog:has(.bt-context-usage){width:min(912px,calc(100vw - 48px));font-variant-numeric:tabular-nums}
 .bt-context-dialog:has(.bt-context-usage)>header{z-index:2}
 .bt-context-usage{min-width:0;overflow-wrap:anywhere}
-.bt-context-usage :is(button,select){scroll-margin-block:72px 12px}
+.bt-context-usage :is(button,.bt-choice-trigger){scroll-margin-block:72px 12px}
 .bt-context-usage button[aria-disabled=true]{cursor:default;opacity:.6}
 .bt-context-usage .bt-context-controls{gap:6px}
-.bt-context-usage .bt-context-controls select{flex-basis:100%}
+.bt-context-usage .bt-context-controls .bt-choice-trigger{flex-basis:100%}
 .bt-context-usage .bt-usage-position{margin:12px 0 0;font-weight:600}
 .bt-usage-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
 .bt-usage-summary .bt-context-fields>div{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
@@ -196,7 +197,7 @@ export const CONTEXT_USAGE_CSS = CONTEXT_EVIDENCE_CHAIN_CSS + `
 .bt-usage-composition [role=row]:first-child{background:var(--bt-hover);font-weight:600}
 .bt-usage-trend{margin:12px 0;border-block:1px solid var(--bt-line);padding:12px 0}
 .bt-usage-trend label{display:flex;align-items:center;gap:12px;font-weight:600}
-.bt-usage-trend select{font:inherit;color:inherit;background:var(--bt-card);border:1px solid var(--bt-line);border-radius:6px;padding:6px}
+.bt-usage-trend .bt-choice-trigger{font:inherit;color:inherit;background:var(--bt-card);border:1px solid var(--bt-line);border-radius:6px;padding:6px}
 .bt-usage-trend ol{list-style:none;max-height:32vh;overflow:auto;margin:8px 0 0;padding:4px}
 .bt-usage-trend button{display:grid;width:100%;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,.8fr);align-items:center;gap:12px;padding:8px;border:0;border-inline-start:3px solid transparent;border-radius:4px;background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
 .bt-usage-trend button:hover,.bt-usage-trend button[aria-pressed=true]{background:var(--bt-hover)}

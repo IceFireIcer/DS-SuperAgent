@@ -167,6 +167,10 @@ export class NativeSessions {
   }
   private readonly handles = new Set<AgentHandle>()
   private readonly agents = new Map<string, Agent>()
+  private readonly mainHandles = new Map<SessionId, { handle: AgentHandle; references: number }>()
+  private readonly mainOperations = new Map<SessionId, Promise<unknown>>()
+  private readonly mainTurns = new Map<SessionId, Promise<unknown>>()
+  onMainRollover?: (id: SessionId) => Promise<void>
   private readonly adoptionCuts = new Map<string, number>()
   private readonly routerQueue: RouterTask[] = []
   private readonly contextWindows = new Map<string, Promise<number | undefined>>()
@@ -241,6 +245,47 @@ export class NativeSessions {
 
   /** The live Worker for a child Session’s initiator scope. */
   agentOf(sessionId: string) { return this.agents.get(sessionId) }
+
+  private async serialMain<T>(queue: Map<SessionId, Promise<unknown>>, id: SessionId, run: () => Promise<T>) {
+    const previous = queue.get(id) ?? Promise.resolve()
+    const operation = previous.then(run, run)
+    queue.set(id, operation)
+    try { return await operation }
+    finally { if (queue.get(id) === operation) queue.delete(id) }
+  }
+
+  /** Terminal connections and model turns lease the same writer. Only acquire/release hold the lock. */
+  acquireMain(id: SessionId, signal?: AbortSignal) {
+    return this.serialMain(this.mainOperations, id, async () => {
+      signal?.throwIfAborted()
+      if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The native Session adapter is closed.')
+      let entry = this.mainHandles.get(id)
+      if (!entry) {
+        const handle = await this.context.agents.resume({ resumeSessionId: id, ...(signal ? { signal } : {}),
+          setup(scope) { scope.tools.restrict({ allow: [] }) } })
+        if (this.closed) {
+          await handle.dispose()
+          throw new CoreError('RUNTIME_CLOSED', 'The native Session adapter closed during creation.')
+        }
+        entry = { handle, references: 0 }
+        this.mainHandles.set(id, entry)
+        this.handles.add(handle)
+      }
+      entry.references++
+      let released = false
+      return { agent: entry.handle.agent, dispose: () => this.serialMain(this.mainOperations, id, async () => {
+        if (released || this.mainHandles.get(id) !== entry) return
+        released = true
+        if (--entry.references) return
+        this.mainHandles.delete(id)
+        try { await entry.handle.dispose() }
+        finally {
+          this.handles.delete(entry.handle)
+          this.agents.delete(String(id))
+        }
+      }) }
+    })
+  }
 
   async initializeMainSession(sessionId: string) {
     const cwd = this.options.mainCwd
@@ -407,7 +452,10 @@ export class NativeSessions {
     const registry = this.context.agents
     for (;;) {
       signal.throwIfAborted()
-      const owner = registry.get(id)
+      const owner = await this.serialMain(this.mainOperations, id, async () => {
+        const live = registry.get(id)
+        return live === this.mainHandles.get(id)?.handle.agent ? undefined : live
+      })
       if (!owner) return
       await Promise.race([owner.whenIdle(), aborted(signal, owner)])
       signal.throwIfAborted()
@@ -431,6 +479,7 @@ export class NativeSessions {
   }
 
   run(request: NativeSessionRequest) {
+    if (request.role === 'main') return this.serialMain(this.mainTurns, SessionId(request.sessionId), () => this.execute(request))
     if (request.role !== 'router') return this.execute(request)
     return new Promise<NativeSessionResult>((resolve, reject) => {
       this.routerQueue.push({ request, resolve, reject, background: Boolean(this.budgets?.background.current),
@@ -607,6 +656,7 @@ export class NativeSessions {
       await budgets!.settle(id, usage.reportedCalls ? usage : undefined, Math.max(0, Date.now() - started))
       pending = undefined
     }
+    const sharedMain = request.role === 'main' && Boolean(persisted)
     const creation = {
       sessionId: SessionId(request.sessionId), agentOptions: { ...agentOptions, ...modelSelection,
         ...(prepared ? { maxTokens: Math.min(agentOptions.maxTokens ?? Infinity, prepared.plan.outputTokens) } : {}) },
@@ -683,16 +733,28 @@ export class NativeSessions {
               throw error
             }
           }
-          return next()
+          const config = await next()
+          if (!sharedMain) return config
+          // DSH can inherit output controls from the last logged request. Apply this turn's reservation.
+          const { maxTokens: _previous, ...selection } = config
+          const maxTokens = creation.agentOptions.maxTokens
+          return maxTokens === undefined ? selection : { ...selection, maxTokens }
         })
         scoped.systemPrompt.section({ name: 'superagent-role', order: 0, text: system, interpolate: false })
       }) satisfies NonNullable<Parameters<Context['agents']['create']>[0]['setup']>,
     }
-    const handle = persisted
-      ? await this.context.agents.resume({ resumeSessionId: creation.sessionId, agentOptions: creation.agentOptions, setup: creation.setup })
-      : await this.context.agents.create(creation)
+    const handle = sharedMain ? await this.acquireMain(creation.sessionId, request.signal)
+      : persisted ? await this.context.agents.resume({ resumeSessionId: creation.sessionId, agentOptions: creation.agentOptions, setup: creation.setup })
+        : await this.context.agents.create(creation)
     if (this.closed) { await handle.dispose(); throw new CoreError('RUNTIME_CLOSED', 'The native Session adapter closed during creation.') }
-    this.handles.add(handle)
+    const turn = sharedMain ? handle.agent.ctx.plugin(scope => creation.setup(scope, handle.agent)) : undefined
+    if (turn) {
+      try { await turn.await() }
+      catch (error) {
+        try { await turn.dispose() } finally { await handle.dispose() }
+        throw error
+      }
+    } else this.handles.add(handle)
     this.agents.set(request.sessionId, handle.agent)
     let resolveDeadline!: () => void
     const deadline = new Promise<undefined>(resolve => { resolveDeadline = () => resolve(undefined) })
@@ -802,6 +864,7 @@ export class NativeSessions {
           } finally { await child.dispose() }
           forkedSessionId = childSessionId
           await request.onForkPrepared?.(childSessionId, Number(last.seq), { preparedAt, checkpointAt, successorAt: Date.now() })
+          if (request.role === 'main') await this.onMainRollover?.(creation.sessionId)
         }
       }
       // An unavailable diagnostic write must never replay a completed turn.
@@ -833,7 +896,14 @@ export class NativeSessions {
     } finally {
       off(); clearTimeout(timer); request.signal?.removeEventListener('abort', abort)
       try { await settle(handle.agent.session.snapshotEvents()) }
-      finally { await handle.dispose(); this.handles.delete(handle); this.agents.delete(request.sessionId) }
+      finally {
+        if (!sharedMain || !this.mainHandles.has(creation.sessionId)) this.agents.delete(request.sessionId)
+        try { await turn?.dispose() }
+        finally {
+          await handle.dispose()
+          if (!sharedMain) this.handles.delete(handle)
+        }
+      }
     }
   }
 
@@ -997,6 +1067,8 @@ export class NativeSessions {
 
   async close() {
     this.closed = true
+    await Promise.allSettled(this.mainOperations.values())
+    this.mainHandles.clear()
     await Promise.all([...this.handles].map(handle => handle.dispose()))
   }
 

@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { dateLocale, t } from './i18n.js'
 import { SupervisionDiagnostics, SUPERVISION_DIAGNOSTICS_CSS } from './supervision-diagnostics.js'
+import { MenuSelect } from './menu-select.js'
 
 const actions = { stop: 'Stop work', resume: 'Resume work', retry: 'Retry work', reconcile: 'Check original jobs' }
 const confirmation = { stop: 'Confirm stop', resume: 'Confirm work resume', retry: 'Confirm retry', reconcile: 'Check again' }
@@ -93,11 +94,9 @@ function PauseReview({ data, detail, view, busy, submit, cancel, initialScope })
   const scope = selection === 'project' && !project ? 'work' : selection
   const { fields, work, schedules, operations, tickets, label } = scopeImpact(data, item, scope, view)
   return h('div', { className: 'bt-control-review' },
-    h('label', null, t('Pause scope'), h('select', { className: 'bt-select', 'aria-label': t('Pause scope'), value: scope, disabled: busy,
-      onChange: event => setScope(event.currentTarget.value) }, Object.entries(scopes).map(([key, label]) => {
-      if (key === 'project' && !project) return null
-      return h('option', { key, value: key }, key === 'project' ? `${t(label)} · ${project.name}` : t(label))
-    }))),
+    h('label', null, t('Pause scope'), h(MenuSelect, { className: 'bt-select', label: t('Pause scope'), value: scope, disabled: busy,
+      onChange: setScope, options: Object.entries(scopes).filter(([key]) => key !== 'project' || project)
+        .map(([key, label]) => ({ value: key, label: key === 'project' ? t(label) + ' · ' + project.name : t(label) })) })),
     h('p', null, fields.paused
       ? t('Pause blocks new work, follow-ups and schedules in this scope. Operations already started may continue. Stop generating ends only the current reply.')
       : t('Clear only this pause. Other pauses and manual stops stay in effect.')),
@@ -414,10 +413,10 @@ export const WORK_CONTROL_CSS = SUPERVISION_DIAGNOSTICS_CSS + `
 .bt-control-heading,.bt-control-buttons{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-control-heading{justify-content:space-between}.bt-control-buttons:empty{display:none}
 .bt-work-control .bt-soft{min-height:34px;max-width:100%;height:auto;white-space:normal}
-.bt-work-control :is(button,summary,select,ul):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
+.bt-work-control :is(button,summary,ul):focus-visible{outline:2px solid var(--bt-focus);outline-offset:1px}
 .bt-control-status,.bt-control-review,.bt-control-operations{display:grid;gap:6px;min-width:0}
 .bt-control-status:empty{display:none}.bt-control-review{padding:12px;border-radius:10px;background:var(--bt-sidebar);gap:10px}
-.bt-control-review label{display:grid;gap:6px;min-width:0}.bt-control-review select{width:100%;min-height:34px;min-width:0}
+.bt-control-review label{display:grid;gap:6px;min-width:0}.bt-control-review .bt-choice-trigger{width:100%;min-height:34px;min-width:0}
 .bt-work-control ul{margin:0;padding-inline-start:18px;max-height:180px;overflow:auto;overscroll-behavior:contain;font-size:13px}
 .bt-work-control li+li{margin-top:4px}.bt-work-control pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 `

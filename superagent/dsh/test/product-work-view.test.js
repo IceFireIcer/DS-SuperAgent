@@ -32,8 +32,11 @@ test('Main work cards keep an answerable view separate from a read-only result v
       external: ['react', 'react-dom', '@deepseek-ai/*'] })
     const module = { exports: {} }
     const requests = []
-    const questionView = { title: 'Choose a note layout', view: { type: 'options', id: 'layout', options: [
-      { label: 'Compact' }, { label: 'Detailed' },
+    const questionView = { title: 'Choose a note layout', view: { type: 'stack', children: [
+      { type: 'choice', id: 'layout', label: 'Layout', options: [
+        { label: 'Compact', value: 0 }, { label: 'Detailed', value: false }, { label: 'Wide', value: 'wide' },
+      ] },
+      { type: 'submit', id: 'submit-layout', label: 'Send layout' },
     ] } }
     const readOnlyView = { title: 'Review only', view: { type: 'options', id: 'review', options: [
       { label: 'Read only choice' },
@@ -119,11 +122,19 @@ test('Main work cards keep an answerable view separate from a read-only result v
     await React.act(async () => findButton('Work').click())
     const boardTicket = dom.window.document.querySelector('.bt-work-board-item[data-ticket-id="ticket-view"]')
     assert.equal(boardTicket?.querySelector('[role=status]')?.textContent, mainStatus)
-    const answer = [...boardTicket.querySelectorAll('button')].find(button => button.textContent.includes('Detailed'))
+    const answer = [...boardTicket.querySelectorAll('.bt-choice-trigger')].find(button => button.textContent.includes('Compact'))
     assert.ok(answer, 'the Work view exposes the same Ticket question')
     await React.act(async () => answer.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+    const detailed = [...dom.window.document.querySelectorAll('.bt-choice-menu [role=menuitemradio]')]
+      .find(button => button.textContent.includes('Detailed'))
+    assert.ok(detailed, 'the structured choice exposes every original option')
+    await React.act(async () => detailed.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+    const submit = [...boardTicket.querySelectorAll('button')].find(button => button.textContent.includes('Send layout'))
+    assert.ok(submit, 'the structured choice keeps its submit action')
+    await React.act(async () => submit.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     const request = requests.find(([endpoint]) => endpoint === 'work-answer-view')?.[1]
-    assert.deepEqual(request?.values, { selected: ['Detailed'] })
+    assert.deepEqual(request?.values, { inputs: { layout: false } })
+    assert.equal(typeof request?.values?.inputs?.layout, 'boolean')
     assert.equal(request?.attentionId, 'attention-view')
     assert.equal(request?.conversationId, 'main')
     assert.equal(request?.attentionVersion, 1)
@@ -134,11 +145,80 @@ test('Main work cards keep an answerable view separate from a read-only result v
       'Work complete')
     await React.act(async () => findButton('Main').click())
     assert.equal(dom.window.document.querySelector('[data-ticket-id="ticket-view"] [role=status]')?.textContent, 'Report received')
-    assert.equal([...dom.window.document.querySelectorAll('button')].some(button => button.textContent.includes('Detailed')), false,
-      'an answered view is read-only in Main as well')
+    const settled = [...dom.window.document.querySelectorAll('.bt-main-work-view .dv-view-seg button')]
+      .find(button => button.textContent.includes('Detailed'))
+    assert.equal(settled?.disabled, true, 'an answered structured choice is read-only in Main as well')
   } finally {
     for (const cleanup of cleanups.reverse()) cleanup?.()
     if (root) await requireHarness('react').act(async () => root.unmount())
+    globalThis.window = previous.window
+    globalThis.document = previous.document
+    globalThis.HTMLElement = previous.HTMLElement
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previous.IS_REACT_ACT_ENVIRONMENT
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: previous.navigator })
+    dom.window.close()
+  }
+})
+
+test('structured choice values keep their original type through the product menu', async () => {
+  const dom = new JSDOM('<!doctype html><html><body><main id="root"></main></body></html>', {
+    url: 'http://localhost/', pretendToBeVisual: true,
+  })
+  const previous = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
+    HTMLElement: globalThis.HTMLElement, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator })
+  globalThis.HTMLElement = dom.window.HTMLElement
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  try {
+    const React = requireHarness('react')
+    const { act, createElement, useState } = React
+    const { createRoot } = requireHarness('react-dom/client')
+    const { outputFiles } = await build({ entryPoints: [join(plugin, 'src/client/product-work-view.js')],
+      bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+      external: ['react', 'react-dom', '@deepseek-ai/*'] })
+    const module = { exports: {} }
+    runInNewContext(outputFiles[0].text, { module, exports: module.exports,
+      require: id => id === 'react' ? React : id === '@deepseek-ai/dsh-client-ui-primitives' ? {} : requireHarness(id),
+      window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
+      requestAnimationFrame: dom.window.requestAnimationFrame, cancelAnimationFrame: dom.window.cancelAnimationFrame,
+      setTimeout, clearTimeout, structuredClone, console })
+    const view = { type: 'stack', children: [
+      { type: 'choice', id: 'layout', label: 'Layout', options: [
+        { label: 'Compact', value: 0 }, { label: 'Detailed', value: false }, { label: 'Wide', value: 'wide' },
+      ] },
+      { type: 'submit', id: 'submit-layout', label: 'Send layout' },
+    ] }
+    const submitted = []
+    let latestDraft
+    const root = createRoot(dom.window.document.querySelector('#root'))
+    function Harness() {
+      const [draft, setDraft] = useState({ inputs: { layout: 0 } })
+      latestDraft = draft
+      return createElement(module.exports.WorkAnswerFields, { view, draft, busy: false,
+        change: patch => setDraft(value => ({ ...value, ...patch })), submit: answer => submitted.push(answer) })
+    }
+    await act(async () => root.render(createElement(Harness)))
+    const trigger = dom.window.document.querySelector('.bt-choice-trigger')
+    assert.equal(trigger.textContent, 'Compact')
+    await act(async () => trigger.click())
+    const detailed = [...dom.window.document.querySelectorAll('.bt-choice-menu [role=menuitemradio]')]
+      .find(button => button.textContent.includes('Detailed'))
+    assert.ok(detailed)
+    await act(async () => detailed.click())
+    assert.equal(latestDraft.inputs.layout, false)
+    assert.equal(typeof latestDraft.inputs.layout, 'boolean')
+    const submit = [...dom.window.document.querySelectorAll('button')].find(button => button.textContent.includes('Send layout'))
+    assert.ok(submit)
+    await act(async () => submit.click())
+    assert.equal(submitted.length, 1)
+    assert.equal(submitted[0].action, 'submit-layout')
+    assert.equal(submitted[0].values.inputs.layout, false)
+    assert.equal(typeof submitted[0].values.inputs.layout, 'boolean')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)) })
+    await act(async () => root.unmount())
+  } finally {
     globalThis.window = previous.window
     globalThis.document = previous.document
     globalThis.HTMLElement = previous.HTMLElement

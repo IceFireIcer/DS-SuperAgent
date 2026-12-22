@@ -8,6 +8,7 @@ import { CONNECTOR_ZH, CONNECTOR_ZH_TW } from '../src/client/connector-settings-
 import { IM_ZH, IM_ZH_TW } from '../src/client/im-settings-zh.js'
 import { ProductChatSecretSettings, ProductCredentialResourceSettings, ProductOperationPolicySettings,
   ProductPhoneConnectorSettings } from '../src/client/product-connector-settings.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 async function withDom(callback) {
   const { window } = new JSDOM('<main></main>', { url: 'https://product.invalid/' })
@@ -58,10 +59,12 @@ test('read-only connector and IM views expose only permitted summaries and scope
       if (endpoint === 'connector-registry') return { readOnly: true, canStoreCredentials: false, canImport: false,
         items: [{ provider: 'github', state: 'authorized', revision: 4, sourceConfigured: true }] }
       if (endpoint === 'mailbox-account') return { readOnly: true, canStoreCredentials: false,
-        items: [{ id: 'mailbox-fixture', label: 'Fixture mailbox', revision: 2 }] }
+        items: [{ id: 'mailbox-first', label: 'First mailbox', revision: 1 },
+          { id: 'mailbox-fixture', label: 'Fixture mailbox', revision: 2 }] }
       if (endpoint === 'mailbox-rule') return { items: [] }
       if (endpoint === 'im-accounts') return { readOnly: true, accounts: [{ platform: 'feishu', state: 'connected', configured: true,
-        paired: true, fields: [{ name: 'appSecret', value: 'must-stay-private', secret: true }], pairing: { senderId: 'private-id' } }] }
+        paired: true, fields: [{ name: 'appSecret', value: 'must-stay-private', secret: true }], pairing: { senderId: 'private-id' } },
+          { platform: 'telegram', state: 'connected', configured: true, paired: true }] }
       assert.fail(`Unexpected request ${endpoint}`)
     }
     const props = { binding: { instanceId: 'remote-instance' }, remote: true, call, onOpenReceipts: target => receipts.push(target) }
@@ -71,6 +74,7 @@ test('read-only connector and IM views expose only permitted summaries and scope
     await click(document, 'View receipts')
     assert.deepEqual(receipts[0], { instanceId: 'remote-instance', channel: 'github' })
     await click(document, 'Mailbox')
+    await chooseMenu(document.querySelector('button[aria-label^="Mailbox account: "]'), 'mailbox-fixture')
     assert.ok(document.querySelector('main').textContent.includes('Fixture mailbox'))
     assert.equal([...document.querySelectorAll('button')].some(button => ['Add mailbox', 'Edit mailbox', 'Check connection'].includes(button.textContent)), false)
     await click(document, 'View receipts')
@@ -78,11 +82,12 @@ test('read-only connector and IM views expose only permitted summaries and scope
 
     await act(async () => root.render(h(ProductImSettings, props)))
     assert.ok(document.querySelector('main').textContent.includes('Feishu'))
+    await chooseMenu(document.querySelector('button[aria-label^="Platform: "]'), 'telegram')
     assert.equal(document.querySelector('input[type=password]'), null)
     assert.equal(document.querySelector('main').textContent.includes('private-id'), false)
     assert.equal([...document.querySelectorAll('button')].some(button => ['Reconnect', 'Start pairing', 'Disconnect'].includes(button.textContent)), false)
     await click(document, 'View receipts')
-    assert.deepEqual(receipts[2], { instanceId: 'remote-instance', channel: 'im', platform: 'feishu' })
+    assert.deepEqual(receipts[2], { instanceId: 'remote-instance', channel: 'im', platform: 'telegram' })
   })
 })
 
@@ -299,7 +304,7 @@ test('IM direct links clear the previous input, and a failed submission keeps on
     await enter(window, first, 'first-private-value')
     await act(async () => root.render(h(ProductImSettings, { ...props, platform: 'telegram' })))
     assert.equal(first.value, '')
-    assert.equal(document.querySelector('select').value, 'telegram')
+    assert.equal(document.querySelector('button[aria-label^="Platform: "]').dataset.value, 'telegram')
     await enter(window, field(document, 'App ID'), 'ordinary-id')
     await enter(window, field(document, 'App secret'), 'second-private-value')
     await click(document, 'Connect')

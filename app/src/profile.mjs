@@ -5,15 +5,17 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { stringify } from 'yaml'
 import { PROFILE_TEMPLATES, RETIRED_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
-import { composeEntries, initProfile, loadOptionalPatches, loadProfileDirectory, readProfileManifest, resolveProfileDir, writeProfileBundles,
+import { composeEntries, initProfile, loadLayeredEnv, loadOptionalPatches, loadProfileDirectory, readProfileManifest, resolveProfileDir, writeProfileBundles,
   writeProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { reconcileOfficeRuntime } from './office-patch.mjs'
+import { desktopGatewayJournal, desktopProviderRoutes } from './provider-routes.mjs'
 import { reconcileSearchSelector } from './search-patch.mjs'
 import { reconcileSuperagentProfile } from './superagent-patch.mjs'
 
 export const SUPERAGENT_PROFILE = 'ds-superagent'
 export const BUNDLES = [...new Set([...PROFILE_TEMPLATES.web.bundles,
   '@deepseek-ai/dsh-experimental-voice-input-bundle', 'ds-superagent'])]
+const OPTIONAL_BUNDLES = ['@deepseek-ai/dsh-experimental-voice-input-bundle']
 
 // Bundles that earlier builds put in this profile and that no current profile may load.
 const LEGACY_BUNDLES = ['ds-bot', 'deepseek-bot-engine', 'dsbot-engine', 'ds-superagent-host', 'ds-superagent-ui']
@@ -29,7 +31,8 @@ export const INSTALL_ANCHOR = fileURLToPath(new URL('../package.json', import.me
 export function claimBundles(dir, bundles = BUNDLES) {
   const manifest = readProfileManifest('dsh', dir)
   const listed = manifest.dsh?.profile?.bundles ?? []
-  const next = [...bundles, ...listed.filter(name => !bundles.includes(name) && !LEGACY_BUNDLES.includes(name) && !RETIRED_BUNDLES.has(name))]
+  const claimed = bundles.filter(name => !OPTIONAL_BUNDLES.includes(name) || listed.includes(name))
+  const next = [...claimed, ...listed.filter(name => !claimed.includes(name) && !LEGACY_BUNDLES.includes(name) && !RETIRED_BUNDLES.has(name))]
   const updated = next.join('\n') !== listed.join('\n') ? writeProfileBundles(dir, manifest, next) : manifest
   let changed = updated !== manifest
   const cleaned = { ...updated }
@@ -57,22 +60,30 @@ export function loadAppProfile() {
 }
 
 /** Apply the same product overlays for the desktop Host and the isolated profile probe. */
-export function appProfilePatches(profile, { desktop = false } = {}) {
+export function appProfilePatches(profile, options) {
+  return appProfileLaunch(profile, options).patchFiles
+}
+
+export function appProfileLaunch(profile, { desktop = false, environment } = {}) {
   const profiles = dirname(profile.dir)
   const homeLayer = loadOptionalPatches('dsh', join(dirname(profiles), 'cordis.patch.yml')) ?? []
+  const routes = desktop ? desktopProviderRoutes(profile, homeLayer, environment ?? loadLayeredEnv('dsh', profile.dir),
+    desktopGatewayJournal(profile)) : undefined
   const office = reconcileOfficeRuntime(profile)
   if (office.node) process.env.DS_SUPERAGENT_OFFICE_NODE = office.node
   else delete process.env.DS_SUPERAGENT_OFFICE_NODE
   const file = join(profiles, 'desktop.patch.yml')
   writeFileSync(file, stringify([
+    ...(routes?.patches ?? []),
     // Only the shell receives the launch URL. The web bundle normally prints it on readiness.
     { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: true } },
     // Both native paths can write Sessions outside the product Main controller.
     { id: 'deepseek-chat-import', disabled: true },
     { id: 'tool-session-control', disabled: true },
   ]), 'utf8')
-  return [...reconcileSearchSelector(profile, homeLayer), ...office.patchFiles,
+  const patchFiles = [...reconcileSearchSelector(profile, homeLayer), ...office.patchFiles,
     ...reconcileSuperagentProfile(profile, true, { desktop }), file]
+  return { patchFiles, environment: routes?.environment ?? environment, completeGatewayRecovery: routes?.completeGatewayRecovery }
 }
 
 /** Collect the token provider's browser handoff in the listener's own Cordis isolation. */

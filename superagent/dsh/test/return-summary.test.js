@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom'
 import { act, createElement as h } from 'react'
 import { CollaborationOverview, COLLABORATION_OVERVIEW_CSS } from '../src/client/collaboration-overview.js'
 import { returnSummaryZh, returnSummaryZhTw } from '../src/client/return-summary-locales.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const binding = { instanceId: 'personal', conversationId: 'here', mainId: 'main-here' }
 const address = { instanceId: binding.instanceId, conversationId: binding.conversationId, scope: 'all' }
@@ -51,11 +52,7 @@ async function mount(context, handle) {
   const button = text => [...document.querySelectorAll('button')].find(node => node.textContent === text)
   const click = node => act(async () => { assert.ok(node); node.focus(); node.click() })
   const changes = () => click(find('.bt-return-head button[aria-controls$="-changes"]'))
-  const select = (value, selector = '.bt-return-head select') => act(async () => {
-    const control = find(selector)
-    control.value = value
-    control.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const select = (value, selector = '.bt-return-head [aria-label^="Change period:"]') => chooseMenu(find(selector), value)
   const rows = () => [...document.querySelectorAll('[data-change-id]')].map(row => row.dataset.changeId)
   return { document, requests, opened, revoked, render, find, button, click, changes, select, rows }
 }
@@ -84,7 +81,7 @@ test('the visit starts once, filter changes share a snapshot and late responses 
   assert.ok(ui.requests.every(request => request.endpoint === 'return-summary'))
   await ui.click(ui.button('Open items'))
   assert.equal(ui.button('Answer question').closest('.bt-collab-list').hidden, false)
-  assert.equal(ui.find('.bt-return-head select').value, 'all')
+  assert.equal(ui.find('.bt-return-head [aria-label^="Change period:"]').dataset.value, 'all')
   await ui.changes()
   await ui.click(ui.button('Refresh'))
   assert.equal(ui.requests.at(-1).payload.snapshot, undefined)
@@ -98,7 +95,7 @@ test('personal reviews and foreground refreshes reload the active scope without 
       counts: { ...summary.counts, resultVersions: count } }
     return page({ scope: payload.scope, filter: payload.filter, ...(payload.after ? { items: [item('b')] } : { cursor: 'next' }) })
   })
-  await ui.select('conversation', '.bt-collab-head select')
+  await ui.select('conversation', '.bt-collab-head [aria-label^="Collaboration scope:"]')
   await ui.changes()
   await ui.select('all')
   await ui.click(ui.button('Load more changes'))
@@ -122,7 +119,7 @@ test('personal reviews and foreground refreshes reload the active scope without 
   assert.deepEqual(ui.rows(), ['a', 'b'])
   assert.equal(ui.document.activeElement, target)
   assert.equal(list.scrollTop, 54)
-  assert.equal(ui.find('.bt-return-head select').value, 'all')
+  assert.equal(ui.find('.bt-return-head [aria-label^="Change period:"]').dataset.value, 'all')
 })
 
 test('a page retry keeps its cursor, appends once and restores focus at the first new change', async context => {
@@ -211,7 +208,7 @@ test('switching credentials or scope removes cached content and ignores old load
   assert.deepEqual(ui.revoked, [])
   assert.deepEqual(ui.rows(), ['all'])
   assert.doesNotMatch(ui.document.body.textContent, /Release old|Pending release/u)
-  await ui.select('conversation', '.bt-collab-head select')
+  await ui.select('conversation', '.bt-collab-head [aria-label^="Collaboration scope:"]')
   assert.equal(ui.requests.at(-1).payload.scope, 'conversation')
   assert.equal(ui.requests.at(-1).payload.snapshot, undefined)
   assert.deepEqual(ui.rows(), ['conversation'])
@@ -262,7 +259,7 @@ test('a late revocation on the same credential clears a newer scope while a repl
     return page({ scope: payload.scope })
   })
   await ui.click(ui.button('Refresh'))
-  await ui.select('conversation', '.bt-collab-head select')
+  await ui.select('conversation', '.bt-collab-head [aria-label^="Collaboration scope:"]')
   assert.ok(ui.find('dd'))
   await act(async () => refresh.reject(failed('CLIENT_REVOKED')))
   assert.deepEqual(ui.revoked, ['CLIENT_REVOKED'])

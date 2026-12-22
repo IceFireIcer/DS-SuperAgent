@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { EmptyState, FieldRow, InlineNotice, SectionCard, StatusChip } from './product-settings-components.js'
 import { dateLocale, hostText, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 import { AutomationWorkLink } from './automation-work.js'
 
 function Operations({ data, onViewWork }) {
@@ -35,9 +36,9 @@ function PauseControls({ data, busy, change, refresh, readOnly, onViewWork }) {
     const target = layer.scope === 'work' ? work.get(layer.targetId) : projects.get(layer.targetId)
     return [names[layer.scope], target ?? layer.targetId].filter(Boolean).join(' · ')
   }
-  const select = (caption, value, options, onChange) => h(FieldRow, { label: caption, control: h('select', {
-    className: 'bt-select', 'aria-label': caption, value, disabled: busy, onChange: event => onChange(event.currentTarget.value),
-  }, options.map(([id, text]) => h('option', { key: id, value: id }, text))) })
+  const select = (label, value, options, onChange) => h(FieldRow, { label, control: h(MenuSelect, {
+    value, disabled: busy, onChange, options: options.map(([id, text]) => ({ value: id, label: text })),
+  }) })
 
   return h('div', { className: 'bt-ps-content' },
     h(SectionCard, { title: t('Execution pauses'),

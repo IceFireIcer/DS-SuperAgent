@@ -116,7 +116,7 @@ try {
     ...env,
     DS_SUPERAGENT_HOME: join(fixture, 'home'), DS_SUPERAGENT_SHELL_DATA: join(fixture, 'shell'),
     DS_SUPERAGENT_WORKSPACE: join(fixture, 'workspace'), DSH_HOME: join(fixture, 'personal-dsh'),
-    DEEPSEEK_BASE_URL: model, DEEPSEEK_API_KEY: 'mock-key',
+    DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: model, DEEPSEEK_API_KEY: 'mock-key',
   } })
   appExit = new Promise(done => imageApp.once('exit', (code, signal) => done({ code, signal })))
   const debuggerJson = async path => (await fetch(`http://127.0.0.1:${debugPort}/json/${path}`, { signal: AbortSignal.timeout(integrationBudget(1000)) })).json()

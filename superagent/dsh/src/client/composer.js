@@ -61,7 +61,7 @@ function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInpu
 export function MainComposer({ onSend, onStop, busy, stopping, ready = true, readOnly = false, error, value, onValueChange, directoryControl,
   errorAction, replying, activeMessageId, messages = [], receipts = [], pending, selection, native, renderAttachments,
   directoryBusy = false, attachments = [], environmentId, onFiles, onRetryAttachment, onRemoveAttachment, uploading = false,
-  speechRemote, dictationActive = true,
+  speechRemote, dictationActive = true, onDictationChange,
   voice, onVoiceStart, onVoicePause, onVoiceResume, onVoiceClose }) {
   const [draft, setDraft] = useState('')
   const [voiceState, setVoiceState] = useState('idle')
@@ -122,6 +122,12 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   }
   const dictation = useDictation((words, final) => { if (final) insertTranscript(words.trim()) })
   const canDictate = dictationActive && !voiceOpen && !readOnly
+  const dictating = voiceState !== 'idle' || dictation.listening
+  useLayoutEffect(() => {
+    if (!dictating || !onDictationChange) return
+    onDictationChange(true)
+    return () => onDictationChange(false)
+  }, [dictating, onDictationChange])
   useLayoutEffect(() => {
     const discard = () => {
       dictation.discard()
@@ -192,7 +198,7 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
   const showVoiceStart = onVoiceStart && canDictate && !hasContent && !busy && !replying && !pending
   const mismatches = attachments.map(item => attachmentMismatch(item, pending ? pending.request.environmentId : environmentId))
   const filesReady = attachments.every((item, index) => item.id && !item.error && !mismatches[index] && !attachmentBusy(item))
-  const canSubmit = ready && !busy && !directoryBusy && !uploading && voiceState === 'idle' && !dictation.listening
+  const canSubmit = ready && !busy && !directoryBusy && !uploading && !dictating
     && !readOnly && hasContent && filesReady && (!pending || pending.request.text === text)
   const submit = async event => {
     event.preventDefault()

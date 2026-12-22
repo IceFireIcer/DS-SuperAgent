@@ -852,7 +852,11 @@ test('ordinary product Sessions become Main conversations in place and only insi
   assert.ok(adopted?.conversationId && adopted.mainId)
   assert.equal((await native.sessionPersistence.stat(SessionId('native-eligible'))).header.cwd, workspace)
 
-  const created = await host.dispatch('main-conversation-create', { instanceId })
+  const commandId = '3704ea21-e994-4045-a960-70c97eff8460'
+  const created = await host.dispatch('main-conversation-create', { instanceId, commandId })
+  assert.equal(created.conversationId, `new:${commandId}`)
+  await assert.rejects(host.dispatch('main-conversation-create', { instanceId, commandId }), { code: 'IDENTITY_CONFLICT' })
+  await assert.rejects(host.dispatch('main-conversation-create', { instanceId, commandId: 'main' }), { code: 'INVALID_INPUT' })
   assert.equal(created.binding.mainSessionMode, 'native')
   assert.equal((await native.sessionPersistence.stat(SessionId(created.binding.mainSessionId))).header.cwd, workspace)
   assert.deepEqual(await host.dispatch('main-session-adopt', { instanceId, sessionId: created.binding.mainSessionId }), created.binding)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { foldSurface } from '@deepseek-ai/dsh-session-store'
+import { nativeContext } from '../dev/native-mock.mjs'
 import { ContextCompaction } from '../dist/context-compaction.js'
 import { ContextEvidence } from '../dist/context-evidence.js'
 import { ContextObservations } from '../dist/context-observations.js'
@@ -292,7 +293,7 @@ test('context pressure attributes a tool follow-up checkpoint and keeps the live
   assert.equal(skip.reason, 'live-exchange')
 })
 
-async function nativeFixture({ settled = true, flush = true, allowed = true, failModel = false } = {}) {
+async function nativeFixture(t, { settled = true, flush = true, allowed = true, failModel = false } = {}) {
   const { storage, observations, page } = fixture()
   const events = priorTurn(9000)
   if (!settled) events.pop()
@@ -307,16 +308,24 @@ async function nativeFixture({ settled = true, flush = true, allowed = true, fai
   } }
   const session = { id: scope.sessionId, surface: foldSurface(events), snapshotEvents: () => [...events],
     append(type, data, options) { events.push({ type, data, ...options, time: 104, seq: events.length }) } }
-  const agent = { session, status: 'idle', model: { select() {} }, ctx: { sessions },
+  const agent = { session, status: 'idle', model: { select() {} },
     runMaintenance: run => run(new AbortController().signal),
     followup(message) { session.append('user/message', message, { surfaceOp: 'append' }) },
     async whenIdle() {
       if (failModel) throw new Error('Model interrupted')
       session.append('turn/end', { turn: 2, reason: { kind: 'stop' } })
     } }
-  const context = { sessions, sessionPersistence, agents: { resume: async () => ({ agent, async dispose() {} }) },
-    llm: { resolveModelInfo: async () => ({ context: { contextWindow: 10000 } }) }, get(name) { return this[name] } }
   const model = { model: 'mock', provider: 'mock' }
+  const native = await nativeContext(undefined, () => assert.fail('Unexpected model request'), { persistence: false })
+  t.after(() => native.fiber.dispose())
+  // Resumed Main turns install their tools in an Agent scope. Keep flush controlled by this fixture.
+  const agents = { async resume({ resumeSessionId, setup }) {
+    const handle = await native.agents.create({ sessionId: resumeSessionId, agentOptions: model, setup })
+    const ctx = { sessions, plugin: apply => handle.agent.ctx.plugin(apply) }
+    return { agent: { ...agent, ctx }, dispose: () => handle.dispose() }
+  } }
+  const context = { sessions, sessionPersistence, agents,
+    llm: { resolveModelInfo: async () => ({ context: { contextWindow: 10000 } }) }, get(name) { return this[name] } }
   const adapter = new NativeSessions(context, { main: model, router: model, worker: model, contextWindowPolicy: { thresholds: { compact: 0.89 } } })
   adapter.configureCompaction(new ContextCompaction(storage, instanceId))
   adapter.configureObservations(observations)
@@ -326,12 +335,13 @@ async function nativeFixture({ settled = true, flush = true, allowed = true, fai
   return { adapter, run, page, persisted: () => durable }
 }
 
-test('context pressure travels through NativeSessions and survives a subsequent model failure at the durable boundary', async () => {
+test('context pressure travels through NativeSessions and survives a subsequent model failure at the durable boundary', async t => {
   for (const failModel of [false, true]) {
-    const { adapter, run, page, persisted } = await nativeFixture({ failModel })
+    const { adapter, run, page, persisted } = await nativeFixture(t, { failModel })
     adapter.getContextWindowPolicy().thresholds.compact = 0.95
     if (failModel) await assert.rejects(run(), /Model interrupted/u)
     else await run()
+    assert.equal(adapter.agentOf(scope.sessionId), undefined)
     const result = await page({ contextWindowPolicy: adapter.getContextWindowPolicy(), authorizeCheckpoint: () => true })
     assert.equal(result.contextPolicy.thresholds.compact, 0.89)
     assert.equal(result.items.length, 2)
@@ -349,14 +359,15 @@ test('context pressure travels through NativeSessions and survives a subsequent 
   }
 })
 
-test('context pressure keeps the original native error and never counts an unconfirmed compression', async () => {
+test('context pressure keeps the original native error and never counts an unconfirmed compression', async t => {
   for (const [options, code, kind, status, reason] of [
     [{ flush: false }, 'PERSISTENCE_REQUIRED', 'compact', 'failed', 'persistence'],
     [{ settled: false }, 'CONTEXT_WINDOW_EXHAUSTED', 'compact', 'skipped', 'unsettled'],
     [{ allowed: false }, 'CONTEXT_CHECKPOINT_STALE', 'checkpoint', 'failed', 'stale'],
   ]) {
-    const { run, page } = await nativeFixture(options)
+    const { adapter, run, page } = await nativeFixture(t, options)
     await assert.rejects(run(), { code })
+    assert.equal(adapter.agentOf(scope.sessionId), undefined)
     const result = await page()
     assert.equal(result.items.length, 1)
     const [turn] = result.items

@@ -5,6 +5,8 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
+import { mountProduct } from './helpers/mount-product.js'
 import { capabilitySettingsZh, capabilitySettingsZhTW } from '../src/client/capability-settings-i18n.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -41,7 +43,7 @@ test('capability settings save scoped rules, select work and display the recorde
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window,
-      document: dom.window.document, crypto: globalThis.crypto, console })
+      document: dom.window.document, crypto: globalThis.crypto, console, setTimeout, clearTimeout })
     const { CapabilitySettings } = module.exports
     const item = { id: 'cap-review', name: 'Review receipts', revision: 2,
       definition: { kind: 'skill', instructions: 'Check the receipt.' }, approved: true,
@@ -92,12 +94,7 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.equal(button.disabled, false)
       button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     })
-    const change = async (selector, value) => React.act(async () => {
-      const input = dom.window.document.querySelector(selector)
-      assert.ok(input, `Missing ${selector}`)
-      input.value = value
-      input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
+    const menuField = label => dom.window.document.querySelector(`button[aria-label^="${label}: "]`)
     const changeText = async (selector, value) => React.act(async () => {
       const input = dom.window.document.querySelector(selector)
       assert.ok(input, `Missing ${selector}`)
@@ -113,13 +110,15 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.match(document.body.textContent, /Worker · Work item work-1 · Execution environment env-1/u)
       await click('Access')
       assert.equal(document.activeElement.textContent, 'Back to library')
-      const modes = document.querySelector('select[aria-label="Loading mode"]')
-      assert.deepEqual([...modes.options].map(option => option.textContent),
+      const modes = menuField('Loading mode')
+      const menu = await openMenu(modes)
+      assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].map(option => option.textContent),
         ['Automatic', 'Disabled', 'Always load', 'Manual only', 'Task only'])
-      assert.equal(modes.value, 'auto')
-      await change('select[aria-label="Policy scope"]', 'project')
-      await change('select[aria-label="Policy target"]', 'project-1')
-      await change('select[aria-label="Loading mode"]', 'manual')
+      assert.equal(modes.dataset.value, 'auto')
+      await chooseMenu(modes, 'auto')
+      await chooseMenu(menuField('Policy scope'), 'project')
+      await chooseMenu(menuField('Policy target'), 'project-1')
+      await chooseMenu(modes, 'manual')
       await click('Save policy')
       const request = calls.find(entry => entry.endpoint === 'capability-policy')
       assert.deepEqual(request.payload.policy, { level: 'project', targetId: 'project-1', mode: 'manual' })
@@ -128,7 +127,13 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.equal(request.payload.expectedRevision, 2)
       assert.match(document.body.textContent, /Project · Finance · Manual only/u)
       assert.match(document.body.textContent, /No matching turn/u)
-      await change('select[aria-label="Work item"]', 'work-1')
+      await chooseMenu(menuField('Execution environment'), 'env-1')
+      await chooseMenu(menuField('Role'), 'main')
+      assert.equal(menuField('Execution environment'), null)
+      assert.deepEqual(calls.findLast(entry => entry.endpoint === 'capability-resolve').payload.scope, { role: 'main' })
+      await chooseMenu(menuField('Role'), 'worker')
+      assert.equal(menuField('Execution environment').dataset.value, '')
+      await chooseMenu(menuField('Work item'), 'work-1')
       await click('Select for this work')
       const selection = calls.find(entry => entry.endpoint === 'capability-select').payload
       assert.deepEqual(selection, { instanceId: 'personal', commandId: selection.commandId, id: item.id,
@@ -218,4 +223,59 @@ test('capability settings save scoped rules, select work and display the recorde
       else globalThis[key] = value
     }
   }
+})
+
+test('bundle edits use consecutive checks, preserve disabled members and save on leave', async context => {
+  const member = id => ({ id, name: id, revision: 1, definition: { kind: 'skill', instructions: 'Review.' }, bindings: [] })
+  const members = [member('first'), { ...member('locked'), disabled: true }, member('last')]
+  let bundle = { id: 'pack', name: 'Review', revision: 3, bindings: [], definition: { kind: 'bundle', members: ['first', 'locked'] } }
+  const { document, click, fill, findButton, key, requests } = await mountProduct(context, { responses: {
+    'capability-list': () => ({ items: [...members, bundle] }),
+    'mcp-status': () => ({ configured: false }),
+    'capability-save': ({ definition }) => { bundle = { ...bundle, definition, revision: 4 }; return bundle },
+  } })
+  await click(findButton('Settings'))
+  const edit = async () => {
+    await click(document.querySelector('[data-group=tools]'))
+    await click(findButton('Edit Review'))
+    return document.querySelector('button[aria-label^="Bundle members:"]')
+  }
+  const trigger = await edit()
+  const menu = await openMenu(trigger, click)
+  assert.equal(menu.querySelectorAll('[role=menuitemcheckbox]').length, 3)
+  assert.ok(menu.querySelector('[data-value=locked]:disabled[aria-checked=true]'))
+  assert.equal(document.activeElement.dataset.value, 'first')
+  await key(document.activeElement, 'ArrowDown')
+  assert.equal(document.activeElement.dataset.value, 'last')
+  await key(document.activeElement, 'Enter')
+  await chooseMenu(trigger, 'first', click)
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  await key(document.activeElement, 'Escape')
+  assert.equal(document.activeElement, trigger)
+  await click(document.querySelector('[data-group=privacy]'))
+  await click(findButton('Keep editing'))
+  const reopened = await openMenu(trigger, click)
+  assert.deepEqual([...reopened.querySelectorAll('[aria-checked=true]')].map(item => item.dataset.value), ['locked', 'last'])
+  await key(document.activeElement, 'Escape')
+  await click(document.querySelector('[data-group=account]'))
+  await click(findButton('Save and continue'))
+  const writes = requests.filter(entry => entry.endpoint === 'capability-save')
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].payload.expectedRevision, 3)
+  assert.deepEqual(writes[0].payload.definition.members, ['locked', 'last'])
+  const saved = await edit()
+  assert.deepEqual(JSON.parse(saved.dataset.value), ['locked', 'last'])
+  await click(findButton('Cancel'))
+  await click(findButton('Add capability'))
+  await fill(document.querySelector('input[aria-label="Name"]'), 'New bundle')
+  await chooseMenu(document.querySelector('button[aria-label^="Kind:"]'), 'bundle', click)
+  const empty = document.querySelector('button[aria-label^="Bundle members:"]')
+  await chooseMenu(empty, 'first', click)
+  assert.equal(findButton('Save capability').disabled, false)
+  await chooseMenu(empty, 'first', click)
+  assert.equal(empty.dataset.value, '[]')
+  assert.equal(findButton('Save capability').disabled, true)
+  await chooseMenu(empty, 'last', click)
+  await chooseMenu(empty, 'first', click)
+  assert.deepEqual(JSON.parse(empty.dataset.value), ['first', 'last'])
 })

@@ -2,6 +2,7 @@ import { useSettingsForm } from './settings-edits.js'
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
 import { DeviceInventory, DeviceSettings, HostConnectionSummary, deviceScopeKey, groupEnvironments, useDeviceCall } from './device-settings.js'
+import { MenuSelect } from './menu-select.js'
 import { FieldRow, InlineNotice, SectionCard } from './product-settings-components.js'
 import { linkedTarget, targetNotice, workDirectoryRoot, workspaceChanged } from './product-work-directory.js'
 
@@ -105,11 +106,12 @@ function WorkspaceEditor({ project, item, choices, sourceOptions, onSave, onCanc
             if (!event.currentTarget.checked && id === defaultProjectId) setDefaultProjectId('')
             setLinks(event.currentTarget.checked ? [...links, id] : links.filter(link => link !== id))
           } }) }))) : null,
-    !project && links.length ? h(FieldRow, { label: t('Default project'), control: h('select', {
-      className: 'bt-select', 'aria-label': t('Default project'), value: defaultProjectId, disabled: busy,
-      onChange: event => setDefaultProjectId(event.currentTarget.value),
-    }, h('option', { value: '' }, t('None')), choices.filter(choice => links.includes(choice.id))
-      .map(choice => h('option', { key: choice.id, value: choice.id }, choice.label))) }) : null,
+    !project && links.length ? h(FieldRow, { label: t('Default project'), control: h(MenuSelect, {
+      label: t('Default project'), value: defaultProjectId, disabled: busy,
+      onChange: setDefaultProjectId,
+      options: [{ value: '', label: t('None') }, ...choices.filter(choice => links.includes(choice.id))
+        .map(choice => ({ value: choice.id, label: choice.label, detail: choice.hint, title: choice.label }))],
+    }) }) : null,
     !links.length ? h('p', { className: 'bt-ps-description' }, t('No folder')) : null,
     h(SourceFields, { options: [...options.values()], sources, setSources, busy }),
     error ? h(InlineNotice, { tone: 'danger', action: conflict ? reload : null },

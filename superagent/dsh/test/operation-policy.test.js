@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
 import { OperationPolicySettings } from '../src/client/operation-policy.js'
+import { chooseMenu } from './helpers/menu-select.js'
 
 async function mount(t, call) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
@@ -26,12 +27,13 @@ async function mount(t, call) {
   const button = label => [...document.querySelectorAll('button')].find(element => element.textContent === label)
   const click = label => act(async () => button(label).click())
   const field = label => document.querySelector(`[aria-label="${label}"]`)
+  const select = (label, value) => chooseMenu(document.querySelector(`button[aria-label^="${label}: "]`), value)
   const change = (label, value) => act(async () => {
     const element = field(label)
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value)
-    element.dispatchEvent(new window.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+    element.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
-  return { document, button, click, change, field, render }
+  return { document, button, click, change, select, field, render }
 }
 
 const request = { capability: 'github', resource: 'owner/repo', action: 'comment', projectId: 'project-a', workItemId: 'work-a' }
@@ -41,7 +43,7 @@ const project = { id: 'project-rule', level: 'project', targetId: 'project-a', r
 test('settings explain actual tool mappings and save a reusable project rule with revision checks', async t => {
   const changes = []
   let policies = []
-  const { document, change, click, button, field } = await mount(t, async (endpoint, payload) => {
+  const { document, change, select, click, button, field } = await mount(t, async (endpoint, payload) => {
     if (endpoint === 'operation-policy-list') return { policies, approvals: [] }
     changes.push({ endpoint, payload })
     if (endpoint === 'operation-policy-save') policies = [project]
@@ -53,12 +55,12 @@ test('settings explain actual tool mappings and save a reusable project rule wit
   await click('Add policy')
   assert.equal(field('Scope ID'), null)
   assert.equal(button('Save policy').disabled, true)
-  await change('Policy level', 'project')
+  await select('Policy level', 'project')
   await change('Scope ID', 'project-a')
   await change('Capability', 'github')
   await change('Resource', 'owner/repo')
   await change('Action', 'comment')
-  await change('Decision', 'allow')
+  await select('Decision', 'allow')
   await act(async () => field('Allow project reuse').click())
   await click('Save policy')
   assert.equal(changes[0].endpoint, 'operation-policy-save')
@@ -69,9 +71,9 @@ test('settings explain actual tool mappings and save a reusable project rule wit
   assert.match(document.body.textContent, /Project · project-a/u)
   await click('Edit')
   assert.equal(field('Allow project reuse').checked, true)
-  await change('Risk', 'high')
+  await select('Risk', 'high')
   assert.equal(field('Allow project reuse'), null)
-  await change('Policy level', 'global')
+  await select('Policy level', 'global')
   await click('Save policy')
   assert.equal(changes[1].payload.expectedRevision, 1)
   assert.equal(changes[1].payload.reusable, false)

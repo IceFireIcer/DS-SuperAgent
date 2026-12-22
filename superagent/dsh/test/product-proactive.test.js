@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
@@ -70,9 +71,8 @@ test('product settings save scoped rules and review and stop a prepared result',
     const root = createRoot(dom.window.document.querySelector('#root'))
     const click = async node => React.act(async () => { node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     const change = async (field, value) => React.act(async () => {
-      const type = field.tagName === 'SELECT' ? dom.window.HTMLSelectElement : dom.window.HTMLInputElement
-      Object.getOwnPropertyDescriptor(type.prototype, 'value').set.call(field, value)
-      field.dispatchEvent(new dom.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(field, value)
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
     })
     try {
       await React.act(async () => { root.render(React.createElement(ProductProactiveSettings,
@@ -86,7 +86,10 @@ test('product settings save scoped rules and review and stop a prepared result',
       assert.deepEqual(saved.match.sourceInstanceIds, ['feishu:fixture'])
       assert.equal(saved.mode, 'prepare')
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Edit rule'))
-      await change(document.querySelectorAll('form select')[0], 'github:acme/repo')
+      const source = document.querySelector('form button[aria-label^="Source: "]')
+      assert.equal(source.dataset.value, 'feishu:fixture')
+      await chooseMenu(source, 'github:acme/repo', click)
+      assert.equal(source.dataset.value, 'github:acme/repo')
       assert.deepEqual([...document.querySelectorAll('fieldset input')].map(input => input.checked), [true, true])
       await click(document.querySelector('fieldset input'))
       await click(document.querySelector('form button[type="submit"]'))

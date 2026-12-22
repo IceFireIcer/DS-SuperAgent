@@ -4,6 +4,7 @@ import { t } from './i18n.js'
 import { comparePreviewLines, MAX_VIEW_BYTES, previewTable, restorePreviewOrigin, samePreview } from './result-preview-content.js'
 import { previewSession } from './result-preview-session.js'
 import { ResultReview } from './result-review.js'
+import { MenuSelect } from './menu-select.js'
 
 export { RESULT_PREVIEW_CSS } from './result-preview-styles.js'
 
@@ -25,10 +26,12 @@ const versionLabel = value => [value.artifact?.path, t('Direction v{version}', {
 function VersionChoice({ side, versions, compare, session, disabled }) {
   const index = versions.findIndex(value => samePreview(value, side?.selection))
   return h('label', null, t(compare ? 'Compare with' : 'Selected result'),
-    h('select', { disabled, value: index, onChange: event => session.select(versions[Number(event.currentTarget.value)], compare) },
-      compare || index === -1 ? h('option', { value: -1, disabled: !compare },
-        compare ? t('No comparison') : versionLabel(side.selection)) : null,
-      versions.map((version, i) => h('option', { key: i, value: i }, versionLabel(version)))))
+    h(MenuSelect, { className: 'bt-select', label: t(compare ? 'Compare with' : 'Selected result'), disabled, value: index,
+      onChange: value => session.select(versions[Number(value)], compare),
+      options: [
+        ...(compare || index === -1 ? [{ value: -1, label: compare ? t('No comparison') : versionLabel(side.selection), disabled: !compare }] : []),
+        ...versions.map((version, i) => ({ value: i, label: versionLabel(version) })),
+      ] }))
 }
 
 function Scope({ side, compare, session, busy, hasPrevious }) {

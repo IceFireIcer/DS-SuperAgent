@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { WorkerObservation, WORKER_OBSERVATION_CSS } from '../src/client/worker-observation.js'
 import { workerHandoffZh, workerHandoffZhTW } from '../src/client/worker-handoff-i18n.js'
 import { workerObservationZh, workerObservationZhTW } from '../src/client/worker-observation-i18n.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const binding = { instanceId: 'product', mainId: 'owner', conversationId: 'main', mainSessionId: 'main-1', generation: 1 }
 const card = ticketId => ({ role: 'worker', ticketId, workBriefId: 'brief', workItemId: `item-${ticketId}` })
@@ -52,11 +53,7 @@ function mount(context, call) {
       revoke(error) { if (error.code === 'CLIENT_REVOKED') { actions.push('revoked'); return true } return false } }))
   })
   const click = label => act(async () => [...document.querySelectorAll('button')].find(button => button.textContent === label).click())
-  const choose = (index, value) => act(async () => {
-    const select = document.querySelectorAll('select')[index]
-    select.value = value
-    select.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const choose = (index, value) => chooseMenu(document.querySelectorAll('.bt-worker-picker [aria-haspopup="menu"]')[index], value)
   return { render, document, actions, requests, click, choose, window }
 }
 
@@ -65,8 +62,11 @@ test('Worker keeps the selected run, section and scroll through a device retry a
   const { render, document, actions, requests, click, choose, window } = mount(context, query => response(query, runs))
   await render('build')
   assert.match(document.body.textContent, /Manifest opened/u)
-  assert.equal(document.querySelectorAll('select')[0].options.length, 2)
-  assert.equal(document.querySelectorAll('select')[1].options.length, 1)
+  const pickers = document.querySelectorAll('.bt-worker-picker [aria-haspopup="menu"]')
+  assert.equal((await openMenu(pickers[0])).querySelectorAll('[role="menuitemradio"]').length, 2)
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  assert.equal((await openMenu(pickers[1])).querySelectorAll('[role="menuitemradio"]').length, 1)
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   await click('Files and results')
   const scroll = document.querySelector('.bt-worker-scroll')
   scroll.scrollTop = 72
@@ -78,7 +78,7 @@ test('Worker keeps the selected run, section and scroll through a device retry a
   await choose(1, 's2')
   assert.match(document.body.textContent, /result-3/u)
   await choose(0, 'a1')
-  assert.equal(document.querySelectorAll('select')[1].value, 's1')
+  assert.equal(document.querySelectorAll('.bt-worker-picker [aria-haspopup="menu"]')[1].dataset.value, 's1')
   await click('Run history')
   assert.equal(document.querySelectorAll('.bt-worker-runs li').length, 3)
   await click('Context')
@@ -152,13 +152,17 @@ test('one Worker entry selects the execution and then the exact context generati
   await render('archive')
   assert.equal(window.innerWidth, 1000)
   assert.match(WORKER_OBSERVATION_CSS, /bt-worker-materials/u)
-  assert.equal(document.querySelector('select').options.length, 3)
+  const assignment = document.querySelector('.bt-worker-picker [aria-haspopup="menu"]')
+  assert.equal((await openMenu(assignment)).querySelectorAll('[role="menuitemradio"]').length, 3)
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   assert.match(document.body.textContent, /No active execution authority.*Human stop in force/u)
   await choose(0, 'a2')
-  const selects = document.querySelectorAll('select')
-  assert.equal(selects[0].value, 'a2')
-  assert.deepEqual([...selects[1].options].map(option => option.value), ['s1', 's2'])
-  assert.equal(selects[1].value, 's2')
+  const selects = document.querySelectorAll('.bt-worker-picker [aria-haspopup="menu"]')
+  assert.equal(selects[0].dataset.value, 'a2')
+  const sessions = await openMenu(selects[1])
+  assert.deepEqual([...sessions.querySelectorAll('[role="menuitemradio"]')].map(option => option.dataset.value), ['s1', 's2'])
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  assert.equal(selects[1].dataset.value, 's2')
   assert.equal(requests.at(-1).payload.generation, 'g3')
   await click('Context window handoff · First successor progress')
   assert.equal(requests.length, 2)

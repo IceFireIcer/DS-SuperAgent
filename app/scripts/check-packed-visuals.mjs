@@ -133,12 +133,19 @@ export async function captureApplicationScreenshots(cdp, output, initialCapture)
     await wait(`document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-nav .bt-settings-item`)})[${pageIndex}]?.getAttribute('aria-current') === 'page' &&
       Boolean(document.querySelector('.bt-settings-scroll > .bt-set-part, .bt-settings-scroll > .bt-ov-page'))`, page.label)
     const tabs = await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(`${dialog} .bt-settings-anchors .bt-anchor`)}), button => ({
-      label: button.textContent.trim(),
+      label: button.textContent.trim(), target: button.dataset.target,
     }))`)
     if (tabs.length) {
       for (let tabIndex = 0; tabIndex < tabs.length; tabIndex++) {
         const tabSelector = `${dialog} .bt-settings-anchors .bt-anchor`
         await evaluate(`document.querySelectorAll(${JSON.stringify(tabSelector)})[${tabIndex}]?.click()`)
+        if (tabs[tabIndex].target === 'built-in-plugins') {
+          await wait(`!document.querySelector('${dialog}') && /Experimental plugins|实验性插件|實驗性外掛/u.test(document.body.innerText)`, tabs[tabIndex].label)
+          await captureNext('settings', page.label, tabs[tabIndex].label)
+          await evaluate(`document.querySelector('.bt-sidebar-roles [data-role-card=main]').click()`)
+          await openSettingsPart(evaluate, 'capabilities')
+          continue
+        }
         await wait(`document.querySelectorAll(${JSON.stringify(tabSelector)})[${tabIndex}]?.getAttribute('aria-current') === 'location'`, tabs[tabIndex].label)
         await captureNext('settings', page.label, tabs[tabIndex].label)
       }
@@ -272,7 +279,7 @@ export async function checkPackedVisuals(cdp, output) {
     await wait(`Boolean(${query('#main-message')})`, 'the Main input after closing Work')
   }
 
-  const themePicker = '.bt-appearance select:has(option[value="deepseek"])'
+  const themePicker = '.bt-appearance [data-choice="theme"]'
   const openAppearance = () => openSettingsPart(evaluate, 'appearance', themePicker)
 
   const checkSettingsMotion = async reducedMotion => {
@@ -319,11 +326,12 @@ export async function checkPackedVisuals(cdp, output) {
           await wait(`Boolean(${query(dialog)})`, 'the settings dialog')
           await openAppearance()
           await click(`${dialog} .bt-appearance [data-choice="${mode}"]`)
-          await evaluate(`(() => {
-            const select = ${query(themePicker)};
-            select.value = ${JSON.stringify(theme)};
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-          })()`)
+          await focus(themePicker)
+          await key('ArrowDown', 40)
+          const target = `${activeMenu} [role="menuitemradio"][data-value="${theme}"]`
+          await wait(`Boolean(${query(target)})`, `the ${theme} theme option`)
+          await click(target)
+          await wait(`${active(themePicker)} && ${query(themePicker)}.dataset.value === ${JSON.stringify(theme)}`, 'focus on the selected theme')
           await wait(`getComputedStyle(document.documentElement).getPropertyValue('--bt-main').trim() === ${JSON.stringify(background)}`, `${theme} ${mode} palette`)
           await key('Escape', 27)
           await wait(`!${query(dialog)} && ${active(settings)}`, 'focus to return from Settings')

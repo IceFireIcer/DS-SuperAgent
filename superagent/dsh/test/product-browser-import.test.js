@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const requireHarness = createRequire(join(plugin, 'dev/harness/package.json'))
@@ -29,7 +30,7 @@ test('product browser import previews value-free data, retries the same command 
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window,
-      document: dom.window.document, crypto: globalThis.crypto, console })
+      document: dom.window.document, crypto: globalThis.crypto, setTimeout, clearTimeout, console })
     const calls = []
     const cancelled = []
     let changes = 0
@@ -72,7 +73,8 @@ test('product browser import previews value-free data, retries the same command 
       throw new Error(`Unexpected endpoint: ${endpoint}`)
     }
     const browserBridge = {
-      importSources: async () => [],
+      importSources: async () => [{ id: 'profile-one', label: 'Installed browser profile '.repeat(12) },
+        { id: 'profile-two', label: 'Second installed profile' }],
       importPick: async () => ({ id: previews++ === 0 ? 'pending-one' : 'pending-two', preview }),
       importCancel: async id => { cancelled.push(id) },
     }
@@ -83,6 +85,7 @@ test('product browser import previews value-free data, retries the same command 
       assert.ok(button, `Missing button: ${label}`)
       button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     })
+    const clickNode = async node => React.act(async () => { node.focus(); node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     const change = async (field, value) => React.act(async () => {
       const prototype = field.tagName === 'SELECT' ? dom.window.HTMLSelectElement.prototype : dom.window.HTMLInputElement.prototype
       Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value)
@@ -94,14 +97,18 @@ test('product browser import previews value-free data, retries the same command 
         directoryOptions: { directories: [{ id: 'local', title: 'Project' }] },
         onChanged: () => { changes++ },
       })))
+      const source = document.querySelector('button[aria-label^="Installed browser profile:"]')
+      await chooseMenu(source, 'profile-two', clickNode)
+      assert.equal(source.dataset.value, 'profile-two')
       await click('Choose cookie export')
       assert.match(document.body.textContent, /fiction\.cookies\.json/u)
       assert.match(document.body.textContent, /example\.test/u)
       assert.equal(document.body.textContent.includes('must-not-render'), false)
       const name = document.querySelector('.bt-product-browser-import-preview input')
       await change(name, 'Imported private browser')
-      const environment = document.querySelector('.bt-product-browser-import-preview select')
-      await change(environment, 'local')
+      const environment = document.querySelector('.bt-product-browser-import-preview button[aria-label^="Browser Environment:"]')
+      await chooseMenu(environment, 'local', clickNode)
+      assert.equal(environment.dataset.value, 'local')
       await click('Import into new browser')
       assert.match(document.body.textContent, /Import needs retry/u)
       assert.match(document.body.textContent, /The browser import result is unknown/u)
@@ -116,7 +123,7 @@ test('product browser import previews value-free data, retries the same command 
       assert.match(document.body.textContent, /Import applied/u)
       await click('Choose cookie export')
       await change(document.querySelector('.bt-product-browser-import-preview input'), 'Second imported browser')
-      await change(document.querySelector('.bt-product-browser-import-preview select'), 'local')
+      await chooseMenu(document.querySelector('.bt-product-browser-import-preview button[aria-label^="Browser Environment:"]'), 'local', clickNode)
       await click('Import into new browser')
       assert.match(document.body.textContent, /Import needs retry/u)
       assert.ok([...document.querySelectorAll('button')].some(button => button.textContent === 'Use preview to retry'))

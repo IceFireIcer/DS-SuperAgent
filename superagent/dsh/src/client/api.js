@@ -12,7 +12,7 @@ const productEndpoints = new Set(`
   preparation-review preparation-review-list preparation-review-command preparation-review-preview
   work-answer work-answer-view work-question-read work-board collaboration-summary work-timeline work-detail work-members work-follow-up supervision supervision-inspect supervision-decide
   router-observation worker-observation main-conversation-search
-  settings settings-save settings-efforts providers provider-key provider-check provider-models provider-add provider-models-save
+  settings settings-save settings-efforts providers provider-key provider-check provider-recover provider-models provider-add provider-models-save
   provider-remove builtin-plugins directory-options directory-pick directory-list
   directory-register directory-default-save execution-options execution-policy-save
   project-index-save project-index-share project-index-forget project-index-query project-index-read

@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { chooseMenu } from './helpers/menu-select.js'
 
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = process.env.DSH_HARNESS ?? join(plugin, 'dev', 'harness')
@@ -30,7 +31,7 @@ test('credential settings keep values out of projections and show exact grant an
     const module = { exports: {} }
     runInNewContext(outputFiles[0].text, { module, exports: module.exports,
       require: id => id === 'react' ? React : requireHarness(id), window: dom.window,
-      document: dom.window.document, crypto: globalThis.crypto, console })
+      document: dom.window.document, crypto: globalThis.crypto, console, setTimeout, clearTimeout })
     const { ProductCredentialSettings } = module.exports
     const calls = []
     let resource
@@ -121,10 +122,6 @@ test('credential settings keep values out of projections and show exact grant an
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(field, value)
       field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
     })
-      const changeSelect = async (field, value) => React.act(async () => {
-        Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set.call(field, value)
-        field.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-      })
     try {
       await React.act(async () => root.render(React.createElement(ProductCredentialSettings,
         { binding: { instanceId: 'personal' }, call })))
@@ -141,7 +138,10 @@ test('credential settings keep values out of projections and show exact grant an
       assert.equal(calls.find(entry => entry.endpoint === 'resource-select-github').payload.resourceId, 'resource-one')
       assert.match(document.body.textContent, /Selected GitHub resource: Issue delivery/u)
       assert.equal(document.querySelectorAll('.bt-product-resource-grant input')[2].value, 'github:acme/repo')
-      const scopeInputs = document.querySelectorAll('.bt-product-resource-grant input')
+      const grant = document.querySelector('form.bt-product-resource-grant')
+      await chooseMenu(grant.querySelector('button[aria-label^="Role:"]'), 'router')
+      await chooseMenu(grant.querySelector('button[aria-label^="Purpose:"]'), 'outbound')
+      const scopeInputs = grant.querySelectorAll('input')
       await change(scopeInputs[0], 'item-one')
       await change(scopeInputs[1], 'work-one')
       await change(scopeInputs[2], 'source-one')
@@ -149,6 +149,8 @@ test('credential settings keep values out of projections and show exact grant an
       assert.match(document.body.textContent, /Request response lost/u)
       const pendingRequest = JSON.parse(dom.window.sessionStorage.getItem('product-request:personal'))
       assert.equal(pendingRequest.payload.resourceId, 'resource-one')
+      assert.equal(pendingRequest.payload.scope.role, 'router')
+      assert.equal(pendingRequest.payload.purpose, 'outbound')
       await React.act(async () => root.unmount())
       root = createRoot(document.querySelector('#root'))
       await React.act(async () => root.render(React.createElement(ProductCredentialSettings,
@@ -167,8 +169,9 @@ test('credential settings keep values out of projections and show exact grant an
       assert.equal(requests[1].status, 'granted')
       assert.equal(calls.find(entry => entry.endpoint === 'resource-grant').payload.requestId, requests[1].id)
       assert.deepEqual(JSON.parse(JSON.stringify(calls.find(entry => entry.endpoint === 'resource-grant').payload.scope)),
-        { role: 'worker', workItemId: 'item-one', environmentId: 'work-one', sourceInstanceId: 'source-one' })
-      assert.match(document.body.textContent, /Worker · tool/u)
+        { role: 'router', workItemId: 'item-one', environmentId: 'work-one', sourceInstanceId: 'source-one' })
+      assert.equal(calls.find(entry => entry.endpoint === 'resource-grant').payload.purposes[0], 'outbound')
+      assert.match(document.body.textContent, /Router · outbound/u)
       await change(document.querySelector('.bt-product-resource-selected input[type="password"]'), 'fictional-next-value')
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Rotate credential'))
       assert.match(document.body.textContent, /Rotation is pending/u)
@@ -216,8 +219,8 @@ test('credential settings keep values out of projections and show exact grant an
       assert.match(document.querySelector('.bt-product-credential-import-item').textContent, /Legacy Main · Old work/u)
       const importItem = document.querySelector('.bt-product-credential-import-item')
       const fields = importItem.querySelectorAll('input')
-      await changeSelect(importItem.querySelectorAll('select')[0], 'worker')
-      await changeSelect(importItem.querySelectorAll('select')[1], 'tool')
+      await chooseMenu(importItem.querySelector('button[aria-label^="New authorization role:"]'), 'worker')
+      await chooseMenu(importItem.querySelector('button[aria-label^="New authorization purpose:"]'), 'tool')
       await click([...importItem.querySelectorAll('button')].find(button => button.textContent === 'Create resource and grant'))
       assert.equal(calls.some(entry => entry.endpoint === 'credential-import-commit'), false,
         'the settings UI must reject role-wide tool grants before sending')

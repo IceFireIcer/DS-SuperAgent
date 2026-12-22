@@ -6,6 +6,7 @@ import { CoreError, identifier } from './model.js'
 const PI_AI = 'llm-pi-ai'
 const OFFICIAL = 'deepseek-official'
 const ACCOUNT = 'deepseek-account'
+const OFFICIAL_ORIGIN = 'https://api.deepseek.com'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u
 const MAX_MODELS = 500
 const PROTOCOLS = supportedProtocols()
@@ -58,6 +59,19 @@ const refOf = (profile: unknown) => {
   const ref = recordOf(profile)?.apiKeyEnv
   return typeof ref === 'string' && ref.trim() ? ref : undefined
 }
+
+const pendingMigration = (profile: unknown) => refOf(profile)?.startsWith('DS_SUPERAGENT_PENDING_') === true
+
+function routeInfo(entry: ProviderEntry, profile: unknown) {
+  const route = providerRouteInfo(profile, entry.defaultBaseURL)
+  if (entry.provider === OFFICIAL && route.endpoint === OFFICIAL_ORIGIN + '/anthropic') {
+    return { api: 'anthropic-messages', endpoint: OFFICIAL_ORIGIN }
+  }
+  return route
+}
+
+const checkable = (entry: ProviderEntry) => entry.settingsNs === PI_AI || entry.provider === OFFICIAL
+  || entry.settingsNs.startsWith('desktop-gateway-')
 
 const acceptsKey = (entry: ProviderEntry) => !entry.nativeAuth || entry.nativeAuth.env.some(name =>
   !entry.baseURLEnv?.includes(name) && !/oauth/iu.test(name))
@@ -179,6 +193,25 @@ export function createProductProviders(context: Context) {
     layer: 'value' | 'user' | 'base' = 'value') => profileAt(map.get(entry.settingsNs)?.[layer], entry.settingsPath)
   const entryOf = (provider: string) => llm().listConfigurableProviders().find(entry => entry.provider === provider)
 
+  function sharedReference(provider: string, reference: string, map: ReturnType<typeof sections>) {
+    return llm().listConfigurableProviders().some(other => {
+      if (other.provider === provider || other.provider === ACCOUNT) return false
+      const profile = profileOf(other, map)
+      if (other.provider === OFFICIAL) return (refOf(profile) ?? keyRefFor(OFFICIAL)) === reference
+      if (!profile) return false
+      return refOf(profile) === reference || (!refOf(profile) && other.nativeAuth?.env.includes(reference))
+    })
+  }
+
+  function routeProblem(entry: ProviderEntry, map: ReturnType<typeof sections>) {
+    const profile = profileOf(entry, map)
+    if (pendingMigration(profile)) return new CoreError('INVALID_CONFIG', 'The previous gateway needs verification before this route can be used.')
+    const target = keyTarget(entry, profile)
+    if (target && !target.bind && sharedReference(entry.provider, target.reference, map)) {
+      return new CoreError('PROVIDER_AUTH_FAILED', 'This credential is shared. Enter a separate API key for this provider.')
+    }
+  }
+
   async function providerCatalog() {
     const service = llm()
     const settings = context.get('settings') as unknown as ProviderSettings | undefined
@@ -188,9 +221,10 @@ export function createProductProviders(context: Context) {
     const providers = []
     for (const { id, name } of service.listProviders()) {
       const entry = directory.get(id)
-      const key = entry && map && await keyView(entry, profileOf(entry, map), credentials)
-      let errorCode: string | undefined
-      const models = await service.listModels(id).catch(error => {
+      const problem = entry && map && routeProblem(entry, map)
+      const key = entry && map && !problem && await keyView(entry, profileOf(entry, map), credentials)
+      let errorCode = problem?.code
+      const models = problem ? [] : await service.listModels(id).catch(error => {
         errorCode = classifyProviderError(error).code
         return []
       })
@@ -210,7 +244,12 @@ export function createProductProviders(context: Context) {
     const target = entry && keyTarget(entry, profileOf(entry, map))
     if (!entry || !target || (target.bind && value === null)) throw invalid(`${provider} takes no API key here.`)
     const key = value === null ? null : checkKey(value)
-    const { reference, bind } = target
+    const problem = routeProblem(entry, map)
+    if (problem && (key === null || entry.settingsNs !== PI_AI)) throw problem
+    const bind = target.bind || !!problem
+    let reference = target.reference
+    if (bind && sharedReference(provider, reference, map)) reference = 'DS_SUPERAGENT_' + keyRefFor(provider)
+    if (sharedReference(provider, reference, map)) throw authFailed()
     try {
       const info = await credentials.describe(reference)
       if (info.writable === false) throw invalid(`The API key for ${provider} is set outside this product.`)
@@ -218,7 +257,7 @@ export function createProductProviders(context: Context) {
       const path = [...entry.settingsPath, 'apiKeyEnv']
       if (key === null) {
         await credentials.unset(reference)
-        if (entry.settingsNs === PI_AI && entry.declared === false && reference === keyRefFor(provider)
+        if (entry.settingsNs === PI_AI && entry.declared === false && !recordOf(profileOf(entry, map))?.baseURL && reference === keyRefFor(provider)
           && refOf(profileOf(entry, map, 'user')) === reference && !refOf(profileOf(entry, map, 'base'))) {
           await updateProviders(settings, [{ op: 'unset', path }], section?.revision)
         }
@@ -291,11 +330,13 @@ export function createProductProviders(context: Context) {
         if (entry.declared !== true) addable.push({ id: entry.provider, name, acceptsKey: acceptsKey(entry) })
         continue
       }
-      const key = await keyView(entry, profile, found.credentials)
+      const blocked = routeProblem(entry, map)
+      const key = blocked ? entry.settingsNs === PI_AI ? { configured: false, writable: true, optional: false } : null
+        : await keyView(entry, profile, found.credentials)
       let models: Array<{ id: string; ref: string; name: string }> = []
-      let problem = entry.error ? classifyProviderError({ message: entry.error }) : undefined
+      let problem = blocked ?? (entry.error ? classifyProviderError({ message: entry.error }) : undefined)
       try {
-        models = (await found.llm.listModels(entry.provider)).map(model => ({
+        if (!blocked) models = (await found.llm.listModels(entry.provider)).map(model => ({
           id: model.id, ref: `${entry.provider}/${model.id}`, name: model.name ?? model.id,
         }))
       } catch (error) { problem = classifyProviderError(error) }
@@ -311,14 +352,14 @@ export function createProductProviders(context: Context) {
       }).filter((model): model is { id: string; ref: string; name: string } => model !== undefined)
       const byRef = new Map(models.map(model => [model.ref, model]))
       for (const model of declared) if (!byRef.has(model.ref)) byRef.set(model.ref, model)
-      const route = providerRouteInfo(profile, entry.defaultBaseURL)
+      const route = routeInfo(entry, profile)
       const editable = entry.settingsNs === PI_AI && profileOf(entry, map, 'user') !== undefined
       providers.push({
         id: entry.provider, name, ...route, models: [...byRef.values()],
         declaredModels: declared,
-        checkable: entry.settingsNs === PI_AI && models.length > 0,
+        checkable: checkable(entry) && models.length > 0,
         ...(byRef.size > models.length ? { checkableModels: models } : {}),
-        refreshable: editable && listableProfile(profile),
+        refreshable: !blocked && editable && listableProfile(profile),
         key: key ?? null,
         removable: editable && profileOf(entry, map, 'base') === undefined,
         custom: entry.declared === true,
@@ -355,9 +396,10 @@ export function createProductProviders(context: Context) {
     const key = typeof body.key === 'string' && body.key.trim() !== '' ? checkKey(body.key) : undefined
     const profile: JsonRecord = custom ? customProfile(body) : {}
     if (profile.api === 'google-generative-ai' && !key) throw invalid('Enter the API key.')
-    const ref = keyRefFor(provider)
+    const ref = sharedReference(provider, keyRefFor(provider), map) ? 'DS_SUPERAGENT_' + keyRefFor(provider) : keyRefFor(provider)
     if (key !== undefined) {
       if (entry && !acceptsKey(entry)) throw invalid(`${provider} takes no API key here.`)
+      if (sharedReference(provider, ref, map)) throw authFailed()
       const info = await credentials.describe(ref).catch(() => { throw new CoreError('INVALID_CONFIG', 'Could not check the provider API key.') })
       if (info.writable === false) throw invalid(`The API key for ${provider} is set outside this product and cannot be changed here.`)
       profile.apiKeyEnv = ref
@@ -384,6 +426,8 @@ export function createProductProviders(context: Context) {
     if (body.provider !== undefined) {
       const entry = typeof body.provider === 'string' ? entryOf(body.provider) : undefined
       if (!entry || entry.settingsNs !== PI_AI) throw invalid('The provider is no longer available.')
+      const problem = routeProblem(entry, map)
+      if (problem) throw problem
       const profile = recordOf(profileOf(entry, map))
       if (!profile && entry.declared !== false) throw invalid('The provider is no longer available.')
       request = { provider: entry.provider }
@@ -409,14 +453,16 @@ export function createProductProviders(context: Context) {
     identifier(model, 'Model ID')
     const map = sections(settings)
     const entry = entryOf(provider)
-    if (!entry || entry.settingsNs !== PI_AI) throw invalid('The provider is no longer available.')
+    if (!entry || !checkable(entry)) throw invalid('The provider is no longer available.')
+    const blocked = routeProblem(entry, map)
+    if (blocked) throw blocked
     const profile = recordOf(profileOf(entry, map))
     if (!profile) throw invalid('The provider is no longer available.')
     const revision = map.get(PI_AI)?.revision
     if (body.revision !== revision) throw revisionConflict()
     if (profile.api !== undefined) checkedProtocol(profile.api)
     if (profile.baseURL !== undefined) checkEndpoint(profile.baseURL)
-    const ref = refOf(profile)
+    const ref = refOf(profile) ?? (provider === OFFICIAL ? keyRefFor(OFFICIAL) : undefined)
     if (ref && !(await credentials.describe(ref).catch(() => undefined))?.configured) throw authFailed()
     const models = await service.listModels(provider).catch(error => { throw classifyProviderError(error) })
     if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
@@ -440,7 +486,7 @@ export function createProductProviders(context: Context) {
     if (sections(settings).get(PI_AI)?.revision !== revision) throw revisionConflict()
     if (problem) throw classifyProviderError(problem)
     if (!answered || !finished) throw protocolMismatch()
-    return { provider, model, revision, ...providerRouteInfo(profile, entry.defaultBaseURL) }
+    return { provider, model, revision, ...routeInfo(entry, profile) }
   }
 
   async function saveProviderModels(body: JsonRecord) {
@@ -487,8 +533,7 @@ export function createProductProviders(context: Context) {
       throw invalid(`${provider} comes with this setup and cannot be removed.`)
     }
     const ref = refOf(profileOf(entry, map))
-    const shared = llm().listConfigurableProviders().some(other => other.provider !== provider
-      && (keyTarget(other, profileOf(other, map))?.reference === ref || (ref && other.nativeAuth?.env.includes(ref))))
+    const shared = ref && sharedReference(provider, ref, map)
     await updateProviders(settings, [{ op: 'unset', path: entry.settingsPath }], map.get(PI_AI)?.revision)
     if (ref === keyRefFor(provider) && !shared) {
       const info = await credentials.describe(ref)
@@ -497,5 +542,16 @@ export function createProductProviders(context: Context) {
     return viewAfterSave()
   }
 
-  return { providerCatalog, setProviderKey, providersView, addProvider, discoverModels, checkProviderModel, saveProviderModels, removeProvider }
+  function gatewayRevision(plan: { provider: string; target: string; api: string }) {
+    const { settings } = usable()
+    const map = sections(settings)
+    const entry = entryOf(plan.provider)
+    if (!entry || !checkable(entry) || entry.provider === OFFICIAL) throw revisionConflict()
+    const profile = recordOf(profileOf(entry, map))
+    const address = new URL(checkEndpoint(profile?.baseURL)).href.replace(/\/+$/u, '')
+    if (address !== plan.target || profile?.api !== plan.api || !refOf(profile) || routeProblem(entry, map)) throw revisionConflict()
+    return map.get(PI_AI)?.revision ?? 0
+  }
+
+  return { providerCatalog, setProviderKey, providersView, addProvider, discoverModels, checkProviderModel, saveProviderModels, removeProvider, gatewayRevision }
 }

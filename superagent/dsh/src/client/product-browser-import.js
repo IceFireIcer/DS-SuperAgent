@@ -1,4 +1,5 @@
 import { createElement as h, Fragment, useEffect, useRef, useState } from 'react'
+import { MenuSelect } from './menu-select.js'
 import { Row } from './product-card.js'
 import { t } from './i18n.js'
 
@@ -157,9 +158,10 @@ export function ProductBrowserImport({ binding, call, browserBridge, directoryOp
       h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: () => void chooseFile() },
         t('Choose cookie export'))) : null,
     sources.length ? h('div', { className: 'bt-product-resource-row' },
-      h('select', { className: 'bt-bs-input', value: sourceId, 'aria-label': t('Installed browser profile'),
-        disabled: busy, onChange: event => setSourceId(event.target.value) },
-      sources.map(source => h('option', { key: source.id, value: source.id }, source.label))),
+      h(MenuSelect, { className: 'bt-bs-input', label: t('Installed browser profile'), value: sourceId,
+        disabled: busy, onChange: setSourceId,
+        options: sources.map(source => ({ value: source.id, label: source.label || source.id,
+          detail: source.id, title: source.label || source.id })) }),
       h('button', { type: 'button', className: 'bt-soft', disabled: busy || !sourceId,
         onClick: () => void chooseLive() }, t('Preview installed profile'))) : null,
     pending ? h('div', { className: 'bt-product-browser-import-preview' },
@@ -170,13 +172,13 @@ export function ProductBrowserImport({ binding, call, browserBridge, directoryOp
       h('p', null, t('After import, choose which tasks can use this browser. Each task needs separate approval.')),
       pending.preview.sites?.length ? h('ul', null, pending.preview.sites.slice(0, 20).map(site =>
         h('li', { key: site.site }, `${site.site} · ${site.cookies} cookies · ${site.httpOnly} HTTP-only`))) : null,
-      h(Row, { label: t('Browser Environment') }, h('select', { className: 'bt-bs-input', value: environmentId,
-        disabled: busy || pending.targetLocked || directories.length === 0, onChange: event => {
-          const value = event.target.value
+      h(Row, { label: t('Browser Environment') }, h(MenuSelect, { className: 'bt-bs-input', label: t('Browser Environment'),
+        value: environmentId, disabled: busy || pending.targetLocked || directories.length === 0, onChange: value => {
           setEnvironmentId(value)
           persist({ ...pending, environmentId: value, label: label.trim() || pending.label })
-        } }, h('option', { value: '' }, t('Choose Environment')), directories.map(directory => h('option', { key: directory.id, value: directory.id },
-        directory.title ?? directory.id)))),
+        }, options: [{ value: '', label: t('Choose Environment') },
+          ...directories.map(directory => ({ value: directory.id, label: directory.title ?? directory.id,
+            detail: directory.id, title: directory.title ?? directory.id }))] })),
       h(Row, { label: t('Browser name') }, h('input', { className: 'bt-bs-input', value: label, maxLength: 128,
         disabled: busy || pending.targetLocked, onChange: event => {
           setLabel(event.target.value)
@@ -212,6 +214,6 @@ export const PRODUCT_BROWSER_IMPORT_CSS = `
 .bt-product-browser-import-preview ul{padding-left:18px;margin:6px 0;font-size:var(--bt-ps-small)}
 .bt-product-browser-import-history{display:flex;flex-direction:column;gap:6px}
 .bt-product-browser-import-row{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--bt-line)}
-.bt-product-browser-import button:focus-visible,.bt-product-browser-import select:focus-visible,.bt-product-browser-import input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-product-browser-import :is(button,input):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 @media(max-width:640px){.bt-product-browser-import-row{align-items:flex-start;flex-direction:column}}
 `

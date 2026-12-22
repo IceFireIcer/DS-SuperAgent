@@ -1,5 +1,6 @@
 import { createElement as h, useState } from 'react'
 import { dateLocale, t } from './i18n.js'
+import { MenuSelect } from './menu-select.js'
 
 const categories = { system: 'System instructions', history: 'History', task: 'Task', memory: 'Memory',
   tools: 'Tool definitions', results: 'Tool results', output: 'Output' }
@@ -145,8 +146,8 @@ export function UsageTrend({ items, turn, onSelect }) {
   const scale = readings.reduce((max, value) => Math.max(max, value?.tokens ?? 0), 1)
   const labels = { ...categories, input: 'Input tokens', remaining: 'Remaining tokens', total: 'Turn tokens across all calls' }
   return h('section', { className: 'bt-usage-trend', 'aria-label': t('Usage trend') },
-    h('label', null, t('Trend in tokens'), h('select', { value: category, onChange: event => setCategory(event.target.value) },
-      Object.entries(labels).map(([key, label]) => h('option', { key, value: key }, t(label))))),
+    h('label', null, t('Trend in tokens'), h(MenuSelect, { label: t('Trend in tokens'), value: category,
+      onChange: setCategory, options: Object.entries(labels).map(([key, label]) => ({ value: key, label: t(label) })) })),
     h('ol', null, items.map((item, index) => {
       const value = readings[index]
       const difference = change(item, items[index + 1])

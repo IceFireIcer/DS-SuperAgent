@@ -1,5 +1,7 @@
 import { RoleInstructions, roleInstructionsProblem, ROLE_INSTRUCTIONS_CSS } from './role-instructions.js'
-import { Fragment, createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { BotMark } from './mark.js'
+import { MAIN_LOOK } from './characters.js'
 import { ConversationNav as ConversationList, CONVERSATION_NAV_CSS, conversationTitle, updateConversation,
   readConversationList, selectionKey } from './conversation-nav.js'
 import { MAIN_CHAT_CSS, MainMessageActions, ProductChatRow } from './product-chat.js'
@@ -33,7 +35,7 @@ import { ProductWorkspacesSettings } from './product-workspaces.js'
 import { PRODUCT_SUPERVISION_CSS } from './product-supervision.js'
 import { FolderMenu, FOLDER_CSS } from './folder-menu.js'
 import { MENU_TRIGGER_CSS } from './anchored-menu.js'
-import { MENU_SELECT_CSS } from './menu-select.js'
+import { MenuSelect, MENU_SELECT_CSS } from './menu-select.js'
 import { createSource } from './sources.js'
 import { mainMarkState, mergeMessages, mergeObservationItems, projectNativeTurnCards, projectRoleCards, projectRouterOverview,
   projectTurnCards, rebaseRoleDraft, roleCardIdForObservation } from './product-state.js'
@@ -62,7 +64,7 @@ import { AuxiliaryModelSettings } from './auxiliary-models.js'
 import { ConnectorSettings } from './connector-settings.js'
 import { ProductImSettings } from './im-settings.js'
 import { ProductComputerSettings, PRODUCT_COMPUTER_CSS } from './product-computer-settings.js'
-import { RuntimeHealth, healthIndicator, RUNTIME_HEALTH_CSS } from './runtime-health.js'
+import { HealthWorkReturn, RuntimeHealth, healthIndicator, RUNTIME_HEALTH_CSS } from './runtime-health.js'
 import { connectionFailure, createRuntimeMonitor, runtimeConnectionKey } from './runtime-monitor.js'
 import { handoffAnchor, isMainHandoff, MainHandoff, MAIN_HANDOFF_CSS } from './main-handoff.js'
 import { CollaborationOverview, collaborationLanding, COLLABORATION_OVERVIEW_CSS } from './collaboration-overview.js'
@@ -106,6 +108,30 @@ function offerDownload(data, name, mediaType = 'application/octet-stream') {
 
 const rolesNeedingModels = ({ roles, providers }) => ['main', 'router', 'worker'].filter(role =>
   !roleModelReady(roles[role]?.model, providers))
+
+function MainBlankState({ visible, paused }) {
+  const [scene] = useState(() => ({ variant: Math.floor(Math.random() * 3), drift: (Math.random() - .5) * 42 }))
+  const [hidden, setHidden] = useState(() => document.visibilityState === 'hidden')
+  useEffect(() => {
+    const update = () => setHidden(document.visibilityState === 'hidden')
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
+  const inactive = paused || hidden
+  return h('div', { className: 'bt-main-blank', 'data-visible': visible ? 'true' : 'false',
+    'data-variant': scene.variant, 'data-paused': inactive ? '' : undefined,
+    style: { '--bt-whale-drift': scene.drift + 'px' }, 'aria-hidden': true },
+  h('div', { className: 'bt-main-blank-scene', 'aria-hidden': true },
+    h('span', { className: 'bt-main-blank-glow' }),
+    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-a' }),
+    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-b' }),
+    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-c' }),
+    h('svg', { className: 'bt-main-blank-waves', viewBox: '0 0 360 120', focusable: 'false' },
+      h('path', { className: 'bt-main-blank-wave bt-main-blank-wave-back', d: 'M18 78 C72 52 111 103 166 78 S258 55 342 77' }),
+      h('path', { className: 'bt-main-blank-wave bt-main-blank-wave-front', d: 'M18 91 C74 69 113 116 169 91 S260 69 342 90' })),
+    h('div', { className: 'bt-main-blank-mark' }, h(BotMark, { look: MAIN_LOOK, size: 88 }))),
+  )
+}
 
 export function applyProduct(ctx) {
   ctx.effect(() => installLocale(ctx.get('locale')), 'superagent: interface copy')
@@ -173,6 +199,7 @@ export function applyProduct(ctx) {
     directoryOptions: null,
     directoryBusy: false,
     directoryError: null,
+    conversationCreating: false,
   })
   const useView = () => useSyncExternalStore(view.subscribe, view.getSnapshot)
   ctx.effect(() => ctx.on?.('locale/change', () => view.set(current => ({ ...current }))), 'superagent: update interface language')
@@ -200,7 +227,11 @@ export function applyProduct(ctx) {
   let rememberedMainScrollTop = 0
   let rememberedMainFollow = true
   let boardPosition = createBoardPosition()
+  let healthPosition = {}
   let conversationRequest = 0
+  let createConversationFlight
+  let creationAttempt
+  let pendingView
   let historyRequest = 0
   let appliedHistory = 0
   const questionEdits = createQuestionEdits()
@@ -231,6 +262,8 @@ export function applyProduct(ctx) {
 
   function resetConversation() {
     invalidateEvidence()
+    creationAttempt = undefined
+    pendingView = undefined
     // A -> B -> A must also discard reads started during the first visit to A.
     conversationEpoch++
     organizer.invalidate()
@@ -239,6 +272,7 @@ export function applyProduct(ctx) {
     rememberedMainFollow = true
     boardPosition.reset()
     boardPosition = createBoardPosition()
+    healthPosition = {}
     observationListRequest++
     roleObservationListRequest++
     observationRequest++
@@ -247,7 +281,7 @@ export function applyProduct(ctx) {
     nextMemberPoll = nextMainPoll = nextObservationPoll = nextRoleObservationPoll = 0
     boardFlight = undefined
     return { ...monitor.reset(), ...noObservationState(), route: 'main', messages: [], works: [], collaborationSummary: null,
-      collaborationPage: null, journalPosition: null, boardItems: null, boardError: '',
+      collaborationPage: null, healthWork: null, journalPosition: null, boardItems: null, boardError: '',
       messageBefore: null, messagesComplete: false, messagesLoading: false, activeTurn: null, mainInput: null, health: null,
       workerMembers: [], roleNavigation: null,
       sources: [], preparations: [], mainEvidence: null, mainEvidenceWorkItemId: null, mainEvidenceLoading: false,
@@ -360,7 +394,8 @@ export function applyProduct(ctx) {
     const first = works.find(work => work.control.attention.status === 'waiting' && work.control.permissions?.canAnswer)
       ?? works.find(work => work.control.attention.status === 'waiting')
     return h('section', { className: 'bt-main-questions', 'aria-label': t('Work questions') },
-      works.map(work => renderWorkQuestion(state, work.control, work.brief.goal, work === first)))
+      works.map(work => renderWorkQuestion(state, work.control, work.brief.goal,
+        work === first || work.control.attention.status === 'answered' && Boolean(work.control.attention.answerView))))
   }
 
   function inputFor(binding, conversationId, page) {
@@ -1263,16 +1298,19 @@ export function applyProduct(ctx) {
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes('command')
     const voiceState = useSyncExternalStore(mainVoice.subscribe, mainVoice.getSnapshot)
     useEffect(() => {
-      if (!state.restoreMainFocus) return
+      if (!state.restoreMainFocus || !state.mainInput) return
       const input = document.getElementById('main-message')
-      if (!input) return
+      if (!focusAvailable(input)) return
       input.focus({ preventScroll: true, focusVisible: true })
       if (composerOnly && !rememberedMainFollow) {
         const history = document.querySelector('[data-conversation-scroll]')
         if (history) history.scrollTop = rememberedMainScrollTop
       }
-      view.set(current => ({ ...current, restoreMainFocus: false }))
-    }, [state.restoreMainFocus])
+      // A newly created Session briefly renders product history before the native composer mounts.
+      if (composerOnly || !nativeSession || usesProductHistory(state)) {
+        view.set(current => ({ ...current, restoreMainFocus: false }))
+      }
+    }, [state.restoreMainFocus, state.mainInput])
     const history = linkedMessages(state.messages, state.works, state.sources)
     const onQuote = canCommand ? quoteMessage : undefined
     const turnCards = projectTurnCards(state)
@@ -1283,6 +1321,7 @@ export function applyProduct(ctx) {
     const input = state.mainInput
     const compose = useMainInput(input ?? idleMainInput)
     const { attachments, uploading, sending } = compose
+    const onDictationChange = useCallback(dictating => input?.update({ dictating }), [input])
     const pending = input?.pendingRequest()
     const directoryBusy = compose.directoryBusy || state.directoryBusy
     const setSendError = error => input?.update({ error })
@@ -1370,6 +1409,9 @@ export function applyProduct(ctx) {
       mainVoice.start(text => latestSend.current(text))
     }
     const stopping = state.activeTurn?.status === 'stopping' || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId)
+    const blankVisible = state.messagesComplete && !state.messagesLoading && state.messages.length === 0
+    const blankPaused = Boolean(compose.draft.text || attachments.length || uploading || sending || pending || stopping
+      || voiceState.phase !== 'off' || compose.dictating || state.activeTurn)
     const stop = async () => {
       if (!input || !state.activeTurn || input !== view.getSnapshot().mainInput) return
       mainVoice.pause()
@@ -1390,7 +1432,7 @@ export function applyProduct(ctx) {
       onVoicePause: () => mainVoice.pause(), onVoiceResume: startVoice, onVoiceClose: mainVoice.close,
       attachments, uploading, environmentId: location.environmentId, onRemoveAttachment: input?.removeAttachment,
       onRetryAttachment: item => input?.retryAttachment(item, location.uploadEnvironmentId),
-      dictationActive: !state.settingsOpen && !state.connectOpen && !state.signInOpen && state.route === 'main',
+      dictationActive: !state.settingsOpen && !state.connectOpen && !state.signInOpen && state.route === 'main', onDictationChange,
       speechRemote: () => ctx.get('remote.speech') ?? undefined,
       onFiles: input && !pending && location.uploadEnvironmentId
         ? files => void input.addFiles(files, location.uploadEnvironmentId) : undefined,
@@ -1429,7 +1471,7 @@ export function applyProduct(ctx) {
         state.binding && !state.connection?.connected ? h(ChatSecrets, { binding: state.binding, call: productCall }) : null,
         unplaced.works.length || unplaced.sources.length || unplaced.preparations.length ? h('details', { className: 'bt-native-turn-cards' },
           h('summary', null, t('Work, sources and preparations')), renderCards(unplaced)) : null,
-        h(MainQuestions, { state }), modelChoice, composer)
+        h(MainQuestions, { state }), h(MainBlankState, { key: state.conversationId, visible: blankVisible, paused: blankPaused }), modelChoice, composer)
     }
     const title = conversationTitle(state.conversations.find(item => item.conversationId === state.conversationId))
     return h('section', { className: 'bt-main-conversation bt-workbench-panel', 'aria-label': roleName('main') },
@@ -1458,7 +1500,7 @@ export function applyProduct(ctx) {
               restoreHeight.current = { height: scroll.current.scrollHeight, top: scroll.current.scrollTop }
               await loadEarlierMessages(state.binding)
             } }, state.messagesLoading ? t('Loading…') : t('Load earlier messages')) : null,
-          state.messages.length === 0 ? h('p', { className: 'bt-main-empty' }, t('What would you like to discuss?')) : null,
+          h(MainBlankState, { key: state.conversationId, visible: blankVisible, paused: blankPaused }),
           history.visible.map(message => h('div', { key: message.id, 'data-main-message-id': message.id },
             isMainHandoff(message) ? h(MainHandoff, { message, current: state.binding?.generation }) : message.role === 'system'
               ? h('div', { className: 'bt-main-system-fact', role: 'status' },
@@ -1674,7 +1716,7 @@ export function applyProduct(ctx) {
       finally { setBusy(false) }
     }
     const revoke = async client => {
-      if (busy || !confirm(t('Revoke this client’s access now?'))) return
+      if (busy || !window.confirm(t('Revoke this client’s access now?'))) return
       setBusy(true); setError(null); setIssued(null)
       try {
         await productCall('client-revoke', { instanceId: binding.instanceId,
@@ -1690,10 +1732,9 @@ export function applyProduct(ctx) {
         h('input', { id: 'client-label', className: 'bt-bs-input', value: label, maxLength: 128, required: true,
           onChange: event => setLabel(event.currentTarget.value) }),
         h('label', { htmlFor: 'client-scope' }, t('Client access')),
-        h('select', { id: 'client-scope', className: 'bt-select', value: readOnly ? 'read' : 'command',
-          onChange: event => setReadOnly(event.currentTarget.value === 'read') },
-          h('option', { value: 'command' }, t('Read and command')),
-          h('option', { value: 'read' }, t('Read-only'))),
+        h(MenuSelect, { id: 'client-scope', label: t('Client access'), value: readOnly ? 'read' : 'command', disabled: busy,
+          onChange: value => setReadOnly(value === 'read'),
+          options: [{ value: 'command', label: t('Read and command') }, { value: 'read', label: t('Read-only') }] }),
         h('button', { type: 'submit', className: 'bt-soft', disabled: busy || !label.trim() }, t('Issue credential'))),
       issued ? h('div', { className: 'bt-main-client-issued', role: 'status' },
         h('p', null, t('This credential is shown once. Transfer it to the desktop client securely.')),
@@ -1747,7 +1788,7 @@ export function applyProduct(ctx) {
         try { return [ref, await productCall('settings-efforts', { instanceId: binding.instanceId, provider, model: model.join('/') })] }
         catch { return [ref, { efforts: [] }] }
       }))
-      setEfforts(Object.fromEntries(values))
+      setEfforts(current => ({ ...current, ...Object.fromEntries(values) }))
     }
     const applySnapshot = (value, preserve = false) => {
       setSnapshot(value)
@@ -1793,7 +1834,7 @@ export function applyProduct(ctx) {
         rebaseFocus.current = false
         mainModelField.current?.focus()
       }
-    }, [saving])
+    }, [saving, draft])
     const updateRole = (role, change) => {
       if (savingRef.current) return
       draftVersion.current += 1
@@ -1925,8 +1966,30 @@ export function applyProduct(ctx) {
       }
       finally { view.set(current => ({ ...current, directoryBusy: false })) }
     }
-    const models = snapshot?.providers.flatMap(selectableModels) ?? []
+    const modelOptions = snapshot?.providers.flatMap(provider => {
+      const group = provider.name || provider.id
+      const available = selectableModels(provider)
+      if (!available.length) return [{ group, label: t('No models'), value: provider.id + '/', disabled: true }]
+      return available.map(model => {
+        const label = model.name || model.model || model.id
+        const value = model.ref ?? provider.id + '/' + (model.model ?? model.id)
+        return { group, value, label, detail: value, title: label + ' · ' + value }
+      })
+    }) ?? []
+    const modelCount = modelOptions.filter(option => !option.disabled).length
+    const hasModels = modelCount > 0
     const viewWork = target => leaveSettingsFor(() => locateWork(target).catch(reportError))
+    const openPluginList = useCallback(() => {
+      const current = view.getSnapshot()
+      if (!current.settingsOpen || current.settingsPage !== 'built-in-plugins' || current.settingsVisit !== viewState.settingsVisit
+        || current.connection?.connected || current.binding?.instanceId !== binding.instanceId) return false
+      const navigation = ctx.get('pluginNavigation')
+      if (typeof navigation?.openList !== 'function') return false
+      // The panel observer redirects outside navigation while settings are open.
+      closeSettings({ restoreFocus: false })
+      navigation.openList()
+      return true
+    }, [binding.instanceId, viewState.settingsVisit])
     const loadingSettings = loading ? h(SettingsSectionState, { status: 'loading' }) : h(Fragment, null,
       h(SettingsSectionState, { status: 'error', message: error }),
       h('button', { type: 'button', className: 'bt-soft', onClick: () => { void load() } }, t('Retry')))
@@ -1971,7 +2034,7 @@ export function applyProduct(ctx) {
               h('p', { className: 'bt-main-status', role: 'status' }, t('Configuration saved. Could not refresh model settings.')),
               h('button', { type: 'button', className: 'bt-soft', ref: rolesRetry, 'aria-disabled': saving,
                 onClick: () => { void retrySavedRoles() } }, t('Retry'))) : null,
-            models.length === 0 ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
+            !hasModels ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
               t('No models are available. Configure a provider in DSH settings, then reopen this panel to select the role models.'))
               : rolesNeedingModels({ roles: draft, providers: snapshot.providers }).length ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
                 t('Select an available model for each role before saving.')) : null,
@@ -1982,25 +2045,26 @@ export function applyProduct(ctx) {
               const reasoning = efforts[ref]
               return h(Card, { key: role, title: label },
                 h(Row, { label: t('Model') },
-                  h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} model', { role: label }), value: ref,
-                    ref: role === 'main' ? mainModelField : undefined,
-                    disabled: saving,
-                    onChange: event => { void updateModel(role, event.target.value) } },
-                  !models.some(model => model.ref === ref) ? h('option', { value: ref }, ref) : null,
-                  snapshot.providers.map(provider => h('optgroup', { key: provider.id, label: provider.name },
-                    selectableModels(provider).map(model => h('option', { key: model.ref, value: model.ref }, model.name)))))),
+                  h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} model', { role: label }), value: ref,
+                    ref: role === 'main' ? mainModelField : undefined, minWidth: 320, disabled: saving || !hasModels,
+                    options: modelOptions.some(option => option.value === ref) ? modelOptions
+                      : [{ value: ref, label: ref, detail: t('Unavailable'), disabled: true }, ...modelOptions],
+                    onChange: next => { void updateModel(role, next) } })),
                 reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort') },
-                  h('select', { className: 'bt-select bt-main-settings-select', 'aria-label': t('{role} thinking effort', { role: label }),
-                    value: profile.model.effort ?? '', disabled: saving, onChange: event => updateEffort(role, event.target.value) },
-                  h('option', { value: '' }, t('Provider default')),
-                  reasoning.efforts.map(effort => h('option', { key: effort.id, value: effort.id }, effort.name)))) : null,
+                  h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} thinking effort', { role: label }),
+                    value: profile.model.effort ?? '', disabled: saving, onChange: next => updateEffort(role, next),
+                    placeholder: profile.model.effort,
+                    options: [{ value: '', label: t('Provider default') }, ...reasoning.efforts.map(effort => ({
+                      value: effort.id, label: effort.name || effort.id, detail: effort.description,
+                    }))] })) : null,
                 h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
                   revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }))
             }),
             h('div', { className: 'bt-actions bt-main-settings-save bt-settings-save' },
               rolesDirty ? h('span', { role: 'status' }, t('Unsaved role changes')) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: close }, t('Cancel')),
-              h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', disabled: saving || Boolean(conflict) || refreshFailed, onClick: () => { void save() } },
+              h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', 'aria-busy': saving || undefined,
+                disabled: saving || Boolean(conflict) || refreshFailed, onClick: () => { void save() } },
                 saving ? t('Saving…') : t('Save configuration')))) : loadingSettings
     const providers = h(ProviderSettingsPage, {
       instanceId: binding.instanceId,
@@ -2052,8 +2116,8 @@ export function applyProduct(ctx) {
         general: directorySettings,
         appearance: h(AppearanceSettings, { ctx }),
         providers,
-        'auxiliary-models': h(AuxiliaryModelSettings, pageProps),
-        'built-in-plugins': h(BuiltinPluginSettings, pageProps),
+        'auxiliary-models': h(AuxiliaryModelSettings, { ...pageProps, leaveRequest: settingsLeaveRequest }),
+        'built-in-plugins': h(BuiltinPluginSettings, { openList: openPluginList }),
         presets: snapshot ? h(ProductPresetSettings, { ...pageProps, settingsRevision: snapshot.revision,
           roleSettings: snapshot, rolesDirty, onApplied: refreshAfterPreset, onReload: refreshAfterPreset }) : loadingSettings,
         memory: h(ProductMemorySettings, { ...pageProps, works: viewState.works, conversations: viewState.conversations,
@@ -2077,8 +2141,8 @@ export function applyProduct(ctx) {
       onViewWork: viewWork, openHealth: shellActions.openHealth }))
     const overview = {
       loading, snapshot, modelSettingsError: Boolean(error && !snapshot), retryModels: () => void load(),
-      needsModel: !loading && snapshot !== null && models.length === 0,
-      modelCount: models.length,
+      needsModel: !loading && snapshot !== null && !hasModels,
+      modelCount,
       defaultDirectory: viewState.directoryOptions ? viewState.directoryOptions.default ?? null : undefined,
       signIn: canSignIn() ? openSignIn : undefined,
       openClassic: classicAvailable(viewState) ? shellActions.openClassic : undefined,
@@ -2100,15 +2164,24 @@ export function applyProduct(ctx) {
 
   function HealthPage() {
     const state = useView()
-    const openWork = id => {
-      if (id) {
-        boardPosition.filter = ''
-        boardPosition.focusItem = id
-      }
-      shellActions.openWork()
+    const conversationId = state.conversationId ?? 'main'
+    const mainId = state.conversations?.find(item => item.conversationId === conversationId)?.mainId ?? state.binding?.mainId
+    const openWork = (id, section) => {
+      const current = view.getSnapshot()
+      const snapshot = current.runtime?.snapshot
+      const item = snapshot?.work.find(row => row.id === id)
+      if (!item || current.route !== 'health' || current.settingsOpen || snapshot !== state.runtime.snapshot
+        || current.runtime.connection !== 'online' || current.runtime.issue || workScope(state) !== workScope(current)) return
+      const previousPage = boardPosition.page.getSnapshot()
+      boardPosition.history.set(null)
+      boardPosition.focusItem = id
+      boardPosition.showInList(id)
+      navigate({ ...noObservationState(), route: 'work', healthWork: { id, section, previousPage,
+        mainId: snapshot.mainId, conversationId, ticketId: item.ticketId, ticketVersion: item.ticketVersion } })
     }
     return h('section', { className: 'bt-workbench-panel', 'aria-label': t('Runtime health') }, h(Header),
-      h(RuntimeHealth, { runtime: state.runtime, instanceId: state.binding?.instanceId, monitor, openWork,
+      h(RuntimeHealth, { key: conversationEpoch, position: healthPosition, runtime: state.runtime,
+        instanceId: state.binding?.instanceId, conversationId, mainId, monitor, openWork,
         connection: state.connection, desktop: Boolean(clientBridge()), openConnection: shellActions.openConnection,
         openSettings: state.binding && !state.connection?.connected ? shellActions.openSettings : null }))
   }
@@ -2250,7 +2323,10 @@ export function applyProduct(ctx) {
     const state = useView()
     if (state.route === 'collaboration') return h(CollaborationPage, { key: workScope(state) })
     return h(WorkDetailFrame, { details: workDetails, work: true },
-      h('section', { className: 'bt-workbench-panel', 'aria-label': t('Work') }, h(Header), h(BoardSurface)))
+      h('section', { className: 'bt-workbench-panel', 'aria-label': t('Work') }, h(Header),
+        state.healthWork ? h(HealthWorkReturn, { target: state.healthWork, position: boardPosition, details: workDetails,
+          onReturn: () => { workDetails.close(false); shellActions.openHealth() } }) : null,
+        h(BoardSurface)))
   }
 
   function ActivityPage() {
@@ -2268,6 +2344,7 @@ export function applyProduct(ctx) {
     return h('div', { className: 'bt-empty-conversations', 'data-workbench-ready': 'empty-conversations' },
       h('p', null, t('No active conversations')),
       state.connection?.connected ? null : h('button', { type: 'button', className: 'bt-soft',
+        'aria-busy': state.conversationCreating || undefined, disabled: state.conversationCreating,
         onClick: () => createConversation().catch(reportError) }, t('New conversation')))
   }
 
@@ -2287,12 +2364,33 @@ export function applyProduct(ctx) {
     return h(WorkDetailFrame, { details: workDetails }, h(MainConversation))
   }
 
-  function MainTitle({ displayTitle }) {
-    const state = useView()
-    const item = state.conversations.find(entry => entry.conversationId === state.conversationId)
-    if (!item) return null
-    const title = conversationTitle(item)
-    return title === displayTitle ? null : h('span', { className: 'bt-page-title', title }, title)
+  const nativeViews = createSource(null)
+  function SessionViews({ sessionId, useConversationViews, useEntryPins, useStore, setPinned, selectView }) {
+    const tabs = useConversationViews(value => value)
+    const unpinned = useEntryPins(value => value)
+    const active = useStore(state => state.view)
+    useLayoutEffect(() => {
+      if (sessionId !== view.getSnapshot().binding?.mainSessionId) return
+      const entries = tabs.filter(tab => tab.id !== 'chat').map(tab => ({ ...tab,
+        pinned: !unpinned.includes(tab.id), active: tab.id === active }))
+      nativeViews.set({ entries, sessionId, selectView, setPinned })
+      if (pendingView?.sessionId === sessionId) {
+        const { id } = pendingView
+        pendingView = null
+        if (id !== active && tabs.some(tab => tab.id === id)) selectView(id)
+      }
+      return () => nativeViews.set(last => last?.sessionId === sessionId ? { ...last, selectView: null } : last)
+    }, [sessionId, tabs, unpinned, active, selectView, setPinned])
+    return null
+  }
+
+  function selectNativeView(id) {
+    const state = view.getSnapshot()
+    const sessionId = state.binding?.mainSessionId
+    const native = nativeViews.getSnapshot()
+    if (!sessionId || native?.sessionId !== sessionId || usesProductHistory(state)) return
+    if (state.route === 'main' && native.selectView) native.selectView(id)
+    else pendingView = { id, sessionId }
   }
 
   const usesProductHistory = state => state.connection?.connected || state.binding?.mainSessionMode === 'product-history'
@@ -2311,10 +2409,11 @@ export function applyProduct(ctx) {
         t('Respond to the current session prompt to continue. Queued messages will follow in order.')) : null)
   }
 
-  function NativeComposer({ pendingInteraction }) {
+  function NativeComposer({ sessionId, pendingInteraction }) {
     const state = useView()
     const sessionEvents = useNativeSessionEvents(state.binding?.mainSessionId)
-    return pendingInteraction ? null : h(MainConversation, { composerOnly: true, sessionEvents })
+    if (pendingInteraction || sessionId !== state.binding?.mainSessionId) return null
+    return h(MainConversation, { composerOnly: true, sessionEvents })
   }
 
   function useNativeSessionEvents(sessionId) {
@@ -2410,6 +2509,7 @@ export function applyProduct(ctx) {
       const guide = guideAction && !trigger?.disabled && [...document.querySelectorAll('.bt-superagent-model-dock button')]
         .find(button => button.textContent === guideAction.label)
       guideAction = undefined
+      if (current.route === 'health' && trigger?.dataset?.healthSettings) return
       if (!restoreDrawer?.()) returnTo(guide || trigger)
       const history = document.querySelector('[data-conversation-scroll]')
       if (history && !rememberedMainFollow) history.scrollTop = rememberedMainScrollTop
@@ -2576,7 +2676,7 @@ export function applyProduct(ctx) {
     const panel = panelIds[change.route] ?? null
     if (state.settingsOpen && change.settingsOpen === false) view.set({ ...state, settingsOpen: false, settingsPage: null })
     ctx.layout?.selectPanel?.(panel)
-    view.set(current => ({ ...current, collaborationSummary: null, collaborationPage: null, ...change, restoreMainFocus: !panel }))
+    view.set(current => ({ ...current, collaborationSummary: null, collaborationPage: null, healthWork: null, ...change, restoreMainFocus: !panel }))
   }
   const observationView = (item, returnTo = null) => ({ ...noObservationState(), route: 'observe',
     selectedObservation: item ?? null, observationReturn: returnTo, observationGeneration: item?.generation ?? null })
@@ -2603,19 +2703,98 @@ export function applyProduct(ctx) {
     if (conversationId === state.conversationId) { shellActions.openMain(); return }
     localStorage.setItem(selectionKey(state.binding?.instanceId, state.conversationScope), conversationId)
     navigate({ ...resetConversation(), conversationId })
-    void refresh()
+    return refresh()
   }
   const forkConversation = createConversationFork({ view, currentEpoch: () => stopped ? null : conversationEpoch,
     selectConversation, clearRevokedRead })
+  const placeholderConversation = item => item.titleSource === 'placeholder'
+    || !item.titleSource && (!item.title || ['Main conversation', 'New conversation'].includes(item.title))
+  const reusableConversation = state => {
+    const item = state.conversations.find(row => row.conversationId === state.conversationId)
+    const input = state.mainInput?.getSnapshot()
+    const voice = mainVoice.getSnapshot()
+    return Boolean(state.binding && state.conversationId && state.conversationsLoaded && item
+      && state.binding.conversationId === state.conversationId && state.binding.mainId === item.mainId
+      && !item.fork && placeholderConversation(item) && state.messagesComplete && !state.messagesLoading && !state.error
+      && state.messages.length === 0 && state.works.length === 0 && state.sources.length === 0
+      && state.preparations.length === 0 && !state.activeTurn && !state.health?.queuedInputs && !state.health?.failedInputs
+      && !state.directoryBusy && !input?.lastAccepted
+      && !state.mainEvidence && !state.mainEvidenceLoading && !state.mainEvidenceError && !nativeQuestion(state) && !mainBusy(state)
+      && input && !input.draft?.text && !input.attachments?.length && !input.pending && !input.uploading && !input.dictating
+      && !input.sending && !input.stopping && !input.receipts?.length && !input.error && !input.nextLocation
+      && !input.directoryOverride && !input.executionTarget && !input.localEnvironmentOverride
+      && !input.remoteEnvironmentOverride && !input.workspaceTarget && !input.directoryBusy && !input.directoryError
+      && voice.phase === 'off')
+  }
+  const findCreatedConversation = async (state, conversationId) => {
+    let after
+    const cursors = new Set()
+    while (true) {
+      const page = await productCall('main-conversations', { instanceId: state.binding.instanceId, ...(after ? { after } : {}) })
+      if (state.conversationScope && page.scope !== state.conversationScope) return null
+      const created = page.items?.find(item => item.conversationId === conversationId && item.mainId)
+      if (created) return created
+      if (!page.cursor || cursors.has(page.cursor)) return null
+      cursors.add(page.cursor)
+      after = page.cursor
+    }
+  }
+  const createConversationNow = async initial => {
+    const epoch = conversationEpoch
+    const navigation = navigationId
+    view.set(state => ({ ...state, conversationCreating: true }))
+    let state = initial
+    if (!state.conversationsLoaded || state.error || state.conversationId && (!state.mainInput || state.messagesLoading)) {
+      await refresh()
+      if (stopped || epoch !== conversationEpoch || navigation !== navigationId) return
+      state = view.getSnapshot()
+      if (state.error) throw new Error(state.error)
+      if (!state.conversationsLoaded || state.conversationId && (!state.mainInput || state.messagesLoading)) {
+        throw new Error(t('Refresh the conversation list and try again.'))
+      }
+    }
+    if (stopped || epoch !== conversationEpoch || !state.binding || state.connection?.connected) return
+    if (state.conversationId && state.binding.conversationId !== state.conversationId) {
+      throw new Error(t('Refresh the conversation list and try again.'))
+    }
+    if (!creationAttempt && reusableConversation(state)) {
+      selectConversation(state.conversationId)
+      return state.conversationId
+    }
+    const commandId = creationAttempt ??= crypto.randomUUID()
+    const conversationId = 'new:' + commandId
+    let created
+    try {
+      const response = await productCall('main-conversation-create', { instanceId: state.binding.instanceId, commandId })
+      const candidate = response?.conversation ?? response
+      if (candidate?.conversationId === conversationId && candidate.mainId) created = candidate
+      else throw new Error(t('Refresh the conversation list and try again.'))
+    } catch (error) {
+      if (stopped || epoch !== conversationEpoch || clearRevokedRead(error)) return
+      try { created = await findCreatedConversation(state, conversationId) } catch { created = null }
+      if (!created) throw error
+    }
+    const current = view.getSnapshot()
+    if (stopped || epoch !== conversationEpoch || current.binding?.instanceId !== state.binding.instanceId
+      || current.conversationScope !== state.conversationScope) return
+    creationAttempt = undefined
+    view.set(latest => ({ ...latest,
+      conversations: [created, ...latest.conversations.filter(item => item.mainId !== created.mainId)] }))
+    if (navigation === navigationId) await selectConversation(created.conversationId)
+    return created.conversationId
+  }
   const createConversation = async () => {
+    if (createConversationFlight) return createConversationFlight
     const state = view.getSnapshot()
     if (!state.binding || state.connection?.connected) return
-    const epoch = conversationEpoch
-    const created = await productCall('main-conversation-create', { instanceId: state.binding.instanceId })
-    if (stopped || view.getSnapshot().binding?.instanceId !== state.binding.instanceId
-      || view.getSnapshot().conversationScope !== state.conversationScope) return
-    view.set(current => ({ ...current, conversations: [created, ...current.conversations.filter(item => item.mainId !== created.mainId)] }))
-    if (epoch === conversationEpoch) selectConversation(created.conversationId)
+    const flight = createConversationNow(state)
+    let settled
+    settled = flight.finally(() => {
+      if (createConversationFlight === settled) createConversationFlight = undefined
+      if (!stopped) view.set(current => ({ ...current, conversationCreating: false }))
+    })
+    createConversationFlight = settled
+    return settled
   }
   const loadMoreConversations = async () => {
     try { await organizer.more() } catch (error) { reportError(error) }
@@ -2763,6 +2942,7 @@ export function applyProduct(ctx) {
     openMain() {
       if (view.getSnapshot().surface === 'classic') { void setSurface('product'); return }
       leaveSettingsFor(() => {
+        selectNativeView('chat')
         navigate({ ...noObservationState(), route: 'main' })
         void refresh()
       })
@@ -2883,22 +3063,42 @@ export function applyProduct(ctx) {
     useShell() {
       useModelSlots()
       const state = useView()
+      const native = useSyncExternalStore(nativeViews.subscribe, nativeViews.getSnapshot)
+      const item = state.conversations.find(row => row.conversationId === state.conversationId)
+      const access = conversationAccess(state)
+      const writable = canFork(state)
+      const conversation = access && item && state.binding.conversationId === item.conversationId && state.binding.mainId === item.mainId
+        ? { key: [access.instanceId, access.scope, item.mainId, state.binding.mainSessionId, state.connectionGeneration, writable],
+          item, access, title: conversationTitle(item), onRename: writable ? renameConversation : null, onFork: writable ? forkConversation : null }
+        : null
+      const views = conversation && !usesProductHistory(state) && native && native.sessionId === state.binding.mainSessionId ? {
+        entries: native.entries,
+        onOpen(id) {
+          selectNativeView(id)
+          if (state.route !== 'main') navigate({ ...noObservationState(), route: 'main' })
+        },
+        onPinnedChange(id, pinned) {
+          native.setPinned(id, pinned)
+          if (!native.selectView) nativeViews.set({ ...native, entries: native.entries.map(tab => tab.id === id ? { ...tab, pinned } : tab) })
+        },
+      } : null
       useMainInput(state.mainInput ?? idleMainInput)
       const lastReply = state.messages.findLast(message => message.role === 'main')
       const question = state.works.find(work => work.control?.attention?.status === 'waiting')
       const roleActive = Boolean(state.roleTarget)
         || state.route === 'observe' && Boolean(roleCardIdForObservation(state.selectedObservation))
-      return { inSettings: state.settingsOpen, runtimeHealth: state.route === 'health', healthLabel: healthIndicator(state.runtime, state.health),
+      return { conversation, views, inSettings: state.settingsOpen, runtimeHealth: state.route === 'health', healthLabel: healthIndicator(state.runtime, state.health),
         roleNavigation: state.roleNavigation, mainGeneration: state.binding?.generation,
         collaboration: state.route === 'collaboration', work: state.route === 'work', canCreateConversation: Boolean(state.binding && !state.connection?.connected),
         observing: state.route === 'observe' || state.route === 'router',
         activity: state.route === 'observe' && !roleActive, roleActive,
         markState: mainMarkState(state),
-        preview: lastReply?.text, unread: lastReply?.id === state.readReplyId ? undefined : lastReply?.id, pending: question?.control?.attention?.id,
+        preview: lastReply?.text, unread: lastReply?.id === state.readReplyId ? undefined : lastReply?.id,
+        conversationUnread: state.conversations.some(item => item.placement?.unread), pending: question?.control?.attention?.id,
         notificationScope: state.binding?.instanceId,
         notificationIdentity: state.binding && JSON.stringify([state.connectionGeneration, runtimeConnectionKey(state.connection),
           state.connection?.capabilities, state.binding.instanceId, state.conversationScope]),
-        notificationPosition: JSON.stringify([state.journalPosition, state.workRefresh]),
+        notificationPosition: JSON.stringify([state.journalPosition, state.workRefresh]), conversationCreating: state.conversationCreating,
         connectLabel: clientBridge() ? (state.connection?.connected ? t('Connection') : t('Connect to Host')) : null,
         settingsAvailable: Boolean(state.binding), signIn: !state.connection?.connected && canSignIn() ? openSignIn : undefined,
         classicAvailable: classicAvailable(state),
@@ -2938,8 +3138,12 @@ export function applyProduct(ctx) {
   if (!nativeSession) conversationSteps.push(() => register('main.conversation', ProductSurface))
   else {
     conversationSteps.push(() => installMainCells(ctx), () => register('conversation.header.leading', NativeHeader))
-    conversationSteps.push(() => register('conversation.session.header.lineage', MainTitle, {
-      select: owner => !owner.openTitle && owner.lineageSessionId === view.getSnapshot().binding?.mainSessionId ? true : null,
+    // Share the public header's session store and injected view roster, including its visibility and pin policy.
+    conversationSteps.push(() => ctx.slots.inject('conversation.session.header.actions', () => {
+      const header = ctx.slots.entriesOfSlot?.('conversation.session.header')[0]
+      if (!header?.store || !header.inject) return
+      return ctx.slots.register({ name: 'conversation.session.header.actions', id: 'superagent-views',
+        store: header.store, inject: header.inject }, SessionViews)
     }))
     // The native Session directory can differ from the execution target of the next message.
     conversationSteps.push(() => register('conversation.session.panel.environment.row', () => null, { id: 'project', order: 0 }))
@@ -3063,7 +3267,7 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-connect-body button{min-height:36px}
 .bt-main-client-form{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;padding:10px 12px;font-size:var(--bt-font-small)}
 .bt-main-client-form label{align-self:center;color:var(--bt-ink-2)}
-.bt-main-client-form input{max-width:190px}.bt-main-client-form select{max-width:170px}
+.bt-main-client-form input{max-width:190px}.bt-main-client-form .bt-choice{width:170px}
 .bt-main-client-issued{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;border-top:1px solid var(--bt-line);font-size:var(--bt-font-small)}
 .bt-main-client-issued p{width:100%;margin:0}.bt-main-client-issued input{max-width:300px;min-width:0;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-card);color:var(--bt-ink);padding:8px}
 .bt-main-client-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-top:1px solid var(--bt-line);font-size:var(--bt-font-small)}
@@ -3072,6 +3276,28 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-settings{margin-left:2px}
 .bt-main-history{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px}
 .bt-main-messages{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.bt-main-blank{pointer-events:none;display:flex;max-height:188px;justify-content:center;min-height:188px;margin:8px 0 20px;opacity:1;translate:0 0;transition:opacity var(--bt-duration-enter) var(--bt-ease-out),translate var(--bt-duration-enter) var(--bt-ease-out),max-height var(--bt-duration-enter) var(--bt-ease-out),min-height var(--bt-duration-enter) var(--bt-ease-out),margin var(--bt-duration-enter) var(--bt-ease-out);overflow:hidden}
+.bt-main-blank[data-visible=false]{min-height:0;max-height:0;margin-block:0;opacity:0;translate:0 12px;pointer-events:none}
+.bt-main-blank-scene{position:relative;width:min(100%,360px);height:188px;isolation:isolate}
+.bt-main-blank-glow{position:absolute;left:50%;top:48px;width:136px;height:88px;translate:-50% 0;border-radius:50%;background:var(--bt-accent-soft);opacity:.72;filter:blur(20px)}
+.bt-main-blank-mark{position:absolute;left:50%;top:24px;translate:-50% 0;z-index:2;filter:drop-shadow(0 8px 12px color-mix(in srgb,var(--bt-accent) 14%,transparent))}
+.bt-main-blank-waves{position:absolute;inset:56px 0 auto;width:100%;height:120px;overflow:visible;z-index:1;fill:none;stroke:var(--bt-accent);stroke-linecap:round;stroke-width:2}
+.bt-main-blank-wave-back{opacity:.28;stroke-width:1.5}.bt-main-blank-wave-front{opacity:.62}
+.bt-main-blank-bubble{position:absolute;z-index:3;width:8px;height:8px;border:1.5px solid var(--bt-accent);border-radius:50%;opacity:.64}
+.bt-main-blank-bubble-a{left:calc(50% - 100px);top:54px;width:7px;height:7px}.bt-main-blank-bubble-b{left:calc(50% + 82px);top:76px;width:11px;height:11px}.bt-main-blank-bubble-c{left:calc(50% + 108px);top:44px;width:5px;height:5px}
+.bt-main-blank[data-variant="1"] .bt-main-blank-mark{top:30px;rotate:-3deg}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-a{left:calc(50% - 116px);top:72px}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-c{opacity:0}
+.bt-main-blank[data-variant="2"] .bt-main-blank-mark{top:20px;rotate:3deg}.bt-main-blank[data-variant="2"] .bt-main-blank-bubble-b{left:calc(50% + 98px);top:52px}.bt-main-blank[data-variant="2"] .bt-main-blank-wave-front{translate:12px 0}
+@keyframes bt-main-blank-float{0%,100%{translate:-50% 0}50%{translate:calc(-50% + var(--bt-whale-drift)) -7px}}@keyframes bt-main-blank-wave{0%,100%{translate:0 0}50%{translate:-8px 2px}}@keyframes bt-main-blank-bubble{0%,100%{translate:0 0;opacity:.35}50%{translate:4px -10px;opacity:.82}}
+@media(prefers-reduced-motion:no-preference){
+  .bt-main-blank[data-visible=true] .bt-main-blank-mark{animation:bt-main-blank-float 4.8s ease-in-out infinite}
+  .bt-main-blank[data-visible=true] .bt-main-blank-wave{animation:bt-main-blank-wave 5.6s ease-in-out infinite}
+  .bt-main-blank[data-visible=true] .bt-main-blank-bubble{animation:bt-main-blank-bubble 3.8s ease-in-out infinite}
+  .bt-main-blank[data-variant="1"] .bt-main-blank-wave{animation-delay:-1.8s}
+  .bt-main-blank[data-variant="2"] .bt-main-blank-bubble{animation-delay:-1.1s}
+}
+.bt-main-blank[data-paused] :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){.bt-main-blank{transition:none}.bt-main-blank[data-visible=false]{translate:none}.bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}}
+body[data-bt-motion=quiet] .bt-main-blank{transition:none}body[data-bt-motion=quiet] .bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}
 .bt-main-composer{box-sizing:border-box;min-width:0;width:min(880px,100% - 32px);margin:16px auto 20px;padding:12px;border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-popover);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-main-composer textarea{display:block;width:100%;resize:vertical;min-height:80px;max-height:200px;padding:4px;border:0;background:transparent;color:var(--bt-ink);font:inherit;font-size:14px;line-height:22px;box-sizing:border-box}
 .bt-main-composer:focus-within{outline:2px solid var(--bt-focus);outline-offset:1px}.bt-main-composer textarea:focus-visible{outline:none}

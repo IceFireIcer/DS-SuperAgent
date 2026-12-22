@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { createProductHost } from 'ds-superagent'
-import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfilePatches, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from '../src/profile.mjs'
+import { INSTALL_ANCHOR, SUPERAGENT_PROFILE, appProfileLaunch, assertLocalBackupProfile, desktopEntryUrl, loadAppProfile } from '../src/profile.mjs'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, realpath, rmdir } from 'node:fs/promises'
@@ -48,12 +48,14 @@ writeFileSync(routePatch, [
 let application
 async function boot() {
   const profile = loadAppProfile()
-  const patchFiles = [...appProfilePatches(profile, { desktop: checkClassic }), routePatch]
+  const { environment, patchFiles } = appProfileLaunch(profile, {
+    desktop: checkClassic, environment: loadLayeredEnv('dsh', workspace),
+  })
   return runProfile({
-    environment: loadLayeredEnv('dsh', workspace),
+    environment,
     profile: SUPERAGENT_PROFILE,
     resolvedProfile: { profile, installAnchor: INSTALL_ANCHOR },
-    patchFiles,
+    patchFiles: [...patchFiles, routePatch],
     args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
   })
 }
@@ -86,7 +88,10 @@ try {
         text: request.messages.filter(message => message.role === 'user').at(-1)?.content?.filter(block => block.type === 'text').map(block => block.text).join(''),
         tools: request.tools?.map(tool => tool.name) })
       if (request.model === 'main') {
-        for (const message of request.messages.slice(request.messages.findLastIndex(item => item.role === 'assistant') + 1)) {
+        const turn = request.messages.slice(request.messages.findLastIndex(item => item.role === 'assistant') + 1)
+        const hasPrompt = prompt => turn.some(message => message.role === 'user'
+          && message.content?.some(block => block.type === 'text' && block.text.includes(prompt)))
+        for (const message of turn) {
           if (message.role !== 'user') continue
           for (const block of message.content ?? []) {
             if (block.type === 'text' && [existingMainText, createdMainText].includes(block.text)) classicInputs.push(block.text)
@@ -106,7 +111,7 @@ try {
           yield* textResponse('Main completed without resubmission.')
           return
         }
-        if (text === 'Hello from the browser check.') {
+        if (hasPrompt('Hello from the browser check.')) {
           const reasoning = 'Consider the browser fixture.'
           yield { type: 'block-start', index: 0, blockType: 'reasoning' }
           yield { type: 'reasoning-delta', index: 0, text: reasoning }
@@ -116,7 +121,7 @@ try {
           }
           return
         }
-        if (text === 'Wait for the browser to stop this reply.') await sleep(20000, undefined, { signal: request.signal })
+        if (hasPrompt('Wait for the browser to stop this reply.')) await sleep(20000, undefined, { signal: request.signal })
         if (text === 'Fail this browser fixture turn.') throw new Error('Browser fixture model failure.')
         if (text === 'Keep the draft across model setup.') {
           yield* textResponse('Main received the draft after model setup.')
@@ -294,12 +299,22 @@ try {
     instanceId: binding.instanceId, observationId: workerObservation.id, detailId: 'guessed-detail', write: true,
   }), { code: 'INVALID_INPUT' })
   if (ctx.get('botExecutionAdapter') !== undefined) throw new Error('The old execution adapter must not mount in the product profile.')
+  async function rollAndResume(main, commandId) {
+    const input = { instanceId: binding.instanceId, conversationId: main.conversationId, commandId, text: 'Fill the profile context.' }
+    const rolled = await ctx.superagentProduct.dispatch('send', input)
+    assert.equal(rolled.status, 'interrupted')
+    assert.equal(rolled.mainId, main.mainId)
+    assert.equal(rolled.routerSessionId, main.routerSessionId)
+    assert.notEqual(rolled.mainSessionId, main.mainSessionId)
+    // A new input leaves the interrupted command unresolved and blocks backup restoration.
+    const resumed = await ctx.superagentProduct.dispatch('send', input)
+    assert.equal(resumed.status, 'completed')
+    assert.equal(resumed.messageId, rolled.messageId)
+    assert.equal(resumed.mainSessionId, rolled.mainSessionId)
+    return resumed
+  }
   const rolledAddress = { instanceId: binding.instanceId, conversationId: productMain.conversationId }
-  const rolled = await ctx.superagentProduct.dispatch('send', { ...rolledAddress, commandId: 'profile-roll', text: 'Fill the profile context.' })
-  assert.equal(rolled.status, 'interrupted')
-  assert.equal(rolled.mainId, productMain.mainId)
-  assert.equal(rolled.routerSessionId, productMain.routerSessionId)
-  assert.notEqual(rolled.mainSessionId, productMain.mainSessionId)
+  const rolled = await rollAndResume(productMain, 'profile-roll')
   await ctx.superagentProduct.dispatch('send', { ...rolledAddress, commandId: 'profile-after-roll', text: 'Continue the profile conversation.' })
   const sessionCall = (method, args) => ctx.typertGateway.invoke({ namespace: 'session', method, args, peer: ctx.connection.browserPeer })
   const catalog = await sessionCall('list', { _request: {} })
@@ -484,12 +499,7 @@ try {
       const selected = await requestClassic('classic-open', proof, desktop, createdMain.conversationId)
       assert.deepEqual(selected.value, { sessionId: createdSessionId, workspaceId })
       assert.equal((await requestClassic('classic-renew')).value.sessionId, createdSessionId)
-      const next = await ctx.superagentProduct.dispatch('send', { instanceId, conversationId: createdMain.conversationId,
-        commandId: 'classic-roll', text: 'Fill the profile context.' })
-      assert.equal(next.status, 'interrupted')
-      assert.notEqual(next.mainSessionId, createdSessionId)
-      assert.equal(next.mainId, createdMain.mainId)
-      assert.equal(next.routerSessionId, createdMain.routerSessionId)
+      const next = await rollAndResume(createdMain, 'classic-roll')
       assert.equal((await requestClassic('classic-renew')).value.sessionId, next.mainSessionId)
       const afterRollover = [...mainSessionsBeforeClassic, next.mainSessionId].sort()
       assert.deepEqual((await list(desktop.peer)).sort(), afterRollover)
