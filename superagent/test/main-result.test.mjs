@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { Engine, GitHubSource, LocalEnvironment, NativeSessions } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { integrationBudget } from './integration-budget.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function until(check) {
@@ -179,7 +180,7 @@ test('Main history follows one three-item delegation through routing, reports, p
   await assert.rejects(resumed.readMainEvidence({ ...address, ...evidence }), { code: 'WORK_NOT_ACCEPTED' })
 })
 
-test('named Main history links only trusted work updates, even when ordinary turns have identical text', { timeout: 30000 }, async t => {
+test('named Main history links only trusted work updates, even when ordinary turns have identical text', { timeout: integrationBudget(30_000) }, async t => {
   const { engine, storage } = await resultHost(t)
   const { binding } = await engine.createMainConversation(home)
   const address = { ...home, conversationId: binding.conversationId }
