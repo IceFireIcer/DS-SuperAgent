@@ -386,11 +386,39 @@ test('apply three different presets and restore only Router against the latest s
     await change('Apply to', 'router')
     await click('Review Router from v3')
     await click('Restore role')
-    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.roles.router)), original.router)
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.roles.router)), { ...original.router, modelSource: 'custom' })
     assert.equal(snapshot.roles.main.model.model, 'one')
     assert.equal(snapshot.roles.worker.model.model, 'mock-model')
     assert.deepEqual(writes, ['preset-apply', 'preset-apply', 'preset-apply', 'settings-save'])
     assert.deepEqual(applied.map(item => item.revision), [3, 4, 5, 6])
+  })
+})
+
+test('restoring a follower uses current Main and accepts the Host dropping an obsolete thinking level', async () => {
+  const snapshot = settings(4)
+  const previous = { ...snapshot.roles.worker, modelSource: 'main', model: { ...snapshot.roles.main.model, effort: 'low' } }
+  snapshot.history = [{ revision: 2, roles: { ...snapshot.roles, worker: previous } }]
+  snapshot.roles.main = profile('Main', 'one')
+  let submitted
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'preset-applications') return { items: [{ revision: 3, targetRole: 'worker', presetId: 'agent', presetRevision: 1 }] }
+    if (endpoint !== 'settings-save') return { items: [] }
+    submitted = payload
+    const worker = { ...payload.roles.worker, model: { provider: 'mock', model: 'one' } }
+    return { revision: 5, roles: { ...payload.roles, worker } }
+  }
+  await withPresets(call, snapshot, async ({ click, doc, applied }) => {
+    await click('Preset activity')
+    await click('Review Worker from v2')
+    const review = doc.querySelector('.bt-role-review')
+    assert.match(review.textContent, /Follow Main/u)
+    assert.match(review.textContent, /mock\/one/u)
+    await click('Restore role')
+    assert.equal(submitted.expectedRevision, 4)
+    assert.equal(submitted.roles.worker.modelSource, 'main')
+    assert.equal(submitted.roles.worker.model.model, 'one')
+    assert.deepEqual(applied.map(item => item.revision), [5])
+    assert.equal(doc.querySelector('table'), null)
   })
 })
 

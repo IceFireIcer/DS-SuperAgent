@@ -100,12 +100,12 @@ function SourceRule({ item, instanceId, call, readOnly, onViewWork }) {
   const field = (key, label, max) => h(FieldRow, { label: t(label), control: h('input', { className: 'bt-bs-input',
     disabled: locked, type: 'number', min: 1, max, step: 1, value: draft[key],
     onChange: event => update({ [key]: event.target.value === '' ? '' : event.target.valueAsNumber }) }) })
-  return h(SectionCard, { title: `${t(sourceNames[kind])} · ${t('Event classification')}`, description: `${sourceInstanceId} · ${t('Saved rules apply to new matching events.')}` },
+  return h(SectionCard, { title: [t(sourceNames[kind]), sourceInstanceId].join(' · ') },
     h(FieldRow, { label: t('Mode'), hint: t(hints[mode]), control: h(Segmented, { label: t('Mode'), value: mode },
       Object.entries(modes).map(([id, label]) => h('button', { key: id, type: 'button', disabled: locked,
         'aria-pressed': mode === id, onClick: () => update({ mode: id }) }, t(label)))) }),
     h(FieldRow, { label: t('Eligible events'), hint: draft.ruleIds.length ? draft.ruleIds.join(', ') : t(scopes[kind]),
-      control: h(StatusChip, { tone: dirty ? 'warn' : 'neutral' }, dirty ? t('Unsaved changes') : `${t('Configuration version')} ${revision}`) }),
+      control: dirty && h(StatusChip, { tone: 'warn' }, t('Unsaved changes')) }),
     kind === 'github' && !draft.allowedBots && mode !== 'off' ? h(InlineNotice, { tone: 'warn' }, t('No bots or CI accounts are authorized for this repository.')) : null,
     h(FieldRow, { label: t('Classification instructions'), layout: 'stack', control: h('textarea', {
       className: 'bt-bs-input', rows: 3, disabled: locked, required: true, value: classificationPrompt,
@@ -114,8 +114,10 @@ function SourceRule({ item, instanceId, call, readOnly, onViewWork }) {
     !valid ? h(InlineNotice, { tone: 'danger' }, t('Use instructions of 1–4096 bytes, 1–20 events and 1–8192 tokens.')) : null,
     error ? h(InlineNotice, { tone: 'danger', action: h('button', { type: 'button', className: 'bt-soft', disabled: busy, onClick: reload }, t('Reload')) }, error,
       dirty ? ` ${t('Reload replaces this draft only.')}` : null) : null,
-    !readOnly && h('div', { className: 'bt-ps-actions bt-settings-save' }, h('button', { type: 'button', className: 'bt-soft', disabled: !valid || !dirty || locked,
-      onClick: () => void save() }, t('Save classification settings'))),
+    !readOnly && h('div', { className: 'bt-ps-actions bt-settings-save' },
+      dirty && h('span', { className: 'bt-set-hint' }, t('Saved rules apply to new matching events.')),
+      h('button', { type: 'button', className: 'bt-soft', disabled: !valid || !dirty || locked,
+        onClick: () => void save() }, t('Save classification settings'))),
     h(ClassificationHistory, { instanceId, sourceInstanceId, call, onViewWork }))
 }
 

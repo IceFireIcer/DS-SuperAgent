@@ -18,7 +18,6 @@ const copy = {
   'Router handoff': ['Router 交接', 'Router 交接'],
   'Host rule · peak usage reaches {limit} or the output limit is reached.': ['Host 规则 · 峰值用量达到 {limit} 或达到输出上限。', 'Host 規則 · 峰值用量達到 {limit} 或達到輸出上限。'],
   'Effective thresholds and handoff rules': ['生效阈值与交接规则', '生效門檻與交接規則'],
-  'These Host rules are read-only. Forecasts guide the next request. Recorded actions come from the turn history.': ['Host 规则以只读方式展示。预测用于规划下次请求，已记录的处理来自回合历史。', 'Host 規則以唯讀方式顯示。預測用於規劃下次請求，已記錄的處理來自回合歷史。'],
   'No private owner recorded': ['未记录私有归属', '尚無私人歸屬紀錄'],
   'Current readers': ['当前读取范围', '目前讀取範圍'],
   'The saved memory changed. Compare the latest text above with your correction before saving again.': ['已保存的记忆发生变化。请先核对上方最新正文与本次修正，再次保存。', '已儲存的記憶發生變更。請先核對上方最新內文與本次修正，再次儲存。'],

@@ -45,6 +45,10 @@ test('feedback keeps notes local and only copies the selected diagnostic fields'
     assert.deepEqual(calls, [['product-status', 'bound-instance']])
     assert.deepEqual(copied, [])
     const summary = main.querySelector('textarea[readonly]').value
+    const details = main.querySelector('textarea[readonly]').closest('details')
+    assert.equal(details.open, false)
+    assert.match(details.textContent, /Installed version1\.2\.3/u, 'versions belong to the diagnostic preview')
+    assert.equal(findButton('Copy').closest('details'), null)
     assert.match(summary, /HOST_FAILED/u)
     assert.doesNotMatch(summary, /hidden|private|NOT A STATUS CODE/u)
     const issue = main.querySelector('a[href*="github.com"]')

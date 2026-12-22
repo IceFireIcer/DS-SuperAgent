@@ -187,9 +187,9 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
       control: h(StatusChip, null, t(item.repositoryAccess === 'private' ? 'Private repository access' : 'Public repository access')) }) : null,
     item.sourceConfigured && !readOnly ? h(SourceConnectionControl, { provider, instanceId, call, run, locked, recheck,
       expectedRevision: item.revision }) : null,
-    !readOnly && item.redirectUri ? h(FieldRow, { label: t('OAuth callback URL'), hint: t('Register this URL with your OAuth app.'),
+    editing && canStore && !readOnly && item.redirectUri ? h(FieldRow, { label: t('OAuth callback URL'), hint: t('Register this URL with your OAuth app.'),
       control: h('code', null, item.redirectUri) }) : null,
-    !readOnly ? h(FieldRow, { label: t('OAuth app'), hint: item.clientId || t('Set up a provider OAuth app to authorize this connection.'),
+    !readOnly ? h(FieldRow, { label: t('OAuth app'), hint: !editing && item.clientId,
       control: h('div', { className: 'bt-ps-actions' },
         h(Action, { label: editing ? 'Close' : 'Configure OAuth', disabled: disabled || !canStore,
           action: () => setEditor(editing ? null : provider) }),
@@ -201,12 +201,11 @@ function OAuthApp({ provider, item, canStore, canImport, readOnly, locked, login
         t('Open provider authorization')) : null,
       h(Action, { key: 'cancel', label: 'Cancel', action: cancel, disabled: locked }),
     ] }, t('Complete authorization in the browser on this Host.')) : null,
-    !readOnly ? h(FieldRow, { label: t('Import a credential'), hint: t(canImport && credentialImportBridge
-      ? 'Choose a token from a credential export.' : 'Import is available in the desktop app.'),
+    !readOnly ? h(FieldRow, { label: t('Import a credential'), hint: !canImport || !credentialImportBridge
+      ? t('Import is available in the desktop app.') : undefined,
     control: h(Action, { label: 'Choose export', action: pick, disabled: disabled || editing || !!batch || !canImport || !credentialImportBridge }) }) : null,
     !readOnly && canImport && batch ? h(FieldRow, { label: t('Exported token'), control: h('div', { className: 'bt-ps-actions' },
-      h('label', null, h('span', { className: 'bt-ps-description' }, t('Exported token')),
-        selectControl(selected, setSelected, batch.entries.map(entry => [entry.id, entry.label]), disabled, t('Exported token'))),
+      selectControl(selected, setSelected, batch.entries.map(entry => [entry.id, entry.label]), disabled, t('Exported token')),
       h(Action, { label: 'Verify and import', action: importSelected, disabled }),
       h(Action, { label: 'Cancel', action: closeImport, disabled })) }) : null)
 }

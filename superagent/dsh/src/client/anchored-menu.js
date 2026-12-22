@@ -3,7 +3,7 @@ import { reducedMotion, SPRING_SHAPE, spring, useLinger, useViewport, viewBottom
 
 const MENU_EXIT_MS = 120
 
-export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 240, align = 'end', point = null } = {}) {
+export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 240, align = 'end', preferAbove = false, point = null } = {}) {
   const [trigger, setTrigger] = useState(null)
   const isOpen = Boolean(trigger)
   const [place, setPlace] = useState(null)
@@ -26,7 +26,8 @@ export function useAnchoredMenu({ compact = false, dismiss = false, minWidth = 2
     const below = viewBottom() - rect.bottom - 4
     const above = rect.top - (viewport?.offsetTop ?? 0) - 4
     const horizontalOrigin = align === 'start' ? 'left' : 'right'
-    setPlace(below >= 260 || below >= above
+    const openBelow = preferAbove ? above < 260 && below > above : below >= 260 || below >= above
+    setPlace(openBelow
       ? { left, width, top: rect.bottom + 4, maxHeight: Math.max(0, below - 8), '--bt-origin': `top ${horizontalOrigin}` }
       : { left, width, bottom: window.innerHeight - rect.top + 4, maxHeight: Math.max(0, above - 8), '--bt-origin': `bottom ${horizontalOrigin}` })
   }

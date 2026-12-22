@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
-import { mainModelTrigger, openChoiceMenu } from './packed-settings.mjs'
+import { openRoleInstructions } from './packed-settings.mjs'
 
 const pixelRoundingTolerance = 2
 
@@ -44,20 +44,16 @@ export async function checkPackedModelSetup(port) {
     await choose.waitFor({ timeout: integrationBudget(10_000) })
     await choose.press('Enter')
     const settings = page.locator('.bt-superagent-settings')
-    const model = mainModelTrigger(page)
-    await model.waitFor({ timeout: integrationBudget(5000) })
-    assert.ok(await model.evaluate(element => element === document.activeElement))
-    const menu = await openChoiceMenu(model)
+    const menu = page.getByRole('menu').and(page.locator('.bt-choice-menu'))
+    await menu.waitFor()
     const available = menu.locator('[role="menuitemradio"]:enabled[data-value]:not([data-value=""],[data-value$="/unconfigured"])')
     assert.ok(await available.count(), 'the isolated profile exposes at least one authorized Main model')
     await available.first().click()
     await menu.waitFor({ state: 'hidden' })
-    await page.getByRole('button', { name: /^(Save configuration|保存配置)$/u }).press('Enter')
     const hidden = { state: 'hidden', timeout: integrationBudget(10_000) }
-    await Promise.race([modelDock.waitFor(hidden), settings.waitFor(hidden)])
+    await modelDock.waitFor(hidden)
     console.log(`check-packed: model setup state ${JSON.stringify({ settingsVisible: await settings.isVisible(),
       dockVisible: await modelDock.isVisible(), productReceipts })}`)
-    await modelDock.waitFor(hidden)
     await settings.waitFor({ state: 'hidden', timeout: integrationBudget(5000) })
     assert.equal(await composer.inputValue(), fixtureDraft)
     assert.ok(await composer.evaluate(element => element === document.activeElement))
@@ -201,7 +197,7 @@ export async function checkPackedP0(port, windowState, output) {
     await launcher.press('Enter')
     await dialog.waitFor(interaction)
     await dialog.locator('button[data-group="roles"]').press('Enter', interaction)
-    const instructions = dialog.getByRole('textbox', { name: /^(Main instructions|Main 指令)$/u })
+    const instructions = await openRoleInstructions(dialog, 'main')
     await instructions.fill('Keep this isolated draft.')
     await searchStatus('backup')
     const confirmation = page.getByRole('alertdialog')

@@ -228,10 +228,9 @@ test('overview distinguishes saved, unset and unavailable folders and keeps save
   }
   await keyDown(document.activeElement, 'Escape')
   await clickNav('Roles')
-  const details = document.querySelector('.bt-set-effective details')
-  assert.equal(details.open, false)
-  assert.equal(details.querySelector('dd').textContent, roles[0].model)
-  assert.match(document.querySelector('.bt-set-effective').textContent, /next turn.*provider default/u)
+  const editor = document.querySelector('[data-part=roles]')
+  assert.match(editor.textContent, /Section roles/u)
+  assert.doesNotMatch(editor.textContent, /Saved role models|Saved models and instructions|fixture\/saved-model/u)
 }))
 
 test('deep links select their group and part', async () => withShell(async ({ document, render }) => {

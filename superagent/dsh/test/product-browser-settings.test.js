@@ -339,6 +339,7 @@ test('browser plugin configuration is explicit and retains the selected mode aft
       assert.equal(document.activeElement.textContent, 'Edit')
       assert.equal(calls.filter(entry => entry.endpoint === 'browser-plugin-save').at(-1).payload.expectedRevision, 2)
       assert.match(document.body.textContent, /Step script/u)
+      assert.doesNotMatch(document.body.textContent, /Browser plugin saved/u)
     } finally { await React.act(async () => root.unmount()) }
   } finally {
     dom.window.close()

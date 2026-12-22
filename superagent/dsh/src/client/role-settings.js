@@ -1,12 +1,18 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { instructionProblem } from '../../../src/instruction-history.ts'
+import { resolveRoleModels } from '../../../src/role-models.ts'
+import { MAIN_LOOK } from './characters.js'
 import { dateLocale, t } from './i18n.js'
+import { BotMark } from './mark.js'
+import { MenuSelect } from './menu-select.js'
 import { roleModelReady } from './model-readiness.js'
-import { Card } from './product-card.js'
+import { Card, Row } from './product-card.js'
+import { RoleInstructions } from './role-instructions.js'
 import { ROLE_IDS, roleName } from './roles.js'
 
 const modelLabel = model => model?.provider && model.model ? `${model.provider}/${model.model}` : t('Not recorded')
 const effortLabel = model => model?.effort || t('Provider default')
+const sourceLabel = profile => t(profile?.modelSource === 'main' ? 'Follow Main' : 'Independent')
 const skillLabel = profile => profile?.skills?.join(', ') || t('No reserved skills')
 const configLabel = revision => `${t('Configuration')} v${revision}`
 const timeLabel = time => new Date(time).toLocaleString(dateLocale())
@@ -24,12 +30,6 @@ function instructionSource(profile) {
   if (!profile.instructions.trim()) return t('Built-in instructions')
   return h('details', null, h('summary', null, t('Built-in and custom instructions')),
     h('div', { className: 'bt-role-text' }, profile.instructions))
-}
-
-function Profile({ profile }) {
-  if (!profile) return t('Not configured')
-  return h('div', { className: 'bt-role-values' }, h('span', null, profile.name), h('strong', null, modelLabel(profile.model)),
-    h('span', null, effortLabel(profile.model)), instructionSource(profile), h('span', null, skillLabel(profile)))
 }
 
 export function RoleConfiguration({ snapshot, use }) {
@@ -117,46 +117,98 @@ function roleSource(snapshot, role, facts) {
     const current = versions.get(revision)
     const previous = versions.get(revision - 1)
     if (!current || !previous) return t('Saved source unavailable')
-    if (!sameProfile(current, previous)) {
+    // Changing Main also updates a follower's effective route in the history.
+    const prior = previous.modelSource === 'main'
+      ? { ...previous, model: { ...current.model, effort: previous.model.effort } } : previous
+    if (!sameProfile(current, prior)) {
       return facts?.applicationsComplete ? configLabel(revision) : t('Saved source unavailable')
     }
   }
   return t('Instance defaults')
 }
 
-export function RoleComparison({ binding, call, snapshot, draft, conflict, readOnly }) {
-  const facts = useRoleFacts(binding?.instanceId, call, snapshot.revision, readOnly)
-  return h(RoleComparisonTable, { snapshot, draft, conflict, facts })
+function runningSessions(snapshot, role) {
+  if (!Array.isArray(snapshot.runningUseIds)) return t('Activity unavailable')
+  const uses = snapshot.uses?.filter(use => use.role === role && snapshot.runningUseIds.includes(use.id))
+  return uses?.length ? uses.map(use => h(RoleConfiguration, { key: use.id, snapshot, use })) : t('No running session observed')
 }
 
-export function RoleComparisonTable({ snapshot, draft, conflict, facts }) {
-  const row = (title, value) => h('tr', null, h('th', { scope: 'row' }, title),
-    ROLE_IDS.map(role => h('td', { key: role, 'data-role': role }, value(role))))
-  const running = role => {
-    if (!Array.isArray(snapshot.runningUseIds)) return t('Activity unavailable')
-    const uses = snapshot.uses?.filter(use => use.role === role && snapshot.runningUseIds.includes(use.id))
-    return uses?.length ? uses.map(use => h(RoleConfiguration, { key: use.id, snapshot, use })) : t('No running session observed')
-  }
-  const changed = draft && ROLE_IDS.some(role => !sameProfile(snapshot.roles[role], draft[role]))
-  return h(Card, { title: t('Compare roles'), description: t('New turns use the saved configuration. Running sessions show their latest recorded use.') },
-    h('table', { className: 'bt-role-table', 'aria-label': t('Compare roles') },
-      h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('Role')),
-        ROLE_IDS.map(role => h('th', { key: role, scope: 'col' }, roleName(role))))),
-      h('tbody', null,
-        row(t('Saved source'), role => roleSource(snapshot, role, facts)),
-        row(t('Next turn · v{revision}', { revision: snapshot.revision }), role => h(Profile, { profile: snapshot.roles[role] })),
-        snapshot.runningUseIds?.length === 0 ? null : row(t('Running sessions'), running),
-        row(t('Skills and tools'), role => h(Capabilities, { role, skills: snapshot.roles[role]?.skills, facts })),
-        changed ? row(t('Current draft'), role => sameProfile(snapshot.roles[role], draft[role]) ? t('As saved') : h(Profile, { profile: draft[role] })) : null,
-        conflict?.roles ? row(t('Latest configuration v{revision}', { revision: conflict.revision }),
-          role => h(Profile, { profile: conflict.roles[role] })) : null)),
-    h('div', { className: 'bt-role-footnote bt-set-hint' },
-      t('Worker access also depends on the work item and environment.'),
-      facts?.retry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: facts.retry }, t('Refresh capabilities')) : null))
+function RoleEditor({ role, snapshot, profile, mainModel, facts, modelOptions, efforts, saving, mainModelField,
+  updateModel, updateEffort, updateRole, problem }) {
+  const id = useId()
+  const card = useRef(null)
+  const label = roleName(role)
+  const saved = snapshot.roles[role]
+  const main = role === 'main'
+  const follows = !main && profile.modelSource === 'main'
+  const ref = modelLabel(profile.model)
+  const current = modelOptions.find(option => option.value === ref && !option.disabled)
+  const options = main ? [] : [{ value: 'main', label: t('Follow Main'), detail: modelLabel(mainModel) }]
+  if (!current && !follows) options.push({ value: ref, label: t('Unavailable'), detail: ref, disabled: true })
+  const levels = efforts[ref]?.efforts ?? []
+  const appearance = profile.appearance
+  const bot = { id: role, avatar: appearance, color: appearance?.color ?? (role === 'router' ? 'cyan' : undefined) }
+  const invalidModel = problem?.field === 'model'
+  const invalidEffort = problem?.field === 'effort'
+  useEffect(() => {
+    if (!problem || saving) return
+    const field = card.current?.querySelector('[aria-invalid=true]')
+    const section = field?.closest('details')
+    if (section) section.open = true
+    field?.focus()
+  }, [problem, saving])
+  return h('div', { ref: card, className: 'bt-role-editor', 'data-role': role, role: 'group', 'aria-label': label },
+    h(Card, { title: h('span', { className: 'bt-role-editor-title' },
+      h(BotMark, { bot, look: main && !appearance ? MAIN_LOOK : undefined, size: 32 }), label) },
+    h(Row, { label: t('Model'), stack: true },
+      h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} model', { role: label }),
+        value: follows ? 'main' : ref, options: [...options, ...modelOptions], ref: main ? mainModelField : undefined,
+        minWidth: 320, disabled: saving || main && !modelOptions.some(option => !option.disabled),
+        'aria-invalid': invalidModel || undefined, 'aria-describedby': invalidModel ? id : id + '-route',
+        title: follows ? t('Follow Main') + ' · ' + ref : current?.title ?? ref,
+        onChange: next => { void updateModel(role, next) } })),
+    h('div', { className: 'bt-role-route bt-ps-hint', id: id + '-route', title: ref },
+      follows && current ? current.label + ' · ' + current.group : current?.group ?? ref),
+    invalidModel ? h('p', { id, className: 'bt-main-error', role: 'alert' }, problem.message) : null,
+    levels.length || invalidEffort ? h(Row, { label: t('Thinking effort'), stack: true },
+      h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} thinking effort', { role: label }),
+        value: profile.model.effort ?? '', placeholder: invalidEffort ? t('Unavailable') : t('Provider default'),
+        disabled: saving, onChange: next => updateEffort(role, next),
+        'aria-invalid': invalidEffort || undefined, 'aria-describedby': invalidEffort ? id : undefined,
+        options: [{ value: '', label: t('Provider default') }, ...levels.map(item => ({
+          value: item.id, label: item.name || item.id, detail: item.description,
+        }))] })) : null,
+    invalidEffort ? h('p', { id, className: 'bt-main-error', role: 'alert' }, problem.message) : null,
+    h('details', { className: 'bt-role-expand' },
+      h('summary', { 'aria-label': t('{role} instructions', { role: label }) + ' · ' + t('Edit') }, t('Instructions')),
+      h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
+        revision: snapshot.revision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) })),
+    h('details', { className: 'bt-role-expand' },
+      h('summary', { 'aria-label': t('{role} details', { role: label }) }, t('Details')),
+      h('div', { className: 'bt-role-values' },
+        h('strong', null, configLabel(snapshot.revision)),
+        h('span', null, t('Saved source'), ' · ', roleSource(snapshot, role, facts)),
+        main ? null : h('span', null, t('Model source'), ' · ', sourceLabel(saved)),
+        h('span', null, t('Effective model'), ' · ', modelLabel(saved?.model)),
+        h('span', null, effortLabel(saved?.model)),
+        h('strong', null, t('Running sessions')), runningSessions(snapshot, role),
+        h('strong', null, t('Skills and tools')), h('span', null, skillLabel(saved)),
+        h(Capabilities, { role, skills: saved?.skills, facts }),
+        role === 'worker' ? h('span', { className: 'bt-set-hint' }, t('Worker access also depends on the work item and environment.')) : null,
+        facts?.retry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: facts.retry }, t('Refresh capabilities')) : null))
+    ))
+}
+
+export function RoleEditors({ binding, call, snapshot, draft, problem, ...controls }) {
+  const facts = useRoleFacts(binding.instanceId, call, snapshot.revision)
+  return h('div', { className: 'bt-role-editors' }, h('div', { className: 'bt-role-grid' },
+    ROLE_IDS.map(role => draft[role] && h(RoleEditor, { key: role, role, snapshot, facts, profile: draft[role],
+      mainModel: draft.main?.model, problem: problem?.role === role ? problem : null, ...controls }))))
 }
 
 const fields = [
   ['Name', profile => profile.name],
+  ['Model source', sourceLabel],
   ['Model', profile => modelLabel(profile.model)],
   ['Thinking effort', profile => effortLabel(profile.model)],
   ['Instructions', profile => profile.instructions || t('Built-in instructions')],
@@ -167,7 +219,8 @@ const fields = [
 
 export function sameProfile(left, right) {
   if (!left || !right) return left === right
-  return left.name === right.name && left.model?.provider === right.model?.provider && left.model?.model === right.model?.model
+  return left.name === right.name && (left.modelSource ?? 'custom') === (right.modelSource ?? 'custom')
+    && left.model?.provider === right.model?.provider && left.model?.model === right.model?.model
     && left.model?.effort === right.model?.effort && left.instructions === right.instructions
     && JSON.stringify(left.skills) === JSON.stringify(right.skills) && left.appearance?.shape === right.appearance?.shape
     && left.appearance?.color === right.appearance?.color && left.appearance?.image === right.appearance?.image
@@ -176,16 +229,17 @@ export function sameProfile(left, right) {
 function changeProblem(snapshot, role, profile) {
   const problem = instructionProblem(role, profile.instructions)
   if (problem) return t(problem)
+  const roles = resolveRoleModels({ ...snapshot.roles, [role]: profile })
   for (const id of ROLE_IDS) {
-    const model = (id === role ? profile : snapshot.roles[id])?.model
-    if (!roleModelReady(model, snapshot.providers ?? [])) {
+    if (!roleModelReady(roles[id]?.model, snapshot.providers ?? [])) {
       return t('Select an available model for {role} before continuing.', { role: roleName(id) })
     }
   }
 }
 
 export function RoleChangeReview({ snapshot, review, facts, blocked, busy, onCancel, onConfirm }) {
-  const { role, profile, source, restore } = review
+  const { role, source, restore } = review
+  const profile = resolveRoleModels({ ...snapshot.roles, [role]: review.profile })[role]
   const current = snapshot.roles[role]
   const problem = changeProblem(snapshot, role, profile)
   const heading = useRef(null)
@@ -195,7 +249,8 @@ export function RoleChangeReview({ snapshot, review, facts, blocked, busy, onCan
   const affectsFollowers = role === 'main' && modelLabel(current?.model) !== modelLabel(profile.model)
   return h('section', { className: 'bt-role-review', 'aria-label': t('Review changes') },
     h('h3', { ref: heading, tabIndex: -1 }, `${restore ? configLabel(source) : source} → ${roleName(role)}`),
-    h('p', null, t('Only {role} changes, starting with its next turn. Skill names grant no permissions.', { role: roleName(role) })),
+    h('p', null, affectsFollowers && [snapshot.roles.router, snapshot.roles.worker].some(item => item?.modelSource === 'main')
+      ? t('Following roles will use this model.') : t('Only {role} changes, starting with its next turn. Skill names grant no permissions.', { role: roleName(role) })),
     affectsFollowers ? h('p', { className: 'bt-main-health-warning' }, t('Auxiliary models following Main will need review.')) : null,
     changed.length ? h('table', { className: 'bt-role-table', 'aria-label': t('Review changes') },
       h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('Profile')),
@@ -213,6 +268,20 @@ export function RoleChangeReview({ snapshot, review, facts, blocked, busy, onCan
 }
 
 export const ROLE_SETTINGS_CSS = `
+.bt-role-editors{container:role-editors / inline-size;min-width:0}
+.bt-role-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:16px}
+@container role-editors (width < 744px){.bt-role-grid{grid-template-columns:minmax(0,1fr)}}
+.bt-role-editor{min-width:0;overflow-wrap:anywhere}
+.bt-role-editor-title{display:flex;align-items:center;gap:8px}
+.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 16px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:-6px}
+.bt-role-editor .bt-role-expand{border-top:1px solid var(--bt-line);font-size:var(--bt-font-body)}
+.bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
+.bt-role-editor summary{cursor:pointer;line-height:20px;padding:10px 0;font-weight:500}
+.bt-role-expand>.bt-role-values,.bt-role-expand>.bt-role-instructions{padding-bottom:12px}
+.bt-role-editor .bt-role-values{font-size:var(--bt-ps-small);line-height:19px}
+.bt-role-editor .bt-role-values strong{margin-top:4px}
+.bt-role-editor .bt-main-error{padding-top:0}
+.bt-role-editor .bt-role-use summary{padding:4px 0}
 .bt-role-table{width:100%;table-layout:fixed;border-collapse:collapse;text-align:left;font-size:14px;line-height:21px;color:var(--bt-ink)}
 .bt-role-table :is(th,td){padding:10px 12px;vertical-align:top;overflow-wrap:anywhere;border-bottom:1px solid var(--bt-line)}
 .bt-role-table th:first-child{width:18%;color:var(--bt-ink-2)}
@@ -223,7 +292,6 @@ export const ROLE_SETTINGS_CSS = `
 .bt-role-review{padding:12px;gap:12px;border:1px solid var(--bt-line);border-radius:12px}
 .bt-role-review :is(h3,p){margin:0}
 .bt-role-review .bt-actions{justify-content:flex-end;gap:8px}
-.bt-role-footnote{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px}
 :is(.bt-role-table,.bt-role-review) summary{cursor:pointer}
 :is(.bt-role-table,.bt-role-review) :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 `

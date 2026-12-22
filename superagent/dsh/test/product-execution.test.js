@@ -96,6 +96,7 @@ test('product execution settings save a policy, pair a device and revoke it', as
       await clickNode(preferred)
       await chooseMenu(defaultTarget, 'auto', clickNode)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Save execution policy'))
+      assert.doesNotMatch(document.body.textContent, /Execution policy saved/u)
       assert.equal(calls.find(([endpoint]) => endpoint === 'execution-policy-save')[1].policy.defaultTarget, 'auto')
       assert.equal(calls.find(([endpoint]) => endpoint === 'execution-policy-save')[1].policy.preferredEnvironmentId, null)
       await click([...document.querySelectorAll('button')].find(button => button.textContent === 'Pair a device'))

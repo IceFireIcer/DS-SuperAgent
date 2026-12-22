@@ -11,7 +11,7 @@ import { ABOUT_SETTINGS_SECTION } from './settings-about.js'
 import { SETTINGS_GROUPS, searchSettings, settingsParts, settingsTarget } from './settings-navigation.js'
 import { SettingsOverview } from './settings-overview.js'
 import { SettingsPage, StatusChip } from './product-settings-components.js'
-import { SETTINGS_SECTION_SLOT, SettingsGuidance, settingsSectionAvailable, SettingsSectionContext,
+import { SETTINGS_SECTION_SLOT, settingsSectionAvailable, SettingsSectionContext,
   SettingsSectionOutlet, SettingsSectionState } from './settings-sections.js'
 
 export { installSettingsSections } from './settings-sections.js'
@@ -296,7 +296,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
     setQuery('')
     setHitAt(0)
   }
-  const navigateTo = (targetId, { fromPalette = false, fromRail = false, trigger } = {}) => {
+  const navigateTo = (targetId, { fromPalette = false, fromRail = false, trigger, onArrive } = {}) => {
     if (confirmation) return
     const next = resolveTarget(targetId)
     setUnavailable(!next)
@@ -312,6 +312,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
         onNavigate?.(activePart, part)
         setDestination(part)
       }
+      onArrive?.()
     }
     if (part !== activePart) requestLeave(move, trigger, part)
     else move()
@@ -359,9 +360,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
         saveFailed && editable ? h('p', { role: 'alert', className: 'bt-main-error' }, t('Request failed')) : null,
         !readOnly && section.readOnly ? h(StatusChip, null, t('Read-only')) : null,
         h(SettingsSectionOutlet, { id: activePart, section, readOnly, renderSlot,
-          close: () => requestLeave(onClose), navigate: navigateTo }),
-        editable && (!section.status || section.status === 'ready') && ['roles', 'usage-budgets', 'operation-policy'].includes(activePart)
-          ? h(SettingsGuidance, { id: activePart, overview }) : null)))
+          close: () => requestLeave(onClose), navigate: navigateTo }))))
   const anchors = parts.length > 1
     ? h('nav', { className: 'bt-settings-anchors', 'aria-label': t('On this page'),
       onKeyDown: event => moveFocus(event, 'ArrowLeft', 'ArrowRight') },

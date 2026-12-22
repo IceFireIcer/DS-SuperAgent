@@ -122,9 +122,9 @@ test('settings search reaches the saved folder, role model and tool approval in 
   await chooseMenu(effort, 'high', click)
   assertFocused(document, effort)
   assert.equal(roles.querySelector('button[aria-label^="Router thinking effort:"]'), null)
-  assert.equal(roles.querySelector('.bt-set-effective dd').textContent, 'deepseek-official/chat')
+  assert.equal(saved.roles.main.model.model, 'chat')
   await click(findButton('Save configuration', roles))
-  assert.equal(roles.querySelector('.bt-set-effective dd').textContent, alternateModel)
+  assert.equal(model.dataset.value, alternateModel)
   assert.deepEqual(saved.roles.main.model, { provider: 'deepseek-official', model: 'alternate', effort: 'high' })
   assert.equal(saved.roles.router.model.model, 'chat')
   assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
@@ -136,8 +136,9 @@ test('settings search reaches the saved folder, role model and tool approval in 
   assert.equal(requests.some(request => request.endpoint === 'capability-approve'), false)
   await click(dialog.querySelector('[data-group=account]'))
   assert.equal(dialog.querySelector('.bt-ov-tile .bt-ov-value').textContent, folders[1].root)
-  const roleModels = [...dialog.querySelectorAll('.bt-ps-row')].find(row => row.querySelector('.bt-ps-label').textContent === 'Role models')
-  assert.equal(roleModels.querySelector('.bt-ps-hint').textContent.split(' / ')[0], 'Main · ' + alternateModel)
+  const overview = dialog.querySelector('[data-part=overview]')
+  assert.ok(overview.textContent.includes('Main model' + alternateModel))
+  assert.equal(overview.querySelector('details').open, false)
   await key(document.activeElement, 'Escape')
   await act(async () => delay(30))
   assertFocused(document, launcher)
@@ -261,7 +262,7 @@ test('closing settings returns to the Main composer when the initiating control 
   assert.ok(document.activeElement === document.querySelector('#main-message'), 'focus returns to the Main composer')
 })
 
-test('the model chooser opens Roles for an instance with a usable catalog', async context => {
+test('the model chooser opens in place and Escape returns to its trigger', async context => {
   const { act, click, document, findButton, key } = await mountProduct(context, { settings: snapshot => ({
     ...snapshot, roles: { ...snapshot.roles, main: { ...snapshot.roles.main,
       model: { ...snapshot.roles.main.model, model: 'not-in-catalog' } } },
@@ -269,10 +270,8 @@ test('the model chooser opens Roles for an instance with a usable catalog', asyn
   }) })
   const chooser = findButton('Choose a model')
   await click(chooser)
-  const selected = document.querySelector('.bt-superagent-settings [aria-current=page]')
-  assert.equal(selected.querySelector('.bt-settings-label').textContent, 'Roles')
-  assert.equal(document.querySelector('.bt-anchor[aria-current=location]').textContent, 'Roles')
-  assertFocused(document, document.querySelector('button[aria-label^="Main model:"]'))
+  assert.equal(document.querySelector('.bt-superagent-settings'), null)
+  assertFocused(document, document.querySelector('[role=menuitemradio][data-value="deepseek-official/chat"]'))
   await key(document.activeElement, 'Escape')
   await act(async () => delay(30))
   assertFocused(document, findButton('Choose a model'))

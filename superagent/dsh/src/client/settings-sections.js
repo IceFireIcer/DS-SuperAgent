@@ -1,7 +1,5 @@
 import { Component, createContext, createElement as h, useContext } from 'react'
 import { t } from './i18n.js'
-import { DetailList } from './product-settings-components.js'
-import { roleName } from './roles.js'
 import { SETTINGS_SECTIONS } from './settings-navigation.js'
 
 export const SETTINGS_SECTION_SLOT = 'settings.section'
@@ -19,33 +17,6 @@ export function SettingsSectionState({ status = 'unavailable', message }) {
     className: status === 'error' ? 'bt-main-error' : 'bt-main-status',
   }, t(statusCopy.get(status) ?? statusCopy.get('unavailable')),
   typeof message === 'string' && message ? ` ${message}` : null)
-}
-
-export function SettingsGuidance({ id, overview }) {
-  switch (id) {
-    case 'general':
-      return h('p', { className: 'bt-ps-description' }, t('Choose a folder for new work. You can override it for one request.'))
-    case 'appearance':
-      return h('p', { className: 'bt-ps-description' }, t('Appearance changes take effect immediately.'))
-    case 'providers':
-      return overview?.needsModel ? h('p', { className: 'bt-ps-description' }, t('Add a provider to make its models available for selection.')) : null
-    case 'roles': {
-      const saved = overview?.roles?.filter(role => role.model) ?? []
-      return h('div', { className: 'bt-set-effective' },
-        h('p', { className: 'bt-ps-description' }, t('Saved models and instructions apply on the next turn. Thinking effort follows the provider default unless you override it.')),
-        saved.length ? h('details', null, h('summary', null, t('Saved role models')),
-          h(DetailList, { items: saved.map(role => ({ label: roleName(role.id), value: role.model, mono: true })) })) : null)
-    }
-    case 'capabilities':
-      return h('p', { className: 'bt-ps-description' }, t('Choose a tool to review its approval and where it can run.'))
-    case 'workspaces':
-      return h('p', { className: 'bt-ps-description' }, t('Link folders and sources to projects. New work uses the workspace default project unless you select another.'))
-    case 'operation-policy':
-      return h('p', { className: 'bt-ps-description' }, t('Review the resource and action before granting access. Rules are checked again before each operation.'))
-    case 'usage-budgets':
-      return h('p', { className: 'bt-ps-description' }, t('New limits apply to the next request. Calls already in progress still count toward usage.'))
-    default: return null
-  }
 }
 
 class SettingsSectionBoundary extends Component {

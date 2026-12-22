@@ -1,7 +1,7 @@
-import { RoleInstructions, roleInstructionsProblem, ROLE_INSTRUCTIONS_CSS } from './role-instructions.js'
+import { roleInstructionsProblem, ROLE_INSTRUCTIONS_CSS } from './role-instructions.js'
+import { resolveRoleModels } from '../../../src/role-models.ts'
 import { Fragment, createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { BotMark } from './mark.js'
-import { MAIN_LOOK } from './characters.js'
+import { ProductLogo } from './product-logo.js'
 import { ConversationNav as ConversationList, CONVERSATION_NAV_CSS, conversationTitle, updateConversation,
   readConversationList, selectionKey } from './conversation-nav.js'
 import { MAIN_CHAT_CSS, MainMessageActions, ProductChatRow } from './product-chat.js'
@@ -52,9 +52,9 @@ import { ClassicReturn, RETURN_CSS, surfaceGroups } from './product-surface.js'
 import { DEEPSEEK_SIGN_IN_SLOT, mainModelSetup, MODEL_ONBOARDING_CSS, SuperagentModelChoice } from './product-model-onboarding.js'
 import { SHELL_CSS, CONVERSATION_CSS, installCompiledStyles, installStyles } from './styles.js'
 import { createAutomationSections, AUTOMATION_SETTINGS_CSS } from './automation-settings.js'
-import { roleModelReady, selectableModels } from './model-readiness.js'
-import { RoleComparison, ROLE_SETTINGS_CSS } from './role-settings.js'
-import { useGlide } from './motion.js'
+import { modelChoices } from './model-readiness.js'
+import { RoleEditors, ROLE_SETTINGS_CSS, sameProfile } from './role-settings.js'
+import { reducedMotion, useGlide } from './motion.js'
 import { HostConnectionDialog } from './host-connection-dialog.js'
 import { DeviceSettings } from './device-settings.js'
 import { ProductPhoneConnectorSettings, ProductOperationPolicySettings, ProductChatSecretSettings,
@@ -106,31 +106,42 @@ function offerDownload(data, name, mediaType = 'application/octet-stream') {
   setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
-const rolesNeedingModels = ({ roles, providers }) => ['main', 'router', 'worker'].filter(role =>
-  !roleModelReady(roles[role]?.model, providers))
-
-function MainBlankState({ visible, paused }) {
-  const [scene] = useState(() => ({ variant: Math.floor(Math.random() * 3), drift: (Math.random() - .5) * 42 }))
-  const [hidden, setHidden] = useState(() => document.visibilityState === 'hidden')
-  useEffect(() => {
-    const update = () => setHidden(document.visibilityState === 'hidden')
-    document.addEventListener('visibilitychange', update)
-    return () => document.removeEventListener('visibilitychange', update)
-  }, [])
-  const inactive = paused || hidden
-  return h('div', { className: 'bt-main-blank', 'data-visible': visible ? 'true' : 'false',
-    'data-variant': scene.variant, 'data-paused': inactive ? '' : undefined,
-    style: { '--bt-whale-drift': scene.drift + 'px' }, 'aria-hidden': true },
-  h('div', { className: 'bt-main-blank-scene', 'aria-hidden': true },
-    h('span', { className: 'bt-main-blank-glow' }),
-    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-a' }),
-    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-b' }),
-    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-c' }),
-    h('svg', { className: 'bt-main-blank-waves', viewBox: '0 0 360 120', focusable: 'false' },
-      h('path', { className: 'bt-main-blank-wave bt-main-blank-wave-back', d: 'M18 78 C72 52 111 103 166 78 S258 55 342 77' }),
-      h('path', { className: 'bt-main-blank-wave bt-main-blank-wave-front', d: 'M18 91 C74 69 113 116 169 91 S260 69 342 90' })),
-    h('div', { className: 'bt-main-blank-mark' }, h(BotMark, { look: MAIN_LOOK, size: 88 }))),
-  )
+function MainBlankState({ input, progress, dismiss, covered }) {
+  const layer = useRef(null)
+  const [finished, setFinished] = useState(() => progress.get(input) === 'done' || dismiss || reducedMotion())
+  const [hidden, setHidden] = useState(() => document.hidden)
+  const [fading, setFading] = useState(false)
+  useLayoutEffect(() => {
+    if (finished || dismiss) progress.set(input, 'done')
+    if (dismiss && !finished) setFading(true)
+  }, [dismiss, finished, input, progress])
+  useLayoutEffect(() => {
+    if (finished) return
+    // The previous surface saves its position during the same commit, after render.
+    const elapsed = progress.get(input) ?? 0
+    if (elapsed === 'done') { setFinished(true); return }
+    const mark = layer.current.firstElementChild
+    if (elapsed) mark.style.animationDelay = -elapsed + 'ms'
+    const visibility = () => setHidden(document.hidden)
+    const motion = () => { if (reducedMotion()) setFinished(true) }
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    const observer = new MutationObserver(motion)
+    observer.observe(document.body, { attributes: true, attributeFilter: ['data-bt-motion'] })
+    media?.addEventListener?.('change', motion)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      media?.removeEventListener?.('change', motion)
+      observer.disconnect()
+      if (progress.get(input) !== 'done') progress.set(input, elapsed + (mark.getAnimations?.()[0]?.currentTime ?? 0))
+    }
+  }, [finished, input, progress])
+  if (finished) return null
+  return h('div', { className: 'bt-main-blank', ref: layer, 'aria-hidden': true,
+    'data-paused': hidden || covered ? '' : undefined, 'data-fading': fading ? '' : undefined,
+    onAnimationEnd: () => setFinished(true) },
+  h('div', { className: 'bt-main-blank-mark' },
+    h(ProductLogo, { size: 104, label: null })))
 }
 
 export function applyProduct(ctx) {
@@ -154,8 +165,9 @@ export function applyProduct(ctx) {
     boardError: '',
     activeTurn: null,
     health: null,
-    modelsNeedSetup: null,
-    mainModelSetup: null,
+    catalogGeneration: 0,
+    mainModelSetup: undefined,
+    modelSelection: null,
     modelSettingsError: false,
     sources: [],
     preparations: [],
@@ -693,8 +705,8 @@ export function applyProduct(ctx) {
   const applyModelSettings = snapshot => {
     const setup = mainModelSetup(snapshot)
     if ((!setup || view.getSnapshot().modelSettingsError) && document.activeElement?.closest('.bt-superagent-model-dock')) focusMainInput()
-    view.set(state => ({ ...state, modelsNeedSetup: Boolean(setup) || rolesNeedingModels(snapshot).length > 0,
-      mainModelSetup: setup, modelSettingsError: false }))
+    const modelSelection = setup && { revision: snapshot.revision, roles: snapshot.roles, options: modelChoices(snapshot.providers) }
+    view.set(state => ({ ...state, modelSelection, mainModelSetup: setup, modelSettingsError: false }))
   }
   const readModelSettings = async (binding, limit) => {
     const request = ++modelSettingsRequest
@@ -702,21 +714,48 @@ export function applyProduct(ctx) {
       const state = view.getSnapshot()
       return !stopped && request === modelSettingsRequest && !state.connection?.connected && state.binding?.instanceId === binding.instanceId
     }
+    let snapshot
     try {
-      const snapshot = await productCall('settings', { instanceId: binding.instanceId, limit })
-      if (isCurrent()) applyModelSettings(snapshot)
-      return snapshot
+      snapshot = await productCall('settings', { instanceId: binding.instanceId, limit })
     } catch (failure) {
-      if (isCurrent() && view.getSnapshot().modelsNeedSetup === null) view.set(state => ({ ...state, modelSettingsError: true }))
+      if (!isCurrent()) throw new window.DOMException('Model catalog superseded', 'AbortError')
+      view.set(state => ({ ...state, modelSettingsError: true }))
       throw failure
     }
+    if (!isCurrent()) throw new window.DOMException('Model catalog superseded', 'AbortError')
+    applyModelSettings(snapshot)
+    return snapshot
   }
   const refreshModelSettings = async (binding = view.getSnapshot().binding) => {
-    if (!binding || view.getSnapshot().connection?.connected) return false
+    const state = view.getSnapshot()
+    if (!binding || state.connection?.connected || state.binding?.instanceId !== binding.instanceId) return false
     try {
       await readModelSettings(binding, 1)
       return true
     } catch { return false }
+  }
+  const refreshCatalog = () => {
+    const state = view.getSnapshot()
+    if (stopped || !state.binding || state.connection?.connected) return
+    if (state.settingsOpen) view.set({ ...state, catalogGeneration: state.catalogGeneration + 1 })
+    else void refreshModelSettings(state.binding)
+  }
+  ctx.effect(() => ctx.on?.('account-ui/change', (_account, reset) => {
+    // The sign-in dialog reads the catalog when it closes. Other windows can also change credentials.
+    if (reset && !view.getSnapshot().signInOpen) refreshCatalog()
+  }), 'superagent: refresh account models')
+  const chooseMainModel = async (binding, selection, ref) => {
+    const state = view.getSnapshot()
+    if (!binding || state.connection?.connected || state.binding?.instanceId !== binding.instanceId
+      || state.modelSelection !== selection || !selection.options.some(option => option.value === ref)) {
+      throw new Error(t('This setting is unavailable here.'))
+    }
+    const [provider, ...id] = ref.split('/')
+    const { roles, revision } = selection
+    const model = { ...roles.main.model, provider, model: id.join('/') }
+    await productCall('settings-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
+      expectedRevision: revision, roles: { ...roles, main: { ...roles.main, model } } })
+    invalidateEvidence()
   }
   const saveSetupKey = async (provider, value) => {
     const state = view.getSnapshot()
@@ -740,7 +779,7 @@ export function applyProduct(ctx) {
     view.set(state => ({ ...state, ...resetConversation(), route: previous.route, connection, connectionGeneration,
       connectOpen: false, signInOpen: false, binding: null, archiveUndo: null, conversations: [], organization: null,
       conversationScope: null, conversationId: null, conversationCursor: null, conversationsLoaded: false,
-      directoryOptions: null, directoryBusy: false, directoryError: null, modelsNeedSetup: null, mainModelSetup: null,
+      directoryOptions: null, directoryBusy: false, directoryError: null, mainModelSetup: undefined, modelSelection: null,
       modelSettingsError: false, nativeModelsOpen: false, settingsFromModelGuide: false, error: null,
       settingsVisit: state.settingsVisit + 1 }))
     await refresh()
@@ -836,7 +875,7 @@ export function applyProduct(ctx) {
         await refreshMain(binding)
       }
       if (stopped || epoch !== conversationEpoch) return
-      if (!connection.connected && !current.binding) void refreshModelSettings(binding)
+      if (!connection.connected && !current.binding && !view.getSnapshot().settingsOpen) void refreshModelSettings(binding)
       if (!connection.connected && !view.getSnapshot().directoryOptions) await loadDirectories(binding)
       else if (connection.connected && !view.getSnapshot().directoryOptions?.execution) {
         const execution = await productCall('execution-options', { instanceId: binding.instanceId })
@@ -1292,13 +1331,14 @@ export function applyProduct(ctx) {
         onEvidence: selected => { if (state.binding) void loadMainEvidence(state.binding, selected) } }) })
   }
 
+  const blankProgress = new WeakMap()
   function MainConversation({ composerOnly = false, sessionEvents } = {}) {
     useModelSlots()
     const state = useView()
     const canCommand = !state.connection?.connected || state.connection.capabilities.includes('command')
     const voiceState = useSyncExternalStore(mainVoice.subscribe, mainVoice.getSnapshot)
     useEffect(() => {
-      if (!state.restoreMainFocus || !state.mainInput) return
+      if (!state.restoreMainFocus || !state.mainInput || state.conversationCreating) return
       const input = document.getElementById('main-message')
       if (!focusAvailable(input)) return
       input.focus({ preventScroll: true, focusVisible: true })
@@ -1310,7 +1350,7 @@ export function applyProduct(ctx) {
       if (composerOnly || !nativeSession || usesProductHistory(state)) {
         view.set(current => ({ ...current, restoreMainFocus: false }))
       }
-    }, [state.restoreMainFocus, state.mainInput])
+    }, [state.restoreMainFocus, state.mainInput, state.conversationCreating])
     const history = linkedMessages(state.messages, state.works, state.sources)
     const onQuote = canCommand ? quoteMessage : undefined
     const turnCards = projectTurnCards(state)
@@ -1409,21 +1449,29 @@ export function applyProduct(ctx) {
       mainVoice.start(text => latestSend.current(text))
     }
     const stopping = state.activeTurn?.status === 'stopping' || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId)
-    const blankVisible = state.messagesComplete && !state.messagesLoading && state.messages.length === 0
-    const blankPaused = Boolean(compose.draft.text || attachments.length || uploading || sending || pending || stopping
-      || voiceState.phase !== 'off' || compose.dictating || state.activeTurn)
+    const blank = input && state.messagesComplete && !state.messagesLoading ? h(MainBlankState, {
+      key: 'blank:' + input.key, input, progress: blankProgress,
+      covered: state.settingsOpen || state.connectOpen || state.signInOpen || state.route !== 'main',
+      dismiss: Boolean(state.messages.length || sessionEvents?.entries.some(({ event }) => event.type === 'user/message')
+        || compose.draft.text || attachments.length || uploading || sending || pending || stopping || compose.lastAccepted
+        || voiceState.phase !== 'off' || compose.dictating || state.activeTurn),
+    }) : null
     const stop = async () => {
       if (!input || !state.activeTurn || input !== view.getSnapshot().mainInput) return
       mainVoice.pause()
       await input.stop(state.activeTurn.messageId)
       if (!stopped && input === view.getSnapshot().mainInput) await refreshMain(state.binding)
     }
+    const modelAuthFailure = ['ACCOUNT_TOKEN_INVALID', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_SIGNED_OUT',
+      'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'PROVIDER_AUTH_FAILED', 'AUTH'].includes(state.health?.errorCode)
+    const degraded = state.health?.state === 'degraded' && !(state.mainModelSetup && modelAuthFailure)
+      && !(composerOnly && sessionEvents?.entries.findLast(({ event }) => event.type === 'turn/end')?.event.data.reason?.kind === 'failed')
     const composer = h(MainComposer, { key: input?.key, onSend: sendText, onStop: canCommand && state.activeTurn ? stop : undefined,
       busy: sending, stopping, replying: mainBusy(state), activeMessageId: state.activeTurn?.messageId,
       pending, selection: input?.selection, messages: state.messages, receipts: compose.receipts, native: composerOnly,
       renderAttachments: items => h(MainAttachmentLinks, { attachments: items }),
       directoryBusy, ready: location.ready, readOnly: !canCommand || !input,
-      error: compose.error ?? state.error ?? (composerOnly && state.health?.state === 'degraded'
+      error: compose.error ?? state.error ?? (composerOnly && degraded
         ? `${t('Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`
         : null),
       errorAction: canCommand && pending?.request.text !== undefined && !sending ? () => void sendText(pending.request.text) : undefined,
@@ -1441,7 +1489,9 @@ export function applyProduct(ctx) {
     let modelChoice
     if (showModelSetup && state.mainModelSetup) {
       modelChoice = h(SuperagentModelChoice, { initialExpanded: guideAction?.expanded, setup: state.mainModelSetup, saveKey: saveSetupKey,
-        refreshModels: refreshModelSettings, focusMain: focusMainInput,
+        instanceId: state.binding.instanceId, options: state.modelSelection.options, readFailed: state.modelSettingsError,
+        chooseModel: ref => chooseMainModel(state.binding, state.modelSelection, ref),
+        refreshModels: () => refreshModelSettings(state.binding), focusMain: focusMainInput,
         signIn: canSignIn() ? openSignIn : undefined,
         openModels: event => shellActions.openSettings('models', { trigger: event.currentTarget }),
         openCustomModels: hasNativeSettings('models') ? openCustomModels : undefined,
@@ -1454,7 +1504,7 @@ export function applyProduct(ctx) {
           view.set(current => ({ ...current, modelSettingsError: false }))
           void refreshModelSettings()
         } }, t('Retry')))
-    } else if (showModelSetup && state.modelsNeedSetup === null) {
+    } else if (showModelSetup && state.mainModelSetup === undefined) {
       modelChoice = h('div', { className: 'bt-superagent-model-dock' },
         h('p', { className: 'bt-main-status', role: 'status' }, t('Checking model setup…')))
     }
@@ -1471,7 +1521,7 @@ export function applyProduct(ctx) {
         state.binding && !state.connection?.connected ? h(ChatSecrets, { binding: state.binding, call: productCall }) : null,
         unplaced.works.length || unplaced.sources.length || unplaced.preparations.length ? h('details', { className: 'bt-native-turn-cards' },
           h('summary', null, t('Work, sources and preparations')), renderCards(unplaced)) : null,
-        h(MainQuestions, { state }), h(MainBlankState, { key: state.conversationId, visible: blankVisible, paused: blankPaused }), modelChoice, composer)
+        h(MainQuestions, { state }), blank, modelChoice, composer)
     }
     const title = conversationTitle(state.conversations.find(item => item.conversationId === state.conversationId))
     return h('section', { className: 'bt-main-conversation bt-workbench-panel', 'aria-label': roleName('main') },
@@ -1481,9 +1531,7 @@ export function applyProduct(ctx) {
           t('Remote Host') + ' · ' + state.connection.client.label) : null,
         state.health?.queuedInputs ? h('span', { className: 'bt-main-health-detail', role: 'status' },
           t('{count} inputs queued', { count: state.health.queuedInputs })) : null),
-      state.modelsNeedSetup ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
-        t('Open Settings to select models for Main, Router and Worker.'))
-        : state.health?.state === 'degraded' ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
+      degraded ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
         `${t(state.connection?.connected ? 'Main model failed. Ask the Host operator to check the model and provider configuration.'
           : 'Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`) : null,
       h(WorkReturn, { details: workDetails }),
@@ -1500,7 +1548,7 @@ export function applyProduct(ctx) {
               restoreHeight.current = { height: scroll.current.scrollHeight, top: scroll.current.scrollTop }
               await loadEarlierMessages(state.binding)
             } }, state.messagesLoading ? t('Loading…') : t('Load earlier messages')) : null,
-          h(MainBlankState, { key: state.conversationId, visible: blankVisible, paused: blankPaused }),
+          blank,
           history.visible.map(message => h('div', { key: message.id, 'data-main-message-id': message.id },
             isMainHandoff(message) ? h(MainHandoff, { message, current: state.binding?.generation }) : message.role === 'system'
               ? h('div', { className: 'bt-main-system-fact', role: 'status' },
@@ -1759,6 +1807,7 @@ export function applyProduct(ctx) {
     const [draft, setDraft] = useState(null)
     const [base, setBase] = useState(null)
     const [baseRevision, setBaseRevision] = useState(null)
+    const [roleProblem, setRoleProblem] = useState(null)
     const [efforts, setEfforts] = useState({})
     const [error, setError] = useState(null)
     const [notice, setNotice] = useState(null)
@@ -1804,7 +1853,7 @@ export function applyProduct(ctx) {
     }
     const load = async ({ preserve = false } = {}) => {
       const request = ++loadRequest.current
-      setLoading(true)
+      if (!preserve) setLoading(true)
       try {
         const value = await readModelSettings(binding, 50)
         if (request !== loadRequest.current) return false
@@ -1812,17 +1861,17 @@ export function applyProduct(ctx) {
         setError(null)
         return true
       } catch (failure) {
-        if (request === loadRequest.current) setError(failure.message)
+        if (request === loadRequest.current && failure.name !== 'AbortError') setError(failure.message)
         return false
       } finally {
         if (request === loadRequest.current) setLoading(false)
       }
     }
     useEffect(() => {
-      if (!remote) void load()
+      if (!remote) void load({ preserve: draftRef.current !== null })
       else setLoading(false)
       return () => { loadRequest.current++ }
-    }, [binding.instanceId, remote])
+    }, [binding.instanceId, remote, viewState.catalogGeneration])
     useEffect(() => {
       if (guideLanding.current && mainModelField.current) {
         guideLanding.current = false
@@ -1836,38 +1885,39 @@ export function applyProduct(ctx) {
       }
     }, [saving, draft])
     const updateRole = (role, change) => {
-      if (savingRef.current) return
+      if (savingRef.current || !draftRef.current) return
+      const current = draftRef.current
+      const next = resolveRoleModels({ ...current, [role]: { ...current[role], ...change } })
       draftVersion.current += 1
-      setDraft(current => {
-      const next = clone(current)
-      next[role] = { ...next[role], ...change }
       draftRef.current = next
-      return next
-      })
+      setDraft(next)
+      setRoleProblem(null)
+      setNotice(null)
     }
     const updateModel = async (role, ref) => {
-      if (savingRef.current) return
+      if (savingRef.current || !draftRef.current) return
+      const profile = draftRef.current[role]
+      if (role !== 'main' && ref === 'main') {
+        updateRole(role, { modelSource: 'main' })
+        return
+      }
       const [provider, ...model] = ref.split('/')
-      updateRole(role, { model: { provider, model: model.join('/') } })
+      updateRole(role, { model: { ...profile.model, provider, model: model.join('/') },
+        ...(role === 'main' ? {} : { modelSource: 'custom' }) })
       if (!efforts[ref]) {
+        const request = loadRequest.current
         try {
           const value = await productCall('settings-efforts', { instanceId: binding.instanceId, provider, model: model.join('/') })
-          setEfforts(current => ({ ...current, [ref]: value }))
-        } catch { /* A model without a readable effort list uses its provider default. */ }
+          if (request === loadRequest.current) setEfforts(current => ({ ...current, [ref]: value }))
+        } catch { /* The Host verifies saved levels against the effective route. */ }
       }
     }
     const updateEffort = (role, effort) => {
-      if (savingRef.current) return
-      const current = draft[role]
-      updateRole(role, { model: { ...current.model, ...(effort ? { effort } : {}) } })
-      if (!effort) setDraft(latest => {
-        const next = clone(latest)
-        delete next[role].model.effort
-        draftRef.current = next
-        return next
-      })
+      const model = { ...draftRef.current[role].model }
+      if (effort) model.effort = effort
+      else delete model.effort
+      updateRole(role, { model })
     }
-    const validate = () => roleInstructionsProblem(draft)
     const refreshSavedRoles = async (returnToMain = true) => {
       try {
         const latest = await readModelSettings(binding, 50)
@@ -1895,8 +1945,9 @@ export function applyProduct(ctx) {
     }
     const save = async (returnToMain = true) => {
       if (savingRef.current || conflict || refreshFailed) return false
-      const problem = validate()
-      if (problem) { setError(problem); return }
+      const problem = roleInstructionsProblem(draftRef.current)
+      setRoleProblem(problem)
+      if (problem) return false
       const submitted = clone(draftRef.current)
       const submittedVersion = draftVersion.current
       savingRef.current = true
@@ -1920,7 +1971,16 @@ export function applyProduct(ctx) {
           try { setConflict(await readModelSettings(binding, 50)) }
           catch { setConflict({}) }
           setError(t('The configuration changed elsewhere. Your edits are still here.'))
-        } else setError(failure.message)
+        } else {
+          const role = ROLE_IDS.find(id => failure.message?.startsWith(roleName(id) + ' '))
+          if (!role || failure.code !== 'INVALID_CONFIG') setError(failure.message)
+          else if (failure.message.includes('thinking level')) {
+            setRoleProblem({ role, field: 'effort', message: t('Select a supported thinking effort.') })
+          } else {
+            setRoleProblem({ role, field: 'model', message: role === 'main'
+              ? t('Select an available model for {role} before continuing.', { role: 'Main' }) : t('Select a model or follow Main.') })
+          }
+        }
       } finally { savingRef.current = false; setSaving(false) }
     }
     const rebase = async trigger => {
@@ -1966,16 +2026,7 @@ export function applyProduct(ctx) {
       }
       finally { view.set(current => ({ ...current, directoryBusy: false })) }
     }
-    const modelOptions = snapshot?.providers.flatMap(provider => {
-      const group = provider.name || provider.id
-      const available = selectableModels(provider)
-      if (!available.length) return [{ group, label: t('No models'), value: provider.id + '/', disabled: true }]
-      return available.map(model => {
-        const label = model.name || model.model || model.id
-        const value = model.ref ?? provider.id + '/' + (model.model ?? model.id)
-        return { group, value, label, detail: value, title: label + ' · ' + value }
-      })
-    }) ?? []
+    const modelOptions = modelChoices(snapshot?.providers ?? [], t('No models'))
     const modelCount = modelOptions.filter(option => !option.disabled).length
     const hasModels = modelCount > 0
     const viewWork = target => leaveSettingsFor(() => locateWork(target).catch(reportError))
@@ -1993,25 +2044,20 @@ export function applyProduct(ctx) {
     const loadingSettings = loading ? h(SettingsSectionState, { status: 'loading' }) : h(Fragment, null,
       h(SettingsSectionState, { status: 'error', message: error }),
       h('button', { type: 'button', className: 'bt-soft', onClick: () => { void load() } }, t('Retry')))
-    const rolesDirty = Boolean(base && draft && roleRows.some(([role]) => {
-      const original = base[role]
-      const edited = draft[role]
-      return original?.instructions !== edited?.instructions || original?.model?.provider !== edited?.model?.provider
-        || original?.model?.model !== edited?.model?.model || original?.model?.effort !== edited?.model?.effort
-    }))
+    const rolesDirty = Boolean(base && draft && ROLE_IDS.some(role => !sameProfile(base[role], draft[role])))
     const discardRoleDraft = () => {
       if (conflict?.roles) applySnapshot(conflict)
       const clean = clone(conflict?.roles ?? base)
       draftRef.current = clean
       draftVersion.current += 1
       setDraft(clean)
+      setRoleProblem(null)
       setConflict(null)
       setError(null)
       setNotice(null)
       setRefreshFailed(false)
     }
     const roles = close => draft && !loading ? h(Fragment, null,
-            h(RoleComparison, { binding, call: productCall, snapshot, draft, conflict }),
             error ? h('p', { className: 'bt-main-error', role: 'alert' }, error) : null,
             viewState.directoryError ? h('p', { className: 'bt-main-error', role: 'alert' }, viewState.directoryError) : null,
             conflict ? h('div', { className: 'bt-main-settings-conflict', role: 'status' },
@@ -2022,7 +2068,8 @@ export function applyProduct(ctx) {
                   const latest = conflict.roles[role]
                   if (!latest || JSON.stringify(base[role]) === JSON.stringify(latest)) return null
                   return h('div', { key: role, className: 'bt-settings-latest' }, h('strong', null, label),
-                    h('code', null, refOf(latest.model), ' · ', latest.model.effort || t('Provider default')),
+                    h('code', null, latest.modelSource === 'main' ? t('Follow Main') + ' · ' : '',
+                      refOf(latest.model), ' · ', latest.model.effort || t('Provider default')),
                     h('p', null, latest.instructions || t('None')))
                 })) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', 'aria-disabled': saving,
@@ -2034,39 +2081,21 @@ export function applyProduct(ctx) {
               h('p', { className: 'bt-main-status', role: 'status' }, t('Configuration saved. Could not refresh model settings.')),
               h('button', { type: 'button', className: 'bt-soft', ref: rolesRetry, 'aria-disabled': saving,
                 onClick: () => { void retrySavedRoles() } }, t('Retry'))) : null,
-            !hasModels ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
-              t('No models are available. Configure a provider in DSH settings, then reopen this panel to select the role models.'))
-              : rolesNeedingModels({ roles: draft, providers: snapshot.providers }).length ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
-                t('Select an available model for each role before saving.')) : null,
-            roleRows.map(([role, label]) => {
-              const profile = draft[role]
-              if (!profile) return null
-              const ref = refOf(profile.model)
-              const reasoning = efforts[ref]
-              return h(Card, { key: role, title: label },
-                h(Row, { label: t('Model') },
-                  h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} model', { role: label }), value: ref,
-                    ref: role === 'main' ? mainModelField : undefined, minWidth: 320, disabled: saving || !hasModels,
-                    options: modelOptions.some(option => option.value === ref) ? modelOptions
-                      : [{ value: ref, label: ref, detail: t('Unavailable'), disabled: true }, ...modelOptions],
-                    onChange: next => { void updateModel(role, next) } })),
-                reasoning?.efforts?.length ? h(Row, { label: t('Thinking effort') },
-                  h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} thinking effort', { role: label }),
-                    value: profile.model.effort ?? '', disabled: saving, onChange: next => updateEffort(role, next),
-                    placeholder: profile.model.effort,
-                    options: [{ value: '', label: t('Provider default') }, ...reasoning.efforts.map(effort => ({
-                      value: effort.id, label: effort.name || effort.id, detail: effort.description,
-                    }))] })) : null,
-                h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
-                  revision: baseRevision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }))
-            }),
+            h(RoleEditors, { binding, call: productCall, snapshot, draft, modelOptions, efforts, saving,
+              mainModelField, updateModel, updateEffort, updateRole, problem: roleProblem }),
             h('div', { className: 'bt-actions bt-main-settings-save bt-settings-save' },
               rolesDirty ? h('span', { role: 'status' }, t('Unsaved role changes')) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: saving, onClick: close }, t('Cancel')),
               h('button', { type: 'button', className: 'bt-send bt-soft bt-soft-sm', 'aria-busy': saving || undefined,
                 disabled: saving || Boolean(conflict) || refreshFailed, onClick: () => { void save() } },
                 saving ? t('Saving…') : t('Save configuration')))) : loadingSettings
-    const providers = h(ProviderSettingsPage, {
+    const providers = ({ navigate }) => h(ProviderSettingsPage, {
+      catalogGeneration: viewState.catalogGeneration,
+      initialProvider: viewState.initialProvider,
+      mainRef: draft?.main?.model && refOf(draft.main.model),
+      signIn: canSignIn() ? openSignIn : undefined,
+      onChooseMain: draft && !saving && !refreshFailed && !conflict
+        ? ref => navigate('roles', { onArrive: () => void updateModel('main', ref) }) : undefined,
       instanceId: binding.instanceId,
       roleRevision: snapshot?.revision,
       call: productCall,
@@ -2115,7 +2144,6 @@ export function applyProduct(ctx) {
       const localPages = {
         general: directorySettings,
         appearance: h(AppearanceSettings, { ctx }),
-        providers,
         'auxiliary-models': h(AuxiliaryModelSettings, { ...pageProps, leaveRequest: settingsLeaveRequest }),
         'built-in-plugins': h(BuiltinPluginSettings, { openList: openPluginList }),
         presets: snapshot ? h(ProductPresetSettings, { ...pageProps, settingsRevision: snapshot.revision,
@@ -2134,13 +2162,14 @@ export function applyProduct(ctx) {
       }
       for (const [id, content] of Object.entries(localPages)) sections[id] = { render: () => content }
       sections.roles = { render: ({ close }) => roles(close) }
-      if (useNativeModels) sections.providers = { render: ({ close }) =>
-        renderSlot('settings.section', { close }, { only: 'models', fallback: providers }) }
+      sections.providers = { render: props => useNativeModels
+        ? renderSlot('settings.section', { close: props.close }, { only: 'models', fallback: providers(props) })
+        : providers(props) }
     }
     Object.assign(sections, createAutomationSections({ ...pageProps, works: viewState.works,
       onViewWork: viewWork, openHealth: shellActions.openHealth }))
     const overview = {
-      loading, snapshot, modelSettingsError: Boolean(error && !snapshot), retryModels: () => void load(),
+      loading, snapshot, modelSettingsError: viewState.modelSettingsError, retryModels: () => void load({ preserve: !!draft }),
       needsModel: !loading && snapshot !== null && !hasModels,
       modelCount,
       defaultDirectory: viewState.directoryOptions ? viewState.directoryOptions.default ?? null : undefined,
@@ -2472,20 +2501,25 @@ export function applyProduct(ctx) {
     view.set({ ...state, signInOpen: true })
   }
   const closeSignIn = () => {
-    view.set(state => ({ ...state, signInOpen: false }))
-    void refreshModelSettings()
+    const state = view.getSnapshot()
+    if (!state.signInOpen) return
+    view.set({ ...state, signInOpen: false })
+    refreshCatalog()
   }
   const openCustomModels = event => shellActions.openSettings('models', { nativeModels: true, trigger: event.currentTarget })
 
   function SignInDialog({ renderSlot }) {
     useEffect(() => {
       const trigger = signInTrigger
-      return () => { if (!view.getSnapshot().settingsOpen) returnTo(trigger) }
+      return () => {
+        if (trigger?.isConnected && trigger.closest('.bt-superagent-settings')) trigger.focus()
+        else if (!view.getSnapshot().settingsOpen) returnTo(trigger)
+      }
     }, [])
     return renderSlot(DEEPSEEK_SIGN_IN_SLOT, {
       complete: closeSignIn,
       useApiKey: () => {
-        shellActions.openSettings('models', { trigger: signInTrigger })
+        shellActions.openSettings('models', { trigger: signInTrigger, initialProvider: 'deepseek-official' })
         closeSignIn()
       },
     })
@@ -2980,7 +3014,7 @@ export function applyProduct(ctx) {
           }
         })
     },
-    openSettings(settingsPage = 'overview', { nativeModels = false, trigger = document.activeElement, modelGuide = false, approvalId } = {}) {
+    openSettings(settingsPage = 'overview', { nativeModels = false, trigger = document.activeElement, modelGuide = false, approvalId, initialProvider } = {}) {
       const state = view.getSnapshot()
       if (!state.binding || !settingsTarget(settingsPage)) {
         reportError(t('This setting is unavailable here.'))
@@ -3001,11 +3035,11 @@ export function applyProduct(ctx) {
           }
           restoreSettingsDrawer = leaveSidebarDrawer(ctx.layout, trigger)
         }
-        view.set({ ...current, settingsOpen: true, settingsVisit: current.settingsVisit + 1, settingsPage, approvalId,
+        view.set({ ...current, settingsOpen: true, settingsVisit: current.settingsVisit + 1, settingsPage, approvalId, initialProvider,
           nativeModelsOpen: nativeModels, settingsFromModelGuide: modelGuide, restoreMainFocus: false })
         if (!current.settingsOpen) ctx.layout?.selectPanel?.(panelIds.settings)
       }
-      if (state.settingsOpen && settingsLeaveRequest.current) settingsLeaveRequest.current(nativeModels || modelGuide ? open : settingsPage, trigger)
+      if (state.settingsOpen && settingsLeaveRequest.current) settingsLeaveRequest.current(nativeModels || modelGuide || initialProvider ? open : settingsPage, trigger)
       else open()
     },
     openConnection() { if (clientBridge()) view.set(current => ({ ...current, connectOpen: true })) },
@@ -3276,28 +3310,30 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-settings{margin-left:2px}
 .bt-main-history{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px}
 .bt-main-messages{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-.bt-main-blank{pointer-events:none;display:flex;max-height:188px;justify-content:center;min-height:188px;margin:8px 0 20px;opacity:1;translate:0 0;transition:opacity var(--bt-duration-enter) var(--bt-ease-out),translate var(--bt-duration-enter) var(--bt-ease-out),max-height var(--bt-duration-enter) var(--bt-ease-out),min-height var(--bt-duration-enter) var(--bt-ease-out),margin var(--bt-duration-enter) var(--bt-ease-out);overflow:hidden}
-.bt-main-blank[data-visible=false]{min-height:0;max-height:0;margin-block:0;opacity:0;translate:0 12px;pointer-events:none}
-.bt-main-blank-scene{position:relative;width:min(100%,360px);height:188px;isolation:isolate}
-.bt-main-blank-glow{position:absolute;left:50%;top:48px;width:136px;height:88px;translate:-50% 0;border-radius:50%;background:var(--bt-accent-soft);opacity:.72;filter:blur(20px)}
-.bt-main-blank-mark{position:absolute;left:50%;top:24px;translate:-50% 0;z-index:2;filter:drop-shadow(0 8px 12px color-mix(in srgb,var(--bt-accent) 14%,transparent))}
-.bt-main-blank-waves{position:absolute;inset:56px 0 auto;width:100%;height:120px;overflow:visible;z-index:1;fill:none;stroke:var(--bt-accent);stroke-linecap:round;stroke-width:2}
-.bt-main-blank-wave-back{opacity:.28;stroke-width:1.5}.bt-main-blank-wave-front{opacity:.62}
-.bt-main-blank-bubble{position:absolute;z-index:3;width:8px;height:8px;border:1.5px solid var(--bt-accent);border-radius:50%;opacity:.64}
-.bt-main-blank-bubble-a{left:calc(50% - 100px);top:54px;width:7px;height:7px}.bt-main-blank-bubble-b{left:calc(50% + 82px);top:76px;width:11px;height:11px}.bt-main-blank-bubble-c{left:calc(50% + 108px);top:44px;width:5px;height:5px}
-.bt-main-blank[data-variant="1"] .bt-main-blank-mark{top:30px;rotate:-3deg}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-a{left:calc(50% - 116px);top:72px}.bt-main-blank[data-variant="1"] .bt-main-blank-bubble-c{opacity:0}
-.bt-main-blank[data-variant="2"] .bt-main-blank-mark{top:20px;rotate:3deg}.bt-main-blank[data-variant="2"] .bt-main-blank-bubble-b{left:calc(50% + 98px);top:52px}.bt-main-blank[data-variant="2"] .bt-main-blank-wave-front{translate:12px 0}
-@keyframes bt-main-blank-float{0%,100%{translate:-50% 0}50%{translate:calc(-50% + var(--bt-whale-drift)) -7px}}@keyframes bt-main-blank-wave{0%,100%{translate:0 0}50%{translate:-8px 2px}}@keyframes bt-main-blank-bubble{0%,100%{translate:0 0;opacity:.35}50%{translate:4px -10px;opacity:.82}}
-@media(prefers-reduced-motion:no-preference){
-  .bt-main-blank[data-visible=true] .bt-main-blank-mark{animation:bt-main-blank-float 4.8s ease-in-out infinite}
-  .bt-main-blank[data-visible=true] .bt-main-blank-wave{animation:bt-main-blank-wave 5.6s ease-in-out infinite}
-  .bt-main-blank[data-visible=true] .bt-main-blank-bubble{animation:bt-main-blank-bubble 3.8s ease-in-out infinite}
-  .bt-main-blank[data-variant="1"] .bt-main-blank-wave{animation-delay:-1.8s}
-  .bt-main-blank[data-variant="2"] .bt-main-blank-bubble{animation-delay:-1.1s}
+.bt-main-history:has(.bt-main-blank){position:relative}
+.bt-main-blank{position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none;--bt-whale-opacity:.18}
+body[data-ds-dark-theme] .bt-main-blank{--bt-whale-opacity:.25}
+.bt-native-main-input:has(.bt-main-blank){anchor-name:--bt-blank-composer}
+.bt-native-main-input>.bt-main-blank{position:fixed;position-anchor:--bt-blank-composer;inset:64px auto max(180px,23vh) 50%;left:anchor(center,50%);bottom:anchor(top,max(180px,23vh));translate:-50% 0;width:min(52vw,720px)}
+.bt-main-blank-mark{width:100%;height:100%;display:grid;place-items:center;animation:bt-main-leap 2.4s linear both}
+@keyframes bt-main-leap{
+  0%{transform:translate(22%,66%) rotate(52deg);opacity:0}
+  10%{transform:translate(17.6%,40%) rotate(46deg);opacity:.08}
+  20%{transform:translate(13.2%,20%) rotate(40deg);opacity:var(--bt-whale-opacity)}
+  30%{transform:translate(8.8%,6%) rotate(32deg)}
+  40%{transform:translate(4.4%,-3%) rotate(23deg)}
+  50%{transform:translate(0,-6%) rotate(10deg);opacity:var(--bt-whale-opacity)}
+  60%{transform:translate(-4.4%,-3%) rotate(-3deg)}
+  70%{transform:translate(-8.8%,6%) rotate(-14deg)}
+  80%{transform:translate(-13.2%,20%) rotate(-24deg)}
+  90%{transform:translate(-17.6%,40%) rotate(-32deg);opacity:0}
+  100%{transform:translate(-22%,66%) rotate(-38deg);opacity:0}
 }
-.bt-main-blank[data-paused] :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation-play-state:paused}
-@media(prefers-reduced-motion:reduce){.bt-main-blank{transition:none}.bt-main-blank[data-visible=false]{translate:none}.bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}}
-body[data-bt-motion=quiet] .bt-main-blank{transition:none}body[data-bt-motion=quiet] .bt-main-blank :is(.bt-main-blank-mark,.bt-main-blank-wave,.bt-main-blank-bubble){animation:none!important}
+.bt-main-blank[data-fading]{animation:bt-main-blank-exit var(--bt-duration-fast) ease-out both}
+@keyframes bt-main-blank-exit{to{opacity:0}}
+.bt-main-blank[data-paused],.bt-main-blank[data-paused] .bt-main-blank-mark{animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){.bt-main-blank{display:none}}
+body[data-bt-motion=quiet] .bt-main-blank{display:none}
 .bt-main-composer{box-sizing:border-box;min-width:0;width:min(880px,100% - 32px);margin:16px auto 20px;padding:12px;border:1px solid var(--bt-control-edge);border-radius:var(--bt-radius-popover);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-main-composer textarea{display:block;width:100%;resize:vertical;min-height:80px;max-height:200px;padding:4px;border:0;background:transparent;color:var(--bt-ink);font:inherit;font-size:14px;line-height:22px;box-sizing:border-box}
 .bt-main-composer:focus-within{outline:2px solid var(--bt-focus);outline-offset:1px}.bt-main-composer textarea:focus-visible{outline:none}

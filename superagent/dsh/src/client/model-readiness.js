@@ -7,9 +7,22 @@ function hasModelCredential(provider) {
 }
 
 export function selectableModels(provider) {
-  if (!provider || provider.errorCode || !hasModelCredential(provider)) return []
+  if (!provider || provider.errorCode || provider.signedIn === false || !hasModelCredential(provider)) return []
   // The providers editor also shows declared routes which the live catalog can withhold.
   return provider.checkableModels ?? provider.models ?? []
+}
+
+export function modelChoices(providers, emptyLabel) {
+  return providers.flatMap(provider => {
+    const group = provider.name || provider.id
+    const available = selectableModels(provider)
+    if (!available.length && emptyLabel) return [{ group, label: emptyLabel, value: provider.id + '/', disabled: true }]
+    return available.map(model => {
+      const label = model.name || model.model || model.id
+      const value = provider.id + '/' + (model.model ?? model.id)
+      return { group, value, label, detail: value, title: label + ' · ' + value }
+    })
+  })
 }
 
 export function roleModelReady(model, providers) {
@@ -34,6 +47,8 @@ export function modelReadiness(snapshot, { loading = false, failed = false } = {
       ready: catalog === 'available' && roleModelReady(model, providers) }
   })
   return { catalog, roles, modelCount, providerCount: eligible.length, incomplete,
-    signedIn: selectableModels(account).length > 0,
+    signedIn: account?.signedIn ?? selectableModels(account).length > 0,
+    ...(account?.errorCode === 'PROVIDER_AUTH_FAILED' ? { expired: true } : {}),
+    ...(account?.signedIn && !account.errorCode && !account.models.length ? { emptyAccount: true } : {}),
     keyProvider: official?.key?.writable && !official.key.configured ? official.id : null }
 }

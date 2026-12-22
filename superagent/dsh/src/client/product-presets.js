@@ -6,12 +6,22 @@ import { lookOf, BotMark } from './mark.js'
 import { t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
 import { ROLE_IDS, roleName } from './roles.js'
-import { ROLE_SETTINGS_CSS, RoleChangeReview, RoleComparisonTable, sameProfile, useRoleFacts } from './role-settings.js'
+import { ROLE_SETTINGS_CSS, RoleChangeReview, sameProfile, useRoleFacts } from './role-settings.js'
+import { resolveRoleModels } from '../../../src/role-models.ts'
 
 const roleOptions = ROLE_IDS.map(value => ({ value, label: roleName(value) }))
 const legacyFields = ['name', 'model', 'effort', 'instructions', 'skills', 'color', 'avatar']
 const emptyDraft = () => ({ id: crypto.randomUUID(), name: '', provider: '', model: '', effort: '', instructions: '', skills: '', appearance: {} })
 const appearanceOf = preset => lookOf({ id: preset.id, color: preset.appearance?.color, avatar: preset.appearance })
+
+function restoredProfileMatches(expected, saved) {
+  if (!expected?.model || !saved?.model) return expected === saved
+  // The Host drops obsolete thinking levels after resolving the current model.
+  if (saved.model.effort === undefined && expected.model.effort !== undefined) {
+    return sameProfile({ ...expected, model: { ...expected.model, effort: undefined } }, saved)
+  }
+  return sameProfile(expected, saved)
+}
 
 function selectedCopy(text, sourceIdentity, sourceBotId, targetRole) {
   const state = JSON.parse(text)
@@ -333,11 +343,11 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
   const confirm = () => {
     if (blocked || !review || review.revision !== revision || review.role !== applyRole) return
     const { role, entry, restore, profile } = review
-    const next = { ...roleSettings.roles, [role]: profile }
+    const next = resolveRoleModels({ ...roleSettings.roles, [role]: profile })
     const payload = restore ? { roles: next, expectedRevision: revision }
       : { presetId: entry.id, targetRole: role, expectedRevision: revision }
     void submit(restore ? 'restore' : 'apply', restore ? 'settings-save' : 'preset-apply', payload, async (result, id) => {
-      const matches = restore ? ROLE_IDS.every(key => sameProfile(next[key], result?.roles?.[key]))
+      const matches = restore ? ROLE_IDS.every(key => restoredProfileMatches(next[key], result?.roles?.[key]))
         : result?.instanceId === instanceId && result.commandId === id && result.presetId === entry.id
           && result.targetRole === role && result.presetRevision === entry.revision
       if (!matches || result?.revision !== revision + 1) {
@@ -359,7 +369,6 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
 
   if (revoked) return h(InlineNotice, { tone: 'danger' }, t('Role presets require the local authorized product settings.'))
   return h('section', { className: 'bt-ps-content bt-product-presets', 'aria-label': t('Role presets') },
-    roleSettings?.roles ? h(RoleComparisonTable, { snapshot: roleSettings, facts }) : null,
     h(Card, { title: t('Role presets') },
       h('div', { className: 'bt-set-row bt-product-preset-actions' },
         h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: Boolean(busy) || items === null || Boolean(listError) || Boolean(mode || review),

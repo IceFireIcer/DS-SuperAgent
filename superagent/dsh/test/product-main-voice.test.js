@@ -38,17 +38,20 @@ async function waitForRefresh(act, ready) {
   while (!ready() && Date.now() < deadline) await act(async () => delay(30))
 }
 
-test('active dictation pauses the scene and prevents reuse of a blank conversation', async context => {
+test('active dictation fades the whale and prevents reuse of a blank conversation', async context => {
   const { extensions } = voiceFixture()
   const { click, document, findButton, requests } = await mountProduct(context, {
-    extensions, responses: { ...voiceHost,
+    extensions(window) {
+      extensions(window)
+      window.matchMedia = () => ({ matches: false })
+    }, responses: { ...voiceHost,
       'main-conversations': () => ({ items: [{ conversationId: 'main', mainId: 'logical-main', titleSource: 'placeholder' }] }),
       history: ({ conversationId }) => voiceHistory(conversationId),
       'main-conversation-create': ({ commandId }) => ({ conversationId: 'new:' + commandId, mainId: 'logical-new:' + commandId }),
     },
   })
   await click(findButton('Start dictation'))
-  assert.equal(document.querySelector('.bt-main-blank').dataset.paused, '')
+  assert.equal(document.querySelector('.bt-main-blank').dataset.fading, '')
   await click(findButton('New conversation'))
   assert.equal(requests.filter(request => request.endpoint === 'main-conversation-create').length, 1)
 })

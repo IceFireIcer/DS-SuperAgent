@@ -6,6 +6,15 @@ export function mainModelTrigger(page) {
   return page.getByRole('button', { name: /^(Main model|Main 模型)(?:[:：]|$)/u })
 }
 
+export async function openRoleInstructions(settings, role) {
+  const card = settings.locator(`[data-part=roles] [role=group][data-role="${role}"]`)
+  const label = role[0].toUpperCase() + role.slice(1)
+  await card.locator('summary').filter({ hasText: /^(Instructions|指令)$/u }).press('Enter')
+  const field = card.getByRole('textbox', { name: new RegExp(`^${label} (instructions|指令)$`, 'u') })
+  await field.waitFor()
+  return field
+}
+
 export async function openChoiceMenu(trigger) {
   await trigger.press('ArrowDown')
   const menu = trigger.page().getByRole('menu').and(trigger.page().locator('.bt-choice-menu'))

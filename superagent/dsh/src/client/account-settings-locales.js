@@ -1,5 +1,5 @@
 export const accountSettingsZh = {
-  'Account and models': '账户与模型',
+  'Model details': '模型详情',
   'DeepSeek account': 'DeepSeek 账号',
   'Signed in to DeepSeek': '已登录 DeepSeek',
   'Account status unavailable': '暂时无法确认登录状态',
@@ -9,7 +9,6 @@ export const accountSettingsZh = {
   'Some provider catalogs could not be loaded.': '部分供应商的模型目录加载失败。',
   'Role models': '角色模型',
   'Model unavailable': '模型不可用',
-  'A model is available for Main.': '已有模型可供 Main 使用。',
   'Choose a model for Main': '为 Main 选择模型',
   'Review auxiliary models': '查看辅助模型',
   'The provider key could not be changed.': '无法更新供应商密钥。',
@@ -19,7 +18,8 @@ export const accountSettingsZh = {
 }
 
 export const accountSettingsZhTw = {
-  'Account and models': '帳戶與模型',
+  'Model details': '模型詳細資料',
+  'Main model': 'Main 模型',
   'DeepSeek account': 'DeepSeek 帳戶',
   'Signed in to DeepSeek': '已登入 DeepSeek',
   'Account status unavailable': '暫時無法確認登入狀態',
@@ -29,7 +29,6 @@ export const accountSettingsZhTw = {
   'Some provider catalogs could not be loaded.': '部分供應商的模型目錄載入失敗。',
   'Role models': '角色模型',
   'Model unavailable': '模型無法使用',
-  'A model is available for Main.': '已有模型可供 Main 使用。',
   'Choose a model for Main': '為 Main 選擇模型',
   'Review auxiliary models': '查看輔助模型',
   'The provider key could not be changed.': '無法更新供應商金鑰。',
@@ -43,6 +42,8 @@ export const accountSettingsZhTw = {
   'Could not check which models are available.': '無法檢查可用的模型。',
   'Choose a model': '選擇模型',
   'Set up a model': '設定模型',
+  'DeepSeek sign-in expired.': 'DeepSeek 登入已過期。',
+  'No account models are available.': '帳號暫無可用模型。',
   'Set up another model': '設定其他模型',
   'Model setup methods': '模型設定方式',
   'Enter a DeepSeek API key': '輸入 DeepSeek API 金鑰',
