@@ -935,7 +935,7 @@ export default {
   "Open import": "打開導入",
   "Open role settings": "打開角色設定",
   "Examples": "範例",
-  "New limits apply to the next request. Calls already in progress still count toward usage.": "新限額從下一次請求生效，進行中的呼叫仍計入用量。",
+  "New limits apply to the next request, and calls already in progress still count toward usage.": "新限額從下一次請求生效，進行中的呼叫仍計入用量。",
   "Open role settings to load its current revision.": "請打開角色設定以加載當前版本。",
   "Open supervision": "打開监督",
   "Original owner": "原歸屬者",

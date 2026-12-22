@@ -92,9 +92,11 @@ function keyState(key) {
   return key.writable ? ['set', t('Key set')] : ['outside', t('Key set outside this product')]
 }
 
+const roleNames = roles => roles.map(role => roleName(role.id)).join(' · ')
+
 function UsedBy({ roles }) {
   if (roles.length === 0) return null
-  return h('span', { className: 'bt-provider-role' }, roles.map(role => roleName(role.id)).join(' · '))
+  return h('span', { className: 'bt-provider-role' }, roleNames(roles))
 }
 
 export function ProviderSettingsPage(props) {
@@ -468,14 +470,14 @@ function ModelDraft({ provider, draft, roles, onToggle, onSave, onCancel, confir
 }
 
 function KeyDestination({ id, provider }) {
-  const route = provider.api && protocolName(provider.api)
+  const route = provider.api ? protocolName(provider.api) : provider.endpoint ? t('Protocol') + ' · ' + t('Provider default') : null
   return h('div', { id, className: 'bt-provider-destination' },
     [provider.name || provider.id, route, provider.endpoint ?? t('Provider default')].filter(Boolean).join(' · '))
 }
 
 function RoleImpact({ users }) {
   return users.length > 0 && h('div', { className: 'bt-set-hint' }, t('Affected roles'), ' · ',
-    users.map(role => roleName(role.id)).join(' · '))
+    roleNames(users))
 }
 
 export function KeyEditor({ provider, users, apply, actions, removal, setRemoval }) {
@@ -650,7 +652,7 @@ export const PROVIDER_SETTINGS_CSS = `
 .bt-provider-state::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--bt-ink-3)}
 .bt-provider-state[data-state=set]::before{background:var(--bt-green)}
 .bt-provider-edit{padding:0 16px 14px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
-.bt-provider-route,.bt-provider-destination{overflow-wrap:anywhere;color:var(--bt-ink);font-size:var(--bt-ps-small);line-height:18px}
+.bt-provider-route,.bt-provider-destination{overflow-wrap:anywhere;color:var(--bt-ink);font-size:var(--bt-ps-caption);line-height:16px}
 .bt-provider-route{display:grid;gap:4px}
 .bt-provider-settings .bt-secret-edit-block{display:flex;flex-direction:column;gap:6px;min-width:0}
 .bt-provider-settings [data-key-idle]:not(:focus-within) .bt-provider-destination{display:none}

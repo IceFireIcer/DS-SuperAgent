@@ -159,7 +159,7 @@ function RoleEditor({ role, snapshot, profile, mainModel, facts, modelOptions, e
   }, [problem, saving])
   return h('div', { ref: card, className: 'bt-role-editor', 'data-role': role, role: 'group', 'aria-label': label },
     h(Card, { title: h('span', { className: 'bt-role-editor-title' },
-      h(BotMark, { bot, look: main && !appearance ? MAIN_LOOK : undefined, size: 32 }), label) },
+      h(BotMark, { bot, look: main && !appearance ? MAIN_LOOK : undefined, size: 28 }), label) },
     h(Row, { label: t('Model'), stack: true },
       h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} model', { role: label }),
         value: follows ? 'main' : ref, options: [...options, ...modelOptions], ref: main ? mainModelField : undefined,
@@ -169,7 +169,8 @@ function RoleEditor({ role, snapshot, profile, mainModel, facts, modelOptions, e
         onChange: next => { void updateModel(role, next) } })),
     h('div', { className: 'bt-role-route bt-ps-hint', id: id + '-route', title: ref },
       follows && current ? current.label + ' · ' + current.group : current?.group ?? ref),
-    invalidModel ? h('p', { id, className: 'bt-main-error', role: 'alert' }, problem.message) : null,
+    invalidModel ? h('p', { id, className: 'bt-main-error', role: 'alert' },
+      main ? t('Select an available model for {role} before continuing.', { role: label }) : t('Select a model or follow Main.')) : null,
     levels.length || invalidEffort ? h(Row, { label: t('Thinking effort'), stack: true },
       h(MenuSelect, { className: 'bt-main-settings-select', label: t('{role} thinking effort', { role: label }),
         value: profile.model.effort ?? '', placeholder: invalidEffort ? t('Unavailable') : t('Provider default'),
@@ -178,7 +179,7 @@ function RoleEditor({ role, snapshot, profile, mainModel, facts, modelOptions, e
         options: [{ value: '', label: t('Provider default') }, ...levels.map(item => ({
           value: item.id, label: item.name || item.id, detail: item.description,
         }))] })) : null,
-    invalidEffort ? h('p', { id, className: 'bt-main-error', role: 'alert' }, problem.message) : null,
+    invalidEffort ? h('p', { id, className: 'bt-main-error', role: 'alert' }, t('Select a supported thinking effort.')) : null,
     h('details', { className: 'bt-role-expand' },
       h('summary', { 'aria-label': t('{role} instructions', { role: label }) + ' · ' + t('Edit') }, t('Instructions')),
       h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
@@ -226,10 +227,9 @@ export function sameProfile(left, right) {
     && left.appearance?.color === right.appearance?.color && left.appearance?.image === right.appearance?.image
 }
 
-function changeProblem(snapshot, role, profile) {
-  const problem = instructionProblem(role, profile.instructions)
+function changeProblem(snapshot, role, roles) {
+  const problem = instructionProblem(role, roles[role].instructions)
   if (problem) return t(problem)
-  const roles = resolveRoleModels({ ...snapshot.roles, [role]: profile })
   for (const id of ROLE_IDS) {
     if (!roleModelReady(roles[id]?.model, snapshot.providers ?? [])) {
       return t('Select an available model for {role} before continuing.', { role: roleName(id) })
@@ -239,9 +239,10 @@ function changeProblem(snapshot, role, profile) {
 
 export function RoleChangeReview({ snapshot, review, facts, blocked, busy, onCancel, onConfirm }) {
   const { role, source, restore } = review
-  const profile = resolveRoleModels({ ...snapshot.roles, [role]: review.profile })[role]
+  const roles = resolveRoleModels({ ...snapshot.roles, [role]: review.profile })
+  const profile = roles[role]
   const current = snapshot.roles[role]
-  const problem = changeProblem(snapshot, role, profile)
+  const problem = changeProblem(snapshot, role, roles)
   const heading = useRef(null)
   useEffect(() => { heading.current?.focus() }, [review])
   const changed = fields.filter(([name, read]) => !current || read(current) !== read(profile)
@@ -278,7 +279,7 @@ export const ROLE_SETTINGS_CSS = `
 .bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
 .bt-role-editor summary{cursor:pointer;line-height:20px;padding:10px 0;font-weight:500}
 .bt-role-expand>.bt-role-values,.bt-role-expand>.bt-role-instructions{padding-bottom:12px}
-.bt-role-editor .bt-role-values{font-size:var(--bt-ps-small);line-height:19px}
+.bt-role-editor .bt-role-values{font-size:var(--bt-ps-caption);line-height:16px}
 .bt-role-editor .bt-role-values strong{margin-top:4px}
 .bt-role-editor .bt-main-error{padding-top:0}
 .bt-role-editor .bt-role-use summary{padding:4px 0}

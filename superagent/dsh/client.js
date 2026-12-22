@@ -2052,7 +2052,7 @@ var zh_tw_default = {
   "Open import": "打開導入",
   "Open role settings": "打開角色設定",
   "Examples": "範例",
-  "New limits apply to the next request. Calls already in progress still count toward usage.": "新限額從下一次請求生效，進行中的呼叫仍計入用量。",
+  "New limits apply to the next request, and calls already in progress still count toward usage.": "新限額從下一次請求生效，進行中的呼叫仍計入用量。",
   "Open role settings to load its current revision.": "請打開角色設定以加載當前版本。",
   "Open supervision": "打開监督",
   "Original owner": "原歸屬者",
@@ -5752,7 +5752,7 @@ var ZH = {
   "Available to background {value}": "后台可用 {value}",
   "{value} left": "剩余 {value}",
   "Usage budgets": "用量预算",
-  "Each request must fit every matching budget. Daily and monthly limits reset at midnight UTC. Foreground reserves limit how much background work can use.": "每个请求须满足全部适用预算。日限额和月限额按 UTC 零点重置。前台预留会限制后台可用额度。",
+  "Each request must fit every matching budget, with daily and monthly limits resetting at midnight UTC and foreground reserves reducing background capacity.": "每个请求须满足全部适用预算，日限额和月限额按 UTC 零点重置，前台预留会限制后台可用额度。",
   "Add budget": "添加预算",
   "No usage budgets configured.": "尚未配置用量预算。",
   "Allowed bots and CI checks": "已授权的机器人和 CI 检查",
@@ -5805,10 +5805,10 @@ var ZH = {
   "Operation requests": "操作请求",
   "Review the operation and its rules. After approval, retry the same operation to apply the decision.": "核对操作和适用规则。确认后，请重试同一操作。",
   "No operation requests.": "暂无操作请求。",
-  "Global, Workspace, Project, Work and Operation rules apply together. Each level can narrow access. A denial takes priority over confirmation and permission.": "全局、工作空间、项目、工作和操作级规则共同生效。每层均可收紧权限，拒绝优先于确认和允许。",
+  "Global, Workspace, Project, Work and Operation rules can each narrow access, with denials taking priority over confirmations and permissions.": "全局、工作空间、项目、工作和操作级规则均可收紧权限，拒绝优先于确认和允许。",
   "For Worker tools, use environment as the capability, the environment ID as the resource and read, write, test, command, shell, push or commit as the action.": "Worker 工具的能力填 environment，资源填环境标识，操作填 read、write、test、command、shell、push 或 commit。",
   "For GitHub comments, use github as the capability, owner/repo as the resource and comment as the action.": "GitHub 评论的能力填 github，资源填 owner/repo，操作填 comment。",
-  "Comments and pushes require a first confirmation. Only an exact project rule can allow reuse. High-risk actions require approval every time.": "评论和推送首次需确认。仅精确匹配的项目规则可允许复用。高风险操作每次都需确认。",
+  "Comments and pushes require initial approval, only exact project rules allow reuse, and high-risk actions always need approval.": "评论和推送首次需确认，仅精确匹配的项目规则允许复用，高风险操作每次都需确认。",
   "Offline · work will wait for this device": "设备离线，工作将等待设备上线",
   "Authorization required": "需要授权",
   "Device changed. Remove and add the folder again.": "设备已更换。请移除并重新添加文件夹。",
@@ -7724,7 +7724,7 @@ var ZH = {
   "Advanced settings": "高级设置",
   "Tool permissions": "工具授权",
   "Choose a folder for new work. You can override it for one request.": "选择新工作的默认文件夹。也可以只为某次请求另选文件夹。",
-  "New limits apply to the next request. Calls already in progress still count toward usage.": "新限额从下一次请求生效，正在进行的调用仍计入用量。",
+  "New limits apply to the next request, and calls already in progress still count toward usage.": "新限额从下一次请求生效，正在进行的调用仍计入用量。",
   Results: "结果",
   "No results": "没有结果",
   "Try a Bot name or words from a message": "试试 Bot 名字或消息里的词",
@@ -9558,7 +9558,7 @@ function roleInstructionsProblem(roles) {
   for (const role of ROLE_IDS) {
     if (!roles[role]) continue;
     const problem = instructionProblem(role, roles[role].instructions);
-    if (problem) return { role, field: "instructions", message: t(problem) };
+    if (problem) return { role, field: "instructions" };
   }
   return null;
 }
@@ -24393,7 +24393,7 @@ function RoleEditor({
       { title: (0, import_react41.createElement)(
         "span",
         { className: "bt-role-editor-title" },
-        (0, import_react41.createElement)(BotMark, { bot, look: main && !appearance2 ? MAIN_LOOK : void 0, size: 32 }),
+        (0, import_react41.createElement)(BotMark, { bot, look: main && !appearance2 ? MAIN_LOOK : void 0, size: 28 }),
         label2
       ) },
       (0, import_react41.createElement)(
@@ -24420,7 +24420,11 @@ function RoleEditor({
         { className: "bt-role-route bt-ps-hint", id: id + "-route", title: ref },
         follows && current ? current.label + " · " + current.group : current?.group ?? ref
       ),
-      invalidModel ? (0, import_react41.createElement)("p", { id, className: "bt-main-error", role: "alert" }, problem.message) : null,
+      invalidModel ? (0, import_react41.createElement)(
+        "p",
+        { id, className: "bt-main-error", role: "alert" },
+        main ? t("Select an available model for {role} before continuing.", { role: label2 }) : t("Select a model or follow Main.")
+      ) : null,
       levels6.length || invalidEffort ? (0, import_react41.createElement)(
         Row,
         { label: t("Thinking effort"), stack: true },
@@ -24440,7 +24444,7 @@ function RoleEditor({
           }))]
         })
       ) : null,
-      invalidEffort ? (0, import_react41.createElement)("p", { id, className: "bt-main-error", role: "alert" }, problem.message) : null,
+      invalidEffort ? (0, import_react41.createElement)("p", { id, className: "bt-main-error", role: "alert" }, t("Select a supported thinking effort.")) : null,
       (0, import_react41.createElement)(
         "details",
         { className: "bt-role-expand" },
@@ -24513,10 +24517,9 @@ function sameProfile(left, right) {
   if (!left || !right) return left === right;
   return left.name === right.name && (left.modelSource ?? "custom") === (right.modelSource ?? "custom") && left.model?.provider === right.model?.provider && left.model?.model === right.model?.model && left.model?.effort === right.model?.effort && left.instructions === right.instructions && JSON.stringify(left.skills) === JSON.stringify(right.skills) && left.appearance?.shape === right.appearance?.shape && left.appearance?.color === right.appearance?.color && left.appearance?.image === right.appearance?.image;
 }
-function changeProblem(snapshot, role, profile) {
-  const problem = instructionProblem(role, profile.instructions);
+function changeProblem(snapshot, role, roles) {
+  const problem = instructionProblem(role, roles[role].instructions);
   if (problem) return t(problem);
-  const roles = resolveRoleModels({ ...snapshot.roles, [role]: profile });
   for (const id of ROLE_IDS) {
     if (!roleModelReady(roles[id]?.model, snapshot.providers ?? [])) {
       return t("Select an available model for {role} before continuing.", { role: roleName(id) });
@@ -24525,9 +24528,10 @@ function changeProblem(snapshot, role, profile) {
 }
 function RoleChangeReview({ snapshot, review, facts, blocked: blocked2, busy, onCancel, onConfirm }) {
   const { role, source: source2, restore: restore2 } = review;
-  const profile = resolveRoleModels({ ...snapshot.roles, [role]: review.profile })[role];
+  const roles = resolveRoleModels({ ...snapshot.roles, [role]: review.profile });
+  const profile = roles[role];
   const current = snapshot.roles[role];
-  const problem = changeProblem(snapshot, role, profile);
+  const problem = changeProblem(snapshot, role, roles);
   const heading = (0, import_react41.useRef)(null);
   (0, import_react41.useEffect)(() => {
     heading.current?.focus();
@@ -24588,7 +24592,7 @@ var ROLE_SETTINGS_CSS = `
 .bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
 .bt-role-editor summary{cursor:pointer;line-height:20px;padding:10px 0;font-weight:500}
 .bt-role-expand>.bt-role-values,.bt-role-expand>.bt-role-instructions{padding-bottom:12px}
-.bt-role-editor .bt-role-values{font-size:var(--bt-ps-small);line-height:19px}
+.bt-role-editor .bt-role-values{font-size:var(--bt-ps-caption);line-height:16px}
 .bt-role-editor .bt-role-values strong{margin-top:4px}
 .bt-role-editor .bt-main-error{padding-top:0}
 .bt-role-editor .bt-role-use summary{padding:4px 0}
@@ -30275,10 +30279,15 @@ function rebaseRoleDraft(base, draft, latest) {
     const edited = draft[role].model;
     const original = base[role].model;
     const followsMain = draft[role].modelSource === "main";
-    if (followsMain !== (base[role].modelSource === "main") || !followsMain && (edited.provider !== original.provider || edited.model !== original.model)) {
-      merged[role].model = { ...edited };
-      if (role !== "main") merged[role].modelSource = followsMain ? "main" : "custom";
-    } else if (edited.effort !== original.effort) {
+    const sourceChanged = followsMain !== (base[role].modelSource === "main");
+    const routeChanged = edited.provider !== original.provider || edited.model !== original.model;
+    if (sourceChanged) merged[role].modelSource = draft[role].modelSource;
+    if (!followsMain && (routeChanged || sourceChanged)) {
+      const current = latest[role].model;
+      if (current.provider !== edited.provider || current.model !== edited.model) merged[role].model = { ...edited };
+      if (role !== "main") merged[role].modelSource = "custom";
+    }
+    if (edited.effort !== original.effort) {
       if (edited.effort === void 0) delete merged[role].model.effort;
       else merged[role].model.effort = edited.effort;
     }
@@ -35343,7 +35352,7 @@ function ModelChoice({
         { role: failed ? "alert" : "status", className: failed ? "bt-main-error" : "bt-main-status" },
         t(failed ? "Could not check which models are available." : setup2.expired ? "DeepSeek sign-in expired." : "No account models are available.")
       ),
-      !setup2.expired && choice("Retry", retry, retryButton)
+      (!setup2.expired || readFailed) && choice("Retry", retry, retryButton)
     ) : null,
     showActions && setup2.canChooseModel && (setup2.expired || setup2.reconnect) && signIn && choice("Sign in to DeepSeek", signIn),
     showActions && error && (0, import_react75.createElement)(
@@ -35352,7 +35361,7 @@ function ModelChoice({
       (0, import_react75.createElement)("p", { role: "alert", className: "bt-main-error" }, t(error)),
       choice("Open role settings", openRoles)
     ),
-    showActions && !readFailed && (setup2.canChooseModel ? (0, import_react75.createElement)(MenuSelect, {
+    !readFailed && setup2.canChooseModel && progress !== "retry" ? (0, import_react75.createElement)(MenuSelect, {
       ref: chooseTrigger,
       label: t("Choose a model"),
       className: "bt-model-chip bt-model-primary",
@@ -35361,8 +35370,9 @@ function ModelChoice({
       minWidth: 320,
       align: "start",
       preferAbove: true,
+      disabled: busy,
       onChange: select
-    }) : toggleMethods()),
+    }) : showActions && !readFailed && toggleMethods(),
     (0, import_react75.createElement)(
       "div",
       {
@@ -35919,7 +35929,7 @@ function BudgetEditor({ rule, busy, save, cancel, conflict }) {
       shared(level) && values[key2] !== void 0 ? amount(key2, true) : null
     )),
     tooLarge2 ? (0, import_react78.createElement)(InlineNotice, { tone: "danger" }, t("The foreground reserve exceeds its limit.")) : null,
-    (0, import_react78.createElement)("p", { className: "bt-ps-description" }, t("New limits apply to the next request. Calls already in progress still count toward usage.")),
+    (0, import_react78.createElement)("p", { className: "bt-ps-description" }, t("New limits apply to the next request, and calls already in progress still count toward usage.")),
     (0, import_react78.createElement)(
       "div",
       { className: "bt-ps-actions bt-settings-save" },
@@ -36066,7 +36076,7 @@ function Budgets({ instanceId, call: call2, readOnly, works, onViewWork, onNavig
     notice,
     (0, import_react78.createElement)(
       SectionCard,
-      { description: t("Each request must fit every matching budget. Daily and monthly limits reset at midnight UTC. Foreground reserves limit how much background work can use.") },
+      { description: t("Each request must fit every matching budget, with daily and monthly limits resetting at midnight UTC and foreground reserves reducing background capacity.") },
       data.at ? (0, import_react78.createElement)("p", { className: "bt-set-hint" }, t("Last checked {time}", { time: new Date(data.at).toLocaleString(dateLocale()) })) : null,
       data.pending ? (0, import_react78.createElement)("p", { className: "bt-set-hint" }, t("Pending reservations: {count}", { count: data.pending })) : null,
       editor && !readOnly ? (0, import_react78.createElement)(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {
@@ -37828,7 +37838,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
         cancel();
       }
     } },
-    (0, import_react86.createElement)("p", { className: "bt-ps-description" }, t("Global, Workspace, Project, Work and Operation rules apply together. Each level can narrow access. A denial takes priority over confirmation and permission.")),
+    (0, import_react86.createElement)("p", { className: "bt-ps-description" }, t("Global, Workspace, Project, Work and Operation rules can each narrow access, with denials taking priority over confirmations and permissions.")),
     field2("level", t("Policy level"), levels3),
     draft.level !== "global" ? field2("targetId", t("Scope ID")) : null,
     field2("capability", t("Capability")),
@@ -37843,7 +37853,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
     ),
     field2("decision", t("Decision"), ["allow", "confirm", "deny"]),
     field2("risk", t("Risk"), ["low", "medium", "high"]),
-    (0, import_react86.createElement)("p", { className: "bt-ps-description" }, t("Comments and pushes require a first confirmation. Only an exact project rule can allow reuse. High-risk actions require approval every time.")),
+    (0, import_react86.createElement)("p", { className: "bt-ps-description" }, t("Comments and pushes require initial approval, only exact project rules allow reuse, and high-risk actions always need approval.")),
     canReuse ? toggle("reusable", t("Allow project reuse"), t("Reuse requires the same resource, parameters, work, generation and device.")) : null,
     field2("description", t("Description")),
     toggle("enabled", t("Rule active")),
@@ -51612,6 +51622,7 @@ var PRODUCT_SETTINGS_CSS = `
 .bt-ps-hint, .bt-ps-description, .bt-set-part .bt-set-hint {
   font-size: var(--bt-ps-small); line-height: 19px; color: var(--bt-ink-2); overflow-wrap: anywhere;
 }
+.bt-superagent-settings :where(details > summary) { min-height: 28px; cursor: pointer; }
 .bt-ps-section > .bt-ps-description { margin: 0 0 4px; }
 .bt-ps-section > h3 + .bt-ps-description { margin-top: -4px; }
 .bt-ps-card, .bt-set-part .bt-set-card {
@@ -51902,9 +51913,10 @@ function keyState(key2) {
   if (!key2.configured) return ["unset", t("Not configured")];
   return key2.writable ? ["set", t("Key set")] : ["outside", t("Key set outside this product")];
 }
+var roleNames = (roles) => roles.map((role) => roleName(role.id)).join(" · ");
 function UsedBy({ roles }) {
   if (roles.length === 0) return null;
-  return (0, import_react121.createElement)("span", { className: "bt-provider-role" }, roles.map((role) => roleName(role.id)).join(" · "));
+  return (0, import_react121.createElement)("span", { className: "bt-provider-role" }, roleNames(roles));
 }
 function ProviderSettingsPage(props) {
   if (props.readOnly) return (0, import_react121.createElement)(InlineNotice, null, t("Read-only"));
@@ -52444,7 +52456,7 @@ function ModelDraft({ provider, draft, roles, onToggle, onSave, onCancel, confir
   );
 }
 function KeyDestination({ id, provider }) {
-  const route = provider.api && protocolName(provider.api);
+  const route = provider.api ? protocolName(provider.api) : provider.endpoint ? t("Protocol") + " · " + t("Provider default") : null;
   return (0, import_react121.createElement)(
     "div",
     { id, className: "bt-provider-destination" },
@@ -52457,7 +52469,7 @@ function RoleImpact({ users }) {
     { className: "bt-set-hint" },
     t("Affected roles"),
     " · ",
-    users.map((role) => roleName(role.id)).join(" · ")
+    roleNames(users)
   );
 }
 function KeyEditor({ provider, users, apply: apply2, actions: actions5, removal, setRemoval }) {
@@ -52731,7 +52743,7 @@ var PROVIDER_SETTINGS_CSS = `
 .bt-provider-state::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--bt-ink-3)}
 .bt-provider-state[data-state=set]::before{background:var(--bt-green)}
 .bt-provider-edit{padding:0 16px 14px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
-.bt-provider-route,.bt-provider-destination{overflow-wrap:anywhere;color:var(--bt-ink);font-size:var(--bt-ps-small);line-height:18px}
+.bt-provider-route,.bt-provider-destination{overflow-wrap:anywhere;color:var(--bt-ink);font-size:var(--bt-ps-caption);line-height:16px}
 .bt-provider-route{display:grid;gap:4px}
 .bt-provider-settings .bt-secret-edit-block{display:flex;flex-direction:column;gap:6px;min-width:0}
 .bt-provider-settings [data-key-idle]:not(:focus-within) .bt-provider-destination{display:none}
@@ -52771,6 +52783,10 @@ body[data-bt-motion=quiet] .bt-provider-add{animation:none}
 var import_react122 = require("react");
 var clientBridge = () => window.dsSuperagentApp?.productClient;
 var classicBridge = () => window.dsSuperagentApp?.classicAgent;
+var modelRoute = (ref) => {
+  const split = ref.indexOf("/");
+  return { provider: ref.slice(0, split), model: ref.slice(split + 1) };
+};
 var focusMainInput = () => document.getElementById("main-message")?.focus();
 var focusAvailable = (element) => {
   if (!element?.isConnected || element.matches(":disabled") || element.closest("[hidden], [inert]")) return false;
@@ -52789,7 +52805,7 @@ function offerDownload(data, name2, mediaType = "application/octet-stream") {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
-function MainBlankState({ input, progress, dismiss, covered }) {
+function MainWhale({ input, progress, dismiss, covered }) {
   const layer = (0, import_react122.useRef)(null);
   const [finished, setFinished] = (0, import_react122.useState)(() => progress.get(input) === "done" || dismiss || reducedMotion());
   const [hidden, setHidden] = (0, import_react122.useState)(() => document.hidden);
@@ -53600,9 +53616,8 @@ function applyProduct(ctx) {
     if (!binding2 || state.connection?.connected || state.binding?.instanceId !== binding2.instanceId || state.modelSelection !== selection || !selection.options.some((option) => option.value === ref)) {
       throw new Error(t("This setting is unavailable here."));
     }
-    const [provider, ...id] = ref.split("/");
     const { roles, revision } = selection;
-    const model3 = { ...roles.main.model, provider, model: id.join("/") };
+    const model3 = { ...roles.main.model, ...modelRoute(ref) };
     await productCall("settings-save", {
       instanceId: binding2.instanceId,
       commandId: crypto.randomUUID(),
@@ -54599,7 +54614,7 @@ function applyProduct(ctx) {
       mainVoice.start((text) => latestSend.current(text));
     };
     const stopping = state.activeTurn?.status === "stopping" || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId);
-    const blank4 = input && state.messagesComplete && !state.messagesLoading ? (0, import_react122.createElement)(MainBlankState, {
+    const blank4 = input && state.messagesComplete && !state.messagesLoading ? (0, import_react122.createElement)(MainWhale, {
       key: "blank:" + input.key,
       input,
       progress: blankProgress,
@@ -54622,6 +54637,10 @@ function applyProduct(ctx) {
       "AUTH"
     ].includes(state.health?.errorCode);
     const degraded = state.health?.state === "degraded" && !(state.mainModelSetup && modelAuthFailure) && !(composerOnly && sessionEvents?.entries.findLast(({ event }) => event.type === "turn/end")?.event.data.reason?.kind === "failed");
+    const latestTurn = history.visible.findLast((message) => message.role !== "system");
+    const failedTurn = degraded && latestTurn?.status === "failed" ? latestTurn : null;
+    const failureDetail = failedTurn?.errorMessage && !state.health.errorMessage ? { ...state.health, errorMessage: failedTurn.errorMessage } : state.health;
+    const healthWarning = degraded && [t(state.connection?.connected ? "Main model failed. Ask the Host operator to check the model and provider configuration." : "Main model failed. Check the model and provider credentials in Settings."), healthFailureDetail(failureDetail)].filter(Boolean).join(" ");
     const composer = (0, import_react122.createElement)(MainComposer, {
       key: input?.key,
       onSend: sendText,
@@ -54639,7 +54658,7 @@ function applyProduct(ctx) {
       directoryBusy,
       ready: location.ready,
       readOnly: !canCommand || !input,
-      error: compose.error ?? state.error ?? (composerOnly && degraded ? `${t("Main model failed. Check the model and provider credentials in Settings.")}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ""}` : null),
+      error: compose.error ?? state.error ?? (composerOnly && degraded ? healthWarning : null),
       errorAction: canCommand && pending?.request.text !== void 0 && !sending ? () => void sendText(pending.request.text) : void 0,
       value: compose.draft.text,
       onValueChange: (text) => input?.update({ draft: { text } }),
@@ -54738,11 +54757,7 @@ function applyProduct(ctx) {
           t("{count} inputs queued", { count: state.health.queuedInputs })
         ) : null
       ),
-      degraded ? (0, import_react122.createElement)(
-        "p",
-        { className: "bt-main-health-warning", role: "alert" },
-        `${t(state.connection?.connected ? "Main model failed. Ask the Host operator to check the model and provider configuration." : "Main model failed. Check the model and provider credentials in Settings.")}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ""}`
-      ) : null,
+      degraded && !failedTurn ? (0, import_react122.createElement)("p", { className: "bt-main-health-warning", role: "alert" }, healthWarning) : null,
       (0, import_react122.createElement)(WorkReturn, { details: workDetails }),
       (0, import_react122.createElement)(
         "div",
@@ -54803,7 +54818,10 @@ function applyProduct(ctx) {
               message.status === "failed" ? (0, import_react122.createElement)(
                 "p",
                 { className: "bt-main-error", role: "status" },
-                `${t("Main could not finish this reply. Your message is saved.")}${message.errorMessage ? ` ${message.errorMessage}` : ""}`
+                [
+                  t("Main could not finish this reply. Your message is saved."),
+                  message === failedTurn ? healthWarning : message.errorMessage
+                ].filter(Boolean).join(" ")
               ) : null
             ),
             renderCards(turnCards.byMessage.get(message.id))
@@ -55259,18 +55277,24 @@ function applyProduct(ctx) {
     const clone = (value) => JSON.parse(JSON.stringify(value));
     const roleRows = ROLE_IDS.map((id) => [id, roleName(id)]);
     const refOf2 = (model3) => `${model3.provider}/${model3.model}`;
-    const loadEfforts = async (roles2) => {
-      const refs = [...new Set([roles2.main, roles2.router, roles2.worker].filter(Boolean).map((profile) => refOf2(profile.model)))];
-      const values = await Promise.all(refs.map(async (ref) => {
-        const [provider, ...model3] = ref.split("/");
-        try {
-          return [ref, await productCall("settings-efforts", { instanceId: binding2.instanceId, provider, model: model3.join("/") })];
-        } catch {
-          return [ref, { efforts: [] }];
-        }
-      }));
-      setEfforts((current) => ({ ...current, ...Object.fromEntries(values) }));
-    };
+    const roleRef2 = (role) => role?.model && refOf2(role.model);
+    const mainRef = roleRef2(draft?.main);
+    const routerRef = roleRef2(draft?.router);
+    const workerRef = roleRef2(draft?.worker);
+    (0, import_react122.useEffect)(() => {
+      if (remote || !snapshot) return;
+      const refs = new Set([mainRef, routerRef, workerRef].filter(Boolean));
+      const controller = new AbortController();
+      setEfforts({});
+      for (const ref of refs) {
+        const request = { instanceId: binding2.instanceId, ...modelRoute(ref) };
+        void productCall("settings-efforts", request, controller.signal).then((value) => {
+          if (!controller.signal.aborted) setEfforts((current) => ({ ...current, [ref]: value }));
+        }).catch(() => {
+        });
+      }
+      return () => controller.abort();
+    }, [binding2.instanceId, remote, snapshot?.providers, mainRef, routerRef, workerRef]);
     const applySnapshot = (value, preserve = false) => {
       setSnapshot(value);
       if (!preserve) {
@@ -55280,7 +55304,6 @@ function applyProduct(ctx) {
         setDraft(nextDraft);
         setBase(clone(value.roles));
         setBaseRevision(value.revision);
-        void loadEfforts(value.roles);
       }
     };
     const load = async ({ preserve = false } = {}) => {
@@ -55335,19 +55358,10 @@ function applyProduct(ctx) {
         updateRole(role, { modelSource: "main" });
         return;
       }
-      const [provider, ...model3] = ref.split("/");
       updateRole(role, {
-        model: { ...profile.model, provider, model: model3.join("/") },
+        model: { ...profile.model, ...modelRoute(ref) },
         ...role === "main" ? {} : { modelSource: "custom" }
       });
-      if (!efforts[ref]) {
-        const request = loadRequest.current;
-        try {
-          const value = await productCall("settings-efforts", { instanceId: binding2.instanceId, provider, model: model3.join("/") });
-          if (request === loadRequest.current) setEfforts((current) => ({ ...current, [ref]: value }));
-        } catch {
-        }
-      }
     };
     const updateEffort = (role, effort) => {
       const model3 = { ...draftRef.current[role].model };
@@ -55426,11 +55440,7 @@ function applyProduct(ctx) {
         } else {
           const role = ROLE_IDS.find((id) => failure.message?.startsWith(roleName(id) + " "));
           if (!role || failure.code !== "INVALID_CONFIG") setError(failure.message);
-          else if (failure.message.includes("thinking level")) {
-            setRoleProblem({ role, field: "effort", message: t("Select a supported thinking effort.") });
-          } else {
-            setRoleProblem({ role, field: "model", message: role === "main" ? t("Select an available model for {role} before continuing.", { role: "Main" }) : t("Select a model or follow Main.") });
-          }
+          else setRoleProblem({ role, field: failure.message.includes("thinking level") ? "effort" : "model" });
         }
       } finally {
         savingRef.current = false;
@@ -55629,7 +55639,7 @@ function applyProduct(ctx) {
     const providers = ({ navigate: navigate2 }) => (0, import_react122.createElement)(ProviderSettingsPage, {
       catalogGeneration: viewState.catalogGeneration,
       initialProvider: viewState.initialProvider,
-      mainRef: draft?.main?.model && refOf2(draft.main.model),
+      mainRef,
       signIn: canSignIn() ? openSignIn : void 0,
       onChooseMain: draft && !saving && !refreshFailed2 && !conflict ? (ref) => navigate2("roles", { onArrive: () => void updateModel("main", ref) }) : void 0,
       instanceId: binding2.instanceId,
@@ -57192,7 +57202,7 @@ body[data-ds-dark-theme] .bt-main-blank{--bt-whale-opacity:.25}
   90%{transform:translate(-17.6%,40%) rotate(-32deg);opacity:0}
   100%{transform:translate(-22%,66%) rotate(-38deg);opacity:0}
 }
-.bt-main-blank[data-fading]{animation:bt-main-blank-exit var(--bt-duration-fast) ease-out both}
+.bt-main-blank[data-fading]{animation:bt-main-blank-exit .16s ease-out both}
 @keyframes bt-main-blank-exit{to{opacity:0}}
 .bt-main-blank[data-paused],.bt-main-blank[data-paused] .bt-main-blank-mark{animation-play-state:paused}
 @media(prefers-reduced-motion:reduce){.bt-main-blank{display:none}}

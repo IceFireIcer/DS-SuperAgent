@@ -11,7 +11,7 @@ export function roleInstructionsProblem(roles) {
   for (const role of ROLE_IDS) {
     if (!roles[role]) continue
     const problem = instructionProblem(role, roles[role].instructions)
-    if (problem) return { role, field: 'instructions', message: t(problem) }
+    if (problem) return { role, field: 'instructions' }
   }
   return null
 }

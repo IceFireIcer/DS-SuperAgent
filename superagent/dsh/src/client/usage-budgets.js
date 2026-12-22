@@ -88,7 +88,7 @@ function BudgetEditor({ rule, busy, save, cancel, conflict }) {
       t('A spending limit blocks calls when the model price is unknown or uses another currency.')) : null,
     shared(level) && values[key] !== undefined ? amount(key, true) : null)),
   tooLarge ? h(InlineNotice, { tone: 'danger' }, t('The foreground reserve exceeds its limit.')) : null,
-  h('p', { className: 'bt-ps-description' }, t('New limits apply to the next request. Calls already in progress still count toward usage.')),
+  h('p', { className: 'bt-ps-description' }, t('New limits apply to the next request, and calls already in progress still count toward usage.')),
   h('div', { className: 'bt-ps-actions bt-settings-save' },
     h('button', { type: 'submit', className: 'bt-send bt-soft bt-soft-sm', disabled: busy || !valid }, t('Save budget')),
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: cancel }, t('Cancel'))))
@@ -193,7 +193,7 @@ function Budgets({ instanceId, call, readOnly, works, onViewWork, onNavigate }) 
     ? t('This rule changed. Reload and review the latest version before trying again.') : hostText(error.message ?? String(error))) : null
   if (!data) return notice ?? h(InlineNotice, { tone: 'neutral' }, t('Loading…'))
   return h('div', { className: 'bt-ps-content' }, notice,
-    h(SectionCard, { description: t('Each request must fit every matching budget. Daily and monthly limits reset at midnight UTC. Foreground reserves limit how much background work can use.') },
+    h(SectionCard, { description: t('Each request must fit every matching budget, with daily and monthly limits resetting at midnight UTC and foreground reserves reducing background capacity.') },
       data.at ? h('p', { className: 'bt-set-hint' }, t('Last checked {time}', { time: new Date(data.at).toLocaleString(dateLocale()) })) : null,
       data.pending ? h('p', { className: 'bt-set-hint' }, t('Pending reservations: {count}', { count: data.pending })) : null,
       editor && !readOnly ? h(BudgetEditor, { rule: editor, busy, save, conflict, cancel: () => {

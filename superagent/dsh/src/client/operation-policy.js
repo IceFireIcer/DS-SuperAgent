@@ -49,7 +49,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
   return h('form', { ...form, onKeyDown: event => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
   } },
-  h('p', { className: 'bt-ps-description' }, t('Global, Workspace, Project, Work and Operation rules apply together. Each level can narrow access. A denial takes priority over confirmation and permission.')),
+  h('p', { className: 'bt-ps-description' }, t('Global, Workspace, Project, Work and Operation rules can each narrow access, with denials taking priority over confirmations and permissions.')),
   field('level', t('Policy level'), levels),
   draft.level !== 'global' ? field('targetId', t('Scope ID')) : null,
   field('capability', t('Capability')), field('resource', t('Resource')), field('action', t('Action')),
@@ -57,7 +57,7 @@ function RuleEditor({ rule, busy, cancel, save }) {
     h('p', { className: 'bt-ps-description' }, t('For Worker tools, use environment as the capability, the environment ID as the resource and read, write, test, command, shell, push or commit as the action.')),
     h('p', { className: 'bt-ps-description' }, t('For GitHub comments, use github as the capability, owner/repo as the resource and comment as the action.'))),
   field('decision', t('Decision'), ['allow', 'confirm', 'deny']), field('risk', t('Risk'), ['low', 'medium', 'high']),
-  h('p', { className: 'bt-ps-description' }, t('Comments and pushes require a first confirmation. Only an exact project rule can allow reuse. High-risk actions require approval every time.')),
+  h('p', { className: 'bt-ps-description' }, t('Comments and pushes require initial approval, only exact project rules allow reuse, and high-risk actions always need approval.')),
   canReuse ? toggle('reusable', t('Allow project reuse'), t('Reuse requires the same resource, parameters, work, generation and device.')) : null,
   field('description', t('Description')), toggle('enabled', t('Rule active')),
   h('div', { className: 'bt-ps-actions bt-settings-save' },

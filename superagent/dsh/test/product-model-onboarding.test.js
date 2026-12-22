@@ -258,6 +258,33 @@ test('an unavailable model check can be retried without losing the Main draft', 
   assert.equal(draft.value, 'Continue after retrying')
 })
 
+test('a failed reply in product history owns its model error and recovery action', async context => {
+  const detail = 'The model request timed out.'
+  const { document } = await mountProduct(context, { responses: { history: () => ({ mainSessionId: 'main-fixture',
+    messages: [{ id: 'failed-turn', role: 'user', status: 'failed', text: 'Keep this message', errorMessage: detail }],
+    works: [], health: { state: 'degraded', errorCode: 'TURN_TIMEOUT', errorMessage: detail } }) } })
+  assert.equal(document.body.textContent.split(detail).length, 2)
+  assert.match(document.querySelector('[data-main-message-id="failed-turn"]').textContent, /TURN_TIMEOUT/u)
+  assert.equal(document.querySelector('.bt-main-health-warning'), null)
+})
+
+test('an expired account can retry a failed catalog read in place', async context => {
+  let offline = false
+  const { document, emit, findButton, click, requests } = await mountProduct(context, {
+    settings(snapshot) {
+      if (offline) throw new Error('Catalog offline')
+      return { ...snapshot, providers: [{ id: 'deepseek-account', signedIn: false, errorCode: 'PROVIDER_AUTH_FAILED', models: [] }] }
+    },
+  })
+  offline = true
+  await emit('account-ui/change', {}, true)
+  assert.match(document.querySelector('.bt-superagent-model-dock').textContent, /Could not check/u)
+  offline = false
+  await click(findButton('Retry'))
+  assert.ok(findButton('Set up a model'))
+  assert.ok(!requests.some(request => request.endpoint === 'settings-save'))
+})
+
 test('a degraded Main shows the reported model failure instead of only a generic notice', async context => {
   const { act, document } = await mountProduct(context, {
     native: true,

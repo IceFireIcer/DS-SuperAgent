@@ -315,11 +315,15 @@ export function rebaseRoleDraft(base, draft, latest) {
     const original = base[role].model
     // The route of a follower can change as a consequence of editing Main alone.
     const followsMain = draft[role].modelSource === 'main'
-    if (followsMain !== (base[role].modelSource === 'main')
-      || !followsMain && (edited.provider !== original.provider || edited.model !== original.model)) {
-      merged[role].model = { ...edited }
-      if (role !== 'main') merged[role].modelSource = followsMain ? 'main' : 'custom'
-    } else if (edited.effort !== original.effort) {
+    const sourceChanged = followsMain !== (base[role].modelSource === 'main')
+    const routeChanged = edited.provider !== original.provider || edited.model !== original.model
+    if (sourceChanged) merged[role].modelSource = draft[role].modelSource
+    if (!followsMain && (routeChanged || sourceChanged)) {
+      const current = latest[role].model
+      if (current.provider !== edited.provider || current.model !== edited.model) merged[role].model = { ...edited }
+      if (role !== 'main') merged[role].modelSource = 'custom'
+    }
+    if (edited.effort !== original.effort) {
       if (edited.effort === undefined) delete merged[role].model.effort
       else merged[role].model.effort = edited.effort
     }

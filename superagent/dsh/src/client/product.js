@@ -88,6 +88,10 @@ export { productCall } from './api.js'
 
 const clientBridge = () => window.dsSuperagentApp?.productClient
 const classicBridge = () => window.dsSuperagentApp?.classicAgent
+const modelRoute = ref => {
+  const split = ref.indexOf('/')
+  return { provider: ref.slice(0, split), model: ref.slice(split + 1) }
+}
 const focusMainInput = () => document.getElementById('main-message')?.focus()
 const focusAvailable = element => {
   if (!element?.isConnected || element.matches(':disabled') || element.closest('[hidden], [inert]')) return false
@@ -106,7 +110,7 @@ function offerDownload(data, name, mediaType = 'application/octet-stream') {
   setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
-function MainBlankState({ input, progress, dismiss, covered }) {
+function MainWhale({ input, progress, dismiss, covered }) {
   const layer = useRef(null)
   const [finished, setFinished] = useState(() => progress.get(input) === 'done' || dismiss || reducedMotion())
   const [hidden, setHidden] = useState(() => document.hidden)
@@ -750,9 +754,8 @@ export function applyProduct(ctx) {
       || state.modelSelection !== selection || !selection.options.some(option => option.value === ref)) {
       throw new Error(t('This setting is unavailable here.'))
     }
-    const [provider, ...id] = ref.split('/')
     const { roles, revision } = selection
-    const model = { ...roles.main.model, provider, model: id.join('/') }
+    const model = { ...roles.main.model, ...modelRoute(ref) }
     await productCall('settings-save', { instanceId: binding.instanceId, commandId: crypto.randomUUID(),
       expectedRevision: revision, roles: { ...roles, main: { ...roles.main, model } } })
     invalidateEvidence()
@@ -1449,7 +1452,7 @@ export function applyProduct(ctx) {
       mainVoice.start(text => latestSend.current(text))
     }
     const stopping = state.activeTurn?.status === 'stopping' || Boolean(compose.stopping && compose.stopping === state.activeTurn?.messageId)
-    const blank = input && state.messagesComplete && !state.messagesLoading ? h(MainBlankState, {
+    const blank = input && state.messagesComplete && !state.messagesLoading ? h(MainWhale, {
       key: 'blank:' + input.key, input, progress: blankProgress,
       covered: state.settingsOpen || state.connectOpen || state.signInOpen || state.route !== 'main',
       dismiss: Boolean(state.messages.length || sessionEvents?.entries.some(({ event }) => event.type === 'user/message')
@@ -1466,14 +1469,19 @@ export function applyProduct(ctx) {
       'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'PROVIDER_AUTH_FAILED', 'AUTH'].includes(state.health?.errorCode)
     const degraded = state.health?.state === 'degraded' && !(state.mainModelSetup && modelAuthFailure)
       && !(composerOnly && sessionEvents?.entries.findLast(({ event }) => event.type === 'turn/end')?.event.data.reason?.kind === 'failed')
+    const latestTurn = history.visible.findLast(message => message.role !== 'system')
+    const failedTurn = degraded && latestTurn?.status === 'failed' ? latestTurn : null
+    const failureDetail = failedTurn?.errorMessage && !state.health.errorMessage
+      ? { ...state.health, errorMessage: failedTurn.errorMessage } : state.health
+    const healthWarning = degraded && [t(state.connection?.connected
+      ? 'Main model failed. Ask the Host operator to check the model and provider configuration.'
+      : 'Main model failed. Check the model and provider credentials in Settings.'), healthFailureDetail(failureDetail)].filter(Boolean).join(' ')
     const composer = h(MainComposer, { key: input?.key, onSend: sendText, onStop: canCommand && state.activeTurn ? stop : undefined,
       busy: sending, stopping, replying: mainBusy(state), activeMessageId: state.activeTurn?.messageId,
       pending, selection: input?.selection, messages: state.messages, receipts: compose.receipts, native: composerOnly,
       renderAttachments: items => h(MainAttachmentLinks, { attachments: items }),
       directoryBusy, ready: location.ready, readOnly: !canCommand || !input,
-      error: compose.error ?? state.error ?? (composerOnly && degraded
-        ? `${t('Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`
-        : null),
+      error: compose.error ?? state.error ?? (composerOnly && degraded ? healthWarning : null),
       errorAction: canCommand && pending?.request.text !== undefined && !sending ? () => void sendText(pending.request.text) : undefined,
       value: compose.draft.text, onValueChange: text => input?.update({ draft: { text } }),
       voice: voiceState, onVoiceStart: state.binding ? startVoice : undefined,
@@ -1531,9 +1539,7 @@ export function applyProduct(ctx) {
           t('Remote Host') + ' · ' + state.connection.client.label) : null,
         state.health?.queuedInputs ? h('span', { className: 'bt-main-health-detail', role: 'status' },
           t('{count} inputs queued', { count: state.health.queuedInputs })) : null),
-      degraded ? h('p', { className: 'bt-main-health-warning', role: 'alert' },
-        `${t(state.connection?.connected ? 'Main model failed. Ask the Host operator to check the model and provider configuration.'
-          : 'Main model failed. Check the model and provider credentials in Settings.')}${healthFailureDetail(state.health) ? ` ${healthFailureDetail(state.health)}` : ''}`) : null,
+      degraded && !failedTurn ? h('p', { className: 'bt-main-health-warning', role: 'alert' }, healthWarning) : null,
       h(WorkReturn, { details: workDetails }),
       h('div', { className: 'bt-main-history', ref: scroll, onScroll: () => {
         const node = scroll.current
@@ -1568,7 +1574,8 @@ export function applyProduct(ctx) {
                   ? h('span', { className: 'bt-main-input-status' }, mainInputStatus(message.status)) : null,
                 message.attachments?.length ? h(MainAttachmentLinks, { attachments: message.attachments }) : null,
                 message.status === 'failed' ? h('p', { className: 'bt-main-error', role: 'status' },
-                  `${t('Main could not finish this reply. Your message is saved.')}${message.errorMessage ? ` ${message.errorMessage}` : ''}`) : null),
+                  [t('Main could not finish this reply. Your message is saved.'),
+                    message === failedTurn ? healthWarning : message.errorMessage].filter(Boolean).join(' ')) : null),
             renderCards(turnCards.byMessage.get(message.id)))),
           !state.connection?.connected ? h(FeishuSourceStatus, { instanceId: state.binding?.instanceId, call: productCall }) : null,
           state.binding && !state.connection?.connected ? h(ChatSecrets, { binding: state.binding, call: productCall }) : null,
@@ -1830,15 +1837,23 @@ export function applyProduct(ctx) {
     const clone = value => JSON.parse(JSON.stringify(value))
     const roleRows = ROLE_IDS.map(id => [id, roleName(id)])
     const refOf = model => `${model.provider}/${model.model}`
-    const loadEfforts = async (roles) => {
-      const refs = [...new Set([roles.main, roles.router, roles.worker].filter(Boolean).map(profile => refOf(profile.model)))]
-      const values = await Promise.all(refs.map(async ref => {
-        const [provider, ...model] = ref.split('/')
-        try { return [ref, await productCall('settings-efforts', { instanceId: binding.instanceId, provider, model: model.join('/') })] }
-        catch { return [ref, { efforts: [] }] }
-      }))
-      setEfforts(current => ({ ...current, ...Object.fromEntries(values) }))
-    }
+    const roleRef = role => role?.model && refOf(role.model)
+    const mainRef = roleRef(draft?.main)
+    const routerRef = roleRef(draft?.router)
+    const workerRef = roleRef(draft?.worker)
+    useEffect(() => {
+      if (remote || !snapshot) return
+      const refs = new Set([mainRef, routerRef, workerRef].filter(Boolean))
+      const controller = new AbortController()
+      setEfforts({})
+      for (const ref of refs) {
+        const request = { instanceId: binding.instanceId, ...modelRoute(ref) }
+        void productCall('settings-efforts', request, controller.signal).then(value => {
+          if (!controller.signal.aborted) setEfforts(current => ({ ...current, [ref]: value }))
+        }).catch(() => { /* The Host verifies saved levels against the effective route. */ })
+      }
+      return () => controller.abort()
+    }, [binding.instanceId, remote, snapshot?.providers, mainRef, routerRef, workerRef])
     const applySnapshot = (value, preserve = false) => {
       setSnapshot(value)
       if (!preserve) {
@@ -1848,7 +1863,6 @@ export function applyProduct(ctx) {
         setDraft(nextDraft)
         setBase(clone(value.roles))
         setBaseRevision(value.revision)
-        void loadEfforts(value.roles)
       }
     }
     const load = async ({ preserve = false } = {}) => {
@@ -1901,16 +1915,8 @@ export function applyProduct(ctx) {
         updateRole(role, { modelSource: 'main' })
         return
       }
-      const [provider, ...model] = ref.split('/')
-      updateRole(role, { model: { ...profile.model, provider, model: model.join('/') },
+      updateRole(role, { model: { ...profile.model, ...modelRoute(ref) },
         ...(role === 'main' ? {} : { modelSource: 'custom' }) })
-      if (!efforts[ref]) {
-        const request = loadRequest.current
-        try {
-          const value = await productCall('settings-efforts', { instanceId: binding.instanceId, provider, model: model.join('/') })
-          if (request === loadRequest.current) setEfforts(current => ({ ...current, [ref]: value }))
-        } catch { /* The Host verifies saved levels against the effective route. */ }
-      }
     }
     const updateEffort = (role, effort) => {
       const model = { ...draftRef.current[role].model }
@@ -1974,12 +1980,7 @@ export function applyProduct(ctx) {
         } else {
           const role = ROLE_IDS.find(id => failure.message?.startsWith(roleName(id) + ' '))
           if (!role || failure.code !== 'INVALID_CONFIG') setError(failure.message)
-          else if (failure.message.includes('thinking level')) {
-            setRoleProblem({ role, field: 'effort', message: t('Select a supported thinking effort.') })
-          } else {
-            setRoleProblem({ role, field: 'model', message: role === 'main'
-              ? t('Select an available model for {role} before continuing.', { role: 'Main' }) : t('Select a model or follow Main.') })
-          }
+          else setRoleProblem({ role, field: failure.message.includes('thinking level') ? 'effort' : 'model' })
         }
       } finally { savingRef.current = false; setSaving(false) }
     }
@@ -2092,7 +2093,7 @@ export function applyProduct(ctx) {
     const providers = ({ navigate }) => h(ProviderSettingsPage, {
       catalogGeneration: viewState.catalogGeneration,
       initialProvider: viewState.initialProvider,
-      mainRef: draft?.main?.model && refOf(draft.main.model),
+      mainRef,
       signIn: canSignIn() ? openSignIn : undefined,
       onChooseMain: draft && !saving && !refreshFailed && !conflict
         ? ref => navigate('roles', { onArrive: () => void updateModel('main', ref) }) : undefined,
@@ -3329,7 +3330,7 @@ body[data-ds-dark-theme] .bt-main-blank{--bt-whale-opacity:.25}
   90%{transform:translate(-17.6%,40%) rotate(-32deg);opacity:0}
   100%{transform:translate(-22%,66%) rotate(-38deg);opacity:0}
 }
-.bt-main-blank[data-fading]{animation:bt-main-blank-exit var(--bt-duration-fast) ease-out both}
+.bt-main-blank[data-fading]{animation:bt-main-blank-exit .16s ease-out both}
 @keyframes bt-main-blank-exit{to{opacity:0}}
 .bt-main-blank[data-paused],.bt-main-blank[data-paused] .bt-main-blank-mark{animation-play-state:paused}
 @media(prefers-reduced-motion:reduce){.bt-main-blank{display:none}}

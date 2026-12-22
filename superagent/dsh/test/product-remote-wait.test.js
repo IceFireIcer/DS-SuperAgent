@@ -108,7 +108,11 @@ test('Main submits remote-only work and keeps a restarted device stop pending', 
     root = createRoot(dom.window.document.querySelector('#root'))
     await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); root.render(React.createElement(surface)) })
     const document = dom.window.document
-    assert.match(document.querySelector('[role="alert"]').textContent, /Open Settings to select models/u)
+    const setup = document.querySelectorAll('.bt-superagent-model-dock button.bt-model-primary')
+    assert.equal(setup.length, 1)
+    assert.equal(setup[0].textContent, 'Set up a model')
+    assert.equal(setup[0].getAttribute('aria-expanded'), 'false')
+    assert.doesNotMatch(document.body.textContent, /Open Settings to select models/u)
     assert.equal(document.querySelector('select[aria-label="Execution target"]'), null)
     const targetTrigger = document.querySelector('button[aria-label="Execution location: Remote only"]')
     assert.ok(targetTrigger)

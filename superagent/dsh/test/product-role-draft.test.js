@@ -100,6 +100,22 @@ test('merging an effort edit keeps the independent model selected in another win
   assert.deepEqual(saved.roles.worker.model, { ...worker.model, effort: 'high' })
 })
 
+test('a catalog refresh replaces effort choices for the same route and keeps the draft', async context => {
+  let level = 'high'
+  const { click, document, emit, fill, findButton } = await mountProduct(context, { remotes,
+    responses: { 'settings-efforts': () => ({ efforts: [{ id: level }] }) },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const notes = document.querySelector('[aria-label="Worker instructions"]')
+  await fill(notes, 'Edited {{goal}} {{constraints}}')
+  level = 'low'
+  await emit('account-ui/change', {}, true)
+  const menu = await openMenu(document.querySelector('[aria-label^="Worker thinking effort:"]'))
+  assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].map(item => item.dataset.value), ['', 'low'])
+  assert.equal(notes.value, 'Edited {{goal}} {{constraints}}')
+})
+
 test('selecting provider default clears an unsupported effort even when switching back before saving', async context => {
   let saved
   const { click, document, findButton } = await mountProduct(context, { remotes,
