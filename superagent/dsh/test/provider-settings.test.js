@@ -418,6 +418,7 @@ test('changing provider kind drops the previous form and its sensitive input', a
     providers: () => ({ ...view, addable: [
       { id: 'other', name: 'Other', api: 'openai-completions', endpoint: 'https://other.example/…/v1' },
       { id: 'second', name: 'Second', api: 'openai-responses', endpoint: 'https://second.example' },
+      { id: 'known', name: 'Known', acceptsKey: true, endpoint: 'https://known.example' },
       { id: 'native', name: 'Native', acceptsKey: true },
     ] }),
   })
@@ -434,6 +435,8 @@ test('changing provider kind drops the previous form and its sensitive input', a
   assert.equal(input().value, '')
   assert.ok(page.textContent.includes('Second · OpenAI Responses · https://second.example'))
   assert.doesNotMatch(page.textContent, /other.example/u)
+  await select('Provider', 'known')
+  assert.equal(input().closest('[role=group]').textContent, 'Known · Protocol · Provider default · https://known.example')
   await select('Provider', 'native')
   assert.equal(input().closest('[role=group]').textContent, 'Native · Provider default')
   await fill(input(), 'fixture-only')
