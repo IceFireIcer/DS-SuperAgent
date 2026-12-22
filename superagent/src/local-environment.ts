@@ -667,7 +667,7 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
   }
 
   async runShell(command: string, signal?: AbortSignal, path?: string) {
-    return this.runArgv(await this.shellArgv(command, signal), 10000, signal, path)
+    return this.runArgv(await this.shellArgv(command, signal), 30000, signal, path)
   }
 
   private async runArgv(argv: readonly string[], timeoutMs: number, signal?: AbortSignal, path?: string) {
