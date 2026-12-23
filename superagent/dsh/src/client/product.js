@@ -148,6 +148,30 @@ function MainWhale({ input, progress, dismiss, covered }) {
     h(ProductLogo, { size: 104, label: null })))
 }
 
+function MainBlankState({ visible, paused }) {
+  const [scene] = useState(() => ({ variant: Math.floor(Math.random() * 3), drift: (Math.random() - .5) * 42 }))
+  const [hidden, setHidden] = useState(() => document.visibilityState === 'hidden')
+  useEffect(() => {
+    const update = () => setHidden(document.visibilityState === 'hidden')
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
+  const inactive = paused || hidden
+  return h('div', { className: 'bt-main-blank', 'data-visible': visible ? 'true' : 'false',
+    'data-variant': scene.variant, 'data-paused': inactive ? '' : undefined,
+    style: { '--bt-whale-drift': scene.drift + 'px' }, 'aria-hidden': true },
+  h('div', { className: 'bt-main-blank-scene', 'aria-hidden': true },
+    h('span', { className: 'bt-main-blank-glow' }),
+    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-a' }),
+    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-b' }),
+    h('span', { className: 'bt-main-blank-bubble bt-main-blank-bubble-c' }),
+    h('svg', { className: 'bt-main-blank-waves', viewBox: '0 0 360 120', focusable: 'false' },
+      h('path', { className: 'bt-main-blank-wave bt-main-blank-wave-back', d: 'M18 78 C72 52 111 103 166 78 S258 55 342 77' }),
+      h('path', { className: 'bt-main-blank-wave bt-main-blank-wave-front', d: 'M18 91 C74 69 113 116 169 91 S260 69 342 90' })),
+    h('div', { className: 'bt-main-blank-mark' }, h(BotMark, { look: MAIN_LOOK, size: 88 }))),
+  )
+}
+
 export function applyProduct(ctx) {
   ctx.effect(() => installLocale(ctx.get('locale')), 'superagent: interface copy')
   const nativeSession = Boolean(ctx.sessions?.binding && ctx.uiWorkspace?.openSession)

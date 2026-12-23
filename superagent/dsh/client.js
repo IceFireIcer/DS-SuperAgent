@@ -16357,7 +16357,7 @@ var stripHeader = (text) => text.replace(HEADER, "");
 var plainSpeech = (text) => stripHeader(text).replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>|~-]+/g, " ").replace(/\s+/g, " ").trim();
 
 // src/client/main-voice.js
-var import_react21 = require("react");
+var import_react23 = require("react");
 var closed = { phase: "off", caption: "", note: "", level: 0 };
 var captureNotes = {
   blocked: "Microphone access is blocked",
@@ -16635,12 +16635,12 @@ function createMainVoice({ speechRemote, readMain }) {
 }
 var labels = { listening: "Listening", thinking: "Waiting for Main…", speaking: "Speaking", paused: "Paused" };
 function VoiceMode({ state, error, errorAction, onPause, onResume, onClose, busy, onStop, stopping }) {
-  const toggle = (0, import_react21.useRef)(null);
-  (0, import_react21.useEffect)(() => {
+  const toggle = (0, import_react23.useRef)(null);
+  (0, import_react23.useEffect)(() => {
     toggle.current?.focus();
   }, []);
   const paused = state.phase === "paused";
-  return (0, import_react21.createElement)(
+  return (0, import_react23.createElement)(
     "section",
     {
       className: "bt-main-composer bt-main-voice",
@@ -16652,24 +16652,24 @@ function VoiceMode({ state, error, errorAction, onPause, onResume, onClose, busy
         }
       }
     },
-    (0, import_react21.createElement)(
+    (0, import_react23.createElement)(
       "div",
       { className: "bt-voice-stage", "data-phase": state.phase },
-      (0, import_react21.createElement)(
+      (0, import_react23.createElement)(
         "div",
         { className: "bt-voice-orb", style: { "--bt-level": state.level }, "aria-hidden": true },
-        (0, import_react21.createElement)("span", { className: "bt-voice-ring" }),
-        (0, import_react21.createElement)("span", { className: "bt-voice-ring bt-voice-ring-2" }),
-        (0, import_react21.createElement)(BotMark, { size: 48, state: state.phase === "thinking" ? "thinking" : state.phase === "speaking" ? "sending" : "idle" })
+        (0, import_react23.createElement)("span", { className: "bt-voice-ring" }),
+        (0, import_react23.createElement)("span", { className: "bt-voice-ring bt-voice-ring-2" }),
+        (0, import_react23.createElement)(BotMark, { size: 48, state: state.phase === "thinking" ? "thinking" : state.phase === "speaking" ? "sending" : "idle" })
       ),
-      (0, import_react21.createElement)("div", { className: "bt-voice-status", role: "status" }, t(labels[state.phase])),
-      state.caption ? (0, import_react21.createElement)("div", { className: "bt-voice-caption" }, state.caption) : null,
-      error || state.note ? (0, import_react21.createElement)("div", { className: "bt-voice-note", role: "alert" }, error ?? state.note) : null
+      (0, import_react23.createElement)("div", { className: "bt-voice-status", role: "status" }, t(labels[state.phase])),
+      state.caption ? (0, import_react23.createElement)("div", { className: "bt-voice-caption" }, state.caption) : null,
+      error || state.note ? (0, import_react23.createElement)("div", { className: "bt-voice-note", role: "alert" }, error ?? state.note) : null
     ),
-    (0, import_react21.createElement)(
+    (0, import_react23.createElement)(
       "div",
       { className: "bt-voice-bar" },
-      (0, import_react21.createElement)(
+      (0, import_react23.createElement)(
         "button",
         {
           ref: toggle,
@@ -16680,12 +16680,12 @@ function VoiceMode({ state, error, errorAction, onPause, onResume, onClose, busy
           "aria-label": t(paused ? "Resume voice chat" : "Pause voice chat"),
           onClick: paused ? onResume : onPause
         },
-        (0, import_react21.createElement)(MicIcon, { size: 20 }),
-        paused ? (0, import_react21.createElement)("span", { className: "bt-voice-slash", "aria-hidden": true }) : null
+        (0, import_react23.createElement)(MicIcon, { size: 20 }),
+        paused ? (0, import_react23.createElement)("span", { className: "bt-voice-slash", "aria-hidden": true }) : null
       ),
-      (0, import_react21.createElement)("button", { type: "button", className: "bt-voice-btn bt-voice-end", "aria-label": t("End voice chat"), onClick: onClose }, (0, import_react21.createElement)(CloseIcon)),
-      errorAction ? (0, import_react21.createElement)("button", { className: "bt-soft", type: "button", onClick: errorAction }, t("Send again")) : null,
-      onStop ? (0, import_react21.createElement)(
+      (0, import_react23.createElement)("button", { type: "button", className: "bt-voice-btn bt-voice-end", "aria-label": t("End voice chat"), onClick: onClose }, (0, import_react23.createElement)(CloseIcon)),
+      errorAction ? (0, import_react23.createElement)("button", { className: "bt-soft", type: "button", onClick: errorAction }, t("Send again")) : null,
+      onStop ? (0, import_react23.createElement)(
         "button",
         { className: "bt-soft", type: "button", "data-action": "stop-main", disabled: stopping, onClick: onStop },
         t(stopping ? "Stopping…" : "Stop reply")
@@ -17235,7 +17235,7 @@ function createMainInput({ key: key2, instanceId, conversationId, call: call2, o
 }
 
 // src/client/composer.js
-var import_react22 = require("react");
+var import_react24 = require("react");
 function InputProgress({ messages: messages4, receipts, pending, busy, draft, activeMessageId, stopping, native, renderAttachments }) {
   const known2 = new Set(messages4.map((message) => message.id));
   const inputs = messages4.filter((message) => message.role === "user" && (message.id.startsWith("main-input-") || message.id === activeMessageId || ["queued", "running", "stopping"].includes(message.status)));
@@ -17244,38 +17244,38 @@ function InputProgress({ messages: messages4, receipts, pending, busy, draft, ac
   const queued = inputs.filter((message) => message.status === "queued" && message.id !== activeMessageId);
   const recent = native ? inputs.filter((message) => ["completed", "stopped", "interrupted", "failed"].includes(message.status)).reverse() : [];
   const detail = (message) => message.text || message.attachments?.map((item) => item.name).join(", ");
-  const list = (items, showStatus) => (0, import_react22.createElement)("ol", null, items.map((message) => (0, import_react22.createElement)(
+  const list = (items, showStatus) => (0, import_react24.createElement)("ol", null, items.map((message) => (0, import_react24.createElement)(
     "li",
     { key: message.id },
-    showStatus ? (0, import_react22.createElement)("span", { className: "bt-main-receipt" }, mainInputStatus(message.status)) : null,
-    message.text || !renderAttachments ? (0, import_react22.createElement)("span", null, detail(message)) : null,
+    showStatus ? (0, import_react24.createElement)("span", { className: "bt-main-receipt" }, mainInputStatus(message.status)) : null,
+    message.text || !renderAttachments ? (0, import_react24.createElement)("span", null, detail(message)) : null,
     message.attachments?.length ? renderAttachments?.(message.attachments) : null
   )));
   if (!draft && !busy && !pending && !activeMessageId && !queued.length && !recent.length) return null;
-  return (0, import_react22.createElement)(
+  return (0, import_react24.createElement)(
     "div",
     { className: "bt-main-progress" },
-    (0, import_react22.createElement)(
+    (0, import_react24.createElement)(
       "div",
       { className: "bt-main-progress-line", role: "status" },
-      activeMessageId ? (0, import_react22.createElement)(
+      activeMessageId ? (0, import_react24.createElement)(
         "span",
         { className: "bt-main-current", id: "bt-main-current" },
         stopping ? t("Stopping this Main reply…") : t("Main is replying…"),
-        current ? (0, import_react22.createElement)("span", { title: detail(current) }, detail(current)) : null
+        current ? (0, import_react24.createElement)("span", { title: detail(current) }, detail(current)) : null
       ) : null,
-      busy ? (0, import_react22.createElement)("span", null, t("Sending…")) : pending ? (0, import_react22.createElement)("span", null, t("Awaiting confirmation")) : draft ? (0, import_react22.createElement)("span", null, t("Draft")) : null
+      busy ? (0, import_react24.createElement)("span", null, t("Sending…")) : pending ? (0, import_react24.createElement)("span", null, t("Awaiting confirmation")) : draft ? (0, import_react24.createElement)("span", null, t("Draft")) : null
     ),
-    recent.length ? (0, import_react22.createElement)(
+    recent.length ? (0, import_react24.createElement)(
       "details",
       { className: "bt-main-recent" },
-      (0, import_react22.createElement)("summary", null, t("Recent inputs"), !activeMessageId && !queued.length ? ` · ${mainInputStatus(recent[0].status)}` : null, (0, import_react22.createElement)(ChevronDownIcon)),
+      (0, import_react24.createElement)("summary", null, t("Recent inputs"), !activeMessageId && !queued.length ? ` · ${mainInputStatus(recent[0].status)}` : null, (0, import_react24.createElement)(ChevronDownIcon)),
       list(recent, true)
     ) : null,
-    queued.length ? (0, import_react22.createElement)(
+    queued.length ? (0, import_react24.createElement)(
       "details",
       { className: "bt-main-queue" },
-      (0, import_react22.createElement)("summary", null, queued.length === 1 ? t("1 input queued") : t("{count} inputs queued", { count: queued.length }), (0, import_react22.createElement)(ChevronDownIcon)),
+      (0, import_react24.createElement)("summary", null, queued.length === 1 ? t("1 input queued") : t("{count} inputs queued", { count: queued.length }), (0, import_react24.createElement)(ChevronDownIcon)),
       list(queued, false)
     ) : null
   );
@@ -17287,21 +17287,21 @@ function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInpu
     textInput.current?.focus();
     onRetry(item);
   };
-  return (0, import_react22.createElement)(
+  return (0, import_react24.createElement)(
     "div",
     { className: "bt-main-attachment", "data-phase": item.phase ?? "ready", "data-error": Boolean(mismatch || item.error) || void 0 },
-    (0, import_react22.createElement)(PaperclipIcon),
-    (0, import_react22.createElement)("span", { className: "bt-main-file-name", title: item.name }, item.name),
-    (0, import_react22.createElement)("span", null, `${item.bytes} ${t("bytes")}`),
-    working ? (0, import_react22.createElement)("progress", { "aria-label": `${item.name} · ${status3}` }) : null,
-    (0, import_react22.createElement)("span", { role: "status" }, mismatch || item.error || status3),
-    item.error && onRetry && (!mismatch || item.id) ? (0, import_react22.createElement)("button", {
+    (0, import_react24.createElement)(PaperclipIcon),
+    (0, import_react24.createElement)("span", { className: "bt-main-file-name", title: item.name }, item.name),
+    (0, import_react24.createElement)("span", null, `${item.bytes} ${t("bytes")}`),
+    working ? (0, import_react24.createElement)("progress", { "aria-label": `${item.name} · ${status3}` }) : null,
+    (0, import_react24.createElement)("span", { role: "status" }, mismatch || item.error || status3),
+    item.error && onRetry && (!mismatch || item.id) ? (0, import_react24.createElement)("button", {
       type: "button",
       disabled,
       "aria-label": t("Retry {action}", { action: item.name }),
       onClick: retry
     }, t("Retry")) : null,
-    onRemove && !working ? (0, import_react22.createElement)("button", {
+    onRemove && !working ? (0, import_react24.createElement)("button", {
       type: "button",
       disabled,
       "aria-label": t("Remove {name}", { name: item.name }),
@@ -17309,7 +17309,7 @@ function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInpu
         textInput.current?.focus({ preventScroll: true });
         onRemove(item);
       }
-    }, (0, import_react22.createElement)(CloseIcon)) : null
+    }, (0, import_react24.createElement)(CloseIcon)) : null
   );
 }
 function MainComposer({
@@ -17348,17 +17348,17 @@ function MainComposer({
   onVoiceResume,
   onVoiceClose
 }) {
-  const [draft, setDraft] = (0, import_react22.useState)("");
-  const [voiceState, setVoiceState] = (0, import_react22.useState)("idle");
-  const [voiceError, setVoiceError] = (0, import_react22.useState)(null);
-  const fileInput = (0, import_react22.useRef)(null);
-  const capture2 = (0, import_react22.useRef)(null);
-  const voiceStart = (0, import_react22.useRef)(null);
-  const textInput = (0, import_react22.useRef)(null);
-  const composing = (0, import_react22.useRef)(false);
-  const restoreFocus2 = (0, import_react22.useRef)(false);
+  const [draft, setDraft] = (0, import_react24.useState)("");
+  const [voiceState, setVoiceState] = (0, import_react24.useState)("idle");
+  const [voiceError, setVoiceError] = (0, import_react24.useState)(null);
+  const fileInput = (0, import_react24.useRef)(null);
+  const capture2 = (0, import_react24.useRef)(null);
+  const voiceStart = (0, import_react24.useRef)(null);
+  const textInput = (0, import_react24.useRef)(null);
+  const composing = (0, import_react24.useRef)(false);
+  const restoreFocus2 = (0, import_react24.useRef)(false);
   const voiceOpen = Boolean(voice && voice.phase !== "off");
-  (0, import_react22.useEffect)(() => {
+  (0, import_react24.useEffect)(() => {
     if (!voiceOpen && restoreFocus2.current) {
       restoreFocus2.current = false;
       (voiceStart.current ?? textInput.current)?.focus();
@@ -17366,18 +17366,18 @@ function MainComposer({
   }, [voiceOpen]);
   const text = value ?? draft;
   const setText = (next) => onValueChange ? onValueChange(next) : setDraft(next);
-  const latestText = (0, import_react22.useRef)(text);
+  const latestText = (0, import_react24.useRef)(text);
   latestText.current = text;
-  const caret = (0, import_react22.useRef)(null);
+  const caret = (0, import_react24.useRef)(null);
   const remember3 = (field2) => {
     caret.current = [field2.selectionStart, field2.selectionEnd, field2.selectionDirection];
     selection?.remember(caret.current);
   };
-  (0, import_react22.useLayoutEffect)(() => {
+  (0, import_react24.useLayoutEffect)(() => {
     const range = selection ? selection.current : caret.current;
     if (range && textInput.current && !composing.current) textInput.current.setSelectionRange(...range);
   }, [selection, voiceOpen, text]);
-  (0, import_react22.useLayoutEffect)(() => {
+  (0, import_react24.useLayoutEffect)(() => {
     const input = textInput.current;
     if (!input || "fieldSizing" in input.style) return;
     input.style.height = "0px";
@@ -17515,7 +17515,7 @@ function MainComposer({
     if (event.nativeEvent.submitter === document.activeElement) textInput.current?.focus({ preventScroll: true });
     if (await onSend(text) && !onValueChange) setDraft((current) => current === text ? "" : current);
   };
-  if (voiceOpen) return (0, import_react22.createElement)(VoiceMode, {
+  if (voiceOpen) return (0, import_react24.createElement)(VoiceMode, {
     state: voice,
     error,
     errorAction,
@@ -17530,21 +17530,21 @@ function MainComposer({
     stopping
   });
   const sendLabel = t(readOnly ? "Read-only" : uploading ? "Uploading…" : busy ? "Sending…" : "Send");
-  return (0, import_react22.createElement)(
+  return (0, import_react24.createElement)(
     "form",
     { className: "bt-main-composer bt-main-composer-form", "data-main-input-ready": ready ? "" : void 0, onSubmit: submit },
-    (0, import_react22.createElement)(InputProgress, { messages: messages4, receipts, pending, busy, draft: hasContent, activeMessageId, stopping, native, renderAttachments }),
-    error || errorAction ? (0, import_react22.createElement)(
+    (0, import_react24.createElement)(InputProgress, { messages: messages4, receipts, pending, busy, draft: hasContent, activeMessageId, stopping, native, renderAttachments }),
+    error || errorAction ? (0, import_react24.createElement)(
       "div",
       { className: `bt-main-error${errorAction ? " bt-main-error-action" : ""}`, role: "alert" },
-      (0, import_react22.createElement)("p", null, error, pending && pending.request.text !== text ? (0, import_react22.createElement)("span", { className: "bt-main-pending-text", title: pending.request.text }, pending.request.text) : null),
-      errorAction ? (0, import_react22.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+      (0, import_react24.createElement)("p", null, error, pending && pending.request.text !== text ? (0, import_react24.createElement)("span", { className: "bt-main-pending-text", title: pending.request.text }, pending.request.text) : null),
+      errorAction ? (0, import_react24.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
         if (!composing.current) errorAction();
       } }, t("Send again")) : null
     ) : null,
-    voiceError || dictation.note ? (0, import_react22.createElement)("p", { className: "bt-main-error", role: "status" }, voiceError ?? dictation.note) : null,
-    (0, import_react22.createElement)("label", { className: "bt-main-label bt-main-input-label", htmlFor: "main-message" }, t("Message Main")),
-    (0, import_react22.createElement)("textarea", {
+    voiceError || dictation.note ? (0, import_react24.createElement)("p", { className: "bt-main-error", role: "status" }, voiceError ?? dictation.note) : null,
+    (0, import_react24.createElement)("label", { className: "bt-main-label bt-main-input-label", htmlFor: "main-message" }, t("Message Main")),
+    (0, import_react24.createElement)("textarea", {
       id: "main-message",
       ref: textInput,
       value: text,
@@ -17572,10 +17572,10 @@ function MainComposer({
         if (event.key === "Enter" && !event.shiftKey && !composing.current && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) void submit(event);
       }
     }),
-    attachments.length ? (0, import_react22.createElement)(
+    attachments.length ? (0, import_react24.createElement)(
       "div",
       { className: "bt-main-attachments", "aria-label": t("Attached files") },
-      attachments.map((item, index) => (0, import_react22.createElement)(InputAttachment, {
+      attachments.map((item, index) => (0, import_react24.createElement)(InputAttachment, {
         key: item.localId ?? item.id,
         item,
         mismatch: mismatches[index],
@@ -17585,14 +17585,14 @@ function MainComposer({
         textInput
       }))
     ) : null,
-    (0, import_react22.createElement)(
+    (0, import_react24.createElement)(
       "div",
       { className: "bt-main-send" },
       directoryControl,
-      !readOnly ? (0, import_react22.createElement)(
+      !readOnly ? (0, import_react24.createElement)(
         "div",
         { className: "bt-main-tools" },
-        (0, import_react22.createElement)("button", {
+        (0, import_react24.createElement)("button", {
           type: "button",
           className: "bt-soft bt-main-icon-btn",
           disabled: !canDictate || busy || voiceState === "preparing" || voiceState === "transcribing",
@@ -17600,8 +17600,8 @@ function MainComposer({
           "aria-label": t(voiceState === "recording" || dictation.listening ? "Stop dictation" : "Start dictation"),
           title: t(voiceState === "recording" || dictation.listening ? "Stop dictation" : "Start dictation"),
           onClick: () => void toggleVoice()
-        }, (0, import_react22.createElement)(MicIcon)),
-        onFiles ? (0, import_react22.createElement)("input", {
+        }, (0, import_react24.createElement)(MicIcon)),
+        onFiles ? (0, import_react24.createElement)("input", {
           type: "file",
           ref: fileInput,
           multiple: true,
@@ -17612,15 +17612,15 @@ function MainComposer({
             if (files.length) onFiles(files);
           }
         }) : null,
-        onFiles ? (0, import_react22.createElement)("button", {
+        onFiles ? (0, import_react24.createElement)("button", {
           type: "button",
           className: "bt-soft bt-main-icon-btn",
           disabled: busy || directoryBusy,
           "aria-label": t("Add files"),
           title: t("Add files"),
           onClick: () => fileInput.current?.click()
-        }, (0, import_react22.createElement)(PaperclipIcon)) : null,
-        showVoiceStart ? (0, import_react22.createElement)("button", {
+        }, (0, import_react24.createElement)(PaperclipIcon)) : null,
+        showVoiceStart ? (0, import_react24.createElement)("button", {
           className: "bt-soft bt-main-icon-btn bt-main-voice-toggle",
           type: "button",
           ref: voiceStart,
@@ -17628,12 +17628,12 @@ function MainComposer({
           "aria-label": t("Start voice chat"),
           title: t("Voice chat"),
           onClick: onVoiceStart
-        }, (0, import_react22.createElement)(WaveIcon)) : null
+        }, (0, import_react24.createElement)(WaveIcon)) : null
       ) : null,
-      (0, import_react22.createElement)(
+      (0, import_react24.createElement)(
         "div",
         { className: "bt-main-submit-group" },
-        onStop && !readOnly ? (0, import_react22.createElement)(
+        onStop && !readOnly ? (0, import_react24.createElement)(
           "button",
           {
             className: "bt-soft",
@@ -17645,30 +17645,30 @@ function MainComposer({
           },
           stopping ? t("Stopping…") : t("Stop reply")
         ) : null,
-        (0, import_react22.createElement)("button", {
+        (0, import_react24.createElement)("button", {
           className: "bt-main-submit",
           type: "submit",
           disabled: !canSubmit,
           "aria-label": sendLabel,
           title: sendLabel
-        }, (0, import_react22.createElement)(ArrowUpIcon))
+        }, (0, import_react24.createElement)(ArrowUpIcon))
       )
     )
   );
 }
 var speechApi = () => window.SpeechRecognition ?? window.webkitSpeechRecognition;
 function useDictation(onText) {
-  const [listening, setListening] = (0, import_react22.useState)(false);
-  const [note, setNote] = (0, import_react22.useState)("");
-  const recognition = (0, import_react22.useRef)(null);
-  const generation = (0, import_react22.useRef)(0);
-  const latest = (0, import_react22.useRef)(onText);
+  const [listening, setListening] = (0, import_react24.useState)(false);
+  const [note, setNote] = (0, import_react24.useState)("");
+  const recognition = (0, import_react24.useRef)(null);
+  const generation = (0, import_react24.useRef)(0);
+  const latest = (0, import_react24.useRef)(onText);
   latest.current = onText;
-  (0, import_react22.useEffect)(() => () => {
+  (0, import_react24.useEffect)(() => () => {
     generation.current += 1;
     recognition.current?.abort();
   }, []);
-  (0, import_react22.useEffect)(() => {
+  (0, import_react24.useEffect)(() => {
     if (!note) return void 0;
     const timer = setTimeout(() => setNote(""), 2600);
     return () => clearTimeout(timer);
@@ -17828,7 +17828,7 @@ var MAIN_INPUT_CSS = `
 `;
 
 // src/client/main-cells.js
-var import_react23 = require("react");
+var import_react25 = require("react");
 var SEPARATOR_GAP_MS = 30 * 60 * 1e3;
 var emptyEvents = { getSnapshot: () => void 0, subscribe: () => () => {
 } };
@@ -17854,12 +17854,12 @@ var failureLabels = /* @__PURE__ */ new Map([
 ]);
 var credentialCodes = /* @__PURE__ */ new Set(["MISSING_CREDENTIAL", "INVALID_CREDENTIAL", "ACCOUNT_TOKEN_INVALID"]);
 function MainReasoningBody({ text, running, renderFactorySlot }) {
-  const body = (0, import_react23.useRef)(null);
-  const atEnd = (0, import_react23.useRef)(true);
-  (0, import_react23.useLayoutEffect)(() => {
+  const body = (0, import_react25.useRef)(null);
+  const atEnd = (0, import_react25.useRef)(true);
+  (0, import_react25.useLayoutEffect)(() => {
     if (running && atEnd.current && body.current) body.current.scrollTop = body.current.scrollHeight;
   }, [running, text]);
-  return (0, import_react23.createElement)("div", {
+  return (0, import_react25.createElement)("div", {
     ref: body,
     className: "bt-think-text bt-main-thinking",
     "data-running": running || void 0,
@@ -17880,17 +17880,17 @@ function MainFailureCell({ node, t: chatText }) {
   const summary2 = hostLabel ? chatText(hostLabel) : label2 ? t(label2) : message;
   const detail = !hostLabel && !credentialCodes.has(code) && message !== summary2 ? message : null;
   const title2 = chatText(stopped2 ? "message.taskStopped" : "message.turnError");
-  return (0, import_react23.createElement)(
+  return (0, import_react25.createElement)(
     "div",
     { className: "bt-main-system-fact bt-main-failure", role: "status", "data-stopped": stopped2 || void 0 },
-    (0, import_react23.createElement)("span", null, (0, import_react23.createElement)(InfoIcon), title2),
-    summary2 && summary2 !== title2 ? (0, import_react23.createElement)("p", { className: "bt-main-error" }, summary2) : null,
-    code && code !== "INTERRUPTED" ? (0, import_react23.createElement)("code", null, code) : null,
-    detail ? (0, import_react23.createElement)(
+    (0, import_react25.createElement)("span", null, (0, import_react25.createElement)(InfoIcon), title2),
+    summary2 && summary2 !== title2 ? (0, import_react25.createElement)("p", { className: "bt-main-error" }, summary2) : null,
+    code && code !== "INTERRUPTED" ? (0, import_react25.createElement)("code", null, code) : null,
+    detail ? (0, import_react25.createElement)(
       "details",
       null,
-      (0, import_react23.createElement)("summary", null, t("Technical details"), (0, import_react23.createElement)(ChevronDownIcon)),
-      (0, import_react23.createElement)("p", { tabIndex: 0 }, detail)
+      (0, import_react25.createElement)("summary", null, t("Technical details"), (0, import_react25.createElement)(ChevronDownIcon)),
+      (0, import_react25.createElement)("p", { tabIndex: 0 }, detail)
     ) : null
   );
 }
@@ -17914,7 +17914,7 @@ function MainTurnSeparator({ turn, useMainEvents }) {
   });
   if (!Number.isFinite(nextStart) || nextStart - end.time < SEPARATOR_GAP_MS) return null;
   const label2 = clockLabel(nextStart);
-  return (0, import_react23.createElement)("div", { className: "bt-time-sep bt-main-time", role: "separator", "aria-label": label2 }, label2);
+  return (0, import_react25.createElement)("div", { className: "bt-time-sep bt-main-time", role: "separator", "aria-label": label2 }, label2);
 }
 function installMainCells(ctx) {
   const register = (options2, component) => ctx.slots.inject(options2.name, () => ctx.slots.register(options2, component));
@@ -17958,15 +17958,15 @@ var MAIN_CELL_CSS = `
 `;
 
 // node_modules/deep-view/src/react/ui.js
-var import_react24 = require("react");
-var FallbackMarkdown = ({ text }) => (0, import_react24.createElement)("span", null, String(text ?? ""));
-var ViewUi = (0, import_react24.createContext)({ t: (key2) => key2, Markdown: FallbackMarkdown });
-var useViewUi = () => (0, import_react24.useContext)(ViewUi);
+var import_react26 = require("react");
+var FallbackMarkdown = ({ text }) => (0, import_react26.createElement)("span", null, String(text ?? ""));
+var ViewUi = (0, import_react26.createContext)({ t: (key2) => key2, Markdown: FallbackMarkdown });
+var useViewUi = () => (0, import_react26.useContext)(ViewUi);
 var lineIcon2 = (paths) => function LineIcon() {
-  return (0, import_react24.createElement)(
+  return (0, import_react26.createElement)(
     "svg",
     { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-    paths.map((d, index) => (0, import_react24.createElement)("path", { key: index, d }))
+    paths.map((d, index) => (0, import_react26.createElement)("path", { key: index, d }))
   );
 };
 var DotsIcon2 = lineIcon2(["M5 10h.01M10 10h.01M15 10h.01"]);
@@ -17975,10 +17975,10 @@ var DownloadIcon2 = lineIcon2(["M10 3.5v9", "M6.5 9.5L10 13l3.5-3.5", "M4 16h12"
 var CopyIcon2 = lineIcon2(["M8.5 7h6A1.5 1.5 0 0 1 16 8.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 7 14.5v-6A1.5 1.5 0 0 1 8.5 7z", "M4 12.5V5.5A1.5 1.5 0 0 1 5.5 4H13"]);
 var InfoIcon2 = lineIcon2(["M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", "M10 9.25v4", "M10 6.6h.01"]);
 function CloseIcon2() {
-  return (0, import_react24.createElement)("svg", { width: 16, height: 16, viewBox: "0 0 20 20", "aria-hidden": true }, (0, import_react24.createElement)("path", { d: "M5 5l10 10M15 5L5 15", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" }));
+  return (0, import_react26.createElement)("svg", { width: 16, height: 16, viewBox: "0 0 20 20", "aria-hidden": true }, (0, import_react26.createElement)("path", { d: "M5 5l10 10M15 5L5 15", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" }));
 }
 function Segmented2({ label: label2, value, className, children }) {
-  return (0, import_react24.createElement)("div", { className: className ? `dv-seg ${className}` : "dv-seg", role: "group", "aria-label": label2, "data-active": value }, children);
+  return (0, import_react26.createElement)("div", { className: className ? `dv-seg ${className}` : "dv-seg", role: "group", "aria-label": label2, "data-active": value }, children);
 }
 var keyLetter = (index) => String.fromCharCode(65 + index);
 var isTypingTarget = (node) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement || node instanceof HTMLElement && node.isContentEditable;
@@ -17995,10 +17995,10 @@ var keyCards = /* @__PURE__ */ (() => {
   };
 })();
 function useOptionKeys(count4, onPick, ownRef) {
-  const pick = (0, import_react24.useRef)(onPick);
+  const pick = (0, import_react26.useRef)(onPick);
   pick.current = onPick;
-  const listening = (0, import_react24.useSyncExternalStore)(keyCards.subscribe, keyCards.getSnapshot);
-  (0, import_react24.useEffect)(() => {
+  const listening = (0, import_react26.useSyncExternalStore)(keyCards.subscribe, keyCards.getSnapshot);
+  (0, import_react26.useEffect)(() => {
     if (count4 === 0) return void 0;
     keyCards.set((value) => value + 1);
     const onKey = (event) => {
@@ -18926,7 +18926,7 @@ function validateForm(node, values) {
 }
 
 // node_modules/deep-view/src/react/chart.js
-var import_react25 = require("react");
+var import_react27 = require("react");
 var PALETTE = ["var(--dv-accent)", "var(--dv-ink-tangerine)", "var(--dv-ink-green)", "var(--dv-ink-violet)", "var(--dv-ink-sky)", "var(--dv-ink-rose)", "var(--dv-ink-yellow)", "var(--dv-ink-cyan)", "var(--dv-ink-magenta)"];
 var colorAt = (index) => PALETTE[index % PALETTE.length];
 var TICK = 10;
@@ -19005,13 +19005,13 @@ function columns({ categories: categories2, series, unit, kind }, width, active2
   const band = plot.w / categories2.length;
   const parts = [];
   for (const tick of ticks) {
-    parts.push((0, import_react25.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push((0, import_react25.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: plot.x - 8, y: y(tick) + 3, textAnchor: "end" }, withUnit(tick, unit)));
+    parts.push((0, import_react27.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
+    parts.push((0, import_react27.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: plot.x - 8, y: y(tick) + 3, textAnchor: "end" }, withUnit(tick, unit)));
   }
   const points = [];
   categories2.forEach((label2, at) => {
     const cx = plot.x + band * at + band / 2;
-    parts.push((0, import_react25.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: cx, y: height - 7, textAnchor: "middle" }, fit(label2, band - 4, LABEL)));
+    parts.push((0, import_react27.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: cx, y: height - 7, textAnchor: "middle" }, fit(label2, band - 4, LABEL)));
     points.push({ x: cx, y: y(Math.max(...visible.map((item) => item.values[at]), lo)) });
   });
   if (kind === "bar") {
@@ -19028,7 +19028,7 @@ function columns({ categories: categories2, series, unit, kind }, width, active2
         const r = Math.min(4, barW / 2, tall);
         const up = value >= 0;
         const d = up ? `M${x},${top2 + tall}V${top2 + r}q0,-${r} ${r},-${r}h${barW - 2 * r}q${r},0 ${r},${r}V${top2 + tall}z` : `M${x},${top2}V${top2 + tall - r}q0,${r} ${r},${r}h${barW - 2 * r}q${r},0 ${r},-${r}V${top2}z`;
-        parts.push((0, import_react25.createElement)("path", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active2 !== null && active2 !== at ? "" : void 0, d, style: { fill: item.color } }));
+        parts.push((0, import_react27.createElement)("path", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active2 !== null && active2 !== at ? "" : void 0, d, style: { fill: item.color } }));
       });
     });
   } else {
@@ -19037,14 +19037,14 @@ function columns({ categories: categories2, series, unit, kind }, width, active2
       const line = item.values.map((value, at) => `${at === 0 ? "M" : "L"}${xs[at]},${y(value)}`).join("");
       if (kind === "area") {
         const base = y(Math.max(lo, Math.min(0, hi)));
-        parts.push((0, import_react25.createElement)("path", { key: `a${row2}`, className: "dv-chart-area", d: `${line}L${xs.at(-1)},${base}L${xs[0]},${base}z`, style: { fill: item.color } }));
+        parts.push((0, import_react27.createElement)("path", { key: `a${row2}`, className: "dv-chart-area", d: `${line}L${xs.at(-1)},${base}L${xs[0]},${base}z`, style: { fill: item.color } }));
       }
-      parts.push((0, import_react25.createElement)("path", { key: `l${row2}`, className: "dv-chart-line", d: line, style: { stroke: item.color } }));
+      parts.push((0, import_react27.createElement)("path", { key: `l${row2}`, className: "dv-chart-line", d: line, style: { stroke: item.color } }));
       item.values.forEach((value, at) => {
-        parts.push((0, import_react25.createElement)("circle", { key: `p${row2}-${at}`, className: "dv-chart-dot", cx: xs[at], cy: y(value), r: active2 === at ? 4 : 2.5, style: { fill: item.color } }));
+        parts.push((0, import_react27.createElement)("circle", { key: `p${row2}-${at}`, className: "dv-chart-dot", cx: xs[at], cy: y(value), r: active2 === at ? 4 : 2.5, style: { fill: item.color } }));
       });
     });
-    if (active2 !== null) parts.unshift((0, import_react25.createElement)("line", { key: "guide", className: "dv-chart-guide", x1: xs[active2], x2: xs[active2], y1: plot.y, y2: plot.y + plot.h }));
+    if (active2 !== null) parts.unshift((0, import_react27.createElement)("line", { key: "guide", className: "dv-chart-guide", x1: xs[active2], x2: xs[active2], y1: plot.y, y2: plot.y + plot.h }));
   }
   const hits = categories2.map((_, at) => ({ x: plot.x + band * at, y: plot.y, w: band, h: plot.h }));
   return { parts, height, points, hits };
@@ -19064,21 +19064,21 @@ function rows({ categories: categories2, series, unit }, width, active2, shown) 
   const x = (value) => plot.x + (value - lo) / (hi - lo) * plot.w;
   const parts = [];
   for (const tick of ticks) {
-    parts.push((0, import_react25.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: x(tick), x2: x(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push((0, import_react25.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: x(tick), y: height - 6, textAnchor: "middle" }, withUnit(tick, unit)));
+    parts.push((0, import_react27.createElement)("line", { key: `g${tick}`, className: "dv-chart-grid", x1: x(tick), x2: x(tick), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push((0, import_react27.createElement)("text", { key: `t${tick}`, className: "dv-chart-tick", x: x(tick), y: height - 6, textAnchor: "middle" }, withUnit(tick, unit)));
   }
   const points = [];
   const zero = x(Math.max(lo, Math.min(0, hi)));
   categories2.forEach((label2, at) => {
     const rowY = plot.y + rowH * at + 5;
-    parts.push((0, import_react25.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: labelW - 10, y: rowY + (rowH - 10) / 2 + 4, textAnchor: "end" }, fit(label2, labelW - 12, LABEL)));
+    parts.push((0, import_react27.createElement)("text", { key: `c${at}`, className: "dv-chart-label", x: labelW - 10, y: rowY + (rowH - 10) / 2 + 4, textAnchor: "end" }, fit(label2, labelW - 12, LABEL)));
     visible.forEach((item, row2) => {
       const value = item.values[at];
       const by = rowY + row2 * (barH + 2);
       const left = Math.min(x(value), zero);
       const long = Math.max(1, Math.abs(x(value) - zero));
-      parts.push((0, import_react25.createElement)("rect", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active2 !== null && active2 !== at ? "" : void 0, x: left, y: by, width: long, height: barH, rx: Math.min(4, long / 2), style: { fill: item.color } }));
-      parts.push((0, import_react25.createElement)("text", { key: `v${at}-${row2}`, className: "dv-chart-value", x: left + long + 6, y: by + barH - 3 }, withUnit(value, unit)));
+      parts.push((0, import_react27.createElement)("rect", { key: `b${at}-${row2}`, className: "dv-chart-mark", "data-dim": active2 !== null && active2 !== at ? "" : void 0, x: left, y: by, width: long, height: barH, rx: Math.min(4, long / 2), style: { fill: item.color } }));
+      parts.push((0, import_react27.createElement)("text", { key: `v${at}-${row2}`, className: "dv-chart-value", x: left + long + 6, y: by + barH - 3 }, withUnit(value, unit)));
     });
     points.push({ x: Math.max(...visible.map((item) => x(item.values[at])), zero), y: rowY });
   });
@@ -19106,15 +19106,15 @@ function donut({ categories: categories2, series }, width, active2, hover) {
       const full2 = sweep >= Math.PI * 2 - 1e-6;
       const p = (radius, theta) => `${cx + Math.cos(theta) * radius},${cy + Math.sin(theta) * radius}`;
       const d = full2 ? `M${p(r, angle)}A${r},${r} 0 1 1 ${p(r, angle + Math.PI)}A${r},${r} 0 1 1 ${p(r, angle)}M${p(inner, angle)}A${inner},${inner} 0 1 0 ${p(inner, angle + Math.PI)}A${inner},${inner} 0 1 0 ${p(inner, angle)}z` : `M${p(r, angle)}A${r},${r} 0 ${large} 1 ${p(r, end)}L${p(inner, end)}A${inner},${inner} 0 ${large} 0 ${p(inner, angle)}z`;
-      parts.push((0, import_react25.createElement)("path", { key: `s${at}`, className: "dv-chart-mark", "data-dim": active2 !== null && active2 !== at ? "" : void 0, d, fillRule: "evenodd", style: { fill: colorAt(at) }, onPointerEnter: () => hover(at) }));
+      parts.push((0, import_react27.createElement)("path", { key: `s${at}`, className: "dv-chart-mark", "data-dim": active2 !== null && active2 !== at ? "" : void 0, d, fillRule: "evenodd", style: { fill: colorAt(at) }, onPointerEnter: () => hover(at) }));
     }
     angle = end;
   });
   return { parts, height: size, size, points, total, values, categories: categories2 };
 }
 function useWidth(box, initial2) {
-  const [width, setWidth] = (0, import_react25.useState)(initial2);
-  (0, import_react25.useLayoutEffect)(() => {
+  const [width, setWidth] = (0, import_react27.useState)(initial2);
+  (0, import_react27.useLayoutEffect)(() => {
     const node = box.current;
     if (!node || typeof ResizeObserver !== "function") return void 0;
     const measure = () => {
@@ -19168,28 +19168,28 @@ function saveImage(svg, name2) {
   image.onerror = () => URL.revokeObjectURL(url);
   image.src = url;
 }
-var TableIcon = () => (0, import_react25.createElement)(
+var TableIcon = () => (0, import_react27.createElement)(
   "svg",
   { width: 16, height: 16, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-  (0, import_react25.createElement)("path", { d: "M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4z" }),
-  (0, import_react25.createElement)("path", { d: "M3 8.5h14M8 8.5V16" })
+  (0, import_react27.createElement)("path", { d: "M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4z" }),
+  (0, import_react27.createElement)("path", { d: "M3 8.5h14M8 8.5V16" })
 );
 function ChartTable({ data }) {
   const ui = useViewUi();
   const { categories: categories2, series, unit } = data;
   const heads = series.map((item, index) => item.name || (series.length === 1 ? unit || ui.t("Value") : `${ui.t("Series")} ${index + 1}`));
-  return (0, import_react25.createElement)(
+  return (0, import_react27.createElement)(
     "div",
     { className: "dv-widget-table" },
-    (0, import_react25.createElement)(
+    (0, import_react27.createElement)(
       "table",
       null,
-      (0, import_react25.createElement)("thead", null, (0, import_react25.createElement)("tr", null, (0, import_react25.createElement)("th", { scope: "col" }), heads.map((head, index) => (0, import_react25.createElement)("th", { key: index, scope: "col", className: "dv-num" }, head)))),
-      (0, import_react25.createElement)("tbody", null, categories2.map((label2, at) => (0, import_react25.createElement)(
+      (0, import_react27.createElement)("thead", null, (0, import_react27.createElement)("tr", null, (0, import_react27.createElement)("th", { scope: "col" }), heads.map((head, index) => (0, import_react27.createElement)("th", { key: index, scope: "col", className: "dv-num" }, head)))),
+      (0, import_react27.createElement)("tbody", null, categories2.map((label2, at) => (0, import_react27.createElement)(
         "tr",
         { key: at },
-        (0, import_react25.createElement)("th", { scope: "row" }, label2),
-        series.map((item, index) => (0, import_react25.createElement)("td", { key: index, className: "dv-num" }, withUnit(item.values[at], series.length === 1 && !item.name ? "" : unit)))
+        (0, import_react27.createElement)("th", { scope: "row" }, label2),
+        series.map((item, index) => (0, import_react27.createElement)("td", { key: index, className: "dv-num" }, withUnit(item.values[at], series.length === 1 && !item.name ? "" : unit)))
       )))
     )
   );
@@ -19198,16 +19198,16 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
   const ui = useViewUi();
   const data = chartData(node, lookup);
   const { kind, categories: categories2, series, unit } = data;
-  const box = (0, import_react25.useRef)(null);
-  const svg = (0, import_react25.useRef)(null);
+  const box = (0, import_react27.useRef)(null);
+  const svg = (0, import_react27.useRef)(null);
   const width = useWidth(box, 520);
-  const [active2, setActive] = (0, import_react25.useState)(null);
-  const [hidden, setHidden] = (0, import_react25.useState)([]);
-  const [asTable, setAsTable] = (0, import_react25.useState)(false);
-  const [copied, setCopied] = (0, import_react25.useState)(false);
-  const labelId = (0, import_react25.useId)();
-  const menuKey = (0, import_react25.useId)();
-  const table = (0, import_react25.useRef)(asTable);
+  const [active2, setActive] = (0, import_react27.useState)(null);
+  const [hidden, setHidden] = (0, import_react27.useState)([]);
+  const [asTable, setAsTable] = (0, import_react27.useState)(false);
+  const [copied, setCopied] = (0, import_react27.useState)(false);
+  const labelId = (0, import_react27.useId)();
+  const menuKey = (0, import_react27.useId)();
+  const table = (0, import_react27.useRef)(asTable);
   table.current = asTable;
   const shown = series.map((_, index) => !hidden.includes(index));
   const toggle = (index) => {
@@ -19243,11 +19243,11 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
     setAsTable(table.current);
   };
   const menuLabel = typeof node.caption === "string" && node.caption !== "" ? node.caption : null;
-  const action2 = (0, import_react25.useRef)(null);
+  const action2 = (0, import_react27.useRef)(null);
   action2.current = { label: menuLabel, copy: copy20, save: () => {
     if (svg.current) saveImage(svg.current, "chart.png");
   }, toggleTable };
-  (0, import_react25.useEffect)(() => registerChart?.(menuKey, {
+  (0, import_react27.useEffect)(() => registerChart?.(menuKey, {
     get label() {
       return action2.current.label;
     },
@@ -19258,8 +19258,8 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
     copy: () => action2.current.copy(),
     save: () => action2.current.save()
   }), [registerChart, menuKey]);
-  (0, import_react25.useEffect)(() => refreshCharts?.(), [refreshCharts, asTable, menuLabel]);
-  const legend = isDonut ? (0, import_react25.createElement)("div", { className: "dv-chart-legend dv-chart-legend-list" }, categories2.map((name2, at) => (0, import_react25.createElement)(
+  (0, import_react27.useEffect)(() => refreshCharts?.(), [refreshCharts, asTable, menuLabel]);
+  const legend = isDonut ? (0, import_react27.createElement)("div", { className: "dv-chart-legend dv-chart-legend-list" }, categories2.map((name2, at) => (0, import_react27.createElement)(
     "div",
     {
       key: at,
@@ -19268,20 +19268,20 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
       onPointerEnter: () => setActive(at),
       onPointerLeave: () => setActive(null)
     },
-    (0, import_react25.createElement)("i", { style: { background: colorAt(at) } }),
-    (0, import_react25.createElement)("span", { className: "dv-chart-key-name" }, name2),
-    (0, import_react25.createElement)("span", { className: "dv-chart-key-value" }, share(at))
-  ))) : series.length > 1 ? (0, import_react25.createElement)("div", { className: "dv-chart-legend" }, series.map((item, index) => (0, import_react25.createElement)("button", {
+    (0, import_react27.createElement)("i", { style: { background: colorAt(at) } }),
+    (0, import_react27.createElement)("span", { className: "dv-chart-key-name" }, name2),
+    (0, import_react27.createElement)("span", { className: "dv-chart-key-value" }, share(at))
+  ))) : series.length > 1 ? (0, import_react27.createElement)("div", { className: "dv-chart-legend" }, series.map((item, index) => (0, import_react27.createElement)("button", {
     key: index,
     type: "button",
     className: "dv-chart-key",
     "aria-pressed": shown[index],
     onClick: () => toggle(index)
-  }, (0, import_react25.createElement)("i", { style: { background: item.color } }), item.name || `${ui.t("Series")} ${index + 1}`))) : null;
-  const plot = (0, import_react25.createElement)(
+  }, (0, import_react27.createElement)("i", { style: { background: item.color } }), item.name || `${ui.t("Series")} ${index + 1}`))) : null;
+  const plot = (0, import_react27.createElement)(
     "div",
     { className: "dv-chart-plot", style: isDonut ? { width: svgWidth } : void 0 },
-    (0, import_react25.createElement)(
+    (0, import_react27.createElement)(
       "svg",
       {
         ref: svg,
@@ -19297,30 +19297,30 @@ function WidgetChart({ node, lookup, registerChart, refreshCharts }) {
         onPointerLeave: () => setActive(null)
       },
       drawn.parts,
-      isDonut ? active2 === null ? (0, import_react25.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 5, textAnchor: "middle" }, unit === "%" ? "" : withUnit(drawn.total, unit)) : (0, import_react25.createElement)(
-        import_react25.Fragment,
+      isDonut ? active2 === null ? (0, import_react27.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 5, textAnchor: "middle" }, unit === "%" ? "" : withUnit(drawn.total, unit)) : (0, import_react27.createElement)(
+        import_react27.Fragment,
         null,
-        (0, import_react25.createElement)("text", { className: "dv-chart-center-name", x: svgWidth / 2, y: drawn.height / 2 - 4, textAnchor: "middle" }, fit(categories2[active2], drawn.size * 0.56, LABEL)),
-        (0, import_react25.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 14, textAnchor: "middle" }, share(active2))
-      ) : drawn.hits.map((hit, at) => (0, import_react25.createElement)("rect", { key: `h${at}`, className: "dv-chart-hit", x: hit.x, y: hit.y, width: hit.w, height: hit.h, onPointerEnter: () => setActive(at) }))
+        (0, import_react27.createElement)("text", { className: "dv-chart-center-name", x: svgWidth / 2, y: drawn.height / 2 - 4, textAnchor: "middle" }, fit(categories2[active2], drawn.size * 0.56, LABEL)),
+        (0, import_react27.createElement)("text", { className: "dv-chart-center", x: svgWidth / 2, y: drawn.height / 2 + 14, textAnchor: "middle" }, share(active2))
+      ) : drawn.hits.map((hit, at) => (0, import_react27.createElement)("rect", { key: `h${at}`, className: "dv-chart-hit", x: hit.x, y: hit.y, width: hit.w, height: hit.h, onPointerEnter: () => setActive(at) }))
     ),
-    point && !asTable && !isDonut ? (0, import_react25.createElement)(
+    point && !asTable && !isDonut ? (0, import_react27.createElement)(
       "div",
       { className: "dv-chart-tip", role: "status", style: { left: point.x, top: point.y } },
-      (0, import_react25.createElement)("b", null, categories2[active2]),
-      tipRows.map((row2, index) => (0, import_react25.createElement)("span", { key: index }, (0, import_react25.createElement)("i", { style: { background: row2.color } }), row2.name ? `${row2.name}  ` : "", row2.value))
+      (0, import_react27.createElement)("b", null, categories2[active2]),
+      tipRows.map((row2, index) => (0, import_react27.createElement)("span", { key: index }, (0, import_react27.createElement)("i", { style: { background: row2.color } }), row2.name ? `${row2.name}  ` : "", row2.value))
     ) : null
   );
-  const body = asTable ? (0, import_react25.createElement)(ChartTable, { data }) : isDonut ? (0, import_react25.createElement)("div", { className: legendBeside ? "dv-chart-donut dv-chart-donut-beside" : "dv-chart-donut", onPointerLeave: () => setActive(null) }, plot, legend) : (0, import_react25.createElement)(import_react25.Fragment, null, legend, plot);
-  return (0, import_react25.createElement)(
+  const body = asTable ? (0, import_react27.createElement)(ChartTable, { data }) : isDonut ? (0, import_react27.createElement)("div", { className: legendBeside ? "dv-chart-donut dv-chart-donut-beside" : "dv-chart-donut", onPointerLeave: () => setActive(null) }, plot, legend) : (0, import_react27.createElement)(import_react27.Fragment, null, legend, plot);
+  return (0, import_react27.createElement)(
     "figure",
     { ref: box, className: "dv-chart", "data-kind": kind },
-    (0, import_react25.createElement)("span", { id: labelId, hidden: true }, label2),
+    (0, import_react27.createElement)("span", { id: labelId, hidden: true }, label2),
     body,
     // The SVG stays mounted under the table, so the image can still be saved from it.
-    asTable ? (0, import_react25.createElement)("div", { hidden: true }, plot) : null,
-    copied ? (0, import_react25.createElement)("span", { className: "dv-chart-copied", role: "status" }, ui.t("Copied")) : null,
-    typeof node.caption === "string" && node.caption !== "" ? (0, import_react25.createElement)("figcaption", { className: "dv-view-caption" }, node.caption) : null
+    asTable ? (0, import_react27.createElement)("div", { hidden: true }, plot) : null,
+    copied ? (0, import_react27.createElement)("span", { className: "dv-chart-copied", role: "status" }, ui.t("Copied")) : null,
+    typeof node.caption === "string" && node.caption !== "" ? (0, import_react27.createElement)("figcaption", { className: "dv-view-caption" }, node.caption) : null
   );
 }
 var CHART_CSS = `
@@ -19365,7 +19365,7 @@ var CHART_CSS = `
 `;
 
 // node_modules/deep-view/src/react/frame.js
-var import_react26 = require("react");
+var import_react28 = require("react");
 var THEME_VARS = [
   ["--view-ink", "--bt-ink", "--dv-ink"],
   ["--view-ink-2", "--bt-ink-2", "--dv-ink-2"],
@@ -19406,12 +19406,12 @@ function frameDocument(html, vars = {}) {
 }
 function HtmlFrame({ node }) {
   const ui = useViewUi();
-  const frame = (0, import_react26.useRef)(null);
-  const loads = (0, import_react26.useRef)(0);
-  const [height, setHeight] = (0, import_react26.useState)(Number.isFinite(node.height) ? node.height : 120);
-  const [stopped2, setStopped] = (0, import_react26.useState)(false);
-  const doc = (0, import_react26.useMemo)(() => frameDocument(String(node.html ?? ""), themeVars2()), [node.html]);
-  (0, import_react26.useEffect)(() => {
+  const frame = (0, import_react28.useRef)(null);
+  const loads = (0, import_react28.useRef)(0);
+  const [height, setHeight] = (0, import_react28.useState)(Number.isFinite(node.height) ? node.height : 120);
+  const [stopped2, setStopped] = (0, import_react28.useState)(false);
+  const doc = (0, import_react28.useMemo)(() => frameDocument(String(node.html ?? ""), themeVars2()), [node.html]);
+  (0, import_react28.useEffect)(() => {
     const onMessage = (event) => {
       if (event.source !== frame.current?.contentWindow || event.data?.type !== HEIGHT) return;
       const next = Number(event.data.height);
@@ -19426,8 +19426,8 @@ function HtmlFrame({ node }) {
       observer?.disconnect();
     };
   }, []);
-  if (stopped2) return (0, import_react26.createElement)("p", { className: "dv-view-frame-stopped" }, ui.t("This view tried to open a page and was stopped."));
-  return (0, import_react26.createElement)("iframe", {
+  if (stopped2) return (0, import_react28.createElement)("p", { className: "dv-view-frame-stopped" }, ui.t("This view tried to open a page and was stopped."));
+  return (0, import_react28.createElement)("iframe", {
     ref: frame,
     className: "dv-view-frame",
     title: String(node.summary ?? ""),
@@ -19447,7 +19447,7 @@ var HTML_CSS = `
 `;
 
 // node_modules/deep-view/src/react/card.js
-var import_react27 = require("react");
+var import_react29 = require("react");
 var mdLabels = (ui) => ({ code: { copyLabel: ui.t("Copy"), copiedLabel: ui.t("Copied") }, footnotes: ui.t("Footnotes") });
 var TONES2 = ["good", "warn", "bad"];
 var CALLOUT_TONES2 = ["info", "good", "warn", "bad"];
@@ -19469,7 +19469,7 @@ var hasControls = (node) => {
 var answerValues = (answer, node) => answer?.action === node.id ? answer.values : void 0;
 function OptionsInput({ node, onSubmit, keys, busy = false }) {
   const ui = useViewUi();
-  const [picked, setPicked] = (0, import_react27.useState)([]);
+  const [picked, setPicked] = (0, import_react29.useState)([]);
   const options2 = optionsOf(node);
   const multi = node.multi === true;
   const choose = (label2) => {
@@ -19483,14 +19483,14 @@ function OptionsInput({ node, onSubmit, keys, busy = false }) {
   const submit = () => {
     if (!busy && picked.length > 0) onSubmit?.(node.id, { selected: picked });
   };
-  const ownRef = (0, import_react27.useRef)(null);
+  const ownRef = (0, import_react29.useRef)(null);
   const hints2 = useOptionKeys(busy || !keys ? 0 : options2.length, (index) => choose(options2[index].label), ownRef);
-  return (0, import_react27.createElement)(
-    import_react27.Fragment,
+  return (0, import_react29.createElement)(
+    import_react29.Fragment,
     null,
-    (0, import_react27.createElement)("div", { className: "dv-q-list", role: "group" }, options2.map((option, index) => {
+    (0, import_react29.createElement)("div", { className: "dv-q-list", role: "group" }, options2.map((option, index) => {
       const selected = multi && picked.includes(option.label);
-      return (0, import_react27.createElement)(
+      return (0, import_react29.createElement)(
         "button",
         {
           key: option.label,
@@ -19501,20 +19501,20 @@ function OptionsInput({ node, onSubmit, keys, busy = false }) {
           "aria-keyshortcuts": hints2 ? keyLetter(index).toLowerCase() : void 0,
           onClick: () => choose(option.label)
         },
-        hints2 ? (0, import_react27.createElement)("span", { className: "dv-key", "aria-hidden": true }, keyLetter(index)) : null,
-        (0, import_react27.createElement)(
+        hints2 ? (0, import_react29.createElement)("span", { className: "dv-key", "aria-hidden": true }, keyLetter(index)) : null,
+        (0, import_react29.createElement)(
           "span",
           { className: "dv-q-body" },
-          (0, import_react27.createElement)("span", { className: "dv-q-label" }, option.label),
-          option.description ? (0, import_react27.createElement)("span", { className: "dv-q-desc" }, option.description) : null
+          (0, import_react29.createElement)("span", { className: "dv-q-label" }, option.label),
+          option.description ? (0, import_react29.createElement)("span", { className: "dv-q-desc" }, option.description) : null
         ),
-        selected ? (0, import_react27.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react27.createElement)(CheckIcon2)) : null
+        selected ? (0, import_react29.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react29.createElement)(CheckIcon2)) : null
       );
     })),
-    multi ? (0, import_react27.createElement)(
+    multi ? (0, import_react29.createElement)(
       "div",
       { className: "dv-q-foot" },
-      (0, import_react27.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy || picked.length === 0, onClick: submit }, ui.t("Submit"))
+      (0, import_react29.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy || picked.length === 0, onClick: submit }, ui.t("Submit"))
     ) : null
   );
 }
@@ -19522,53 +19522,53 @@ function SettledOptions({ node, answer }) {
   const ui = useViewUi();
   const selected = answerValues(answer, node)?.selected;
   const chosen = Array.isArray(selected) ? selected : [];
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-q-list", role: "group", "aria-label": ui.t("Your answer") },
-    optionsOf(node).map((option) => (0, import_react27.createElement)(
+    optionsOf(node).map((option) => (0, import_react29.createElement)(
       "div",
       { key: option.label, className: "dv-q-opt" },
-      (0, import_react27.createElement)(
+      (0, import_react29.createElement)(
         "span",
         { className: "dv-q-body" },
-        (0, import_react27.createElement)("span", { className: "dv-q-label" }, option.label),
-        option.description ? (0, import_react27.createElement)("span", { className: "dv-q-desc" }, option.description) : null
+        (0, import_react29.createElement)("span", { className: "dv-q-label" }, option.label),
+        option.description ? (0, import_react29.createElement)("span", { className: "dv-q-desc" }, option.description) : null
       ),
-      chosen.includes(option.label) ? (0, import_react27.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react27.createElement)(CheckIcon2)) : null
+      chosen.includes(option.label) ? (0, import_react29.createElement)("span", { className: "dv-q-check", title: ui.t("Selected") }, (0, import_react29.createElement)(CheckIcon2)) : null
     ))
   );
 }
 function ConfirmInput({ node, onSubmit, busy = false }) {
   const ui = useViewUi();
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-q-foot" },
-    (0, import_react27.createElement)("button", { type: "button", className: "dv-q-btn", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: false }) }, node.cancelLabel ?? ui.t("Cancel")),
-    (0, import_react27.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: true }) }, node.confirmLabel ?? ui.t("Confirm"))
+    (0, import_react29.createElement)("button", { type: "button", className: "dv-q-btn", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: false }) }, node.cancelLabel ?? ui.t("Cancel")),
+    (0, import_react29.createElement)("button", { type: "button", className: "dv-q-submit", disabled: busy, onClick: () => onSubmit?.(node.id, { confirmed: true }) }, node.confirmLabel ?? ui.t("Confirm"))
   );
 }
 function SettledConfirm({ node, answer }) {
   const ui = useViewUi();
   const confirmed3 = answerValues(answer, node)?.confirmed;
   if (confirmed3 !== true && confirmed3 !== false) {
-    return (0, import_react27.createElement)(
+    return (0, import_react29.createElement)(
       "div",
       { className: "dv-q-foot" },
-      (0, import_react27.createElement)("button", { type: "button", className: "dv-q-btn", disabled: true }, node.cancelLabel ?? ui.t("Cancel")),
-      (0, import_react27.createElement)("button", { type: "button", className: "dv-q-submit", disabled: true }, node.confirmLabel ?? ui.t("Confirm"))
+      (0, import_react29.createElement)("button", { type: "button", className: "dv-q-btn", disabled: true }, node.cancelLabel ?? ui.t("Cancel")),
+      (0, import_react29.createElement)("button", { type: "button", className: "dv-q-submit", disabled: true }, node.confirmLabel ?? ui.t("Confirm"))
     );
   }
   const label2 = confirmed3 ? node.confirmLabel ?? ui.t("Confirm") : node.cancelLabel ?? ui.t("Cancel");
-  return (0, import_react27.createElement)("span", { className: "dv-q-badge" }, label2);
+  return (0, import_react29.createElement)("span", { className: "dv-q-badge" }, label2);
 }
 function FormInput({ node, onSubmit, busy = false }) {
   const ui = useViewUi();
   const fields8 = fieldsOf(node);
-  const [draft, setDraft] = (0, import_react27.useState)({});
+  const [draft, setDraft] = (0, import_react29.useState)({});
   const submit = () => {
     if (!busy) onSubmit?.(node.id, { fields: Object.fromEntries(fields8.map((field2) => [field2.id, draft[field2.id] ?? ""])) });
   };
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "form",
     {
       className: "dv-widget-form",
@@ -19577,14 +19577,14 @@ function FormInput({ node, onSubmit, busy = false }) {
         submit();
       }
     },
-    fields8.map((field2) => (0, import_react27.createElement)(
+    fields8.map((field2) => (0, import_react29.createElement)(
       "label",
       { key: field2.id, className: "dv-widget-field" },
-      (0, import_react27.createElement)("span", { className: "dv-widget-field-label" }, field2.label),
-      (0, import_react27.createElement)(
+      (0, import_react29.createElement)("span", { className: "dv-widget-field-label" }, field2.label),
+      (0, import_react29.createElement)(
         "span",
         { className: "dv-q-field" },
-        (0, import_react27.createElement)("input", {
+        (0, import_react29.createElement)("input", {
           className: "dv-q-input",
           type: "text",
           value: draft[field2.id] ?? "",
@@ -19604,23 +19604,23 @@ function FormInput({ node, onSubmit, busy = false }) {
         })
       )
     )),
-    (0, import_react27.createElement)("div", { className: "dv-q-foot" }, (0, import_react27.createElement)("button", { type: "submit", className: "dv-q-submit", disabled: busy }, node.submitLabel ?? ui.t("Submit")))
+    (0, import_react29.createElement)("div", { className: "dv-q-foot" }, (0, import_react29.createElement)("button", { type: "submit", className: "dv-q-submit", disabled: busy }, node.submitLabel ?? ui.t("Submit")))
   );
 }
 function SettledForm({ node, answer }) {
   const fields8 = answerValues(answer, node)?.fields;
   const values = fields8 !== null && typeof fields8 === "object" ? fields8 : {};
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-widget-form" },
-    fieldsOf(node).map((field2) => (0, import_react27.createElement)(
+    fieldsOf(node).map((field2) => (0, import_react29.createElement)(
       "label",
       { key: field2.id, className: "dv-widget-field" },
-      (0, import_react27.createElement)("span", { className: "dv-widget-field-label" }, field2.label),
-      (0, import_react27.createElement)(
+      (0, import_react29.createElement)("span", { className: "dv-widget-field-label" }, field2.label),
+      (0, import_react29.createElement)(
         "span",
         { className: "dv-q-field" },
-        (0, import_react27.createElement)("input", { className: "dv-q-input", type: "text", value: values[field2.id] ?? "", disabled: true, readOnly: true, "aria-label": field2.label })
+        (0, import_react29.createElement)("input", { className: "dv-q-input", type: "text", value: values[field2.id] ?? "", disabled: true, readOnly: true, "aria-label": field2.label })
       )
     ))
   );
@@ -19628,10 +19628,10 @@ function SettledForm({ node, answer }) {
 function SubmitInput({ node, ctx }) {
   const ui = useViewUi();
   if (ctx.settled) return null;
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-q-foot" },
-    (0, import_react27.createElement)("button", { type: "button", className: "dv-q-submit", disabled: ctx.busy, onClick: () => ctx.onSubmit?.(node.id, {}) }, node.label || ui.t("Send"))
+    (0, import_react29.createElement)("button", { type: "button", className: "dv-q-submit", disabled: ctx.busy, onClick: () => ctx.onSubmit?.(node.id, {}) }, node.label || ui.t("Send"))
   );
 }
 function WidgetTable({ node, lookup }) {
@@ -19641,17 +19641,17 @@ function WidgetTable({ node, lookup }) {
     const cells = rows3.map((row2) => row2[index]).filter((cell) => cell !== void 0 && cell !== "");
     return cells.length > 0 && cells.every((cell) => typeof cell === "number" || typeof cell === "string" && NUMERIC_CELL.test(cell.trim()));
   });
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-widget-table" },
-    (0, import_react27.createElement)(
+    (0, import_react29.createElement)(
       "table",
       null,
-      (0, import_react27.createElement)("thead", null, (0, import_react27.createElement)("tr", null, columns2.map((column, index) => (0, import_react27.createElement)("th", { key: column.key ?? index, scope: "col", className: numeric2[index] ? "dv-num" : void 0 }, column.label)))),
-      (0, import_react27.createElement)("tbody", null, rows3.map((row2, rowIndex) => (0, import_react27.createElement)(
+      (0, import_react29.createElement)("thead", null, (0, import_react29.createElement)("tr", null, columns2.map((column, index) => (0, import_react29.createElement)("th", { key: column.key ?? index, scope: "col", className: numeric2[index] ? "dv-num" : void 0 }, column.label)))),
+      (0, import_react29.createElement)("tbody", null, rows3.map((row2, rowIndex) => (0, import_react29.createElement)(
         "tr",
         { key: rowIndex },
-        columns2.map((column, columnIndex) => (0, import_react27.createElement)("td", { key: column.key ?? columnIndex, className: numeric2[columnIndex] ? "dv-num" : void 0 }, cellText2(row2[columnIndex])))
+        columns2.map((column, columnIndex) => (0, import_react29.createElement)("td", { key: column.key ?? columnIndex, className: numeric2[columnIndex] ? "dv-num" : void 0 }, cellText2(row2[columnIndex])))
       )))
     )
   );
@@ -19667,11 +19667,11 @@ function WidgetProgress({ node, lookup }) {
   percent5 = Math.max(0, Math.min(100, Number.isFinite(percent5) ? percent5 : 0));
   const tone2 = resolve(node.tone, lookup);
   const right = node.valueLabel !== void 0 ? asText(resolve(node.valueLabel, lookup, "")) : `${Math.round(percent5)}%`;
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-widget-progress", "data-tone": TONES2.includes(tone2) ? tone2 : void 0 },
-    (0, import_react27.createElement)("span", { className: "dv-widget-progress-label" }, (0, import_react27.createElement)("span", { className: "dv-widget-progress-name" }, node.label), (0, import_react27.createElement)("span", null, right)),
-    (0, import_react27.createElement)("div", {
+    (0, import_react29.createElement)("span", { className: "dv-widget-progress-label" }, (0, import_react29.createElement)("span", { className: "dv-widget-progress-name" }, node.label), (0, import_react29.createElement)("span", null, right)),
+    (0, import_react29.createElement)("div", {
       className: "dv-widget-progress-track",
       role: "progressbar",
       "aria-valuenow": Math.round(percent5),
@@ -19679,65 +19679,65 @@ function WidgetProgress({ node, lookup }) {
       "aria-valuemax": 100,
       "aria-label": node.label ?? ui.t("Progress"),
       "aria-valuetext": right
-    }, (0, import_react27.createElement)("div", { className: "dv-widget-progress-fill", style: { width: `${percent5}%` } }))
+    }, (0, import_react29.createElement)("div", { className: "dv-widget-progress-fill", style: { width: `${percent5}%` } }))
   );
 }
 function WidgetMetric({ node, lookup }) {
   const tone2 = resolve(node.tone, lookup);
   const caption = node.caption === void 0 ? "" : asText(resolve(node.caption, lookup, ""));
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-widget-metric", "data-tone": TONES2.includes(tone2) ? tone2 : void 0 },
-    (0, import_react27.createElement)("span", { className: "dv-widget-metric-label" }, node.label),
-    (0, import_react27.createElement)("span", { className: "dv-widget-metric-value" }, asText(resolve(node.value, lookup, "—"))),
-    caption !== "" ? (0, import_react27.createElement)("span", { className: "dv-view-caption" }, caption) : null
+    (0, import_react29.createElement)("span", { className: "dv-widget-metric-label" }, node.label),
+    (0, import_react29.createElement)("span", { className: "dv-widget-metric-value" }, asText(resolve(node.value, lookup, "—"))),
+    caption !== "" ? (0, import_react29.createElement)("span", { className: "dv-view-caption" }, caption) : null
   );
 }
 function WidgetCallout({ node, lookup }) {
   const ui = useViewUi();
   const tone2 = resolve(node.tone, lookup);
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-view-callout", "data-tone": CALLOUT_TONES2.includes(tone2) ? tone2 : "info" },
-    (0, import_react27.createElement)("span", { className: "dv-view-callout-icon", "aria-hidden": true }, (0, import_react27.createElement)(InfoIcon2)),
-    (0, import_react27.createElement)("div", { className: "dv-view-callout-text" }, (0, import_react27.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" }))
+    (0, import_react29.createElement)("span", { className: "dv-view-callout-icon", "aria-hidden": true }, (0, import_react29.createElement)(InfoIcon2)),
+    (0, import_react29.createElement)("div", { className: "dv-view-callout-text" }, (0, import_react29.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" }))
   );
 }
-var LinkIcon = () => (0, import_react27.createElement)(
+var LinkIcon = () => (0, import_react29.createElement)(
   "svg",
   { width: 12, height: 12, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
-  (0, import_react27.createElement)("path", { d: "M8.5 11.5l3-3" }),
-  (0, import_react27.createElement)("path", { d: "M7 9.5L5.5 11a2.5 2.5 0 0 0 3.5 3.5L10.5 13" }),
-  (0, import_react27.createElement)("path", { d: "M13 10.5l1.5-1.5A2.5 2.5 0 0 0 11 5.5L9.5 7" })
+  (0, import_react29.createElement)("path", { d: "M8.5 11.5l3-3" }),
+  (0, import_react29.createElement)("path", { d: "M7 9.5L5.5 11a2.5 2.5 0 0 0 3.5 3.5L10.5 13" }),
+  (0, import_react29.createElement)("path", { d: "M13 10.5l1.5-1.5A2.5 2.5 0 0 0 11 5.5L9.5 7" })
 );
 function WidgetSources({ node }) {
   const ui = useViewUi();
   const items = (Array.isArray(node.items) ? node.items : []).filter((item) => typeof item?.url === "string" && /^https?:\/\//i.test(item.url));
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-view-sources", role: "list", "aria-label": ui.t("Sources") },
-    items.map((item, index) => (0, import_react27.createElement)("a", { key: index, role: "listitem", className: "dv-view-source", href: item.url, target: "_blank", rel: "noopener noreferrer", title: item.url }, (0, import_react27.createElement)(LinkIcon), item.label))
+    items.map((item, index) => (0, import_react29.createElement)("a", { key: index, role: "listitem", className: "dv-view-source", href: item.url, target: "_blank", rel: "noopener noreferrer", title: item.url }, (0, import_react29.createElement)(LinkIcon), item.label))
   );
 }
 function InputHead({ id, label: label2, value }) {
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-view-input-head" },
-    (0, import_react27.createElement)("label", { htmlFor: id, className: "dv-view-input-label" }, label2),
-    value !== void 0 ? (0, import_react27.createElement)("output", { htmlFor: id, className: "dv-view-input-value" }, value) : null
+    (0, import_react29.createElement)("label", { htmlFor: id, className: "dv-view-input-label" }, label2),
+    value !== void 0 ? (0, import_react29.createElement)("output", { htmlFor: id, className: "dv-view-input-value" }, value) : null
   );
 }
 var withUnit2 = (value, unit) => `${asText(value)}${unit ? ` ${unit}` : ""}`;
 var grouped2 = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US", { maximumFractionDigits: 6 }) : asText(value);
 function SliderInput({ node, ctx }) {
-  const id = (0, import_react27.useId)();
+  const id = (0, import_react29.useId)();
   const value = Number(ctx.values[node.id]);
   const percent5 = node.max > node.min ? (value - node.min) / (node.max - node.min) * 100 : 0;
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-view-input" },
-    (0, import_react27.createElement)(InputHead, { id, label: node.label, value: withUnit2(grouped2(value), node.unit) }),
-    (0, import_react27.createElement)("input", {
+    (0, import_react29.createElement)(InputHead, { id, label: node.label, value: withUnit2(grouped2(value), node.unit) }),
+    (0, import_react29.createElement)("input", {
       id,
       type: "range",
       className: "dv-view-range",
@@ -19752,8 +19752,8 @@ function SliderInput({ node, ctx }) {
   );
 }
 function NumberInput({ node, ctx }) {
-  const id = (0, import_react27.useId)();
-  const [draft, setDraft] = (0, import_react27.useState)(null);
+  const id = (0, import_react29.useId)();
+  const [draft, setDraft] = (0, import_react29.useState)(null);
   const value = ctx.values[node.id];
   const accept = (raw) => {
     setDraft(raw);
@@ -19762,14 +19762,14 @@ function NumberInput({ node, ctx }) {
     if (node.min !== void 0 && next < node.min || node.max !== void 0 && next > node.max) return;
     ctx.setInput(node.id, next);
   };
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-view-input" },
-    (0, import_react27.createElement)(InputHead, { id, label: node.label }),
-    (0, import_react27.createElement)(
+    (0, import_react29.createElement)(InputHead, { id, label: node.label }),
+    (0, import_react29.createElement)(
       "span",
       { className: "dv-q-field dv-view-number" },
-      (0, import_react27.createElement)("input", {
+      (0, import_react29.createElement)("input", {
         id,
         className: "dv-q-input",
         type: "number",
@@ -19782,30 +19782,30 @@ function NumberInput({ node, ctx }) {
         onChange: (event) => accept(event.target.value),
         onBlur: () => setDraft(null)
       }),
-      node.unit ? (0, import_react27.createElement)("span", { className: "dv-view-unit" }, node.unit) : null
+      node.unit ? (0, import_react29.createElement)("span", { className: "dv-view-unit" }, node.unit) : null
     )
   );
 }
 function ChoiceInput({ node, ctx }) {
-  const labelId = (0, import_react27.useId)();
+  const labelId = (0, import_react29.useId)();
   const options2 = optionsOf(node);
   const current = ctx.values[node.id];
   const side = options2.length <= 4 && options2.every((option) => [...option.label].length <= 14);
   const pick = (option) => () => {
     if (!ctx.locked) ctx.setInput(node.id, choiceValue(option));
   };
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-view-input" },
-    (0, import_react27.createElement)("span", { className: "dv-view-input-label", id: labelId }, node.label),
-    side ? (0, import_react27.createElement)(
+    (0, import_react29.createElement)("span", { className: "dv-view-input-label", id: labelId }, node.label),
+    side ? (0, import_react29.createElement)(
       Segmented2,
       { label: node.label, value: options2.findIndex((option) => choiceValue(option) === current), className: "dv-view-seg" },
-      options2.map((option) => (0, import_react27.createElement)("button", { key: option.label, type: "button", "aria-pressed": choiceValue(option) === current, disabled: ctx.locked, onClick: pick(option) }, option.label))
-    ) : (0, import_react27.createElement)(
+      options2.map((option) => (0, import_react29.createElement)("button", { key: option.label, type: "button", "aria-pressed": choiceValue(option) === current, disabled: ctx.locked, onClick: pick(option) }, option.label))
+    ) : (0, import_react29.createElement)(
       "div",
       { className: "dv-view-radios", role: "radiogroup", "aria-labelledby": labelId },
-      options2.map((option) => (0, import_react27.createElement)("button", {
+      options2.map((option) => (0, import_react29.createElement)("button", {
         key: option.label,
         type: "button",
         role: "radio",
@@ -19813,20 +19813,20 @@ function ChoiceInput({ node, ctx }) {
         "aria-checked": choiceValue(option) === current,
         disabled: ctx.locked,
         onClick: pick(option)
-      }, (0, import_react27.createElement)("span", { className: "dv-view-radio-dot", "aria-hidden": true }), option.label))
+      }, (0, import_react29.createElement)("span", { className: "dv-view-radio-dot", "aria-hidden": true }), option.label))
     )
   );
 }
 function ToggleInput({ node, ctx }) {
   const on = ctx.values[node.id] === true;
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-view-toggle" },
-    (0, import_react27.createElement)("span", { className: "dv-view-input-label" }, node.label),
-    (0, import_react27.createElement)(
+    (0, import_react29.createElement)("span", { className: "dv-view-input-label" }, node.label),
+    (0, import_react29.createElement)(
       "button",
       { type: "button", role: "switch", className: "dv-switch", "aria-checked": on, "aria-label": node.label, disabled: ctx.locked, onClick: () => ctx.setInput(node.id, !on) },
-      (0, import_react27.createElement)("span", { className: "dv-switch-knob", "aria-hidden": true })
+      (0, import_react29.createElement)("span", { className: "dv-switch-knob", "aria-hidden": true })
     )
   );
 }
@@ -19838,53 +19838,53 @@ function WidgetNode({ node, ctx }) {
     case "stack":
     case "row": {
       const children = Array.isArray(node.children) ? node.children : [];
-      return (0, import_react27.createElement)(
+      return (0, import_react29.createElement)(
         "div",
         { className: node.type === "row" ? "dv-view-row" : "dv-widget-stack" },
-        children.map((child, index) => (0, import_react27.createElement)(WidgetNode, { key: child?.id ?? index, node: child, ctx }))
+        children.map((child, index) => (0, import_react29.createElement)(WidgetNode, { key: child?.id ?? index, node: child, ctx }))
       );
     }
     case "text": {
-      const text = (0, import_react27.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" });
-      return node.tone === "muted" ? (0, import_react27.createElement)("div", { className: "dv-view-muted" }, text) : text;
+      const text = (0, import_react29.createElement)(ui.Markdown, { text: asText(resolve(node.text, lookup, "")), labels: mdLabels(ui), variant: "compact" });
+      return node.tone === "muted" ? (0, import_react29.createElement)("div", { className: "dv-view-muted" }, text) : text;
     }
     case "metric":
-      return (0, import_react27.createElement)(WidgetMetric, { node, lookup });
+      return (0, import_react29.createElement)(WidgetMetric, { node, lookup });
     case "table":
-      return (0, import_react27.createElement)(WidgetTable, { node, lookup });
+      return (0, import_react29.createElement)(WidgetTable, { node, lookup });
     case "chart":
-      return (0, import_react27.createElement)(WidgetChart, { node, lookup, registerChart: ctx.registerChart, refreshCharts: ctx.refreshCharts });
+      return (0, import_react29.createElement)(WidgetChart, { node, lookup, registerChart: ctx.registerChart, refreshCharts: ctx.refreshCharts });
     case "progress":
-      return (0, import_react27.createElement)(WidgetProgress, { node, lookup });
+      return (0, import_react29.createElement)(WidgetProgress, { node, lookup });
     case "callout":
-      return (0, import_react27.createElement)(WidgetCallout, { node, lookup });
+      return (0, import_react29.createElement)(WidgetCallout, { node, lookup });
     case "sources":
-      return (0, import_react27.createElement)(WidgetSources, { node });
+      return (0, import_react29.createElement)(WidgetSources, { node });
     case "html":
-      return (0, import_react27.createElement)(HtmlFrame, { node });
+      return (0, import_react29.createElement)(HtmlFrame, { node });
     case "slider":
-      return (0, import_react27.createElement)(SliderInput, { node, ctx });
+      return (0, import_react29.createElement)(SliderInput, { node, ctx });
     case "number":
-      return (0, import_react27.createElement)(NumberInput, { node, ctx });
+      return (0, import_react29.createElement)(NumberInput, { node, ctx });
     case "choice":
-      return (0, import_react27.createElement)(ChoiceInput, { node, ctx });
+      return (0, import_react29.createElement)(ChoiceInput, { node, ctx });
     case "toggle":
-      return (0, import_react27.createElement)(ToggleInput, { node, ctx });
+      return (0, import_react29.createElement)(ToggleInput, { node, ctx });
     case "submit":
-      return (0, import_react27.createElement)(SubmitInput, { node, ctx });
+      return (0, import_react29.createElement)(SubmitInput, { node, ctx });
     case "options":
-      return ctx.settled ? (0, import_react27.createElement)(SettledOptions, { node, answer: ctx.answer }) : (0, import_react27.createElement)(OptionsInput, { node, onSubmit: ctx.onSubmit, keys: ctx.keys, busy: ctx.busy });
+      return ctx.settled ? (0, import_react29.createElement)(SettledOptions, { node, answer: ctx.answer }) : (0, import_react29.createElement)(OptionsInput, { node, onSubmit: ctx.onSubmit, keys: ctx.keys, busy: ctx.busy });
     case "confirm":
-      return ctx.settled ? (0, import_react27.createElement)(SettledConfirm, { node, answer: ctx.answer }) : (0, import_react27.createElement)(ConfirmInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
+      return ctx.settled ? (0, import_react29.createElement)(SettledConfirm, { node, answer: ctx.answer }) : (0, import_react29.createElement)(ConfirmInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
     case "form":
-      return ctx.settled ? (0, import_react27.createElement)(SettledForm, { node, answer: ctx.answer }) : (0, import_react27.createElement)(FormInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
+      return ctx.settled ? (0, import_react29.createElement)(SettledForm, { node, answer: ctx.answer }) : (0, import_react29.createElement)(FormInput, { node, onSubmit: ctx.onSubmit, busy: ctx.busy });
     default:
       return null;
   }
 }
 function WidgetView({ view, onSubmit, settled = false, answer = null, busy = false, registerChart, refreshCharts }) {
   const inputs = viewInputs(view);
-  const [values, setValues] = (0, import_react27.useState)(() => Object.fromEntries(inputs.map((node) => [node.id, inputDefault(node)])));
+  const [values, setValues] = (0, import_react29.useState)(() => Object.fromEntries(inputs.map((node) => [node.id, inputDefault(node)])));
   const sent = answer?.values?.inputs;
   const current = settled && sent !== null && typeof sent === "object" ? { ...values, ...sent } : values;
   const submit = (action2, extra) => onSubmit?.(action2, inputs.length > 0 ? { ...extra, inputs: current } : extra);
@@ -19901,12 +19901,12 @@ function WidgetView({ view, onSubmit, settled = false, answer = null, busy = fal
     registerChart,
     refreshCharts
   };
-  return (0, import_react27.createElement)(WidgetNode, { node: view, ctx });
+  return (0, import_react29.createElement)(WidgetNode, { node: view, ctx });
 }
 function useChartHandles() {
-  const [, bump] = (0, import_react27.useState)(0);
-  const charts = (0, import_react27.useRef)(/* @__PURE__ */ new Map());
-  const fns = (0, import_react27.useRef)(null);
+  const [, bump] = (0, import_react29.useState)(0);
+  const charts = (0, import_react29.useRef)(/* @__PURE__ */ new Map());
+  const fns = (0, import_react29.useRef)(null);
   if (fns.current === null) {
     const refresh = () => bump((value) => value + 1);
     fns.current = {
@@ -19925,29 +19925,29 @@ function useChartHandles() {
 }
 function ViewMenuList({ charts, pick }) {
   const ui = useViewUi();
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { className: "dv-menu dv-view-menu", role: "menu" },
-    charts.map((chart, index) => (0, import_react27.createElement)(
-      import_react27.Fragment,
+    charts.map((chart, index) => (0, import_react29.createElement)(
+      import_react29.Fragment,
       { key: index },
-      charts.length > 1 ? (0, import_react27.createElement)(
-        import_react27.Fragment,
+      charts.length > 1 ? (0, import_react29.createElement)(
+        import_react29.Fragment,
         null,
-        index > 0 ? (0, import_react27.createElement)("div", { className: "dv-menu-sep", role: "separator" }) : null,
-        (0, import_react27.createElement)("div", { className: "dv-view-menu-label" }, chart.label ?? ui.t("Chart {n}", { n: index + 1 }))
+        index > 0 ? (0, import_react29.createElement)("div", { className: "dv-menu-sep", role: "separator" }) : null,
+        (0, import_react29.createElement)("div", { className: "dv-view-menu-label" }, chart.label ?? ui.t("Chart {n}", { n: index + 1 }))
       ) : null,
-      (0, import_react27.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.toggleTable) }, (0, import_react27.createElement)(TableIcon), chart.asTable ? ui.t("View as chart") : ui.t("View as table")),
-      (0, import_react27.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.copy) }, (0, import_react27.createElement)(CopyIcon2), ui.t("Copy data")),
-      (0, import_react27.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.save) }, (0, import_react27.createElement)(DownloadIcon2), ui.t("Download image"))
+      (0, import_react29.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.toggleTable) }, (0, import_react29.createElement)(TableIcon), chart.asTable ? ui.t("View as chart") : ui.t("View as table")),
+      (0, import_react29.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.copy) }, (0, import_react29.createElement)(CopyIcon2), ui.t("Copy data")),
+      (0, import_react29.createElement)("button", { type: "button", role: "menuitem", onClick: pick(chart.save) }, (0, import_react29.createElement)(DownloadIcon2), ui.t("Download image"))
     ))
   );
 }
 function ViewMenu({ charts }) {
   const ui = useViewUi();
-  const [open, setOpen] = (0, import_react27.useState)(false);
-  const root = (0, import_react27.useRef)(null);
-  (0, import_react27.useEffect)(() => {
+  const [open, setOpen] = (0, import_react29.useState)(false);
+  const root = (0, import_react29.useRef)(null);
+  (0, import_react29.useEffect)(() => {
     if (!open) return void 0;
     const away = (event) => {
       if (!root.current?.contains(event.target)) setOpen(false);
@@ -19966,27 +19966,27 @@ function ViewMenu({ charts }) {
     setOpen(false);
     run2();
   };
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     { ref: root, className: "dv-view-tools", "data-open": open ? "" : void 0 },
-    (0, import_react27.createElement)("button", { type: "button", className: "dv-view-more", "aria-label": ui.t("Chart options"), "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen((value) => !value) }, (0, import_react27.createElement)(DotsIcon2)),
-    open ? (0, import_react27.createElement)(ViewMenuList, { charts, pick }) : null
+    (0, import_react29.createElement)("button", { type: "button", className: "dv-view-more", "aria-label": ui.t("Chart options"), "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen((value) => !value) }, (0, import_react29.createElement)(DotsIcon2)),
+    open ? (0, import_react29.createElement)(ViewMenuList, { charts, pick }) : null
   );
 }
 function WidgetCard({ title: title2, view, onSubmit, onDismiss, busy = false, raised = false, settled = false, answer = null }) {
   const ui = useViewUi();
-  const titleId = (0, import_react27.useId)();
+  const titleId = (0, import_react29.useId)();
   const { charts, registerChart, refreshCharts } = useChartHandles();
   const framed = raised || hasControls(view);
   const className = ["dv-view", framed ? "dv-q" : "dv-view-bare", settled ? "dv-q-settled" : "", raised ? "dv-q-raised" : ""].filter(Boolean).join(" ");
-  const head = title2 || onDismiss || countType(view, "chart") > 0 ? (0, import_react27.createElement)(
+  const head = title2 || onDismiss || countType(view, "chart") > 0 ? (0, import_react29.createElement)(
     "div",
     { className: "dv-view-head" },
-    title2 ? (0, import_react27.createElement)("p", { className: "dv-view-title", id: titleId }, title2) : (0, import_react27.createElement)("span", { className: "dv-view-title" }),
-    countType(view, "chart") > 0 ? (0, import_react27.createElement)(ViewMenu, { charts }) : null,
-    onDismiss ? (0, import_react27.createElement)("button", { type: "button", className: "dv-q-x", "aria-label": ui.t("Dismiss view"), title: ui.t("Dismiss"), onClick: onDismiss, disabled: busy }, (0, import_react27.createElement)(CloseIcon2)) : null
+    title2 ? (0, import_react29.createElement)("p", { className: "dv-view-title", id: titleId }, title2) : (0, import_react29.createElement)("span", { className: "dv-view-title" }),
+    countType(view, "chart") > 0 ? (0, import_react29.createElement)(ViewMenu, { charts }) : null,
+    onDismiss ? (0, import_react29.createElement)("button", { type: "button", className: "dv-q-x", "aria-label": ui.t("Dismiss view"), title: ui.t("Dismiss"), onClick: onDismiss, disabled: busy }, (0, import_react29.createElement)(CloseIcon2)) : null
   ) : null;
-  return (0, import_react27.createElement)(
+  return (0, import_react29.createElement)(
     "div",
     {
       className,
@@ -19996,7 +19996,7 @@ function WidgetCard({ title: title2, view, onSubmit, onDismiss, busy = false, ra
       "aria-busy": busy || void 0
     },
     head,
-    (0, import_react27.createElement)("div", { className: "dv-view-body" }, (0, import_react27.createElement)(WidgetView, { view, onSubmit, settled, answer, busy, registerChart, refreshCharts }))
+    (0, import_react29.createElement)("div", { className: "dv-view-body" }, (0, import_react29.createElement)(WidgetView, { view, onSubmit, settled, answer, busy, registerChart, refreshCharts }))
   );
 }
 function AnsweredView({ node }) {
@@ -20015,7 +20015,7 @@ function AnsweredView({ node }) {
   if (view === null || typeof view !== "object" || view.view === void 0) return null;
   const answers = Array.isArray(payload.answers) ? payload.answers : [];
   const answer = answers.find((entry) => entry?.id === view.id) ?? answers[0] ?? null;
-  return (0, import_react27.createElement)("div", { className: "dv-q-inline" }, (0, import_react27.createElement)(WidgetCard, { title: view.title ?? "", view: view.view, settled: true, answer }));
+  return (0, import_react29.createElement)("div", { className: "dv-q-inline" }, (0, import_react29.createElement)(WidgetCard, { title: view.title ?? "", view: view.view, settled: true, answer }));
 }
 var WIDGET_CSS = `
 .dv-view{min-width:0}
@@ -20328,12 +20328,12 @@ Answer: ${actionSummary(answer, view.view)}`;
 }
 
 // src/client/product-work-view.js
-var import_react28 = require("react");
+var import_react30 = require("react");
 var viewT = (key2, params) => key2 === "Send" ? t("Send to Main") : t(key2, params);
 var VIEW_UI = { t: viewT, Markdown: import_dsh_client_ui_primitives.MarkdownText };
-var Card = (props) => (0, import_react28.createElement)(ViewUi.Provider, { value: VIEW_UI }, (0, import_react28.createElement)(WidgetCard, props));
+var Card = (props) => (0, import_react30.createElement)(ViewUi.Provider, { value: VIEW_UI }, (0, import_react30.createElement)(WidgetCard, props));
 function ProductWorkView({ title: title2, view, answer, onSubmit, busy = false }) {
-  return (0, import_react28.createElement)(
+  return (0, import_react30.createElement)(
     "div",
     { className: "bt-main-work-view" },
     (0, import_react28.createElement)(Card, { title: title2, view, ...onSubmit ? { onSubmit, busy } : { settled: true, answer, busy: true } })
@@ -20351,17 +20351,17 @@ function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
   const send = (node, values = {}) => submit({ action: node.id, values: Object.keys(inputs).length ? { ...values, inputs } : values });
   const render = (node, key2) => {
     const { type, id, label: label2 } = node;
-    if (type === "stack" || type === "row") return (0, import_react28.createElement)("div", { key: key2, className: `bt-question-${type}` }, node.children.map(render));
+    if (type === "stack" || type === "row") return (0, import_react30.createElement)("div", { key: key2, className: `bt-question-${type}` }, node.children.map(render));
     if (Object.hasOwn(inputs, id)) {
       const update = (value2) => change2({ inputs: { ...inputs, [id]: value2 } });
       const value = inputs[id];
-      if (type === "toggle") return (0, import_react28.createElement)(
+      if (type === "toggle") return (0, import_react30.createElement)(
         "label",
         { key: key2, className: "bt-question-check" },
-        (0, import_react28.createElement)("input", { type: "checkbox", checked: value, disabled: busy, onChange: (event) => update(event.target.checked) }),
+        (0, import_react30.createElement)("input", { type: "checkbox", checked: value, disabled: busy, onChange: (event) => update(event.target.checked) }),
         label2
       );
-      if (type === "choice") return (0, import_react28.createElement)(
+      if (type === "choice") return (0, import_react30.createElement)(
         "label",
         { key: key2, className: "bt-question-field" },
         label2,
@@ -20374,11 +20374,11 @@ function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
           options: node.options.map((option) => ({ value: choiceValue(option), label: option.label }))
         })
       );
-      return (0, import_react28.createElement)(
+      return (0, import_react30.createElement)(
         "label",
         { key: key2, className: "bt-question-field" },
         `${label2} ${type === "slider" ? value : ""} ${node.unit ?? ""}`.trim(),
-        (0, import_react28.createElement)("input", {
+        (0, import_react30.createElement)("input", {
           className: "bt-input",
           type: type === "slider" ? "range" : "number",
           disabled: busy,
@@ -20392,13 +20392,13 @@ function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
     }
     if (type === "options") {
       const selected = draft.choices?.[id] ?? [];
-      return (0, import_react28.createElement)(
+      return (0, import_react30.createElement)(
         "div",
         { key: key2, className: "bt-question-stack" },
-        node.multi ? (0, import_react28.createElement)("span", { className: "bt-question-note" }, t("Choose all that apply")) : null,
+        node.multi ? (0, import_react30.createElement)("span", { className: "bt-question-note" }, t("Choose all that apply")) : null,
         node.options.map((option) => {
           const chosen = selected.includes(option.label);
-          return (0, import_react28.createElement)(
+          return (0, import_react30.createElement)(
             "button",
             {
               type: "button",
@@ -20412,12 +20412,12 @@ function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
                 change2({ choices: { ...draft.choices, [id]: next } });
               }
             },
-            chosen ? (0, import_react28.createElement)(CheckIcon) : null,
+            chosen ? (0, import_react30.createElement)(CheckIcon) : null,
             option.label,
-            option.description ? (0, import_react28.createElement)("span", { className: "bt-question-note" }, option.description) : null
+            option.description ? (0, import_react30.createElement)("span", { className: "bt-question-note" }, option.description) : null
           );
         }),
-        node.multi ? (0, import_react28.createElement)("button", {
+        node.multi ? (0, import_react30.createElement)("button", {
           type: "button",
           className: "bt-question-send",
           disabled: busy || !selected.length,
@@ -20427,17 +20427,17 @@ function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
     }
     if (type === "form") {
       const fields8 = Object.fromEntries(node.fields.map((field2) => [field2.id, draft.forms?.[id]?.[field2.id] ?? ""]));
-      return (0, import_react28.createElement)(
+      return (0, import_react30.createElement)(
         "form",
         { key: key2, className: "bt-question-stack", onSubmit(event) {
           event.preventDefault();
           if (!busy) send(node, { fields: fields8 });
         } },
-        node.fields.map((field2) => (0, import_react28.createElement)(
+        node.fields.map((field2) => (0, import_react30.createElement)(
           "label",
           { key: field2.id, className: "bt-question-field" },
           field2.label ?? field2.id,
-          (0, import_react28.createElement)("input", {
+          (0, import_react30.createElement)("input", {
             className: "bt-input",
             type: "text",
             value: fields8[field2.id],
@@ -20447,29 +20447,29 @@ function WorkAnswerFields({ view, draft, change: change2, submit, busy }) {
             onChange: (event) => change2({ forms: { ...draft.forms, [id]: { ...fields8, [field2.id]: event.target.value } } })
           })
         )),
-        (0, import_react28.createElement)("button", { type: "submit", className: "bt-question-send", disabled: busy }, node.submitLabel ?? t("Send answer"))
+        (0, import_react30.createElement)("button", { type: "submit", className: "bt-question-send", disabled: busy }, node.submitLabel ?? t("Send answer"))
       );
     }
-    if (type === "confirm") return (0, import_react28.createElement)(
+    if (type === "confirm") return (0, import_react30.createElement)(
       "div",
       { key: key2, className: "bt-question-row" },
-      (0, import_react28.createElement)("button", { type: "button", className: "bt-soft", disabled: busy, onClick: () => send(node, { confirmed: false }) }, node.cancelLabel ?? t("Cancel")),
-      (0, import_react28.createElement)("button", { type: "button", className: "bt-question-send", disabled: busy, onClick: () => send(node, { confirmed: true }) }, node.confirmLabel ?? t("Confirm"))
+      (0, import_react30.createElement)("button", { type: "button", className: "bt-soft", disabled: busy, onClick: () => send(node, { confirmed: false }) }, node.cancelLabel ?? t("Cancel")),
+      (0, import_react30.createElement)("button", { type: "button", className: "bt-question-send", disabled: busy, onClick: () => send(node, { confirmed: true }) }, node.confirmLabel ?? t("Confirm"))
     );
-    if (type === "submit") return (0, import_react28.createElement)("button", {
+    if (type === "submit") return (0, import_react30.createElement)("button", {
       key: key2,
       type: "button",
       className: "bt-question-send",
       disabled: busy,
       onClick: () => send(node)
     }, label2 ?? t("Send answer"));
-    return (0, import_react28.createElement)(WidgetView, { key: key2, view: display2(node), settled: true });
+    return (0, import_react30.createElement)(WidgetView, { key: key2, view: display2(node), settled: true });
   };
-  return (0, import_react28.createElement)(ViewUi.Provider, { value: VIEW_UI }, render(view, "view"));
+  return (0, import_react30.createElement)(ViewUi.Provider, { value: VIEW_UI }, render(view, "view"));
 }
 
 // src/client/main-question.js
-var import_react30 = require("react");
+var import_react32 = require("react");
 var prefix2 = "ds-superagent:question:";
 function questionScope({ binding: binding2, connection }) {
   return prefix2 + JSON.stringify([binding2?.instanceId, connection?.address, connection?.client?.id]) + ":";
@@ -20566,18 +20566,18 @@ function plainAnswer(draft) {
 function AnswerForm({ attention, draft, change: change2, submit, busy }) {
   const answer = plainAnswer(draft);
   const canSubmit = !busy && answer && (attention.freeText !== false || attention.options.includes(answer));
-  return (0, import_react30.createElement)(
+  return (0, import_react32.createElement)(
     "form",
     { className: "bt-question-stack bt-question-compose", onSubmit(event) {
       event.preventDefault();
       if (canSubmit) submit({ text: answer });
     } },
-    attention.options?.length ? (0, import_react30.createElement)(
+    attention.options?.length ? (0, import_react32.createElement)(
       "div",
       { className: "bt-question-row", role: "group", "aria-label": attention.question },
       attention.options.map((option) => {
         const selected = draft.choice === option;
-        return (0, import_react30.createElement)(
+        return (0, import_react32.createElement)(
           "button",
           {
             key: option,
@@ -20587,12 +20587,12 @@ function AnswerForm({ attention, draft, change: change2, submit, busy }) {
             disabled: busy,
             onClick: () => change2({ choice: selected ? void 0 : option })
           },
-          selected ? (0, import_react30.createElement)(CheckIcon) : null,
+          selected ? (0, import_react32.createElement)(CheckIcon) : null,
           option
         );
       })
     ) : null,
-    attention.freeText !== false ? (0, import_react30.createElement)("textarea", {
+    attention.freeText !== false ? (0, import_react32.createElement)("textarea", {
       className: "bt-input",
       value: draft.text ?? "",
       readOnly: busy,
@@ -20607,7 +20607,7 @@ function AnswerForm({ attention, draft, change: change2, submit, busy }) {
         if (canSubmit) event.currentTarget.form?.requestSubmit();
       }
     }) : null,
-    (0, import_react30.createElement)("button", { type: "submit", className: "bt-question-send", disabled: !canSubmit }, t(busy ? "Sending answer…" : "Send answer"))
+    (0, import_react32.createElement)("button", { type: "submit", className: "bt-question-send", disabled: !canSubmit }, t(busy ? "Sending answer…" : "Send answer"))
   );
 }
 function DraftReview({ edit }) {
@@ -20615,17 +20615,17 @@ function DraftReview({ edit }) {
   const answer = plainAnswer(draft) || (typeof edit.attempt?.answer.text === "string" ? edit.attempt.answer.text : "");
   const values = edit.attempt?.answer.values ?? { ...draft.inputs, ...draft.choices, ...draft.forms };
   if (!answer && !Object.keys(values).length) return null;
-  return (0, import_react30.createElement)(
+  return (0, import_react32.createElement)(
     "details",
     { className: "bt-question-review" },
-    (0, import_react30.createElement)("summary", null, t("Review your local answer · v{version}", { version: edit.version }), (0, import_react30.createElement)(ChevronDownIcon)),
-    (0, import_react30.createElement)("pre", { tabIndex: 0 }, answer || JSON.stringify(values, null, 2))
+    (0, import_react32.createElement)("summary", null, t("Review your local answer · v{version}", { version: edit.version }), (0, import_react32.createElement)(ChevronDownIcon)),
+    (0, import_react32.createElement)("pre", { tabIndex: 0 }, answer || JSON.stringify(values, null, 2))
   );
 }
 function Evidence({ load, onFailure, redact }) {
-  const [page, setPage] = (0, import_react30.useState)(null);
-  const [busy, setBusy] = (0, import_react30.useState)(false);
-  const [error, setError] = (0, import_react30.useState)(false);
+  const [page, setPage] = (0, import_react32.useState)(null);
+  const [busy, setBusy] = (0, import_react32.useState)(false);
+  const [error, setError] = (0, import_react32.useState)(false);
   async function more() {
     setBusy(true);
     setError(false);
@@ -20639,16 +20639,16 @@ function Evidence({ load, onFailure, redact }) {
       setBusy(false);
     }
   }
-  return (0, import_react30.createElement)(
+  return (0, import_react32.createElement)(
     "details",
     { onToggle: (event) => {
       if (event.currentTarget.open && !page && !busy) void more();
     } },
-    (0, import_react30.createElement)("summary", null, t("Original evidence"), (0, import_react30.createElement)(ChevronDownIcon)),
-    page ? (0, import_react30.createElement)("pre", { tabIndex: 0 }, redact(page.text)) : null,
-    busy ? (0, import_react30.createElement)("span", { role: "status" }, t("Loading…")) : null,
-    error ? (0, import_react30.createElement)("p", { role: "alert" }, t("Evidence is no longer available.")) : null,
-    error || page?.pagination?.truncated ? (0, import_react30.createElement)("button", {
+    (0, import_react32.createElement)("summary", null, t("Original evidence"), (0, import_react32.createElement)(ChevronDownIcon)),
+    page ? (0, import_react32.createElement)("pre", { tabIndex: 0 }, redact(page.text)) : null,
+    busy ? (0, import_react32.createElement)("span", { role: "status" }, t("Loading…")) : null,
+    error ? (0, import_react32.createElement)("p", { role: "alert" }, t("Evidence is no longer available.")) : null,
+    error || page?.pagination?.truncated ? (0, import_react32.createElement)("button", {
       type: "button",
       className: "bt-soft",
       disabled: busy,
@@ -20669,18 +20669,18 @@ function MainQuestion({ control, goal, state, edits, expanded, call: call2, onSe
     attentionVersion: version2
   };
   const source2 = edits.forWork(state, control);
-  const records = (0, import_react30.useSyncExternalStore)(source2.subscribe, source2.getSnapshot);
+  const records = (0, import_react32.useSyncExternalStore)(source2.subscribe, source2.getSnapshot);
   const edit = records[key2] ?? {};
   const update = (patch) => source2.update(key2, { version: version2, ...patch });
-  const [open, setOpen] = (0, import_react30.useState)(expanded);
-  const header = (0, import_react30.useRef)(null);
-  const answering = (0, import_react30.useRef)(false);
-  const titleId = (0, import_react30.useId)();
-  const panelId = (0, import_react30.useId)();
+  const [open, setOpen] = (0, import_react32.useState)(expanded);
+  const header = (0, import_react32.useRef)(null);
+  const answering = (0, import_react32.useRef)(false);
+  const titleId = (0, import_react32.useId)();
+  const panelId = (0, import_react32.useId)();
   const allowed2 = !state.connection?.connected || state.connection.capabilities.includes("command");
   const reason = unavailable3(control, allowed2) ?? edit.lock;
   const read = edit.read || attention.read;
-  (0, import_react30.useLayoutEffect)(() => {
+  (0, import_react32.useLayoutEffect)(() => {
     if (!reason || !answering.current) return;
     answering.current = false;
     if (document.activeElement === document.body) header.current?.focus({ preventScroll: true });
@@ -20738,7 +20738,7 @@ function MainQuestion({ control, goal, state, edits, expanded, call: call2, onSe
     if (!open) void markRead();
     setOpen(!open);
   };
-  return (0, import_react30.createElement)(
+  return (0, import_react32.createElement)(
     "article",
     {
       className: "bt-question",
@@ -20754,7 +20754,7 @@ function MainQuestion({ control, goal, state, edits, expanded, call: call2, onSe
         }
       }
     },
-    (0, import_react30.createElement)(
+    (0, import_react32.createElement)(
       "button",
       {
         type: "button",
@@ -20764,42 +20764,42 @@ function MainQuestion({ control, goal, state, edits, expanded, call: call2, onSe
         "aria-controls": panelId,
         onClick: toggle
       },
-      (0, import_react30.createElement)("span", { id: titleId, className: "bt-question-title" }, title2),
-      !open || reason ? (0, import_react30.createElement)("span", { className: "bt-question-source", title: goal }, roleName("worker"), " · ", goal) : null,
-      (0, import_react30.createElement)(
+      (0, import_react32.createElement)("span", { id: titleId, className: "bt-question-title" }, title2),
+      !open || reason ? (0, import_react32.createElement)("span", { className: "bt-question-source", title: goal }, roleName("worker"), " · ", goal) : null,
+      (0, import_react32.createElement)(
         "span",
         { className: "bt-question-state", role: "status" },
-        !read ? (0, import_react30.createElement)("span", { className: "bt-question-unread", "aria-label": t("Unread") }) : null,
-        reason === "answered" ? (0, import_react30.createElement)(CheckIcon) : null,
+        !read ? (0, import_react32.createElement)("span", { className: "bt-question-unread", "aria-label": t("Unread") }) : null,
+        reason === "answered" ? (0, import_react32.createElement)(CheckIcon) : null,
         statusText(reason)
       ),
-      (0, import_react30.createElement)(ChevronDownIcon, { className: "bt-question-caret" })
+      (0, import_react32.createElement)(ChevronDownIcon, { className: "bt-question-caret" })
     ),
-    (0, import_react30.createElement)("div", { id: panelId, hidden: !open, className: "bt-question-panel" }, open ? [
-      attention.reason && attention.reason !== title2 ? (0, import_react30.createElement)("p", { key: "reason" }, attention.reason) : null,
-      attention.impact ? (0, import_react30.createElement)("p", { key: "impact" }, (0, import_react30.createElement)("strong", null, t("Impact")), " · ", attention.impact) : null,
-      attention.evidence ? (0, import_react30.createElement)("p", { key: "evidence" }, (0, import_react30.createElement)("strong", null, t("Evidence")), " · ", attention.evidence) : null,
-      !reason ? (0, import_react30.createElement)(
+    (0, import_react32.createElement)("div", { id: panelId, hidden: !open, className: "bt-question-panel" }, open ? [
+      attention.reason && attention.reason !== title2 ? (0, import_react32.createElement)("p", { key: "reason" }, attention.reason) : null,
+      attention.impact ? (0, import_react32.createElement)("p", { key: "impact" }, (0, import_react32.createElement)("strong", null, t("Impact")), " · ", attention.impact) : null,
+      attention.evidence ? (0, import_react32.createElement)("p", { key: "evidence" }, (0, import_react32.createElement)("strong", null, t("Evidence")), " · ", attention.evidence) : null,
+      !reason ? (0, import_react32.createElement)(
         "p",
         { key: "destination", className: "bt-question-source bt-question-note" },
         t("Answer goes to {role} · {goal}", { role: roleName("worker"), goal })
       ) : null,
-      reason === "permission" ? (0, import_react30.createElement)("p", { key: "permission" }, t("You can view this question, but only an authorized user can answer.")) : null,
-      reason && view ? (0, import_react30.createElement)(ProductWorkView, { key: "result", title: "", view: view.view, answer: answer?.answerView ?? null }) : null,
-      reason && !view && attention.options?.length ? (0, import_react30.createElement)("p", { key: "options", className: "bt-question-note" }, attention.options.join(" · ")) : null,
-      answer && !view ? (0, import_react30.createElement)("p", { key: "answer", className: "bt-question-answer" }, answer.answeredBy ? `${t("Answered by")} ${answer.answeredBy} · ` : "", answer.answerText) : null,
-      ...Object.entries(records).filter(([id2]) => id2 !== key2 || reason).map(([id2, value]) => (0, import_react30.createElement)(DraftReview, { key: id2, edit: value })),
-      !reason ? (0, import_react30.createElement)("div", {
+      reason === "permission" ? (0, import_react32.createElement)("p", { key: "permission" }, t("You can view this question, but only an authorized user can answer.")) : null,
+      reason && view ? (0, import_react32.createElement)(ProductWorkView, { key: "result", title: "", view: view.view, answer: answer?.answerView ?? null }) : null,
+      reason && !view && attention.options?.length ? (0, import_react32.createElement)("p", { key: "options", className: "bt-question-note" }, attention.options.join(" · ")) : null,
+      answer && !view ? (0, import_react32.createElement)("p", { key: "answer", className: "bt-question-answer" }, answer.answeredBy ? `${t("Answered by")} ${answer.answeredBy} · ` : "", answer.answerText) : null,
+      ...Object.entries(records).filter(([id2]) => id2 !== key2 || reason).map(([id2, value]) => (0, import_react32.createElement)(DraftReview, { key: id2, edit: value })),
+      !reason ? (0, import_react32.createElement)("div", {
         key: "fields",
         className: "bt-question-fields",
         "aria-busy": !!edit.busy,
         onFocus: () => void markRead()
-      }, view ? (0, import_react30.createElement)(WorkAnswerFields, { ...controls, view: view.view }) : (0, import_react30.createElement)(AnswerForm, { ...controls, attention })) : null,
-      edit.error && !reason ? (0, import_react30.createElement)("p", { key: "error", role: "alert", className: "bt-main-error" }, t(edit.error)) : null,
-      (0, import_react30.createElement)(
+      }, view ? (0, import_react32.createElement)(WorkAnswerFields, { ...controls, view: view.view }) : (0, import_react32.createElement)(AnswerForm, { ...controls, attention })) : null,
+      edit.error && !reason ? (0, import_react32.createElement)("p", { key: "error", role: "alert", className: "bt-main-error" }, t(edit.error)) : null,
+      (0, import_react32.createElement)(
         "div",
         { key: "context", className: "bt-question-context" },
-        (0, import_react30.createElement)(Evidence, { onFailure, redact, load: (after) => call2("evidence", {
+        (0, import_react32.createElement)(Evidence, { onFailure, redact, load: (after) => call2("evidence", {
           instanceId: target.instanceId,
           conversationId: target.conversationId,
           workItemId: target.workItemId,
@@ -20807,13 +20807,13 @@ function MainQuestion({ control, goal, state, edits, expanded, call: call2, onSe
           maxBytes: 4096,
           after
         }) }),
-        (0, import_react30.createElement)(
+        (0, import_react32.createElement)(
           "details",
           null,
-          (0, import_react30.createElement)("summary", null, `${t("Question version")} ${version2}`, (0, import_react30.createElement)(ChevronDownIcon)),
-          (0, import_react30.createElement)("pre", { tabIndex: 0 }, [control.workItemId, control.ticketId, attention.assignmentId, assignment?.generation, id].filter(Boolean).join("\n"))
+          (0, import_react32.createElement)("summary", null, `${t("Question version")} ${version2}`, (0, import_react32.createElement)(ChevronDownIcon)),
+          (0, import_react32.createElement)("pre", { tabIndex: 0 }, [control.workItemId, control.ticketId, attention.assignmentId, assignment?.generation, id].filter(Boolean).join("\n"))
         ),
-        read ? (0, import_react30.createElement)("span", null, t("Question read")) : (0, import_react30.createElement)("button", {
+        read ? (0, import_react32.createElement)("span", null, t("Question read")) : (0, import_react32.createElement)("button", {
           className: "bt-question-link",
           type: "button",
           disabled: edit.reading,
@@ -20823,7 +20823,7 @@ function MainQuestion({ control, goal, state, edits, expanded, call: call2, onSe
           }
         }, t("Mark as read"))
       ),
-      edit.readError ? (0, import_react30.createElement)("p", { key: "read-error", role: "alert" }, t("Could not mark this question as read.")) : null
+      edit.readError ? (0, import_react32.createElement)("p", { key: "read-error", role: "alert" }, t("Could not mark this question as read.")) : null
     ] : null)
   );
 }
@@ -20934,7 +20934,7 @@ var MAIN_QUESTION_CSS = `
 `;
 
 // src/client/product-feishu.js
-var import_react31 = require("react");
+var import_react33 = require("react");
 var sourceState = (state) => ({
   setup: "Feishu connecting",
   polling: "Feishu receiving",
@@ -20948,10 +20948,10 @@ var failureText = (code) => ({
   FEISHU_SETUP_FAILED: "Feishu setup failed. Check the connection settings and reconnect."
 })[code] ?? "Feishu needs attention. Check the connection settings and reconnect.";
 function FeishuSourceStatus({ instanceId, call: call2 }) {
-  const [status3, setStatus] = (0, import_react31.useState)(null);
-  const [busy, setBusy] = (0, import_react31.useState)(false);
-  const [error, setError] = (0, import_react31.useState)(null);
-  (0, import_react31.useEffect)(() => {
+  const [status3, setStatus] = (0, import_react33.useState)(null);
+  const [busy, setBusy] = (0, import_react33.useState)(false);
+  const [error, setError] = (0, import_react33.useState)(null);
+  (0, import_react33.useEffect)(() => {
     if (!instanceId) return void 0;
     let active2 = true;
     const refresh = () => call2("feishu-status", { instanceId }).then((result) => {
@@ -20982,20 +20982,20 @@ function FeishuSourceStatus({ instanceId, call: call2 }) {
       setBusy(false);
     }
   };
-  return (0, import_react31.createElement)(
+  return (0, import_react33.createElement)(
     "section",
     { className: "bt-main-source", "aria-label": t("Feishu connection") },
-    (0, import_react31.createElement)(
+    (0, import_react33.createElement)(
       "div",
       { className: "bt-main-work-head" },
-      (0, import_react31.createElement)("strong", null, t("Feishu connection")),
-      (0, import_react31.createElement)("span", { className: "bt-main-work-status", role: "status" }, t(sourceState(status3.state)))
+      (0, import_react33.createElement)("strong", null, t("Feishu connection")),
+      (0, import_react33.createElement)("span", { className: "bt-main-work-status", role: "status" }, t(sourceState(status3.state)))
     ),
-    status3.cursor ? (0, import_react31.createElement)("p", { className: "bt-main-work-detail" }, `${t("Source cursor")}: ${status3.cursor}`) : null,
-    status3.readFailed ? (0, import_react31.createElement)("p", { className: "bt-main-error", role: "alert" }, t("Could not read Feishu status. Check the app connection.")) : null,
-    status3.lastError ? (0, import_react31.createElement)("p", { className: "bt-main-error", role: "alert" }, t(failureText(status3.lastError))) : null,
-    error ? (0, import_react31.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
-    (0, import_react31.createElement)(
+    status3.cursor ? (0, import_react33.createElement)("p", { className: "bt-main-work-detail" }, `${t("Source cursor")}: ${status3.cursor}`) : null,
+    status3.readFailed ? (0, import_react33.createElement)("p", { className: "bt-main-error", role: "alert" }, t("Could not read Feishu status. Check the app connection.")) : null,
+    status3.lastError ? (0, import_react33.createElement)("p", { className: "bt-main-error", role: "alert" }, t(failureText(status3.lastError))) : null,
+    error ? (0, import_react33.createElement)("p", { className: "bt-main-error", role: "alert" }, error) : null,
+    (0, import_react33.createElement)(
       "button",
       { type: "button", className: "bt-soft", disabled: busy || !status3.configured, onClick: () => void control() },
       t(running ? "Stop Feishu" : "Reconnect Feishu")
@@ -30299,7 +30299,7 @@ function rebaseRoleDraft(base, draft, latest) {
 // ../package.json
 var package_default = {
   name: "ds-superagent",
-  version: "1.7.0",
+  version: "1.8.0",
   type: "module",
   main: "./dist/index.js",
   description: "DS SuperAgent (ds-superagent): production engine, DSH host and product client",
