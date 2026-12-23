@@ -48,8 +48,9 @@ jobs:
           git config user.email '40514884+IceFireIcer@users.noreply.github.com'
       - name: Include the current main branch, preferring dev on conflicts
         if: contains(inputs.base, 'dev')
-        run: |
-          git -c commit.gpgsign=false merge --no-ff -X ours origin/main -m "merge: sync main before release candidate"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-merge.mjs --apply
       - name: Select the next version
         id: version
         env:

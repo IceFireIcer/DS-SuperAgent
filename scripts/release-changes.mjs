@@ -13,7 +13,7 @@ export function baseCommit(tag) {
   return git('rev-parse', '--verify', `refs/tags/${tag}^{commit}`)
 }
 
-function pullHead(number, sha, merge) {
+export function pullHead(number, sha, merge) {
   if (!/^[a-f0-9]{40}$/u.test(sha) || !Number.isSafeInteger(number)) throw new Error('Invalid pull request')
   // A squash merge and deletion of the release branch leave the original head outside checkout.
   try { git('cat-file', '-e', `${sha}^{commit}`) }
