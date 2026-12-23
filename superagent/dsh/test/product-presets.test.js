@@ -480,3 +480,27 @@ test('invalid templates and absent models block confirmation, and revoked access
     assert.match(doc.body.textContent, /local authorized product settings/u)
   })
 })
+test('preview reads only the target scope and distinguishes missing skills from failed capability reads', async () => {
+  const reads = []
+  const preset = { ...profile('Reviewer', 'one', '{{goal}} {{constraints}}'), id: 'review', skills: ['review', 'missing'] }
+  const call = async (endpoint, payload) => {
+    if (endpoint === 'preset-list') return { items: [{ id: preset.id, preset, revision: 1, status: 'active' }] }
+    reads.push([endpoint, payload.scope?.role])
+    if (endpoint === 'capability-list') return { items: [{ id: 'skill-1', kind: 'skill', name: 'review' }] }
+    if (payload.scope?.role === 'worker') return { statuses: [{ id: 'skill-1', discoverable: true, wouldLoad: true }] }
+    throw new Error('Unavailable')
+  }
+  await withPresets(call, 1, async ({ doc, click, change }) => {
+    assert.deepEqual(reads, [])
+    await click('Preview changes')
+    assert.deepEqual(reads, [['capability-list', undefined], ['capability-resolve', 'worker']])
+    assert.match(doc.body.textContent, /review · Loads on the next turn/u)
+    assert.match(doc.body.textContent, /No available skill matches missing./u)
+    await click('Cancel')
+    await change('Apply to', 'router')
+    await click('Preview changes')
+    assert.match(doc.body.textContent, /Capability status unavailable/u)
+    assert.doesNotMatch(doc.body.textContent, /No available skill matches/u)
+    assert.equal(reads.at(-1)[1], 'router')
+  })
+})

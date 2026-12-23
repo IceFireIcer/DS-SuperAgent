@@ -48,7 +48,7 @@ async function openEditor(context) {
     assert.equal(section.open, false)
     await click(section.querySelector('summary'))
     assert.ok(section.open)
-    assert.equal(section.querySelector('details').open, false)
+    assert.ok(!section.querySelector('details'))
   }
   const editor = role => field(role).closest('.bt-role-instructions')
   const action = (role, title) => findButton(title, editor(role))
@@ -56,6 +56,56 @@ async function openEditor(context) {
   const saves = () => requests.filter(item => item.endpoint === 'settings-save').map(item => item.payload)
   return { ...product, dialog, field, editor, action, save, saves }
 }
+
+test('variable buttons preserve the insertion position, focus and UTF-8 budget for each role', async context => {
+  const { click, fill, field, editor, document, save, saves, responses, act } = await openEditor(context)
+  const buttons = role => [...editor(role).querySelectorAll('button[aria-label^="Insert "]')]
+  for (const [role, required] of [['Main', 0], ['Router', 1], ['Worker', 2]]) {
+    assert.deepEqual(buttons(role).map(item => item.getAttribute('aria-label')),
+      ['{{goal}}', '{{constraints}}', '{{evidence}}'].map((name, i) => 'Insert ' + name + (i < required ? ' (required)' : '')))
+  }
+  const input = field('Main')
+  const [goal, constraints, evidence] = buttons('Main')
+  await click(goal)
+  assert.equal(input.value, 'Be concise.{{goal}}')
+  assert.equal(document.activeElement, input)
+  assert.equal(input.selectionStart, input.value.length)
+  input.setSelectionRange(0, 0)
+  await click(evidence)
+  await click(constraints)
+  assert.equal(input.value, '{{evidence}}{{constraints}}Be concise.{{goal}}')
+  assert.equal(input.selectionStart, '{{evidence}}{{constraints}}'.length)
+  await fill(input, '检查旧目标。')
+  input.setSelectionRange(2, 5)
+  await click(goal)
+  assert.equal(input.value, '检查{{goal}}。')
+  assert.equal(input.selectionStart, 10)
+  assert.equal(input.selectionEnd, 10)
+  assert.ok(editor('Main').textContent.includes('17 / 16384 bytes'))
+  await fill(input, '{{go')
+  await click(input.closest('details').querySelector('summary'))
+  await save()
+  assert.equal(document.activeElement, input)
+  assert.equal(input.getAttribute('aria-invalid'), 'true')
+  assert.equal(saves().length, 0)
+  await fill(input, '中'.repeat(5458) + 'ab')
+  await click(goal)
+  assert.ok(editor('Main').textContent.includes('16384 / 16384 bytes'))
+  assert.equal(input.getAttribute('aria-invalid'), 'false')
+  await click(goal)
+  assert.equal(input.getAttribute('aria-invalid'), 'true')
+  await save()
+  assert.equal(saves().length, 0)
+  await fill(input, '')
+  const gate = Promise.withResolvers()
+  const write = responses['settings-save']
+  responses['settings-save'] = async payload => { await gate.promise; return write(payload) }
+  await save()
+  assert.ok(input.disabled && buttons('Main').every(item => item.disabled))
+  await act(async () => gate.resolve())
+  assert.equal(saves()[0].roles.main.instructions, '')
+  assert.ok(!input.disabled && buttons('Main').every(item => !item.disabled))
+})
 
 test('role previews distinguish example input from fixed hints and never send a turn or persist the example', async context => {
   const { click, fill, field, editor, action, requests, save, saves } = await openEditor(context)

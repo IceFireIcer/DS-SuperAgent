@@ -2082,7 +2082,7 @@ export function applyProduct(ctx) {
               h('p', { className: 'bt-main-status', role: 'status' }, t('Configuration saved. Could not refresh model settings.')),
               h('button', { type: 'button', className: 'bt-soft', ref: rolesRetry, 'aria-disabled': saving,
                 onClick: () => { void retrySavedRoles() } }, t('Retry'))) : null,
-            h(RoleEditors, { binding, call: productCall, snapshot, draft, modelOptions, efforts, saving,
+            h(RoleEditors, { snapshot, draft, modelOptions, efforts, saving,
               mainModelField, updateModel, updateEffort, updateRole, problem: roleProblem }),
             h('div', { className: 'bt-actions bt-main-settings-save bt-settings-save' },
               rolesDirty ? h('span', { role: 'status' }, t('Unsaved role changes')) : null,

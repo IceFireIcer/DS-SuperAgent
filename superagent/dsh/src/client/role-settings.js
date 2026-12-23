@@ -7,8 +7,25 @@ import { BotMark } from './mark.js'
 import { MenuSelect } from './menu-select.js'
 import { roleModelReady } from './model-readiness.js'
 import { Card, Row } from './product-card.js'
+import { StatusChip } from './product-settings-components.js'
 import { RoleInstructions } from './role-instructions.js'
 import { ROLE_IDS, roleName } from './roles.js'
+
+const effortNames = new Set(['Off', 'Low', 'High', 'Max'])
+const effortDescriptions = new Set([
+  'Use for simple tasks that do not need reasoning.',
+  'Prefer for routine or latency-sensitive tasks.',
+  'The default balance for most tasks.',
+  'Reserve for the hardest quality-first tasks.',
+])
+
+function effortOption({ id, name, description }) {
+  return {
+    value: id,
+    label: effortNames.has(name) ? t(name) : name || id,
+    detail: effortDescriptions.has(description) ? t(description) : description,
+  }
+}
 
 const modelLabel = model => model?.provider && model.model ? `${model.provider}/${model.model}` : t('Not recorded')
 const effortLabel = model => model?.effort || t('Provider default')
@@ -54,9 +71,29 @@ function capabilityLabel(item) {
   return [item.name, source, state].filter(Boolean).join(' · ')
 }
 
-function Capabilities({ role, skills, facts }) {
-  const statuses = facts?.capabilities?.[role]
-  if (!facts) return t('Loading…')
+function Capabilities({ instanceId, call, role, skills }) {
+  const [statuses, setStatuses] = useState(null)
+  useEffect(() => {
+    let live = true
+    async function load() {
+      try {
+        const [catalog, result] = await Promise.all([
+          call('capability-list', { instanceId }), call('capability-resolve', { instanceId, scope: { role } }),
+        ])
+        if (!live) return
+        const items = new Map(catalog.items.map(item => [item.id, item]))
+        setStatuses(result.statuses.map(status => {
+          const item = items.get(status.id) ?? result.items?.find(candidate => candidate.id === status.id)
+          return { ...status, name: item?.name ?? status.id, kind: item?.definition?.kind ?? item?.kind }
+        }))
+      } catch {
+        if (live) setStatuses(undefined)
+      }
+    }
+    void load()
+    return () => { live = false }
+  }, [call, instanceId, role])
+  if (statuses === null) return t('Loading…')
   if (!statuses) return t('Capability status unavailable')
   const visible = statuses.filter(item => item.discoverable || item.binding || item.policies?.length)
   const missing = (skills ?? []).filter(skill => !statuses.some(item => item.kind === 'skill' && item.discoverable
@@ -69,76 +106,11 @@ function Capabilities({ role, skills, facts }) {
       t('No available skill matches {names}.', { names: missing.join(', ') })) : null)
 }
 
-// Role scopes show the library's effective policy. A Worker assignment can narrow it further.
-export function useRoleFacts(instanceId, call, revision, readOnly = false) {
-  const [facts, setFacts] = useState(null)
-  const [reload, setReload] = useState(0)
-  useEffect(() => {
-    if (readOnly || !call || !instanceId) return
-    let live = true
-    setFacts(null)
-    const read = async (endpoint, fields) => {
-      try { return await call(endpoint, { instanceId, ...fields }) }
-      catch { return null }
-    }
-    void Promise.all([read('preset-applications', { limit: 50 }), read('capability-list'),
-      ...ROLE_IDS.map(role => read('capability-resolve', { scope: { role } }))]).then(([applications, catalog, ...resolved]) => {
-      if (!live) return
-      const names = new Map(catalog?.items?.map(item => [item.id, item]))
-      const capabilities = {}
-      for (const [index, role] of ROLE_IDS.entries()) {
-        const result = resolved[index]
-        if (!Array.isArray(result?.statuses)) continue
-        capabilities[role] = result.statuses.map(status => {
-          const item = names.get(status.id) ?? result.items?.find(candidate => candidate.id === status.id)
-          return { ...status, name: item?.name ?? status.id, kind: item?.definition?.kind ?? item?.kind }
-        })
-      }
-      const applicationsAvailable = Array.isArray(applications?.items)
-      setFacts({ instanceId, revision, capabilities, applications: applicationsAvailable ? applications.items : [],
-        applicationsComplete: applicationsAvailable && !applications.cursor })
-    })
-    return () => { live = false }
-  }, [call, instanceId, revision, reload, readOnly])
-  if (readOnly || !call || !instanceId) return { capabilities: {}, applications: [], applicationsComplete: false }
-  if (facts?.instanceId !== instanceId || facts.revision !== revision) return null
-  return { ...facts, retry: () => setReload(value => value + 1) }
-}
-
-function roleSource(snapshot, role, facts) {
-  const saved = snapshot.roles?.[role]
-  if (!saved) return t('Not configured')
-  if (snapshot.revision === 1) return t('Instance defaults')
-  const versions = new Map(snapshot.history?.map(entry => [entry.revision, entry.roles?.[role]]))
-  versions.set(snapshot.revision, saved)
-  for (let revision = snapshot.revision; revision > 1; revision--) {
-    const application = facts?.applications?.find(item => item.targetRole === role && item.revision === revision)
-    if (application) return `${t('Preset')} · ${application.presetId} v${application.presetRevision}`
-    const current = versions.get(revision)
-    const previous = versions.get(revision - 1)
-    if (!current || !previous) return t('Saved source unavailable')
-    // Changing Main also updates a follower's effective route in the history.
-    const prior = previous.modelSource === 'main'
-      ? { ...previous, model: { ...current.model, effort: previous.model.effort } } : previous
-    if (!sameProfile(current, prior)) {
-      return facts?.applicationsComplete ? configLabel(revision) : t('Saved source unavailable')
-    }
-  }
-  return t('Instance defaults')
-}
-
-function runningSessions(snapshot, role) {
-  if (!Array.isArray(snapshot.runningUseIds)) return t('Activity unavailable')
-  const uses = snapshot.uses?.filter(use => use.role === role && snapshot.runningUseIds.includes(use.id))
-  return uses?.length ? uses.map(use => h(RoleConfiguration, { key: use.id, snapshot, use })) : t('No running session observed')
-}
-
-function RoleEditor({ role, snapshot, profile, mainModel, facts, modelOptions, efforts, saving, mainModelField,
+function RoleEditor({ role, snapshot, profile, mainModel, modelOptions, efforts, saving, mainModelField,
   updateModel, updateEffort, updateRole, problem }) {
   const id = useId()
   const card = useRef(null)
   const label = roleName(role)
-  const saved = snapshot.roles[role]
   const main = role === 'main'
   const follows = !main && profile.modelSource === 'main'
   const ref = modelLabel(profile.model)
@@ -168,7 +140,7 @@ function RoleEditor({ role, snapshot, profile, mainModel, facts, modelOptions, e
         title: follows ? t('Follow Main') + ' · ' + ref : current?.title ?? ref,
         onChange: next => { void updateModel(role, next) } })),
     h('div', { className: 'bt-role-route bt-ps-hint', id: id + '-route', title: ref },
-      follows && current ? current.label + ' · ' + current.group : current?.group ?? ref),
+      !current ? ref : follows ? current.label + ' · ' + current.group : h(StatusChip, null, current.group)),
     invalidModel ? h('p', { id, className: 'bt-main-error', role: 'alert' },
       main ? t('Select an available model for {role} before continuing.', { role: label }) : t('Select a model or follow Main.')) : null,
     levels.length || invalidEffort ? h(Row, { label: t('Thinking effort'), stack: true },
@@ -176,34 +148,18 @@ function RoleEditor({ role, snapshot, profile, mainModel, facts, modelOptions, e
         value: profile.model.effort ?? '', placeholder: invalidEffort ? t('Unavailable') : t('Provider default'),
         disabled: saving, onChange: next => updateEffort(role, next),
         'aria-invalid': invalidEffort || undefined, 'aria-describedby': invalidEffort ? id : undefined,
-        options: [{ value: '', label: t('Provider default') }, ...levels.map(item => ({
-          value: item.id, label: item.name || item.id, detail: item.description,
-        }))] })) : null,
+        options: [{ value: '', label: t('Provider default') }, ...levels.map(effortOption)] })) : null,
     invalidEffort ? h('p', { id, className: 'bt-main-error', role: 'alert' }, t('Select a supported thinking effort.')) : null,
     h('details', { className: 'bt-role-expand' },
       h('summary', { 'aria-label': t('{role} instructions', { role: label }) + ' · ' + t('Edit') }, t('Instructions')),
       h(RoleInstructions, { role, label, value: profile.instructions, history: snapshot.history,
-        revision: snapshot.revision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) })),
-    h('details', { className: 'bt-role-expand' },
-      h('summary', { 'aria-label': t('{role} details', { role: label }) }, t('Details')),
-      h('div', { className: 'bt-role-values' },
-        h('strong', null, configLabel(snapshot.revision)),
-        h('span', null, t('Saved source'), ' · ', roleSource(snapshot, role, facts)),
-        main ? null : h('span', null, t('Model source'), ' · ', sourceLabel(saved)),
-        h('span', null, t('Effective model'), ' · ', modelLabel(saved?.model)),
-        h('span', null, effortLabel(saved?.model)),
-        h('strong', null, t('Running sessions')), runningSessions(snapshot, role),
-        h('strong', null, t('Skills and tools')), h('span', null, skillLabel(saved)),
-        h(Capabilities, { role, skills: saved?.skills, facts }),
-        role === 'worker' ? h('span', { className: 'bt-set-hint' }, t('Worker access also depends on the work item and environment.')) : null,
-        facts?.retry ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: facts.retry }, t('Refresh capabilities')) : null))
+        revision: snapshot.revision, disabled: saving, onChange: instructions => updateRole(role, { instructions }) }))
     ))
 }
 
-export function RoleEditors({ binding, call, snapshot, draft, problem, ...controls }) {
-  const facts = useRoleFacts(binding.instanceId, call, snapshot.revision)
+export function RoleEditors({ snapshot, draft, problem, ...controls }) {
   return h('div', { className: 'bt-role-editors' }, h('div', { className: 'bt-role-grid' },
-    ROLE_IDS.map(role => draft[role] && h(RoleEditor, { key: role, role, snapshot, facts, profile: draft[role],
+    ROLE_IDS.map(role => draft[role] && h(RoleEditor, { key: role, role, snapshot, profile: draft[role],
       mainModel: draft.main?.model, problem: problem?.role === role ? problem : null, ...controls }))))
 }
 
@@ -237,7 +193,7 @@ function changeProblem(snapshot, role, roles) {
   }
 }
 
-export function RoleChangeReview({ snapshot, review, facts, blocked, busy, onCancel, onConfirm }) {
+export function RoleChangeReview({ snapshot, review, instanceId, call, blocked, busy, onCancel, onConfirm }) {
   const { role, source, restore } = review
   const roles = resolveRoleModels({ ...snapshot.roles, [role]: review.profile })
   const profile = roles[role]
@@ -259,7 +215,7 @@ export function RoleChangeReview({ snapshot, review, facts, blocked, busy, onCan
       h('tbody', null, changed.map(([name, read]) => h('tr', { key: name }, h('th', { scope: 'row' }, t(name)),
         h('td', { className: 'bt-role-text' }, current ? read(current) : t('Not configured')),
         h('td', { className: 'bt-role-text' }, read(profile)))))) : h('p', null, t('This profile already matches the saved role.')),
-    h(Capabilities, { facts, role, skills: profile.skills }),
+    h(Capabilities, { key: [instanceId, role, snapshot.revision].join(':'), instanceId, call, role, skills: profile.skills }),
     problem ? h('p', { role: 'alert', className: 'bt-main-error' }, problem) : null,
     h('div', { className: 'bt-actions' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onCancel }, t('Cancel')),
@@ -274,15 +230,25 @@ export const ROLE_SETTINGS_CSS = `
 @container role-editors (width < 744px){.bt-role-grid{grid-template-columns:minmax(0,1fr)}}
 .bt-role-editor{min-width:0;overflow-wrap:anywhere}
 .bt-role-editor-title{display:flex;align-items:center;gap:8px}
-.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 16px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:-6px}
+.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 16px 12px;margin-top:-6px;border-top:0;min-width:0;overflow-wrap:anywhere}
+.bt-role-route .bt-ps-chip{justify-content:center;text-align:center}
+/* Share row heights across the three cards when a provider name or route wraps. */
+@container role-editors (width >= 744px){
+  .bt-role-editor,.bt-role-editor>.bt-ps-section,.bt-role-editor .bt-ps-card{
+    display:grid;grid-template-rows:subgrid;grid-template-columns:minmax(0,1fr);row-gap:0;align-self:stretch
+  }
+  .bt-role-editor,.bt-role-editor>.bt-ps-section{grid-row:span 7}
+  .bt-role-editor>.bt-ps-section>h3{padding-bottom:8px}
+  .bt-role-editor .bt-ps-card{grid-row:span 6}
+  .bt-role-editor .bt-role-route~.bt-set-row{grid-row:4}
+  .bt-role-editor .bt-role-route~.bt-set-row+.bt-main-error{grid-row:5}
+  .bt-role-editor .bt-role-expand{grid-row:6}
+}
 .bt-role-editor .bt-role-expand{border-top:1px solid var(--bt-line);font-size:var(--bt-font-body)}
 .bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
 .bt-role-editor summary{cursor:pointer;line-height:20px;padding:10px 0;font-weight:500}
-.bt-role-expand>.bt-role-values,.bt-role-expand>.bt-role-instructions{padding-bottom:12px}
-.bt-role-editor .bt-role-values{font-size:var(--bt-ps-caption);line-height:16px}
-.bt-role-editor .bt-role-values strong{margin-top:4px}
+.bt-role-expand>.bt-role-instructions{padding-bottom:12px}
 .bt-role-editor .bt-main-error{padding-top:0}
-.bt-role-editor .bt-role-use summary{padding:4px 0}
 .bt-role-table{width:100%;table-layout:fixed;border-collapse:collapse;text-align:left;font-size:14px;line-height:21px;color:var(--bt-ink)}
 .bt-role-table :is(th,td){padding:10px 12px;vertical-align:top;overflow-wrap:anywhere;border-bottom:1px solid var(--bt-line)}
 .bt-role-table th:first-child{width:18%;color:var(--bt-ink-2)}

@@ -16,12 +16,6 @@ export function roleInstructionsProblem(roles) {
   return null
 }
 
-function templateHint(role) {
-  if (role === 'router') return t('Custom instructions require {{goal}}. {{constraints}} and {{evidence}} are optional.')
-  if (role === 'worker') return t('Custom instructions require {{goal}} and {{constraints}}. {{evidence}} is optional.')
-  return t('Write freely or use {{goal}}, {{constraints}} and {{evidence}}.')
-}
-
 function InstructionPreview({ value, problem }) {
   const [example, setExample] = useState(() => t('Summarize the changes in the draft.'))
   const rendered = problem ? '' : renderRoleInstructions(value, example)
@@ -68,8 +62,21 @@ function InstructionComparison({ versions, value, role, label, disabled, restore
 export function RoleInstructions({ role, label, value, history = [], revision, disabled, onChange }) {
   const id = useId()
   const field = useRef(null)
+  const hasPosition = useRef(false)
   const [panel, setPanel] = useState(null)
   const problem = instructionProblem(role, value)
+  const insert = variable => {
+    const input = field.current
+    const start = hasPosition.current ? input.selectionStart : input.value.length
+    const end = hasPosition.current ? input.selectionEnd : start
+    input.setRangeText(variable, start, end, 'end')
+    onChange(input.value)
+    input.focus()
+  }
+  const button = (variable, required) => h('button', {
+    type: 'button', className: 'bt-soft bt-soft-sm', disabled, onClick: () => insert(variable),
+    'aria-label': t(required ? 'Insert {variable} (required)' : 'Insert {variable}', { variable }),
+  }, variable, required ? h('span', { 'aria-hidden': true }, '*') : null)
   const restore = instructions => {
     onChange(instructions)
     field.current?.focus()
@@ -79,12 +86,18 @@ export function RoleInstructions({ role, label, value, history = [], revision, d
     onClick: () => setPanel(panel === name ? null : name) }, title)
   const name = t('{role} instructions', { role: label })
   return h('div', { className: 'bt-role-instructions', role: 'group', 'aria-label': label },
-      h('details', { className: 'bt-ps-hint' }, h('summary', null, t('Variables')),
-        h('div', { id: `${id}-hint` }, templateHint(role))),
+      h('div', { className: 'bt-ps-actions' },
+        button('{{goal}}', role === 'router' || role === 'worker'),
+        button('{{constraints}}', role === 'worker'),
+        button('{{evidence}}', false)),
       h('textarea', { ref: field, className: 'bt-bs-input bt-bs-area bt-main-settings-prompt', value, spellCheck: false,
         disabled, 'aria-label': name, 'aria-invalid': Boolean(problem),
-        'aria-describedby': `${id}-hint ${id}-bytes${problem ? ` ${id}-problem` : ''}`,
-        onChange: event => onChange(event.target.value) }),
+        'aria-describedby': `${id}-bytes${problem ? ` ${id}-problem` : ''}`,
+        onFocus: () => { hasPosition.current = true },
+        onChange: event => {
+          hasPosition.current = true
+          onChange(event.target.value)
+        } }),
       problem ? h('p', { id: `${id}-problem`, className: 'bt-main-error', role: 'alert' }, t(problem)) : null,
       h('div', { className: 'bt-ps-actions' },
         toggle('preview', t('Preview')), toggle('history', t('Compare versions')),

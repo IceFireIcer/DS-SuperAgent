@@ -204,6 +204,18 @@ var de_default = {
   "No usage yet.": "Noch keine Nutzung.",
   "Nothing saved yet": "Noch nichts gespeichert",
   "Off": "Aus",
+  "Insert {variable}": "{variable} einfügen",
+  "Insert {variable} (required)": "{variable} einfügen (erforderlich)",
+  "Low": "Niedrig",
+  "High": "Hoch",
+  "Max": "Maximal",
+  "Use for simple tasks that do not need reasoning.": "Für einfache Aufgaben, die kein Schlussfolgern erfordern.",
+  "Prefer for routine or latency-sensitive tasks.": "Für Routineaufgaben oder wenn kurze Antwortzeiten wichtig sind.",
+  "The default balance for most tasks.": "Für die meisten Aufgaben mit einem ausgewogenen Verhältnis von Qualität und Geschwindigkeit.",
+  "Reserve for the hardest quality-first tasks.": "Für besonders schwierige Aufgaben, bei denen Qualität Vorrang hat.",
+  "Provider default": "Anbieterstandard",
+  "Thinking effort": "Denkaufwand",
+  "{role} thinking effort": "Denkaufwand für {role}",
   "On the schedule {expression}": "Nach Zeitplan {expression}",
   "Once": "Einmalig",
   "Once, {time}": "Einmalig, {time}",
@@ -408,6 +420,18 @@ var es_default = {
   "No usage yet.": "Aún no hay uso.",
   "Nothing saved yet": "Aún no se ha guardado nada",
   "Off": "Desactivado",
+  "Insert {variable}": "Insertar {variable}",
+  "Insert {variable} (required)": "Insertar {variable} (obligatorio)",
+  "Low": "Bajo",
+  "High": "Alto",
+  "Max": "Máximo",
+  "Use for simple tasks that do not need reasoning.": "Para tareas sencillas que no requieren razonamiento.",
+  "Prefer for routine or latency-sensitive tasks.": "Para tareas rutinarias o que requieren una respuesta rápida.",
+  "The default balance for most tasks.": "Equilibra la calidad y la velocidad en la mayoría de las tareas.",
+  "Reserve for the hardest quality-first tasks.": "Para las tareas más difíciles cuando la calidad es prioritaria.",
+  "Provider default": "Predeterminado del proveedor",
+  "Thinking effort": "Esfuerzo de razonamiento",
+  "{role} thinking effort": "Esfuerzo de razonamiento de {role}",
   "On the schedule {expression}": "Según la programación {expression}",
   "Once": "Una vez",
   "Once, {time}": "Una vez, {time}",
@@ -611,6 +635,18 @@ var fr_default = {
   "No usage yet.": "Aucune utilisation pour le moment.",
   "Nothing saved yet": "Rien d’enregistré pour le moment",
   "Off": "Désactivé",
+  "Insert {variable}": "Insérer {variable}",
+  "Insert {variable} (required)": "Insérer {variable} (obligatoire)",
+  "Low": "Faible",
+  "High": "Élevé",
+  "Max": "Maximal",
+  "Use for simple tasks that do not need reasoning.": "Pour les tâches simples qui ne nécessitent pas de raisonnement.",
+  "Prefer for routine or latency-sensitive tasks.": "Pour les tâches courantes ou qui demandent une réponse rapide.",
+  "The default balance for most tasks.": "Bon équilibre entre qualité et rapidité pour la plupart des tâches.",
+  "Reserve for the hardest quality-first tasks.": "Pour les tâches les plus difficiles où la qualité prime.",
+  "Provider default": "Par défaut du fournisseur",
+  "Thinking effort": "Effort de raisonnement",
+  "{role} thinking effort": "Effort de raisonnement de {role}",
   "On the schedule {expression}": "Selon la planification {expression}",
   "Once": "Une fois",
   "Once, {time}": "Une fois, {time}",
@@ -818,6 +854,18 @@ var ja_default = {
   "Normal": "標準",
   "Nothing saved yet": "まだ何も保存されていません",
   "Off": "オフ",
+  "Insert {variable}": "{variable} を挿入",
+  "Insert {variable} (required)": "{variable} を挿入（必須）",
+  "Low": "低",
+  "High": "高",
+  "Max": "最高",
+  "Use for simple tasks that do not need reasoning.": "推論が不要な簡単なタスクに適しています。",
+  "Prefer for routine or latency-sensitive tasks.": "日常的なタスクや応答速度が重要なタスクに適しています。",
+  "The default balance for most tasks.": "ほとんどのタスクで品質と速度のバランスを取ります。",
+  "Reserve for the hardest quality-first tasks.": "品質を最優先する難易度の高いタスクに適しています。",
+  "Provider default": "プロバイダーの既定値",
+  "Thinking effort": "推論の強度",
+  "{role} thinking effort": "{role} の推論の強度",
   "On the schedule {expression}": "スケジュール {expression}",
   "Once": "1 回のみ",
   "Once, {time}": "1 回のみ、{time}",
@@ -1032,6 +1080,18 @@ var ko_default = {
   "Normal": "보통",
   "Nothing saved yet": "아직 저장된 내용 없음",
   "Off": "끔",
+  "Insert {variable}": "{variable} 삽입",
+  "Insert {variable} (required)": "{variable} 삽입 (필수)",
+  "Low": "낮음",
+  "High": "높음",
+  "Max": "최고",
+  "Use for simple tasks that do not need reasoning.": "추론이 필요 없는 간단한 작업에 적합합니다.",
+  "Prefer for routine or latency-sensitive tasks.": "일상적인 작업이나 빠른 응답이 필요한 작업에 적합합니다.",
+  "The default balance for most tasks.": "대부분의 작업에서 품질과 속도의 균형을 맞춥니다.",
+  "Reserve for the hardest quality-first tasks.": "품질이 가장 중요한 고난도 작업에 적합합니다.",
+  "Provider default": "제공업체 기본값",
+  "Thinking effort": "추론 강도",
+  "{role} thinking effort": "{role} 추론 강도",
   "On the schedule {expression}": "일정({expression})에 따라",
   "Once": "한 번",
   "Once, {time}": "한 번, {time}",
@@ -3612,17 +3672,22 @@ var deliveryReviewZhTW = Object.fromEntries(Object.entries(copy7).map(([key2, [,
 
 // src/client/role-settings-locales.js
 var roleSettingsZh = {
+  "Low": "低",
+  "High": "高",
+  "Max": "最高",
+  "Use for simple tasks that do not need reasoning.": "适用于无需推理的简单任务。",
+  "Prefer for routine or latency-sensitive tasks.": "适用于日常任务或对响应时间敏感的任务。",
+  "The default balance for most tasks.": "适用于大多数任务，兼顾质量与速度。",
+  "Reserve for the hardest quality-first tasks.": "适用于优先保证质量的高难度任务。",
   "Follow Main": "跟随 Main",
   "Independent": "独立指定",
   "Model source": "模型来源",
-  "Effective model": "实际模型",
-  "Variables": "变量说明",
-  "{role} details": "{role} 详情",
+  "Insert {variable}": "插入 {variable}",
+  "Insert {variable} (required)": "插入 {variable}（必填）",
   "Select a model or follow Main.": "选择可用模型或跟随 Main。",
   "Select a supported thinking effort.": "请选择当前模型支持的思考强度。",
   "Following roles will use this model.": "跟随 Main 的角色将使用此模型。",
   "{count} available in this scope": "当前范围内可用 {count} 项",
-  "Activity unavailable": "活动状态不可用",
   "Available on demand": "按需提供",
   "Auxiliary models following Main will need review.": "跟随 Main 的辅助模型需要重新检查。",
   "Built-in and custom instructions": "内置与自定义指令",
@@ -3630,13 +3695,11 @@ var roleSettingsZh = {
   "Capability bundle": "能力包",
   "Capability status unavailable": "能力状态不可用",
   "Default": "默认",
-  "Instance defaults": "实例默认值",
   "Instructions for this version are unavailable.": "此版本的指令不可用。",
   "Loads on the next turn": "下回合加载",
   "Next turn": "下回合",
   "No available skill matches {names}.": "没有可用技能匹配 {names}。",
   "No matching capabilities": "没有匹配的能力",
-  "No running session observed": "未观测到运行中的会话",
   "Only {role} changes, starting with its next turn. Skill names grant no permissions.": "仅更改 {role}，并从其下回合生效。技能名称不会授予权限。",
   "Preview {preset} for {role}": "预览 {preset} 对 {role} 的更改",
   "Preview changes": "预览更改",
@@ -3660,34 +3723,34 @@ var roleSettingsZh = {
   "Unavailable in this phase": "当前阶段不可用",
   "Loaded this turn": "本回合已加载",
   "Previous profile unavailable": "此前的角色配置不可用",
-  "Refresh capabilities": "刷新能力",
   "Review {role} from v{revision}": "查看 {role} 在 v{revision} 的配置",
   "Review changes": "查看更改",
   "Review latest version": "查看最新版本",
   "Role": "角色",
   "Role presets require the local authorized product settings.": "角色预设需要本地已授权的产品设置。",
-  "Running sessions": "运行中会话",
   "Save a name, model, instructions, skills and appearance for one role at a time.": "逐个为角色保存名称、模型、指令、技能与外观。",
   "Save or discard your role edits before changing a role here.": "请先保存或放弃角色编辑，再在此更改角色。",
-  "Saved source": "已保存来源",
   "Select an available model for {role} before continuing.": "请为 {role} 选择可用模型后继续。",
-  "Saved source unavailable": "已保存配置的来源不可用",
   "This profile already matches the saved role.": "此配置与已保存的角色相同。",
-  "Uploaded image": "已上传图片",
-  "Worker access also depends on the work item and environment.": "Worker 的访问权限也取决于工作项和执行环境。"
+  "Uploaded image": "已上传图片"
 };
 var roleSettingsZhTw = {
+  "Low": "低",
+  "High": "高",
+  "Max": "最高",
+  "Use for simple tasks that do not need reasoning.": "適用於無需推理的簡單工作。",
+  "Prefer for routine or latency-sensitive tasks.": "適用於日常工作或需要快速回應的工作。",
+  "The default balance for most tasks.": "適用於大多數工作，兼顧品質與速度。",
+  "Reserve for the hardest quality-first tasks.": "適用於優先確保品質的高難度工作。",
   "Follow Main": "跟隨 Main",
   "Independent": "獨立指定",
   "Model source": "模型來源",
-  "Effective model": "實際模型",
-  "Variables": "變數說明",
-  "{role} details": "{role} 詳細資料",
+  "Insert {variable}": "插入 {variable}",
+  "Insert {variable} (required)": "插入 {variable}（必填）",
   "Select a model or follow Main.": "選擇可用模型或跟隨 Main。",
   "Select a supported thinking effort.": "請選擇目前模型支援的思考強度。",
   "Following roles will use this model.": "跟隨 Main 的角色將使用此模型。",
   "{count} available in this scope": "目前範圍內可用 {count} 項",
-  "Activity unavailable": "活動狀態無法使用",
   "Available on demand": "可依需求提供",
   "Auxiliary models following Main will need review.": "跟隨 Main 的輔助模型需要重新檢查。",
   "Built-in and custom instructions": "內建與自訂指令",
@@ -3695,13 +3758,11 @@ var roleSettingsZhTw = {
   "Capability bundle": "能力套件",
   "Capability status unavailable": "能力狀態無法使用",
   "Default": "預設",
-  "Instance defaults": "執行個體預設值",
   "Instructions for this version are unavailable.": "此版本的指令無法使用。",
   "Loads on the next turn": "下回合載入",
   "Next turn": "下回合",
   "No available skill matches {names}.": "沒有可用技能符合 {names}。",
   "No matching capabilities": "沒有符合的能力",
-  "No running session observed": "未觀測到執行中的工作階段",
   "Only {role} changes, starting with its next turn. Skill names grant no permissions.": "僅變更 {role}，並從其下回合生效。技能名稱不會授予權限。",
   "Preview {preset} for {role}": "預覽 {preset} 套用至 {role} 的變更",
   "Preview changes": "預覽變更",
@@ -3725,21 +3786,16 @@ var roleSettingsZhTw = {
   "Unavailable in this phase": "目前階段無法使用",
   "Loaded this turn": "本回合已載入",
   "Previous profile unavailable": "先前的角色設定無法使用",
-  "Refresh capabilities": "重新整理能力",
   "Review {role} from v{revision}": "檢視 {role} 在 v{revision} 的設定",
   "Review changes": "檢視變更",
   "Review latest version": "檢視最新版本",
   "Role": "角色",
   "Role presets require the local authorized product settings.": "角色預設需要本機已授權的產品設定。",
-  "Running sessions": "執行中的工作階段",
   "Save a name, model, instructions, skills and appearance for one role at a time.": "一次為一個角色儲存名稱、模型、指令、技能與外觀。",
   "Save or discard your role edits before changing a role here.": "請先儲存或捨棄角色編輯，再於此變更角色。",
-  "Saved source": "已儲存來源",
   "Select an available model for {role} before continuing.": "請先為 {role} 選擇可用模型。",
-  "Saved source unavailable": "已儲存設定的來源無法使用",
   "This profile already matches the saved role.": "此設定已與儲存的角色相同。",
-  "Uploaded image": "已上傳圖片",
-  "Worker access also depends on the work item and environment.": "Worker 的存取權也取決於工作項目與執行環境。"
+  "Uploaded image": "已上傳圖片"
 };
 
 // src/client/account-settings-locales.js
@@ -5648,9 +5704,6 @@ var ZH = {
   "Select turn": "选择回合",
   "Earlier turns": "更早回合",
   "Latest turns": "最新回合",
-  "Custom instructions require {{goal}}. {{constraints}} and {{evidence}} are optional.": "自定义指令须包含 {{goal}}，可选填 {{constraints}} 和 {{evidence}}。",
-  "Custom instructions require {{goal}} and {{constraints}}. {{evidence}} is optional.": "自定义指令须包含 {{goal}} 和 {{constraints}}，可选填 {{evidence}}。",
-  "Write freely or use {{goal}}, {{constraints}} and {{evidence}}.": "可自由编写，也可使用 {{goal}}、{{constraints}} 和 {{evidence}}。",
   "Summarize the changes in the draft.": "概述草稿中的改动。",
   "Example turn input": "回合输入示例",
   "Preview uses the example for {{goal}}. At runtime it uses this role’s current turn input.": "预览时 {{goal}} 使用示例，运行时使用该角色当轮的输入。",
@@ -9562,11 +9615,6 @@ function roleInstructionsProblem(roles) {
   }
   return null;
 }
-function templateHint(role) {
-  if (role === "router") return t("Custom instructions require {{goal}}. {{constraints}} and {{evidence}} are optional.");
-  if (role === "worker") return t("Custom instructions require {{goal}} and {{constraints}}. {{evidence}} is optional.");
-  return t("Write freely or use {{goal}}, {{constraints}} and {{evidence}}.");
-}
 function InstructionPreview({ value, problem }) {
   const [example, setExample] = (0, import_react6.useState)(() => t("Summarize the changes in the draft."));
   const rendered = problem ? "" : renderRoleInstructions(value, example);
@@ -9655,8 +9703,24 @@ function InstructionComparison({ versions, value, role, label: label2, disabled,
 function RoleInstructions({ role, label: label2, value, history = [], revision, disabled, onChange }) {
   const id = (0, import_react6.useId)();
   const field2 = (0, import_react6.useRef)(null);
+  const hasPosition = (0, import_react6.useRef)(false);
   const [panel, setPanel] = (0, import_react6.useState)(null);
   const problem = instructionProblem(role, value);
+  const insert = (variable) => {
+    const input = field2.current;
+    const start = hasPosition.current ? input.selectionStart : input.value.length;
+    const end = hasPosition.current ? input.selectionEnd : start;
+    input.setRangeText(variable, start, end, "end");
+    onChange(input.value);
+    input.focus();
+  };
+  const button6 = (variable, required) => (0, import_react6.createElement)("button", {
+    type: "button",
+    className: "bt-soft bt-soft-sm",
+    disabled,
+    onClick: () => insert(variable),
+    "aria-label": t(required ? "Insert {variable} (required)" : "Insert {variable}", { variable })
+  }, variable, required ? (0, import_react6.createElement)("span", { "aria-hidden": true }, "*") : null);
   const restore2 = (instructions) => {
     onChange(instructions);
     field2.current?.focus();
@@ -9673,10 +9737,11 @@ function RoleInstructions({ role, label: label2, value, history = [], revision, 
     "div",
     { className: "bt-role-instructions", role: "group", "aria-label": label2 },
     (0, import_react6.createElement)(
-      "details",
-      { className: "bt-ps-hint" },
-      (0, import_react6.createElement)("summary", null, t("Variables")),
-      (0, import_react6.createElement)("div", { id: `${id}-hint` }, templateHint(role))
+      "div",
+      { className: "bt-ps-actions" },
+      button6("{{goal}}", role === "router" || role === "worker"),
+      button6("{{constraints}}", role === "worker"),
+      button6("{{evidence}}", false)
     ),
     (0, import_react6.createElement)("textarea", {
       ref: field2,
@@ -9686,8 +9751,14 @@ function RoleInstructions({ role, label: label2, value, history = [], revision, 
       disabled,
       "aria-label": name2,
       "aria-invalid": Boolean(problem),
-      "aria-describedby": `${id}-hint ${id}-bytes${problem ? ` ${id}-problem` : ""}`,
-      onChange: (event) => onChange(event.target.value)
+      "aria-describedby": `${id}-bytes${problem ? ` ${id}-problem` : ""}`,
+      onFocus: () => {
+        hasPosition.current = true;
+      },
+      onChange: (event) => {
+        hasPosition.current = true;
+        onChange(event.target.value);
+      }
     }),
     problem ? (0, import_react6.createElement)("p", { id: `${id}-problem`, className: "bt-main-error", role: "alert" }, t(problem)) : null,
     (0, import_react6.createElement)(
@@ -24199,6 +24270,20 @@ function modelReadiness(snapshot, { loading = false, failed = false } = {}) {
 
 // src/client/role-settings.js
 var import_react41 = require("react");
+var effortNames = /* @__PURE__ */ new Set(["Off", "Low", "High", "Max"]);
+var effortDescriptions = /* @__PURE__ */ new Set([
+  "Use for simple tasks that do not need reasoning.",
+  "Prefer for routine or latency-sensitive tasks.",
+  "The default balance for most tasks.",
+  "Reserve for the hardest quality-first tasks."
+]);
+function effortOption({ id, name: name2, description: description2 }) {
+  return {
+    value: id,
+    label: effortNames.has(name2) ? t(name2) : name2 || id,
+    detail: effortDescriptions.has(description2) ? t(description2) : description2
+  };
+}
 var modelLabel = (model3) => model3?.provider && model3.model ? `${model3.provider}/${model3.model}` : t("Not recorded");
 var effortLabel = (model3) => model3?.effort || t("Provider default");
 var sourceLabel = (profile) => t(profile?.modelSource === "main" ? "Follow Main" : "Independent");
@@ -24254,9 +24339,32 @@ function capabilityLabel(item) {
   const state = item.loaded && item.turnId ? t("Loaded this turn") : item.reason ? t(reasons3[item.reason] ?? item.reason) : item.wouldLoad ? t("Loads on the next turn") : t("Available on demand");
   return [item.name, source2, state].filter(Boolean).join(" · ");
 }
-function Capabilities({ role, skills, facts }) {
-  const statuses6 = facts?.capabilities?.[role];
-  if (!facts) return t("Loading…");
+function Capabilities({ instanceId, call: call2, role, skills }) {
+  const [statuses6, setStatuses] = (0, import_react41.useState)(null);
+  (0, import_react41.useEffect)(() => {
+    let live = true;
+    async function load() {
+      try {
+        const [catalog, result] = await Promise.all([
+          call2("capability-list", { instanceId }),
+          call2("capability-resolve", { instanceId, scope: { role } })
+        ]);
+        if (!live) return;
+        const items = new Map(catalog.items.map((item) => [item.id, item]));
+        setStatuses(result.statuses.map((status3) => {
+          const item = items.get(status3.id) ?? result.items?.find((candidate) => candidate.id === status3.id);
+          return { ...status3, name: item?.name ?? status3.id, kind: item?.definition?.kind ?? item?.kind };
+        }));
+      } catch {
+        if (live) setStatuses(void 0);
+      }
+    }
+    void load();
+    return () => {
+      live = false;
+    };
+  }, [call2, instanceId, role]);
+  if (statuses6 === null) return t("Loading…");
   if (!statuses6) return t("Capability status unavailable");
   const visible = statuses6.filter((item) => item.discoverable || item.binding || item.policies?.length);
   const missing2 = (skills ?? []).filter((skill) => !statuses6.some((item) => item.kind === "skill" && item.discoverable && (item.id === skill || item.name === skill)));
@@ -24273,83 +24381,11 @@ function Capabilities({ role, skills, facts }) {
     ) : null
   );
 }
-function useRoleFacts(instanceId, call2, revision, readOnly = false) {
-  const [facts, setFacts] = (0, import_react41.useState)(null);
-  const [reload, setReload] = (0, import_react41.useState)(0);
-  (0, import_react41.useEffect)(() => {
-    if (readOnly || !call2 || !instanceId) return;
-    let live = true;
-    setFacts(null);
-    const read = async (endpoint, fields8) => {
-      try {
-        return await call2(endpoint, { instanceId, ...fields8 });
-      } catch {
-        return null;
-      }
-    };
-    void Promise.all([
-      read("preset-applications", { limit: 50 }),
-      read("capability-list"),
-      ...ROLE_IDS.map((role) => read("capability-resolve", { scope: { role } }))
-    ]).then(([applications, catalog, ...resolved]) => {
-      if (!live) return;
-      const names8 = new Map(catalog?.items?.map((item) => [item.id, item]));
-      const capabilities2 = {};
-      for (const [index, role] of ROLE_IDS.entries()) {
-        const result = resolved[index];
-        if (!Array.isArray(result?.statuses)) continue;
-        capabilities2[role] = result.statuses.map((status3) => {
-          const item = names8.get(status3.id) ?? result.items?.find((candidate) => candidate.id === status3.id);
-          return { ...status3, name: item?.name ?? status3.id, kind: item?.definition?.kind ?? item?.kind };
-        });
-      }
-      const applicationsAvailable = Array.isArray(applications?.items);
-      setFacts({
-        instanceId,
-        revision,
-        capabilities: capabilities2,
-        applications: applicationsAvailable ? applications.items : [],
-        applicationsComplete: applicationsAvailable && !applications.cursor
-      });
-    });
-    return () => {
-      live = false;
-    };
-  }, [call2, instanceId, revision, reload, readOnly]);
-  if (readOnly || !call2 || !instanceId) return { capabilities: {}, applications: [], applicationsComplete: false };
-  if (facts?.instanceId !== instanceId || facts.revision !== revision) return null;
-  return { ...facts, retry: () => setReload((value) => value + 1) };
-}
-function roleSource(snapshot, role, facts) {
-  const saved = snapshot.roles?.[role];
-  if (!saved) return t("Not configured");
-  if (snapshot.revision === 1) return t("Instance defaults");
-  const versions = new Map(snapshot.history?.map((entry) => [entry.revision, entry.roles?.[role]]));
-  versions.set(snapshot.revision, saved);
-  for (let revision = snapshot.revision; revision > 1; revision--) {
-    const application = facts?.applications?.find((item) => item.targetRole === role && item.revision === revision);
-    if (application) return `${t("Preset")} · ${application.presetId} v${application.presetRevision}`;
-    const current = versions.get(revision);
-    const previous = versions.get(revision - 1);
-    if (!current || !previous) return t("Saved source unavailable");
-    const prior = previous.modelSource === "main" ? { ...previous, model: { ...current.model, effort: previous.model.effort } } : previous;
-    if (!sameProfile(current, prior)) {
-      return facts?.applicationsComplete ? configLabel(revision) : t("Saved source unavailable");
-    }
-  }
-  return t("Instance defaults");
-}
-function runningSessions(snapshot, role) {
-  if (!Array.isArray(snapshot.runningUseIds)) return t("Activity unavailable");
-  const uses = snapshot.uses?.filter((use) => use.role === role && snapshot.runningUseIds.includes(use.id));
-  return uses?.length ? uses.map((use) => (0, import_react41.createElement)(RoleConfiguration, { key: use.id, snapshot, use })) : t("No running session observed");
-}
 function RoleEditor({
   role,
   snapshot,
   profile,
   mainModel,
-  facts,
   modelOptions,
   efforts,
   saving,
@@ -24362,7 +24398,6 @@ function RoleEditor({
   const id = (0, import_react41.useId)();
   const card = (0, import_react41.useRef)(null);
   const label2 = roleName(role);
-  const saved = snapshot.roles[role];
   const main = role === "main";
   const follows = !main && profile.modelSource === "main";
   const ref = modelLabel(profile.model);
@@ -24414,7 +24449,7 @@ function RoleEditor({
       (0, import_react41.createElement)(
         "div",
         { className: "bt-role-route bt-ps-hint", id: id + "-route", title: ref },
-        follows && current ? current.label + " · " + current.group : current?.group ?? ref
+        !current ? ref : follows ? current.label + " · " + current.group : (0, import_react41.createElement)(StatusChip, null, current.group)
       ),
       invalidModel ? (0, import_react41.createElement)(
         "p",
@@ -24433,11 +24468,7 @@ function RoleEditor({
           onChange: (next) => updateEffort(role, next),
           "aria-invalid": invalidEffort || void 0,
           "aria-describedby": invalidEffort ? id : void 0,
-          options: [{ value: "", label: t("Provider default") }, ...levels6.map((item) => ({
-            value: item.id,
-            label: item.name || item.id,
-            detail: item.description
-          }))]
+          options: [{ value: "", label: t("Provider default") }, ...levels6.map(effortOption)]
         })
       ) : null,
       invalidEffort ? (0, import_react41.createElement)("p", { id, className: "bt-main-error", role: "alert" }, t("Select a supported thinking effort.")) : null,
@@ -24454,33 +24485,11 @@ function RoleEditor({
           disabled: saving,
           onChange: (instructions) => updateRole(role, { instructions })
         })
-      ),
-      (0, import_react41.createElement)(
-        "details",
-        { className: "bt-role-expand" },
-        (0, import_react41.createElement)("summary", { "aria-label": t("{role} details", { role: label2 }) }, t("Details")),
-        (0, import_react41.createElement)(
-          "div",
-          { className: "bt-role-values" },
-          (0, import_react41.createElement)("strong", null, configLabel(snapshot.revision)),
-          (0, import_react41.createElement)("span", null, t("Saved source"), " · ", roleSource(snapshot, role, facts)),
-          main ? null : (0, import_react41.createElement)("span", null, t("Model source"), " · ", sourceLabel(saved)),
-          (0, import_react41.createElement)("span", null, t("Effective model"), " · ", modelLabel(saved?.model)),
-          (0, import_react41.createElement)("span", null, effortLabel(saved?.model)),
-          (0, import_react41.createElement)("strong", null, t("Running sessions")),
-          runningSessions(snapshot, role),
-          (0, import_react41.createElement)("strong", null, t("Skills and tools")),
-          (0, import_react41.createElement)("span", null, skillLabel(saved)),
-          (0, import_react41.createElement)(Capabilities, { role, skills: saved?.skills, facts }),
-          role === "worker" ? (0, import_react41.createElement)("span", { className: "bt-set-hint" }, t("Worker access also depends on the work item and environment.")) : null,
-          facts?.retry ? (0, import_react41.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: facts.retry }, t("Refresh capabilities")) : null
-        )
       )
     )
   );
 }
-function RoleEditors({ binding: binding2, call: call2, snapshot, draft, problem, ...controls }) {
-  const facts = useRoleFacts(binding2.instanceId, call2, snapshot.revision);
+function RoleEditors({ snapshot, draft, problem, ...controls }) {
   return (0, import_react41.createElement)("div", { className: "bt-role-editors" }, (0, import_react41.createElement)(
     "div",
     { className: "bt-role-grid" },
@@ -24488,7 +24497,6 @@ function RoleEditors({ binding: binding2, call: call2, snapshot, draft, problem,
       key: role,
       role,
       snapshot,
-      facts,
       profile: draft[role],
       mainModel: draft.main?.model,
       problem: problem?.role === role ? problem : null,
@@ -24522,7 +24530,7 @@ function changeProblem(snapshot, role, roles) {
     }
   }
 }
-function RoleChangeReview({ snapshot, review, facts, blocked: blocked2, busy, onCancel, onConfirm }) {
+function RoleChangeReview({ snapshot, review, instanceId, call: call2, blocked: blocked2, busy, onCancel, onConfirm }) {
   const { role, source: source2, restore: restore2 } = review;
   const roles = resolveRoleModels({ ...snapshot.roles, [role]: review.profile });
   const profile = roles[role];
@@ -24558,7 +24566,7 @@ function RoleChangeReview({ snapshot, review, facts, blocked: blocked2, busy, on
         (0, import_react41.createElement)("td", { className: "bt-role-text" }, read(profile))
       )))
     ) : (0, import_react41.createElement)("p", null, t("This profile already matches the saved role.")),
-    (0, import_react41.createElement)(Capabilities, { facts, role, skills: profile.skills }),
+    (0, import_react41.createElement)(Capabilities, { key: [instanceId, role, snapshot.revision].join(":"), instanceId, call: call2, role, skills: profile.skills }),
     problem ? (0, import_react41.createElement)("p", { role: "alert", className: "bt-main-error" }, problem) : null,
     (0, import_react41.createElement)(
       "div",
@@ -24583,15 +24591,25 @@ var ROLE_SETTINGS_CSS = `
 @container role-editors (width < 744px){.bt-role-grid{grid-template-columns:minmax(0,1fr)}}
 .bt-role-editor{min-width:0;overflow-wrap:anywhere}
 .bt-role-editor-title{display:flex;align-items:center;gap:8px}
-.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 16px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:-6px}
+.bt-role-editor .bt-ps-card>.bt-role-route{padding:0 16px 12px;margin-top:-6px;border-top:0;min-width:0;overflow-wrap:anywhere}
+.bt-role-route .bt-ps-chip{justify-content:center;text-align:center}
+/* Share row heights across the three cards when a provider name or route wraps. */
+@container role-editors (width >= 744px){
+  .bt-role-editor,.bt-role-editor>.bt-ps-section,.bt-role-editor .bt-ps-card{
+    display:grid;grid-template-rows:subgrid;grid-template-columns:minmax(0,1fr);row-gap:0;align-self:stretch
+  }
+  .bt-role-editor,.bt-role-editor>.bt-ps-section{grid-row:span 7}
+  .bt-role-editor>.bt-ps-section>h3{padding-bottom:8px}
+  .bt-role-editor .bt-ps-card{grid-row:span 6}
+  .bt-role-editor .bt-role-route~.bt-set-row{grid-row:4}
+  .bt-role-editor .bt-role-route~.bt-set-row+.bt-main-error{grid-row:5}
+  .bt-role-editor .bt-role-expand{grid-row:6}
+}
 .bt-role-editor .bt-role-expand{border-top:1px solid var(--bt-line);font-size:var(--bt-font-body)}
 .bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
 .bt-role-editor summary{cursor:pointer;line-height:20px;padding:10px 0;font-weight:500}
-.bt-role-expand>.bt-role-values,.bt-role-expand>.bt-role-instructions{padding-bottom:12px}
-.bt-role-editor .bt-role-values{font-size:var(--bt-ps-caption);line-height:16px}
-.bt-role-editor .bt-role-values strong{margin-top:4px}
+.bt-role-expand>.bt-role-instructions{padding-bottom:12px}
 .bt-role-editor .bt-main-error{padding-top:0}
-.bt-role-editor .bt-role-use summary{padding:4px 0}
 .bt-role-table{width:100%;table-layout:fixed;border-collapse:collapse;text-align:left;font-size:14px;line-height:21px;color:var(--bt-ink)}
 .bt-role-table :is(th,td){padding:10px 12px;vertical-align:top;overflow-wrap:anywhere;border-bottom:1px solid var(--bt-line)}
 .bt-role-table th:first-child{width:18%;color:var(--bt-ink-2)}
@@ -24805,7 +24823,6 @@ function PresetEditor({ binding: binding2, call: requestProduct, settingsRevisio
       throw failure;
     }
   }, [requestProduct]);
-  const facts = useRoleFacts(instanceId, call2, settingsRevision, revoked4);
   const [items, setItems] = (0, import_react42.useState)(null);
   const [cursor, setCursor] = (0, import_react42.useState)(null);
   const [listError, setListError] = (0, import_react42.useState)("");
@@ -25213,7 +25230,8 @@ function PresetEditor({ binding: binding2, call: requestProduct, settingsRevisio
     review ? (0, import_react42.createElement)(RoleChangeReview, {
       snapshot: roleSettings,
       review,
-      facts,
+      instanceId,
+      call: call2,
       blocked: blocked2 || review.revision !== revision,
       busy: Boolean(busy),
       onCancel: cancelReview,
@@ -55599,8 +55617,6 @@ function applyProduct(ctx) {
         }, t("Retry"))
       ) : null,
       (0, import_react122.createElement)(RoleEditors, {
-        binding: binding2,
-        call: productCall,
         snapshot,
         draft,
         modelOptions,

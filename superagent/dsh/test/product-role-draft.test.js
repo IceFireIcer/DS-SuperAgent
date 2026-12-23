@@ -100,6 +100,59 @@ test('merging an effort edit keeps the independent model selected in another win
   assert.deepEqual(saved.roles.worker.model, { ...worker.model, effort: 'high' })
 })
 
+test('effort names and descriptions follow the current language independently while the draft keeps raw IDs', async context => {
+  const dictionaries = new Map()
+  let active = 'en'
+  const locale = {
+    register(_namespace, id, dictionary) { dictionaries.set(id, dictionary) },
+    getLocale: () => ({ active, locales: [] }),
+    bind: () => (key, params) => (dictionaries.get(active)?.[key] ?? key).replace('{role}', params?.role ?? ''),
+  }
+  const efforts = [
+    { id: 'off', name: 'Off', description: 'Use for simple tasks that do not need reasoning.' },
+    { id: 'low', name: 'Low', description: 'Prefer for routine or latency-sensitive tasks.' },
+    { id: 'vendor-high', name: 'High', description: 'The default balance for most tasks.' },
+    { id: 'max', name: 'Max', description: 'Reserve for the hardest quality-first tasks.' },
+    { id: 'custom', name: 'Save', description: 'Prefer for routine or latency-sensitive tasks.' },
+    { id: 'special', name: 'High', description: 'Cancel' },
+    { id: 'bare', name: 'Turbo' },
+  ]
+  const { click, document, findButton, setWide, fill } = await mountProduct(context, {
+    remotes: { ...remotes, locale }, responses: { 'settings-efforts': () => ({ efforts }) },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const field = document.querySelector('textarea[aria-label="Worker instructions"]')
+  await fill(field, 'Check {{goal}} {{constraints}}')
+  const trigger = document.querySelector('[aria-label^="Main thinking effort:"]')
+  await chooseMenu(trigger, 'vendor-high', click)
+  const menu = await openMenu(trigger)
+  for (const [id, labels] of Object.entries({
+    zh: ['服务商默认', '关闭', '低', '高', '最高'], 'zh-TW': ['供應商預設', '關閉', '低', '高', '最高'],
+    de: ['Anbieterstandard', 'Aus', 'Niedrig', 'Hoch', 'Maximal'], es: ['Predeterminado del proveedor', 'Desactivado', 'Bajo', 'Alto', 'Máximo'],
+    fr: ['Par défaut du fournisseur', 'Désactivé', 'Faible', 'Élevé', 'Maximal'], ja: ['プロバイダーの既定値', 'オフ', '低', '高', '最高'],
+    ko: ['제공업체 기본값', '끔', '낮음', '높음', '최고'], en: ['Provider default', 'Off', 'Low', 'High', 'Max'],
+  })) {
+    active = id
+    await setWide(true)
+    const items = [...menu.querySelectorAll('[role=menuitemradio]')]
+    assert.deepEqual(items.map(item => item.getAttribute('aria-label')), [...labels, 'Save', labels[3], 'Turbo'], id)
+    assert.equal(trigger.dataset.value, 'vendor-high')
+    assert.ok(trigger.getAttribute('aria-label').endsWith(labels[3]))
+    assert.equal(field.value, 'Check {{goal}} {{constraints}}')
+    const descriptions = items.map(item => item.getAttribute('aria-description'))
+    assert.equal(descriptions[0], null)
+    assert.equal(descriptions[5], descriptions[2])
+    assert.equal(descriptions[6], 'Cancel')
+    assert.equal(descriptions[7], null)
+    for (const [index, level] of efforts.slice(0, 4).entries()) {
+      const description = descriptions[index + 1]
+      assert.ok(description && (description === level.description) === (id === 'en'), id)
+      assert.ok(items[index + 1].textContent.includes(description))
+    }
+  }
+})
+
 test('a catalog refresh replaces effort choices for the same route and keeps the draft', async context => {
   let level = 'high'
   const { click, document, emit, fill, findButton } = await mountProduct(context, { remotes,
@@ -252,4 +305,31 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   assert.equal(dialog(), null)
   assert.ok(document.activeElement === launcher)
   assert.equal(requests.filter(({ endpoint }) => endpoint === 'settings-save').length, 0)
+})
+test('same-named models keep a distinct provider label and followers preview the active model', async context => {
+  const providerName = 'Long provider '.repeat(10).trim()
+  const { click, document, findButton } = await mountProduct(context, { remotes,
+    settings(initial) {
+      const follower = { ...initial.roles.router, modelSource: 'main' }
+      const models = [{ name: 'Chat', model: 'chat' }]
+      return { ...initial, roles: { main: initial.roles.main, router: follower, worker: follower },
+        providers: [{ id: 'deepseek-official', name: 'First', models }, { id: 'second', name: providerName, models }] }
+    },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const picker = role => document.querySelector('button[aria-label^="' + role + ' model:"]')
+  const route = role => document.getElementById(picker(role).getAttribute('aria-describedby'))
+  const chip = role => route(role).querySelector('[data-tone=neutral]')
+  assert.equal(chip('Main').textContent, 'First')
+  assert.equal(chip('Worker'), null)
+  assert.equal(route('Worker').textContent, 'Chat · First')
+  await chooseMenu(picker('Router'), 'deepseek-official/chat', click)
+  await chooseMenu(picker('Main'), 'second/chat', click)
+  assert.equal(chip('Main').textContent, providerName)
+  assert.equal(chip('Router').textContent, 'First')
+  assert.equal(route('Worker').textContent, 'Chat · ' + providerName)
+  await chooseMenu(picker('Router'), 'main', click)
+  assert.equal(chip('Router'), null)
+  assert.equal(route('Router').textContent, route('Worker').textContent)
 })
