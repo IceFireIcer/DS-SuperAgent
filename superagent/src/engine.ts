@@ -56,6 +56,7 @@ import { boundedInteger } from './bounds.js'
 import { assertHostTakeoverSettled, loadHostTakeover, type HostTakeoverRecord, type HostTakeoverTicket } from './host-takeover.js'
 import { ContextReader, type ContextCandidate, type ContextCard, type ContextRef, type ContextRequest } from './context.js'
 import { RoleConfigStore, validateRoleConfig, type RoleConfig, type RoleConfigUse, type RoleConfigView } from './config.js'
+import { resolveRoleModels } from './role-models.js'
 import { RolePresetStore, type RolePresetApplication } from './role-preset-store.js'
 import { prepareRolePresetApplication, type LegacyPresetCopy, type PresetRole } from './role-presets.js'
 import { draftKey, instructionKey, validateBehaviorChange, type BehaviorChange, type BehaviorInterpreter,
@@ -116,6 +117,14 @@ interface ProcessingState { paused: boolean; revision: number; updatedAt: number
 interface StoredPolicyNotice { key: string; ticketId: string; revision: number; reason: string }
 interface MainDirectory { root: string; visible(binding: MainBinding): PersistedSession | undefined }
 type PersistedSession = Awaited<ReturnType<NativeSessions['listPersistedSessions']>>[number]
+type RoleChecks = { verify?: (roles: RoleConfig, signal: AbortSignal, previous: RoleConfig) => Promise<void | RoleConfig> }
+
+async function verifyRoleModels(roles: RoleConfig, current: RoleConfigView, checks: RoleChecks) {
+  if (!checks.verify) return roles
+  const controller = new AbortController()
+  try { return await checks.verify(structuredClone(roles), controller.signal, current.roles) ?? roles }
+  finally { controller.abort() }
+}
 function inMainDirectory(session: PersistedSession, root: string) {
   return session.cwd === root && session.origin === undefined && (session.delegationDepth ?? 0) === 0
     && session.formatStatus !== 'migration-required' && !/^im-[0-9a-f]{64}$/u.test(session.sessionId)
@@ -357,8 +366,10 @@ export class Engine {
     this.mainsByConversation.set('main', this.main)
     this.roleConfig = new RoleConfigStore(storage, instanceId, {
       ...(sessions?.mainRoute ? { main: { name: 'Main', model: sessions.mainRoute, instructions: '', skills: [] } } : {}),
-      router: { name: 'Router', model: sessions?.routerRoute ?? { provider: 'unconfigured', model: 'unconfigured' }, instructions: '', skills: [] },
-      worker: { name: 'Worker', model: sessions?.workerRoute ?? { provider: 'unconfigured', model: 'unconfigured' }, instructions: '', skills: [] },
+      router: { name: 'Router', model: sessions?.routerRoute ?? { provider: 'unconfigured', model: 'unconfigured' },
+        ...(sessions?.followMain?.router ? { modelSource: 'main' } : {}), instructions: '', skills: [] },
+      worker: { name: 'Worker', model: sessions?.workerRoute ?? { provider: 'unconfigured', model: 'unconfigured' },
+        ...(sessions?.followMain?.worker ? { modelSource: 'main' } : {}), instructions: '', skills: [] },
     }, Date.now)
     this.rolePresets = new RolePresetStore(storage, instanceId)
     this.executionPolicy = new ExecutionPolicyStore(storage, instanceId, Date.now)
@@ -3666,12 +3677,13 @@ export class Engine {
     return config
   }
 
-  async updateRoleConfig(command: { commandId: string; expectedRevision: number; roles: RoleConfig }, options: { verify?: (roles: RoleConfig, signal: AbortSignal) => Promise<void> } = {}): Promise<RoleConfigView> {
-    await this.getRoleConfig()
+  async updateRoleConfig(command: { commandId: string; expectedRevision: number; roles: RoleConfig }, options: RoleChecks = {}): Promise<RoleConfigView> {
+    const current = await this.getRoleConfig()
     if (!command || Object.keys(command).some(key => !['commandId', 'expectedRevision', 'roles'].includes(key))) throw new CoreError('INVALID_INPUT', 'A role configuration update accepts commandId, expectedRevision and roles only.')
     identifier(command.commandId, 'commandId')
     this.assertAuthoringActor()
-    validateRoleConfig(command.roles)
+    const resolved = resolveRoleModels(structuredClone(command.roles))
+    validateRoleConfig(resolved)
     const commandKey = this.commandKey(command.commandId)
     const fingerprint = createHash('sha256').update(canonicalJson(['role-config-v1', command.expectedRevision, command.roles])).digest('hex')
     const prior = await this.storage.transaction(this.instanceId,
@@ -3680,18 +3692,15 @@ export class Engine {
       if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The role configuration command was reused with different input.')
       return await this.roleConfig.atRevision(prior.revision) ?? await this.roleConfig.currentView()
     }
-    if (options.verify) {
-      const controller = new AbortController()
-      try { await options.verify(structuredClone(command.roles), controller.signal) }
-      finally { controller.abort() }
-    }
+    if (current.revision !== command.expectedRevision) throw new CoreError('CONFIG_REVISION_CONFLICT', 'The role configuration changed after this update was prepared.')
+    const roles = await verifyRoleModels(resolved, current, options)
     const result = await commandTransaction(this.storage, this.instanceId, async transaction => {
       const committed = await transaction.get<{ fingerprint: string; revision: number }>('work-command', commandKey)
       if (committed) {
         if (committed.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The role configuration command was reused with different input.')
         return { revision: committed.revision, replayed: true }
       }
-      const view = await this.roleConfig.write(transaction, command.expectedRevision, command.roles)
+      const view = await this.roleConfig.write(transaction, command.expectedRevision, roles)
       await transaction.insert('work-command', commandKey, { fingerprint, revision: view.revision })
       return { revision: view.revision, replayed: false, view }
     })
@@ -3796,7 +3805,7 @@ export class Engine {
   }
 
   async applyRolePreset(command: { instanceId: string; commandId: string; presetId: string; targetRole: PresetRole;
-    expectedRevision: number }, options: { verify?: (roles: RoleConfig, signal: AbortSignal) => Promise<void> } = {}): Promise<RolePresetApplication> {
+    expectedRevision: number }, options: RoleChecks = {}): Promise<RolePresetApplication> {
     this.assertPresetAccess(command?.instanceId, true)
     if (!command || Object.keys(command).some(key => !['instanceId', 'commandId', 'presetId', 'targetRole', 'expectedRevision'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A preset application accepts one preset, role and expected revision.')
@@ -3823,11 +3832,7 @@ export class Engine {
     if (!entry || entry.status !== 'active') throw new CoreError('PRESET_UNAVAILABLE', 'The preset is unavailable.')
     const prepared = prepareRolePresetApplication({ commandId: command.commandId, current,
       targetRole: command.targetRole, preset: entry.preset })
-    if (options.verify) {
-      const controller = new AbortController()
-      try { await options.verify(structuredClone(prepared.roles), controller.signal) }
-      finally { controller.abort() }
-    }
+    const roles = await verifyRoleModels(prepared.roles, current, options)
     const result = await commandTransaction(this.storage, this.instanceId, async tx => {
       const receipt = await tx.get<{ fingerprint: string }>('work-command', key)
       if (receipt) {
@@ -3837,7 +3842,7 @@ export class Engine {
         return { application }
       }
       await this.rolePresets.assertCurrent(tx, entry.id, entry.revision)
-      const view = await this.roleConfig.write(tx, prepared.expectedRevision, prepared.roles)
+      const view = await this.roleConfig.write(tx, prepared.expectedRevision, roles)
       const application: RolePresetApplication = { instanceId: this.instanceId, commandId: command.commandId,
         sourceInstanceId: this.source.sourceInstanceId, actorId: this.source.actorId, presetId: entry.id,
         presetRevision: entry.revision, targetRole: command.targetRole, revision: view.revision, appliedAt: Date.now() }
@@ -5331,7 +5336,7 @@ export class Engine {
     if (change === undefined) {
       try {
         change = validateBehaviorChange(await interpreter({
-          instruction: command.instruction, roles: currentRoles, ...(currentPolicy === undefined ? {} : { policy: currentPolicy.policy }), signal: command.signal ?? new AbortController().signal,
+          instruction: command.instruction, roles: structuredClone(currentRoles), ...(currentPolicy === undefined ? {} : { policy: currentPolicy.policy }), signal: command.signal ?? new AbortController().signal,
         }))
       } catch (error) {
         return this.finishBehaviorInstruction(claimed, { status: 'failed', error: error instanceof Error ? error.message : String(error) }, key)
@@ -5341,19 +5346,24 @@ export class Engine {
       change = prepared.change
     }
     const appliedChange = change!
-    const fresh = claimed.change === undefined
     const metadata = { change: appliedChange, summary: appliedChange.summary,
       ...(appliedChange.interpreterVersion === undefined ? {} : { interpreterVersion: appliedChange.interpreterVersion }),
       ...(appliedChange.model === undefined ? {} : { model: appliedChange.model }) }
     try {
       if (appliedChange.target === 'roles') {
-        if (fresh && (appliedChange.roles!.router.name !== currentRoles.roles.router.name || appliedChange.roles!.worker.name !== currentRoles.roles.worker.name
-          || JSON.stringify(appliedChange.roles!.router.model) !== JSON.stringify(currentRoles.roles.router.model)
-          || JSON.stringify(appliedChange.roles!.worker.model) !== JSON.stringify(currentRoles.roles.worker.model))) {
-          throw new CoreError('INVALID_CONFIG', 'A behavior instruction cannot change role names or model routes.')
-        }
         const expected = command.expectedRoleRevision ?? claimed.expectedRoleRevision
         if (expected === undefined) throw new CoreError('INVALID_INPUT', 'A roles instruction needs expectedRoleRevision.')
+        if (expected === currentRoles.revision) {
+          const proposed = resolveRoleModels(appliedChange.roles!)
+          for (const role of ['main', 'router', 'worker'] as const) {
+            const before = currentRoles.roles[role]
+            const after = proposed[role]
+            if (before?.name !== after?.name || before?.modelSource !== after?.modelSource
+              || canonicalJson(before?.model ?? null) !== canonicalJson(after?.model ?? null)) {
+              throw new CoreError('INVALID_CONFIG', 'A behavior instruction cannot change role names or model routes.')
+            }
+          }
+        }
         const view = await this.updateRoleConfig({ commandId: `${command.commandId}:roles`, expectedRevision: expected, roles: appliedChange.roles! })
         return this.finishBehaviorInstruction(claimed, { ...metadata, status: 'applied', effectiveRoleRevision: view.revision }, key)
       }

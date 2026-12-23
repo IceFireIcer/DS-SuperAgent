@@ -324,6 +324,7 @@ export const MAIN_INPUT_CSS = `
 .bt-main-above-input{display:flex;flex:1;flex-direction:column;min-height:0;overflow:auto}
 .bt-main-above-input .bt-main-history{min-height:80px}
 .bt-native-main-input{display:flex;flex-direction:column;min-width:0;max-height:calc(100vh - 160px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.bt-main-composer.bt-main-composer-form,.bt-superagent-model-dock{width:min(880px,100% - 32px)}
 .bt-main-composer.bt-main-composer-form{
   container:bt-input/inline-size;box-sizing:border-box;flex:none;gap:8px;margin:8px auto 16px;padding:12px;
   max-height:min(50vh,448px);overflow:auto;scrollbar-width:thin;scroll-padding:8px;

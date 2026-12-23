@@ -17,9 +17,9 @@ function groupedOptions(options) {
 
 // Controlled like a select. Multiple choices use an array and stay open between picks.
 export function MenuSelect({ value, options, label, onChange, multiple = false, placeholder, disabled = false,
-  dismiss = false, className, minWidth = 220, ref, ...trigger }) {
+  dismiss = false, className, minWidth = 220, align, preferAbove, ref, ...trigger }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu({
-    dismiss: dismiss || disabled, minWidth,
+    dismiss: dismiss || disabled, minWidth, align, preferAbove,
   })
   const id = useId()
   useImperativeHandle(ref, () => button.current, [])

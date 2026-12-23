@@ -87,6 +87,30 @@ test('virtual defaults stay unpersisted until an explicit save and a second engi
   assert.equal((await reopened.ensure()).roles.worker.model.model, 'desktop-worker')
 })
 
+test('legacy same-model selections remain independent and unset roles start following without rewriting history', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-config-upgrade-'))
+  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
+  t.after(async () => { await storage.close(); await rm(directory, { recursive: true, force: true }) })
+  const legacy = roles('unconfigured')
+  legacy.worker.model.provider = 'unconfigured'
+  legacy.main = { name: 'Main', model: { ...legacy.router.model }, skills: [], instructions: '' }
+  const old = { revision: 2, roles: legacy, updatedAt: 1 }
+  await storage.transaction('private', async tx => {
+    await tx.insert('role-config', 'role-config', old)
+    await tx.insert('role-config-history', '["role-config-history"]:0000000002', old)
+  })
+  const engine = new core.Engine(storage, 'private', { sourceInstanceId: 'desktop', actorId: 'user', allowedActorIds: ['user'] })
+  const current = await engine.getRoleConfig()
+  assert.equal(current.roles.router.modelSource, 'custom')
+  assert.equal(current.roles.worker.modelSource, 'main')
+  const model = { provider: 'mock', model: 'next' }
+  const changed = await engine.updateRoleConfig({ commandId: 'change-main', expectedRevision: current.revision,
+    roles: { ...current.roles, main: { ...current.roles.main, model } } })
+  assert.deepEqual(changed.roles.router.model, legacy.router.model)
+  assert.deepEqual(changed.roles.worker.model, model)
+  assert.deepEqual((await engine.getRoleConfigHistory())[1], old)
+})
+
 test('a Main target change revokes only Main-following auxiliary approvals', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-config-main-auxiliary-'))
   const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))

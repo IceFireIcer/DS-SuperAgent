@@ -114,13 +114,19 @@ test('embedded appearance images preserve a matching signature and reject mismat
 
 test('application drafts replace exactly one role through the revisioned config command', () => {
   const current = { revision: 7, roles: roles(), updatedAt: 100 }
+  current.roles.router.modelSource = 'custom'
+  current.roles.worker.modelSource = 'main'
+  current.roles.worker.model = { ...current.roles.main.model }
   const before = structuredClone(current)
   const command = prepareRolePresetApplication({ commandId: 'apply-writer', current, targetRole: 'worker', preset: manual() })
   assert.deepEqual(command, { commandId: 'apply-writer', expectedRevision: 7,
-    roles: { ...before.roles, worker: { name: 'Writer', model: manual().model,
+    roles: { ...before.roles, worker: { name: 'Writer', modelSource: 'custom', model: manual().model,
       instructions: manual().instructions, skills: ['office'], appearance: manual().appearance } } })
   assert.deepEqual(current, before)
   assert.equal('permissions' in command.roles.worker, false)
+  const main = prepareRolePresetApplication({ commandId: 'apply-main', current, targetRole: 'main', preset: manual() })
+  assert.deepEqual(main.roles.router, before.roles.router)
+  assert.deepEqual(main.roles.worker, { ...before.roles.worker, model: manual().model })
   assert.throws(() => prepareRolePresetApplication({ commandId: 'invalid-router', current, targetRole: 'router',
     preset: { ...manual(), instructions: 'No required placeholder.' } }), { code: 'INVALID_CONFIG' })
   assert.throws(() => prepareRolePresetApplication({ commandId: 'bad-revision', current: { ...current, revision: 0 },

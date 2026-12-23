@@ -12,7 +12,6 @@ const logPath = process.env.MOCK_LOG ?? fileURLToPath(new URL('../../.dsh-test/m
 const controls = process.env.MOCK_T55_CONTROLS === '1'
 const classicRoundTrip = process.env.MOCK_CLASSIC_ROUND_TRIP === '1'
 const previewAcceptance = process.env.MOCK_PREVIEW_ACCEPTANCE === '1'
-mkdirSync(dirname(logPath), { recursive: true })
 
 const textOf = content => typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n') : ''
@@ -71,7 +70,6 @@ const server = createServer(async (request, response) => {
   const id = `mock-${Date.now()}-${Math.random().toString(16).slice(2)}`
   const block = (controls ? t55ControlsReply(body, user, id)
     : previewAcceptance ? await previewAcceptanceReply(body, user, id) : undefined) ?? { type: 'text', text: reply }
-  const stop_reason = block.type === 'tool_use' ? 'tool_use' : 'end_turn'
   const classicWork = classicRoundTrip && block.type === 'tool_use' && block.name === 'write_file' && block.input.path === 'alpha.txt'
   if (controls && (user === t55SlowReply || classicWork)) {
     await new Promise(done => {
@@ -83,6 +81,11 @@ const server = createServer(async (request, response) => {
   appendFileSync(logPath, `${JSON.stringify({ at: Date.now(), model: body.model ?? 'mock', user, reply,
     block: block.type === 'tool_use' ? { type: block.type, name: block.name } : { type: block.type, text: block.text.slice(0, 120) },
     ...(previewAcceptance ? { previewMessages: previewMessageSummary(body) } : {}) })}\n`)
+  sendMockReply(response, body, id, block)
+})
+
+export function sendMockReply(response, body, id, block) {
+  const stop_reason = block.type === 'tool_use' ? 'tool_use' : 'end_turn'
   if (body.stream !== true) {
     sendJson(response, 200, {
       id, type: 'message', role: 'assistant', model: body.model ?? 'mock',
@@ -106,13 +109,15 @@ const server = createServer(async (request, response) => {
   event({ type: 'message_delta', delta: { stop_reason, stop_sequence: null }, usage: { output_tokens: 1 } })
   event({ type: 'message_stop' })
   response.end()
-})
+}
 
-server.listen(port, '127.0.0.1', () => {
-  const address = server.address()
-  console.log(`mock model: http://127.0.0.1:${String(address.port)}/v1`)
-})
-
-const stop = () => server.close(() => process.exit(0))
-process.once('SIGINT', stop)
-process.once('SIGTERM', stop)
+if (import.meta.main) {
+  mkdirSync(dirname(logPath), { recursive: true })
+  server.listen(port, '127.0.0.1', () => {
+    const address = server.address()
+    console.log(`mock model: http://127.0.0.1:${String(address.port)}/v1`)
+  })
+  const stop = () => server.close(() => process.exit(0))
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+}

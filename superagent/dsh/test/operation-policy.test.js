@@ -49,10 +49,11 @@ test('settings explain actual tool mappings and save a reusable project rule wit
     if (endpoint === 'operation-policy-save') policies = [project]
     if (endpoint === 'operation-policy-delete') policies = []
   })
+  assert.doesNotMatch(document.body.textContent, /For Worker tools|For GitHub comments|After approval, retry/u)
+  await click('Add policy')
   assert.match(document.body.textContent, /Global, Workspace, Project, Work and Operation/u)
   assert.match(document.body.textContent, /environment ID.*read, write, test, command, shell, push or commit/u)
   assert.match(document.body.textContent, /github.*owner\/repo.*comment/u)
-  await click('Add policy')
   assert.equal(field('Scope ID'), null)
   assert.equal(button('Save policy').disabled, true)
   await select('Policy level', 'project')

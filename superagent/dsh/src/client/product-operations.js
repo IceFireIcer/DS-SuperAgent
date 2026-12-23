@@ -286,7 +286,6 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
     showUsage && usage ? h(UsageBreakdown, { report: usage, key: binding.instanceId, onViewWork, onNavigate }) : null,
     showUsage && coverage ? h(Card, { title: t('Usage coverage') },
       h(Row, { label: t('Coverage') }, t(coverageCopy(coverage.status))),
-      h('p', { className: 'bt-product-operations-note' }, t('Coverage includes recent Main, Router and Worker Sessions, subagents and recorded auxiliary calls.')),
       h(Row, { label: t('Sessions included') }, t('{included} of {known}', {
         included: number(coverage.includedSessions), known: number(coverage.knownSessions),
       })),
@@ -298,9 +297,11 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
       coverage.conflictingSessions ? h(Row, { label: t('Sessions with conflicting roles') }, number(coverage.conflictingSessions)) : null,
       coverage.workRecordsTruncated ? h('p', null, t('Some work records were outside the attribution limits.')) : null,
       coverage.duplicateReports ? h(Row, { label: t('Duplicate reports excluded') }, number(coverage.duplicateReports)) : null,
-      h('p', { className: 'bt-product-operations-note' }, t('Limits: {roles} role uses · {sessions} Sessions · {events} events per Session', {
-        roles: number(coverage.limits.roleUses), sessions: number(coverage.limits.sessions), events: number(coverage.limits.eventsPerSession),
-      }))) : null,
+      h('details', null, h('summary', null, t('Details')),
+        h('p', { className: 'bt-product-operations-note' }, t('Coverage includes recent Main, Router and Worker Sessions, subagents and recorded auxiliary calls.')),
+        h('p', { className: 'bt-product-operations-note' }, t('Limits: {roles} role uses · {sessions} Sessions · {events} events per Session', {
+          roles: number(coverage.limits.roleUses), sessions: number(coverage.limits.sessions), events: number(coverage.limits.eventsPerSession),
+        })))) : null,
     showStatus ? h(Fragment, null, h(Card, { title: t('Updates') },
       h(Row, { label: t('DS SuperAgent') }, t(updateCopy(updates?.phase))),
       summary.appVersion ? h(Row, { label: t('Installed version') }, summary.appVersion) : null,

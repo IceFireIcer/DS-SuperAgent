@@ -1,35 +1,53 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { git } from './ci-github.mjs'
+import { releaseMergeTree } from './release-merge.mjs'
 import { artifactName, candidateKind, checkHandoff, collectFiles, releaseFiles, createValidationRecord, verifyValidationRecord, validationJobs,
   checkNpmIntegrity, reusableValidation, checkPublicRelease, checkTreeIdentity } from './ci-release.mjs'
 
 const candidate = { repository: 'owner/repo', prNumber: 12, commitSha: 'a'.repeat(40), treeSha: 'b'.repeat(40),
   version: '1.2.3', prepareRunId: 50, prepareRunAttempt: 1 }
 
-test('the release merge keeps client modules and tests syntactically valid', t => {
-  if (process.env.GITHUB_REF && process.env.GITHUB_REF !== 'refs/heads/dev') return t.skip('Only dev prepares the release merge')
-  const main = git('for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/main')
-  if (!main || git('rev-parse', '--is-shallow-repository') === 'true') return t.skip('Requires full main and dev history')
-
-  // A clean -X ours merge can silently reinsert old declarations from a squashed release.
-  const tree = git('merge-tree', '--write-tree', '-X', 'ours', 'HEAD', main)
-  const changed = git('diff', '--name-only', '--no-renames', '--diff-filter=AM', '-z', 'HEAD', tree, '--',
-    'superagent/dsh/src/client', 'superagent/dsh/test')
-  const failures = []
-  for (const file of changed.split('\0').filter(path => path.endsWith('.js'))) {
-    const result = spawnSync(process.execPath, ['--input-type=module', '--check'], {
-      input: git('show', `${tree}:${file}`), encoding: 'utf8',
-    })
-    if (result.error) throw result.error
-    if (result.status !== 0) failures.push(`${file} ${result.stderr.trim()}`)
+test('release preparation keeps dev deletions after a squash and includes later main fixes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'release-merge-'))
+  const cwd = process.cwd()
+  t.after(async () => {
+    process.chdir(cwd)
+    await rm(root, { recursive: true, force: true })
+  })
+  process.chdir(root)
+  const run = (...args) => execFileSync('git', ['-c', 'user.name=Fixture User', '-c', 'user.email=fixture@example.com',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+  const commit = async (file, text) => {
+    await writeFile(file, text)
+    run('add', file)
+    run('commit', '-m', file)
+    return run('rev-parse', 'HEAD')
   }
-  assert.equal(failures.length, 0, failures.join('\n'))
+  run('init', '--initial-branch=main')
+  await commit('product.js', 'export function mount() {}\n')
+  run('switch', '-c', 'dev')
+  await commit('product.js', 'function oldScene() {}\nexport function mount() {}\n')
+  run('switch', '-c', 'release/v1.0.0')
+  const head = await commit('version', '1.0.0')
+  run('switch', 'main')
+  run('merge', '--squash', head)
+  run('commit', '-m', 'Release v1.0.0 (#12)')
+  const squash = run('rev-parse', 'HEAD')
+  await commit('hotfix.js', 'export const fixed = true\n')
+  run('switch', 'dev')
+  await commit('product.js', 'export function mount() {}\n')
+
+  const pr = { number: 12, merged_at: '2026-12-01', merge_commit_sha: squash, base: { ref: 'main' },
+    head: { sha: head, ref: 'release/v1.0.0', repo: { full_name: candidate.repository } } }
+  const tree = releaseMergeTree('main', candidate.repository, path => path.endsWith(`/${squash}/pulls`) ? [pr] : [])
+  assert.equal(run('rev-parse', `${tree}:product.js`), run('rev-parse', 'HEAD:product.js'))
+  assert.equal(run('rev-parse', `${tree}:hotfix.js`), run('rev-parse', 'main:hotfix.js'))
+  assert.equal(run('rev-parse', `${tree}:version`), run('rev-parse', 'main:version'))
 })
 
 test('only a same-repository main release branch is a formal candidate', () => {

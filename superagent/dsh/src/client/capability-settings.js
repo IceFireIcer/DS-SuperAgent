@@ -175,7 +175,6 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const pending = useRef(null)
   const container = useRef(null)
   const restore = useRef(null)
@@ -241,7 +240,6 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
     setDraft(item ? readDraft(item) : blank)
     setScope(blankScope)
     setConfirmDelete(false)
-    setNotice('')
     setError('')
     pending.current = null
   }
@@ -251,7 +249,7 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
     const identity = JSON.stringify([endpoint, payload])
     const commandId = pending.current?.identity === identity ? pending.current.commandId : crypto.randomUUID()
     pending.current = { identity, commandId, running: true }
-    setBusy(true); setError(''); setNotice('')
+    setBusy(true); setError('')
     try {
       const result = await call(endpoint, { instanceId, commandId, ...payload })
       pending.current = null
@@ -263,7 +261,6 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
         if (endpoint === 'capability-save') choose('list')
         else setOriginal(result)
       }
-      setNotice(t(result.deleted ? 'Capability deleted.' : 'Capability saved.'))
       return true
     } catch (failure) {
       pending.current = { identity, commandId, running: false }
@@ -303,9 +300,7 @@ function CapabilityLibrary({ binding, call, works, environments, readOnly = fals
     ...(scope.role === 'worker' && scope.environmentId ? { environmentId: scope.environmentId } : {}) } })
   const back = () => choose('list')
   const retry = () => { setError(''); void refresh().catch(failure => setError(failure.message)) }
-  const messages = h(Fragment, null,
-    error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null,
-    notice ? h(InlineNotice, { tone: 'success' }, notice) : null)
+  const messages = error ? h(InlineNotice, { tone: 'danger' }, hostText(error)) : null
   if (!items) return h(SectionCard, null, messages, h(EmptyState, { title: t(error ? 'Capabilities unavailable' : 'Loading…'),
     action: error ? action('Retry', retry) : null }))
 

@@ -114,7 +114,6 @@ function ExecutionSettings({ binding, call: request, onChanged, connection, runt
     const next = await load()
     setDraft(next.policy)
     setRefreshPending(false)
-    setNotice(t('Execution policy saved.'))
     onChanged?.()
     return true
   }

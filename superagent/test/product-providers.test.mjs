@@ -9,7 +9,8 @@ test('custom providers are added, discovered, saved and removed through the DSH 
   const keys = new Map()
   let revision = 4
   const mutations = []
-  const known = { provider: 'relay-known', displayName: 'Relay Known', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'relay-known'] }
+  const known = { provider: 'relay-known', displayName: 'Relay Known', defaultBaseURL: 'https://relay.example/private-route/v1',
+    settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'relay-known'] }
   const mock = { provider: 'mock', displayName: 'Mock Provider', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'mock'] }
   const providers = () => {
     const declared = Object.keys(user.providers).filter(id => id !== 'mock').map(id => ({ provider: id,
@@ -55,6 +56,8 @@ test('custom providers are added, discovered, saved and removed through the DSH 
   const initial = await product.providersView()
   assert.equal(initial.available, true)
   assert.deepEqual(initial.addable.map(entry => entry.id), ['relay-known'])
+  assert.equal(initial.addable[0].endpoint, 'https://relay.example/…/v1')
+  assert.doesNotMatch(JSON.stringify(initial.addable), /private-route/u)
   assert.equal(initial.providers.find(entry => entry.id === 'mock').key.configured, false)
 
   const discovered = await product.discoverModels({ baseURL: 'https://relay.example/v1', api: 'openai-completions', key: 'sk-relay-test' })
@@ -253,6 +256,34 @@ test('DeepSeek account models follow the live catalog and only the official API 
   signedIn = false
   await product.setProviderKey(official, null)
   assert.deepEqual((await product.providerCatalog()).map(row => row.id), [official])
+})
+
+test('a signed-in account with no models, an expired account and failed discovery remain distinguishable', async () => {
+  let error
+  const account = 'deepseek-account'
+  const services = {
+    deepseekAccount: { getState: async () => ({ status: 'credential-stored' }) },
+    settings: { describe: () => [] }, credentials: {},
+    llm: {
+      listConfigurableProviders: () => [], listProviders: () => [{ id: account, name: 'DeepSeek Account' }],
+      async listModels() { if (error) throw error; return [] },
+    },
+  }
+  const providers = createProductProviders({ get: name => services[name] })
+  for (const read of [providers.providerCatalog, async () => (await providers.providersView()).providers]) {
+    error = undefined
+    const [empty] = await read()
+    assert.equal(empty.signedIn, true)
+    assert.deepEqual(empty.models, [])
+    error = { code: 'ACCOUNT_TOKEN_INVALID' }
+    const [expired] = await read()
+    assert.equal(expired.signedIn, false)
+    assert.equal(expired.errorCode, 'PROVIDER_AUTH_FAILED')
+    error = { status: 503 }
+    const [failed] = await read()
+    assert.equal(failed.signedIn, true)
+    assert.equal(failed.errorCode, 'PROVIDER_UNAVAILABLE')
+  }
 })
 
 test('native authentication stays reference-free until a key is explicitly bound', async () => {

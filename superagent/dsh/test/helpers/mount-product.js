@@ -32,6 +32,7 @@ export async function mountProduct(context, { connection = { connected: false },
   const { act } = require('react')
   const root = createRoot(document.querySelector('main'))
   const cleanups = []
+  const events = new Map()
   context.after(async () => {
     await act(async () => root.unmount())
     for (const cleanup of cleanups.reverse()) cleanup?.()
@@ -204,7 +205,10 @@ export async function mountProduct(context, { connection = { connected: false },
     subscribe: () => () => {} }
   await act(async () => {
     module.exports.applyProduct({ get: name => name === 'workspaces' && native ? { list: workspaceList } : remotes[name],
-      effect: effect => cleanups.push(effect()), on: () => () => {}, slots, layout, ...nativeContext })
+      effect: effect => cleanups.push(effect()), on(name, listener) {
+        events.set(name, listener)
+        return () => events.delete(name)
+      }, slots, layout, ...nativeContext })
     render(true)
   })
 
@@ -219,5 +223,6 @@ export async function mountProduct(context, { connection = { connected: false },
     target.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
   const setWide = wide => act(async () => render(wide))
-  return { act, click, document, fill, findButton, key, requests, responses, setWide, slots, snapshot, window, navigations, layout }
+  const emit = (name, ...args) => act(async () => { events.get(name)?.(...args) })
+  return { act, click, document, emit, fill, findButton, key, requests, responses, setWide, slots, snapshot, window, navigations, layout }
 }

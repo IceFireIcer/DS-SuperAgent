@@ -20,6 +20,7 @@ import { ContextCompaction } from './context-compaction.js'
 import { ProjectIndex, projectIndexFields } from './project-index.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -260,12 +261,14 @@ export async function createProductHost(context: Context, config: ProductHostCon
     throw new CoreError('INVALID_CONFIG', 'The trusted Office runtime needs its Node, CLI and Office skill files.')
   }
   if (config.workerMcpTool) workerMcpName(config.workerMcpTool)
-  const route = (configured?: RoleModel): RoleModel => {
+  const route = (configured?: RoleModel) => {
     const value = configured ?? context.get('agentDefaultModel')?.currentSelection?.()
     if (!value?.provider || !value.model) return { provider: 'unconfigured', model: 'unconfigured' }
-    return { provider: value.provider, model: value.model }
+    return { provider: value.provider, model: value.model,
+      ...(configured?.effort ? { reasoningEffort: ReasoningEffortId(configured.effort) } : {}) }
   }
   const sessions = new NativeSessions(context, { main: route(config.main),
+    followMain: { router: !config.router, worker: !config.worker },
     ...(config.contextWindowPolicy ? { contextWindowPolicy: config.contextWindowPolicy } : {}),
     ...(config.workspaceRoot === undefined ? {} : { mainCwd: config.workspaceRoot }),
     router: route(config.router), worker: route(config.worker), ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }) })
@@ -425,24 +428,33 @@ export async function createProductHost(context: Context, config: ProductHostCon
   const publicLlm = () => context.get('llm')!
   const productProviders = createProductProviders(context)
   const { providerCatalog, setProviderKey } = productProviders
-  const verifyRoles = async (roles: RoleConfig, signal: AbortSignal) => {
+  const verifyRoles = async (roles: RoleConfig, signal: AbortSignal, previous: RoleConfig) => {
     signal.throwIfAborted()
     const providers = await providerCatalog()
-    for (const profile of [roles.main, roles.router, roles.worker]) {
+    for (const [role, label] of [['main', 'Main'], ['router', 'Router'], ['worker', 'Worker']] as const) {
+      const profile = roles[role]
       if (!profile) continue
       const provider = providers.find(candidate => candidate.id === profile.model.provider)
-      if (!provider || !provider.models.some(model => model.model === profile.model.model)) {
-        throw new CoreError('INVALID_CONFIG', `${profile.name} needs a model served by a configured provider.`)
+      const missingKey = provider && 'key' in provider && provider.key?.configured === false
+        && !(provider.key.optional ?? provider.id !== 'deepseek-official')
+      if (!provider || provider.errorCode || missingKey || !provider.models.some(model => model.model === profile.model.model)) {
+        throw new CoreError('INVALID_CONFIG', `${label} needs a model served by a configured provider.`)
       }
       if (profile.model.effort !== undefined) {
         signal.throwIfAborted()
         const info = await publicLlm().resolveModelInfo?.(profile.model.provider, profile.model.model)
-        if (!info?.reasoning?.efforts?.some(effort => effort.id === profile.model.effort)) {
-          throw new CoreError('INVALID_CONFIG', `${profile.name} selected a thinking level this model does not serve.`)
+        if (info && !info.reasoning?.efforts?.some(effort => effort.id === profile.model.effort)) {
+          const prior = previous[role]?.model
+          // A previously saved effort can become unavailable when the catalog changes.
+          if (prior?.provider === profile.model.provider && prior.model === profile.model.model && prior.effort !== profile.model.effort) {
+            throw new CoreError('INVALID_CONFIG', `${label} selected a thinking level this model does not serve.`)
+          }
+          delete profile.model.effort
         }
       }
     }
     signal.throwIfAborted()
+    return roles
   }
   const roleSettings = async (limit: number) => {
     const current = await engine!.getRoleConfig()
@@ -2139,7 +2151,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           }
           const view = await engine!.updateRoleConfig({ commandId: payload.commandId as string,
             expectedRevision: payload.expectedRevision as number, roles },
-          { verify: (roles, signal) => verifyRoles(roles, signal) })
+          { verify: verifyRoles })
           return { ...view, uses: await engine!.getRecentRoleConfigUses(50) }
         }
         if (endpoint === 'settings-efforts') {

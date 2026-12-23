@@ -93,12 +93,12 @@ function ModelFields({ purpose, draft, view, disabled, update }) {
       label: label('Model source'), value: draft.source, disabled, onChange: source => update({ source }),
       options: [{ value: 'main', label: t('Follow Main') }, { value: 'custom', label: t('Custom model') }],
     }) }),
-    draft.enabled && needsMain && destination && !settings.readOnly && !destination.readOnly && h(FieldRow, {
-      label: t('Main model is not configured.'), control: h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
-        disabled, onClick: () => settings.navigate(nextPage) }, t(nextPage === 'roles' ? 'Choose a model for Main' : 'Set up a model')),
-    }),
-    draft.enabled && !custom && h(FieldRow, { label: t('Main model'), control: h('span', { className: 'bt-set-hint' },
-      modelRef(view.main) || t('Main model is not configured.')) }),
+    draft.enabled && !custom && h(FieldRow, { label: t('Main model'),
+      hint: needsMain ? t('Main model is not configured.') : undefined,
+      control: needsMain && destination && !settings.readOnly && !destination.readOnly
+        ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled,
+          onClick: () => settings.navigate(nextPage) }, t(nextPage === 'roles' ? 'Choose a model for Main' : 'Set up a model'))
+        : modelRef(view.main) }),
     draft.enabled && custom && h(FieldRow, { label: t('Provider'), control: h(MenuSelect, {
       label: label('Provider'), value: draft.provider, disabled, placeholder: t('Select a provider'),
       onChange: provider => update({ provider, model: '' }),
@@ -256,7 +256,8 @@ function ModelSettings({ instanceId, call, leaveRequest }) {
       problem,
       item.supported && (item.enabled || dirty || notice) && h('div', { className: 'bt-set-row bt-settings-save' },
         notice && h('span', { role: 'status' }, t(notice)),
-        item.enabled && h('button', { type: 'button', className: 'bt-soft', title: cost, 'aria-description': cost,
+        item.enabled && h('span', { id: heading + '-cost', className: 'bt-set-hint' }, cost),
+        item.enabled && h('button', { type: 'button', className: 'bt-soft', 'aria-describedby': heading + '-cost',
           disabled: disabled || dirty || !!problemOf(item), 'aria-busy': busy === 'check',
           onClick: () => void run('check') }, t('Check with a safe sample')),
         h('button', { type: 'button', className: 'bt-send bt-soft', disabled: disabled || !dirty || !!problemOf(item),

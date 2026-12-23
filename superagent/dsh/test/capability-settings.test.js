@@ -172,6 +172,7 @@ test('capability settings save scoped rules, select work and display the recorde
       assert.equal(document.querySelector('textarea[aria-label="Instructions"]').value, 'Keep my local revision.')
       await click('Save capability')
       assert.equal(savedPayload.expectedRevision, current.revision - 1)
+      assert.doesNotMatch(document.body.textContent, /Capability saved/u)
       assert.deepEqual(savedPayload.definition, { kind: 'skill', instructions: 'Keep my local revision.',
         description: 'Latest metadata.' })
       assert.equal(document.querySelector('textarea'), null)

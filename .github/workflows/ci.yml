@@ -27,6 +27,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     outputs:
       base: ${{ steps.scope.outputs.base }}
       superagent: ${{ steps.scope.outputs.superagent }}
@@ -48,6 +49,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci-daily.mjs
+      - name: Check the release merge against current main
+        if: github.ref == 'refs/heads/dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-merge.mjs --check
       - name: Plan daily Server tests
         id: shards
         if: steps.scope.outputs.server == 'true'

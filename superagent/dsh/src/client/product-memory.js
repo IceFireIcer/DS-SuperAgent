@@ -11,8 +11,9 @@ import { MenuSelect } from './menu-select.js'
 import { useSettingsEdit, useSettingsForm } from './settings-edits.js'
 
 function MemoryRetrieval() {
-  return h(InlineNotice, { title: t('Memory retrieval') },
-    t('Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.'))
+  return h('details', null, h('summary', null, t('Memory retrieval')),
+    h('p', null, t('Main, work private, and explicitly shared memories have separate readers. Searching does not save new memory.')),
+    h('p', null, t('Search runs locally on authorized memories and project information. The current agent decides what to use during its normal request. Retrieval needs no vector model or extra model call. Selected text uses part of the current context window.')))
 }
 
 const mainLabel = id => id && id !== 'main' ? `${roleName('main')} · ${id}` : roleName('main')
@@ -720,7 +721,6 @@ function MemorySettings({ binding, initialConversation, works = [], conversation
     h(MemoryDialog, { key: availableWorkIds, open: dialogOpen, onClose: () => setDialogOpen(false),
       instanceId, workItems, conversations, initialConversation, call }),
     h(Card, { title: t('Saved memory') },
-      h('p', null, t('Main, work private, and explicitly shared memories have separate readers. Searching does not save new memory.')),
       h('form', { className: 'bt-product-memory-form bt-memory-search', onSubmit: search },
         h('input', { type: 'search', value: query, maxLength: 256, disabled: editing, 'aria-label': t('Search memory'), placeholder: t('Search memory'),
           onChange: event => setQuery(event.target.value) }),
@@ -891,7 +891,7 @@ export const PRODUCT_MEMORY_CSS = `
 .bt-product-memory-import-sharing legend{padding:0 4px;font-size:var(--bt-ps-small)}
 .bt-product-memory .bt-product-memory-import-sharing label{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;min-height:36px;font-size:var(--bt-ps-small)}
 .bt-product-memory input[type=checkbox]{flex:none;accent-color:var(--bt-accent)}
-.bt-memory-policy h4{margin:0;font:600 var(--bt-ps-text)/1.5 var(--bt-font)}
+.bt-product-memory summary,.bt-memory-policy summary{cursor:pointer}
 .bt-memory-policy .bt-ps-detail{padding-inline:0;font-variant-numeric:tabular-nums}
 .bt-product-memory :focus-visible{outline:2px solid var(--bt-focus,var(--bt-accent));outline-offset:2px}
 @container bt-memory (width < 640px){

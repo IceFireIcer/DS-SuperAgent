@@ -34,7 +34,9 @@ test('gateway recovery commits defaults, explicit roles and auxiliary routes onc
   })
   const official = 'deepseek-official'
   const role = (name, provider, model) => ({ name, model: { provider, model }, instructions: '', skills: [] })
-  const defaults = { main: role('Main', official, 'a'), router: role('Router', 'pokexiao', 'independent'), worker: role('Worker', official, 'b') }
+  const defaults = { main: role('Main', official, 'a'),
+    router: { ...role('Router', 'pokexiao', 'independent'), modelSource: 'custom' },
+    worker: { ...role('Worker', official, 'b'), modelSource: 'custom' } }
   const route = { api: 'anthropic-messages', baseURL: 'https://gateway.invalid', apiKeyEnv: 'GATEWAY_REFERENCE', models: ['a', 'b', 'c'].map(id => ({ id })) }
   const provider = 'recovered'
   const plan = { identity: 'fixture', provider, target: route.baseURL, api: route.api, models: route.models }

@@ -4,7 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { DESKTOP_ONLY_BUNDLES, HIDDEN_BUNDLES, ON_DEMAND_BUNDLES, OPTIONAL_BUNDLES } from '@deepseek-ai/dsh-official-bundles'
-import { mainModelTrigger, openChoiceMenu, openSettingsPart } from './packed-settings.mjs'
+import { mainModelTrigger, openChoiceMenu, openRoleInstructions, openSettingsPart } from './packed-settings.mjs'
 import { BUNDLES, desktopEntryUrl } from '../src/profile.mjs'
 
 async function checkRoleDraft(page, ctx, instanceId) {
@@ -12,8 +12,13 @@ async function checkRoleDraft(page, ctx, instanceId) {
   const settings = page.locator('.bt-superagent-settings')
   await launcher.press('Enter')
   await settings.locator('button[data-group=roles]').press('Enter')
-  const main = settings.getByRole('textbox', { name: /^(Main instructions|Main 指令)$/u })
-  const worker = settings.getByRole('textbox', { name: /^(Worker instructions|Worker 指令)$/u })
+  const roles = settings.locator('[data-part=roles]')
+  await mainModelTrigger(roles).waitFor()
+  assert.deepEqual(await roles.locator('[role=group][data-role]').evaluateAll(cards => cards.map(card => card.dataset.role)),
+    ['main', 'router', 'worker'])
+  assert.equal(await roles.getByRole('textbox').count(), 0)
+  assert.equal(await roles.getByRole('table').count(), 0)
+  const main = await openRoleInstructions(settings, 'main')
   const edited = 'Keep the local Main edit.'
   await main.fill(edited)
   await main.press('Escape')
@@ -37,8 +42,9 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await keep.press('Enter')
   await confirmation.waitFor({ state: 'hidden' })
   assert.ok(await search.evaluate(element => document.activeElement === element))
-  assert.equal(await main.inputValue(), edited)
   await search.press('Escape')
+  await search.waitFor({ state: 'hidden' })
+  assert.equal(await main.inputValue(), edited)
 
   const call = (endpoint, payload = {}) => ctx.superagentProduct.dispatch(endpoint, { instanceId, ...payload })
   const original = await call('settings', { limit: 1 })
@@ -54,8 +60,9 @@ async function checkRoleDraft(page, ctx, instanceId) {
   await rebase.press('Enter')
   await rebase.waitFor({ state: 'hidden' })
   assert.equal(await main.inputValue(), edited)
+  await mainModelTrigger(roles).and(page.locator(':focus')).waitFor()
+  const worker = await openRoleInstructions(settings, 'worker')
   assert.equal(await worker.inputValue(), externalInstructions)
-  assert.ok(await mainModelTrigger(settings).evaluate(element => document.activeElement === element))
   assert.equal((await call('settings', { limit: 1 })).revision, external.revision)
 
   const write = page.waitForResponse(response => response.url().endsWith('/api/product') && response.request().method() === 'POST'
@@ -239,15 +246,10 @@ async function checkAccountOnboarding(page, settings, composer) {
       throw new Error(`Model selection was not offered after the catalog refresh: ${await dock.innerText({ timeout: 1000 })}`)
     })
     await choose.press('Enter')
-    const picker = mainModelTrigger(settings)
-    await picker.waitFor()
-    assert.ok(await picker.evaluate(element => document.activeElement === element), 'the guide focuses the Main model control')
-    const models = await openChoiceMenu(picker)
+    const models = page.getByRole('menu').and(page.locator('.bt-choice-menu'))
     await models.locator('[role="menuitemradio"][data-value="mock/main"]').click()
-    await settings.getByRole('button', { name: /^(Save configuration|保存配置)$/u }).press('Enter')
-    await settings.getByText(/Configuration saved\. Could not refresh|配置已保存，但无法刷新/u).waitFor()
-    await settings.getByRole('button', { name: /^(Retry|重试)$/u }).press('Enter')
-    await settings.waitFor({ state: 'hidden' })
+    await dock.getByText(/Configuration saved\. Could not refresh|配置已保存，但无法刷新/u).waitFor()
+    await dock.getByRole('button', { name: /^(Retry|重试)$/u }).press('Enter')
     await dock.waitFor({ state: 'hidden' })
     assert.equal(keyWrites, 1)
     assert.equal(roleWrites, 1)
@@ -390,6 +392,152 @@ async function checkWindowsTerminals(page, workspace, captureEvidence) {
   }
 }
 
+// The pre-login check and the post-delegation layout matrix can share a Page and evidence names.
+const whaleEvidence = new WeakSet()
+
+export async function checkMainWhale(page, capture) {
+  if (whaleEvidence.has(page)) return
+  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  if (viewport.width !== 1440 || viewport.height !== 900) await page.setViewportSize({ width: 1440, height: 900 })
+  const create = page.locator('.bt-sidebar-new')
+  const settings = page.locator('.bt-superagent-settings')
+  const header = page.locator('.bt-pages [data-page=main]')
+  const blank = page.locator('.bt-main-blank')
+  const empty = page.locator('[data-workbench-ready=empty-conversations] button:enabled')
+  const composer = page.locator('#main-message:enabled')
+  await empty.or(composer).first().waitFor()
+  if (await empty.isVisible()) await empty.click()
+  await composer.waitFor()
+  const prefix = await page.locator('.bt-native-main-input #main-message').isVisible() ? '.bt-native-main-input ' : ''
+  const input = page.locator(prefix + '#main-message')
+  const selector = prefix + '.bt-main-blank-mark'
+  const mark = page.locator(selector)
+  const drawer = page.locator('[data-sidebar-conversations-toggle]')
+  const selected = page.locator('.bt-conversation-row[aria-current=page]')
+  const currentMain = () => selected.getAttribute('data-nav-key')
+  const originalMain = await currentMain()
+  assert.ok(originalMain)
+  const wasReduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const layout = async () => [await header.boundingBox(), await input.boundingBox()]
+  const appearance = () => openSettingsPart(code => page.evaluate(code), 'appearance', '.bt-appearance')
+  const closeSettings = async () => {
+    await settings.locator('.bt-settings-close').press('Enter')
+    await settings.waitFor({ state: 'hidden' })
+    await input.waitFor()
+  }
+  const start = async () => {
+    const previous = await currentMain()
+    await create.click()
+    await mark.waitFor()
+    await input.and(page.locator(':focus')).waitFor()
+    assert.notEqual(await currentMain(), previous)
+    assert.equal(await blank.count(), 1)
+    assert.equal(await blank.getAttribute('aria-hidden'), 'true')
+    assert.equal(await blank.evaluate(layer => getComputedStyle(layer).pointerEvents), 'none')
+  }
+  const frame = async (mode, name, fraction, { resume = true } = {}) => {
+    // Wait for real playback, then sample the exact frame even if the compositor overshot it.
+    await page.waitForFunction(({ selector, fraction }) => {
+      const animation = document.querySelector(selector)?.getAnimations()[0]
+      if (!animation || animation.effect.getComputedTiming().progress < fraction) return false
+      animation.pause()
+      return true
+    }, { selector, fraction })
+    const sample = await mark.evaluate(async (element, fraction) => {
+      const [animation] = element.getAnimations()
+      await animation.ready
+      const { delay, duration } = animation.effect.getComputedTiming()
+      animation.currentTime = delay + duration * fraction
+      const whale = element.querySelector('svg').getBoundingClientRect()
+      const layer = element.parentElement.getBoundingClientRect()
+      const bounds = rect => [rect.x, rect.y, rect.width, rect.height].map(Math.round)
+      return { x: whale.x + whale.width / 2, y: whale.y + whale.height / 2, opacity: Number(getComputedStyle(element).opacity),
+        whale: bounds(whale), layer: bounds(layer), parent: bounds(element.parentElement.parentElement.getBoundingClientRect()),
+        viewport: [innerWidth, innerHeight],
+        fits: whale.width > 0 && whale.height > 0 && whale.left >= Math.max(0, layer.left) && whale.top >= Math.max(0, layer.top)
+          && whale.right <= Math.min(innerWidth, layer.right) && whale.bottom <= Math.min(innerHeight, layer.bottom) }
+    }, fraction)
+    assert.ok(sample.fits && sample.opacity > 0 && sample.opacity <= .3, mode + ' ' + name + ' ' + JSON.stringify(sample))
+    await capture('ux26-' + mode + '-' + name, page)
+    if (resume) await mark.evaluate(element => element.getAnimations()[0].play())
+    return sample
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  // A fresh, signed-out profile already has a blank Main. A draft prevents reuse of that Main.
+  const seed = 'Hold the original Main for the whale check'
+  const seeded = await input.inputValue() === ''
+  if (seeded) await input.fill(seed)
+  await blank.waitFor({ state: 'detached' })
+  await appearance()
+  const originalMode = await settings.locator('.bt-appearance :is([data-choice=light],[data-choice=dark],[data-choice=system])[aria-pressed=true]').getAttribute('data-choice')
+  const quiet = settings.locator('.bt-appearance [data-choice=quiet]')
+  const wasQuiet = await quiet.getAttribute('aria-pressed') === 'true'
+  if (wasQuiet) await settings.locator('.bt-appearance [data-choice=normal]').click()
+  for (const mode of ['light', 'dark']) {
+    await settings.locator('.bt-appearance [data-choice=' + mode + ']').click()
+    await page.waitForFunction(dark => document.body.hasAttribute('data-ds-dark-theme') === dark, mode === 'dark')
+    await closeSettings()
+    await start()
+    const reference = await layout()
+    const rise = await frame(mode, '1-rise', .21)
+    const apex = await frame(mode, '2-apex', .5)
+    const fade = await frame(mode, '3-fade', .74)
+    assert.ok(rise.x > apex.x && apex.x > fade.x && rise.y > apex.y && fade.y > apex.y)
+    assert.ok(fade.opacity < apex.opacity && apex.y > reference[0].y + reference[0].height && rise.y < reference[1].y)
+    await blank.waitFor({ state: 'detached' })
+    assert.deepEqual(await layout(), reference)
+    await capture('ux26-' + mode + '-4-clear', page)
+    const cleared = await currentMain()
+    await create.click()
+    await input.and(page.locator(':focus')).waitFor()
+    assert.equal(await currentMain(), cleared)
+    assert.equal(await blank.count(), 0)
+    await capture('ux26-' + mode + '-5-reused', page)
+    await appearance()
+    await closeSettings()
+    assert.equal(await currentMain(), cleared)
+    assert.equal(await blank.count(), 0)
+    // Keep a draft so New conversation must allocate a fresh Main instead of reusing this one.
+    await input.fill('Retained whale check draft')
+    await appearance()
+  }
+  await settings.locator('.bt-appearance [data-choice=' + originalMode + ']').click()
+  await closeSettings()
+  await start()
+  // Hold the leap so only the independent input fade can remove the layer.
+  await frame('next', 'rise', .24, { resume: false })
+  await input.fill('Compose during the leap')
+  await blank.waitFor({ state: 'detached' })
+  assert.equal(await input.inputValue(), 'Compose during the leap')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const previous = await currentMain()
+  await create.click()
+  await input.and(page.locator(':focus')).waitFor()
+  assert.notEqual(await currentMain(), previous)
+  assert.equal(await input.inputValue(), '')
+  assert.equal(await blank.count(), 0)
+  await page.emulateMedia({ reducedMotion: wasReduced ? 'reduce' : 'no-preference' })
+  if (wasQuiet) {
+    await appearance()
+    await quiet.click()
+    await closeSettings()
+  }
+  const collapsed = await drawer.getAttribute('aria-expanded') === 'false'
+  if (collapsed) await drawer.click()
+  await page.locator('.bt-conversation-row[data-nav-key="' + originalMain + '"]').click()
+  await input.and(page.locator(':focus')).waitFor()
+  assert.equal(await currentMain(), originalMain)
+  if (seeded) {
+    assert.equal(await input.inputValue(), seed)
+    await input.fill('')
+  }
+  if (collapsed) await drawer.click()
+  assert.equal(await blank.count(), 0)
+  if (viewport.width !== 1440 || viewport.height !== 900) await page.setViewportSize(viewport)
+  whaleEvidence.add(page)
+  console.log('Main whale rose, faded, cleared and stayed clear on reuse in light and dark modes.')
+}
+
 export async function checkProductUi(ctx) {
   const channel = process.env.PLAYWRIGHT_CHANNEL
   const browser = await chromium.launch(channel ? { channel } : {})
@@ -502,24 +650,11 @@ export async function checkProductUi(ctx) {
         && response.request().postDataJSON()?.endpoint === 'main-conversation-create'), create.click()])
       const { conversationId, binding } = (await creation.json()).value
       const history = () => ctx.superagentProduct.dispatch('history', { instanceId: binding.instanceId, conversationId })
-      const blank = main.locator('.bt-main-blank[data-visible=true]')
-      await blank.waitFor()
-      assert.equal(await page.locator('.bt-main-blank').count(), 1)
+      const blank = page.locator('.bt-main-blank')
+      await input.and(page.locator(':focus')).waitFor()
       assert.deepEqual(await positions(), reference)
-      await input.and(page.locator(':focus')).waitFor()
-      await captureEvidence('ux04-main-empty-1440.png')
-      const mark = blank.locator('.bt-main-blank-mark')
-      await input.fill('Draft')
-      assert.equal(await mark.evaluate(el => getComputedStyle(el).animationPlayState), 'paused')
-      await input.fill('')
-      assert.equal(await mark.evaluate(el => getComputedStyle(el).animationPlayState), 'running')
-      await page.emulateMedia({ reducedMotion: 'reduce' })
-      assert.equal(await mark.evaluate(el => getComputedStyle(el).animationName), 'none')
-      await page.emulateMedia({ reducedMotion: 'no-preference' })
-      await create.click()
-      await input.and(page.locator(':focus')).waitFor()
       assert.equal((await history()).messages.length, 0)
-      console.log('Native and product menus, Main focus, and blank scene motion verified.')
+      console.log('Native and product menus and Main focus verified.')
       const verifyTerminals = process.platform === 'win32'
         ? await checkWindowsTerminals(page, process.env.DS_SUPERAGENT_WORKSPACE, captureEvidence) : null
       const stop = main.locator('[data-action="stop-main"]')
@@ -546,6 +681,7 @@ export async function checkProductUi(ctx) {
       assert.deepEqual(finished.messages.filter(message => message.role === 'user').map(message => message.status),
         ['completed', 'completed', 'stopped'])
       await verifyTerminals?.()
+      await checkMainWhale(page, (name, target) => target.screenshot({ path: join(evidenceDirectory, name + '.png') }))
       await more.click()
       await menu.locator('[data-menu-action=health]').click()
       await page.locator('.bt-health-card').nth(4).waitFor()

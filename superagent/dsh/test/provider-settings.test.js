@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { JSDOM } from 'jsdom'
+import { act, createElement as h } from 'react'
+import { ProviderSettingsPage } from '../src/client/provider-settings.js'
 import { mountProduct } from './helpers/mount-product.js'
 import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
@@ -26,6 +29,202 @@ async function openProviders(context, responses) {
   return { ...ui, page, select }
 }
 
+const account = { id: 'deepseek-account', name: 'DeepSeek Account', signedIn: true, key: null,
+  models: models.map(item => ({ ...item, ref: 'deepseek-account/' + item.id })) }
+const official = { id: 'deepseek-official', name: 'DeepSeek API', api: 'anthropic-messages', endpoint: 'https://api.deepseek.com',
+  key: { configured: false, writable: true }, models: [{ id: 'family/chat', name: 'Chat', ref: 'deepseek-official/family/chat' }] }
+
+test('the signed-in account leads the collapsed list even with a missing official key', async context => {
+  const missing = { ...official, errorCode: 'PROVIDER_AUTH_FAILED', error: 'Check the provider API key and model access.' }
+  const { page } = await openProviders(context, { providers: () => ({ ...view, providers: [missing, relay, account] }) })
+  const rows = [...page.querySelectorAll('button[aria-expanded]')]
+  assert.match(rows[0].textContent, /DeepSeek Account.*2 models/u)
+  assert.match(rows[1].textContent, /DeepSeek API.*Not configured/u)
+  assert.ok(rows.every(row => row.getAttribute('aria-expanded') === 'false'))
+  assert.doesNotMatch(page.textContent, /deepseek-official|deepseek-account|A model is available|Needs an API key|Check the provider API key|https:/u)
+  assert.ok(!rows[1].querySelector('[data-error]'))
+  assert.equal(page.querySelector('input'), null)
+})
+
+async function mountCatalog(context, props) {
+  const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
+  const { window } = dom
+  const { document } = window
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true }
+  const previous = Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
+  Object.assign(globalThis, globals)
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.querySelector('main'))
+  context.after(async () => {
+    await act(async () => root.unmount())
+    dom.window.close()
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else delete globalThis[name]
+    }
+  })
+  const render = next => act(async () => root.render(h(ProviderSettingsPage, { instanceId: 'fixture', ...props, ...next })))
+  await render()
+  const click = node => act(async () => { node.focus(); node.click() })
+  return { document, click, render }
+}
+
+test('the expanded account lists only available models and passes the full Main reference', async context => {
+  const chosen = []
+  const { document, click } = await mountCatalog(context, {
+    call: async () => ({ ...view, providers: [{ ...account, checkableModels: [account.models[0]] }, relay] }),
+    mainRef: 'relay/family/chat', onChooseMain: ref => chosen.push(ref),
+  })
+  await click(document.querySelector('button[aria-expanded]'))
+  const model = document.querySelector('button[aria-pressed]')
+  assert.ok(model, 'the account exposes its own models for Main')
+  assert.equal(model.textContent, 'Chat')
+  assert.equal(model.getAttribute('aria-pressed'), 'false')
+  assert.doesNotMatch(document.body.textContent, /Reply|API Key|Check connection/u)
+  await click(model)
+  assert.deepEqual(chosen, ['deepseek-account/family/chat'])
+})
+
+test('newer sign-in results replace pending lists and an expired account offers sign-in without credential fields', async context => {
+  const pending = Promise.withResolvers()
+  let response = pending.promise
+  let signIns = 0
+  const { document, click, render } = await mountCatalog(context, {
+    call: async () => response, catalogGeneration: 0, signIn: () => { signIns++ },
+  })
+  response = { ...view, providers: [account, official] }
+  await render({ catalogGeneration: 1 })
+  assert.match(document.body.textContent, /DeepSeek Account/u)
+  await act(async () => pending.resolve(view))
+  assert.doesNotMatch(document.body.textContent, /Relay|Sign in to DeepSeek/u)
+  await click(document.querySelector('button[aria-expanded]'))
+  response = { ...view, providers: [{ ...account, signedIn: false, errorCode: 'PROVIDER_AUTH_FAILED' }, official] }
+  await render({ catalogGeneration: 2 })
+  assert.match(document.body.textContent, /sign-in expired/u)
+  assert.equal(document.querySelector('input, button[aria-pressed]'), null)
+  const login = [...document.querySelectorAll('button')].find(node => node.textContent === 'Sign in to DeepSeek')
+  await click(login)
+  assert.equal(signIns, 1)
+  response = { ...view, providers: [official] }
+  await render({ catalogGeneration: 3 })
+  assert.match(document.body.textContent, /Sign in to DeepSeek/u)
+  assert.doesNotMatch(document.body.textContent, /DeepSeek Account/u)
+})
+
+test('empty and failed account catalogs refresh in place without picking a model or reusing a stale login', async context => {
+  let result = { ...view, providers: [{ ...account, models: [] }, official] }
+  let changes = 0
+  const chosen = []
+  const { document, click, render } = await mountCatalog(context, {
+    catalogGeneration: 0, mainRef: 'deepseek-account/family/reply', onChooseMain: ref => chosen.push(ref),
+    onChanged: () => { changes++ }, call: async endpoint => {
+      assert.equal(endpoint, 'providers')
+      if (!result) throw new Error('Directory unavailable')
+      return result
+    },
+  })
+  const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label)
+  await click(document.querySelector('.bt-provider-summary'))
+  assert.match(document.body.textContent, /No account models are available/u)
+  assert.equal(document.querySelector('button[aria-pressed]'), null)
+  result = { ...view, providers: [{ ...account, errorCode: 'PROVIDER_UNAVAILABLE' }, official] }
+  await click(button('Refresh models'))
+  assert.match(document.body.textContent, /Could not check which models are available/u)
+  assert.equal(document.querySelector('button[aria-pressed]'), null)
+  result = { ...view, providers: [account, official] }
+  await click(button('Refresh models'))
+  assert.equal(changes, 2)
+  assert.equal(button('Reply').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Chat').getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(chosen, [])
+  result = null
+  await render({ catalogGeneration: 1 })
+  assert.match(document.body.textContent, /Could not load this setting/u)
+  assert.ok(!document.querySelector('button[aria-pressed]'), 'a failed login refresh hides previous account choices')
+  result = { ...view, providers: [official] }
+  await click(button('Retry'))
+  assert.doesNotMatch(document.body.textContent, /DeepSeek Account|Sign in to DeepSeek/u)
+  assert.equal(document.querySelector('fieldset').disabled, false)
+})
+
+test('choosing an account model edits the Main draft and saves its provider even with matching API models', async context => {
+  const providers = [relay, account, { ...official, key: { configured: true, writable: true } }]
+  const role = { model: { provider: 'relay', model: 'family/reply' }, instructions: '', skills: [] }
+  const catalog = providers.map(provider => ({ ...provider,
+    models: provider.models.map(({ id, ref, name }) => ({ provider: provider.id, model: id, ref, name })) }))
+  let saved = { revision: 1, uses: [], history: [], providers: catalog, roles: {
+    main: role, router: { ...role, modelSource: 'custom', instructions: 'Plan {{goal}} in stages' }, worker: { ...role, modelSource: 'custom' },
+  } }
+  const { page, click, document, findButton, key, requests } = await openProviders(context, {
+    providers: () => ({ ...view, providers }),
+    settings: () => saved,
+    'settings-save': ({ roles }) => {
+      saved = { ...saved, roles, revision: saved.revision + 1 }
+      return saved
+    },
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  const model = findButton('Chat', page)
+  assert.ok(model, 'the account exposes its own models for Main')
+  assert.equal(model.getAttribute('aria-pressed'), 'false')
+  assert.equal(page.querySelector('input'), null)
+  await click(model)
+  const roles = document.querySelector('[data-part=roles]')
+  const picker = roles.querySelector('button[aria-label^="Main model:"]')
+  assert.equal(picker.dataset.value, 'deepseek-account/family/chat')
+  picker.focus()
+  await key(picker, 'Escape')
+  await click(findButton('Keep editing'))
+  assert.ok(document.activeElement === picker)
+  assert.equal(picker.dataset.value, 'deepseek-account/family/chat')
+  assert.equal(requests.some(request => request.endpoint === 'settings-save'), false)
+  await click(findButton('Save configuration', roles))
+  assert.equal(saved.roles.main.model.provider, account.id)
+  assert.equal(saved.roles.main.model.model, 'family/chat')
+  assert.equal(saved.roles.worker.model.provider, relay.id)
+  assert.equal(saved.roles.router.instructions, 'Plan {{goal}} in stages')
+  assert.ok(requests.slice(requests.findIndex(item => item.endpoint === 'settings-save') + 1).some(item => item.endpoint === 'settings'))
+  assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
+  assert.equal(requests.some(request => request.endpoint === 'provider-key'), false)
+})
+
+test('choosing an account model respects the existing leave prompt for an unfinished provider', async context => {
+  const { page, click, fill, document, findButton, requests } = await openProviders(context, {
+    providers: () => ({ ...view, providers: [account, relay] }),
+  })
+  await click(findButton('Add a provider', page))
+  const input = page.querySelector('input[aria-label="Provider ID"]')
+  await fill(input, 'new-relay')
+  await click(page.querySelector('.bt-provider-summary'))
+  const model = findButton('Chat', page)
+  await click(model)
+  assert.ok(findButton('Keep editing'), 'switching to Roles protects the unfinished provider')
+  await click(findButton('Keep editing'))
+  assert.ok(document.activeElement === model)
+  assert.ok(input.isConnected)
+  assert.equal(input.value, 'new-relay')
+  assert.equal(model.getAttribute('aria-pressed'), 'false', 'keeping the form leaves the original Main draft intact')
+  await click(model)
+  await click(findButton('Discard changes'))
+  assert.equal(document.querySelector('[data-part=roles] button[aria-label^="Main model"]').dataset.value, 'deepseek-account/family/chat')
+  assert.equal(requests.some(item => ['settings-save', 'provider-add'].includes(item.endpoint)), false)
+})
+
+test('the API shortcut expands only the official provider and identifies its destination before saving', async context => {
+  const { document } = await mountCatalog(context, {
+    initialProvider: official.id, call: async () => ({ ...view, providers: [account, relay, official] }),
+  })
+  const rows = [...document.querySelectorAll('.bt-provider-summary')]
+  assert.deepEqual(rows.map(row => row.getAttribute('aria-expanded')), ['false', 'false', 'true'])
+  const input = document.querySelector('input')
+  assert.equal(input.getAttribute('aria-label'), 'API Key')
+  const group = input.closest('[role=group]')
+  const target = document.getElementById(group.getAttribute('aria-labelledby'))
+  assert.equal(target.closest('details'), null)
+  assert.equal(target.textContent, 'DeepSeek API · Anthropic Messages · https://api.deepseek.com')
+  assert.doesNotMatch(group.textContent, /API API|relay.example/u)
+})
+
 test('a previous gateway opens on the affected model and retries verification in place', async context => {
   let attempts = 0
   const recovery = { provider: relay.id, ['to' + 'ken']: 'fixture-revision', affected: [{ name: 'main', model: 'family/chat' }] }
@@ -47,18 +246,24 @@ test('a previous gateway opens on the affected model and retries verification in
   assert.equal(attempts, 2)
 })
 
-test('Models shows the saved endpoint, protocol, role model and role revision separately from the provider revision', async context => {
+test('the provider keeps route and role details folded and checks the saved model using the provider revision', async context => {
   const { click, findButton, page, requests, select } = await openProviders(context, {
     'provider-check': payload => ({ ...payload, api: relay.api, endpoint: relay.endpoint }),
   })
   await click(page.querySelector('.bt-provider-summary'))
-  const details = page.querySelector('.bt-provider-route').textContent
+  const section = page.querySelector('details')
+  assert.ok(section, 'technical details are available on demand')
+  assert.equal(section.open, false)
+  await click(section.querySelector('summary'))
+  assert.equal(section.open, true)
+  const details = section.textContent
+  assert.match(details, /Provider ID · relay/u)
   assert.match(details, /OpenAI Responses/u)
   assert.ok(details.includes(relay.endpoint))
   assert.match(details, /Main · relay\/family\/reply · high/u)
   assert.match(details, /Configuration v4/u)
   assert.doesNotMatch(details, /v19|Router|Worker/u)
-  assert.match(details, /turn already running keeps the version/u)
+  assert.doesNotMatch(details, /turn already running keeps the version/u)
   assert.match(page.textContent, /Reply · family\/reply/u)
   assert.match(page.textContent, /may incur a charge/u)
   assert.equal(page.querySelector('button[aria-label^="Model ID:"]').dataset.value, 'family/reply')
@@ -90,6 +295,81 @@ test('model check failures point to the correct field without displaying raw ups
   }
 })
 
+test('refreshing a custom provider requires confirmation to remove a model in use', async context => {
+  const { page, click, findButton, requests } = await openProviders(context, {
+    providers: () => ({ ...view, providers: [{ ...relay, refreshable: true }] }),
+    'provider-models': () => [{ id: 'family/chat', name: 'Chat' }],
+    'provider-models-save': () => ({ ...view, providers: [{ ...relay, models: [models[0]] }] }),
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  await click(findButton('Refresh models', page))
+  await click(findButton('family/reply', page))
+  assert.match(page.textContent, /Main uses a model that will be removed/u)
+  await click(findButton('Save', page))
+  assert.equal(requests.some(item => item.endpoint === 'provider-models-save'), false)
+  await click(findButton('Save anyway', page))
+  assert.deepEqual(requests.find(item => item.endpoint === 'provider-models-save').payload, {
+    instanceId: 'fixture', provider: relay.id, models: [{ id: 'family/chat', name: 'Chat' }], revision: view.revision,
+  })
+})
+
+test('key and provider removal name the affected roles before sending a change', async context => {
+  let configured = true
+  const { page, click, findButton, requests } = await openProviders(context, {
+    providers: () => ({ ...view, providers: [{ ...relay, removable: true, key: { writable: true, configured } }] }),
+    'provider-key': ({ provider, value }) => {
+      configured = value !== null
+      return { provider, configured }
+    },
+    'provider-remove': () => ({ ...view, providers: [] }),
+  })
+  await click(page.querySelector('.bt-provider-summary'))
+  await click(findButton('Remove key', page))
+  assert.equal(requests.some(item => item.endpoint === 'provider-key'), false)
+  assert.match(page.textContent, /Affected roles · Main/u)
+  await click(findButton('Keep', page))
+  await click(findButton('Remove key', page))
+  await click(findButton('Confirm removal', page))
+  assert.deepEqual(requests.find(item => item.endpoint === 'provider-key').payload,
+    { instanceId: 'fixture', provider: relay.id, value: null })
+  assert.match(page.textContent, /Not configured/u)
+  await click(findButton('Remove provider', page))
+  assert.match(page.textContent, /Affected roles · Main/u)
+  assert.equal(requests.some(item => item.endpoint === 'provider-remove'), false)
+  await click(findButton('Remove', page))
+  assert.match(page.textContent, /No providers yet/u)
+  assert.equal(requests.find(item => item.endpoint === 'provider-remove').payload.provider, relay.id)
+})
+
+test('a login during a key change keeps a failed settings readback locked until retry succeeds', async context => {
+  const pending = Promise.withResolvers()
+  const after = { ...view, providers: [account, { ...relay, key: { configured: false, writable: true } }] }
+  let reads = 0
+  let writes = 0
+  let settingsReads = 0
+  const { document, click, render } = await mountCatalog(context, {
+    catalogGeneration: 0, initialProvider: relay.id, onChanged: () => ++settingsReads > 1,
+    call: async endpoint => {
+      if (endpoint === 'providers') return ++reads === 1 ? view : after
+      assert.equal(endpoint, 'provider-key')
+      writes++
+      return pending.promise
+    },
+  })
+  const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label)
+  await click(button('Remove key'))
+  await click(button('Confirm removal'))
+  await render({ catalogGeneration: 1 })
+  await act(async () => pending.resolve({ provider: relay.id, configured: false }))
+  assert.match(document.body.textContent, /DeepSeek Account/u)
+  assert.match(document.body.textContent, /Saved. Refresh to see the latest values./u)
+  assert.equal(document.querySelector('fieldset').disabled, true)
+  await click(button('Retry'))
+  assert.equal(document.querySelector('fieldset').disabled, false)
+  assert.equal(settingsReads, 2)
+  assert.equal(writes, 1)
+})
+
 test('a saved provider key with a failed directory refresh allows only a read retry', async context => {
   let reads = 0
   const { page, click, fill, findButton, requests } = await openProviders(context, {
@@ -102,6 +382,9 @@ test('a saved provider key with a failed directory refresh allows only a read re
   await click(page.querySelector('.bt-provider-summary'))
   const input = page.querySelector('.bt-provider-key-row input')
   await fill(input, 'fixture-only')
+  const group = input.closest('[role=group]')
+  assert.ok(group.textContent.includes('Relay · OpenAI Responses · ' + relay.endpoint))
+  assert.match(group.textContent, /Affected roles · Main/u)
   await click(findButton('Save key', page))
   assert.equal(input.value, '')
   assert.equal(page.querySelector('fieldset').disabled, true)
@@ -132,7 +415,12 @@ test('rejected changes clear credential input and revocation removes the editor'
 
 test('changing provider kind drops the previous form and its sensitive input', async context => {
   const { page, click, fill, select, findButton, key, requests } = await openProviders(context, {
-    providers: () => ({ ...view, addable: [{ id: 'other', name: 'Other' }, { id: 'second', name: 'Second' }] }),
+    providers: () => ({ ...view, addable: [
+      { id: 'other', name: 'Other', api: 'openai-completions', endpoint: 'https://other.example/…/v1' },
+      { id: 'second', name: 'Second', api: 'openai-responses', endpoint: 'https://second.example' },
+      { id: 'known', name: 'Known', acceptsKey: true, endpoint: 'https://known.example' },
+      { id: 'native', name: 'Native', acceptsKey: true },
+    ] }),
   })
   await click(findButton('Add a provider', page))
   await select('Provider', 'other')
@@ -140,17 +428,24 @@ test('changing provider kind drops the previous form and its sensitive input', a
   await click(findButton('Keep editing'))
   assert.equal(page.querySelector('button[aria-label^="Provider:"]').dataset.value, 'other')
   assert.equal(requests.some(request => request.endpoint === 'provider-add'), false)
-  const input = () => page.querySelector('.bt-provider-add input[aria-label="API key"]')
+  const input = () => page.querySelector('.bt-provider-add input[aria-label="API Key"]')
   await fill(input(), 'fixture-only')
+  assert.ok(page.textContent.includes('Other · OpenAI Chat Completions · https://other.example/…/v1'))
   await select('Provider', 'second')
   assert.equal(input().value, '')
+  assert.ok(page.textContent.includes('Second · OpenAI Responses · https://second.example'))
+  assert.doesNotMatch(page.textContent, /other.example/u)
+  await select('Provider', 'known')
+  assert.equal(input().closest('[role=group]').textContent, 'Known · Protocol · Provider default · https://known.example')
+  await select('Provider', 'native')
+  assert.equal(input().closest('[role=group]').textContent, 'Native · Provider default')
   await fill(input(), 'fixture-only')
   await click(findButton('Custom API', page))
   assert.equal(input().value, '')
   await fill(input(), 'fixture-custom')
   await click(findButton('Known provider', page))
   assert.equal(input().value, '')
-  assert.equal(page.querySelectorAll('.bt-provider-add input[aria-label="API key"]').length, 1)
+  assert.equal(page.querySelectorAll('.bt-provider-add input[aria-label="API Key"]').length, 1)
 })
 
 test('changing a custom endpoint or protocol discards old discovery results and saves only the selected model IDs', async context => {
@@ -165,16 +460,16 @@ test('changing a custom endpoint or protocol discards old discovery results and 
   const input = (label, value) => fill(form.querySelector(`input[aria-label="${label}"]`), value)
   await input('Provider ID', 'relay')
   await input('Endpoint', 'https://old.example/v1')
-  await input('API key', 'fixture-only')
+  await input('API Key', 'fixture-only')
   await click(findButton('Fetch models', form))
   await select('Protocol', 'openai-responses')
-  assert.equal(form.querySelector('input[aria-label="API key"]').value, '')
-  await input('API key', 'fixture-custom')
+  assert.equal(form.querySelector('input[aria-label="API Key"]').value, '')
+  await input('API Key', 'fixture-custom')
   await click(findButton('Fetch models', form))
   await click(findButton('family/reply', form))
   assert.equal(findButton('Add', form).disabled, false)
   await input('Endpoint', 'https://relay.example/v1')
-  assert.equal(form.querySelector('input[aria-label="API key"]').value, '')
+  assert.equal(form.querySelector('input[aria-label="API Key"]').value, '')
   assert.equal(findButton('Add', form).disabled, true)
   await act(async () => { pending.resolve([{ id: 'old-model' }]) })
   assert.doesNotMatch(form.textContent, /old-model|family\/reply/u)
@@ -216,7 +511,7 @@ test('the Gemini protocol requires a key before discovery or creation', async co
   await fill(form.querySelector('input[aria-label="Model ids"]'), 'fixture')
   assert.equal(findButton('Fetch models', form).disabled, true)
   assert.equal(findButton('Add', form).disabled, true)
-  await fill(form.querySelector('input[aria-label="API key"]'), 'fixture-only')
+  await fill(form.querySelector('input[aria-label="API Key"]'), 'fixture-only')
   assert.equal(findButton('Fetch models', form).disabled, false)
   assert.equal(findButton('Add', form).disabled, false)
 })

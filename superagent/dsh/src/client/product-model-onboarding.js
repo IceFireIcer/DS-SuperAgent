@@ -1,7 +1,6 @@
 import { createElement as h, useEffect, useId, useRef, useState } from 'react'
-import { MAIN_LOOK } from './characters.js'
+import { MenuSelect } from './menu-select.js'
 import { t } from './i18n.js'
-import { BotMark as MainMark } from './mark.js'
 import { modelReadiness } from './model-readiness.js'
 import { SPRING_POP } from './motion.js'
 
@@ -10,8 +9,13 @@ export const DEEPSEEK_SIGN_IN_SLOT = 'settings.models.sign-in'
 export function mainModelSetup(snapshot) {
   const state = modelReadiness(snapshot)
   if (state.roles.some(item => item.role === 'main' && item.ready)) return null
+  const target = snapshot.providers.find(provider => provider.id === state.keyProvider)
   return { keyProvider: state.keyProvider, canChooseModel: state.modelCount > 0,
-    ...(state.catalog === 'failed' ? { catalogFailed: true } : {}),
+    ...(target?.endpoint ? { keyDestination: [target.name, target.api, target.endpoint].filter(Boolean).join(' · ') } : {}),
+    ...(state.catalog === 'failed' && !state.expired ? { catalogFailed: true } : {}),
+    ...(state.expired ? { expired: true } : {}),
+    ...(!state.signedIn && snapshot.roles?.main?.model?.provider === 'deepseek-account' && state.modelCount ? { reconnect: true } : {}),
+    ...(state.emptyAccount ? { emptyAccount: true } : {}),
     ...(state.signedIn ? { signedIn: true } : {}) }
 }
 
@@ -19,7 +23,8 @@ export function SuperagentModelChoice(props) {
   return h(ModelChoice, { ...props, key: props.instanceId })
 }
 
-function ModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openModels, openCustomModels, openRoles, initialExpanded = false }) {
+function ModelChoice({ setup, options = [], signIn, saveKey, chooseModel, refreshModels, focusMain, openModels, openCustomModels,
+  openRoles, initialExpanded = false, readFailed }) {
   const [expanded, setExpanded] = useState(initialExpanded)
   const [editingKey, setEditingKey] = useState(false)
   const [visibleKey, setVisibleKey] = useState(false)
@@ -32,6 +37,8 @@ function ModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openMod
   const restoreKeyTrigger = useRef(false)
   const editedProvider = useRef(null)
   const pending = useRef(false)
+  const savedModel = useRef(false)
+  const chooseTrigger = useRef(null)
   const live = useRef(true)
   const methodsId = useId()
   const busy = progress === 'saving' || progress === 'refreshing' || progress === 'checking'
@@ -69,8 +76,40 @@ function ModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openMod
     try { refreshed = await refreshModels() }
     catch { /* A failed read can be retried without writing a key. */ }
     finally { pending.current = false }
-    if (live.current) setProgress(afterSave ? (refreshed ? 'saved' : 'retry') : 'idle')
+    if (!live.current) return
+    if (!refreshed && afterSave) {
+      setProgress('retry')
+      return
+    }
+    setProgress(afterSave && !savedModel.current ? 'saved' : 'idle')
+    savedModel.current = false
   }
+  const select = async ref => {
+    if (pending.current) return
+    pending.current = true
+    focusMain()
+    setProgress('saving')
+    setError(null)
+    try {
+      await chooseModel(ref)
+      if (!live.current) return
+      savedModel.current = true
+      await refresh()
+    } catch (failure) {
+      if (!live.current) return
+      const conflict = failure.code === 'CONFIG_REVISION_CONFLICT'
+      setError(conflict ? 'The configuration changed elsewhere. Your edits are still here.' : failure.message)
+      if (conflict) await refresh(false)
+      else {
+        pending.current = false
+        setProgress('idle')
+      }
+    }
+  }
+  useEffect(() => {
+    if (progress === 'retry') retryButton.current?.focus()
+    else if ((error && !editingKey || expanded && setup.canChooseModel) && !busy) chooseTrigger.current?.focus()
+  }, [progress, setup.canChooseModel, error, editingKey, expanded, busy])
   const retry = () => {
     if (pending.current) return
     pending.current = true
@@ -103,22 +142,24 @@ function ModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openMod
     await refresh()
   }
   const choice = (label, action, ref) => h('button', { className: 'bt-model-chip', type: 'button', disabled: busy, onClick: action, ref }, t(label))
-  const toggleMethods = primary => h('button', { className: primary ? 'bt-model-chip bt-model-primary' : 'bt-model-chip', type: 'button',
+  const toggleMethods = () => h('button', { className: 'bt-model-chip bt-model-primary', type: 'button',
     'aria-expanded': expanded, 'aria-controls': methodsId, onClick: () => setExpanded(!expanded) },
-  t(primary ? 'Set up a model' : 'Set up another model'))
+  t('Set up a model'))
   const showActions = !editingKey && progress !== 'retry' && !busy
+  const failed = readFailed || setup.catalogFailed
   return h('div', { className: 'bt-superagent-model-dock' },
-    h('div', { className: 'bt-astack', 'data-lead': '' }, h('div', { className: 'bt-msg' },
-      h('div', { className: 'bt-msg-line' }, h(MainMark, { look: MAIN_LOOK, size: 22 }),
-        h('div', { className: 'bt-bubble' }, t('I need a model before I can reply.'))))),
-    showActions && setup.catalogFailed ? h('div', { className: 'bt-model-chips' },
-      h('p', { role: 'alert', className: 'bt-main-error' }, t('Could not check which models are available.')),
-      choice('Retry', retry, retryButton)) : null,
-    showActions ? h('div', { className: 'bt-model-chips' },
-      setup.signedIn && h('span', { className: 'bt-main-status' }, t('Signed in to DeepSeek')),
-      setup.canChooseModel ? h('button', { className: 'bt-model-chip bt-model-primary', type: 'button', onClick: openRoles }, t('Choose a model')) : null,
-      toggleMethods(!setup.canChooseModel)) : null,
-    h('div', { id: methodsId, className: 'bt-model-chips', role: 'group', 'aria-label': t('Model setup methods'), hidden: !showActions || !expanded },
+    showActions && (failed || setup.emptyAccount || setup.expired) ? h('div', { className: 'bt-model-chips' },
+      h('p', { role: failed ? 'alert' : 'status', className: failed ? 'bt-main-error' : 'bt-main-status' },
+        t(failed ? 'Could not check which models are available.' : setup.expired ? 'DeepSeek sign-in expired.' : 'No account models are available.')),
+      (!setup.expired || readFailed) && choice('Retry', retry, retryButton)) : null,
+    showActions && setup.canChooseModel && (setup.expired || setup.reconnect) && signIn && choice('Sign in to DeepSeek', signIn),
+    showActions && error && h('div', { className: 'bt-model-chips' },
+      h('p', { role: 'alert', className: 'bt-main-error' }, t(error)), choice('Open role settings', openRoles)),
+    !readFailed && setup.canChooseModel && progress !== 'retry' ? h(MenuSelect, { ref: chooseTrigger, label: t('Choose a model'),
+      className: 'bt-model-chip bt-model-primary', value: '', options, minWidth: 320, align: 'start', preferAbove: true,
+      disabled: busy, onChange: select }) : showActions && !readFailed && toggleMethods(),
+    h('div', { id: methodsId, className: 'bt-model-chips', role: 'group', 'aria-label': t('Model setup methods'),
+      hidden: !showActions || !expanded || setup.canChooseModel || readFailed },
       signIn && !setup.signedIn ? choice('Sign in to DeepSeek', signIn) : null,
       setup.keyProvider && progress !== 'saved' ? choice('Enter a DeepSeek API key', () => {
         editedProvider.current = setup.keyProvider
@@ -133,6 +174,7 @@ function ModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openMod
         event.stopPropagation()
         if (!busy) cancelKey()
       } },
+      setup.keyDestination && h('div', { className: 'bt-set-hint' }, setup.keyDestination),
       h('label', { className: 'bt-q-field' }, t('{provider} API key', { provider: 'DeepSeek' }),
         h('input', { ref: keyInput, type: visibleKey ? 'text' : 'password', autoComplete: 'new-password', autoFocus: true, value: key, readOnly: busy,
           maxLength: 16384, onChange: event => setKey(event.target.value) })),
@@ -143,22 +185,22 @@ function ModelChoice({ setup, signIn, saveKey, refreshModels, focusMain, openMod
         h('button', { type: 'button', className: 'bt-q-btn', disabled: busy, onClick: cancelKey }, t('Cancel')),
         h('button', { type: 'submit', className: 'bt-q-submit', disabled: busy || !key.trim() }, t(busy ? 'Saving…' : 'Save key')))) : null,
     progress === 'refreshing' || progress === 'checking' ? h('p', { role: 'status', className: 'bt-main-status' },
-      t(progress === 'refreshing' ? 'Provider key saved. Checking model setup…' : 'Loading model catalog…')) : null,
-    progress === 'saved' ? h('p', { role: 'status', className: 'bt-main-status' }, t('Provider key saved.')) : null,
+      t(progress === 'refreshing' && !savedModel.current ? 'Provider key saved. Checking model setup…' : 'Loading model catalog…')) : null,
     progress === 'retry' ? h('div', { className: 'bt-model-chips' },
-      h('p', { role: 'status', className: 'bt-main-status' }, t('Provider key saved. Could not refresh model settings.')),
+      h('p', { role: 'status', className: 'bt-main-status' }, t(savedModel.current
+        ? 'Configuration saved. Could not refresh model settings.' : 'Provider key saved. Could not refresh model settings.')),
       choice('Retry', retry, retryButton)) : null)
 }
 
 export const MODEL_ONBOARDING_CSS = `
-.bt-superagent-model-dock{width:min(100% - 32px,var(--dsh-chat-content-width,748px));margin:0 auto;display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding-block:8px;animation:bt-model-appear ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
-.bt-superagent-model-dock .bt-model-chips{display:flex;flex-wrap:wrap;gap:6px;margin-inline-start:30px;max-width:calc(100% - 30px)}
+.bt-superagent-model-dock{flex:none;margin:0 auto;display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding-block:8px;max-height:35vh;overflow:auto;animation:bt-model-appear ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
+.bt-superagent-model-dock .bt-model-chips{display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%}
 .bt-superagent-model-dock .bt-model-chips[hidden]{display:none}
 .bt-superagent-model-dock .bt-model-chip{min-height:30px;padding:5px 12px;border:.5px solid var(--bt-line-2);border-radius:var(--bt-radius-pill);background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:var(--bt-font-body);text-align:start;cursor:pointer}
 .bt-superagent-model-dock .bt-model-chip:hover:not(:disabled,.bt-model-primary){background:var(--bt-hover)}
 .bt-superagent-model-dock .bt-model-primary,.bt-superagent-model-dock .bt-model-primary:hover{background:var(--bt-accent);color:var(--bt-accent-ink);border-color:transparent}
 .bt-superagent-model-dock :is(button,input):focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
-.bt-main-model-key{margin-inline-start:30px;max-width:calc(100% - 30px);box-sizing:border-box}
+.bt-superagent-model-dock .bt-main-model-key{margin:0;width:100%;max-width:100%;box-sizing:border-box}
 .bt-main-model-key input{display:block;margin-top:6px;width:100%;min-height:36px;padding-inline:8px;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:var(--bt-radius-input);background:var(--bt-main);color:var(--bt-ink);font:inherit}
 @keyframes bt-model-appear{from{opacity:0;translate:0 4px}}
 body[data-bt-motion=quiet] :is(.bt-superagent-model-dock,.bt-main-model-key){animation:none}

@@ -42,9 +42,8 @@ function ContextPolicy({ policy }) {
     { limit: percent(thresholds.compact) }) })
   rows.push({ label: t('Router handoff'), value: ratio(routerHandoff)
     ? t('Host rule · peak usage reaches {limit} or the output limit is reached.', { limit: percent(routerHandoff) }) : t('Unavailable') })
-  return h('div', { className: 'bt-memory-policy' },
-    h('h4', null, t('Effective thresholds and handoff rules')),
-    h('p', null, t('These Host rules are read-only. Forecasts guide the next request. Recorded actions come from the turn history.')),
+  return h('details', { className: 'bt-memory-policy' },
+    h('summary', null, t('Effective thresholds and handoff rules'), ' · ', t('Read-only')),
     h(DetailList, { items: rows }))
 }
 

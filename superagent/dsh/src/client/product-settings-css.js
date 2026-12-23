@@ -46,6 +46,7 @@ export const PRODUCT_SETTINGS_CSS = `
 .bt-ps-hint, .bt-ps-description, .bt-set-part .bt-set-hint {
   font-size: var(--bt-ps-small); line-height: 19px; color: var(--bt-ink-2); overflow-wrap: anywhere;
 }
+.bt-superagent-settings :where(details > summary) { min-height: 28px; cursor: pointer; }
 .bt-ps-section > .bt-ps-description { margin: 0 0 4px; }
 .bt-ps-section > h3 + .bt-ps-description { margin-top: -4px; }
 .bt-ps-card, .bt-set-part .bt-set-card {

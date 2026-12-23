@@ -43,7 +43,6 @@ function BrowserPlugin({ binding, call }) {
   const [mode, setMode] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const [notice, setNotice] = useState(null)
   const pending = useRef(null)
   const edit = useRef(null)
   const restore = useRef(false)
@@ -79,13 +78,12 @@ function BrowserPlugin({ binding, call }) {
     if (busy || !setting?.modes.includes(mode) || !dirty) return false
     const next = pending.current ?? { commandId: crypto.randomUUID(), expectedRevision: setting.revision, mode }
     pending.current = next
-    setBusy(true); setError(null); setNotice(null)
+    setBusy(true); setError(null)
     try {
       const value = await call('browser-plugin-save', { instanceId, scope: { role: 'main' }, ...next })
       pending.current = null
       setSetting(value)
       close()
-      setNotice(t('Browser plugin saved.'))
       return true
     } catch (failure) {
       if (DETERMINISTIC.has(failure.code) || failure.code === 'CONFIG_REVISION_CONFLICT') pending.current = null
@@ -99,14 +97,13 @@ function BrowserPlugin({ binding, call }) {
   return h(SectionCard, null,
     error ? h(InlineNotice, { tone: 'danger', action: !setting ? h('button', { type: 'button', className: 'bt-soft',
       onClick: () => { setError(null); setReload(value => value + 1) } }, t('Retry')) : null }, error) : null,
-    notice ? h(InlineNotice, { tone: 'success' }, notice) : null,
     !setting && !error ? h('p', { role: 'status' }, t('Loading…')) : null,
     setting && !interactive ? h(InlineNotice, { tone: 'warn' }, t('This Host bridge supports only basic browsing.')) : null,
     setting ? h(FieldRow, { label: t('Worker browser mode'), hint: t('Requires a browser grant for each work item.'),
       control: h('div', { className: 'bt-ps-actions' },
       h(StatusChip, null, t(BROWSER_MODES[setting.mode] ?? 'Unavailable')),
       interactive && !editing ? h('button', { ref: edit, type: 'button', className: 'bt-soft', onClick: () => {
-        setMode(pending.current?.mode ?? setting.mode); setNotice(null)
+        setMode(pending.current?.mode ?? setting.mode)
       } }, t('Edit')) : null) }) : null,
     editing ? h(Fragment, null,
       h(FieldRow, { label: t('New mode'), control: h(MenuSelect, { className: 'bt-bs-input', label: t('New mode'), autoFocus: true,

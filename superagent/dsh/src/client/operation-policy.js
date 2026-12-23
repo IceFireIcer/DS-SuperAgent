@@ -49,10 +49,15 @@ function RuleEditor({ rule, busy, cancel, save }) {
   return h('form', { ...form, onKeyDown: event => {
     if (event.key === 'Escape' && !busy) { event.preventDefault(); cancel() }
   } },
+  h('p', { className: 'bt-ps-description' }, t('Global, Workspace, Project, Work and Operation rules can each narrow access, with denials taking priority over confirmations and permissions.')),
   field('level', t('Policy level'), levels),
   draft.level !== 'global' ? field('targetId', t('Scope ID')) : null,
   field('capability', t('Capability')), field('resource', t('Resource')), field('action', t('Action')),
+  h('details', null, h('summary', null, t('Examples')),
+    h('p', { className: 'bt-ps-description' }, t('For Worker tools, use environment as the capability, the environment ID as the resource and read, write, test, command, shell, push or commit as the action.')),
+    h('p', { className: 'bt-ps-description' }, t('For GitHub comments, use github as the capability, owner/repo as the resource and comment as the action.'))),
   field('decision', t('Decision'), ['allow', 'confirm', 'deny']), field('risk', t('Risk'), ['low', 'medium', 'high']),
+  h('p', { className: 'bt-ps-description' }, t('Comments and pushes require initial approval, only exact project rules allow reuse, and high-risk actions always need approval.')),
   canReuse ? toggle('reusable', t('Allow project reuse'), t('Reuse requires the same resource, parameters, work, generation and device.')) : null,
   field('description', t('Description')), toggle('enabled', t('Rule active')),
   h('div', { className: 'bt-ps-actions bt-settings-save' },
@@ -178,15 +183,12 @@ function PolicySettings({ instanceId, call, approvalId }) {
   return h('div', { className: 'bt-ps-content bt-operation-policy' }, notice,
     receipts.length ? h(SectionCard, { title: t('Operation receipts') },
       receipts.map(receipt => h(ReceiptRow, { key: receipt.operationId, receipt, busy: busy || !!editor, save }))) : null,
-    h(SectionCard, { title: t('Operation requests'), description: t('Review the operation and its rules. After approval, retry the same operation to apply the decision.') },
+    h(SectionCard, { title: t('Operation requests'), description: approvals.some(item => !item.stale && item.status === 'pending')
+      ? t('Review the operation and its rules. After approval, retry the same operation to apply the decision.') : undefined },
       approvals.length ? approvals.map(approval => h(ApprovalRow, { key: approval.id, approval, focus: approval.id === approvalId, busy: busy || !!editor, save }))
         : h(EmptyState, { title: t('No operation requests.') }),
       !editor && !error ? retry : null),
-    h(SectionCard, { title: t('Operation policies'),
-      description: t('Global, Workspace, Project, Work and Operation rules apply together. Each level can narrow access. A denial takes priority over confirmation and permission.') },
-      h('p', { className: 'bt-ps-description' }, t('For Worker tools, use environment as the capability, the environment ID as the resource and read, write, test, command, shell, push or commit as the action.')),
-      h('p', { className: 'bt-ps-description' }, t('For GitHub comments, use github as the capability, owner/repo as the resource and comment as the action.')),
-      h('p', { className: 'bt-ps-description' }, t('Comments and pushes require a first confirmation. Only an exact project rule can allow reuse. High-risk actions require approval every time.')),
+    h(SectionCard, { title: t('Operation policies') },
       levels.flatMap(level => data.policies.filter(rule => rule.level === level).map(rule => h(RuleRow, { key: rule.id, rule,
         busy: busy || !!editor, edit: () => setEditor(rule), save }))),
       editor ? h(RuleEditor, { rule: editor, busy, save, cancel: () => { setEditor(null); setError(null) } })

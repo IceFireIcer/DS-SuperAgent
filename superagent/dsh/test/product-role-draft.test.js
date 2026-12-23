@@ -2,9 +2,190 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu, openMenu } from './helpers/menu-select.js'
 
 const theme = { preference: 'system', fontSizes: { text: 14 } }
 const remotes = { theme: { getTheme: () => theme, overrideTokens: () => () => {} } }
+
+test('role cards preserve a source-only edit when another window changes Main and preview the merged choices', async context => {
+  let saved
+  const { click, document, findButton, key, requests } = await mountProduct(context, { remotes,
+    settings(initial) {
+      if (saved) return saved
+      const provider = initial.providers[0]
+      const follower = { ...initial.roles.router, modelSource: 'main' }
+      saved = { ...initial, roles: { main: initial.roles.main, router: follower, worker: { ...follower } },
+        providers: [{ ...provider, key: { configured: true } }, { id: 'other', name: 'Other', models: [{ model: 'long/name', name: 'Long '.repeat(40) }] }] }
+      return saved
+    }, responses: {
+      'settings-efforts': ({ provider }) => ({ efforts: provider === 'other' ? [{ id: 'high' }] : [] }),
+      'settings-save': ({ expectedRevision, roles }) => {
+        if (expectedRevision !== saved.revision) throw Object.assign(new Error('Conflict'), { code: 'CONFIG_REVISION_CONFLICT' })
+        saved = { ...saved, roles, revision: saved.revision + 1 }
+        return saved
+      },
+    },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const page = document.querySelector('[data-part=roles]')
+  const picker = label => page.querySelector(`button[aria-label^="${label} model:"]`)
+  assert.deepEqual([...page.querySelectorAll('h3')].map(title => title.textContent), ['Main', 'Router', 'Worker'])
+  assert.equal(page.querySelector('table, [role=alert]'), null)
+  assert.equal(page.querySelector('[aria-label="Worker instructions"]').closest('details').open, false)
+  const menu = await openMenu(picker('Router'))
+  const first = menu.querySelector('[role=menuitemradio]')
+  assert.equal(first.getAttribute('aria-label'), 'Follow Main')
+  await key(first, 'ArrowDown')
+  await key(document.activeElement, 'Enter')
+  assert.equal(document.activeElement, picker('Router'))
+  assert.match(page.textContent, /Unsaved role changes/u)
+  const route = { provider: 'other', model: 'long/name' }
+  saved = { ...saved, revision: 2, roles: Object.fromEntries(Object.entries(saved.roles).map(([id, profile]) => [id, { ...profile, model: route }])) }
+  await click(findButton('Save configuration', page))
+  assert.match(page.textContent, /Latest configuration v2/u)
+  assert.match(page.querySelector('.bt-settings-latest').textContent, /other\/long\/name/u)
+  assert.equal(picker('Main').dataset.value, 'deepseek-official/chat')
+  await click(findButton('Merge my edits', page))
+  assert.equal(picker('Router').dataset.value, 'deepseek-official/chat')
+  assert.equal(picker('Main').dataset.value, 'other/long/name')
+  assert.ok(picker('Worker').title.includes('other/long/name'))
+  assert.ok(page.querySelector('button[aria-label^="Worker thinking effort:"]'))
+  assert.equal(page.querySelector('button[aria-label^="Router thinking effort:"]'), null)
+  await click(findButton('Save configuration', page))
+  assert.equal(saved.roles.router.modelSource, 'custom')
+  assert.equal(saved.roles.worker.modelSource, 'main')
+  assert.equal(saved.roles.worker.model.model, 'long/name')
+  await chooseMenu(picker('Main'), 'deepseek-official/chat', click)
+  assert.ok(picker('Worker').title.includes('deepseek-official/chat'))
+  await chooseMenu(picker('Router'), 'main', click)
+  await click(findButton('Save configuration', page))
+  assert.equal(saved.roles.router.modelSource, 'main')
+  assert.equal(requests.filter(item => item.endpoint === 'settings-save').length, 3)
+  await chooseMenu(picker('Router'), 'deepseek-official/chat', click)
+  await click(findButton('Cancel', page))
+  await click(findButton('Discard changes'))
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  assert.equal(document.querySelector('[aria-label^="Router model:"]').dataset.value, 'main')
+  assert.equal(requests.filter(item => item.endpoint === 'settings-save').length, 3)
+})
+
+test('merging an effort edit keeps the independent model selected in another window', async context => {
+  let saved
+  const { click, document, findButton } = await mountProduct(context, { remotes,
+    settings(initial) {
+      saved ??= { ...initial, roles: { ...initial.roles, worker: { ...initial.roles.worker, modelSource: 'main' } },
+        providers: [{ ...initial.providers[0], key: { configured: true }, models: [{ model: 'chat' }, { model: 'next' }] }] }
+      return saved
+    }, responses: {
+      'settings-efforts': () => ({ efforts: [{ id: 'high' }] }),
+      'settings-save': ({ expectedRevision, roles }) => {
+        if (expectedRevision !== saved.revision) throw Object.assign(new Error('Conflict'), { code: 'CONFIG_REVISION_CONFLICT' })
+        saved = { ...saved, roles, revision: saved.revision + 1 }
+        return saved
+      },
+    },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const page = document.querySelector('[data-part=roles]')
+  await chooseMenu(page.querySelector('[aria-label^="Worker thinking effort:"]'), 'high', click)
+  const worker = { ...saved.roles.worker, modelSource: 'custom', model: { provider: 'deepseek-official', model: 'next' } }
+  saved = { ...saved, revision: 2, roles: { ...saved.roles, worker } }
+  await click(findButton('Save configuration', page))
+  await click(findButton('Merge my edits', page))
+  await click(findButton('Save configuration', page))
+  assert.equal(saved.roles.worker.modelSource, 'custom')
+  assert.deepEqual(saved.roles.worker.model, { ...worker.model, effort: 'high' })
+})
+
+test('a catalog refresh replaces effort choices for the same route and keeps the draft', async context => {
+  let level = 'high'
+  const { click, document, emit, fill, findButton } = await mountProduct(context, { remotes,
+    responses: { 'settings-efforts': () => ({ efforts: [{ id: level }] }) },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const notes = document.querySelector('[aria-label="Worker instructions"]')
+  await fill(notes, 'Edited {{goal}} {{constraints}}')
+  level = 'low'
+  await emit('account-ui/change', {}, true)
+  const menu = await openMenu(document.querySelector('[aria-label^="Worker thinking effort:"]'))
+  assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].map(item => item.dataset.value), ['', 'low'])
+  assert.equal(notes.value, 'Edited {{goal}} {{constraints}}')
+})
+
+test('selecting provider default clears an unsupported effort even when switching back before saving', async context => {
+  let saved
+  const { click, document, findButton } = await mountProduct(context, { remotes,
+    settings(initial) {
+      saved ??= { ...initial, roles: { ...initial.roles, worker: { ...initial.roles.worker, modelSource: 'main',
+        model: { ...initial.roles.main.model, effort: 'high' } } },
+        providers: [{ ...initial.providers[0], key: { configured: true }, models: [{ model: 'chat' }, { model: 'next' }] }] }
+      return saved
+    }, responses: {
+      'settings-efforts': ({ model }) => ({ efforts: [{ id: model === 'chat' ? 'high' : 'low' }] }),
+      'settings-save': ({ roles }) => { saved = { ...saved, revision: 2, roles }; return saved },
+    },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const page = document.querySelector('[data-part=roles]')
+  const main = page.querySelector('[aria-label^="Main model:"]')
+  await chooseMenu(main, 'deepseek-official/next', click)
+  const effort = page.querySelector('[aria-label^="Worker thinking effort:"]')
+  const levels = await openMenu(effort)
+  assert.deepEqual([...levels.querySelectorAll('[role=menuitemradio]')].map(item => item.dataset.value), ['', 'low'])
+  await chooseMenu(effort, '', click)
+  await chooseMenu(main, 'deepseek-official/chat', click)
+  await click(findButton('Save configuration', page))
+  assert.equal(saved.roles.worker.model.effort, undefined)
+})
+
+test('a rejected independent Worker route focuses its own menu and can be repaired without losing instructions', async context => {
+  let saved
+  const { click, document, fill, findButton } = await mountProduct(context, { remotes,
+    settings(initial) {
+      saved ??= { ...initial, roles: { ...initial.roles,
+        worker: { ...initial.roles.worker, name: 'Reviewer', modelSource: 'custom', model: { provider: 'missing', model: 'gone' } } } }
+      return saved
+    }, responses: {
+      'settings-save': ({ roles }) => {
+        if (roles.worker.modelSource === 'custom') {
+          throw Object.assign(new Error('Worker needs a model served by a configured provider.'), { code: 'INVALID_CONFIG' })
+        }
+        saved = { ...saved, revision: saved.revision + 1, roles }
+        return saved
+      },
+    },
+  })
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const page = document.querySelector('[data-part=roles]')
+  const instructions = page.querySelector('[aria-label="Worker instructions"]')
+  const section = instructions.closest('details')
+  await click(section.querySelector('summary'))
+  await fill(instructions, 'Missing placeholders')
+  await click(section.querySelector('summary'))
+  await click(findButton('Save configuration', page))
+  assert.ok(section.open)
+  assert.ok(document.activeElement === instructions)
+  const draft = 'Verify {{goal}} under {{constraints}}.'
+  await fill(instructions, draft)
+  await click(findButton('Cancel', page))
+  await click(findButton('Save and continue'))
+  const worker = page.querySelector('[aria-label^="Worker model:"]')
+  assert.equal(worker.getAttribute('aria-invalid'), 'true')
+  assert.ok(document.activeElement === worker)
+  assert.match(page.querySelector('[role=alert]').textContent, /follow Main/u)
+  await chooseMenu(worker, 'main', click)
+  await click(findButton('Save configuration', page))
+  assert.equal(page.querySelector('[role=alert]'), null)
+  assert.equal(saved.roles.worker.instructions, draft)
+  assert.equal(saved.roles.worker.modelSource, 'main')
+  assert.deepEqual(saved.roles.worker.model, saved.roles.main.model)
+})
 
 test('leaving a changed Roles form asks before losing the draft or its destination', async context => {
   const { act, click, document, fill, findButton, key, requests, window } = await mountProduct(context, { remotes })
@@ -22,6 +203,7 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   }
   await openRoles()
   const field = () => dialog().querySelector('[aria-label="Main instructions"]')
+  await click(field().closest('details').querySelector('summary'))
   await fill(field(), 'Review the draft before leaving.')
   for (const leave of [
     () => click(findButton('Back to workbench', dialog())),
@@ -57,12 +239,14 @@ test('leaving a changed Roles form asks before losing the draft or its destinati
   assert.equal(dialog().querySelector('.bt-anchor[aria-current=location]').textContent, 'Status')
   await openRoles()
   assert.equal(field().value, '')
+  await click(field().closest('details').querySelector('summary'))
   await fill(field(), 'Draft before a sidebar jump.')
   await openGroup('Models and providers')
   await click(findButton('Discard changes'))
   assert.equal(document.activeElement.textContent, 'Models and providers')
   await openRoles()
   assert.equal(field().value, '')
+  await click(field().closest('details').querySelector('summary'))
   await key(field(), 'Escape')
   await act(async () => delay(30))
   assert.equal(dialog(), null)

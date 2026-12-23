@@ -212,6 +212,27 @@ export function createProductProviders(context: Context) {
     }
   }
 
+  // An authenticated account can have zero compatible models. A profile without
+  // the account service can still advertise a live list through its adapter.
+  async function accountCatalog(name?: string) {
+    const account = context.get('deepseekAccount') as { getState(): Promise<{ status: string }> } | undefined
+    let signedIn = false
+    try {
+      if (account) {
+        signedIn = (await account.getState()).status === 'credential-stored'
+        if (!signedIn) return
+      }
+      const listed = await llm().listModels(ACCOUNT)
+      if (!signedIn && !listed.length) return
+      const models = listed.map(({ id, name }) => ({ provider: ACCOUNT, model: id, ref: ACCOUNT + '/' + id, name: name ?? id }))
+      return { id: ACCOUNT, name: name || 'DeepSeek Account', signedIn: true, models }
+    } catch (error) {
+      const { code: errorCode } = classifyProviderError(error)
+      return { id: ACCOUNT, name: name || 'DeepSeek Account', models: [], errorCode,
+        signedIn: signedIn && errorCode !== 'PROVIDER_AUTH_FAILED' }
+    }
+  }
+
   async function providerCatalog() {
     const service = llm()
     const settings = context.get('settings') as unknown as ProviderSettings | undefined
@@ -220,6 +241,11 @@ export function createProductProviders(context: Context) {
     const directory = new Map(service.listConfigurableProviders().map(entry => [entry.provider, entry] as const))
     const providers = []
     for (const { id, name } of service.listProviders()) {
+      if (id === ACCOUNT) {
+        const account = await accountCatalog(name)
+        if (account) providers.unshift(account)
+        continue
+      }
       const entry = directory.get(id)
       const problem = entry && map && routeProblem(entry, map)
       const key = entry && map && !problem && await keyView(entry, profileOf(entry, map), credentials)
@@ -228,8 +254,8 @@ export function createProductProviders(context: Context) {
         errorCode = classifyProviderError(error).code
         return []
       })
-      if (id === ACCOUNT && !models.length && !errorCode) continue
       providers.push({ id, name: name ?? id,
+        ...(id === OFFICIAL && entry && map ? routeInfo(entry, profileOf(entry, map)) : {}),
         models: models.map(model => ({ provider: id, model: model.id, ref: `${id}/${model.id}`, name: model.name ?? model.id })),
         ...(errorCode ? { errorCode } : {}),
         ...(key ? { key } : {}) })
@@ -319,15 +345,16 @@ export function createProductProviders(context: Context) {
     if (!found) return { available: false, providers: [], addable: [], protocols: PROTOCOLS }
     const map = sections(found.settings)
     const providers: JsonRecord[] = []
-    const addable: Array<{ id: string; name: string; acceptsKey: boolean }> = []
+    const addable: Array<{ id: string; name: string; acceptsKey: boolean } & ReturnType<typeof routeInfo>> = []
     const directory = found.llm.listConfigurableProviders()
     const live = found.llm.listProviders?.() ?? []
     const active = new Set(live.map(entry => entry.id))
     for (const entry of directory) {
+      if (entry.provider === ACCOUNT) continue
       const profile = profileOf(entry, map)
       const name = displayNameOf(entry.displayName, entry.provider)
       if (entry.settingsNs === PI_AI && profile === undefined && !active.has(entry.provider)) {
-        if (entry.declared !== true) addable.push({ id: entry.provider, name, acceptsKey: acceptsKey(entry) })
+        if (entry.declared !== true) addable.push({ id: entry.provider, name, acceptsKey: acceptsKey(entry), ...routeInfo(entry, profile) })
         continue
       }
       const blocked = routeProblem(entry, map)
@@ -340,7 +367,6 @@ export function createProductProviders(context: Context) {
           id: model.id, ref: `${entry.provider}/${model.id}`, name: model.name ?? model.id,
         }))
       } catch (error) { problem = classifyProviderError(error) }
-      if (entry.provider === ACCOUNT && !models.length) continue
       // Configuration is editable even when DSH withholds a model from the live catalog.
       const profileModels = entry.settingsNs === PI_AI ? recordOf(profile)?.models : undefined
       const declared = (Array.isArray(profileModels) ? profileModels as unknown[] : []).map(model => {
@@ -367,10 +393,10 @@ export function createProductProviders(context: Context) {
       })
     }
     const account = live.find(route => route.id === ACCOUNT)
-    if (account && !directory.some(entry => entry.provider === ACCOUNT)) {
-      const models = await found.llm.listModels(ACCOUNT).catch(() => [])
-      if (models.length) providers.unshift({ id: ACCOUNT, name: account.name, key: null,
-        models: models.map(({ id, name }) => ({ id, ref: `${ACCOUNT}/${id}`, name: name ?? id })) })
+    if (account) {
+      const row = await accountCatalog(account.name)
+      if (row) providers.unshift({ ...row, key: null,
+        models: row.models.map(({ model, ref, name }) => ({ id: model, ref, name })) })
     }
     providers.sort((a, b) => Number(!!a.removable) - Number(!!b.removable))
     return { available: true, providers, addable, protocols: PROTOCOLS, revision: map.get(PI_AI)?.revision }

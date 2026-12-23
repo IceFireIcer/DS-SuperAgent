@@ -221,6 +221,14 @@ test('a revision conflict rebases only locally changed role fields over the newe
   assert.equal(draft.worker.instructions, '{{goal}} {{constraints}} My draft.', 'rebase leaves the saved draft intact')
 })
 
+test('changing only the source keeps a newer effort selected for the same model', () => {
+  const model = { provider: 'local', model: 'chat', effort: 'low' }
+  const base = { main: { model }, worker: { modelSource: 'main', model } }
+  const draft = { ...base, worker: { modelSource: 'custom', model } }
+  const latest = { ...base, worker: { modelSource: 'main', model: { ...model, effort: 'high' } } }
+  assert.deepEqual(rebaseRoleDraft(base, draft, latest).worker, { modelSource: 'custom', model: latest.worker.model })
+})
+
 test('an edit made while a save is pending survives the saved server response', () => {
   const profile = (model, instructions) => ({ name: 'Role', model: { provider: 'mock', model }, instructions, skills: [] })
   const submitted = { main: profile('main', 'Main'), router: profile('router', '{{goal}} Router'), worker: profile('worker', '{{goal}} {{constraints}} Worker') }

@@ -122,7 +122,9 @@ test('a budget period alone can be kept, discarded or saved on leave', async t =
   let closed = 0
   const open = async key => {
     await render(h(SettingsShell, { key, sections, initialPage: 'usage-budgets', onClose: () => { closed++ } }))
+    assert.doesNotMatch(document.body.textContent, /New limits apply/u)
     await click('Edit', document.querySelector('[data-part="usage-budgets"]'))
+    assert.match(document.querySelector('form').textContent, /New limits apply.*already in progress/u)
     return document.querySelector('form button[aria-label^="Reset period: "]')
   }
   const period = await open('discard')
@@ -223,6 +225,7 @@ test('classification reload replaces only the conflicting source and retries wit
     return { ...sources[0], ...payload, revision: 3 }
   }
   await show('source-classification', { call })
+  assert.doesNotMatch(document.body.textContent, /Configuration version|Saved rules apply/u)
   const [first, second] = document.querySelectorAll('section')
   await click('Observe', first)
   await click('Auto', second)

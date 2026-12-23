@@ -39,6 +39,21 @@ test('the account, available models and selected role routes are independent fac
   assert.match(overview.textContent, /Classic Agent mode/u)
 })
 
+test('the overview shows the signed-in account and Main once, with catalog counts and other models on demand', () => {
+  const snapshot = { roles: { ...roles, main: { model: { provider: account.id, model: 'chat' } }, worker: roles.router },
+    providers: [account, local] }
+  const overview = render({ snapshot })
+  const details = overview.querySelector('details')
+  assert.ok(details, 'model details are available')
+  assert.equal(details.open, false)
+  assert.match(details.textContent, /2 selectable models/u)
+  assert.match(details.textContent, /Router.*local\/fast.*Worker.*local\/fast/u)
+  details.remove()
+  assert.equal(overview.textContent.match(/DeepSeek/gu)?.length, 1)
+  assert.match(overview.textContent, /Main model.*deepseek-account\/chat/u)
+  assert.doesNotMatch(overview.textContent, /Ready|Router|Worker|selectable models|local\/fast/u)
+})
+
 test('loading, empty and failed catalogs offer the corresponding next step and respect permissions', () => {
   const snapshot = { roles, providers: [] }
   assert.match(render({ snapshot, loading: true }).textContent, /Loading model catalog/u)

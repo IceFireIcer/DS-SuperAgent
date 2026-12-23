@@ -47,6 +47,8 @@ test('a missing Main model opens role selection when a live model exists without
     ], providers, main: null }),
   })
   await click(page.querySelector('button[aria-label="Event classification"]'))
+  assert.equal(page.textContent.match(/Main model is not configured/gu)?.length, 1, 'show one missing Main message')
+  assert.match(page.textContent, /may incur charges/u)
   await click(findButton('Choose a model for Main', page))
   assert.ok(document.querySelector('[data-part="roles"] button[aria-label^="Main model:"]'))
   assert.equal(requests.some(({ endpoint }) => ['auxiliary-model-check', 'auxiliary-model-save'].includes(endpoint)), false)

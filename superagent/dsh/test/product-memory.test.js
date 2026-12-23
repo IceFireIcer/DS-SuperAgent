@@ -184,7 +184,9 @@ test('memory settings show source evidence, review proposals and edit only the c
     throw new Error(`Unexpected endpoint: ${endpoint}`)
   }
   await withMemorySettings(call, async ({ doc, click, change, render }) => {
-    assert.ok(doc.body.textContent.includes(retrievalDescription))
+    const retrieval = [...doc.querySelectorAll('details')].find(item => item.textContent.includes(retrievalDescription))
+    assert.ok(retrieval, 'review retrieval scope and context cost on demand')
+    assert.equal(retrieval.open, false)
     assert.match(doc.body.textContent, /This proposal differs from its source/u)
     await click('Approve')
     await click('Decline')
@@ -274,7 +276,12 @@ test('read-only context uses the exact Main generation and shows policy sources 
   await withMemorySettings(call, async ({ doc, render, click }) => {
     assert.deepEqual(calls, [['observe-context', { instanceId: 'fictional-instance', conversationId: 'conversation-b', limit: 1, generation: '0' }]])
     assert.match(doc.body.textContent, /0 · Actual/u)
-    assert.match(doc.body.textContent, /45% · Host configuration/u)
+    const policy = [...doc.querySelectorAll('details')].find(item => item.querySelector('summary')?.textContent.includes('Effective thresholds'))
+    assert.ok(policy, 'inspect Host thresholds on demand')
+    assert.equal(policy.open, false)
+    policy.querySelector('summary').click()
+    assert.equal(policy.open, true)
+    assert.match(policy.textContent, /45% · Host configuration/u)
     assert.match(doc.body.textContent, /90% · Host default/u)
     assert.match(doc.body.textContent, /85%/u)
     assert.match(doc.body.textContent, /Projected pressureCompress history/u)

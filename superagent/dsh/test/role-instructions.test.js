@@ -43,6 +43,13 @@ async function openEditor(context) {
     item.querySelector('.bt-settings-label')?.textContent === 'Roles'))
   await click(findButton('Roles', dialog.querySelector('.bt-settings-anchors')))
   const field = role => dialog.querySelector(`textarea[aria-label="${role} instructions"]`)
+  for (const role of ['Main', 'Router', 'Worker']) {
+    const section = field(role).closest('details')
+    assert.equal(section.open, false)
+    await click(section.querySelector('summary'))
+    assert.ok(section.open)
+    assert.equal(section.querySelector('details').open, false)
+  }
   const editor = role => field(role).closest('.bt-role-instructions')
   const action = (role, title) => findButton(title, editor(role))
   const save = () => click(findButton('Save configuration', dialog))

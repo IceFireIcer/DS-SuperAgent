@@ -5,14 +5,13 @@ import {
 } from '../../../src/instruction-history.ts'
 import { dateLocale, t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
-import { Row } from './product-card.js'
-import { ROLE_IDS, roleName } from './roles.js'
+import { ROLE_IDS } from './roles.js'
 
 export function roleInstructionsProblem(roles) {
   for (const role of ROLE_IDS) {
     if (!roles[role]) continue
     const problem = instructionProblem(role, roles[role].instructions)
-    if (problem) return `${roleName(role)} · ${t(problem)}`
+    if (problem) return { role, field: 'instructions' }
   }
   return null
 }
@@ -79,9 +78,9 @@ export function RoleInstructions({ role, label, value, history = [], revision, d
     'aria-expanded': panel === name, 'aria-controls': panel === name ? `${id}-panel` : undefined,
     onClick: () => setPanel(panel === name ? null : name) }, title)
   const name = t('{role} instructions', { role: label })
-  return h(Row, { label: t('Instructions'), stack: true },
-    h('div', { className: 'bt-role-instructions', role: 'group', 'aria-label': label },
-      h('div', { id: `${id}-hint`, className: 'bt-ps-hint' }, templateHint(role)),
+  return h('div', { className: 'bt-role-instructions', role: 'group', 'aria-label': label },
+      h('details', { className: 'bt-ps-hint' }, h('summary', null, t('Variables')),
+        h('div', { id: `${id}-hint` }, templateHint(role))),
       h('textarea', { ref: field, className: 'bt-bs-input bt-bs-area bt-main-settings-prompt', value, spellCheck: false,
         disabled, 'aria-label': name, 'aria-invalid': Boolean(problem),
         'aria-describedby': `${id}-hint ${id}-bytes${problem ? ` ${id}-problem` : ''}`,
@@ -96,7 +95,7 @@ export function RoleInstructions({ role, label, value, history = [], revision, d
         h('p', { className: 'bt-ps-description' },
           t('Saved instructions follow the built-in rules on the next turn. Running turns keep their version.')),
         panel === 'preview' ? h(InstructionPreview, { value, problem })
-          : h(InstructionComparison, { versions: instructionHistory(history, role, revision), value, role, label, disabled, restore })) : null))
+          : h(InstructionComparison, { versions: instructionHistory(history, role, revision), value, role, label, disabled, restore })) : null)
 }
 
 export const ROLE_INSTRUCTIONS_CSS = `

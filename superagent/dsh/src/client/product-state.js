@@ -1,4 +1,5 @@
 import { currentAssignment, workPhase } from './delegation-state.js'
+import { resolveRoleModels } from '../../../src/role-models.ts'
 
 export function mainMarkState({ activeTurn, health, mainInput, messages = [] }) {
   const input = mainInput?.getSnapshot()
@@ -312,10 +313,21 @@ export function rebaseRoleDraft(base, draft, latest) {
     if (!draft[role]) continue
     const edited = draft[role].model
     const original = base[role].model
-    if (edited.provider !== original.provider || edited.model !== original.model || edited.effort !== original.effort) {
-      merged[role].model = { ...edited }
+    // The route of a follower can change as a consequence of editing Main alone.
+    const followsMain = draft[role].modelSource === 'main'
+    const sourceChanged = followsMain !== (base[role].modelSource === 'main')
+    const routeChanged = edited.provider !== original.provider || edited.model !== original.model
+    if (sourceChanged) merged[role].modelSource = draft[role].modelSource
+    if (!followsMain && (routeChanged || sourceChanged)) {
+      const current = latest[role].model
+      if (current.provider !== edited.provider || current.model !== edited.model) merged[role].model = { ...edited }
+      if (role !== 'main') merged[role].modelSource = 'custom'
+    }
+    if (edited.effort !== original.effort) {
+      if (edited.effort === undefined) delete merged[role].model.effort
+      else merged[role].model.effort = edited.effort
     }
     if (draft[role].instructions !== base[role].instructions) merged[role].instructions = draft[role].instructions
   }
-  return merged
+  return resolveRoleModels(merged)
 }

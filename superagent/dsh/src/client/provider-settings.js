@@ -1,16 +1,15 @@
 // Ported from DS Bot v0.3.10's provider settings and adapted to SuperAgent's
 // Main/Router/Worker roles and product Host protocol.
-import { createElement as h, useContext, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useEffect, useId, useRef, useState } from 'react'
 import { KeyIcon, MaskedInput } from './chat-secrets.js'
 import { CheckIcon, PlusIcon, TrashIcon } from './icons.js'
 import { hostText, t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
-import { roleModelReady, selectableModels } from './model-readiness.js'
+import { selectableModels } from './model-readiness.js'
 import { Segmented, SPRING_SHAPE } from './motion.js'
 import { InlineNotice } from './product-settings-components.js'
 import { roleName } from './roles.js'
 import { useSettingsEdit } from './settings-edits.js'
-import { SettingsSectionContext } from './settings-sections.js'
 
 const PROTOCOL_NAMES = {
   'openai-completions': 'OpenAI Chat Completions',
@@ -23,6 +22,7 @@ const ENDPOINT_HINTS = {
   'google-generative-ai': 'https://generativelanguage.googleapis.com/v1beta',
 }
 const SHOWN_MODELS = 8
+const ACCOUNT = 'deepseek-account'
 const PROVIDER_ERRORS = {
   PROVIDER_PROTOCOL_MISMATCH: 'The endpoint did not accept this protocol. Check the base URL and protocol.',
   MODEL_NOT_FOUND: 'The provider could not find this model. Check the model ID or refresh the model list.',
@@ -88,14 +88,15 @@ const affectedRoles = (provider, draft, roles) => {
 
 function keyState(key) {
   if (!key || key.optional) return null
-  if (!key.configured) return ['missing', t('Needs an API key')]
+  if (!key.configured) return ['unset', t('Not configured')]
   return key.writable ? ['set', t('Key set')] : ['outside', t('Key set outside this product')]
 }
 
+const roleNames = roles => roles.map(role => roleName(role.id)).join(' · ')
+
 function UsedBy({ roles }) {
   if (roles.length === 0) return null
-  return h('span', { className: 'bt-provider-roles', role: 'img', 'aria-label': roles.map(role => roleName(role.id)).join(', ') },
-    roles.map(role => h('span', { key: role.id, className: 'bt-provider-role' }, roleName(role.id))))
+  return h('span', { className: 'bt-provider-role' }, roleNames(roles))
 }
 
 export function ProviderSettingsPage(props) {
@@ -103,20 +104,25 @@ export function ProviderSettingsPage(props) {
   return h(ProviderEditor, { ...props, key: props.instanceId })
 }
 
-function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged }) {
-  const settings = useContext(SettingsSectionContext)
+function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged, initialProvider, onChooseMain, mainRef,
+  catalogGeneration, signIn }) {
   const [view, setView] = useState(null)
-  const [open, setOpen] = useState(null)
+  const [open, setOpen] = useState(initialProvider ?? null)
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [savedPendingRead, setSavedPendingRead] = useState(false)
+  const [readFailed, setReadFailed] = useState(false)
   const [revoked, setRevoked] = useState(false)
   const active = useRef(true)
-  const pending = useRef(false)
+  const writing = useRef(false)
+  const refreshAfterWrite = useRef(false)
+  const readSequence = useRef(0)
   const request = async (endpoint, body = {}) => {
+    const sequence = readSequence.current
     try { return await call(endpoint, { instanceId, ...body }) }
     catch (failure) {
+      if (endpoint === 'providers' && sequence !== readSequence.current) throw failure
       if (['CLIENT_UNAUTHORIZED', 'INSTANCE_NOT_AUTHORIZED', 'SOURCE_NOT_AUTHORIZED', 'CLIENT_REVOKED'].includes(failure?.code)) {
         active.current = false
         setRevoked(true)
@@ -145,78 +151,105 @@ function ProviderEditor({ instanceId, call, roles = [], roleRevision, onChanged 
       return result
     },
   }
-  const read = async (afterSave, next) => {
+  const read = async (afterSave, next, refreshSettings = false) => {
+    const sequence = ++readSequence.current
+    const current = () => active.current && sequence === readSequence.current
     try {
       const latest = next ?? await actions.providers()
-      if (!active.current) return
+      if (!current()) return
       if (!Array.isArray(latest?.providers) || typeof latest.available !== 'boolean') throw new Error()
       setView(latest)
-      if (afterSave && await onChanged?.() === false) throw new Error()
+      if ((afterSave || refreshSettings) && await onChanged?.() === false) throw new Error()
+      if (!current()) return
+      setReadFailed(false)
       setSavedPendingRead(false)
     } catch {
+      if (!current()) return
       if (afterSave) setSavedPendingRead(true)
-      else setError('Could not load this setting.')
+      else setReadFailed(true)
+    } finally {
+      if (current()) setBusy(false)
     }
   }
-  const reload = async () => {
-    if (pending.current || !active.current) return
-    pending.current = true
+  const reload = (refreshSettings = false) => {
+    if (!active.current) return
+    if (writing.current) {
+      readSequence.current++
+      refreshAfterWrite.current = true
+      return
+    }
     setBusy(true)
     setError('')
-    try { await read(savedPendingRead) }
-    finally { pending.current = false; setBusy(false) }
+    return read(savedPendingRead, null, refreshSettings)
   }
   const apply = async (write, keyChange = false) => {
-    if (pending.current || savedPendingRead || !active.current) return false
-    pending.current = true
+    if (writing.current || busy || readFailed || savedPendingRead || !active.current) return false
+    writing.current = true
+    let saved = false
     setBusy(true)
     setError('')
     try {
       const next = await write()
       if (!active.current) return false
+      saved = true
       if (next?.saved && next.refreshRequired) setSavedPendingRead(true)
-      else await read(true, keyChange || view?.recovery ? null : next)
+      else {
+        const refresh = keyChange || view?.recovery || refreshAfterWrite.current
+        refreshAfterWrite.current = false
+        await read(true, refresh ? null : next)
+      }
       return true
     } catch (failure) {
       setError(keyChange ? 'The provider key could not be changed.' : providerMessage(failure))
       return false
-    } finally { pending.current = false; setBusy(false) }
+    } finally {
+      writing.current = false
+      if (active.current && refreshAfterWrite.current) {
+        refreshAfterWrite.current = false
+        void read(saved)
+      } else setBusy(false)
+    }
   }
   useEffect(() => {
     active.current = true
-    void reload()
     return () => { active.current = false }
   }, [])
+  useEffect(() => { void reload() }, [catalogGeneration])
   useEffect(() => {
-    if (!view || open !== null) return
-    const missing = view.providers.find(provider => provider.id === view.recovery?.provider && !view.recovery.restored)
-      ?? view.providers.find(provider => provider.key?.writable && !provider.key.optional && provider.key.configured === false)
-    if (missing) setOpen(missing.id)
-  }, [view])
+    if (initialProvider) setOpen(initialProvider)
+    else if (view?.recovery?.token) setOpen(view.recovery.provider)
+  }, [initialProvider, view?.recovery?.token])
   if (revoked) return h(InlineNotice, { tone: 'danger' }, t('This setting is unavailable here.'))
-  const retry = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: reload }, t('Retry'))
-  if (view === null) return error ? h(InlineNotice, { tone: 'danger', action: retry }, t(error))
-    : h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading settings…'))
-  const canChoose = view.providers.some(provider => selectableModels(provider).length)
-  const needsMain = !roleModelReady(roles.find(role => role.id === 'main')?.model, view.providers)
+  const retry = h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: () => reload(true) }, t('Retry'))
+  const readError = readFailed && h(InlineNotice, { tone: 'danger', action: retry }, t('Could not load this setting.'))
+  if (view === null) return readError || h('p', { className: 'bt-set-hint', role: 'status' }, t('Loading settings…'))
+  const account = view.providers.find(item => item.id === ACCOUNT)
+  const providers = view.providers.filter(item => item.id !== ACCOUNT)
+  if (account && !readFailed) providers.unshift(account)
+  const login = signIn && !readFailed && !account?.signedIn && h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
+    onClick: signIn }, t('Sign in to DeepSeek'))
   const addBtn = adding ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon',
     onClick: () => { setOpen(null); setAdding(true); setError('') } }, h(PlusIcon), t('Add a provider'))
   return h('div', { className: 'bt-ps-content bt-provider-settings' },
+    readError,
     error ? h(InlineNotice, { tone: 'danger' }, t(error)) : null,
     view.recovery?.reason && h(InlineNotice, { tone: 'danger', action: retry }, hostText(view.recovery.reason)),
     view.recovery?.restored && h(InlineNotice, null, t('Gateway restored. Restart the app to enable the official API. Recheck any affected auxiliary models.')),
     savedPendingRead && h(InlineNotice, { tone: 'warn', action: retry }, t('Saved. Refresh to see the latest values.')),
-    !savedPendingRead && !busy && canChoose && needsMain && settings?.sections?.roles && !settings.readOnly && !settings.sections.roles.readOnly
-      ? h(InlineNotice, { action: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => settings.navigate('roles') },
-        t('Choose a model for Main')) }, t('A model is available for Main.')) : null,
     view.available === false
       ? h(InlineNotice, { tone: 'warn' }, t('This DSH cannot set up model providers.'))
-      : h('fieldset', { className: 'bt-provider-controls', disabled: busy || savedPendingRead, 'aria-busy': busy },
-        h(ProviderSection, { title: t('Model providers · {count}', { count: view.providers.length }), action: addBtn },
-          view.providers.length
-            ? view.providers.map(provider => h(ProviderRow, { key: provider.id, provider, actions, roles, roleRevision, apply, revision: view.revision,
+      : h('fieldset', { className: 'bt-provider-controls', disabled: busy || readFailed || savedPendingRead, 'aria-busy': busy },
+        h(ProviderSection, { title: t('Model providers · {count}', { count: providers.length }),
+          action: h('div', { className: 'bt-ps-actions' }, login, addBtn) },
+          providers.length
+            ? providers.map(provider => h(ProviderRow, { key: provider.id, provider, actions, roles, roleRevision, apply, revision: view.revision,
+              mainRef, onChooseMain, refreshCatalog: () => reload(true),
               recovery: view.recovery?.provider === provider.id && view.recovery.token ? view.recovery : null,
-              open: open === provider.id, onToggle: () => { setAdding(false); setError(''); setOpen(open === provider.id ? null : provider.id) } }))
+              open: open === provider.id, onToggle: () => {
+                if (provider.id !== ACCOUNT) setAdding(false)
+                setError('')
+                setOpen(open === provider.id ? null : provider.id)
+              } }))
             : h('p', { className: 'bt-ps-empty' }, t('No providers yet')),
           adding ? h(AddProvider, { key: 'add', view, apply, actions, onDone: provider => {
             setAdding(false)
@@ -254,23 +287,64 @@ function ModelCheck({ provider, revision, actions, users }) {
       result.ok ? t('Model responded.') : result.message) : null)
 }
 
-function ProviderRow({ provider, actions, roles, roleRevision, apply, revision, open, onToggle, recovery }) {
-  const [confirm, setConfirm] = useState(false)
+function AccountModels({ provider, mainRef, onChooseMain, refreshCatalog }) {
+  const models = selectableModels(provider)
+  return h('div', { className: 'bt-secret-edit-block', role: 'group', 'aria-label': t('Choose a model for Main') },
+    h('div', { className: 'bt-provider-models-head' },
+      models.length > 0 && h('span', { className: 'bt-secret-edit-label' }, t('Choose a model for Main')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: refreshCatalog }, t('Refresh models'))),
+    h('div', { className: 'bt-provider-models' }, models.map(model => {
+      const ref = provider.id + '/' + model.id
+      const chosen = ref === mainRef
+      return h('button', { key: ref, type: 'button', className: 'bt-provider-model-choice',
+        title: modelLabel(model), 'aria-pressed': chosen, disabled: !onChooseMain, onClick: () => onChooseMain(ref) },
+      model.name || model.id, chosen && h(CheckIcon))
+    })))
+}
+
+const protocolName = api => PROTOCOL_NAMES[api] ?? api ?? t('Provider default')
+
+function ProviderDetails({ provider, users, roleRevision }) {
+  return h('div', { className: 'bt-set-effective' },
+    h('details', null, h('summary', null, t('Details')),
+      h('div', { className: 'bt-provider-route' },
+        h('div', null, t('Provider ID'), ' · ', h('code', null, provider.id)),
+        provider.id !== ACCOUNT && h('div', null, t('Protocol'), ' · ', protocolName(provider.api)),
+        provider.id !== ACCOUNT && h('div', null, t('Endpoint'), ' · ', provider.endpoint ?? t('Provider default')),
+        users.map(role => h('div', { key: role.id }, roleName(role.id), ' · ', h('code', null, roleRef(role)),
+          role.model.effort ? ` · ${role.model.effort}` : null)),
+        users.length > 0 && roleRevision !== undefined && h('div', { className: 'bt-set-hint' }, t('Configuration'), ' v', roleRevision))))
+}
+
+function ProviderRow(props) {
+  const { provider, roles, roleRevision, open, onToggle, mainRef, onChooseMain, refreshCatalog } = props
+  const account = provider.id === ACCOUNT
+  const users = rolesUsing(provider, roles)
+  const state = keyState(provider.key)
+  const needsOfficialKey = provider.id === 'deepseek-official' && provider.key?.configured === false
+    && provider.errorCode === 'PROVIDER_AUTH_FAILED' && (!provider.error || provider.error === PROVIDER_ERRORS.PROVIDER_AUTH_FAILED)
+  const problem = !needsOfficialKey && (provider.error || provider.errorCode)
+  return h('div', { className: 'bt-provider', 'data-open': open ? '' : undefined },
+    h('button', { type: 'button', className: 'bt-set-row bt-provider-summary', 'aria-expanded': open, onClick: onToggle },
+      h('span', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-provider-title' }, provider.name || (account ? 'DeepSeek Account' : provider.id)),
+        h('span', { className: 'bt-set-hint', 'data-error': problem ? '' : undefined }, providerHint(provider, problem))),
+      h('span', { className: 'bt-set-control' }, h(UsedBy, { roles: users }),
+        state ? h('span', { className: 'bt-provider-state', 'data-state': state[0] }, state[1]) : null)),
+    open && h('div', { className: 'bt-provider-edit' },
+      account ? h(AccountModels, { provider, mainRef, onChooseMain, refreshCatalog })
+        : h(ConnectionEditor, { ...props, key: JSON.stringify([provider.api, provider.endpoint]), users }),
+      h(ProviderDetails, { provider, users, roleRevision })))
+}
+
+function ConnectionEditor({ provider, actions, roles, users, apply, revision, recovery }) {
+  const [removal, setRemoval] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState('')
   const [draft, setDraft] = useState(null)
   const [confirmAffected, setConfirmAffected] = useState(false)
-  useEffect(() => {
-    if (open) return
-    setConfirm(false)
-    setDraft(null)
-    setRefreshError('')
-    setConfirmAffected(false)
-  }, [open])
-  const key = provider.id === 'deepseek-account' ? null : provider.key
-  const state = keyState(key)
+  const key = provider.key
   const shown = provider.models.slice(0, SHOWN_MODELS)
-  const hint = provider.error ? hostText(provider.error) : (provider.models.length === 0 ? t('No models') : t('{count} models', { count: provider.models.length }))
   const canRefresh = provider.refreshable === true
   const refresh = () => {
     if (!canRefresh || refreshing) return
@@ -326,50 +400,46 @@ function ProviderRow({ provider, actions, roles, roleRevision, apply, revision, 
           refreshError ? h('div', { key: 'error', className: 'bt-set-hint', 'data-error': '', role: 'alert' }, refreshError) : null,
         ])
     : null
-  const users = rolesUsing(provider, roles)
-  return h('div', { className: 'bt-provider', 'data-open': open ? '' : undefined },
-    h('button', { type: 'button', className: 'bt-set-row bt-provider-summary', 'aria-expanded': open, onClick: onToggle },
-      h('span', { className: 'bt-set-copy' },
-        h('span', { className: 'bt-provider-title' }, provider.name,
-          provider.name !== provider.id ? h('span', { className: 'bt-provider-id' }, provider.id) : null),
-        h('span', { className: 'bt-set-hint', 'data-error': provider.error ? '' : undefined }, hint)),
-      h('span', { className: 'bt-set-control' }, h(UsedBy, { roles: users }),
-        state ? h('span', { className: 'bt-provider-state', 'data-state': state[0] }, state[1]) : null)),
-    open ? h('div', { className: 'bt-provider-edit' },
-      h('div', { className: 'bt-provider-route' },
-        h('div', null, t('Protocol'), ' · ', PROTOCOL_NAMES[provider.api] ?? provider.api ?? t('Provider default')),
-        h('div', null, t('Endpoint'), ' · ', provider.endpoint ?? t('Provider default')),
-        users.map(role => h('div', { key: role.id }, roleName(role.id), ' · ', h('code', null, roleRef(role)),
-          role.model.effort ? ` · ${role.model.effort}` : null)),
-        users.length ? h('div', { className: 'bt-set-hint' },
-          roleRevision !== undefined ? `${t('Configuration')} v${roleRevision} · ` : null,
-          t('Configuration versions apply at request boundaries. A turn already running keeps the version it started with.')) : null),
-      recovery && h('div', { className: 'bt-secret-edit-block', role: 'status' },
-        h('strong', null, t('Restore previous gateway')),
-        recovery.affected.map(item => h('div', { key: item.name },
-          item.name === 'classification' ? t('Event classification') : item.name === 'summary' ? t('Summary and compression') : roleName(item.name),
-          ' · ', h('code', null, item.model))),
-        h('div', { className: 'bt-set-hint' }, key?.configured
-          ? t('Send a short sample to each affected model. Restore bindings only after all checks pass. Charges may apply.')
-          : t('Enter a separate API key for this gateway before restoring the previous bindings.')),
-        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !key?.configured,
-          onClick: () => void apply(() => actions.recover(recovery.token)) }, t('Verify and restore'))),
-      key?.writable ? h(KeyEditor, { provider, apply, actions }) : null,
-      key && !key.writable ? h('div', { className: 'bt-set-hint' },
-        t('This key comes from outside this product, such as an environment variable, and cannot be changed here.')) : null,
-      modelsBlock,
-      !recovery && provider.checkable && selectableModels(provider).length > 0 && !draft && (key?.optional || key?.configured !== false)
-        ? h(ModelCheck, { key: revision, provider, revision, actions, users }) : null,
-      provider.removable ? h('div', { className: 'bt-provider-actions' },
-        confirm
-          ? [
-            h('span', { key: 'q', className: 'bt-set-hint' }, t('Remove {name}? Roles using its models need another model.', { name: provider.name })),
-            h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setConfirm(false) }, t('Keep')),
-            h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-danger',
-              onClick: () => void apply(() => actions.removeProvider(provider.id)) }, t('Remove')),
-          ]
-          : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', onClick: () => setConfirm(true) },
-            h(TrashIcon), t('Remove provider'))) : null) : null)
+  return h(Fragment, null,
+    recovery && h('div', { className: 'bt-secret-edit-block', role: 'status' },
+      h('strong', null, t('Restore previous gateway')),
+      recovery.affected.map(item => h('div', { key: item.name },
+        item.name === 'classification' ? t('Event classification') : item.name === 'summary' ? t('Summary and compression') : roleName(item.name),
+        ' · ', h('code', null, item.model))),
+      h('div', { className: 'bt-set-hint' }, key?.configured
+        ? t('Send a short sample to each affected model. Restore bindings only after all checks pass. Charges may apply.')
+        : t('Enter a separate API key for this gateway before restoring the previous bindings.')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !key?.configured,
+        onClick: () => void apply(() => actions.recover(recovery.token)) }, t('Verify and restore'))),
+    key?.writable ? h(KeyEditor, { provider, users, apply, actions, removal, setRemoval }) : null,
+    key && !key.writable ? h('div', { className: 'bt-set-hint' },
+      t('This key comes from outside this product, such as an environment variable, and cannot be changed here.')) : null,
+    modelsBlock,
+    !recovery && provider.checkable && selectableModels(provider).length > 0 && !draft && (key?.optional || key?.configured !== false)
+      ? h(ModelCheck, { key: revision, provider, revision, actions, users }) : null,
+    provider.removable ? h('div', { className: 'bt-provider-actions' },
+      removal === 'provider'
+        ? [
+          h('span', { key: 'q', className: 'bt-set-hint' }, t('Remove {name}? Roles using its models need another model.', { name: provider.name })),
+          h(RoleImpact, { key: 'impact', users }),
+          h('button', { key: 'no', type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setRemoval(null) }, t('Keep')),
+          h('button', { key: 'yes', type: 'button', className: 'bt-soft bt-soft-sm bt-danger',
+            onClick: () => void apply(() => actions.removeProvider(provider.id)) }, t('Remove')),
+        ]
+        : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger', onClick: () => setRemoval('provider') },
+          h(TrashIcon), t('Remove provider'))) : null)
+}
+
+function providerHint(provider, problem) {
+  if (provider.id === ACCOUNT) {
+    if (provider.errorCode === 'PROVIDER_AUTH_FAILED') return t('DeepSeek sign-in expired.')
+    if (provider.errorCode) return t('Could not check which models are available.')
+    const count = selectableModels(provider).length
+    return count ? t('{count} models', { count }) : t('No account models are available.')
+  }
+  if (problem) return provider.error ? hostText(provider.error) : providerMessage({ code: provider.errorCode }, PROVIDER_ERRORS.PROVIDER_REQUEST_FAILED)
+  const count = (provider.checkableModels ?? provider.models).length
+  return count === 0 ? t('No models') : t('{count} models', { count })
 }
 
 function ModelDraft({ provider, draft, roles, onToggle, onSave, onCancel, confirmAffected }) {
@@ -399,28 +469,43 @@ function ModelDraft({ provider, draft, roles, onToggle, onSave, onCancel, confir
         confirmAffected && affected.length > 0 ? t('Save anyway') : t('Save'))))
 }
 
-export function KeyEditor({ provider, apply, actions }) {
+function KeyDestination({ id, provider }) {
+  const route = provider.api ? protocolName(provider.api) : provider.endpoint ? t('Protocol') + ' · ' + t('Provider default') : null
+  return h('div', { id, className: 'bt-provider-destination' },
+    [provider.name || provider.id, route, provider.endpoint ?? t('Provider default')].filter(Boolean).join(' · '))
+}
+
+function RoleImpact({ users }) {
+  return users.length > 0 && h('div', { className: 'bt-set-hint' }, t('Affected roles'), ' · ',
+    roleNames(users))
+}
+
+export function KeyEditor({ provider, users, apply, actions, removal, setRemoval }) {
+  const destination = useId()
   const [value, setValue] = useState('')
-  const [saved, setSaved] = useState(false)
   const ready = value.trim() !== ''
-  const changeKey = async next => {
+  const removing = removal === 'key' && provider.key.configured
+  const changeKey = next => {
     if (next !== null && !ready) return
     setValue('')
-    setSaved(false)
-    const ok = await apply(() => actions.setProviderKey(provider.id, next), true)
-    setSaved(ok)
+    setRemoval(null)
+    return apply(() => actions.setProviderKey(provider.id, next), true)
   }
   const save = () => changeKey(value)
-  const label = t('{provider} API key', { provider: provider.name })
-  return h('div', { className: 'bt-secret-edit-block' },
-    h('div', { className: 'bt-secret-edit-label' }, provider.key.configured ? t('Replace the API key') : t('API key')),
+  return h('div', { className: 'bt-secret-edit-block', role: 'group', 'aria-labelledby': destination,
+    'data-key-idle': !ready && !removing && provider.key.configured ? '' : undefined },
     h('div', { className: 'bt-provider-key-row' },
       h('label', { className: 'bt-secret-field' }, h(KeyIcon),
-        h(MaskedInput, { value, onChange: next => { setValue(next); setSaved(false) }, onEnter: save, label })),
+        h(MaskedInput, { value, onChange: next => { setValue(next); setRemoval(null) }, onEnter: save, label: t('API Key') })),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !ready, onClick: save }, t('Save key')),
       provider.key.configured ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger',
-        onClick: () => void changeKey(null) }, t('Remove key')) : null),
-    saved ? h('div', { className: 'bt-set-hint bt-provider-ok', role: 'status' }, h(CheckIcon), t('Saved.')) : null)
+        'aria-expanded': removing, onClick: () => setRemoval(removing ? null : 'key') }, t('Remove key')) : null),
+    h(KeyDestination, { id: destination, provider }),
+    (ready || removing) && h(RoleImpact, { users }),
+    removing && h('div', { className: 'bt-provider-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setRemoval(null) }, t('Keep')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger',
+        onClick: () => void changeKey(null) }, t('Confirm removal'))))
 }
 
 function AddProvider({ view, apply, actions, onDone }) {
@@ -435,25 +520,30 @@ function AddProvider({ view, apply, actions, onDone }) {
 }
 
 function KnownForm({ view, apply, actions, onDone }) {
+  const destination = useId()
   const [provider, setProvider] = useState('')
   const [key, setKey] = useState('')
-  const acceptsKey = view.addable.find(option => option.id === provider)?.acceptsKey !== false
+  const selected = view.addable.find(option => option.id === provider)
+  const acceptsKey = selected?.acceptsKey !== false
+  useEffect(() => { setKey('') }, [provider, selected?.api, selected?.endpoint, acceptsKey])
   const options = [...view.addable].sort((a, b) => a.name.localeCompare(b.name))
   const add = async () => {
-    if (!provider) return false
+    if (!selected) return false
     setKey('')
     const ok = await apply(() => actions.addProvider({ provider, ...(acceptsKey ? { key } : {}) }))
     if (ok) onDone(provider)
     return ok
   }
-  useSettingsEdit({ dirty: Boolean(provider || key), save: provider ? add : undefined })
+  useSettingsEdit({ dirty: Boolean(provider || key), save: selected ? add : undefined })
   return h('div', { className: 'bt-provider-form' },
-    h(MenuSelect, { label: t('Provider'), value: provider, onChange: next => { setKey(''); setProvider(next) },
+    h(MenuSelect, { label: t('Provider'), value: provider, onChange: setProvider,
       options: [{ value: '', label: t('Choose a provider'), disabled: true },
         ...options.map(option => ({ value: option.id, label: option.name, detail: option.id, title: option.name }))] }),
-    acceptsKey ? h('label', { className: 'bt-secret-field' }, h(KeyIcon),
-      h(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t('API key') })) : null,
-    h(FormActions, { onCancel: onDone, onAdd: add, ready: provider !== '' }))
+    acceptsKey && h('div', { className: 'bt-secret-edit-block', role: 'group', 'aria-labelledby': selected && destination },
+      selected && h(KeyDestination, { id: destination, provider: selected }),
+      h('label', { className: 'bt-secret-field' }, h(KeyIcon),
+        h(MaskedInput, { value: key, onChange: setKey, onEnter: add, label: t('API Key'), disabled: !selected }))),
+    h(FormActions, { onCancel: onDone, onAdd: add, ready: Boolean(selected) }))
 }
 
 export function CustomForm({ view, apply, actions, onDone }) {
@@ -481,7 +571,7 @@ export function CustomForm({ view, apply, actions, onDone }) {
   const missing = []
   if (!draft.provider.trim()) missing.push(t('Provider ID'))
   if (!draft.baseURL.trim()) missing.push(t('Endpoint'))
-  if (needsKey) missing.push(t('API key'))
+  if (needsKey) missing.push(t('API Key'))
   if (models.length === 0) missing.push(t('At least one model'))
   const ready = missing.length === 0
   const fetchModels = async () => {
@@ -523,7 +613,7 @@ export function CustomForm({ view, apply, actions, onDone }) {
       h(MenuSelect, { label: t('Protocol'), value: draft.api, onChange: next => set('api', next),
         options: protocols.map(api => ({ value: api, label: PROTOCOL_NAMES[api] ?? api })) })),
     h('label', { className: 'bt-secret-field' }, h(KeyIcon),
-      h(MaskedInput, { value: draft.key, onChange: value => set('key', value), onEnter: add, label: t('API key') })),
+      h(MaskedInput, { value: draft.key, onChange: value => set('key', value), onEnter: add, label: t('API Key') })),
     h('div', { className: 'bt-secret-edit-block' },
       h('div', { className: 'bt-provider-models-head' },
         h('span', { className: 'bt-secret-edit-label' }, t('Models')),
@@ -550,30 +640,28 @@ function FormActions({ onCancel, onAdd, ready }) {
 export const PROVIDER_SETTINGS_CSS = `
 .bt-provider-settings{gap:20px}
 .bt-provider-controls{min-width:0;margin:0;padding:0;border:0}
-.bt-provider-settings :is(button,input,select):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
-.bt-provider-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 4px}
+.bt-provider-settings :is(button,input,select,summary):focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
+.bt-provider-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 4px}
 .bt-provider-section-head>h3{margin:0;font-size:13px;line-height:18px;font-weight:600}
 .bt-provider{border-top:.5px solid var(--bt-line)}
 .bt-provider:first-of-type{border-top:0}
 .bt-provider-summary{width:100%}
 .bt-provider-title{display:flex;align-items:center;gap:8px;min-width:0;font-weight:500}
-.bt-provider-id{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--bt-ink-3);overflow:hidden;text-overflow:ellipsis}
 .bt-provider .bt-set-hint[data-error]{color:var(--bt-danger)}
 .bt-provider-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
 .bt-provider-state::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--bt-ink-3)}
 .bt-provider-state[data-state=set]::before{background:var(--bt-green)}
-.bt-provider-state[data-state=missing]{color:var(--bt-danger)}
-.bt-provider-state[data-state=missing]::before{background:var(--bt-danger)}
 .bt-provider-edit{padding:0 16px 14px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
-.bt-provider-route{display:grid;gap:4px;overflow-wrap:anywhere;color:var(--bt-ink);font-size:13px;line-height:18px}
+.bt-provider-route,.bt-provider-destination{overflow-wrap:anywhere;color:var(--bt-ink);font-size:var(--bt-ps-caption);line-height:16px}
+.bt-provider-route{display:grid;gap:4px}
+.bt-provider-settings .bt-secret-edit-block{display:flex;flex-direction:column;gap:6px;min-width:0}
+.bt-provider-settings [data-key-idle]:not(:focus-within) .bt-provider-destination{display:none}
 .bt-provider-check{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-provider-check .bt-choice{min-width:0;max-width:100%;flex:1 1 180px}
-.bt-provider-roles{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
 .bt-provider-role{padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:18px}
 .bt-provider-key-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-provider-key-row .bt-secret-field{flex:1 1 260px;min-width:0;display:flex;align-items:center;gap:8px;min-height:32px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:var(--bt-radius-input);background:var(--bt-card)}
 .bt-provider-key-row .bt-secret-input{border:0;padding:0;background:none}
-.bt-provider-ok{display:flex;align-items:center;gap:6px;color:var(--bt-green)}
 .bt-provider-models{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .bt-provider-models .bt-tag{max-width:220px}
 .bt-provider-models-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -590,7 +678,7 @@ export const PROVIDER_SETTINGS_CSS = `
 .bt-provider-draft{display:flex;flex-direction:column;gap:8px}
 .bt-provider-draft-group{display:flex;flex-direction:column;gap:6px}
 .bt-provider-found{display:flex;flex-wrap:wrap;gap:6px;max-height:180px;overflow-y:auto;scrollbar-width:thin;padding:3px;margin:-3px}
-.bt-provider-model-choice{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:2px 8px;border:.5px solid var(--bt-line-2);border-radius:var(--bt-radius-pill);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;cursor:pointer}
+.bt-provider-model-choice{display:inline-flex;align-items:center;gap:6px;min-height:28px;max-width:100%;white-space:normal;overflow-wrap:anywhere;padding:2px 8px;border:.5px solid var(--bt-line-2);border-radius:var(--bt-radius-pill);background:var(--bt-card);color:var(--bt-ink-2);font:inherit;cursor:pointer}
 .bt-provider-model-choice[aria-pressed=true]{border-color:var(--bt-accent);color:var(--bt-ink);background:color-mix(in srgb,var(--bt-accent) 8%,var(--bt-card))}
 .bt-provider-model-choice code{font:11px/16px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .bt-provider-model-choice svg{width:13px;height:13px;color:var(--bt-accent)}

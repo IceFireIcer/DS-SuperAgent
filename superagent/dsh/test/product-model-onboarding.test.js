@@ -102,6 +102,7 @@ test('Models reloads a saved key without repeating the write after a failed refr
   await showMethods(product)
   await click(findButton('Open Models settings'))
   const dialog = document.querySelector('.bt-superagent-settings')
+  await click(dialog.querySelector('.bt-provider-summary'))
   await fill(dialog.querySelector('input[type=password]'), 'fixture-provider-value')
   responses['provider-key'] = () => {
     snapshot.providers[0].key = { ...official.key, configured: true }
@@ -144,7 +145,7 @@ test('only Main model readiness drives onboarding, independently of the provider
   assert.equal(mainModelSetup({ roles: { main: { model: { provider: 'local', model: 'chat' } } }, providers: [local] }), null)
 })
 
-test('the model bubble shows a setup action or emphasizes selection from an available catalog', () => {
+test('the guide has one primary action for setup or selection', () => {
   const open = () => {}
   const labels = extra => {
     const dom = new JSDOM(renderToStaticMarkup(h(SuperagentModelChoice, {
@@ -157,7 +158,7 @@ test('the model bubble shows a setup action or emphasizes selection from an avai
   assert.deepEqual(labels(), ['Set up a model'])
   assert.deepEqual(labels({ setup: { keyProvider: official.id, canChooseModel: false }, signIn: open, openCustomModels: open }),
     ['Set up a model'])
-  assert.deepEqual(labels({ setup: { keyProvider: null, canChooseModel: true } }), ['Choose a model', 'Set up another model'])
+  assert.deepEqual(labels({ setup: { keyProvider: null, canChooseModel: true } }), ['Choose a model'])
 })
 
 test('Escape cancels API key entry, returns to its trigger and preserves the Main draft', async context => {
@@ -257,6 +258,33 @@ test('an unavailable model check can be retried without losing the Main draft', 
   assert.equal(draft.value, 'Continue after retrying')
 })
 
+test('a failed reply in product history owns its model error and recovery action', async context => {
+  const detail = 'The model request timed out.'
+  const { document } = await mountProduct(context, { responses: { history: () => ({ mainSessionId: 'main-fixture',
+    messages: [{ id: 'failed-turn', role: 'user', status: 'failed', text: 'Keep this message', errorMessage: detail }],
+    works: [], health: { state: 'degraded', errorCode: 'TURN_TIMEOUT', errorMessage: detail } }) } })
+  assert.equal(document.body.textContent.split(detail).length, 2)
+  assert.match(document.querySelector('[data-main-message-id="failed-turn"]').textContent, /TURN_TIMEOUT/u)
+  assert.equal(document.querySelector('.bt-main-health-warning'), null)
+})
+
+test('an expired account can retry a failed catalog read in place', async context => {
+  let offline = false
+  const { document, emit, findButton, click, requests } = await mountProduct(context, {
+    settings(snapshot) {
+      if (offline) throw new Error('Catalog offline')
+      return { ...snapshot, providers: [{ id: 'deepseek-account', signedIn: false, errorCode: 'PROVIDER_AUTH_FAILED', models: [] }] }
+    },
+  })
+  offline = true
+  await emit('account-ui/change', {}, true)
+  assert.match(document.querySelector('.bt-superagent-model-dock').textContent, /Could not check/u)
+  offline = false
+  await click(findButton('Retry'))
+  assert.ok(findButton('Set up a model'))
+  assert.ok(!requests.some(request => request.endpoint === 'settings-save'))
+})
+
 test('a degraded Main shows the reported model failure instead of only a generic notice', async context => {
   const { act, document } = await mountProduct(context, {
     native: true,
@@ -270,6 +298,69 @@ test('a degraded Main shows the reported model failure instead of only a generic
   const alert = document.querySelector('.bt-native-main-input [role="alert"]')
   assert.match(alert?.textContent ?? '', /The main turn exceeded its 55000 ms budget/u)
   assert.match(alert?.textContent ?? '', /TURN_TIMEOUT/u)
+})
+
+test('an expired account offers recovery once while retaining the active message', async context => {
+  const account = { id: 'deepseek-account', signedIn: false, errorCode: 'PROVIDER_AUTH_FAILED', models: [] }
+  const { document, fill, findButton, click, act, slots, requests } = await mountProduct(context, {
+    settings: snapshot => ({ ...snapshot, providers: [account, ...snapshot.providers] }),
+    responses: { history: () => ({ mainSessionId: 'main-fixture', messages: [], works: [],
+      health: { state: 'degraded', errorCode: 'ACCOUNT_TOKEN_INVALID' } }) },
+  })
+  await act(async () => slots.register({ name: 'settings.models.sign-in' }, ({ complete }) =>
+    h('button', { onClick: complete }, 'Cancel sign-in')))
+  const composer = document.querySelector('#main-message')
+  await fill(composer, 'Continue once signed in')
+  assert.equal(document.querySelector('.bt-main-health-warning'), null)
+  assert.match(document.querySelector('.bt-superagent-model-dock').textContent, /sign-in expired/u)
+  await click(findButton('Set up a model'))
+  const button = findButton('Sign in to DeepSeek')
+  await click(button)
+  await click(findButton('Cancel sign-in'))
+  assert.equal(composer.value, 'Continue once signed in')
+  assert.equal(document.activeElement, button)
+  assert.ok(!requests.some(request => ['send', 'settings-save'].includes(request.endpoint)))
+})
+
+test('completing public sign-in inside Settings refreshes the current page without changing the Main model', async context => {
+  const { act, click, document, findButton, slots, requests, snapshot } = await mountProduct(context)
+  await act(async () => slots.register({ name: 'settings.models.sign-in' }, ({ complete }) =>
+    h('button', { onClick: () => {
+      snapshot.providers.push({ id: 'deepseek-account', name: 'DeepSeek Account', models: [{ model: 'chat' }, { model: 'fast' }] })
+      complete()
+    } }, 'Complete sign-in')))
+  await click(findButton('Settings'))
+  const dialog = document.querySelector('.bt-superagent-settings')
+  await click(findButton('Sign in to DeepSeek', dialog))
+  await click(findButton('Complete sign-in'))
+  assert.match(dialog.textContent, /Signed in to DeepSeek/u)
+  assert.equal(requests.filter(item => item.endpoint === 'settings-save').length, 0)
+  await click([...dialog.querySelectorAll('.bt-settings-item')].find(button => button.querySelector('.bt-settings-label')?.textContent === 'Roles'))
+  await click(findButton('Roles', dialog.querySelector('.bt-settings-anchors')))
+  const menu = await openMenu(dialog.querySelector('[aria-label^="Main model"]'))
+  assert.equal(menu.querySelectorAll('[role=group][aria-label="DeepSeek Account"] [role=menuitemradio]').length, 2)
+})
+
+test('an account lifecycle change refreshes an open role draft and removes revoked choices', async context => {
+  const product = await mountProduct(context)
+  const { click, document, emit, fill, findButton, key, requests, snapshot } = product
+  await click(findButton('Settings'))
+  await click(document.querySelector('[data-group=roles]'))
+  const page = document.querySelector('[data-part=roles]')
+  const instructions = page.querySelector('[data-role=router] textarea')
+  await fill(instructions, 'Preserve this Router instruction')
+  const change = status => emit('account-ui/change', { view: { status } }, true)
+  snapshot.providers.push({ id: 'deepseek-account', name: 'Account', models: [{ model: 'flash' }] })
+  await change('credential-stored')
+  const picker = page.querySelector('[aria-label^="Main model:"]')
+  const menu = await openMenu(picker, click)
+  assert.ok(menu.querySelector('[data-value="deepseek-account/flash"]'))
+  await key(document.activeElement, 'Escape')
+  snapshot.providers.pop()
+  await change('signed-out')
+  assert.equal(picker.disabled, true)
+  assert.equal(instructions.value, 'Preserve this Router instruction')
+  assert.ok(!requests.some(request => request.endpoint === 'settings-save'))
 })
 
 test('the public sign-in slot can hand off to the product API key settings', async context => {
@@ -321,22 +412,16 @@ test('first model selection skips unavailable choices and returns the original d
     } },
   })
   await fill(document.querySelector('#main-message'), 'Resume after model selection')
-  await click(findButton('Choose a model'))
-  const trigger = document.querySelector('button[aria-label^="Main model:"]')
-  assert.ok(document.activeElement === trigger)
+  const trigger = findButton('Choose a model')
   await key(trigger, 'ArrowDown')
   const menu = await openMenu(trigger, click)
-  assert.deepEqual([...menu.querySelectorAll('[role=group]')].map(group => group.getAttribute('aria-label')), ['DeepSeek', 'Empty', 'Custom'])
-  assert.ok(menu.querySelector('[data-value="old/missing"]:disabled'))
-  assert.ok(menu.querySelector('[aria-label="Empty"] button:disabled'))
+  assert.deepEqual([...menu.querySelectorAll('[role=group]')].map(group => group.getAttribute('aria-label')), ['DeepSeek', 'Custom'])
+  assert.ok(!menu.querySelector('[data-value="old/missing"]'))
   assert.equal(document.activeElement.dataset.value, 'deepseek-official/chat')
   await key(document.activeElement, 'ArrowDown')
   assert.equal(document.activeElement.dataset.value, ref)
   assert.ok(document.activeElement.title.includes(name))
   await key(document.activeElement, 'Enter')
-  assert.ok(document.activeElement === trigger)
-  assert.equal(trigger.dataset.value, ref)
-  await click(findButton('Save configuration'))
   await act(async () => delay(30))
   assert.equal(requests.filter(request => request.endpoint === 'settings-save').length, 1)
   assert.deepEqual(saved.roles.main.model, { provider: 'custom', model: 'family/chat' })
@@ -344,6 +429,38 @@ test('first model selection skips unavailable choices and returns the original d
   const composer = document.querySelector('#main-message')
   assert.ok(document.activeElement === composer)
   assert.equal(composer.value, 'Resume after model selection')
+})
+
+test('one account choice with duplicate model IDs writes once even when readback fails', async context => {
+  let failRead = false
+  const account = { id: 'deepseek-account', name: 'Account', models: [{ model: 'chat' }, { model: 'fast' }] }
+  const product = await mountProduct(context, { settings: snapshot => {
+    if (failRead) throw new Error('Temporary catalog outage')
+    return { ...snapshot, providers: [...snapshot.providers, account, { id: 'local', name: 'Local', models: [{ model: 'chat' }] }] }
+  } })
+  const { click, document, fill, findButton, requests, responses, snapshot } = product
+  const composer = document.querySelector('#main-message')
+  await fill(composer, 'My first draft')
+  responses['settings-save'] = ({ roles, expectedRevision }) => {
+    assert.equal(expectedRevision, snapshot.revision)
+    snapshot.roles = roles
+    snapshot.revision++
+    failRead = true
+    return snapshot
+  }
+  const menu = await openMenu(findButton('Choose a model'), click)
+  assert.deepEqual([...menu.querySelectorAll('[role=menuitemradio]')].map(item => item.dataset.value),
+    ['deepseek-account/chat', 'deepseek-account/fast', 'local/chat'])
+  await click(menu.querySelector('[data-value="deepseek-account/chat"]'))
+  assert.ok(findButton('Retry'))
+  assert.ok(!findButton('Choose a model'))
+  failRead = false
+  await click(findButton('Retry'))
+  assert.equal(requests.filter(item => item.endpoint === 'settings-save').length, 1)
+  assert.equal(snapshot.roles.main.model.provider, account.id)
+  assert.equal(document.activeElement, composer)
+  assert.equal(composer.value, 'My first draft')
+  assert.equal(requests.filter(item => item.endpoint === 'send').length, 0)
 })
 
 test('custom model setup prefers the available native editor and rechecks Main on return', async context => {
@@ -354,6 +471,7 @@ test('custom model setup prefers the available native editor and rechecks Main o
   await showMethods(product)
   await click(findButton('Open Models settings'))
   const productDialog = document.querySelector('.bt-superagent-settings')
+  await click(productDialog.querySelector('.bt-provider-summary'))
   assert.ok(findButton('Save key', productDialog), 'the fallback offers the product provider settings')
   await key(productDialog, 'Escape')
   await act(async () => delay(30))
