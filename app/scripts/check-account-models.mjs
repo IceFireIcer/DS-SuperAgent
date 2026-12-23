@@ -20,8 +20,10 @@ import { mainModelTrigger, openChoiceMenu, openSettingsPart } from './packed-set
 import { previewAcceptanceReply } from '../../superagent/dsh/dev/preview-acceptance-model.mjs'
 import { sendMockReply } from '../../superagent/dsh/dev/mock-llm.mjs'
 import { checkSetupLayout, checkUxLayout, selectChoice } from './check-ux28-layout.mjs'
+import { checkRoleSettings } from './check-role-settings.mjs'
 
 const desktop = process.argv.includes('--desktop')
+const roleCheck = process.argv.includes('--roles')
 const surface = desktop ? 'desktop' : 'web'
 const root = await mkdtemp(join(tmpdir(), 'superagent-account-check-'))
 const data = join(root, 'data')
@@ -57,12 +59,13 @@ const capture = async (name, page) => {
   if (!evidence) return
   const include = desktop ? /^(setup|choice|draft|delegation|account|destination|1440-en-deepseek-light-(roles|providers)|1000-zh-deepseek-dark-menu|ux26-.*)$/u
     : /^(reply|1000-en-paper-light-roles|1120-zh-mono-light-providers|1440-zh-moonlight-light-roles|appearance|routes)$/u
-  if (!include.test(name)) return
+  if (roleCheck ? !name.startsWith('roles-') : !include.test(name)) return
   if (!name.startsWith('ux26-')) await sleep(350)
   inspect(await page.locator('body').innerText())
   inspect(await page.locator('input:visible, textarea:visible').evaluateAll(fields => fields.map(field => field.value).join('\n')))
   assert.ok(!leaked, 'Credential found before screenshot')
-  await page.screenshot({ path: join(evidence, 'ux28-' + surface + '-' + name + '.png'), caret: 'hide',
+  const prefix = roleCheck ? 'ux414-' : 'ux28-'
+  await page.screenshot({ path: join(evidence, prefix + surface + '-' + name + '.png'), caret: 'hide',
     scale: 'css', mask: [page.locator('.bt-sidebar-directory .bt-model-provider')], maskColor: '#9298A4' })
 }
 
@@ -377,6 +380,7 @@ async function exercise(page) {
     assert.equal(role.model.model, models[0])
   }
   assert.equal(saved.revision, initial.revision + 1)
+  if (roleCheck) return checkRoleSettings({ page, instanceId, saved, capture, product, log, desktop })
   await capture('draft', page)
   await composer.press('Enter')
   const history = () => product(page, 'history', { instanceId, limit: 50 })
@@ -446,8 +450,10 @@ try {
   ]))
   const previous = await exercise(await start())
   await stop()
-  Object.assign(process.env, { DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: origin + '/official', DEEPSEEK_API_KEY: officialFixture })
-  await checkRestart(await start(), previous)
+  if (!roleCheck) {
+    Object.assign(process.env, { DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: origin + '/official', DEEPSEEK_API_KEY: officialFixture })
+    await checkRestart(await start(), previous)
+  }
 } catch (error) {
   log('Probe failed', error.name, error.stack?.match(/check-\S+?mjs:\d+/u)?.[0])
   log('Requests', calls.slice(-12).map(call => [call.role, call.provider, call.model, call.action].join('/')))
@@ -456,6 +462,6 @@ try {
   await stop().catch(error => { log('Close failed', error.name); process.exitCode = 1 })
   server.close()
   await rm(root, { recursive: true, force: true, maxRetries: 5 }).catch(() => { process.exitCode = 1 })
-  if (!process.exitCode) log('Verified account setup, restart and isolated model requests', surface)
+  if (!process.exitCode) log(roleCheck ? 'Verified role settings' : 'Verified account setup, restart and isolated model requests', surface)
   process.exit(process.exitCode ?? 0)
 }
