@@ -42,5 +42,9 @@ jobs:
         if: always()
         with:
           name: roles-${{ matrix.surface }}
-          path: docs/superagent/ui-v2-evidence/ux414-*.png
+          path: docs/superagent/ui-v2-evidence/ux414-*-roles-after-*.png
           if-no-files-found: error
+      - name: Check role persistence and turn snapshots
+        if: always() && matrix.surface == 'web'
+        working-directory: superagent
+        run: node --test test/role-settings.test.mjs test/config.test.mjs test/instruction-history.test.mjs

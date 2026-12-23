@@ -94,7 +94,7 @@ async function checkProviders(settings) {
   assert.equal(await account.getAttribute('aria-expanded'), 'false')
 }
 
-async function checkCards(triggers, width) {
+export async function checkCards(triggers, width) {
   await triggers.nth(2).waitFor()
   const layout = await triggers.evaluateAll(nodes => nodes.map(node => {
     const card = node.closest('[role=group][data-role]')
@@ -120,7 +120,7 @@ async function checkCards(triggers, width) {
   return across ? 'columns' : 'stacked'
 }
 
-async function checkModelMenu(page, trigger, captureMenu) {
+export async function checkModelMenu(page, trigger, captureMenu) {
   await trigger.scrollIntoViewIfNeeded()
   const menu = await openChoiceMenu(trigger)
   const selected = menu.locator('[role=menuitemradio][aria-checked=true]')
