@@ -24595,15 +24595,17 @@ var ROLE_SETTINGS_CSS = `
 .bt-role-route .bt-ps-chip{justify-content:center;text-align:center}
 /* Share row heights across the three cards when a provider name or route wraps. */
 @container role-editors (width >= 744px){
+  .bt-role-grid{row-gap:0;grid-template-rows:repeat(7,auto) 1fr}
   .bt-role-editor,.bt-role-editor>.bt-ps-section,.bt-role-editor .bt-ps-card{
     display:grid;grid-template-rows:subgrid;grid-template-columns:minmax(0,1fr);row-gap:0;align-self:stretch
   }
-  .bt-role-editor,.bt-role-editor>.bt-ps-section{grid-row:span 7}
+  .bt-role-editor,.bt-role-editor>.bt-ps-section{grid-row:span 8}
   .bt-role-editor>.bt-ps-section>h3{padding-bottom:8px}
   .bt-role-editor .bt-ps-card{grid-row:span 6}
+  .bt-role-editor .bt-ps-card:has(.bt-role-expand[open]){grid-row:span 7}
   .bt-role-editor .bt-role-route~.bt-set-row{grid-row:4}
   .bt-role-editor .bt-role-route~.bt-set-row+.bt-main-error{grid-row:5}
-  .bt-role-editor .bt-role-expand{grid-row:6}
+  .bt-role-editor .bt-role-expand{grid-row:6/-1}
 }
 .bt-role-editor .bt-role-expand{border-top:1px solid var(--bt-line);font-size:var(--bt-font-body)}
 .bt-role-editor .bt-ps-card>.bt-role-expand{padding:0 16px}
