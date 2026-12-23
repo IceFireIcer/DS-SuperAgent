@@ -128,6 +128,15 @@ async function matrix({ page, capture, log, efforts }) {
     assert.equal(await page.locator('.bt-settings-nav button[data-group]').count(), 11)
     for (const { id } of SETTINGS_SECTIONS) {
       try {
+        if (id === 'built-in-plugins') {
+          await page.locator('.bt-anchor[data-target=built-in-plugins]').press('Enter')
+          await page.locator('.bt-superagent-settings').waitFor({ state: 'hidden' })
+          await page.getByText(/^(Experimental plugins|实验性插件)$/u).first().waitFor()
+          await surfaces(page, color, log)
+          await page.locator('.bt-sidebar-roles [data-role-card=main]').click()
+          await open(page, 'capabilities')
+          continue
+        }
         await open(page, id)
         if (await surfaces(page, color, log)) {
           scrolled++
