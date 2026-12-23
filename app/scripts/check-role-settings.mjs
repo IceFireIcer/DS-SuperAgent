@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { release } from 'node:os'
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS } from '../../superagent/dsh/src/client/settings-navigation.js'
 import { roleSettingsZh } from '../../superagent/dsh/src/client/role-settings-locales.js'
@@ -141,10 +142,218 @@ async function matrix({ page, capture, log, efforts }) {
   assert.ok(scrolled > 0)
 }
 
-export async function checkRoleSettings({ page, instanceId, saved, capture, product, log, desktop }) {
-  const { provider, model } = saved.roles.main.model
-  const { efforts } = await product(page, 'settings-efforts', { instanceId, provider, model })
+async function draftChecks(page, capture, log) {
+  const settings = page.locator('.bt-superagent-settings')
+  const main = await openRoleInstructions(settings, 'main')
+  await main.fill('Discard this draft.')
+  await settings.locator('button[data-group=tools]').press('Enter')
+  const confirm = settings.getByRole('alertdialog')
+  await confirm.getByRole('button', { name: 'Keep editing' }).press('Enter')
+  assert.equal(await main.inputValue(), 'Discard this draft.')
+  await settings.locator('.bt-settings-save').getByRole('button', { name: 'Cancel' }).press('Enter')
+  await confirm.getByRole('button', { name: 'Discard changes' }).press('Enter')
+  await settings.waitFor({ state: 'hidden' })
+  await open(page, 'roles', '.bt-role-editor')
+  assert.notEqual(await card(page, 'main').locator('textarea').inputValue(), 'Discard this draft.')
+  log('Draft cancellation and leave protection verified')
+  await selectChoice(model(page, 'worker'), 'fixture-local/deepseek-flash')
+  const chip = card(page, 'worker').locator('.bt-role-route .bt-ps-chip')
+  await chip.waitFor()
+  const chipMetrics = await chip.evaluate(node => {
+    const rect = node.getBoundingClientRect()
+    const style = getComputedStyle(node)
+    return [node.textContent, rect.height, parseFloat(style.lineHeight), style.textAlign, style.alignItems,
+      node.scrollWidth <= node.clientWidth + 1 && rect.right <= node.parentElement.getBoundingClientRect().right]
+  })
+  log('Provider label', chipMetrics)
+  assert.equal(chipMetrics[0], providerName)
+  assert.ok(chipMetrics[1] >= 2 * chipMetrics[2])
+  assert.deepEqual(chipMetrics.slice(3), ['center', 'center', true])
+  await capture('roles-after-provider', page)
+  await selectChoice(model(page, 'worker'), 'main')
+  await selectChoice(model(page, 'router'), 'main')
+  await selectChoice(model(page, 'main'), pro)
+  await card(page, 'router').locator('.bt-role-route').filter({ hasText: 'DeepSeek V4 Pro' }).waitFor()
+  await selectChoice(model(page, 'worker'), flash)
+  await selectChoice(effort(page, 'main'), 'low')
+  await selectChoice(effort(page, 'router'), 'high')
+  await selectChoice(effort(page, 'worker'), 'max')
+  await layout(page, 1440, log)
+  await capture('roles-after-linked', page)
+  await openRoleInstructions(settings, 'main')
+  await main.fill('Check the revised goal')
+  const router = await openRoleInstructions(settings, 'router')
+  await router.fill('Plan ')
+  await card(page, 'router').locator('summary').press('Enter')
+  await settings.locator('.bt-settings-save .bt-send').press('Enter')
+  await router.waitFor()
+  assert.ok(await focus(router))
+  assert.equal(await router.getAttribute('aria-invalid'), 'true')
+  await router.press('End')
+  await card(page, 'router').getByRole('button', { name: 'Insert {{goal}} (required)' }).press('Enter')
+  assert.equal(await router.inputValue(), 'Plan {{goal}}')
+  const worker = await openRoleInstructions(settings, 'worker')
+  await worker.fill('检查旧目标。')
+  await worker.evaluate(node => node.setSelectionRange(2, 5))
+  const insert = variable => card(page, 'worker').getByRole('button', { name: 'Insert {{' + variable + '}}' })
+  await insert('goal').click()
+  assert.ok(await focus(worker))
+  assert.equal(await worker.inputValue(), '检查{{goal}}。')
+  await insert('constraints').press('Space')
+  await insert('evidence').press('Enter')
+  assert.ok(await focus(worker))
+  assert.equal(await worker.inputValue(), workerText)
+  assert.deepEqual(await worker.evaluate(node => [node.selectionStart, node.selectionEnd]), [workerText.length - 1, workerText.length - 1])
+  await card(page, 'worker').getByRole('button', { name: 'Preview' }).press('Enter')
+  await card(page, 'worker').locator('pre').filter({ hasText: 'current Ticket constraints' }).waitFor()
+  await card(page, 'worker').getByRole('button', { name: 'Preview' }).press('Enter')
+  await capture('roles-after-variables', page)
+  log('Linked routes, keyboard and pointer insertion, focus and preview verified')
+}
+
+const providerName = 'Long provider name for the same model in two independent catalogs'
+const flash = 'deepseek-account/deepseek-flash'
+const pro = 'deepseek-account/deepseek-v4-pro'
+const workerText = '检查{{goal}}{{constraints}}{{evidence}}。'
+
+async function saveAndRetry(page, log) {
+  const settings = page.locator('.bt-superagent-settings')
+  const save = settings.locator('.bt-settings-save .bt-send')
+  let writes = 0
+  let reads = 0
+  const intercept = async route => {
+    const { endpoint, payload } = route.request().postDataJSON()
+    if (endpoint === 'settings-save') writes++
+    if (writes && endpoint === 'settings' && payload.limit === 50 && ++reads === 1) {
+      return route.fulfill({ json: { ok: false, error: { code: 'FIXTURE_UNAVAILABLE', message: 'Refresh unavailable' } } })
+    }
+    return route.continue()
+  }
+  await page.route('**/api/product', intercept)
+  try {
+    await save.press('Enter')
+    const retry = settings.getByRole('button', { name: 'Retry', exact: true })
+    await retry.waitFor()
+    assert.ok(await save.isDisabled())
+    assert.equal(await card(page, 'worker').locator('textarea').inputValue(), workerText)
+    await retry.press('Enter')
+    await settings.locator('.bt-settings-save .bt-send:enabled').waitFor()
+    assert.equal(writes, 1)
+    assert.equal(reads, 2)
+  } finally {
+    log('Save and retry', writes, reads)
+    await page.unroute('**/api/product', intercept)
+  }
+  await closeSettings(page)
+}
+
+async function mergeConflict(page, state, instanceId, product, log) {
+  await open(page, 'roles', '.bt-role-editor')
+  const settings = page.locator('.bt-superagent-settings')
+  const worker = await openRoleInstructions(settings, 'worker')
+  const merged = workerText + ' Verify.'
+  await worker.fill(merged)
+  const other = await page.context().newPage()
+  try {
+    await other.goto(page.url())
+    await other.locator('[data-role-card=main]').waitFor()
+    const roles = structuredClone(state.roles)
+    roles.router.instructions = 'Revised plan {{goal}}'
+    const change = await product(other, 'settings-save', { instanceId, commandId: crypto.randomUUID(),
+      expectedRevision: state.revision, roles })
+    assert.equal(change.revision, state.revision + 1)
+  } finally { await other.close() }
+  await page.bringToFront()
+  const save = settings.locator('.bt-settings-save .bt-send')
+  await save.press('Enter')
+  const merge = settings.getByRole('button', { name: 'Merge my edits' })
+  await merge.waitFor()
+  assert.equal(await worker.inputValue(), merged)
+  await merge.press('Enter')
+  await settings.locator('.bt-settings-save .bt-send:enabled').waitFor()
+  assert.equal(await card(page, 'router').locator('textarea').inputValue(), 'Revised plan {{goal}}')
+  await save.press('Enter')
+  await settings.locator('.bt-settings-save .bt-send:enabled').waitFor()
+  await closeSettings(page)
+  const latest = await product(page, 'settings', { instanceId })
+  assert.equal(latest.revision, state.revision + 2)
+  assert.equal(latest.roles.worker.instructions, merged)
+  assert.equal(latest.roles.router.instructions, 'Revised plan {{goal}}')
+  log('Merged second window change', state.revision, latest.revision)
+  return { instanceId, roles: latest.roles, revision: latest.revision }
+}
+
+async function waitUntil(check) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (await check()) return
+    await sleep(200)
+  }
+  assert.fail('Timed out waiting for the fixture turn')
+}
+
+export async function checkRoleSettings(context) {
+  const { page, instanceId, saved, capture, product, log, desktop, addProvider, calls, pendingReply, answer, checkRoute } = context
+  const { provider, model: initialModel } = saved.roles.main.model
+  const { efforts } = await product(page, 'settings-efforts', { instanceId, provider, model: initialModel })
   assert.deepEqual(efforts.map(item => item.id), ['off', 'low', 'high', 'max'])
   log('Role acceptance', release(), desktop, saved.revision)
   await matrix({ page, capture, log, efforts })
+  await appearance(page, samples[3])
+  await addProvider(providerName)
+  await page.locator('#main-message').press('Enter')
+  await waitUntil(() => calls.some(call => call.role === 'main'))
+  const requests = []
+  const track = request => {
+    if (request.url().endsWith('/api/product')) requests.push(request.postDataJSON().endpoint)
+  }
+  page.on('request', track)
+  try {
+    await open(page, 'roles', '.bt-role-editor')
+    await draftChecks(page, capture, log)
+    await saveAndRetry(page, log)
+  } finally {
+    pendingReply.resolve()
+    page.off('request', track)
+  }
+  for (const endpoint of ['settings-save', 'settings', 'preset-applications', 'capability-list', 'capability-resolve']) {
+    const count = requests.filter(item => item === endpoint).length
+    log('Role requests', endpoint, count)
+    if (endpoint !== 'settings') assert.equal(count, Number(endpoint === 'settings-save'))
+  }
+  const state = await product(page, 'settings', { instanceId })
+  assert.equal(state.revision, saved.revision + 1)
+  const { main, router, worker } = state.roles
+  assert.deepEqual([main.model.model, main.model.effort, main.instructions], ['deepseek-v4-pro', 'low', 'Check the revised goal'])
+  assert.deepEqual([router.modelSource, router.model.model, router.model.effort, router.instructions], ['main', main.model.model, 'high', 'Plan {{goal}}'])
+  assert.deepEqual([worker.modelSource, worker.model.model, worker.model.effort, worker.instructions], ['custom', initialModel, 'max', workerText])
+  await waitUntil(async () => (await product(page, 'history', { instanceId, limit: 50 })).messages.some(item => item.text === answer))
+  assert.ok(calls.filter(call => call.role === 'main').every(call => call.model === initialModel && !call.edited))
+  await checkRoute(page, instanceId, provider, main.model.model)
+  const next = calls.findLast(call => call.role === 'main')
+  assert.ok(next.edited)
+  assert.equal(next.effort, main.model.effort)
+  log('In-flight and next turn verified', saved.revision, state.revision)
+  return mergeConflict(page, state, instanceId, product, log)
+}
+
+export async function verifyRoleRestart(page, previous, product, capture, log) {
+  page.setDefaultTimeout(15000)
+  await page.locator('[data-role-card=main]').waitFor({ timeout: 30000 })
+  const state = await product(page, 'settings', { instanceId: previous.instanceId })
+  assert.equal(state.revision, previous.revision)
+  assert.deepEqual(state.roles, previous.roles)
+  await appearance(page, samples[0])
+  await open(page, 'roles', '.bt-role-editor')
+  const settings = page.locator('.bt-superagent-settings')
+  for (const [role, route] of [['main', pro], ['router', 'main'], ['worker', flash]]) {
+    assert.equal(await model(page, role).getAttribute('data-value'), route)
+    const trigger = effort(page, role)
+    await trigger.waitFor()
+    assert.equal(await trigger.getAttribute('data-value'), state.roles[role].model.effort)
+    assert.equal(await card(page, role).locator('textarea').inputValue(), state.roles[role].instructions)
+  }
+  await capture('roles-after-restart', page)
+  await openRoleInstructions(settings, 'worker')
+  await capture('roles-after-reopened', page)
+  log('Restart and readback verified', state.revision)
 }
