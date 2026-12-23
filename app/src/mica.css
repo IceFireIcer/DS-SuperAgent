@@ -1,48 +1,25 @@
-/* Windows 11 with Mica: the sidebar shows the material for the full window height, and the
-   conversation reaches the top edge. The caption buttons stand on the conversation, because
-   Windows paints them opaque. Theme variables only. */
-
+/* Keep the native drag band over the same opaque surface as the product columns. */
 body,
-div[class*="_frame"]:has(> div[class*="_sidebarCol"]) {
-  background: transparent !important;
+div[class*="_frame"]:has(> div[class*="_sidebarCol"]),
+div[class*="_sidebarCol"],
+div[class*="_centerCol"],
+div[class*="_rightbarCol"] {
+  background: var(--bt-main, var(--dsw-alias-bg-base, Canvas)) !important;
 }
 div[class*="_frame"]:has(> div[class*="_sidebarCol"]) {
   padding-top: 0 !important;
 }
-/* The band stays the drag area, but it no longer paints. */
-div[class*="_frame"]:has(> div[class*="_sidebarCol"])::before {
-  background: transparent !important;
-}
-div[class*="_sidebarCol"] {
-  padding-top: var(--dsh-windows-titlebar-height) !important;
-  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 45%, transparent) !important;
-}
-/* The sidebar's own root paints the same fill again; only the column's coat stays. */
+div[class*="_frame"]:has(> div[class*="_sidebarCol"])::before,
 div[class*="_sidebarCol"] > div[class*="_root"],
 div[class*="_sidebarCol"] > * > div[class*="_root"] {
   background: transparent !important;
 }
-/* The DSH client's collapsed column (.bt-leftcol) reaches the window's top edge and
-   takes the same coat as the shell's sidebar under it. */
-body {
-  --bt-leftcol-fill: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 45%, transparent);
-}
+div[class*="_sidebarCol"],
 div[class*="_centerCol"] {
   padding-top: var(--dsh-windows-titlebar-height) !important;
 }
-/* The caption buttons stand on the right sidebar while it is open. Its panel is placed
-   absolutely, which padding does not move, but a border does. */
+/* The right panel is absolutely positioned, so reserve the caption space with a border. */
 div[class*="_rightbarCol"] {
   box-sizing: border-box !important;
-  border-top: var(--dsh-windows-titlebar-height) solid var(--dsw-alias-bg-base) !important;
-  background: var(--dsw-alias-bg-base) !important;
-}
-@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
-  body,
-  div[class*="_sidebarCol"] {
-    background: var(--dsw-specific-sidebar-fill, Canvas) !important;
-  }
-  body {
-    --bt-leftcol-fill: var(--dsw-specific-sidebar-fill, Canvas);
-  }
+  border-top: var(--dsh-windows-titlebar-height) solid transparent !important;
 }

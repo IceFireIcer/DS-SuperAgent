@@ -90,7 +90,7 @@ const iconFile = join(assets, process.platform === 'win32' ? 'icon.ico' : 'icon.
 // The tray icon of this platform: Windows takes the .ico, macOS the template and its @2x,
 // Linux the plain png.
 const trayIconFile = () => join(assets, process.platform === 'win32' ? 'tray.ico' : process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')
-// Windows 11 draws Mica behind the page; mica.css lets it through the sidebar.
+// Windows 11 draws Mica behind the product frame.
 const mica = micaAvailable(process.platform, release())
 let identityError
 try { configureIdentity(app) }

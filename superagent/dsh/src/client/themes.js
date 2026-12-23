@@ -173,7 +173,7 @@ body[data-bt-motion=quiet]{--bt-duration-fast:0ms;--bt-duration-base:0ms;--bt-du
 ${themeCss(THEMES.deepseek, undefined, { fallback: true })}`
 export const shellTokens = ({ light, dark }) => ({
   '--dsw-alias-bg-base': { light: light.bg, dark: dark.bg },
-  '--dsw-specific-sidebar-fill': { light: light.sidebar, dark: dark.sidebar },
+  '--dsw-specific-sidebar-fill': { light: light.bg, dark: dark.bg },
   '--dsw-specific-input-major': { light: light.bg, dark: dark.sidebar },
   '--dsw-alias-label-primary': { light: light.text, dark: dark.text },
   '--dsw-alias-label-secondary': { light: rgba(light.text, 0.74), dark: rgba(dark.text, 0.74) },

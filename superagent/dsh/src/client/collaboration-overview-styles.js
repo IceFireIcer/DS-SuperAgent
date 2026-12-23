@@ -3,11 +3,11 @@ export const COLLABORATION_OVERVIEW_CSS = `
   --collab-gutter:clamp(16px,2vw,24px);
   --collab-inset:max(var(--collab-gutter),calc((100% - 1120px)/2));
   container:collaboration / inline-size;display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;
-  background:var(--bt-surface-soft,var(--bt-sidebar));color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
+  background:var(--bt-main);color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
 }
 .bt-collab-nav:has(+.bt-collab){border-bottom:0}
 .bt-collab-head,.bt-collab-totals,.bt-collab-meta,.bt-collab-details>div,.bt-collab .bt-main-error{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-.bt-collab-head{padding:12px var(--collab-inset) 8px;background:var(--bt-surface-raised,var(--bt-main))}
+.bt-collab-head{padding:12px var(--collab-inset) 8px;background:var(--bt-main)}
 .bt-collab-head h1{margin:0 auto 0 0;font-size:var(--bt-font-page);line-height:1.3;font-weight:600}
 .bt-collab-head:has(.bt-collab-totals>div:not([hidden])) h1{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
 .bt-collab-totals{margin:0;flex:1;gap:4px 24px}

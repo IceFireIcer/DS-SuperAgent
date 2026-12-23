@@ -10746,7 +10746,7 @@ body[data-bt-motion=quiet]{--bt-duration-fast:0ms;--bt-duration-base:0ms;--bt-du
 ${themeCss(THEMES.deepseek, void 0, { fallback: true })}`;
 var shellTokens = ({ light, dark }) => ({
   "--dsw-alias-bg-base": { light: light.bg, dark: dark.bg },
-  "--dsw-specific-sidebar-fill": { light: light.sidebar, dark: dark.sidebar },
+  "--dsw-specific-sidebar-fill": { light: light.bg, dark: dark.bg },
   "--dsw-specific-input-major": { light: light.bg, dark: dark.sidebar },
   "--dsw-alias-label-primary": { light: light.text, dark: dark.text },
   "--dsw-alias-label-secondary": { light: rgba(light.text, 0.74), dark: rgba(dark.text, 0.74) },
@@ -10933,16 +10933,12 @@ body[data-bt-motion=quiet] .bt-mark[data-poke]{cursor:default}
 .bt-row-preview{font-size:var(--bt-font-body);line-height:18px;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-unread{width:8px;height:8px;border-radius:var(--bt-radius-round);background:var(--bt-accent);flex:none;margin-right:2px;animation:bt-fade .13s cubic-bezier(.22,1,.36,1)}
 .bt-unread-wait{background:var(--bt-star)}
-/* Our own left column, portalled over the shell's collapsed sidebar. It reaches
-   the window's top edge so the title band and the column share one fill (under
-   Mica the app styles DSH's sidebar the same way, via --bt-leftcol-fill there);
-   it stays under the shell's title-bar switch (z 30) and the popovers (z 60),
-   and the floating drawer keeps the opaque fill over the conversation. */
-.bt-leftcol{position:fixed;left:0;top:0;bottom:0;z-index:25;display:flex;--bt-lc-clear:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));background:var(--bt-leftcol-fill,var(--bt-sidebar));border-right:.5px solid var(--bt-line);box-sizing:border-box;padding:calc(var(--bt-lc-clear) + 6px) 12px 6px;color:var(--bt-ink);font-family:var(--bt-font)}
+/* The portalled column reaches the top edge below the title-bar switch and popovers. */
+.bt-leftcol{position:fixed;left:0;top:0;bottom:0;z-index:25;display:flex;--bt-lc-clear:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));background:var(--bt-main);border-right:.5px solid var(--bt-line);box-sizing:border-box;padding:calc(var(--bt-lc-clear) + 6px) 12px 6px;color:var(--bt-ink);font-family:var(--bt-font)}
 html[data-windows-titlebar] .bt-leftcol,html[data-platform=darwin] .bt-leftcol{border-right:none}
 .bt-leftcol-grip{position:absolute;right:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:3;touch-action:none}
 .bt-leftcol-grip:hover,.bt-leftcol-grip:active{background:linear-gradient(to right,transparent 3px,var(--bt-line-2) 3px,var(--bt-line-2) 5px,transparent 5px)}
-.bt-leftcol[data-left=drawer]{background:var(--bt-sidebar);box-shadow:8px 0 24px color-mix(in srgb,var(--bt-shadow-ink) 14%,transparent)}
+.bt-leftcol[data-left=drawer]{box-shadow:8px 0 24px color-mix(in srgb,var(--bt-shadow-ink) 14%,transparent)}
 .bt-leftcol>.bt-side{width:100%}
 .bt-leftcol-foot{display:flex;align-items:center;gap:9px;padding-top:8px;flex:none}
 .bt-rail{align-items:center;padding:0}
@@ -11284,7 +11280,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::befo
 @keyframes bt-dialog-rise{from{transform:translateY(12px) scale(.96)}}
 @keyframes bt-dialog-sink{to{opacity:0;transform:translateY(6px) scale(.975);filter:blur(3px)}}
 @media (prefers-reduced-motion:reduce){.bt-settings,.bt-scrim,.bt-settings-page>*{animation:bt-fade .12s ease-out!important}}
-.bt-settings-nav{position:relative;width:198px;flex:none;padding:16px 8px;border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;background:var(--bt-sidebar);box-sizing:border-box}
+.bt-settings-nav{position:relative;width:198px;flex:none;padding:16px 8px;border-right:.5px solid var(--bt-line);display:flex;flex-direction:column;gap:2px;background:var(--bt-main);box-sizing:border-box}
 .bt-settings-item{position:relative;z-index:1;display:flex;align-items:center;gap:8px;padding:6px 8px;border:0;border-radius:var(--bt-radius-input);background:none;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-font-body);line-height:20px;cursor:pointer;text-align:left;transition:background-color .12s ease,color .12s ease}
 .bt-settings-item:hover{color:var(--bt-ink);background:var(--bt-hover)}
 .bt-settings-item[aria-current=page]{background:var(--bt-nav-thumb-bg);box-shadow:var(--bt-nav-thumb-shadow);color:var(--bt-ink)}
@@ -23431,11 +23427,11 @@ var DECISION_CENTER_CSS = `
   --decision-gutter:clamp(16px,2vw,24px);
   container:decisions / inline-size;display:grid;flex:1;min-width:0;min-height:0;
   grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;
-  background:var(--bt-surface-soft,var(--bt-sidebar));color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
+  background:var(--bt-main);color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
 }
 .bt-decision-filters,.bt-decision-pages,.bt-decision-actions,.bt-decision-meta,.bt-decision-review,.bt-decision-resolved{display:flex;min-width:0;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-decision-filters,.bt-decision-pages{grid-column:1/-1;padding:12px var(--decision-gutter);font-variant-numeric:tabular-nums}
-.bt-decision-filters{grid-row:1;gap:4px;background:var(--bt-surface-raised,var(--bt-main))}
+.bt-decision-filters{grid-row:1;gap:4px;background:var(--bt-main)}
 .bt-decisions .bt-soft{min-width:0;min-height:34px;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}
 .bt-decision-filters .bt-soft,.bt-decision-meta .bt-soft,.bt-decision-resolved .bt-soft{padding:4px 8px;font-size:13px;color:var(--bt-ink-2);background:transparent}
 .bt-decision-filters .bt-soft{position:relative;display:flex;align-items:center;gap:8px;text-align:start}
@@ -31607,13 +31603,13 @@ var SETTINGS_SHELL_CSS = `
   container: bt-settings-workspace / inline-size;
   position: relative; display: flex; min-width: 0; min-height: 0; width: 100%; height: 100%;
   overflow: hidden; box-sizing: border-box; font: var(--bt-font-body)/var(--bt-line-body) var(--bt-font);
-  color: var(--bt-ink); background: var(--bt-surface-soft);
+  color: var(--bt-ink); background: var(--bt-main);
 }
 .bt-settings-rail {
   --bt-rail-inset: 12px;
   flex: none; width: clamp(200px, 22%, 240px); min-height: 0; display: flex; flex-direction: column;
   box-sizing: border-box; border-inline-end: 1px solid var(--bt-line);
-  background: var(--bt-sidebar);
+  background: var(--bt-main);
 }
 .bt-superagent-settings .bt-settings-back, .bt-set-search {
   position: static; flex: none; display: flex; gap: 8px; align-items: center; justify-content: flex-start;
@@ -33368,7 +33364,7 @@ var WORKBENCH_CSS = `
 .bt-workbench-panel{height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;box-sizing:border-box;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main)}
 .bt-workbench-panel>:is(.bt-main-conversation,.bt-observation){height:auto;flex:1;min-height:0}
 .bt-workbench-nav{display:flex;align-items:center;gap:16px;box-sizing:border-box;min-width:0;max-width:100%;font:var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);color:var(--bt-ink);flex:none}
-.bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-surface-raised)}
+.bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
 .bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-pages{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-pages{isolation:isolate;position:relative;flex:1;width:100%}
@@ -33398,7 +33394,7 @@ var WORKBENCH_CSS = `
 .bt-pages-menu [data-separator-before]{margin-top:4px;border-top:1px solid var(--bt-line)}
 .bt-pages-menu[data-leaving]{opacity:0;scale:.985;transition:opacity var(--bt-duration-fast),scale var(--bt-duration-fast);pointer-events:none}
 /* Use the same leading seat at every Session width. The native utilities and corner retain their own controls. */
-[data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-surface-raised);border-bottom:1px solid var(--bt-line)}
+[data-slot="conversation.header"] header:has(.bt-pages){display:flex;align-items:center;gap:8px;min-height:54px;box-sizing:border-box;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));background:var(--bt-main);border-bottom:1px solid var(--bt-line)}
 [data-slot="conversation.header"] header:has(.bt-pages)>:has(>[data-slot="conversation.header.leading"]){flex:1;min-width:0;display:flex}
 [data-slot="conversation.header.leading"]>.bt-workbench-nav{flex:1;min-width:0}
 [data-slot="conversation.header"]:has(.bt-pages) [data-slot="conversation.session.header"]>:has(>[role=tablist]),
@@ -41131,11 +41127,11 @@ var COLLABORATION_OVERVIEW_CSS = `
   --collab-gutter:clamp(16px,2vw,24px);
   --collab-inset:max(var(--collab-gutter),calc((100% - 1120px)/2));
   container:collaboration / inline-size;display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;
-  background:var(--bt-surface-soft,var(--bt-sidebar));color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
+  background:var(--bt-main);color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
 }
 .bt-collab-nav:has(+.bt-collab){border-bottom:0}
 .bt-collab-head,.bt-collab-totals,.bt-collab-meta,.bt-collab-details>div,.bt-collab .bt-main-error{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-.bt-collab-head{padding:12px var(--collab-inset) 8px;background:var(--bt-surface-raised,var(--bt-main))}
+.bt-collab-head{padding:12px var(--collab-inset) 8px;background:var(--bt-main)}
 .bt-collab-head h1{margin:0 auto 0 0;font-size:var(--bt-font-page);line-height:1.3;font-weight:600}
 .bt-collab-head:has(.bt-collab-totals>div:not([hidden])) h1{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
 .bt-collab-totals{margin:0;flex:1;gap:4px 24px}
@@ -43906,11 +43902,11 @@ var WORK_BOARD_CSS = `
   --bt-board-edge:color-mix(in srgb,var(--bt-ink) 14%,var(--bt-board-paper));
   --bt-board-shadow:var(--bt-shadow-sm,var(--bt-card-shadow,none));
   flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;container:bt-board / inline-size;
-  color:var(--bt-ink);background:var(--bt-board-soft);font:400 var(--bt-font-body)/1.5 var(--bt-font)
+  color:var(--bt-ink);background:var(--bt-main);font:400 var(--bt-font-body)/1.5 var(--bt-font)
 }
 .bt-work-board :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-work-board button.bt-soft{height:auto;white-space:normal;max-width:100%;min-height:34px;overflow-wrap:anywhere}
-.bt-work-toolbar{display:grid;grid-template-columns:minmax(0,1fr);flex:none;gap:12px;box-sizing:border-box;max-height:40%;overflow:auto;overscroll-behavior:contain;padding:16px var(--bt-board-gutter) 12px;background:var(--bt-board-paper);border-bottom:1px solid var(--bt-line)}
+.bt-work-toolbar{display:grid;grid-template-columns:minmax(0,1fr);flex:none;gap:12px;box-sizing:border-box;max-height:40%;overflow:auto;overscroll-behavior:contain;padding:16px var(--bt-board-gutter) 12px;background:var(--bt-main);border-bottom:1px solid var(--bt-line)}
 .bt-work-toolbar:has(+.bt-work-history-controls){padding-bottom:4px;border-bottom:0}
 .bt-board-heading,.bt-board-filters,.bt-board-footer,.bt-board-pager,.bt-board-row-actions,.bt-work-actions,.bt-board-empty-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .bt-board-heading h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0 4px 0 0}
@@ -51592,7 +51588,7 @@ var PRODUCT_SETTINGS_CSS = `
 .bt-ps-page > .bt-settings-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--bt-ps-title); line-height: 28px; overflow-wrap: anywhere; }
 .bt-ps-page > .bt-settings-scroll { min-height: 0; padding: 4px 24px 24px; gap: var(--bt-ps-gap); }
 :is(.bt-ps-page, .bt-superagent-settings) .bt-settings-scroll { container: bt-settings-content / inline-size; }
-.bt-superagent-settings .bt-settings-scroll { background: var(--bt-surface-soft); }
+.bt-superagent-settings .bt-settings-scroll { background: var(--bt-main); }
 .bt-set-part-body, .bt-set-effective { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .bt-set-part-body[hidden], .bt-set-palette .bt-set-search-list[hidden] { display: none; }
 .bt-set-part-body > .bt-ps-description, .bt-set-effective > .bt-ps-description { margin: 0; }
@@ -57147,7 +57143,7 @@ function redactObservationText(value) {
   return String(value).replace(/\b(Bearer\s+)[A-Za-z0-9._~+\x2f-]+=*/giu, "$1[redacted]").replace(/\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)[^\s,;]+/giu, "$1$2[redacted]");
 }
 var PRODUCT_CSS = MAIN_HANDOFF_CSS + WORK_DETAIL_CSS + PREPARATION_REVIEW_CSS + SOURCE_CENTER_CSS + DECISION_CENTER_CSS + `
-.bt-collab-nav{position:relative;display:flex;align-items:center;gap:clamp(4px,1vw,16px);padding:4px clamp(12px,2vw,32px);background:var(--bt-surface-raised);border-bottom:1px solid var(--bt-line);overflow-x:auto;flex:none}
+.bt-collab-nav{position:relative;display:flex;align-items:center;gap:clamp(4px,1vw,16px);padding:4px clamp(12px,2vw,32px);background:var(--bt-main);border-bottom:1px solid var(--bt-line);overflow-x:auto;flex:none}
 .bt-collab-nav .bt-soft{flex:none;border:0;padding-inline:9px;font-size:13px;font-weight:500;background:transparent;color:var(--bt-ink-2)}
 .bt-collab-nav .bt-soft:hover{background:var(--bt-surface-soft);color:var(--bt-ink)}
 .bt-collab-nav [aria-current].bt-soft{color:var(--bt-accent-text);font-weight:600}

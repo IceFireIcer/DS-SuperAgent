@@ -3275,7 +3275,7 @@ function redactObservationText(value) {
 }
 
 const PRODUCT_CSS = MAIN_HANDOFF_CSS + WORK_DETAIL_CSS + PREPARATION_REVIEW_CSS + SOURCE_CENTER_CSS + DECISION_CENTER_CSS + `
-.bt-collab-nav{position:relative;display:flex;align-items:center;gap:clamp(4px,1vw,16px);padding:4px clamp(12px,2vw,32px);background:var(--bt-surface-raised);border-bottom:1px solid var(--bt-line);overflow-x:auto;flex:none}
+.bt-collab-nav{position:relative;display:flex;align-items:center;gap:clamp(4px,1vw,16px);padding:4px clamp(12px,2vw,32px);background:var(--bt-main);border-bottom:1px solid var(--bt-line);overflow-x:auto;flex:none}
 .bt-collab-nav .bt-soft{flex:none;border:0;padding-inline:9px;font-size:13px;font-weight:500;background:transparent;color:var(--bt-ink-2)}
 .bt-collab-nav .bt-soft:hover{background:var(--bt-surface-soft);color:var(--bt-ink)}
 .bt-collab-nav [aria-current].bt-soft{color:var(--bt-accent-text);font-weight:600}

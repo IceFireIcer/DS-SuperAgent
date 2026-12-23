@@ -3,11 +3,11 @@ export const DECISION_CENTER_CSS = `
   --decision-gutter:clamp(16px,2vw,24px);
   container:decisions / inline-size;display:grid;flex:1;min-width:0;min-height:0;
   grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;
-  background:var(--bt-surface-soft,var(--bt-sidebar));color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
+  background:var(--bt-main);color:var(--bt-ink);font:400 var(--bt-font-body)/1.5 var(--bt-font)
 }
 .bt-decision-filters,.bt-decision-pages,.bt-decision-actions,.bt-decision-meta,.bt-decision-review,.bt-decision-resolved{display:flex;min-width:0;align-items:center;flex-wrap:wrap;gap:8px}
 .bt-decision-filters,.bt-decision-pages{grid-column:1/-1;padding:12px var(--decision-gutter);font-variant-numeric:tabular-nums}
-.bt-decision-filters{grid-row:1;gap:4px;background:var(--bt-surface-raised,var(--bt-main))}
+.bt-decision-filters{grid-row:1;gap:4px;background:var(--bt-main)}
 .bt-decisions .bt-soft{min-width:0;min-height:34px;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}
 .bt-decision-filters .bt-soft,.bt-decision-meta .bt-soft,.bt-decision-resolved .bt-soft{padding:4px 8px;font-size:13px;color:var(--bt-ink-2);background:transparent}
 .bt-decision-filters .bt-soft{position:relative;display:flex;align-items:center;gap:8px;text-align:start}

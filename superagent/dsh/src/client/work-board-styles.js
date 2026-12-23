@@ -12,11 +12,11 @@ export const WORK_BOARD_CSS = `
   --bt-board-edge:color-mix(in srgb,var(--bt-ink) 14%,var(--bt-board-paper));
   --bt-board-shadow:var(--bt-shadow-sm,var(--bt-card-shadow,none));
   flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;container:bt-board / inline-size;
-  color:var(--bt-ink);background:var(--bt-board-soft);font:400 var(--bt-font-body)/1.5 var(--bt-font)
+  color:var(--bt-ink);background:var(--bt-main);font:400 var(--bt-font-body)/1.5 var(--bt-font)
 }
 .bt-work-board :focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-work-board button.bt-soft{height:auto;white-space:normal;max-width:100%;min-height:34px;overflow-wrap:anywhere}
-.bt-work-toolbar{display:grid;grid-template-columns:minmax(0,1fr);flex:none;gap:12px;box-sizing:border-box;max-height:40%;overflow:auto;overscroll-behavior:contain;padding:16px var(--bt-board-gutter) 12px;background:var(--bt-board-paper);border-bottom:1px solid var(--bt-line)}
+.bt-work-toolbar{display:grid;grid-template-columns:minmax(0,1fr);flex:none;gap:12px;box-sizing:border-box;max-height:40%;overflow:auto;overscroll-behavior:contain;padding:16px var(--bt-board-gutter) 12px;background:var(--bt-main);border-bottom:1px solid var(--bt-line)}
 .bt-work-toolbar:has(+.bt-work-history-controls){padding-bottom:4px;border-bottom:0}
 .bt-board-heading,.bt-board-filters,.bt-board-footer,.bt-board-pager,.bt-board-row-actions,.bt-work-actions,.bt-board-empty-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .bt-board-heading h1{font-size:var(--bt-font-page);font-weight:600;line-height:1.3;margin:0 4px 0 0}
