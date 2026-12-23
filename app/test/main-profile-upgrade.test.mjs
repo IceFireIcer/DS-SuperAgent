@@ -29,14 +29,14 @@ test('the installed app starts with unresolved work and keeps a non-restorable u
   } })
 
   const operations = join(paths.userData, 'logs', 'operations.jsonl')
-  await waitFor(() => hostState.starts > 0 || existsSync(operations) && /PROFILE_PREPARATION_FAILED/u.test(readFileSync(operations, 'utf8')),
+  const logged = pattern => existsSync(operations) && pattern.test(readFileSync(operations, 'utf8'))
+  await waitFor(() => hostState.starts > 0 || logged(/PROFILE_PREPARATION_FAILED/u),
     'finish upgrade preparation', 3000)
   assert.equal(hostState.starts, 1, 'the newly installed app must start its Host')
   hostState.release()
   await waitFor(() => hostState.running, 'start the Host')
+  await waitFor(() => logged(/UPGRADE_BACKUP_RESTORE_BLOCKED/u), 'log the non-restorable upgrade snapshot')
 
-  const lines = readFileSync(operations, 'utf8')
-  assert.match(lines, /UPGRADE_BACKUP_RESTORE_BLOCKED/u)
   const backups = readdirSync(join(paths.userData, 'backups'))
   assert.equal(backups.length, 1)
   const manifest = JSON.parse(readFileSync(join(paths.userData, 'backups', backups[0], 'manifest.json'), 'utf8'))
