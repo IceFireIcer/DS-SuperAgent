@@ -136,17 +136,16 @@ async function matrix({ page, capture, log, efforts, desktop }) {
   let scrolled = 0
   for (const sample of samples) {
     const [width, language, theme, mode, color] = sample
-    const name = 'roles-after-' + width
+    const name = 'roles-after-' + [width, language, theme, mode].join('-')
     log('Appearance', width, language, theme, mode, color)
     await appearance(page, sample)
-    const baseline = sample === samples[0] || sample === samples[1]
-    if (sample === samples[0]) await capture(name + '-workbench', page)
+    if (sample === samples[0]) await capture('roles-after-1440-workbench', page)
     await surfaces(page, color, log)
     await open(page, 'roles', '.bt-role-editor')
-    if (baseline) await capture(name, page)
+    await capture(name, page)
     layouts.add(await layout(page, width, log))
     await checkModelMenu(page, model(page, 'router'))
-    if (baseline) await effortMenu(page, language, efforts, () => capture(name + '-effort', page))
+    if (sample === samples[0]) await effortMenu(page, language, efforts, () => capture(name + '-effort', page))
     if (sample === samples[0]) {
       await openRoleInstructions(page.locator('.bt-superagent-settings'), 'worker')
       const compact = await page.locator('.bt-role-editor:not([data-role=worker]) .bt-ps-card').evaluateAll(cards =>
@@ -156,7 +155,7 @@ async function matrix({ page, capture, log, efforts, desktop }) {
           return card.bottom - summary.bottom
         }))
       assert.ok(compact.every(gap => gap >= 0 && gap <= 16), JSON.stringify(compact))
-      await capture(name + '-instructions', page)
+      await capture('roles-after-1440-instructions', page)
     }
     assert.equal(await page.locator('.bt-settings-nav button[data-group]').count(), 11)
     for (const { id } of SETTINGS_SECTIONS) {
@@ -182,15 +181,36 @@ async function matrix({ page, capture, log, efforts, desktop }) {
   }
   assert.equal(layouts.size, 2)
   assert.ok(scrolled > 0)
-  const toggle = page.locator('button[data-sidebar-toggle], [data-slot="shell.leading"] button').first()
-  await toggle.press('Enter')
-  await page.waitForFunction(() => document.querySelector('.bt-leftcol')?.dataset.left === 'rail')
+  await appearance(page, samples[3])
+  await open(page, 'roles', '.bt-role-editor')
+  const viewportWidth = await page.evaluate(() => innerWidth)
+  const contentWidth = await page.locator('.bt-role-editors').evaluate(node => node.getBoundingClientRect().width)
+  const boundary = viewportWidth + 744 - contentWidth
+  await page.setViewportSize({ width: boundary - 1, height: 900 })
+  await page.waitForFunction(width => innerWidth === width, boundary - 1)
+  assert.equal(await layout(page, boundary - 1, log), 'stacked')
+  assert.equal(await page.locator('.bt-role-editors').evaluate(node => node.getBoundingClientRect().width), 743)
+  await page.setViewportSize({ width: boundary, height: 900 })
+  await page.waitForFunction(width => innerWidth === width, boundary)
+  assert.equal(await layout(page, boundary, log), 'columns')
+  assert.equal(await page.locator('.bt-role-editors').evaluate(node => node.getBoundingClientRect().width), 744)
+  log('Responsive threshold', boundary - 1, boundary)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const toggle = page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first()
+  const initialSide = await page.locator('.bt-leftcol').getAttribute('data-left')
+  assert.ok(initialSide)
+  await toggle.click()
+  await page.waitForFunction(previous => {
+    const current = document.querySelector('.bt-leftcol')?.dataset.left
+    return current !== undefined && current !== previous
+  }, initialSide)
+  const railSide = await page.locator('.bt-leftcol').getAttribute('data-left')
   const railWidth = await page.locator('.bt-leftcol').evaluate(node => node.getBoundingClientRect().width)
   assert.ok(railWidth > 0 && railWidth < 100)
   await capture('roles-after-sidebar-collapsed', page)
-  await toggle.press('Enter')
-  await page.waitForFunction(() => document.querySelector('.bt-leftcol')?.dataset.left === 'drawer')
-  log('Sidebar fold and restore', railWidth)
+  await toggle.click()
+  await page.waitForFunction(expected => document.querySelector('.bt-leftcol')?.dataset.left === expected, initialSide)
+  log('Sidebar fold and restore', initialSide, railSide, railWidth)
   await systemPreferences(page, log)
   if (desktop) {
     assert.ok(Number(release().split('.')[2]) >= 22621, 'Mica requires Windows 11 22H2 or later')
