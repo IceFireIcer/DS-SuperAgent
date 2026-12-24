@@ -346,6 +346,8 @@ async function draftChecks(page, capture, log) {
   await selectChoice(model(page, 'main'), pro)
   await card(page, 'router').locator('.bt-role-route').filter({ hasText: 'DeepSeek V4 Pro' }).waitFor()
   await selectChoice(model(page, 'worker'), flash)
+  await page.waitForFunction(() => [...document.querySelectorAll('.bt-role-editor')]
+    .every(editor => editor.querySelectorAll('.bt-choice-trigger').length >= 2))
   await selectChoice(effort(page, 'main'), 'low')
   await selectChoice(effort(page, 'router'), 'high')
   await selectChoice(effort(page, 'worker'), 'max')
