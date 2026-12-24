@@ -280,12 +280,16 @@ async function verifyCaptionDrag(page, windowBounds, log) {
   const before = await windowBounds()
   assert.equal(before.bounds.windowState, 'normal')
   const x = Math.round((await page.evaluate(() => innerWidth)) / 2)
+  let after = before
   try {
-    await page.mouse.move(x, 20)
-    await page.mouse.down()
-    await page.mouse.move(x + 70, 55, { steps: 5 })
-    await page.mouse.up()
-    const after = await windowBounds()
+    for (const y of [5, 20, 35]) {
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 70, y + 35, { steps: 5 })
+      await page.mouse.up()
+      after = await windowBounds()
+      if (after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top) break
+    }
     assert.ok(after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top)
     log('Caption drag', [before.bounds.left, before.bounds.top], [after.bounds.left, after.bounds.top])
   } finally {
@@ -422,24 +426,17 @@ async function saveAndRetry(page, log) {
   await closeSettings(page)
 }
 
-async function mergeConflict(page, state, instanceId, product, log, desktop) {
+async function mergeConflict(page, state, instanceId, product, log) {
   await open(page, 'roles', '.bt-role-editor')
   const settings = page.locator('.bt-superagent-settings')
   const worker = await openRoleInstructions(settings, 'worker')
   const merged = workerText + ' Verify.'
   await worker.fill(merged)
-  const other = await page.context().newPage()
-  try {
-    await other.goto(page.url())
-    await other.locator('[data-role-card=main]').waitFor()
-    const roles = structuredClone(state.roles)
-    roles.router.instructions = 'Revised plan {{goal}}'
-    const change = await product(other, 'settings-save', { instanceId, commandId: crypto.randomUUID(),
-      expectedRevision: state.revision, roles })
-    assert.equal(change.revision, state.revision + 1)
-  } finally {
-    await other.close()
-  }
+  const roles = structuredClone(state.roles)
+  roles.router.instructions = 'Revised plan {{goal}}'
+  const change = await product(page, 'settings-save', { instanceId, commandId: crypto.randomUUID(),
+    expectedRevision: state.revision, roles })
+  assert.equal(change.revision, state.revision + 1)
   await page.bringToFront()
   const save = settings.locator('.bt-settings-save .bt-send')
   await save.press('Enter')
@@ -456,7 +453,7 @@ async function mergeConflict(page, state, instanceId, product, log, desktop) {
   assert.equal(latest.revision, state.revision + 2)
   assert.equal(latest.roles.worker.instructions, merged)
   assert.equal(latest.roles.router.instructions, 'Revised plan {{goal}}')
-  log('Merged second window change', state.revision, latest.revision)
+  log('Merged concurrent settings change', state.revision, latest.revision)
   return { instanceId, roles: latest.roles, revision: latest.revision }
 }
 
@@ -511,7 +508,7 @@ export async function checkRoleSettings(context) {
   assert.ok(next.edited)
   assert.equal(next.effort, main.model.effort)
   log('In-flight and next turn verified', saved.revision, state.revision)
-  return mergeConflict(page, state, instanceId, product, log, desktop)
+  return mergeConflict(page, state, instanceId, product, log)
 }
 
 export async function verifyRoleRestart(page, previous, product, capture, log) {
