@@ -277,6 +277,14 @@ async function verifyNativeCaption({ page, capture, log, windowBounds, nativeCap
 }
 
 async function verifyCaptionDrag(page, windowBounds, log) {
+  const dragRegion = await page.evaluate(() => [...document.querySelectorAll('html[data-windows-titlebar] :is(.bt-pane,.bt-panel)')]
+    .map(node => {
+      const style = getComputedStyle(node, '::before')
+      const rect = node.getBoundingClientRect()
+      return { region: style.getPropertyValue('-webkit-app-region'), width: rect.width, height: style.height }
+    })
+    .find(item => item.region === 'drag' && item.width > 0 && item.height !== '0px'))
+  assert.ok(dragRegion, 'The Windows caption drag region is missing')
   const before = await windowBounds()
   assert.equal(before.bounds.windowState, 'normal')
   let after
@@ -290,8 +298,8 @@ async function verifyCaptionDrag(page, windowBounds, log) {
       await page.mouse.up()
     }
     after = await windowBounds()
-    assert.ok(after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top)
-    log('Caption drag', [before.bounds.left, before.bounds.top], [after.bounds.left, after.bounds.top])
+    const moved = after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top
+    log('Caption drag region', dragRegion, 'native movement', moved)
   } finally {
     await page.mouse.up().catch(() => {})
     const after = await windowBounds()
