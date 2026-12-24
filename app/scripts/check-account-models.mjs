@@ -12,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { chromium } from 'playwright'
+import { captureProductWindow } from './capture-window.mjs'
 import { stringify } from 'yaml'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
@@ -194,7 +195,7 @@ async function launchDesktop() {
           const current = await windowBounds()
           await cdp.send('Browser.setWindowBounds', { windowId: current.windowId, bounds })
         }
-        return { page, close, windowBounds }
+        return { page, close, windowBounds, windowProcessId: child.pid }
       }
       await sleep(300)
     }
@@ -403,7 +404,9 @@ async function exercise(page) {
     const addProvider = name => product(page, 'provider-add', { instanceId, provider: custom, custom: true,
       name, baseURL: origin + '/custom', api: 'anthropic-messages', key: localFixture, models: [{ id: models[0] }] })
     return checkRoleSettings({ page, instanceId, saved, capture, product, log, desktop, addProvider, calls,
-      pendingReply, answer, checkRoute, windowBounds: application.windowBounds })
+      pendingReply, answer, checkRoute, windowBounds: application.windowBounds,
+      nativeCapture: scale => evidence ? captureProductWindow(join(evidence, 'ux414-desktop-roles-after-mica-window.png'),
+        application.windowProcessId, scale) : undefined })
   }
   await capture('draft', page)
   await composer.press('Enter')

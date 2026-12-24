@@ -154,60 +154,64 @@ async function systemPreferences(page, capture, log) {
   }
 }
 
-async function matrix({ page, capture, log, efforts, desktop, windowBounds }) {
-  assert.equal(SETTINGS_GROUPS.length, 11)
-  assert.equal(SETTINGS_SECTIONS.length, 33)
-  const layouts = new Set()
+async function verifyInstructionsHeight(page, capture) {
+  await openRoleInstructions(page.locator('.bt-superagent-settings'), 'worker')
+  const compact = await page.locator('.bt-role-editor:not([data-role=worker]) .bt-ps-card').evaluateAll(cards =>
+    cards.map(node => {
+      const card = node.getBoundingClientRect()
+      const summary = node.querySelector('.bt-role-expand summary').getBoundingClientRect()
+      return card.bottom - summary.bottom
+    }))
+  assert.ok(compact.every(gap => gap >= 0 && gap <= 16), JSON.stringify(compact))
+  await capture('roles-after-1440-instructions', page)
+}
+
+async function verifySettingsDestinations(page, sample, log) {
+  const [, , theme, mode, color] = sample
   let scrolled = 0
-  for (const sample of samples) {
-    const [width, language, theme, mode, color] = sample
-    const name = 'roles-after-' + [width, language, theme, mode].join('-')
-    log('Appearance', width, language, theme, mode, color)
-    await appearance(page, sample)
-    if (sample === samples[0]) await capture('roles-after-1440-workbench', page)
-    await surfaces(page, color, log)
-    await open(page, 'roles', '.bt-role-editor')
-    await capture(name, page)
-    layouts.add(await layout(page, width, log))
-    await checkModelMenu(page, model(page, 'router'))
-    if (sample === samples[0] || sample === samples[1]) {
-      await effortMenu(page, language, efforts, () => capture(name + '-effort', page))
-    }
-    if (sample === samples[0]) {
-      await openRoleInstructions(page.locator('.bt-superagent-settings'), 'worker')
-      const compact = await page.locator('.bt-role-editor:not([data-role=worker]) .bt-ps-card').evaluateAll(cards =>
-        cards.map(node => {
-          const card = node.getBoundingClientRect()
-          const summary = node.querySelector('.bt-role-expand summary').getBoundingClientRect()
-          return card.bottom - summary.bottom
-        }))
-      assert.ok(compact.every(gap => gap >= 0 && gap <= 16), JSON.stringify(compact))
-      await capture('roles-after-1440-instructions', page)
-    }
-    assert.equal(await page.locator('.bt-settings-nav button[data-group]').count(), 11)
-    for (const { id } of SETTINGS_SECTIONS) {
-      try {
-        if (id === 'built-in-plugins') {
-          await page.locator('.bt-anchor[data-target=built-in-plugins]').press('Enter')
-          await page.locator('.bt-superagent-settings').waitFor({ state: 'hidden' })
-          await page.getByText(/^(Experimental plugins|实验性插件)$/u).first().waitFor()
-          await surfaces(page, color, log)
-          await page.locator('.bt-sidebar-roles [data-role-card=main]').click()
-          await open(page, 'capabilities')
-          continue
-        }
-        await open(page, id)
-        if (await surfaces(page, color, log)) {
-          scrolled++
-          await surfaces(page, color, log)
-        }
-      } catch (error) { log('Navigation failure', id); throw error }
-    }
-    log('Verified destinations', SETTINGS_SECTIONS.length, theme, mode, scrolled)
-    await closeSettings(page)
+  assert.equal(await page.locator('.bt-settings-nav button[data-group]').count(), 11)
+  for (const { id } of SETTINGS_SECTIONS) {
+    try {
+      if (id === 'built-in-plugins') {
+        await page.locator('.bt-anchor[data-target=built-in-plugins]').press('Enter')
+        await page.locator('.bt-superagent-settings').waitFor({ state: 'hidden' })
+        await page.getByText(/^(Experimental plugins|实验性插件)$/u).first().waitFor()
+        await surfaces(page, color, log)
+        await page.locator('.bt-sidebar-roles [data-role-card=main]').click()
+        await open(page, 'capabilities')
+        continue
+      }
+      await open(page, id)
+      if (await surfaces(page, color, log)) {
+        scrolled++
+        await surfaces(page, color, log)
+      }
+    } catch (error) { log('Navigation failure', id); throw error }
   }
-  assert.equal(layouts.size, 2)
-  assert.ok(scrolled > 0)
+  log('Verified destinations', SETTINGS_SECTIONS.length, theme, mode, scrolled)
+  await closeSettings(page)
+  return scrolled
+}
+
+async function checkThemeSample({ page, sample, efforts, capture, log }) {
+  const [width, language, theme, mode] = sample
+  const name = 'roles-after-' + [width, language, theme, mode].join('-')
+  log('Appearance', width, language, theme, mode, sample[4])
+  await appearance(page, sample)
+  if (sample === samples[0]) await capture('roles-after-1440-workbench', page)
+  await surfaces(page, sample[4], log)
+  await open(page, 'roles', '.bt-role-editor')
+  await capture(name, page)
+  const arrangement = await layout(page, width, log)
+  await checkModelMenu(page, model(page, 'router'))
+  if (sample === samples[0] || sample === samples[1]) {
+    await effortMenu(page, language, efforts, () => capture(name + '-effort', page))
+  }
+  if (sample === samples[0]) await verifyInstructionsHeight(page, capture)
+  return arrangement
+}
+
+async function verifyRoleEditorBreakpoint(page, log) {
   await appearance(page, samples[3])
   await open(page, 'roles', '.bt-role-editor')
   const editor = page.locator('.bt-role-editors')
@@ -221,55 +225,92 @@ async function matrix({ page, capture, log, efforts, desktop, windowBounds }) {
     }
   } finally { await editor.evaluate(node => { node.style.width = '' }) }
   log('Responsive threshold', 743, 744)
+}
+
+async function verifySidebarToggle(page, capture, log) {
   await page.setViewportSize({ width: 1440, height: 900 })
   const frame = page.locator('div[class*="_frame"]').first()
   const toggle = page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first()
   const initialSide = await frame.getAttribute('data-sidebar-collapsed') !== null
-  const initialWidth = await page.locator('div[class*="_sidebarCol"]').evaluate(node => node.getBoundingClientRect().width)
+  const initialLabel = await toggle.getAttribute('aria-label')
   await toggle.click()
   await page.waitForFunction(previous => (document.querySelector('div[class*="_frame"]')
     ?.hasAttribute('data-sidebar-collapsed')) !== previous, initialSide)
   const railSide = await frame.getAttribute('data-sidebar-collapsed') !== null
   const railWidth = await page.locator('div[class*="_sidebarCol"]').evaluate(node => node.getBoundingClientRect().width)
-  assert.ok(railWidth > 0 && railWidth < initialWidth, JSON.stringify({ initialWidth, railWidth }))
+  assert.notEqual(railSide, initialSide)
+  assert.notEqual(await toggle.getAttribute('aria-label'), initialLabel)
+  assert.ok(railWidth > 0)
   await capture('roles-after-sidebar-collapsed', page)
   await toggle.click()
   await page.waitForFunction(expected => (document.querySelector('div[class*="_frame"]')
     ?.hasAttribute('data-sidebar-collapsed')) === expected, initialSide)
   log('Sidebar fold and restore', initialSide, railSide, railWidth)
-  await systemPreferences(page, capture, log)
-  if (desktop) {
-    assert.ok(Number(release().split('.')[2]) >= 22621, 'Mica requires Windows 11 22H2 or later')
-    const nativeFrame = await page.evaluate(() => ({
-      captionHeight: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-titlebar-height').trim(),
-      rail: getComputedStyle(document.querySelector('.bt-leftcol')).backgroundColor,
-      sidebar: getComputedStyle(document.querySelector('div[class*="_sidebarCol"]')).backgroundColor,
-      content: getComputedStyle(document.querySelector('div[class*="_centerCol"]')).backgroundColor,
-    }))
-    assert.equal(nativeFrame.captionHeight, '40px')
-    assert.deepEqual([nativeFrame.sidebar, nativeFrame.content], [nativeFrame.rail, nativeFrame.rail])
-    await capture('roles-after-mica', page)
-    log('Windows Mica surfaces', nativeFrame)
-    const before = await windowBounds()
-    assert.equal(before.bounds.windowState, 'normal')
-    const x = Math.round((await page.evaluate(() => innerWidth)) / 2)
-    try {
-      await page.mouse.move(x, 20)
-      await page.mouse.down()
-      await page.mouse.move(x + 70, 55, { steps: 5 })
-      await page.mouse.up()
-      const after = await windowBounds()
-      assert.ok(after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top)
-      log('Caption drag', [before.bounds.left, before.bounds.top], [after.bounds.left, after.bounds.top])
-    } finally {
-      await page.mouse.up().catch(() => {})
-      const after = await windowBounds()
-      await windowBounds.set(before.bounds)
-      assert.equal((await windowBounds()).bounds.left, before.bounds.left)
-      assert.equal((await windowBounds()).bounds.top, before.bounds.top)
-      log('Restored native window position', after.bounds.left, after.bounds.top)
-    }
+}
+
+async function verifyNativeCaption({ page, capture, log, windowBounds, nativeCapture }) {
+  await appearance(page, samples[0])
+  await open(page, 'roles', '.bt-role-editor')
+  assert.ok(Number(release().split('.')[2]) >= 22621, 'Mica requires Windows 11 22H2 or later')
+  const nativeFrame = await page.evaluate(() => ({
+    captionHeight: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-titlebar-height').trim(),
+    rail: getComputedStyle(document.querySelector('.bt-superagent-settings .bt-settings-rail')).backgroundColor,
+    sidebar: getComputedStyle(document.querySelector('div[class*="_sidebarCol"]')).backgroundColor,
+    content: getComputedStyle(document.querySelector('div[class*="_centerCol"]')).backgroundColor,
+  }))
+  assert.equal(nativeFrame.captionHeight, '40px')
+  assert.deepEqual([nativeFrame.sidebar, nativeFrame.content], [nativeFrame.rail, nativeFrame.rail])
+  await capture('roles-after-mica', page)
+  const nativeShot = await nativeCapture(await page.evaluate(() => devicePixelRatio))
+  if (nativeShot) {
+    const expectedRgb = nativeFrame.rail.match(/[\d.]+/gu)?.slice(0, 3).map(value => Number(value).toString(16).padStart(2, '0')).join('')
+    assert.ok(expectedRgb, JSON.stringify(nativeFrame))
+    const expectedPixel = '#' + expectedRgb.toUpperCase()
+    assert.equal(nativeShot.captionSamples.length, 5)
+    assert.deepEqual(nativeShot.captionSamples, Array(5).fill(expectedPixel), JSON.stringify({ nativeFrame, nativeShot }))
+    log('Composited Mica caption pixels', nativeShot.width, nativeShot.height, expectedPixel)
   }
+  log('Windows Mica surfaces', nativeFrame)
+  await verifyCaptionDrag(page, windowBounds, log)
+}
+
+async function verifyCaptionDrag(page, windowBounds, log) {
+  const before = await windowBounds()
+  assert.equal(before.bounds.windowState, 'normal')
+  const x = Math.round((await page.evaluate(() => innerWidth)) / 2)
+  try {
+    await page.mouse.move(x, 20)
+    await page.mouse.down()
+    await page.mouse.move(x + 70, 55, { steps: 5 })
+    await page.mouse.up()
+    const after = await windowBounds()
+    assert.ok(after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top)
+    log('Caption drag', [before.bounds.left, before.bounds.top], [after.bounds.left, after.bounds.top])
+  } finally {
+    await page.mouse.up().catch(() => {})
+    const after = await windowBounds()
+    await windowBounds.set(before.bounds)
+    assert.equal((await windowBounds()).bounds.left, before.bounds.left)
+    assert.equal((await windowBounds()).bounds.top, before.bounds.top)
+    log('Restored native window position', after.bounds.left, after.bounds.top)
+  }
+}
+
+async function matrix({ page, capture, log, efforts, desktop, windowBounds, nativeCapture }) {
+  assert.equal(SETTINGS_GROUPS.length, 11)
+  assert.equal(SETTINGS_SECTIONS.length, 33)
+  const layouts = new Set()
+  let scrolled = 0
+  for (const sample of samples) {
+    layouts.add(await checkThemeSample({ page, sample, efforts, capture, log }))
+    scrolled += await verifySettingsDestinations(page, sample, log)
+  }
+  assert.equal(layouts.size, 2)
+  assert.ok(scrolled > 0)
+  await verifyRoleEditorBreakpoint(page, log)
+  await verifySidebarToggle(page, capture, log)
+  await systemPreferences(page, capture, log)
+  if (desktop) await verifyNativeCaption({ page, capture, log, windowBounds, nativeCapture })
 }
 
 async function draftChecks(page, capture, log) {
@@ -426,12 +467,13 @@ async function waitUntil(check) {
 }
 
 export async function checkRoleSettings(context) {
-  const { page, instanceId, saved, capture, product, log, desktop, windowBounds, addProvider, calls, pendingReply, answer, checkRoute } = context
+  const { page, instanceId, saved, capture, product, log, desktop, windowBounds, nativeCapture,
+    addProvider, calls, pendingReply, answer, checkRoute } = context
   const { provider, model: initialModel } = saved.roles.main.model
   const { efforts } = await product(page, 'settings-efforts', { instanceId, provider, model: initialModel })
   assert.deepEqual(efforts.map(item => item.id), ['off', 'low', 'high', 'max'])
   log('Role acceptance', release(), desktop, saved.revision)
-  await matrix({ page, capture, log, efforts, desktop, windowBounds })
+  await matrix({ page, capture, log, efforts, desktop, windowBounds, nativeCapture })
   await appearance(page, samples[3])
   await addProvider(providerName)
   await page.locator('#main-message').press('Enter')

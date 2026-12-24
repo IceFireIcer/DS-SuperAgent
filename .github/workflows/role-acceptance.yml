@@ -5,6 +5,7 @@ on:
     paths:
       - app/scripts/check-role-settings.mjs
       - app/scripts/check-account-models.mjs
+      - app/scripts/capture-window.mjs
       - app/scripts/check-ux28-layout.mjs
       - .github/workflows/role-acceptance.yml
 permissions:
