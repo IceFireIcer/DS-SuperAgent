@@ -396,7 +396,6 @@ jobs:
     timeout-minutes: 90
     outputs:
       mac-arm64: ${{ steps.manifest.outputs.mac-arm64 }}
-      mac-x64: ${{ steps.manifest.outputs.mac-x64 }}
     env:
       RELEASE_CANDIDATE_SHA: ${{ needs.changes.outputs.commit }}
       PACKAGE_GROUP: mac-${{ matrix.arch }}
@@ -406,7 +405,6 @@ jobs:
       matrix:
         include:
           - { arch: arm64, runner: macos-latest }
-          - { arch: x64, runner: macos-26-intel }
     defaults:
       run:
         shell: bash
@@ -451,7 +449,6 @@ jobs:
           codesign --verify --deep --strict "$app"
           file "$exe"
           expected="${{ matrix.arch }}"
-          if [ "$expected" = x64 ]; then expected=x86_64; fi
           file -b "$exe" | grep -F "$expected"
           node scripts/check-packed.mjs "$exe"
           node scripts/check-update.mjs "$exe" 99.0.0
