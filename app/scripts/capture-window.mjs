@@ -1,18 +1,71 @@
 import { spawnSync } from 'node:child_process'
 
+function runPowerShell(script) {
+  const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+  })
+  if (result.error || result.status !== 0) throw new Error('Could not inspect the native product window.')
+  const line = result.stdout.trim().split(/\r?\n/u).at(-1)
+  try { return JSON.parse(line) }
+  catch { throw new Error('The native product-window inspection returned invalid metadata.') }
+}
+
+const nativeWindowTypes = [
+  'using System;',
+  'using System.Runtime.InteropServices;',
+  '[StructLayout(LayoutKind.Sequential)]',
+  'public struct NativeWindowRect { public int Left; public int Top; public int Right; public int Bottom; }',
+  'public static class NativeWindowCapture {',
+  '  [DllImport("user32.dll", SetLastError = true)]',
+  '  public static extern bool GetWindowRect(IntPtr handle, out NativeWindowRect bounds);',
+  '  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr handle);',
+  '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);',
+  '  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int width, int height, uint flags);',
+  '}',
+]
+
+function productWindowScript(processId, operation) {
+  if (!Number.isInteger(processId) || processId <= 0) throw new TypeError('A valid product process ID is required.')
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -TypeDefinition @'",
+    ...nativeWindowTypes,
+    "'@",
+    '$process = Get-Process -Id ' + processId,
+    "if ($process.MainWindowTitle -ne 'DS SuperAgent' -or $process.MainWindowHandle -eq 0) { throw 'Product window not available' }",
+    ...operation,
+    '$bounds = New-Object NativeWindowRect',
+    "if (-not [NativeWindowCapture]::GetWindowRect($process.MainWindowHandle, [ref]$bounds)) { throw 'Window bounds unavailable' }",
+    '$state = if ([NativeWindowCapture]::IsIconic($process.MainWindowHandle)) { "minimized" } elseif ([NativeWindowCapture]::IsZoomed($process.MainWindowHandle)) { "maximized" } else { "normal" }',
+    '@{ left = $bounds.Left; top = $bounds.Top; width = $bounds.Right - $bounds.Left; height = $bounds.Bottom - $bounds.Top; windowState = $state } | ConvertTo-Json -Compress',
+  ].join('\n')
+}
+
+export function getProductWindowBounds(processId) {
+  return { bounds: runPowerShell(productWindowScript(processId, [])) }
+}
+
+export function setProductWindowBounds(processId, bounds) {
+  const values = [bounds?.left, bounds?.top, bounds?.width, bounds?.height]
+  if (!values.every(Number.isInteger) || bounds.width <= 0 || bounds.height <= 0) {
+    throw new TypeError('Valid native product-window bounds are required.')
+  }
+  const operation = [
+    'if ([NativeWindowCapture]::IsIconic($process.MainWindowHandle)) { throw \'Product window is minimized\' }',
+    'if (-not [NativeWindowCapture]::SetWindowPos($process.MainWindowHandle, [IntPtr]::Zero, ' +
+      bounds.left + ', ' + bounds.top + ', ' + bounds.width + ', ' + bounds.height + ', 0x0014)) { throw \'Window position unavailable\' }',
+  ]
+  return runPowerShell(productWindowScript(processId, operation))
+}
+
 export function captureProductWindow(path, processId, deviceScaleFactor) {
   const outputPath = path.replaceAll("'", "''")
   const script = [
     "$ErrorActionPreference = 'Stop'",
     'Add-Type -AssemblyName System.Drawing',
     "Add-Type -TypeDefinition @'",
-    'using System;',
-    'using System.Runtime.InteropServices;',
-    '[StructLayout(LayoutKind.Sequential)]',
-    'public struct NativeWindowRect { public int Left; public int Top; public int Right; public int Bottom; }',
-    'public static class NativeWindowCapture {',
-    '  [DllImport("user32.dll", SetLastError = true)]',
-    '  public static extern bool GetWindowRect(IntPtr handle, out NativeWindowRect bounds);',
+    ...nativeWindowTypes.slice(0, 7),
+    '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
     '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr handle, int command);',
     '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);',
     '}',
@@ -22,6 +75,7 @@ export function captureProductWindow(path, processId, deviceScaleFactor) {
     '[NativeWindowCapture]::ShowWindow($process.MainWindowHandle, 9) | Out-Null',
     '[NativeWindowCapture]::SetForegroundWindow($process.MainWindowHandle) | Out-Null',
     'Start-Sleep -Milliseconds 250',
+    "if ([NativeWindowCapture]::GetForegroundWindow() -ne $process.MainWindowHandle) { throw 'Product window did not receive foreground focus' }",
     '$bounds = New-Object NativeWindowRect',
     "if (-not [NativeWindowCapture]::GetWindowRect($process.MainWindowHandle, [ref]$bounds)) { throw 'Window bounds unavailable' }",
     '$width = $bounds.Right - $bounds.Left',
@@ -40,11 +94,5 @@ export function captureProductWindow(path, processId, deviceScaleFactor) {
     "  @{ width = $width; height = $height; captionSamples = @($samples) } | ConvertTo-Json -Compress",
     '} finally { $graphics.Dispose(); $bitmap.Dispose() }',
   ].join('\n')
-  const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024,
-  })
-  if (result.error || result.status !== 0) throw new Error('Could not capture the native product window.')
-  const line = result.stdout.trim().split(/\r?\n/u).at(-1)
-  try { return JSON.parse(line) }
-  catch { throw new Error('The native product-window capture returned invalid metadata.') }
+  return runPowerShell(script)
 }

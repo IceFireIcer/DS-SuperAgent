@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { chromium } from 'playwright'
-import { captureProductWindow } from './capture-window.mjs'
+import { captureProductWindow, getProductWindowBounds, setProductWindowBounds } from './capture-window.mjs'
 import { stringify } from 'yaml'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
@@ -184,17 +184,8 @@ async function launchDesktop() {
     for (let attempt = 0; attempt < 200 && child.exitCode === null; attempt++) {
       const page = context.pages().find(item => /^http:\/\/127\.0\.0\.1:\d+\//u.test(item.url()))
       if (page) {
-        const cdp = await browser.newBrowserCDPSession()
-        const windowBounds = async () => {
-          const { targetInfos } = await cdp.send('Target.getTargets')
-          const target = targetInfos.find(item => item.type === 'page' && item.url === page.url())
-          assert.ok(target, 'Desktop target was not found')
-          return cdp.send('Browser.getWindowForTarget', { targetId: target.targetId })
-        }
-        windowBounds.set = async bounds => {
-          const current = await windowBounds()
-          await cdp.send('Browser.setWindowBounds', { windowId: current.windowId, bounds })
-        }
+        const windowBounds = () => getProductWindowBounds(child.pid)
+        windowBounds.set = bounds => setProductWindowBounds(child.pid, bounds)
         return { page, close, windowBounds, windowProcessId: child.pid }
       }
       await sleep(300)

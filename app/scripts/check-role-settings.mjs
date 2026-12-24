@@ -261,6 +261,8 @@ async function verifyNativeCaption({ page, capture, log, windowBounds, nativeCap
   assert.equal(nativeFrame.captionHeight, '40px')
   assert.deepEqual([nativeFrame.sidebar, nativeFrame.content], [nativeFrame.rail, nativeFrame.rail])
   await capture('roles-after-mica', page)
+  await page.bringToFront()
+  await page.evaluate(() => window.focus())
   const nativeShot = await nativeCapture(await page.evaluate(() => devicePixelRatio))
   if (nativeShot) {
     const expectedRgb = nativeFrame.rail.match(/[\d.]+/gu)?.slice(0, 3).map(value => Number(value).toString(16).padStart(2, '0')).join('')
@@ -420,25 +422,23 @@ async function saveAndRetry(page, log) {
   await closeSettings(page)
 }
 
-async function mergeConflict(page, state, instanceId, product, log) {
+async function mergeConflict(page, state, instanceId, product, log, desktop) {
   await open(page, 'roles', '.bt-role-editor')
   const settings = page.locator('.bt-superagent-settings')
   const worker = await openRoleInstructions(settings, 'worker')
   const merged = workerText + ' Verify.'
   await worker.fill(merged)
-  const other = desktop ? page : await page.context().newPage()
+  const other = await page.context().newPage()
   try {
-    if (!desktop) {
-      await other.goto(page.url())
-      await other.locator('[data-role-card=main]').waitFor()
-    }
+    await other.goto(page.url())
+    await other.locator('[data-role-card=main]').waitFor()
     const roles = structuredClone(state.roles)
     roles.router.instructions = 'Revised plan {{goal}}'
     const change = await product(other, 'settings-save', { instanceId, commandId: crypto.randomUUID(),
       expectedRevision: state.revision, roles })
     assert.equal(change.revision, state.revision + 1)
   } finally {
-    if (!desktop) await other.close()
+    await other.close()
   }
   await page.bringToFront()
   const save = settings.locator('.bt-settings-save .bt-send')
@@ -511,7 +511,7 @@ export async function checkRoleSettings(context) {
   assert.ok(next.edited)
   assert.equal(next.effort, main.model.effort)
   log('In-flight and next turn verified', saved.revision, state.revision)
-  return mergeConflict(page, state, instanceId, product, log)
+  return mergeConflict(page, state, instanceId, product, log, desktop)
 }
 
 export async function verifyRoleRestart(page, previous, product, capture, log) {
