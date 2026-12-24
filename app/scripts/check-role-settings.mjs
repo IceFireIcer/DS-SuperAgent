@@ -222,20 +222,19 @@ async function matrix({ page, capture, log, efforts, desktop, windowBounds }) {
   } finally { await editor.evaluate(node => { node.style.width = '' }) }
   log('Responsive threshold', 743, 744)
   await page.setViewportSize({ width: 1440, height: 900 })
+  const frame = page.locator('div[class*="_frame"]').first()
   const toggle = page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first()
-  const initialSide = await page.locator('.bt-leftcol').getAttribute('data-left')
-  assert.ok(initialSide)
+  const initialSide = await frame.getAttribute('data-sidebar-collapsed') !== null
   await toggle.click()
-  await page.waitForFunction(previous => {
-    const current = document.querySelector('.bt-leftcol')?.dataset.left
-    return current !== undefined && current !== previous
-  }, initialSide)
-  const railSide = await page.locator('.bt-leftcol').getAttribute('data-left')
-  const railWidth = await page.locator('.bt-leftcol').evaluate(node => node.getBoundingClientRect().width)
+  await page.waitForFunction(previous => (document.querySelector('div[class*="_frame"]')
+    ?.hasAttribute('data-sidebar-collapsed')) !== previous, initialSide)
+  const railSide = await frame.getAttribute('data-sidebar-collapsed') !== null
+  const railWidth = await page.locator('div[class*="_sidebarCol"]').evaluate(node => node.getBoundingClientRect().width)
   assert.ok(railWidth > 0 && railWidth < 100)
   await capture('roles-after-sidebar-collapsed', page)
   await toggle.click()
-  await page.waitForFunction(expected => document.querySelector('.bt-leftcol')?.dataset.left === expected, initialSide)
+  await page.waitForFunction(expected => (document.querySelector('div[class*="_frame"]')
+    ?.hasAttribute('data-sidebar-collapsed')) === expected, initialSide)
   log('Sidebar fold and restore', initialSide, railSide, railWidth)
   await systemPreferences(page, capture, log)
   if (desktop) {
