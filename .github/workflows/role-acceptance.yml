@@ -44,7 +44,11 @@ jobs:
         if: always()
         with:
           name: roles-${{ matrix.surface }}
-          path: docs/superagent/ui-v2-evidence/ux414-*-roles-after-*.png
+          path: |
+            docs/superagent/ui-v2-evidence/ux414-*-roles-before-*.png
+            docs/superagent/ui-v2-evidence/ux414-*-roles-after-*.png
+            docs/superagent/ui-v2-evidence/ux414-desktop-roles-after-mica.png
+            docs/superagent/ui-v2-evidence/ux414-desktop-roles-after-accessibility.png
           if-no-files-found: error
       - name: Check role persistence and turn snapshots
         if: always() && matrix.surface == 'web'

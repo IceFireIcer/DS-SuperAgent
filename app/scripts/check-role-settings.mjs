@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { release } from 'node:os'
 import { SETTINGS_GROUPS, SETTINGS_SECTIONS } from '../../superagent/dsh/src/client/settings-navigation.js'
@@ -103,8 +104,9 @@ async function effortMenu(page, language, efforts, screenshot) {
   assert.ok(await focus(trigger))
 }
 
-async function systemPreferences(page, log) {
+async function systemPreferences(page, capture, log) {
   await open(page, 'roles', '.bt-role-editor')
+  await openRoleInstructions(page.locator('.bt-superagent-settings'), 'main')
   const cdp = await page.context().newCDPSession(page)
   try {
     await cdp.send('Emulation.setEmulatedMedia', { features: [
@@ -117,19 +119,42 @@ async function systemPreferences(page, log) {
       reducedTransparency: matchMedia('(prefers-reduced-transparency: reduce)').matches,
       settings: Boolean(document.querySelector('.bt-superagent-settings')),
       overflow: [...document.querySelectorAll('.bt-role-editor')].some(card => card.scrollWidth > card.clientWidth + 1) }))
+    const contrast = await page.evaluate(() => {
+      const card = document.querySelector('.bt-role-editor .bt-ps-card')
+      const field = card?.querySelector('textarea')
+      const rgb = value => value.match(/[\d.]+/gu)?.slice(0, 3).map(Number)
+      const luminance = value => {
+        const channels = rgb(value)
+        if (!channels || channels.length < 3) return NaN
+        const linear = channels.map(channel => {
+          const normalized = channel / 255
+          return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
+        })
+        return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+      }
+      const foreground = field && getComputedStyle(field).color
+      const background = field && getComputedStyle(field).backgroundColor
+      const surface = card && getComputedStyle(card).backgroundColor
+      const actualBackground = background === 'rgba(0, 0, 0, 0)' ? surface : background
+      const values = foreground && actualBackground ? [luminance(foreground), luminance(actualBackground)] : []
+      const ratio = values.length === 2 ? (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05) : NaN
+      return { foreground, background: actualBackground, ratio }
+    })
     assert.equal(matches.forcedColors, true)
     assert.equal(matches.reducedMotion, true)
     assert.equal(matches.reducedTransparency, true)
     assert.equal(matches.settings, true)
     assert.equal(matches.overflow, false)
-    log('System accessibility modes', matches)
+    assert.ok(contrast.ratio >= 4.5, JSON.stringify(contrast))
+    await capture('roles-after-accessibility', page)
+    log('System accessibility modes', matches, contrast)
   } finally {
     await cdp.send('Emulation.setEmulatedMedia', { features: [] })
     await cdp.detach()
   }
 }
 
-async function matrix({ page, capture, log, efforts, desktop }) {
+async function matrix({ page, capture, log, efforts, desktop, windowBounds }) {
   assert.equal(SETTINGS_GROUPS.length, 11)
   assert.equal(SETTINGS_SECTIONS.length, 33)
   const layouts = new Set()
@@ -145,7 +170,9 @@ async function matrix({ page, capture, log, efforts, desktop }) {
     await capture(name, page)
     layouts.add(await layout(page, width, log))
     await checkModelMenu(page, model(page, 'router'))
-    if (sample === samples[0]) await effortMenu(page, language, efforts, () => capture(name + '-effort', page))
+    if (sample === samples[0] || sample === samples[1]) {
+      await effortMenu(page, language, efforts, () => capture(name + '-effort', page))
+    }
     if (sample === samples[0]) {
       await openRoleInstructions(page.locator('.bt-superagent-settings'), 'worker')
       const compact = await page.locator('.bt-role-editor:not([data-role=worker]) .bt-ps-card').evaluateAll(cards =>
@@ -183,18 +210,17 @@ async function matrix({ page, capture, log, efforts, desktop }) {
   assert.ok(scrolled > 0)
   await appearance(page, samples[3])
   await open(page, 'roles', '.bt-role-editor')
-  const viewportWidth = await page.evaluate(() => innerWidth)
-  const contentWidth = await page.locator('.bt-role-editors').evaluate(node => node.getBoundingClientRect().width)
-  const boundary = viewportWidth + 744 - contentWidth
-  await page.setViewportSize({ width: boundary - 1, height: 900 })
-  await page.waitForFunction(width => innerWidth === width, boundary - 1)
-  assert.equal(await layout(page, boundary - 1, log), 'stacked')
-  assert.equal(await page.locator('.bt-role-editors').evaluate(node => node.getBoundingClientRect().width), 743)
-  await page.setViewportSize({ width: boundary, height: 900 })
-  await page.waitForFunction(width => innerWidth === width, boundary)
-  assert.equal(await layout(page, boundary, log), 'columns')
-  assert.equal(await page.locator('.bt-role-editors').evaluate(node => node.getBoundingClientRect().width), 744)
-  log('Responsive threshold', boundary - 1, boundary)
+  const editor = page.locator('.bt-role-editors')
+  try {
+    for (const [contentWidth, expected] of [[743, 'stacked'], [744, 'columns']]) {
+      await editor.evaluate((node, width) => { node.style.width = width + 'px' }, contentWidth)
+      await page.waitForFunction(width => document.querySelector('.bt-role-editors')
+        ?.getBoundingClientRect().width === width, contentWidth)
+      assert.equal(await layout(page, 1439, log), expected)
+      log('Role editor content width', contentWidth, expected)
+    }
+  } finally { await editor.evaluate(node => { node.style.width = '' }) }
+  log('Responsive threshold', 743, 744)
   await page.setViewportSize({ width: 1440, height: 900 })
   const toggle = page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first()
   const initialSide = await page.locator('.bt-leftcol').getAttribute('data-left')
@@ -211,7 +237,7 @@ async function matrix({ page, capture, log, efforts, desktop }) {
   await toggle.click()
   await page.waitForFunction(expected => document.querySelector('.bt-leftcol')?.dataset.left === expected, initialSide)
   log('Sidebar fold and restore', initialSide, railSide, railWidth)
-  await systemPreferences(page, log)
+  await systemPreferences(page, capture, log)
   if (desktop) {
     assert.ok(Number(release().split('.')[2]) >= 22621, 'Mica requires Windows 11 22H2 or later')
     const nativeFrame = await page.evaluate(() => ({
@@ -222,7 +248,27 @@ async function matrix({ page, capture, log, efforts, desktop }) {
     }))
     assert.equal(nativeFrame.captionHeight, '40px')
     assert.deepEqual([nativeFrame.sidebar, nativeFrame.content], [nativeFrame.rail, nativeFrame.rail])
+    await capture('roles-after-mica', page)
     log('Windows Mica surfaces', nativeFrame)
+    const before = await windowBounds()
+    assert.equal(before.bounds.windowState, 'normal')
+    const x = Math.round((await page.evaluate(() => innerWidth)) / 2)
+    try {
+      await page.mouse.move(x, 20)
+      await page.mouse.down()
+      await page.mouse.move(x + 70, 55, { steps: 5 })
+      await page.mouse.up()
+      const after = await windowBounds()
+      assert.ok(after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top)
+      log('Caption drag', [before.bounds.left, before.bounds.top], [after.bounds.left, after.bounds.top])
+    } finally {
+      await page.mouse.up().catch(() => {})
+      const after = await windowBounds()
+      await windowBounds.set(before.bounds)
+      assert.equal((await windowBounds()).bounds.left, before.bounds.left)
+      assert.equal((await windowBounds()).bounds.top, before.bounds.top)
+      log('Restored native window position', after.bounds.left, after.bounds.top)
+    }
   }
 }
 
@@ -380,12 +426,12 @@ async function waitUntil(check) {
 }
 
 export async function checkRoleSettings(context) {
-  const { page, instanceId, saved, capture, product, log, desktop, addProvider, calls, pendingReply, answer, checkRoute } = context
+  const { page, instanceId, saved, capture, product, log, desktop, windowBounds, addProvider, calls, pendingReply, answer, checkRoute } = context
   const { provider, model: initialModel } = saved.roles.main.model
   const { efforts } = await product(page, 'settings-efforts', { instanceId, provider, model: initialModel })
   assert.deepEqual(efforts.map(item => item.id), ['off', 'low', 'high', 'max'])
   log('Role acceptance', release(), desktop, saved.revision)
-  await matrix({ page, capture, log, efforts, desktop })
+  await matrix({ page, capture, log, efforts, desktop, windowBounds })
   await appearance(page, samples[3])
   await addProvider(providerName)
   await page.locator('#main-message').press('Enter')

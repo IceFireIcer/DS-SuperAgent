@@ -182,7 +182,20 @@ async function launchDesktop() {
     const [context] = browser.contexts()
     for (let attempt = 0; attempt < 200 && child.exitCode === null; attempt++) {
       const page = context.pages().find(item => /^http:\/\/127\.0\.0\.1:\d+\//u.test(item.url()))
-      if (page) return { page, close }
+      if (page) {
+        const cdp = await browser.newBrowserCDPSession()
+        const windowBounds = async () => {
+          const { targetInfos } = await cdp.send('Target.getTargets')
+          const target = targetInfos.find(item => item.type === 'page' && item.url === page.url())
+          assert.ok(target, 'Desktop target was not found')
+          return cdp.send('Browser.getWindowForTarget', { targetId: target.targetId })
+        }
+        windowBounds.set = async bounds => {
+          const current = await windowBounds()
+          await cdp.send('Browser.setWindowBounds', { windowId: current.windowId, bounds })
+        }
+        return { page, close, windowBounds }
+      }
       await sleep(300)
     }
     throw new Error('Desktop did not reach the product Host')
@@ -390,7 +403,7 @@ async function exercise(page) {
     const addProvider = name => product(page, 'provider-add', { instanceId, provider: custom, custom: true,
       name, baseURL: origin + '/custom', api: 'anthropic-messages', key: localFixture, models: [{ id: models[0] }] })
     return checkRoleSettings({ page, instanceId, saved, capture, product, log, desktop, addProvider, calls,
-      pendingReply, answer, checkRoute })
+      pendingReply, answer, checkRoute, windowBounds: application.windowBounds })
   }
   await capture('draft', page)
   await composer.press('Enter')
