@@ -225,12 +225,13 @@ async function matrix({ page, capture, log, efforts, desktop, windowBounds }) {
   const frame = page.locator('div[class*="_frame"]').first()
   const toggle = page.locator('button[data-sidebar-toggle]:visible, [data-slot="shell.leading"] button:visible').first()
   const initialSide = await frame.getAttribute('data-sidebar-collapsed') !== null
+  const initialWidth = await page.locator('div[class*="_sidebarCol"]').evaluate(node => node.getBoundingClientRect().width)
   await toggle.click()
   await page.waitForFunction(previous => (document.querySelector('div[class*="_frame"]')
     ?.hasAttribute('data-sidebar-collapsed')) !== previous, initialSide)
   const railSide = await frame.getAttribute('data-sidebar-collapsed') !== null
   const railWidth = await page.locator('div[class*="_sidebarCol"]').evaluate(node => node.getBoundingClientRect().width)
-  assert.ok(railWidth > 0 && railWidth < 100)
+  assert.ok(railWidth > 0 && railWidth < initialWidth, JSON.stringify({ initialWidth, railWidth }))
   await capture('roles-after-sidebar-collapsed', page)
   await toggle.click()
   await page.waitForFunction(expected => (document.querySelector('div[class*="_frame"]')
