@@ -279,17 +279,17 @@ async function verifyNativeCaption({ page, capture, log, windowBounds, nativeCap
 async function verifyCaptionDrag(page, windowBounds, log) {
   const before = await windowBounds()
   assert.equal(before.bounds.windowState, 'normal')
-  const x = Math.round((await page.evaluate(() => innerWidth)) / 2)
-  let after = before
+  let after
   try {
-    for (const y of [5, 20, 35]) {
-      await page.mouse.move(x, y)
+    if (typeof windowBounds.drag === 'function') await windowBounds.drag(70, 35)
+    else {
+      const x = Math.round((await page.evaluate(() => innerWidth)) / 2)
+      await page.mouse.move(x, 20)
       await page.mouse.down()
-      await page.mouse.move(x + 70, y + 35, { steps: 5 })
+      await page.mouse.move(x + 70, 55, { steps: 5 })
       await page.mouse.up()
-      after = await windowBounds()
-      if (after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top) break
     }
+    after = await windowBounds()
     assert.ok(after.bounds.left !== before.bounds.left || after.bounds.top !== before.bounds.top)
     log('Caption drag', [before.bounds.left, before.bounds.top], [after.bounds.left, after.bounds.top])
   } finally {

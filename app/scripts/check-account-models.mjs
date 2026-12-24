@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { chromium } from 'playwright'
-import { captureProductWindow, getProductWindowBounds, setProductWindowBounds } from './capture-window.mjs'
+import { captureProductWindow, dragProductWindow, getProductWindowBounds, setProductWindowBounds } from './capture-window.mjs'
 import { stringify } from 'yaml'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
@@ -186,6 +186,7 @@ async function launchDesktop() {
       if (page) {
         const windowBounds = () => getProductWindowBounds(child.pid)
         windowBounds.set = bounds => setProductWindowBounds(child.pid, bounds)
+        windowBounds.drag = (dx, dy) => dragProductWindow(child.pid, dx, dy)
         return { page, close, windowBounds, windowProcessId: child.pid }
       }
       await sleep(300)

@@ -21,6 +21,10 @@ const nativeWindowTypes = [
   '  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr handle);',
   '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);',
   '  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int width, int height, uint flags);',
+  '  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);',
+  '  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);',
+  '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr handle, int command);',
+  '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);',
   '}',
 ]
 
@@ -54,6 +58,25 @@ export function setProductWindowBounds(processId, bounds) {
     'if ([NativeWindowCapture]::IsIconic($process.MainWindowHandle)) { throw \'Product window is minimized\' }',
     'if (-not [NativeWindowCapture]::SetWindowPos($process.MainWindowHandle, [IntPtr]::Zero, ' +
       bounds.left + ', ' + bounds.top + ', ' + bounds.width + ', ' + bounds.height + ', 0x0014)) { throw \'Window position unavailable\' }',
+  ]
+  return runPowerShell(productWindowScript(processId, operation))
+}
+
+export function dragProductWindow(processId, dx, dy) {
+  if (![dx, dy].every(Number.isInteger)) throw new TypeError('Integer native drag offsets are required.')
+  const operation = [
+    '[NativeWindowCapture]::ShowWindow($process.MainWindowHandle, 9) | Out-Null',
+    '[NativeWindowCapture]::SetForegroundWindow($process.MainWindowHandle) | Out-Null',
+    '$dragBounds = New-Object NativeWindowRect',
+    "if (-not [NativeWindowCapture]::GetWindowRect($process.MainWindowHandle, [ref]$dragBounds)) { throw 'Window bounds unavailable' }",
+    '$startX = $dragBounds.Left + [math]::Floor(($dragBounds.Right - $dragBounds.Left) / 2)',
+    '$startY = $dragBounds.Top + 20',
+    '[NativeWindowCapture]::SetCursorPos($startX, $startY) | Out-Null',
+    'Start-Sleep -Milliseconds 100',
+    '[NativeWindowCapture]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)',
+    '[NativeWindowCapture]::SetCursorPos($startX + ' + dx + ', $startY + ' + dy + ') | Out-Null',
+    'Start-Sleep -Milliseconds 150',
+    '[NativeWindowCapture]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)',
   ]
   return runPowerShell(productWindowScript(processId, operation))
 }
