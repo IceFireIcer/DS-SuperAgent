@@ -468,7 +468,9 @@ try {
     await checkRestart(await start(), previous)
   }
 } catch (error) {
-  log('Probe failed', error.name, error.stack?.match(/check-\S+?mjs:\d+/gu)?.slice(0, 4))
+  const detail = [...fixtures].reduce((message, fixture) => message.replaceAll(fixture, '[fixture]'), error.message)
+    .replace(/https?:\/\/127\.0\.0\.1:\d+/gu, '[local Host]')
+  log('Probe failed', error.name, error.stack?.match(/check-\S+?mjs:\d+/gu)?.slice(0, 4), detail.slice(0, 240))
   log('Requests', calls.slice(-12).map(call => [call.role, call.provider, call.model, call.action].join('/')))
   process.exitCode = 1
 } finally {

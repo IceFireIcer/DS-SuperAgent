@@ -103,7 +103,33 @@ async function effortMenu(page, language, efforts, screenshot) {
   assert.ok(await focus(trigger))
 }
 
-async function matrix({ page, capture, log, efforts }) {
+async function systemPreferences(page, log) {
+  await open(page, 'roles', '.bt-role-editor')
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [
+      { name: 'forced-colors', value: 'active' },
+      { name: 'prefers-reduced-motion', value: 'reduce' },
+      { name: 'prefers-reduced-transparency', value: 'reduce' },
+    ] })
+    const matches = await page.evaluate(() => ({ forcedColors: matchMedia('(forced-colors: active)').matches,
+      reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      reducedTransparency: matchMedia('(prefers-reduced-transparency: reduce)').matches,
+      settings: Boolean(document.querySelector('.bt-superagent-settings')),
+      overflow: [...document.querySelectorAll('.bt-role-editor')].some(card => card.scrollWidth > card.clientWidth + 1) }))
+    assert.equal(matches.forcedColors, true)
+    assert.equal(matches.reducedMotion, true)
+    assert.equal(matches.reducedTransparency, true)
+    assert.equal(matches.settings, true)
+    assert.equal(matches.overflow, false)
+    log('System accessibility modes', matches)
+  } finally {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] })
+    await cdp.detach()
+  }
+}
+
+async function matrix({ page, capture, log, efforts, desktop }) {
   assert.equal(SETTINGS_GROUPS.length, 11)
   assert.equal(SETTINGS_SECTIONS.length, 33)
   const layouts = new Set()
@@ -123,6 +149,13 @@ async function matrix({ page, capture, log, efforts }) {
     if (baseline) await effortMenu(page, language, efforts, () => capture(name + '-effort', page))
     if (sample === samples[0]) {
       await openRoleInstructions(page.locator('.bt-superagent-settings'), 'worker')
+      const compact = await page.locator('.bt-role-editor:not([data-role=worker]) .bt-ps-card').evaluateAll(cards =>
+        cards.map(node => {
+          const card = node.getBoundingClientRect()
+          const summary = node.querySelector('.bt-role-expand summary').getBoundingClientRect()
+          return card.bottom - summary.bottom
+        }))
+      assert.ok(compact.every(gap => gap >= 0 && gap <= 16), JSON.stringify(compact))
       await capture(name + '-instructions', page)
     }
     assert.equal(await page.locator('.bt-settings-nav button[data-group]').count(), 11)
@@ -149,6 +182,28 @@ async function matrix({ page, capture, log, efforts }) {
   }
   assert.equal(layouts.size, 2)
   assert.ok(scrolled > 0)
+  const toggle = page.locator('button[data-sidebar-toggle], [data-slot="shell.leading"] button').first()
+  await toggle.press('Enter')
+  await page.waitForFunction(() => document.querySelector('.bt-leftcol')?.dataset.left === 'rail')
+  const railWidth = await page.locator('.bt-leftcol').evaluate(node => node.getBoundingClientRect().width)
+  assert.ok(railWidth > 0 && railWidth < 100)
+  await capture('roles-after-sidebar-collapsed', page)
+  await toggle.press('Enter')
+  await page.waitForFunction(() => document.querySelector('.bt-leftcol')?.dataset.left === 'drawer')
+  log('Sidebar fold and restore', railWidth)
+  await systemPreferences(page, log)
+  if (desktop) {
+    assert.ok(Number(release().split('.')[2]) >= 22621, 'Mica requires Windows 11 22H2 or later')
+    const nativeFrame = await page.evaluate(() => ({
+      captionHeight: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-titlebar-height').trim(),
+      rail: getComputedStyle(document.querySelector('.bt-leftcol')).backgroundColor,
+      sidebar: getComputedStyle(document.querySelector('div[class*="_sidebarCol"]')).backgroundColor,
+      content: getComputedStyle(document.querySelector('div[class*="_centerCol"]')).backgroundColor,
+    }))
+    assert.equal(nativeFrame.captionHeight, '40px')
+    assert.deepEqual([nativeFrame.sidebar, nativeFrame.content], [nativeFrame.rail, nativeFrame.rail])
+    log('Windows Mica surfaces', nativeFrame)
+  }
 }
 
 async function draftChecks(page, capture, log) {
@@ -262,16 +317,20 @@ async function mergeConflict(page, state, instanceId, product, log) {
   const worker = await openRoleInstructions(settings, 'worker')
   const merged = workerText + ' Verify.'
   await worker.fill(merged)
-  const other = await page.context().newPage()
+  const other = desktop ? page : await page.context().newPage()
   try {
-    await other.goto(page.url())
-    await other.locator('[data-role-card=main]').waitFor()
+    if (!desktop) {
+      await other.goto(page.url())
+      await other.locator('[data-role-card=main]').waitFor()
+    }
     const roles = structuredClone(state.roles)
     roles.router.instructions = 'Revised plan {{goal}}'
     const change = await product(other, 'settings-save', { instanceId, commandId: crypto.randomUUID(),
       expectedRevision: state.revision, roles })
     assert.equal(change.revision, state.revision + 1)
-  } finally { await other.close() }
+  } finally {
+    if (!desktop) await other.close()
+  }
   await page.bringToFront()
   const save = settings.locator('.bt-settings-save .bt-send')
   await save.press('Enter')
@@ -306,7 +365,7 @@ export async function checkRoleSettings(context) {
   const { efforts } = await product(page, 'settings-efforts', { instanceId, provider, model: initialModel })
   assert.deepEqual(efforts.map(item => item.id), ['off', 'low', 'high', 'max'])
   log('Role acceptance', release(), desktop, saved.revision)
-  await matrix({ page, capture, log, efforts })
+  await matrix({ page, capture, log, efforts, desktop })
   await appearance(page, samples[3])
   await addProvider(providerName)
   await page.locator('#main-message').press('Enter')

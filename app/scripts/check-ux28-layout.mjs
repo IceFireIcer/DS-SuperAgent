@@ -30,10 +30,12 @@ export async function checkSetupLayout(page, action) {
   for (const width of [1000, 1120, 1440]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 800 })
     await page.waitForFunction(expected => innerWidth === expected, width)
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const form = await composer.boundingBox()
     const guide = await dock.boundingBox()
     const button = await action.boundingBox()
-    assert.ok(Math.abs(form.x - button.x) < 2 && Math.abs(form.width - guide.width) < 2)
+    assert.ok(Math.abs(form.x - button.x) < 2 && Math.abs(form.width - guide.width) < 2,
+      JSON.stringify({ width, form: form && [form.x, form.width], guide: guide && [guide.x, guide.width], button: button && [button.x, button.width] }))
     assert.ok(button.y + button.height <= form.y && form.x >= 0 && form.x + form.width <= width)
   }
   await page.setViewportSize(original)

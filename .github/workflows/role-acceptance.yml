@@ -4,6 +4,8 @@ on:
     branches: [dev]
     paths:
       - app/scripts/check-role-settings.mjs
+      - app/scripts/check-account-models.mjs
+      - app/scripts/check-ux28-layout.mjs
       - .github/workflows/role-acceptance.yml
 permissions:
   contents: read
