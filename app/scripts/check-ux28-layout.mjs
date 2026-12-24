@@ -30,12 +30,10 @@ export async function checkSetupLayout(page, action) {
   for (const width of [1000, 1120, 1440]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 800 })
     await page.waitForFunction(expected => innerWidth === expected, width)
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const form = await composer.boundingBox()
     const guide = await dock.boundingBox()
     const button = await action.boundingBox()
-    assert.ok(Math.abs(form.x - button.x) < 2 && Math.abs(form.width - guide.width) < 2,
-      JSON.stringify({ width, form: form && [form.x, form.width], guide: guide && [guide.x, guide.width], button: button && [button.x, button.width] }))
+    assert.ok(Math.abs(form.x - button.x) < 2 && Math.abs(form.width - guide.width) < 2)
     assert.ok(button.y + button.height <= form.y && form.x >= 0 && form.x + form.width <= width)
   }
   await page.setViewportSize(original)
@@ -96,7 +94,7 @@ async function checkProviders(settings) {
   assert.equal(await account.getAttribute('aria-expanded'), 'false')
 }
 
-export async function checkCards(triggers, width) {
+async function checkCards(triggers, width) {
   await triggers.nth(2).waitFor()
   const layout = await triggers.evaluateAll(nodes => nodes.map(node => {
     const card = node.closest('[role=group][data-role]')
@@ -122,7 +120,7 @@ export async function checkCards(triggers, width) {
   return across ? 'columns' : 'stacked'
 }
 
-export async function checkModelMenu(page, trigger, captureMenu) {
+async function checkModelMenu(page, trigger, captureMenu) {
   await trigger.scrollIntoViewIfNeeded()
   const menu = await openChoiceMenu(trigger)
   const selected = menu.locator('[role=menuitemradio][aria-checked=true]')

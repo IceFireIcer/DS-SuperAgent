@@ -12,7 +12,6 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { chromium } from 'playwright'
-import { captureProductWindow, dragProductWindow, getProductWindowBounds, setProductWindowBounds } from './capture-window.mjs'
 import { stringify } from 'yaml'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
@@ -21,10 +20,8 @@ import { mainModelTrigger, openChoiceMenu, openSettingsPart } from './packed-set
 import { previewAcceptanceReply } from '../../superagent/dsh/dev/preview-acceptance-model.mjs'
 import { sendMockReply } from '../../superagent/dsh/dev/mock-llm.mjs'
 import { checkSetupLayout, checkUxLayout, selectChoice } from './check-ux28-layout.mjs'
-import { checkRoleSettings, verifyRoleRestart } from './check-role-settings.mjs'
 
 const desktop = process.argv.includes('--desktop')
-const roleCheck = process.argv.includes('--roles')
 const surface = desktop ? 'desktop' : 'web'
 const root = await mkdtemp(join(tmpdir(), 'superagent-account-check-'))
 const data = join(root, 'data')
@@ -44,7 +41,6 @@ const inspect = value => {
   if (fixtures.some(fixture => value.includes(fixture))) leaked = true
 }
 const calls = []
-const pendingReply = roleCheck ? Promise.withResolvers() : null
 const first = 'Check the original Main draft.'
 const answer = 'Main received the original draft.'
 const task = 'Delegate a check of the sum in total.txt.'
@@ -61,13 +57,12 @@ const capture = async (name, page) => {
   if (!evidence) return
   const include = desktop ? /^(setup|choice|draft|delegation|account|destination|1440-en-deepseek-light-(roles|providers)|1000-zh-deepseek-dark-menu|ux26-.*)$/u
     : /^(reply|1000-en-paper-light-roles|1120-zh-mono-light-providers|1440-zh-moonlight-light-roles|appearance|routes)$/u
-  if (roleCheck ? !name.startsWith('roles-') : !include.test(name)) return
+  if (!include.test(name)) return
   if (!name.startsWith('ux26-')) await sleep(350)
   inspect(await page.locator('body').innerText())
   inspect(await page.locator('input:visible, textarea:visible').evaluateAll(fields => fields.map(field => field.value).join('\n')))
   assert.ok(!leaked, 'Credential found before screenshot')
-  const prefix = roleCheck ? 'ux414-' : 'ux28-'
-  await page.screenshot({ path: join(evidence, prefix + surface + '-' + name + '.png'), caret: 'hide',
+  await page.screenshot({ path: join(evidence, 'ux28-' + surface + '-' + name + '.png'), caret: 'hide',
     scale: 'css', mask: [page.locator('.bt-sidebar-directory .bt-model-provider')], maskColor: '#9298A4' })
 }
 
@@ -95,12 +90,7 @@ async function respond(body, response, provider) {
       acceptanceCriteria: 'Confirm whether 6 + 7 equals the sum in the file.' })
   }
   block ??= { type: 'text', text: routeCheck ? 'Received ' + routeCheck : text.includes(first) ? answer : 'Recorded.' }
-  calls.push({ role, provider, model: body.model, action: block.name ?? block.type, effort: body.output_config?.effort,
-    edited: roleCheck && JSON.stringify(body).includes('Check the revised goal') })
-  if (roleCheck && role === 'main') {
-    log('Main request', body.model, body.output_config?.effort, body.thinking?.type, calls.at(-1).edited)
-    await pendingReply.promise
-  }
+  calls.push({ role, provider, model: body.model, action: block.name ?? block.type })
   sendMockReply(response, body, id, block)
 }
 
@@ -183,12 +173,7 @@ async function launchDesktop() {
     const [context] = browser.contexts()
     for (let attempt = 0; attempt < 200 && child.exitCode === null; attempt++) {
       const page = context.pages().find(item => /^http:\/\/127\.0\.0\.1:\d+\//u.test(item.url()))
-      if (page) {
-        const windowBounds = () => getProductWindowBounds(child.pid)
-        windowBounds.set = bounds => setProductWindowBounds(child.pid, bounds)
-        windowBounds.drag = (dx, dy) => dragProductWindow(child.pid, dx, dy)
-        return { page, close, windowBounds, windowProcessId: child.pid }
-      }
+      if (page) return { page, close }
       await sleep(300)
     }
     throw new Error('Desktop did not reach the product Host')
@@ -392,14 +377,6 @@ async function exercise(page) {
     assert.equal(role.model.model, models[0])
   }
   assert.equal(saved.revision, initial.revision + 1)
-  if (roleCheck) {
-    const addProvider = name => product(page, 'provider-add', { instanceId, provider: custom, custom: true,
-      name, baseURL: origin + '/custom', api: 'anthropic-messages', key: localFixture, models: [{ id: models[0] }] })
-    return checkRoleSettings({ page, instanceId, saved, capture, product, log, desktop, addProvider, calls,
-      pendingReply, answer, checkRoute, windowBounds: application.windowBounds,
-      nativeCapture: scale => evidence ? captureProductWindow(join(evidence, 'ux414-desktop-roles-after-mica-window.png'),
-        application.windowProcessId, scale) : undefined })
-  }
   await capture('draft', page)
   await composer.press('Enter')
   const history = () => product(page, 'history', { instanceId, limit: 50 })
@@ -469,23 +446,16 @@ try {
   ]))
   const previous = await exercise(await start())
   await stop()
-  if (roleCheck) {
-    await verifyRoleRestart(await start(), previous, product, capture, log)
-  } else {
-    Object.assign(process.env, { DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: origin + '/official', DEEPSEEK_API_KEY: officialFixture })
-    await checkRestart(await start(), previous)
-  }
+  Object.assign(process.env, { DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: origin + '/official', DEEPSEEK_API_KEY: officialFixture })
+  await checkRestart(await start(), previous)
 } catch (error) {
-  const detail = [...fixtures].reduce((message, fixture) => message.replaceAll(fixture, '[fixture]'), error.message)
-    .replace(/https?:\/\/127\.0\.0\.1:\d+/gu, '[local Host]')
-  log('Probe failed', error.name, error.stack?.match(/check-\S+?mjs:\d+/gu)?.slice(0, 4), detail.slice(0, 240))
+  log('Probe failed', error.name, error.stack?.match(/check-\S+?mjs:\d+/u)?.[0])
   log('Requests', calls.slice(-12).map(call => [call.role, call.provider, call.model, call.action].join('/')))
   process.exitCode = 1
 } finally {
-  pendingReply?.resolve()
   await stop().catch(error => { log('Close failed', error.name); process.exitCode = 1 })
   server.close()
   await rm(root, { recursive: true, force: true, maxRetries: 5 }).catch(() => { process.exitCode = 1 })
-  if (!process.exitCode) log(roleCheck ? 'Verified role settings' : 'Verified account setup, restart and isolated model requests', surface)
+  if (!process.exitCode) log('Verified account setup, restart and isolated model requests', surface)
   process.exit(process.exitCode ?? 0)
 }
