@@ -756,6 +756,9 @@ export function applyProduct(ctx) {
     const conversationId = state.conversationId
     if (navigationId || !conversationId || state.surface !== 'product' || state.settingsOpen) return
     const instanceId = state.binding.instanceId
+    const root = globalThis.document?.documentElement
+    const attempt = String(epoch)
+    root?.setAttribute('data-startup-pending', attempt)
     try {
       const summary = await productCall('collaboration-summary', { instanceId, conversationId, scope: 'all' })
       const latest = view.getSnapshot()
@@ -773,6 +776,8 @@ export function applyProduct(ctx) {
     } catch (error) {
       // Older Hosts keep their last accessible Main as the landing page.
       if (!stopped && epoch === conversationEpoch) clearRevokedRead(error)
+    } finally {
+      if (root?.getAttribute('data-startup-pending') === attempt) root.removeAttribute('data-startup-pending')
     }
   }
 
@@ -2399,7 +2404,7 @@ export function applyProduct(ctx) {
     const waiting = status?.get(state.binding?.mainSessionId)?.pendingInteraction
     return h(Header, null,
       h(BranchOrigin, { state, onSelect: openForkOrigin }),
-      waiting ? h('span', { role: 'status', className: 'bt-main-status' },
+      waiting ? h('span', { role: 'status', className: 'bt-main-status', 'data-native-main-question': '' },
         t('Respond to the current session prompt to continue. Queued messages will follow in order.')) : null)
   }
 

@@ -8958,7 +8958,7 @@ function liveSprings(apply2) {
   let frame = 0;
   let last = 0;
   const read = () => Object.fromEntries([...values].map(([key2, value]) => [key2, value.x]));
-  const step = (now) => {
+  const step2 = (now) => {
     const dt = Math.min(0.5, Math.max(1e-3, (now - last) / 1e3));
     last = now;
     const steps2 = Math.ceil(dt * 240);
@@ -8975,7 +8975,7 @@ function liveSprings(apply2) {
       } else moving = true;
     }
     apply2(read());
-    frame = moving ? requestAnimationFrame(step) : 0;
+    frame = moving ? requestAnimationFrame(step2) : 0;
   };
   return {
     target: () => values.size ? Object.fromEntries([...values].map(([key2, value]) => [key2, value.to])) : null,
@@ -8994,7 +8994,7 @@ function liveSprings(apply2) {
       }
       if (!frame) {
         last = performance.now();
-        frame = requestAnimationFrame(step);
+        frame = requestAnimationFrame(step2);
       }
     },
     stop: () => cancelAnimationFrame(frame)
@@ -10817,8 +10817,8 @@ function readable(color, surfaces, ratio2, fallback) {
     return values.every((value) => Math.max(light, value) / Math.min(light, value) >= ratio2);
   };
   if (passes(color)) return color;
-  for (let step = 1; step < 20; step++) {
-    const ink = mix(color, fallback, step / 20);
+  for (let step2 = 1; step2 < 20; step2++) {
+    const ink = mix(color, fallback, step2 / 20);
     if (passes(ink)) return ink;
   }
   return fallback;
@@ -19160,11 +19160,11 @@ function niceTicks(low, high) {
   if (lo === hi) hi = lo + 1;
   const raw = (hi - lo) / 4;
   const magnitude = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((scale) => scale * magnitude).find((candidate) => candidate >= raw);
-  const start = Math.floor(lo / step + 1e-9) * step;
-  const end = Math.ceil(hi / step - 1e-9) * step;
+  const step2 = [1, 2, 2.5, 5, 10].map((scale) => scale * magnitude).find((candidate) => candidate >= raw);
+  const start = Math.floor(lo / step2 + 1e-9) * step2;
+  const end = Math.ceil(hi / step2 - 1e-9) * step2;
   const ticks = [];
-  for (let value = start; value <= end + step / 2; value += step) ticks.push(Number(value.toPrecision(12)));
+  for (let value = start; value <= end + step2 / 2; value += step2) ticks.push(Number(value.toPrecision(12)));
   return ticks;
 }
 function chartData(node, lookup) {
@@ -32576,14 +32576,64 @@ function readPins() {
     return [];
   }
 }
+var step = 40;
+var edge = 8;
+function useHeaderSpace(bar, title2, location, children) {
+  const [space, setSpace] = (0, import_react65.useState)({ slots: 7, pins: Infinity });
+  (0, import_react65.useLayoutEffect)(() => {
+    const node = bar.current;
+    const frame = node.parentElement;
+    const overlay = window.navigator.windowControlsOverlay;
+    const heading = node.querySelector(".bt-page-heading");
+    const tools = node.querySelector(".bt-workbench-tools");
+    const measure = () => {
+      const currentOverlay = window.navigator.windowControlsOverlay;
+      const area = currentOverlay?.visible && currentOverlay.getTitlebarAreaRect();
+      const bounds = frame.getBoundingClientRect();
+      const inset = area && bounds.top < area.y + area.height && bounds.bottom > area.y ? Math.max(0, Math.ceil(bounds.right - area.x - area.width)) : 0;
+      frame.style.setProperty("--bt-caption-inset", inset + "px");
+      const width = node.clientWidth;
+      if (!width) return;
+      const label2 = Math.min(168, [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0));
+      const context = [...tools.children].filter((item) => !item.classList.contains("bt-page-extra"));
+      const utilities = context.reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 46);
+      const side = Math.max(72, label2, utilities) + 12;
+      const slots = Math.max(2, Math.min(7, Math.floor((width - 2 * (side + edge)) / step)));
+      const pins = Math.max(0, Math.floor(((width - Math.min(5, slots) * step) / 2 - edge - 12 - utilities) / 100));
+      setSpace((previous) => previous.slots === slots && previous.pins === pins ? previous : { slots, pins });
+    };
+    measure();
+    const observer = window.ResizeObserver && new window.ResizeObserver(measure);
+    observer?.observe(node);
+    observer?.observe(frame);
+    window.addEventListener("resize", measure);
+    overlay?.addEventListener("geometrychange", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+      overlay?.removeEventListener("geometrychange", measure);
+    };
+  }, [bar, title2, location, children]);
+  return space;
+}
 function navigateByKey(event) {
-  if (event.nativeEvent.isComposing || event.defaultPrevented) return;
-  const buttons = [...event.currentTarget.querySelectorAll("button:enabled")].filter((button6) => button6.getClientRects().length);
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  const activate = event.key === "Enter" || event.key === " ";
+  if (event.nativeEvent.isComposing || event.keyCode === 229) {
+    if (activate) event.preventDefault();
+    return;
+  }
+  if (activate) {
+    event.preventDefault();
+    if (!event.repeat) event.target.click();
+    return;
+  }
+  const buttons = [...event.currentTarget.querySelectorAll("button:enabled")];
   const index = buttons.indexOf(event.target);
   const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: -1 }[event.key];
-  if (next === void 0 || !buttons.length) return;
+  if (next === void 0 || index < 0) return;
   event.preventDefault();
-  buttons[(next + buttons.length) % buttons.length].focus();
+  buttons[(next + buttons.length) % buttons.length].focus({ preventScroll: true });
 }
 function menuRow({ id, name: name2, icon, open, selected, pinned, pin }, close) {
   const label2 = t(pinned ? "Unpin {page}" : "Pin {page}", { page: name2 });
@@ -32637,15 +32687,75 @@ function PageHint({ button: button6, page }) {
     page.status && (0, import_react65.createElement)("span", null, page.status)
   ), document.body);
 }
-function NavigationIsland({ entries, activate }) {
+function islandWindow(entries, compact, slots, anchor) {
+  const hit = compact.findIndex((page) => page.id === anchor);
+  let count4 = Math.min(entries.length, slots);
+  if (hit < 0) return { count: count4, first: 0, shift: 0 };
+  while (count4 > compact.length) {
+    const origin = entries.indexOf(compact[hit]) - hit - (count4 - compact.length) / 2;
+    const first = Math.max(0, Math.min(entries.length - count4, Math.round(origin)));
+    const shift = first - origin;
+    if (count4 + 2 * Math.abs(shift) <= slots) return { count: count4, first, shift };
+    count4--;
+  }
+  return { count: count4, first: entries.indexOf(compact[hit]) - hit, shift: 0 };
+}
+function NavigationIsland({ entries, activate, slots }) {
+  const track = (0, import_react65.useRef)(null);
   const [interaction, setInteraction] = (0, import_react65.useState)({});
   const { pointer, focus, anchor, tip } = interaction;
-  const compact = entries.filter((page) => page.compact);
+  const narrow = slots < 3;
+  const selected = entries.find((page) => page.selected) ?? entries[0];
+  const compact = entries.filter((page) => narrow ? page === selected || page.id === "new" : page.compact);
   const expanded = Boolean(pointer || focus);
   const visible = expanded ? entries : compact;
   const hinted = visible.find((page) => page.id === tip?.dataset.page);
-  const slot = compact.findIndex((page) => page.id === anchor);
-  const shift = expanded && slot >= 0 ? slot - entries.indexOf(compact[slot]) + (entries.length - compact.length) / 2 : 0;
+  const { count: count4, first, shift } = islandWindow(entries, compact, slots, expanded ? anchor : null);
+  const size = expanded ? count4 : compact.length;
+  const last = visible.length - size;
+  (0, import_react65.useLayoutEffect)(() => {
+    track.current.scrollLeft = first * step;
+  }, [expanded, first, count4, last]);
+  (0, import_react65.useLayoutEffect)(() => {
+    if (!focus) return;
+    const node = track.current;
+    const index = [...node.children].indexOf(focus);
+    if (index < 0 || focus.disabled) {
+      node.querySelector("button:enabled")?.focus({ preventScroll: true });
+      return;
+    }
+    const start = Math.round(node.scrollLeft / step);
+    node.scrollLeft = Math.max(index - size + 1, Math.min(start, index)) * step;
+  }, [focus, size, last, first, focus?.disabled]);
+  (0, import_react65.useLayoutEffect)(() => {
+    if (!last) return;
+    const node = track.current;
+    let distance = 0;
+    let previousTime = 0;
+    const wheel = (event) => {
+      if (event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      event.preventDefault();
+      if (event.timeStamp - previousTime > 150 || distance * delta < 0) distance = 0;
+      previousTime = event.timeStamp;
+      distance += event.deltaMode ? Math.sign(delta) * step : delta;
+      if (Math.abs(distance) < step / 2) return;
+      const direction4 = Math.sign(distance);
+      distance = 0;
+      const start = Math.round(node.scrollLeft / step);
+      const next = (start + direction4 + last + 1) % (last + 1);
+      node.scrollLeft = next * step;
+      const focused = [...node.children].indexOf(document.activeElement);
+      if (focused >= 0 && (focused < next || focused >= next + size)) {
+        const buttons = [...node.children].slice(next, next + size);
+        if (direction4 < 0) buttons.reverse();
+        buttons.find((button6) => !button6.disabled)?.focus({ preventScroll: true });
+      }
+    };
+    node.addEventListener("wheel", wheel, { passive: false });
+    return () => node.removeEventListener("wheel", wheel);
+  }, [last, size]);
   function enter(kind, button6) {
     setInteraction((previous) => ({
       ...previous,
@@ -32659,8 +32769,24 @@ function NavigationIsland({ entries, activate }) {
     {
       className: "bt-island",
       "data-expanded": expanded,
-      style: { "--bt-island-shift": shift, "--bt-island-count": entries.length, "--bt-island-scale": visible.length / entries.length },
-      onPointerOver: (event) => enter("pointer", event.target.closest("[data-page]") ?? event.currentTarget),
+      "data-narrow": narrow,
+      "data-overflow": last > 0,
+      style: {
+        "--bt-island-shift": shift,
+        "--bt-island-step": step + "px",
+        "--bt-island-edge": edge + "px",
+        "--bt-island-count": count4,
+        "--bt-island-scale": (size * step + 2 * edge) / (count4 * step + 2 * edge)
+      },
+      onPointerOver: (event) => {
+        let button6 = event.target.closest("[data-page]");
+        if (!button6 && !expanded) {
+          const bounds = track.current.getBoundingClientRect();
+          const index = Math.floor((event.clientX - bounds.left - edge) / step);
+          button6 = track.current.children[Math.max(0, Math.min(size - 1, index))];
+        }
+        enter("pointer", button6 ?? event.currentTarget);
+      },
       onPointerLeave: () => setInteraction((previous) => ({ ...previous, pointer: null, tip: previous.focus })),
       onFocus: (event) => enter("focus", event.target),
       onBlur: (event) => {
@@ -32670,18 +32796,22 @@ function NavigationIsland({ entries, activate }) {
       },
       onKeyDown: navigateByKey
     },
-    visible.map((page) => (0, import_react65.createElement)("button", {
-      type: "button",
-      key: page.id,
-      "data-page": page.id,
-      "aria-label": page.name,
-      "aria-current": page.selected ? "page" : void 0,
-      "aria-description": page.status || void 0,
-      "aria-busy": page.busy || void 0,
-      "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0,
-      disabled: !page.open || page.busy,
-      onClick: () => activate(page)
-    }, (0, import_react65.createElement)(page.icon), page.status && (0, import_react65.createElement)("span", { className: "bt-island-dot", "aria-hidden": true }))),
+    (0, import_react65.createElement)(
+      "div",
+      { className: "bt-island-track", ref: track, style: { width: size * step + 2 * edge } },
+      visible.map((page) => (0, import_react65.createElement)("button", {
+        type: "button",
+        key: page.id,
+        "data-page": page.id,
+        "aria-label": page.name,
+        "aria-current": page.selected ? "page" : void 0,
+        "aria-description": page.status || void 0,
+        "aria-busy": page.busy || void 0,
+        "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0,
+        disabled: !page.open || page.busy,
+        onClick: () => activate(page)
+      }, (0, import_react65.createElement)(page.icon), page.status && (0, import_react65.createElement)("span", { className: "bt-island-dot", "aria-hidden": true })))
+    ),
     hinted && (0, import_react65.createElement)(PageHint, { button: tip, page: hinted })
   );
 }
@@ -32846,26 +32976,32 @@ function PageBar({
       menu.button.current?.focus();
     }
   }) : currentTitle && (0, import_react65.createElement)("strong", { className: "bt-page-title", title: currentTitle }, currentTitle);
-  const location = primary.find((page) => page.selected && !page.compact);
   const extras = [...pages4, ...extensions].filter((page) => page.id !== "health" && (page.selected || page.pinned));
+  const currentExtra = extras.find((page) => page.selected);
+  const bar = (0, import_react65.useRef)(null);
+  const space = useHeaderSpace(bar, currentTitle, currentExtra?.name, children);
+  const narrow = space.slots < 3;
+  const location = narrow ? currentExtra : primary.find((page) => page.selected && !page.compact);
+  const entries = narrow && currentExtra ? [{ ...currentExtra, icon: currentExtra.icon ?? PlugIcon }, ...primary] : primary;
+  const pins = extras.filter((page) => !page.selected).slice(0, Math.max(0, space.pins - (currentExtra ? 1 : 0)));
   return (0, import_react65.createElement)(
     "div",
     { className: "bt-workbench-nav", "data-window-drag": "" },
     (0, import_react65.createElement)(
       "nav",
-      { className: "bt-pages", "aria-label": t("Workspace pages") },
+      { className: "bt-pages", ref: bar, "aria-label": t("Workspace pages") },
       (0, import_react65.createElement)(
         "span",
         { className: "bt-page-heading" },
-        location && (0, import_react65.createElement)("strong", { className: "bt-page-location", title: location.name }, location.name),
+        location && !editing && (0, import_react65.createElement)("strong", { className: "bt-page-location", title: location.name }, location.name),
         heading
       ),
-      (0, import_react65.createElement)(NavigationIsland, { entries: primary, activate }),
+      (0, import_react65.createElement)(NavigationIsland, { entries, activate, slots: space.slots }),
       (0, import_react65.createElement)(
         "span",
         { className: "bt-workbench-tools" },
         children,
-        extras.map(extraButton)
+        !narrow && extras.filter((page) => page.selected || pins.includes(page)).map(extraButton)
       ),
       pages4.length || extensions.length || conversation ? (0, import_react65.createElement)("button", {
         type: "button",
@@ -32890,7 +33026,9 @@ function PageBar({
 var WORKBENCH_CSS = `
 .bt-workbench-panel{height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;box-sizing:border-box;font:var(--bt-font-body)/1.5 var(--bt-font);color:var(--bt-ink);background:var(--bt-main)}
 .bt-workbench-panel>:is(.bt-main-conversation,.bt-observation){height:auto;flex:1;min-height:0}
-.bt-workbench-nav{display:flex;align-items:center;gap:16px;box-sizing:border-box;min-width:0;max-width:100%;font:var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);color:var(--bt-ink);flex:none}
+.bt-workbench-nav{display:flex;align-items:center;gap:16px;box-sizing:border-box;min-width:0;max-width:100%;font:var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);color:var(--bt-ink);flex:none;-webkit-app-region:drag;container-type:inline-size}
+.bt-workbench-nav :is(button,input,.bt-conversation-edit,.bt-island){-webkit-app-region:no-drag}
+.bt-workbench-nav>.bt-pages{margin-inline-end:var(--bt-caption-inset,0px)}
 .bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
 .bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-pages{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;min-width:0;flex:1;width:100%}
@@ -32907,8 +33045,11 @@ var WORKBENCH_CSS = `
 .bt-page-location{flex:0 0 auto;max-width:100%}
 .bt-page-location+.bt-page-title{font-weight:400;color:var(--bt-ink-2)}
 .bt-page-heading>.bt-conversation-edit{flex:1;min-width:0}
-.bt-island{--bt-island-step:40px;--bt-island-offset:calc(var(--bt-island-shift) * var(--bt-island-step));position:relative;isolation:isolate;display:flex;align-items:center;translate:var(--bt-island-offset) 0;margin-inline:abs(var(--bt-island-offset));-webkit-app-region:no-drag}
-.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:-2px auto -2px 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 8px);translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
+.bt-island{--bt-island-offset:calc(var(--bt-island-shift) * var(--bt-island-step));position:relative;isolation:isolate;display:flex;align-items:center;translate:var(--bt-island-offset) 0;margin-inline:abs(var(--bt-island-offset));-webkit-app-region:no-drag}
+.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:-2px auto -2px 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 2 * var(--bt-island-edge));translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
+.bt-island-track{display:flex;box-sizing:border-box;padding-inline:var(--bt-island-edge);overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-padding-inline:var(--bt-island-edge);scroll-snap-type:x mandatory}
+.bt-island[data-expanded=true] .bt-island-track{mask-image:linear-gradient(to right,transparent,black var(--bt-island-edge),black calc(100% - var(--bt-island-edge)),transparent)}
+.bt-island-track>button{scroll-snap-align:start}
 .bt-pages .bt-island button{position:relative;box-sizing:border-box;width:var(--bt-island-step);height:36px;padding:0;border-radius:999px;corner-shape:round}
 .bt-island button>svg{width:19px;height:19px;pointer-events:none}
 .bt-island button:disabled{cursor:default;color:var(--bt-ink-3)}
@@ -32927,7 +33068,15 @@ var WORKBENCH_CSS = `
 .bt-workbench-tools:has(+.bt-workbench-more){margin-right:46px}
 .bt-pages .bt-page-extra{min-width:0;max-width:min(16vw,180px);flex:0 1 auto}
 .bt-page-extra span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-workbench-more{grid-column:3;grid-row:1;justify-self:end}
+.bt-pages .bt-workbench-more{grid-column:3;grid-row:1;justify-self:end;width:38px;padding-inline:0}
+.bt-workbench-tools>.bt-branch-origin,.bt-workbench-tools>.bt-page-extra{min-width:34px;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-workbench-tools>.bt-branch-origin{justify-content:flex-start}
+@container (max-width:360px){
+  .bt-pages .bt-workbench-tools:not(:empty){grid-row:2;grid-column:1/-1;justify-content:flex-start;margin-right:0}
+  .bt-pages:has(.bt-conversation-edit) .bt-page-heading{grid-column:1/-1;grid-row:2}
+  .bt-pages:has(.bt-conversation-edit) .bt-island{grid-column:2;grid-row:1}
+  .bt-pages:has(.bt-conversation-edit) .bt-workbench-tools:not(:empty){grid-row:3}
+}
 .bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center;animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages-menu-group{display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-pages-menu-group+.bt-pages-menu-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--bt-line)}
@@ -32950,7 +33099,7 @@ var WORKBENCH_CSS = `
 [data-slot="conversation.chat.aside"] [data-session-panel]:has(>[data-session-panel-section]:only-child [data-slot="conversation.session.panel.environment.row"]):not(:has([data-slot="conversation.session.panel.environment.row"]>[data-slot-item]>*)){display:none}
 body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
 @media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
-@media(max-width:1279px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}
+@container (max-width:420px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}
 @media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:8px}.bt-pages button{padding-inline:8px}}
 `;
 
@@ -34514,7 +34663,7 @@ function installProductShell(ctx, { useShell, actions: actions5, Overlay, overla
   };
   function useNavigation() {
     const state = useShell();
-    const busy = (0, import_react73.useSyncExternalStore)(creating.subscribe, creating.getSnapshot);
+    const busy = (0, import_react73.useSyncExternalStore)(creating.subscribe, creating.getSnapshot, creating.getSnapshot);
     return {
       ...state,
       conversationCreating: busy || state.conversationCreating,
@@ -34562,8 +34711,8 @@ function installProductShell(ctx, { useShell, actions: actions5, Overlay, overla
   };
   const Overlays = ({ renderSlot }) => {
     const { connectLabel, modalOpen, settingsAvailable } = useShell();
-    const searchOpen = (0, import_react73.useSyncExternalStore)(palette.subscribe, palette.getSnapshot);
-    const currentToast = (0, import_react73.useSyncExternalStore)(toast.subscribe, toast.getSnapshot);
+    const searchOpen = (0, import_react73.useSyncExternalStore)(palette.subscribe, palette.getSnapshot, palette.getSnapshot);
+    const currentToast = (0, import_react73.useSyncExternalStore)(toast.subscribe, toast.getSnapshot, toast.getSnapshot);
     (0, import_react73.useEffect)(() => {
       if (modalOpen) palette.set(false);
       const onKeyDown = (event) => {
@@ -34659,9 +34808,9 @@ var groups = ["shell", "conversation"];
 function surfaceGroups(install, reportError) {
   const mounted = /* @__PURE__ */ new Map();
   const dispose = (steps2) => {
-    for (const step of steps2.reverse()) {
+    for (const step2 of steps2.reverse()) {
       try {
-        step?.();
+        step2?.();
       } catch (error) {
         reportError(error);
       }
@@ -34685,7 +34834,7 @@ function surfaceGroups(install, reportError) {
           if (mounted.has(name2)) continue;
           const steps2 = [];
           mounted.set(name2, steps2);
-          for (const step of install[name2]) steps2.push(step());
+          for (const step2 of install[name2]) steps2.push(step2());
         }
       } catch (error) {
         withdraw();
@@ -42502,7 +42651,7 @@ function graphRows(items, graph, instanceId) {
   }
   return { current, compact, byId, groups: groups2 };
 }
-function edge(kind, label2) {
+function edge2(kind, label2) {
   return (0, import_react102.createElement)("span", { className: "bt-graph-edge", "data-relation": kind }, label2 ? t(label2) : null, (0, import_react102.createElement)("i", { "aria-hidden": true }));
 }
 function roleNode(role, row2, actions5) {
@@ -42554,7 +42703,7 @@ function Dependency({ link, source: source2, item, actions: actions5 }) {
       title: source2.ticketId,
       onClick: () => actions5.locate(source2.id)
     }, workTitle(source2)),
-    edge("dependency", "Prerequisite for"),
+    edge2("dependency", "Prerequisite for"),
     (0, import_react102.createElement)("span", { title: item.ticketId }, workTitle(item)),
     (0, import_react102.createElement)("span", { className: "bt-graph-impact" }, link.requiredVersion ? t("Requires v{required} · current v{current}", { required: link.requiredVersion, current: link.currentVersion }) : t("Required version unknown"), " · ", t(impact[link.status] ?? impact.unverified)),
     link.requiredReportId ? (0, import_react102.createElement)(
@@ -42619,7 +42768,7 @@ function Branch({ row: row2, byId, actions: actions5, selected }) {
     (0, import_react102.createElement)(
       "div",
       { className: "bt-graph-flow" },
-      facts?.routerObservationId ? edge("delegation", "Routes") : null,
+      facts?.routerObservationId ? edge2("delegation", "Routes") : null,
       (0, import_react102.createElement)(
         "button",
         {
@@ -42633,7 +42782,7 @@ function Branch({ row: row2, byId, actions: actions5, selected }) {
         (0, import_react102.createElement)("strong", null, goal),
         (0, import_react102.createElement)("small", { "data-mark": workStatusMark(status3) }, status3 === "paused" ? t("Paused") : workStatusCopy(status3))
       ),
-      ticketId ? edge("delegation") : null,
+      ticketId ? edge2("delegation") : null,
       ticketId ? (0, import_react102.createElement)(
         "button",
         {
@@ -42647,7 +42796,7 @@ function Branch({ row: row2, byId, actions: actions5, selected }) {
         (0, import_react102.createElement)("span", null, t("Ticket")),
         direction4 ? (0, import_react102.createElement)("small", null, direction4) : null
       ) : null,
-      facts?.worker ? edge("delegation", "Assigned to") : null,
+      facts?.worker ? edge2("delegation", "Assigned to") : null,
       facts?.worker ? roleNode("worker", row2, actions5) : null
     ),
     facts?.dependencies?.map((link) => (0, import_react102.createElement)(Dependency, { key: link.ticketId, link, source: byId.get(link.workItemId)?.item, item, actions: actions5 })),
@@ -42655,7 +42804,7 @@ function Branch({ row: row2, byId, actions: actions5, selected }) {
       "div",
       { key: thread, className: "bt-graph-link" },
       (0, import_react102.createElement)("span", { title: thread }, readableLabel(thread) || t("Source")),
-      edge("subscription", "Direct subscription"),
+      edge2("subscription", "Direct subscription"),
       (0, import_react102.createElement)("span", { title: ticketId }, t("Ticket"))
     )),
     (0, import_react102.createElement)(SourceLinks, { item, facts, open: actions5.source }),
@@ -42666,7 +42815,7 @@ function Branch({ row: row2, byId, actions: actions5, selected }) {
         "div",
         { className: "bt-graph-link" },
         roleName("worker"),
-        edge("result", "Returns result"),
+        edge2("result", "Returns result"),
         (0, import_react102.createElement)("span", { title: result.updateId || ticketId }, result.updateId ? roleName("main") : t("Ticket")),
         (0, import_react102.createElement)(
           "button",
@@ -42723,7 +42872,7 @@ function Delegation2({ group, expanded, compact, selected, byId, actions: action
       "div",
       { className: "bt-graph-origin" },
       roleNode("main", first, actions5),
-      facts.routerObservationId ? edge("delegation", "Delegates") : null,
+      facts.routerObservationId ? edge2("delegation", "Delegates") : null,
       facts.routerObservationId ? roleNode("router", first, actions5) : null
     ) : null,
     expanded ? (0, import_react102.createElement)(
@@ -45124,7 +45273,7 @@ function FollowUp({ entry }) {
     ),
     (0, import_react106.createElement)("p", null, entry.text),
     entry.reason && entry.reason !== "The user explicitly directed this work item from its Main conversation." ? fact("Reason", hostText(entry.reason)) : null,
-    (0, import_react106.createElement)("ol", { className: "bt-direction-steps" }, steps2.map(([step, time6]) => step && Number.isFinite(time6) ? (0, import_react106.createElement)("li", { key: step }, t(step), " ", stamp(time6)) : null))
+    (0, import_react106.createElement)("ol", { className: "bt-direction-steps" }, steps2.map(([step2, time6]) => step2 && Number.isFinite(time6) ? (0, import_react106.createElement)("li", { key: step2 }, t(step2), " ", stamp(time6)) : null))
   );
 }
 function Evidence3({ entry }) {
@@ -46489,14 +46638,14 @@ function useHandoff({ detail, call: call2, refresh, revoke, identity: identity2,
     flight.current?.abort();
     flight.current = null;
   }, []);
-  async function run2(step, target) {
-    if (flight.current || step !== "check" && !writable) return;
+  async function run2(step2, target) {
+    if (flight.current || step2 !== "check" && !writable) return;
     const { instanceId, conversationId, workItemId, ticketId, assignment } = detail;
-    const check = step === "check";
+    const check = step2 === "check";
     const controller = new AbortController();
     const { signal } = controller;
     flight.current = controller;
-    setBusy(step);
+    setBusy(step2);
     setIssue("");
     let request = attempt;
     let environments;
@@ -46510,9 +46659,9 @@ function useHandoff({ detail, call: call2, refresh, revoke, identity: identity2,
         const jobIssue = await checkJobs(detail, call2, signal, writable && !sourceIssue);
         failure = sourceIssue || jobIssue;
       } else {
-        if (request?.step !== step || request.targetId !== target.id || request.generation !== assignment.generation || request.expectedMigration !== target.expectedMigration) {
+        if (request?.step !== step2 || request.targetId !== target.id || request.generation !== assignment.generation || request.expectedMigration !== target.expectedMigration) {
           request = {
-            step,
+            step: step2,
             targetId: target.id,
             generation: assignment.generation,
             expectedMigration: target.expectedMigration,
@@ -46521,7 +46670,7 @@ function useHandoff({ detail, call: call2, refresh, revoke, identity: identity2,
           remember2(identity2, request);
           setAttempt(request);
         }
-        await call2(commands[step], {
+        await call2(commands[step2], {
           instanceId,
           conversationId,
           workItemId,
@@ -46529,8 +46678,8 @@ function useHandoff({ detail, call: call2, refresh, revoke, identity: identity2,
           commandId: request.id,
           expectedGeneration: assignment.generation,
           expectedMigration: target.expectedMigration,
-          ...step === "verify" ? {} : { targetEnvironmentId: target.id },
-          ...step === "handoff" ? { reason: "Hand off from Work details." } : {}
+          ...step2 === "verify" ? {} : { targetEnvironmentId: target.id },
+          ...step2 === "handoff" ? { reason: "Hand off from Work details." } : {}
         }, signal);
       }
     } catch (error) {
@@ -53464,6 +53613,9 @@ function applyProduct(ctx) {
     const conversationId = state.conversationId;
     if (navigationId || !conversationId || state.surface !== "product" || state.settingsOpen) return;
     const instanceId = state.binding.instanceId;
+    const root = globalThis.document?.documentElement;
+    const attempt = String(epoch);
+    root?.setAttribute("data-startup-pending", attempt);
     try {
       const summary2 = await productCall("collaboration-summary", { instanceId, conversationId, scope: "all" });
       const latest = view.getSnapshot();
@@ -53475,6 +53627,8 @@ function applyProduct(ctx) {
       else if (landing.conversationId && landing.conversationId !== conversationId && !localStorage.getItem(selectionKey(instanceId, state.conversationScope)) && latest.conversations.some((item) => item.conversationId === landing.conversationId)) selectConversation(landing.conversationId);
     } catch (error) {
       if (!stopped2 && epoch === conversationEpoch) clearRevokedRead(error);
+    } finally {
+      if (root?.getAttribute("data-startup-pending") === attempt) root.removeAttribute("data-startup-pending");
     }
   }
   const refresh = async ({ poll = false } = {}) => {
@@ -55921,7 +56075,7 @@ function applyProduct(ctx) {
       (0, import_react124.createElement)(BranchOrigin, { state, onSelect: openForkOrigin }),
       waiting ? (0, import_react124.createElement)(
         "span",
-        { role: "status", className: "bt-main-status" },
+        { role: "status", className: "bt-main-status", "data-native-main-question": "" },
         t("Respond to the current session prompt to continue. Queued messages will follow in order.")
       ) : null
     );
@@ -56708,7 +56862,7 @@ function applyProduct(ctx) {
   const { Header, closeOverlays, reportError } = installProductShell(ctx, {
     actions: shellActions,
     Overlay,
-    collect: (step) => shellSteps.push(step),
+    collect: (step2) => shellSteps.push(step2),
     WorkDirectory: MainWorkDirectory,
     ConversationNav: ConversationNav2,
     RoleCards: RoleCardList,

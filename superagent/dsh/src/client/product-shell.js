@@ -130,7 +130,7 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   }
   function useNavigation() {
     const state = useShell()
-    const busy = useSyncExternalStore(creating.subscribe, creating.getSnapshot)
+    const busy = useSyncExternalStore(creating.subscribe, creating.getSnapshot, creating.getSnapshot)
     return { ...state, conversationCreating: busy || state.conversationCreating,
       createConversation: actions.createConversation && state.canCreateConversation !== false ? createConversation : undefined }
   }
@@ -154,8 +154,8 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   }
   const Overlays = ({ renderSlot }) => {
     const { connectLabel, modalOpen, settingsAvailable } = useShell()
-    const searchOpen = useSyncExternalStore(palette.subscribe, palette.getSnapshot)
-    const currentToast = useSyncExternalStore(toast.subscribe, toast.getSnapshot)
+    const searchOpen = useSyncExternalStore(palette.subscribe, palette.getSnapshot, palette.getSnapshot)
+    const currentToast = useSyncExternalStore(toast.subscribe, toast.getSnapshot, toast.getSnapshot)
     useEffect(() => {
       if (modalOpen) palette.set(false)
       const onKeyDown = event => {

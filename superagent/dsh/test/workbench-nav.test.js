@@ -66,7 +66,9 @@ test('WorkbenchNav keeps the three primary pages stable and places one more trig
   assert.equal(document.querySelector('.bt-workbench-more').parentElement.className, 'bt-pages')
   assert.equal(document.querySelector('.bt-page-title').title, 'A conversation title that remains available in the tooltip')
   assert.match(WORKBENCH_CSS, /\.bt-pages\{[^}]*flex:1/u)
-  assert.match(WORKBENCH_CSS, /@media\(max-width:1279px\)/u)
+  assert.match(WORKBENCH_CSS, /mask-image:linear-gradient/u)
+  assert.match(WORKBENCH_CSS, /-webkit-app-region:drag/u)
+  assert.match(WORKBENCH_CSS, /-webkit-app-region:no-drag/u)
   assert.match(WORKBENCH_CSS, /\.bt-pages button:focus-visible[^}]*outline:2px solid var\(--bt-focus\)/u)
 })
 
@@ -122,6 +124,122 @@ test('focus and pointer share one hint and keep the island open until both leave
   await focus(document.querySelector('.bt-workbench-more'))
   await move(page('new'), document.body)
   assert.deepEqual(entries(), ['main', 'work', 'health'])
+})
+
+async function resize(document, width) {
+  const bar = document.querySelector('.bt-pages')
+  Object.defineProperty(bar, 'clientWidth', { configurable: true, value: width })
+  const view = document.defaultView
+  await act(async () => view.dispatchEvent(new view.Event('resize')))
+}
+
+test('a narrow header anchors the current page or New and restores the pinned views on resize', async context => {
+  const calls = []
+  const actions = baseActions(calls)
+  const views = { entries: [{ id: 'outline', label: 'Long extension name', pinned: true }] }
+  const { document, click, entries, focus, move, page, render } = await mount(context, {
+    current: 'collaboration', title: 'A long conversation title', actions, views,
+  })
+  const title = document.querySelector('.bt-page-title')
+  Object.defineProperty(title, 'scrollWidth', { value: 600 })
+  await resize(document, 475)
+  const island = document.querySelector('.bt-island')
+  const track = island.querySelector('.bt-island-track')
+  const more = document.querySelector('.bt-workbench-more')
+  assert.equal(island.dataset.narrow, 'true')
+  assert.deepEqual(entries(), ['collaboration', 'new'])
+  assert.equal(page('view:outline'), null)
+  for (const [id, first] of [['collaboration', 1], ['new', 3]]) {
+    const button = page(id)
+    await move(document.body, button)
+    assert.equal(island.dataset.overflow, 'true')
+    assert.equal(track.scrollLeft, first * 40)
+    assert.equal(page(id), button)
+    await click(button)
+    await focus(more)
+    await move(button, document.body)
+    assert.equal(track.scrollLeft, 0)
+  }
+  assert.deepEqual(calls, ['collaboration', 'new'])
+  await click(more)
+  assert.ok(document.querySelector('[data-menu-action="view:outline"]'))
+  await click(more)
+  await render({ actions: { ...actions, createConversation: undefined } })
+  assert.deepEqual(entries(), ['collaboration'])
+  await focus(page('collaboration'))
+  assert.deepEqual(entries(), ['main', 'collaboration', 'work', 'health'])
+  await focus(more)
+  await resize(document, 840)
+  assert.deepEqual(entries(), ['main', 'work', 'health'])
+  assert.equal(page('view:outline').title, 'Long extension name')
+})
+
+test('keyboard and wheel wrap a single set of buttons and keep the focused target in view', async context => {
+  const calls = []
+  const { document, entries, focus, key, page, render } = await mount(context, { current: 'work', actions: baseActions(calls) })
+  await resize(document, 270)
+  const track = document.querySelector('.bt-island-track')
+  const view = document.defaultView
+  const wheel = async (deltaX, deltaY = 0) => {
+    const event = new view.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX, deltaY })
+    await act(async () => track.dispatchEvent(event))
+    assert.ok(event.defaultPrevented)
+  }
+  const check = id => {
+    assert.equal(document.activeElement, page(id))
+    const left = entries().indexOf(id) * 40 - track.scrollLeft
+    assert.ok(left >= 0 && left + 40 <= Number.parseFloat(track.style.width) - 16)
+    assert.equal(document.querySelector('[role=tooltip]').firstChild.textContent, page(id).getAttribute('aria-label'))
+  }
+  await focus(page('work'))
+  assert.deepEqual(entries(), ['main', 'collaboration', 'work', 'health', 'new'])
+  check('work')
+  for (const [value, id] of [['End', 'new'], ['ArrowRight', 'main'], ['ArrowLeft', 'new'], ['Home', 'main']]) {
+    await key(document.activeElement, value)
+    check(id)
+  }
+  await wheel(-80)
+  assert.equal(track.scrollLeft, 120)
+  check('new')
+  await wheel(0, 80)
+  assert.equal(track.scrollLeft, 0)
+  check('main')
+  for (const value of ['Enter', ' ', 'ArrowRight']) {
+    await act(async () => page('main').dispatchEvent(new view.KeyboardEvent('keydown', {
+      key: value, bubbles: true, cancelable: true, isComposing: true,
+    })))
+  }
+  check('main')
+  assert.deepEqual(calls, [])
+  await key(page('main'), 'Enter')
+  await key(page('main'), ' ')
+  assert.deepEqual(calls, ['main', 'main'])
+  await render({ conversationCreating: true })
+  await key(page('main'), 'End')
+  check('health')
+  await focus(document.querySelector('.bt-workbench-more'))
+  assert.deepEqual(entries(), ['work', 'new'])
+  assert.equal(document.querySelector('[role=tooltip]'), null)
+})
+
+test('the selected extension retains one target and caption buttons keep their own space', async context => {
+  const { document, entries, page, focus } = await mount(context, { current: 'main', actions: baseActions([]),
+    views: { entries: [{ id: 'outline', label: 'Outline', pinned: true, active: true }] } })
+  const frame = document.querySelector('[data-window-drag]')
+  frame.getBoundingClientRect = () => ({ top: 0, bottom: 54, right: 1000 })
+  Object.defineProperty(document.defaultView.navigator, 'windowControlsOverlay', { configurable: true, value: {
+    visible: true, getTitlebarAreaRect: () => ({ x: 0, y: 0, width: 862, height: 40 }),
+  } })
+  await resize(document, 270)
+  assert.equal(frame.style.getPropertyValue('--bt-caption-inset'), '138px')
+  assert.deepEqual(entries(), ['view:outline', 'new'])
+  await focus(page('view:outline'))
+  assert.equal(document.querySelectorAll('[data-page="view:outline"]').length, 1)
+  assert.equal(page('view:outline').getAttribute('aria-current'), 'page')
+  frame.getBoundingClientRect = () => ({ top: 40, bottom: 94, right: 1000 })
+  await resize(document, 850)
+  assert.equal(frame.style.getPropertyValue('--bt-caption-inset'), '0px')
+  assert.equal(document.querySelector('.bt-page-extra').dataset.page, 'view:outline')
 })
 
 test('live status dots describe their meaning and clear, including a pinned Dashboard', async context => {
