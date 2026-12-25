@@ -66,6 +66,7 @@ import { ProductImSettings } from './im-settings.js'
 import { ProductComputerSettings, PRODUCT_COMPUTER_CSS } from './product-computer-settings.js'
 import { RuntimeHealth, healthIndicator, RUNTIME_HEALTH_CSS } from './runtime-health.js'
 import { DashboardReturn } from './dashboard.js'
+import { prepareRecentWork } from './dashboard-work.js'
 import { connectionFailure, createRuntimeMonitor, runtimeConnectionKey } from './runtime-monitor.js'
 import { handoffAnchor, isMainHandoff, MainHandoff, MAIN_HANDOFF_CSS } from './main-handoff.js'
 import { CollaborationOverview, collaborationLanding, COLLABORATION_OVERVIEW_CSS } from './collaboration-overview.js'
@@ -1446,10 +1447,10 @@ export function applyProduct(ctx) {
       && !status?.pendingInteraction && !status?.running && !compose.error && !compose.lastAccepted && !compose.receipts.length
       && state.surface === 'product' && state.route === 'main' && !state.settingsOpen && !state.connectOpen && !state.signInOpen
     const blank = showWelcome ? h(MainWelcome, {
-      key: 'blank:' + input.key, input,
+      key: 'blank:' + input.key, input, state, currentLocation: location.current,
       composing: Boolean(compose.draft.text || attachments.length || uploading || sending || compose.pending || stopping
         || voiceState.phase !== 'off' || compose.dictating),
-    }, h('p', { className: 'bt-main-prompt' }, t('What shall we create today?'))) : null
+    }) : null
     const latestTurn = history.visible.findLast(message => message.role !== 'system')
     const failedTurn = degraded && latestTurn?.status === 'failed' ? latestTurn : null
     const failureDetail = failedTurn?.errorMessage && !state.health.errorMessage
@@ -2176,6 +2177,16 @@ export function applyProduct(ctx) {
     const key = JSON.stringify([conversationEpoch, state.connectionGeneration, state.conversationScope, state.binding?.actorId])
     return h('section', { className: 'bt-workbench-panel', 'aria-label': t('Dashboard') }, h(Header),
       h(RuntimeHealth, { key, position: healthPosition, runtime: state.runtime, connection: state.connection,
+        roleNavigation: state.roleNavigation, mainGeneration: state.binding?.generation,
+        openRecent() {
+          prepareRecentWork(boardPosition)
+          shellActions.openWork()
+        },
+        openProgress: shellActions.openCollaboration,
+        refreshMembers: () => refreshMembers(state.binding),
+        openContext: () => shellActions.openRoleCard({ id: 'context', role: 'context', conversationId }),
+        openModels: trigger => shellActions.openSettings('roles', { trigger }),
+        openChannels: (trigger, imOnly) => shellActions.openSettings(imOnly ? 'im' : 'connectors', { trigger }),
         instanceId: state.binding?.instanceId, conversationId, mainId, monitor, call: productCall, onRevoked: clearRevokedRead }))
   }
 
@@ -2305,7 +2316,8 @@ export function applyProduct(ctx) {
     } else if (page === 'preparations') {
       content = h('div', { className: 'bt-work-results' }, h(PreparationPage, { state, runId: target.runId }))
     } else {
-      content = h(CollaborationOverview, { ...common, initialScope: 'all', returnSummary: true, refreshKey: state.workRefresh,
+      const initialScope = healthPosition.returnTo?.card === 'progress' ? 'conversation' : 'all'
+      content = h(CollaborationOverview, { ...common, initialScope, returnSummary: true, refreshKey: state.workRefresh,
         initialSummary: state.collaborationSummary, position: state.journalPosition, onOpen: open })
     }
     return h(WorkDetailFrame, { details: workDetails, work: true },
@@ -3294,6 +3306,7 @@ ${CONVERSATION_FORK_CSS}
 .bt-main-blank{position:absolute;inset:0;display:grid;place-items:center;box-sizing:border-box;padding:16px 24px;overflow:hidden;pointer-events:none;user-select:none}
 :is(.bt-main-messages,.bt-native-main-input):has(>:is(.bt-main-source,.bt-ps-content))>.bt-main-blank{display:none}
 [data-slot="conversation.header"] header:has(.bt-workbench-nav){anchor-name:--bt-welcome-header}
+[data-slot="conversation.hero.frame"] :has(> [data-slot="conversation.composer"] > .bt-native-main-input){margin-block-start:auto}
 .bt-native-main-input:has(.bt-main-blank){anchor-name:--bt-blank-composer}
 .bt-native-main-input>.bt-main-blank{
   position:fixed;position-anchor:--bt-blank-composer;inset:56px auto max(180px,23vh) 50%;translate:-50% 0;width:min(52vw,720px);
@@ -3301,9 +3314,9 @@ ${CONVERSATION_FORK_CSS}
 }
 .bt-main-welcome{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;max-width:min(100%,720px);font-family:var(--bt-font);color:var(--bt-ink);text-align:center;overflow-wrap:anywhere}
 .bt-main-blank-mark{display:flex;margin-bottom:8px}
-.bt-main-greeting,.bt-main-prompt{max-width:100%;margin:0}
+.bt-main-greeting,.bt-main-prompt,.bt-main-recent-project{max-width:100%;margin:0}
 .bt-main-greeting{font:600 22px/28px var(--bt-font)}
-.bt-main-prompt{font:400 16px/22px var(--bt-font);color:var(--bt-ink-2)}
+.bt-main-prompt,.bt-main-recent-project{font:400 16px/22px var(--bt-font);color:var(--bt-ink-2)}
 @keyframes bt-main-welcome-in{from{translate:0 8px;opacity:0}to{translate:0 0;opacity:1}}
 @keyframes bt-main-blank-exit{to{opacity:0}}
 @media(prefers-reduced-motion:no-preference){

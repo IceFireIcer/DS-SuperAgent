@@ -58,10 +58,35 @@ function WelcomeGreeting() {
   return h('h1', { className: 'bt-main-greeting' }, t(period.greeting))
 }
 
+function conversationProject(row) {
+  const placement = row?.placement
+  if (!placement?.projectId || placement.mainId !== row.mainId) return null
+  return placement
+}
+
+export function welcomeProjects({ conversations = [], conversationId, connection } = {}, currentLocation) {
+  // Only the local, active conversation list carries authorized project names.
+  if (connection?.connected || !conversationId) return {}
+  const selected = currentLocation?.projectId && !currentLocation.blocked
+  const associated = conversationProject(conversations.find(row => row.conversationId === conversationId))
+  const currentId = selected ? currentLocation.projectId : associated?.projectId
+  const current = selected ? currentLocation.project : associated?.projectName
+  let recent
+  for (const row of conversations) {
+    const project = conversationProject(row)
+    if (!project?.projectName?.trim() || project.projectId === currentId) continue
+    if (!Number.isSafeInteger(row.updatedAt) || row.updatedAt <= 0) continue
+    // A single maximum also collapses repeated projects, independent of sidebar order.
+    if (!recent || row.updatedAt > recent.updatedAt
+      || row.updatedAt === recent.updatedAt && row.conversationId < recent.conversationId) recent = row
+  }
+  return { current: current?.trim(), recent: recent?.placement.projectName.trim() }
+}
+
 // Both history surfaces reuse the same input for the lifetime of an authorized conversation.
 const visited = new WeakSet()
 
-export function MainWelcome({ input, composing, children }) {
+export function MainWelcome({ input, composing, state, currentLocation }) {
   const [visible, fading] = useLinger(!composing, 160)
   const [entering, setEntering] = useState(() => !composing && !visited.has(input) && !reducedMotion())
   const [hidden, setHidden] = useState(() => document.hidden)
@@ -83,10 +108,14 @@ export function MainWelcome({ input, composing, children }) {
     }
   }, [composing, entering])
   if (!visible || fading && reducedMotion()) return null
+  const { current, recent } = welcomeProjects(state, currentLocation)
   return h('div', { className: 'bt-main-blank', 'data-entering': entering ? '' : undefined,
     'data-paused': entering && hidden ? '' : undefined, 'data-fading': fading ? '' : undefined, 'aria-hidden': fading || undefined },
   h('div', { className: 'bt-main-welcome' },
     h('div', { className: 'bt-main-blank-mark', 'aria-hidden': true, onAnimationEnd: () => setEntering(false) },
       h(ProductLogo, { size: 64, label: null })),
-    h(WelcomeGreeting), children))
+    h(WelcomeGreeting),
+    h('p', { className: 'bt-main-prompt' }, current
+      ? t('What shall we create in {project} today?', { project: current }) : t('What shall we create today?')),
+    recent ? h('p', { className: 'bt-main-recent-project' }, t('Recent project'), '　', h('bdi', null, recent)) : null))
 }

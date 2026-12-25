@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { sendMockReply } from '../dev/mock-llm.mjs'
+import { welcomeProjects } from '../src/client/main-welcome.js'
 import { createSource } from '../src/client/sources.js'
 import { mountProduct } from './helpers/mount-product.js'
 
@@ -27,6 +28,7 @@ function assertStatic(document) {
   assert.equal(blank.dataset.fading, undefined)
   assert.match(blank.querySelector('h1.bt-main-greeting').textContent, /^Good (morning|afternoon|evening)$/u)
   assert.equal(blank.querySelector('p.bt-main-prompt').textContent, 'What shall we create today?')
+  assert.equal(blank.querySelector('.bt-main-recent-project'), null)
 }
 
 test('the empty product Main keeps the official mark and greeting after a single entrance', async context => {
@@ -44,6 +46,86 @@ test('the empty product Main keeps the official mark and greeting after a single
   await click(document.querySelector('.bt-pages [data-page=main]'))
   assert.ok(document.getElementById('main-message'))
   assertStatic(document)
+})
+
+function projectRow(conversationId, projectId, projectName, updatedAt) {
+  return { conversationId, mainId: conversationId, updatedAt,
+    placement: { mainId: conversationId, projectId, projectName } }
+}
+
+test('welcome projects use authorized identities and activity, independent of pins, groups and duplicate names', () => {
+  const conversations = [projectRow('old', 'first', 'Pinned', 10), projectRow('main', 'current', 'Notes', 60),
+    projectRow('other', 'second', 'Notes', 30), projectRow('copy', 'current', 'Notes', 90),
+    projectRow('older', 'second', 'Notes', 20), projectRow('missing', 'unknown', '  ', 100),
+    projectRow('invalid', 'invalid', 'Invalid', NaN), projectRow('stale', 'hidden', 'Hidden', 200)]
+  conversations[0].placement.pinned = true
+  conversations[1].placement.groupId = 'manual'
+  conversations.at(-1).placement.mainId = 'previous'
+  const state = { conversationId: 'main', conversations }
+  const expected = { current: 'Notes', recent: 'Notes' }
+  assert.deepEqual(welcomeProjects(state), expected)
+  assert.deepEqual(welcomeProjects({ ...state, conversations: conversations.toReversed() }), expected)
+  assert.deepEqual(welcomeProjects(state, { projectId: 'removed', project: 'Removed', blocked: true }), expected)
+  assert.deepEqual(welcomeProjects({ ...state, conversations: [conversations[1], conversations[3]] }),
+    { current: 'Notes', recent: undefined })
+  assert.deepEqual(welcomeProjects({ ...state, connection: { connected: true } }, { projectId: 'old', project: 'Old' }), {})
+})
+
+test('welcome projects follow the execution location through a draft and the first send', async context => {
+  const folder = { id: 'desk', root: '/fixture/desk', title: 'Desk' }
+  const project = { id: 'design', name: 'Design', environmentIds: [folder.id] }
+  const workspace = { id: 'team', name: 'Team', projectIds: [project.id] }
+  const longName = '<Notes> & ' + '长名称'.repeat(32)
+  const items = [projectRow('main', 'notes', longName, 30), projectRow('other', project.id, project.name, 40)]
+  const { document, click, fill, key, requests } = await mountProduct(context, { responses: {
+    'main-conversations': () => ({ items }),
+    'directory-options': () => ({ default: { root: folder.root, environmentId: folder.id }, directories: [folder] }),
+    'execution-options': () => ({ policy: { defaultTarget: 'local-only' }, environments: [{ ...folder, kind: 'local' }] }),
+    'workspace-list': () => ({ projects: [project], workspaces: [workspace] }),
+    send: request => ({ messageId: request.commandId, status: 'completed' }),
+  } })
+  const welcome = () => document.querySelector('.bt-main-welcome')
+  const prompt = () => welcome().querySelector('p.bt-main-prompt')
+  const recent = () => welcome().querySelector('p.bt-main-prompt + p.bt-main-recent-project')
+  const first = welcome()
+  assert.equal(prompt().textContent, 'What shall we create in ' + longName + ' today?')
+  assert.equal(recent().textContent, 'Recent project　Design')
+  await click(document.querySelector('.bt-main-composer button.bt-location'))
+  await click([...document.querySelectorAll('.bt-location-choices [role=menuitemradio]')]
+    .find(item => item.textContent.includes('Team / Design')))
+  assert.equal(welcome(), first)
+  assert.equal(prompt().textContent, 'What shall we create in Design today?')
+  assert.equal(recent().textContent, 'Recent project　' + longName)
+  assert.equal(welcome().querySelector('button, a, notes'), null)
+  const field = document.getElementById('main-message')
+  await fill(field, 'Start')
+  assert.equal(welcome(), null)
+  await fill(field, '')
+  assert.equal(prompt().textContent, 'What shall we create in Design today?')
+  assert.ok(!document.querySelector('.bt-main-blank[data-entering]'))
+  await fill(field, 'Start')
+  await key(field, 'Enter')
+  const sent = requests.find(request => request.endpoint === 'send').payload
+  assert.equal(sent.projectId, project.id)
+  assert.equal(sent.workspaceId, workspace.id)
+  assert.equal(sent.environmentId, folder.id)
+  assert.equal(sent.conversationId, 'main')
+})
+
+test('welcome projects discard history from a previous Main after switching conversations', async context => {
+  const late = Promise.withResolvers()
+  const items = [projectRow('main', 'previous', 'Previous', 0), projectRow('second', 'active', 'Active', 40)]
+  const { document, click, act } = await mountProduct(context, { responses: {
+    'main-conversations': () => ({ items }),
+    history: ({ conversationId }) => conversationId === 'main' ? late.promise : { ...history([]), conversationId, mainId: 'second' },
+  } })
+  assert.equal(document.querySelector('.bt-main-welcome'), null)
+  await click(document.querySelector('[data-nav-key="second"]'))
+  const welcome = document.querySelector('.bt-main-welcome')
+  assert.equal(welcome.querySelector('.bt-main-prompt').textContent, 'What shall we create in Active today?')
+  await act(async () => late.resolve({ ...history([]), conversationId: 'main', conversation: { ...items[0], updatedAt: 90 } }))
+  assert.equal(document.querySelector('.bt-main-welcome'), welcome)
+  assert.doesNotMatch(welcome.textContent, /Previous/u)
 })
 
 test('drafts hide the welcome until cleared, then sending the first message shows the mock reply', async context => {

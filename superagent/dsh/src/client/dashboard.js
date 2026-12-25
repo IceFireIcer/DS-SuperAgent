@@ -3,6 +3,7 @@ import { ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
 import { activityAccessError } from './return-summary.js'
 import { UsageHeatmap } from './usage-heatmap.js'
+import { useDashboardWork } from './dashboard-work.js'
 
 const titles = { recent: 'Recent tasks', context: 'Context', progress: 'Task progress', models: 'Models', channels: 'Message channels' }
 const needsConversation = new Set(['recent', 'context', 'progress'])
@@ -80,13 +81,15 @@ function DashboardUsage({ usage, offline }) {
     message || loading && !report ? h('p', { className: 'bt-health-note', role: 'status' }, message || t('Loading…')) : null)
 }
 
-export function Dashboard({ position, instanceId, conversationId, call, onRevoked, allowed, remote, offline,
-  monitor, runtimeLoading, notices, cards = {} }) {
+export function Dashboard({ position, instanceId, conversationId, mainId, call, onRevoked, allowed, remote, offline,
+  openRecent, openProgress, refreshMembers, monitor, runtimeLoading, notices, cards = {} }) {
   const title = useRef(null)
   const [saved] = useState(() => position.returnTo)
   const [refreshKey, setRefreshKey] = useState(0)
   const usage = useUsageReport({ instanceId, call, onRevoked, allowed, remote, refreshKey })
-  const busy = Boolean(usage.loading || runtimeLoading)
+  const work = useDashboardWork({ instanceId, conversationId, mainId, call: openRecent || openProgress ? call : undefined,
+    allowed, offline, onRevoked, refreshKey, openRecent, openProgress })
+  const busy = Boolean(usage.loading || runtimeLoading || work.loading)
   useEffect(() => {
     if (allowed) void monitor.read()
   }, [allowed, monitor, refreshKey])
@@ -104,11 +107,14 @@ export function Dashboard({ position, instanceId, conversationId, call, onRevoke
   return h('div', { className: 'bt-runtime-health' }, h('div', { className: 'bt-health-inner', style },
     h('div', { className: 'bt-health-header' }, h('h1', { tabIndex: -1, ref: title }, t('Dashboard')),
       h('button', { type: 'button', className: 'bt-soft', disabled: !allowed || busy || offline, 'aria-busy': busy,
-        onClick: () => setRefreshKey(key => key + 1) }, t(busy ? 'Checking…' : 'Refresh'))),
+        onClick: () => {
+          if (conversationId) refreshMembers?.()
+          setRefreshKey(key => key + 1)
+        } }, t(busy ? 'Checking…' : 'Refresh'))),
     h(DashboardUsage, { usage, offline }),
     notices ? h('p', { className: 'bt-health-note', role: 'status' }, notices) : null,
     h('div', { className: 'bt-health-grid' }, Object.entries(titles).map(([id, title]) => {
-      const card = allowed ? cards[id] : undefined
+      const card = allowed ? cards[id] ?? work.cards[id] : undefined
       const blocked = !allowed ? t('Access denied.') : !conversationId && needsConversation.has(id) ? t('Select a conversation first.') : null
       return h(DashboardCard, { key: id, id, position, title: t(title), onOpen: card?.onOpen,
         disabledReason: blocked || (card ? card.disabledReason : t('Unavailable')) }, blocked ? null : card?.children)

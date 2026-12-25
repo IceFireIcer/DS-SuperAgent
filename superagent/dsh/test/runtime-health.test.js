@@ -5,6 +5,7 @@ import { act, createElement as h, useSyncExternalStore } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createSource } from '../src/client/sources.js'
 import { mountProduct } from './helpers/mount-product.js'
+import { chooseMenu } from './helpers/menu-select.js'
 import { healthIndicator, RuntimeHealth } from '../src/client/runtime-health.js'
 import { DashboardReturn } from '../src/client/dashboard.js'
 import { DICTIONARY } from '../src/client/i18n.js'
@@ -74,10 +75,12 @@ test('dashboard keeps the five summary positions and hides technical rows and ou
     ['recent', 'context', 'progress', 'models', 'channels'])
   assert.equal(document.querySelector('[data-health-toggle], [data-health-details], [data-health-work]'), null)
   assert.doesNotMatch(document.textContent, /Connection and storage|Roles and models|Execution devices|Message channels and delivery|Supervision and watchdog|Verify build/u)
+  assert.match(document.querySelector('[data-health-card=models]').textContent, /MainLast known · Configured/u)
+  assert.match(document.querySelector('[data-health-card=channels]').textContent, /GitHubLast known · Receiving messages/u)
   assert.match(document.textContent, /Offline snapshot from.*Out of date/u)
   for (const props of [{ conversationId: 'another' }, { mainId: 'another' }, { instanceId: 'another' },
     { connection: { ...connection, capabilities: [] } }]) {
-    assert.doesNotMatch(render(runtime, props).textContent, /Offline snapshot from|Out of date/u)
+    assert.doesNotMatch(render(runtime, props).textContent, /Offline snapshot from|Out of date|Last known|Receiving messages/u)
   }
   assert.deepEqual(snapshot, original)
 })
@@ -217,6 +220,9 @@ async function healthWorkbench(context, connection) {
     responses: {
       'runtime-health': () => page({ instanceId: 'fixture', conversationId: 'main', mainId: 'main', checkedAt: Date.now() }),
       'usage-breakdown': () => usageReport([row(day, 5)]),
+      'collaboration-summary': ({ instanceId, conversationId, scope }) => ({ instanceId, conversationId, scope,
+        position: 0, counts: { workItems: 0, questions: 0, runningWorkers: 0, resultVersions: 0 }, sections: [] }),
+      'im-accounts': () => ({ accounts: [] }),
     },
   })
   const entries = app.document.querySelectorAll('[data-page=health]')
@@ -230,7 +236,92 @@ async function healthWorkbench(context, connection) {
 function assertReadsOnly(requests) {
   const writes = requests.filter(({ endpoint }) => /^(work-answer|work-question-read|work-control-command|delivery-review-check|reconcile-delivery|work-stop|work-retry|work-resume|settings-save)/u.test(endpoint))
   assert.deepEqual(writes, [])
+  assert.ok(requests.every(({ endpoint, payload }) => endpoint !== 'im-accounts' || payload.operation === 'list'))
+  assert.ok(!requests.some(({ endpoint }) => endpoint === 'connector-save' || endpoint === 'work-follow-up'))
 }
+
+async function visitCard(app, id, checkDestination) {
+  const { document, click, findButton, layout } = app
+  const card = () => document.querySelector('[data-health-card=' + id + ']')
+  const trigger = card()
+  assert.ok(trigger?.matches('button:enabled'), id)
+  assert.equal(trigger.querySelector('button, a, input, [tabindex]'), null)
+  document.querySelector('.bt-runtime-health').scrollTop = 178
+  await click(trigger)
+  assert.equal(document.querySelector('.bt-runtime-health'), null)
+  await checkDestination()
+  await click(findButton('Back to dashboard'))
+  // Settings also schedules focus restoration on the next frame.
+  await app.act(async () => new Promise(resolve => app.window.requestAnimationFrame(resolve)))
+  assert.equal(layout.panelInfo.getSnapshot().activePanelId, 'superagent-health')
+  assert.ok(document.activeElement === card(), id + ' regains focus')
+  assert.equal(document.querySelector('.bt-runtime-health').scrollTop, 178)
+}
+
+test('dashboard work cards open the current conversation in Work and Collaboration and restore their own focus', async context => {
+  const app = await healthWorkbench(context)
+  const { click, document, requests, responses } = app
+  const target = { instanceId: 'fixture', conversationId: 'main', mainId: 'main', workBriefId: 'brief', workItemId: 'review' }
+  const title = 'Review the release notes'
+  responses['work-board'] = () => ({ start: 0, total: 1, hasProject: true,
+    items: [{ ...target, id: target.workItemId, goal: title, status: 'running', state: 'running', createdAt: 42 }] })
+  responses['collaboration-summary'] = ({ scope }) => ({ instanceId: 'fixture', conversationId: 'main', scope,
+    position: 1, hasProject: true, counts: { workItems: 1, questions: 0, runningWorkers: 3, resultVersions: 0 },
+    sections: [{ id: 'active', total: 1, items: [{ id: 'review', title, work: target, decisions: [], createdAt: 42 }] }] })
+  responses['return-summary'] = ({ instanceId, conversationId, scope, filter }) => ({ instanceId, conversationId, scope, filter,
+    snapshot: 'visit', startRevision: 0, position: 1, syncedAt: 42, items: [], gap: false, hasNewer: false })
+  await click(document.querySelector('.bt-health-header button:enabled'))
+  assert.match(document.querySelector('[data-health-card=recent]').textContent, /Review the release notes.*Running work/u)
+  assert.match(document.querySelector('[data-health-card=progress]').textContent, /In progress1/u)
+  await visitCard(app, 'recent', async () => {
+    await chooseMenu(document.querySelector('.bt-board-scope'), 'project')
+    await chooseMenu(document.querySelector('.bt-work-sort'), 'oldest')
+    assert.equal(requests.findLast(request => request.endpoint === 'work-board').payload.scope, 'project')
+  })
+  await visitCard(app, 'recent', () => {
+    assert.equal(document.querySelector('.bt-board-scope').dataset.value, 'conversation')
+    assert.equal(document.querySelector('.bt-work-sort').dataset.value, 'recent')
+    assert.equal(document.querySelector('.bt-board-list h3').textContent, title)
+    const { payload } = requests.findLast(request => request.endpoint === 'work-board')
+    assert.equal(payload.conversationId, 'main')
+    assert.equal(payload.projectId, undefined)
+  })
+  await visitCard(app, 'progress', () => {
+    assert.equal(document.querySelector('.bt-collab-head [aria-haspopup=menu]').dataset.value, 'conversation')
+    assert.equal(document.querySelector('[data-collab-section=active] h3').textContent, title)
+    const { payload } = requests.findLast(request => request.endpoint === 'collaboration-summary')
+    assert.equal(payload.scope, 'conversation')
+    assert.equal(payload.conversationId, 'main')
+  })
+  assertReadsOnly(requests)
+})
+
+test('model and channel cards open the matching settings page and return to the dashboard after refresh', async context => {
+  const app = await healthWorkbench(context)
+  const { click, document, requests, responses } = app
+  const settings = (group, pageId) => {
+    const dialog = document.querySelector('.bt-superagent-settings')
+    assert.equal(dialog.querySelector('[aria-current=page] .bt-settings-label').textContent, group)
+    assert.ok(dialog.querySelector('[data-part=' + pageId + ']'), pageId)
+  }
+  assert.match(document.querySelector('[data-health-card=models]').textContent, /MainConfigured.*RouterConfigured.*WorkerConfigured/u)
+  await visitCard(app, 'models', () => settings('Roles', 'roles'))
+  const snapshot = responses['runtime-health']
+  for (const [github, im, label, destination] of [
+    ['polling', 'polling', /GitHubReceiving messages.*IMReceiving messages/u, 'connectors'],
+    ['unconfigured', 'polling', /GitHubNot configured.*IMReceiving messages/u, 'im'],
+    ['unconfigured', 'unconfigured', /No message channels configured/u, 'connectors'],
+  ]) {
+    responses['runtime-health'] = () => ({ ...snapshot(), channels: [
+      { kind: 'feishu', state: 'unconfigured' }, { kind: 'github', state: github }, { kind: 'im', state: im },
+    ] })
+    await click(document.querySelector('.bt-health-header button:enabled'))
+    assert.match(document.querySelector('[data-health-card=channels]').textContent, label)
+    await visitCard(app, 'channels', () => settings('Connections and messaging', destination))
+  }
+  assert.ok(requests.some(request => request.endpoint === 'im-accounts' && request.payload.operation === 'list'))
+  assertReadsOnly(requests)
+})
 
 test('the saved health pin opens Dashboard, refreshes the current instance and returns from settings', async context => {
   const { click, document, requests, findButton, responses } = await healthWorkbench(context)
@@ -264,6 +355,14 @@ test('a remote read-only dashboard never requests local or unsupported usage', a
   assert.match(dashboard.textContent, /Read-only connection/u)
   assert.match(dashboard.textContent, /Usage unavailable/u)
   assert.doesNotMatch(dashboard.textContent, /Active on 0 days/u)
+  for (const id of ['recent', 'context', 'progress']) assert.ok(dashboard.querySelector('[data-health-card=' + id + ']:enabled'))
+  for (const id of ['models', 'channels']) {
+    const card = dashboard.querySelector('[data-health-card=' + id + ']')
+    assert.equal(card.disabled, true)
+    assert.match(card.textContent, /Read-only connection/u)
+  }
+  assert.match(dashboard.querySelector('[data-health-card=models]').textContent, /MainConfigured/u)
+  assert.match(dashboard.querySelector('[data-health-card=channels]').textContent, /GitHubReceiving messages/u)
   assert.ok(requests.some(request => request.endpoint === 'runtime-health'))
   assert.equal(requests.some(request => request.endpoint === 'usage-breakdown'), false)
   assertReadsOnly(requests)
