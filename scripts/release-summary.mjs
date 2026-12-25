@@ -67,21 +67,22 @@ async function complete(endpoint, config, inputs, request, deadline) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) throw new Error('model time budget exhausted')
-    let response
+    let response, data
     try {
       response = await request(endpoint, { method: 'POST', redirect: 'error',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
-        body, signal: AbortSignal.timeout(Math.min(25000, remaining)) })
-    } catch {
+        body, signal: AbortSignal.timeout(Math.min(90000, remaining)) })
+      // A provider can send headers while it is still generating the completion.
+      if (response.ok) data = await response.json()
+    } catch (error) {
       if (!attempt) continue
+      if (error instanceof SyntaxError) throw new Error('invalid model response')
       throw new Error('model connection failure or timeout')
     }
     if (!response.ok) {
       if (!attempt && (response.status === 408 || response.status === 429 || response.status >= 500)) continue
       throw new Error(`model HTTP ${response.status}`)
     }
-    let data
-    try { data = await response.json() } catch { throw new Error('invalid model response') }
     return validate(data?.choices?.[0]?.message?.content, inputs)
   }
 }
@@ -93,7 +94,7 @@ export async function summarize(changes, context, config, request = fetch) {
     throw new Error('expected an HTTPS model base URL without credentials, query or fragment')
   }
   endpoint.pathname = endpoint.pathname.replace(/\/+$/u, '') + '/chat/completions'
-  const deadline = Date.now() + 120000
+  const deadline = Date.now() + 300000
   const inputs = changes.map(({ id, title, summary, files, refs }) => ({ id, title, summary, files,
     context: [...new Set([id, ...refs].map(key => context[key]).filter(Boolean))].slice(0, 6) }))
   let batches = groups(inputs)
