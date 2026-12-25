@@ -155,7 +155,7 @@ function UsageBreakdown({ report, onViewWork, onNavigate }) {
       coverage?.missingTimeCalls ? h('p', { className: 'bt-product-operations-note' },
         t('{count} calls without timestamps are excluded from filters.', { count: number(coverage.missingTimeCalls) })) : null,
       coverage?.hourlyTruncated ? h(InlineNotice, { tone: 'neutral' }, t('Some hourly records were outside the read limit.')) : null,
-      h(UsageHeatmap, { now: report.createdAt, rows: selected })),
+      h(UsageHeatmap, { now: report.createdAt, rows: filtered ? selected : report.hourly, coverage })),
     h(Card, { title: t('Cost') }, total?.calls ? h(Fragment, null,
       h(Row, { label: t('Price basis'), stack: true }, costLine(cost, true)),
       h(Row, { label: t('Calls with a known price') }, fraction(cost.actualCalls + cost.estimatedCalls, total.calls)),
@@ -273,7 +273,7 @@ export function ProductOperationsSettings({ binding, call, onNavigate, onViewWor
       statusRows.length ? h(DetailList, { items: statusRows.map(([label, value]) => ({ label, value })) })
         : h(EmptyState, { title: error ? t('Status unavailable') : t('Loading…') }),
       h('div', { className: 'bt-product-operations-actions' },
-          typeof openHealth === 'function' ? h('button', { type: 'button', className: 'bt-soft', onClick: openHealth }, t('Runtime health')) : null,
+          typeof openHealth === 'function' ? h('button', { type: 'button', className: 'bt-soft', onClick: openHealth }, t('Dashboard')) : null,
           onNavigate && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('supervision') }, t('Open supervision')),
           onNavigate && !readOnly && h('button', { type: 'button', className: 'bt-soft', onClick: () => onNavigate('roles') }, t('Open role settings')))) : null,
     showUsage && !usage && !showStatus ? h(InlineNotice, { tone: 'neutral' }, t(error ? 'Usage unavailable.' : 'Loading…')) : null,

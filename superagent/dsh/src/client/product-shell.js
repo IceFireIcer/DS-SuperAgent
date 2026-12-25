@@ -1,5 +1,5 @@
 // Adapted from DS Bot v0.3.8 (Apache-2.0), ds-bot/src/client/{index,sidebar,header,overlays}.js.
-import { createElement as h, Fragment, useEffect, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useEffect, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
 import { MAIN_LOOK } from './characters.js'
@@ -32,10 +32,15 @@ function mainActivity(markState, pending) {
   return [markState === 'idle' ? t('Idle') : null, 'idle']
 }
 
-function MainRole({ wide, selected, markState, preview, unread, pending, navigation, generation, openMain, openDecisions }) {
+function pendingQuestions(navigation, pending) {
   const questions = new Set(navigationAssignments(navigation?.active)
     .filter(row => row.status === 'waiting' && row.attentionId).map(row => row.attentionId))
   if (!navigation && pending) questions.add(pending)
+  return questions
+}
+
+function MainRole({ wide, selected, markState, preview, unread, pending, navigation, generation, openMain, openDecisions }) {
+  const questions = pendingQuestions(navigation, pending)
   const [activity, state] = mainActivity(markState, questions.size)
   const version = Number.isSafeInteger(generation) && generation > 0 ? `${t('Generation')} ${generation}` : null
   const action = [activity, version].filter(Boolean).join(' · ')
@@ -57,25 +62,17 @@ function MainRole({ wide, selected, markState, preview, unread, pending, navigat
       title: decisions, onClick: () => openDecisions(questions) }, wide ? decisions : questions.size) : null)
 }
 
-function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer, reportError, WorkDirectory, RoleCards, ConversationNav, positions }) {
+function ShellSidebar({ wide = true, useShell, actions, openPalette, leaveDrawer, WorkDirectory, RoleCards, ConversationNav, positions }) {
   const { activity, work, collaboration, runtimeHealth, inSettings, roleActive, roleNavigation, mainGeneration, markState, preview, pending, unread,
-    conversationUnread,
+    conversationUnread, createConversation,
     notificationScope, canCreateConversation, conversationCreating, connectLabel, modalOpen, settingsAvailable } = useShell()
-  const [creating, setCreating] = useState(false)
   const mainSelected = !inSettings && !activity && !work && !collaboration && !runtimeHealth && !roleActive
-  const create = async () => {
-    if (creating || conversationCreating || canCreateConversation === false) return
-    setCreating(true)
-    try { await actions.createConversation() }
-    catch (error) { reportError(error) }
-    finally { setCreating(false) }
-  }
   return h('nav', { className: `bt-side bt-product-side${wide ? '' : ' bt-rail'}`, 'aria-label': t('Work navigation') },
     h('div', { className: 'bt-sidebar-tools' },
       WorkDirectory ? h(WorkDirectory, { wide }) : null,
-      actions.createConversation && canCreateConversation !== false ? h('button', {
+      createConversation ? h('button', {
         type: 'button', className: 'bt-sidebar-action bt-sidebar-new', title: t('New conversation'), 'aria-label': t('New conversation'),
-        'aria-busy': creating || conversationCreating || undefined, disabled: creating || conversationCreating, onClick: create,
+        'aria-busy': conversationCreating || undefined, disabled: conversationCreating, onClick: createConversation,
       }, h(PlusIcon), wide ? h('span', null, t('New conversation')) : null) : null,
       connectLabel && actions.openConnection ? h(HostConnectionMenu, {
         wide, modalOpen, canCreateConversation, instanceId: notificationScope,
@@ -122,8 +119,23 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   }
   const reportError = error => toast.set({ text: error instanceof Error ? error.message : String(error) })
   const showNotice = text => toast.set({ text, tone: 'notice' })
+  // Both slots can fire before React commits the disabled state, including while leaving Settings.
+  const creating = createSource(false)
+  const createConversation = async () => {
+    if (creating.getSnapshot()) return
+    creating.set(true)
+    try { await actions.createConversation() }
+    catch (error) { reportError(error) }
+    finally { creating.set(false) }
+  }
+  function useNavigation() {
+    const state = useShell()
+    const busy = useSyncExternalStore(creating.subscribe, creating.getSnapshot)
+    return { ...state, conversationCreating: busy || state.conversationCreating,
+      createConversation: actions.createConversation && state.canCreateConversation !== false ? createConversation : undefined }
+  }
   const positions = {}
-  const Sidebar = props => h(ShellSidebar, { ...props, useShell, actions, openPalette, reportError,
+  const Sidebar = props => h(ShellSidebar, { ...props, useShell: useNavigation, actions, openPalette,
     leaveDrawer: trigger => leaveSidebarDrawer(ctx.layout, trigger), WorkDirectory, RoleCards, ConversationNav, positions })
   const Settings = ({ wide = true }) => {
     const { settingsAvailable, modalOpen, signIn, classicAvailable } = useShell()
@@ -131,10 +143,13 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
       openSettings: actions.openSettings, openClassic: classicAvailable ? actions.openClassic : undefined })
   }
   const Header = props => {
-    const state = useShell()
+    const state = useNavigation()
     const current = state.collaboration ? 'collaboration' : state.runtimeHealth ? 'health' : state.work ? 'work'
       : state.observing || state.activity ? 'activity' : 'main'
-    return h(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen, actions,
+    return h(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen,
+      actions: { ...actions, createConversation: state.createConversation }, conversationCreating: state.conversationCreating,
+      unread: Boolean(state.unread || state.conversationUnread), workPending: state.workPending,
+      pending: Boolean(state.pending || state.pendingDecision || pendingQuestions(state.roleNavigation).size),
       conversation: state.conversation, views: state.views, ...props })
   }
   const Overlays = ({ renderSlot }) => {

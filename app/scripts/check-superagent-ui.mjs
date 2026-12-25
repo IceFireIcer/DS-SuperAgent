@@ -410,8 +410,7 @@ export async function checkMainWhale(page, capture) {
   await composer.waitFor()
   const prefix = await page.locator('.bt-native-main-input #main-message').isVisible() ? '.bt-native-main-input ' : ''
   const input = page.locator(prefix + '#main-message')
-  const selector = prefix + '.bt-main-blank-mark'
-  const mark = page.locator(selector)
+  const mark = blank.locator('svg').first()
   const drawer = page.locator('[data-sidebar-conversations-toggle]')
   const selected = page.locator('.bt-conversation-row[aria-current=page]')
   const currentMain = () => selected.getAttribute('data-nav-key')
@@ -432,39 +431,39 @@ export async function checkMainWhale(page, capture) {
     await input.and(page.locator(':focus')).waitFor()
     assert.notEqual(await currentMain(), previous)
     assert.equal(await blank.count(), 1)
-    assert.equal(await blank.getAttribute('aria-hidden'), 'true')
-    assert.equal(await blank.evaluate(layer => getComputedStyle(layer).pointerEvents), 'none')
+    assert.notEqual(await blank.getAttribute('aria-hidden'), 'true')
+    assert.match(await blank.innerText(), /Good (morning|afternoon|evening)|上午好|下午好|晚上好/iu)
+    assert.equal(await blank.locator('input, textarea, button, a, [tabindex]').count(), 0)
+    assert.equal(await composer.count(), 1)
   }
-  const frame = async (mode, name, fraction, { resume = true } = {}) => {
-    // Wait for real playback, then sample the exact frame even if the compositor overshot it.
-    await page.waitForFunction(({ selector, fraction }) => {
-      const animation = document.querySelector(selector)?.getAnimations()[0]
-      if (!animation || animation.effect.getComputedTiming().progress < fraction) return false
-      animation.pause()
-      return true
-    }, { selector, fraction })
-    const sample = await mark.evaluate(async (element, fraction) => {
-      const [animation] = element.getAnimations()
-      await animation.ready
-      const { delay, duration } = animation.effect.getComputedTiming()
-      animation.currentTime = delay + duration * fraction
-      const whale = element.querySelector('svg').getBoundingClientRect()
-      const layer = element.parentElement.getBoundingClientRect()
-      const bounds = rect => [rect.x, rect.y, rect.width, rect.height].map(Math.round)
-      return { x: whale.x + whale.width / 2, y: whale.y + whale.height / 2, opacity: Number(getComputedStyle(element).opacity),
-        whale: bounds(whale), layer: bounds(layer), parent: bounds(element.parentElement.parentElement.getBoundingClientRect()),
-        viewport: [innerWidth, innerHeight],
-        fits: whale.width > 0 && whale.height > 0 && whale.left >= Math.max(0, layer.left) && whale.top >= Math.max(0, layer.top)
-          && whale.right <= Math.min(innerWidth, layer.right) && whale.bottom <= Math.min(innerHeight, layer.bottom) }
-    }, fraction)
-    assert.ok(sample.fits && sample.opacity > 0 && sample.opacity <= .3, mode + ' ' + name + ' ' + JSON.stringify(sample))
-    await capture('ux26-' + mode + '-' + name, page)
-    if (resume) await mark.evaluate(element => element.getAnimations()[0].play())
-    return sample
+  const assertStatic = async () => {
+    await mark.waitFor()
+    const result = await blank.evaluate(element => {
+      const logo = element.querySelector('svg').getBoundingClientRect()
+      const top = document.querySelector('.bt-workbench-nav').getBoundingClientRect().bottom
+      const bottom = document.querySelector('.bt-main-composer').getBoundingClientRect().top
+      return { moving: element.getAnimations({ subtree: true }).some(a => a.playState === 'running'),
+        fits: logo.width > 0 && logo.height > 0 && logo.top >= top && logo.bottom <= bottom && logo.left >= 0 && logo.right <= innerWidth }
+    })
+    assert.deepEqual(result, { moving: false, fits: true })
   }
+  const observeEntrance = () => page.evaluate(() => {
+    const record = event => {
+      if (!event.target.matches('.bt-main-blank[data-entering] .bt-main-blank-mark') || event.animationName !== 'bt-main-welcome-in') return
+      const animation = event.target.getAnimations().find(item => item.animationName === event.animationName)
+      if (!animation) return
+      const { duration } = animation.effect.getTiming()
+      if (duration < 400 || duration > 600) return
+      document.removeEventListener('animationstart', record, true)
+      window.welcomeEntrance = animation
+    }
+    delete window.welcomeEntrance
+    document.addEventListener('animationstart', record, true)
+  })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   // A fresh, signed-out profile already has a blank Main. A draft prevents reuse of that Main.
-  const seed = 'Hold the original Main for the whale check'
+  const originalWelcome = await blank.isVisible()
+  const seed = 'Hold the original Main for the welcome check'
   const seeded = await input.inputValue() === ''
   if (seeded) await input.fill(seed)
   await blank.waitFor({ state: 'detached' })
@@ -477,45 +476,52 @@ export async function checkMainWhale(page, capture) {
     await settings.locator('.bt-appearance [data-choice=' + mode + ']').click()
     await page.waitForFunction(dark => document.body.hasAttribute('data-ds-dark-theme') === dark, mode === 'dark')
     await closeSettings()
+    await observeEntrance()
     await start()
     const reference = await layout()
-    const rise = await frame(mode, '1-rise', .21)
-    const apex = await frame(mode, '2-apex', .5)
-    const fade = await frame(mode, '3-fade', .74)
-    assert.ok(rise.x > apex.x && apex.x > fade.x && rise.y > apex.y && fade.y > apex.y)
-    assert.ok(fade.opacity < apex.opacity && apex.y > reference[0].y + reference[0].height && rise.y < reference[1].y)
-    await blank.waitFor({ state: 'detached' })
+    await page.waitForFunction(() => Boolean(window.welcomeEntrance))
+    const frames = await page.evaluate(async () => {
+      const animation = window.welcomeEntrance
+      delete window.welcomeEntrance
+      await animation.finished
+      return animation.effect.getKeyframes().map(frame => ({
+        opacity: Number(frame.opacity), y: parseFloat(frame.translate.split(' ')[1] ?? '0'),
+      }))
+    })
+    assert.deepEqual([frames[0], frames.at(-1)], [{ opacity: 0, y: 8 }, { opacity: 1, y: 0 }])
+    await assertStatic()
     assert.deepEqual(await layout(), reference)
-    await capture('ux26-' + mode + '-4-clear', page)
-    const cleared = await currentMain()
+    await capture('ux26-' + mode + '-welcome', page)
+    const current = await currentMain()
     await create.click()
     await input.and(page.locator(':focus')).waitFor()
-    assert.equal(await currentMain(), cleared)
-    assert.equal(await blank.count(), 0)
-    await capture('ux26-' + mode + '-5-reused', page)
+    assert.equal(await currentMain(), current)
+    await assertStatic()
+    await capture('ux26-' + mode + '-reused', page)
     await appearance()
     await closeSettings()
-    assert.equal(await currentMain(), cleared)
-    assert.equal(await blank.count(), 0)
-    // Keep a draft so New conversation must allocate a fresh Main instead of reusing this one.
-    await input.fill('Retained whale check draft')
+    assert.equal(await currentMain(), current)
+    await assertStatic()
+    await input.fill('Retained welcome check draft')
+    await blank.waitFor({ state: 'hidden' })
     await appearance()
   }
   await settings.locator('.bt-appearance [data-choice=' + originalMode + ']').click()
   await closeSettings()
   await start()
-  // Hold the leap so only the independent input fade can remove the layer.
-  await frame('next', 'rise', .24, { resume: false })
-  await input.fill('Compose during the leap')
-  await blank.waitFor({ state: 'detached' })
-  assert.equal(await input.inputValue(), 'Compose during the leap')
+  await input.fill('Compose during the welcome')
+  await blank.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), 'Compose during the welcome')
+  await input.fill('')
+  await assertStatic()
+  await input.fill('Hold this conversation')
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const previous = await currentMain()
   await create.click()
   await input.and(page.locator(':focus')).waitFor()
   assert.notEqual(await currentMain(), previous)
   assert.equal(await input.inputValue(), '')
-  assert.equal(await blank.count(), 0)
+  await assertStatic()
   await page.emulateMedia({ reducedMotion: wasReduced ? 'reduce' : 'no-preference' })
   if (wasQuiet) {
     await appearance()
@@ -532,10 +538,11 @@ export async function checkMainWhale(page, capture) {
     await input.fill('')
   }
   if (collapsed) await drawer.click()
-  assert.equal(await blank.count(), 0)
+  if (originalWelcome) await assertStatic()
+  else await blank.waitFor({ state: 'hidden' })
   if (viewport.width !== 1440 || viewport.height !== 900) await page.setViewportSize(viewport)
   whaleEvidence.add(page)
-  console.log('Main whale rose, faded, cleared and stayed clear on reuse in light and dark modes.')
+  console.log('Main welcome entered once, yielded to drafts and stayed still on reuse in both color modes.')
 }
 
 export async function checkProductUi(ctx) {
@@ -573,20 +580,34 @@ export async function checkProductUi(ctx) {
       await transcript.waitFor()
       const input = main.locator('.bt-main-composer textarea')
       const navigation = page.locator('.bt-pages')
-      const go = id => navigation.locator('[data-page="' + id + '"]').click()
+      const island = navigation.locator('.bt-island')
+      const expand = async () => {
+        await island.hover()
+        await island.locator('[data-page=collaboration]').waitFor()
+      }
+      const go = async id => {
+        await expand()
+        await island.locator('[data-page="' + id + '"]').click()
+      }
       const more = navigation.locator('.bt-workbench-more')
       const menu = page.locator('.bt-pages-menu:not([inert])')
-      const primary = navigation.locator('[data-page=main],[data-page=collaboration],[data-page=work]')
       const positions = async () => {
         await page.evaluate(() => document.fonts.ready)
         const header = page.locator('[data-slot="conversation.header"] header:has(.bt-pages),.bt-workbench-panel>.bt-workbench-nav').first()
         assert.equal(await header.locator('button[aria-haspopup=menu]:visible').count(), 1)
-        const buttons = await primary.evaluateAll(elements => elements.map(el => {
+        await page.mouse.move(0, 0)
+        await more.focus()
+        await navigation.locator('.bt-island[data-expanded=false]').waitFor()
+        const entries = island.locator('[data-page]')
+        const collapsed = await entries.evaluateAll(elements => elements.map(el => el.dataset.page))
+        assert.deepEqual(collapsed, ['main', 'work', 'health'])
+        await expand()
+        const buttons = await entries.evaluateAll(elements => elements.map(el => {
           const { x, y, width, height } = el.getBoundingClientRect()
           return [el.dataset.page, x, y, width, height]
         }))
-        assert.deepEqual(buttons.map(row => row[0]), ['main', 'collaboration', 'work'])
-        assert.ok(buttons.every(([, x, y, w, h]) => x > 0 && y >= 0 && w > 0 && h > 0))
+        assert.deepEqual(buttons.map(row => row[0]), ['main', 'collaboration', 'work', 'health', 'new'])
+        assert.ok(buttons.every(([, x, y, w, h]) => x > 0 && y >= 0 && w >= 34 && h >= 34))
         return buttons
       }
       const measure = async width => {
@@ -596,19 +617,17 @@ export async function checkProductUi(ctx) {
         if (width === 1440) await captureEvidence('ux01-main-1440.png')
         for (const id of ['collaboration', 'work']) {
           await go(id)
-          await navigation.locator('[data-page="' + id + '"][aria-current=page]').waitFor()
+          await page.locator('[data-workbench-ready="' + id + '"]').waitFor()
           assert.deepEqual(await positions(), reference)
-          if (width === 1440) {
-            await page.locator('[data-workbench-ready="' + id + '"]').waitFor()
-            await captureEvidence('ux01-' + id + '-1440.png')
-          }
+          await island.locator('[data-page="' + id + '"][aria-current=page]').waitFor()
+          if (width === 1440) await captureEvidence('ux01-' + id + '-1440.png')
         }
         await go('main')
         await transcript.waitFor()
         assert.deepEqual(await positions(), reference)
       }
       for (const width of [1000, 1120, 1440]) await measure(width)
-      console.log('One overflow menu and stable primary navigation at 1000, 1120 and 1440 CSS pixels.')
+      console.log('One overflow menu and stable navigation island at 1000, 1120 and 1440 CSS pixels.')
       await more.press('ArrowDown')
       const pin = menu.locator('[data-menu-action="view:trajectory"] + button')
       await pin.click()

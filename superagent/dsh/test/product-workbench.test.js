@@ -42,6 +42,38 @@ for (const native of [true, false]) {
   })
 }
 
+test('the island opens Dashboard and clears pending work and health indicators on return to Main', async context => {
+  const work = { brief: { id: 'brief', workItemId: 'item', goal: 'Read the report' }, status: 'waiting',
+    receipt: { status: 'accepted', ticketId: 'ticket' }, control: { ticketId: 'ticket', workItemId: 'item',
+      ticketVersion: 1, permissions: { canAnswer: true },
+      assignment: { id: 'assignment', generation: 'one', sessionId: 'worker', state: 'ended' },
+      attention: { id: 'question', version: 1, status: 'waiting', question: 'Keep this file?', read: false } } }
+  let waiting = true
+  const { act, click, document, layout } = await mountProduct(context, { responses: {
+    history: () => ({ mainSessionId: 'main-fixture', messages: [], works: waiting ? [work] : [],
+      health: { state: waiting ? 'degraded' : 'ready' } }),
+    'runtime-health': () => ({ instanceId: 'fixture', conversationId: 'main', mainId: 'main', checkedAt: Date.now(),
+      hostAt: 90, epoch: 1, position: '1', storage: 'sqlite', main: { state: 'ready' },
+      work: [], devices: [], models: [], channels: [], supervision: { state: 'completed' }, watchdog: { state: 'healthy' } }),
+  } })
+  const expand = () => act(async () => page(document, 'main').focus())
+  await expand()
+  assert.equal(page(document, 'collaboration').getAttribute('aria-description'), 'Needs your decision')
+  assert.equal(page(document, 'work').getAttribute('aria-description'), 'Needs attention')
+  assert.equal(page(document, 'health').getAttribute('aria-description'), 'Main needs attention')
+  await click(page(document, 'health'))
+  assert.equal(layout.panelInfo.getSnapshot().activePanelId, 'superagent-health')
+  assert.equal(page(document, 'health').getAttribute('aria-current'), 'page')
+  waiting = false
+  await click(page(document, 'main'))
+  await expand()
+  assert.equal(page(document, 'main').getAttribute('aria-current'), 'page')
+  for (const id of ['collaboration', 'work', 'health']) {
+    assert.equal(page(document, id).getAttribute('aria-description'), null)
+    assert.equal(page(document, id).querySelector('.bt-island-dot'), null)
+  }
+})
+
 test('More pages retains the chosen pin and closes just the keyboard menu', async context => {
   const { click, document, key, act, window } = await mountProduct(context)
   const more = () => document.querySelector('.bt-pages [aria-haspopup=menu]')

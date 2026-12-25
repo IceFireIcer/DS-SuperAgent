@@ -87,7 +87,7 @@ function moveFocus(event, previous, next) {
   buttons[index].focus()
 }
 
-function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavigate, returnFocus, roleDraft,
+function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavigate, returnFocus, backLabel, roleDraft,
   leaveRequest, overview, readOnly }) {
   const available = entry => entry.id === 'overview' || (Object.hasOwn(sections, entry.id)
     && settingsSectionAvailable(sections[entry.id], readOnly))
@@ -390,7 +390,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
       tabIndex: -1, 'aria-label': t('Settings'), onKeyDown },
       h('div', { className: 'bt-settings-rail', inert: palette || !!confirmation },
         h('button', { className: 'bt-settings-back bt-settings-close', type: 'button',
-          onClick: event => requestLeave(onClose, event.currentTarget) }, h(ChevronLeftIcon), t('Back to workbench')),
+          onClick: event => requestLeave(onClose, event.currentTarget) }, h(ChevronLeftIcon), backLabel ?? t('Back to workbench')),
         h('button', { ref: searchButton, type: 'button', className: 'bt-set-search', 'aria-label': t('Search'), 'aria-haspopup': 'dialog',
           'aria-keyshortcuts': mac ? 'Meta+K' : 'Control+K', onClick: openPalette },
         h(SearchIcon), h('span', { className: 'bt-set-search-label' }, t('Search')), h('kbd', { className: 'bt-set-kbd' }, searchShortcut)),

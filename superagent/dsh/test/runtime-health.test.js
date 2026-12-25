@@ -6,6 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createSource } from '../src/client/sources.js'
 import { mountProduct } from './helpers/mount-product.js'
 import { healthIndicator, RuntimeHealth } from '../src/client/runtime-health.js'
+import { DashboardReturn } from '../src/client/dashboard.js'
+import { DICTIONARY } from '../src/client/i18n.js'
+import { ProductOperationsSettings } from '../src/client/product-operations.js'
 import { connectionFailure, createRuntimeMonitor, healthMaxAge } from '../src/client/runtime-monitor.js'
 
 const checkedAt = Date.now()
@@ -54,67 +57,103 @@ function monitorFixture() {
 
 function render(runtime, props = {}) {
   const html = renderToStaticMarkup(h(RuntimeHealth, { runtime, instanceId: 'personal', monitor: {}, ...props }))
-  const document = JSDOM.fragment(html)
-  const row = id => document.querySelector(`[data-health-id="${id}"]`)
-  const status = id => row(id).dataset.healthState
-  const titles = id => Array.from(row(id).querySelectorAll('.bt-health-work button > span:first-child'), element => element.textContent)
-  const card = id => document.querySelector('[data-health-card="' + id + '"]')
-  const toggle = id => card(id).querySelector('[data-health-toggle]')
-  return { document, row, status, titles, card, toggle }
+  return JSDOM.fragment(html)
 }
 
-test('the five cards count the highest impact per card and show its source, time and scope', () => {
-  const snapshot = page({ work: [
-    { ...work, status: 'waiting', ranges: [], delivery: { state: 'unknown' } },
-    { ...work, id: 'late', status: 'blocked', delivery: { state: 'pending' } },
-    { ...work, id: 'lost', delivery: { state: 'dropped' }, inspection: { finding: 'loop', at: 71000 } },
-  ], channels: [{ kind: 'github', state: 'failed', confirmedAt: 12000 }],
-  devices: [{ id: 'spare', label: 'Spare', state: 'online', confirmedAt: 4000 },
-    { id: 'lab', label: 'Lab', state: 'offline', confirmedAt: 65000 }] })
+test('dashboard keeps the five summary positions and hides technical rows and out-of-scope details', () => {
+  const snapshot = page({ checkedAt: checkedAt - healthMaxAge })
+  const runtime = { connection: 'offline', snapshot }
   const original = structuredClone(snapshot)
-  const { document, toggle, status } = render({ connection: 'online', snapshot })
+  const document = render(runtime)
+  assert.equal(document.querySelector('h1').textContent, 'Dashboard')
+  assert.equal(DICTIONARY.zh.Dashboard, '仪表盘')
+  assert.equal(DICTIONARY.zh['Back to dashboard'], '返回仪表盘')
+  assert.equal(DICTIONARY['zh-TW'].Dashboard, '儀表板')
+  assert.equal(DICTIONARY['zh-TW']['Back to dashboard'], '返回儀表板')
   assert.deepEqual(Array.from(document.querySelectorAll('[data-health-card]'), node => node.dataset.healthCard),
-    ['connection', 'roles', 'devices', 'delivery', 'supervision'])
-  const summary = document.querySelector('[data-health-overall]')
-  assert.equal(summary.dataset.healthOverall, 'failed')
-  assert.deepEqual(Object.fromEntries(Array.from(summary.querySelectorAll('[data-health-count]'),
-    node => [node.dataset.healthCount, Number(node.querySelector('b').textContent)])),
-  { healthy: 1, warning: 1, failed: 2, waiting: 1, unknown: 0, unconfigured: 0 })
-  assert.match(summary.textContent, /Host personal · Main review.*All work in this conversation · 3.*Last checked/u)
-  assert.match(toggle('roles').textContent, /Worker.*Waiting for a person.*Configured.*Live model reachability unknown/u)
-  assert.match(toggle('devices').textContent, /Lab.*Offline.*Waiting for a device.*Spare.*Paired device probe/u)
-  const date = new Date(65000).toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'medium' })
-  assert.ok(toggle('devices').textContent.includes('Last confirmed ' + date))
-  assert.match(toggle('delivery').textContent, /Delivery failed.*Delivery outcome unknown.*Waiting for delivery.*GitHub.*Failed/u)
-  assert.equal(status('delivery'), 'dropped')
-  assert.match(toggle('supervision').textContent, /Repeated attempts/u)
+    ['recent', 'context', 'progress', 'models', 'channels'])
+  assert.equal(document.querySelector('[data-health-toggle], [data-health-details], [data-health-work]'), null)
+  assert.doesNotMatch(document.textContent, /Connection and storage|Roles and models|Execution devices|Message channels and delivery|Supervision and watchdog|Verify build/u)
+  assert.match(document.textContent, /Offline snapshot from.*Out of date/u)
+  for (const props of [{ conversationId: 'another' }, { mainId: 'another' }, { instanceId: 'another' },
+    { connection: { ...connection, capabilities: [] } }]) {
+    assert.doesNotMatch(render(runtime, props).textContent, /Offline snapshot from|Out of date/u)
+  }
   assert.deepEqual(snapshot, original)
 })
 
-test('missing, incomplete and old observations cannot establish live health', () => {
-  const online = overrides => render({ connection: 'online', snapshot: page(overrides) })
-  const initial = render(null)
-  assert.equal(initial.document.querySelectorAll('[data-health-card]').length, 5)
-  const empty = online({ devices: [], work: [] })
-  assert.equal(empty.card('devices').dataset.healthLevel, 'unconfigured')
-  assert.equal(empty.card('roles').dataset.healthLevel, 'unknown')
-  assert.equal(empty.status('model:main'), 'configured')
-  assert.match(empty.toggle('roles').textContent, /Live model reachability unknown/u)
-  const partial = online({ cursor: 'next' })
-  assert.match(partial.document.querySelector('[role=status]').textContent, /Partial coverage · Work items loaded 1/u)
-  const offline = render({ connection: 'offline', snapshot: page({ cursor: 'next', checkedAt: checkedAt - healthMaxAge }) })
-  assert.match(offline.document.querySelector('[role=status]').textContent, /Offline snapshot from.*Out of date/u)
-  assert.match(offline.toggle('devices').textContent, /Last known · Unknown.*Partial coverage/u)
-  assert.match(offline.toggle('roles').textContent, /Last known · Unknown/u)
-  for (const id of ['roles', 'devices', 'delivery', 'supervision']) {
-    assert.equal(partial.card(id).dataset.healthLevel, 'unknown')
-    assert.match(partial.toggle(id).textContent, /Partial coverage/u)
+async function mountPage(context) {
+  const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
+  const { document } = dom.window
+  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
+  Object.assign(globalThis, { window: dom.window, document, IS_REACT_ACT_ENVIRONMENT: true })
+  dom.window.matchMedia = () => ({ matches: true })
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.querySelector('main'))
+  context.after(async () => {
+    await act(async () => root.unmount())
+    dom.window.close()
+    Object.assign(globalThis, previous)
+  })
+  const show = element => act(async () => root.render(element))
+  const refresh = () => document.querySelector('.bt-health-header button')
+  return { document, show, refresh }
+}
+
+const day = Date.UTC(2025, 0, 8)
+const hour = 3_600_000
+const firstMonday = Date.UTC(2024, 0, 8)
+const row = (at, totalTokens) => ({ at, owner: 'worker', provider: 'mock', model: 'fixture', kind: 'execution',
+  lane: 'foreground', usage: { calls: 1, reportedCalls: 1, totalTokens } })
+function usageReport(hourly, coverage = {}) {
+  const cost = { actualCalls: 0, estimatedCalls: 0, amounts: [] }
+  return { createdAt: day + 30_000, hourly, roles: {}, works: [], byWork: [], cost,
+    total: { calls: hourly.length, reportedCalls: hourly.length, totalTokens: hourly.reduce((sum, item) => sum + item.usage.totalTokens, 0), cost },
+    coverage: { status: 'available', includedSessions: 1, knownSessions: 1, limits: { roleUses: 10, sessions: 10, eventsPerSession: 10 }, ...coverage } }
+}
+
+const monitorStub = { read() {} }
+
+test('the default usage page and dashboard agree on 53 Monday weeks, UTC totals, intensity and incomplete reports', async context => {
+  const { document, show } = await mountPage(context)
+  const rows = [row(firstMonday - hour, 10000), row(firstMonday, 1), row(day - 49 * hour, 4), row(day - 49 * hour, 5),
+    row(day - 48 * hour, 36), row(day - hour, 0), row(day, 64), row(day + 24 * hour, 10000)]
+  const compare = async (report, summary) => {
+    const calls = []
+    const call = async (endpoint, payload) => { calls.push({ endpoint, payload }); return report }
+    await show(h('div', null,
+      h(ProductOperationsSettings, { binding, section: 'usage', call }),
+      h(RuntimeHealth, { ...binding, call, monitor: monitorStub })))
+    assert.deepEqual(calls, Array(2).fill({ endpoint: 'usage-breakdown', payload: { instanceId: binding.instanceId } }))
+    const full = document.querySelector('.bt-product-usage-heatmap')
+    const compact = document.querySelector('.bt-dashboard-usage')
+    const grid = root => root.querySelector('[role=img]')
+    const intensities = root => [...grid(root).children].map(cell => cell.querySelector('i')?.style.opacity)
+    assert.equal(grid(full).getAttribute('aria-label'), summary)
+    assert.equal(grid(compact).getAttribute('aria-label'), summary)
+    assert.deepEqual(intensities(compact), intensities(full))
+    assert.equal(grid(compact).children.length, 53 * 7)
+    assert.equal(grid(compact).querySelectorAll('[data-future]').length, 4)
+    assert.equal(grid(compact).children[366].hasAttribute('data-today'), true)
+    assert.equal(compact.querySelector('.bt-us-heat-months').textContent, full.querySelector('.bt-us-heat-months').textContent)
+    assert.match(compact.textContent, /Active days .UTC.*LightHeavy/u)
+    assert.ok(full.querySelector('.bt-us-heat input[type=date]'))
+    assert.equal(compact.querySelector('input'), null)
+    await act(async () => {
+      for (const root of [full, compact]) grid(root).children[364].dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }))
+    })
+    assert.ok(full.querySelector('.bt-us-heat-tip'))
+    assert.equal(compact.querySelector('.bt-us-heat-tip'), null)
+    return intensities(compact)
   }
-  const expired = online({ checkedAt: checkedAt - healthMaxAge })
-  assert.match(expired.document.querySelector('[role=status]').textContent, /Out of date/u)
-  assert.equal(expired.status('device:lab'), 'unobservable')
-  assert.match(expired.toggle('devices').textContent, /Last known.*Online/u)
-  assert.equal(expired.document.querySelector('[data-health-level=healthy]'), null)
+  const levels = await compare(usageReport(rows, { status: 'partial', hourlyTruncated: true }), 'Active on 4 days in the last year')
+  assert.match(document.querySelector('.bt-dashboard-usage').textContent, /Partial usage.*hourly records/u)
+  assert.deepEqual(levels.flatMap((level, index) => level ? [index] : []), [0, 363, 364, 366])
+  assert.deepEqual(levels.filter(Boolean).map(Number), [0.3, 0.52, 0.76, 1])
+  await compare(usageReport([row(day, 0)]), 'Active on 0 days in the last year')
+  await compare(usageReport([], { status: 'none' }), 'Active on 0 days in the last year')
+  assert.match(document.querySelector('.bt-dashboard-usage').textContent, /No usage yet/u)
+  await compare(usageReport([], { status: 'partial', missingTimeCalls: 2 }), 'Active days unavailable')
 })
 
 test('a late bridge response cannot replace a fresh snapshot after a timeout and retry', async context => {
@@ -134,83 +173,58 @@ test('a late bridge response cannot replace a fresh snapshot after a timeout and
   assert.equal(runtime().issue, null)
 })
 
-test('the mounted page opens the original work, refreshes manually and polls without losing the open card', async context => {
-  const dom = new JSDOM('<main></main>')
-  const { document } = dom.window
-  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT }
-  Object.assign(globalThis, { window: dom.window, document, IS_REACT_ACT_ENVIRONMENT: true })
-  const { createRoot } = await import('react-dom/client')
-  const root = createRoot(document.querySelector('main'))
-  context.after(async () => {
-    await act(async () => root.unmount())
-    dom.window.close()
-    Object.assign(globalThis, previous)
-  })
+test('refresh updates usage once, while background health polling preserves the report and scroll position', async context => {
+  const { document, show, refresh } = await mountPage(context)
   context.mock.timers.enable({ apis: ['Date'], now: checkedAt })
   const { monitor, view, calls } = monitorFixture()
   view.set(state => ({ ...state, route: 'health' }))
-  const opened = []
+  const reports = []
+  const call = () => {
+    const request = Promise.withResolvers()
+    reports.push(request)
+    return request.promise
+  }
   function Page() {
     const { runtime } = useSyncExternalStore(view.subscribe, view.getSnapshot)
-    return h(RuntimeHealth, { runtime, monitor, instanceId: binding.instanceId, openWork: id => opened.push(id) })
+    return h(RuntimeHealth, { ...binding, runtime, monitor, call })
   }
-  await act(async () => root.render(h(Page)))
+  await show(h(Page))
   await act(async () => calls[0].resolve(page()))
-  const toggle = document.querySelector('[data-health-toggle=devices]')
-  const details = document.getElementById(toggle.getAttribute('aria-controls'))
-  assert.equal(details.hidden, true)
-  await act(async () => toggle.click())
-  assert.equal(details.hidden, false)
-  details.querySelector('.bt-health-work button').click()
-  assert.deepEqual(opened, ['build'])
-  const refresh = document.querySelector('.bt-health-header button')
-  await act(async () => refresh.click())
-  assert.equal(refresh.disabled, true)
-  await act(async () => calls[1].resolve(page({ devices: [] })))
-  assert.equal(refresh.disabled, false)
-  assert.doesNotMatch(toggle.textContent, /Lab/u)
+  assert.equal(refresh().disabled, true)
+  await act(async () => reports[0].resolve(usageReport([], { status: 'none' })))
+  const root = document.querySelector('.bt-runtime-health')
+  root.scrollTop = 210
+  await act(async () => refresh().click())
+  assert.equal(refresh().disabled, true)
+  await act(async () => refresh().click())
+  assert.equal(reports.length, 2)
+  await act(async () => reports[1].resolve(usageReport([row(day, 13)])))
+  assert.equal(refresh().disabled, true)
+  await act(async () => calls[1].resolve(page()))
+  assert.equal(refresh().disabled, false)
   context.mock.timers.tick(10000)
   await act(async () => monitor.poll())
   await act(async () => calls[2].resolve(page({ checkedAt: Date.now() })))
-  assert.match(toggle.textContent, /Lab.*Online/u)
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(reports.length, 2)
+  assert.match(root.textContent, /Active on 1 day/u)
+  assert.equal(root.scrollTop, 210)
   assert.ok(calls.every(call => call.endpoint === 'runtime-health'))
 })
 
-async function healthWorkbench(context, { connection, responses } = {}) {
-  const target = { instanceId: 'fixture', conversationId: 'main', mainId: 'main' }
-  const question = { ...work, id: 'ask', title: 'Choose the target', ranges: [], ticketId: 'ask-ticket', status: 'waiting' }
-  const delivery = { ...work, id: 'receipt', title: 'Publish results', ticketId: 'receipt-ticket', status: 'success',
-    channel: 'github', ranges: [], delivery: { state: 'unknown', sequence: 2 } }
-  const snapshot = page({ ...target, checkedAt: Date.now(), work: [work, question, delivery],
-    models: page().models.map(model => model.role === 'worker' ? { ...model, state: 'unavailable' } : model),
-    devices: [{ id: 'lab', label: 'Lab', state: 'offline', confirmedAt: 70 }],
-    channels: [{ kind: 'github', state: 'failed', confirmedAt: 60 }] })
-  const board = snapshot.work.map(item => ({ ...target, id: item.id, goal: item.title, ticketId: item.ticketId,
-    workBriefId: 'brief-' + item.id, directionVersion: item.ticketVersion, status: item.status, createdAt: 1,
-    question: item === question ? { workItemId: item.id, ticketId: item.ticketId, ticketVersion: 3,
-      permissions: { canAnswer: true }, assignment: { generation: 'g2' },
-      attention: { id: 'choice', version: 1, question: item.title, status: 'waiting', read: false } } : undefined }))
-  const app = await mountProduct(context, { connection, responses: {
-    'runtime-health': () => snapshot,
-    'work-board': ({ focusItem }) => ({ items: board.filter(row => !focusItem || row.id === focusItem), total: 40, start: 25 }),
-    'work-detail': payload => ({ ...payload, goal: 'Detail ' + payload.workItemId, intake: 'accepted', directionVersion: 3 }),
-    'work-control-read': payload => ({ ...payload, permissions: { reconcile: true }, revision: 'current', inFlight: [] }),
-    'delivery-review': payload => ({ ...payload, revision: 'current', directionVersion: 3, conditions: [],
-      items: [{ state: 'unknown', purpose: 'result', createdAt: 50, inspectable: true, attemptKey: 'attempt',
-        platform: 'github', sequence: 2, attempts: 1, threadId: 'build' }] }),
-    ...responses,
-  } })
-  const { click, document, findButton } = app
-  const openHealth = async () => {
-    await click(document.querySelector('.bt-pages [aria-haspopup=menu]'))
-    await click(findButton('Runtime health'))
-  }
-  await openHealth()
-  const toggle = name => document.querySelector('[data-health-toggle="' + name + '"]')
-  const row = name => document.querySelector('[data-health-id="' + name + '"]')
-  const link = (name, id) => row(name).querySelector('[data-health-work="' + id + '"]')
-  return { ...app, openHealth, row, toggle, link, health: snapshot, board }
+async function healthWorkbench(context, connection) {
+  const app = await mountProduct(context, {
+    connection, extensions: window => window.localStorage.setItem('ds-superagent-pinned-pages', JSON.stringify(['health'])),
+    responses: {
+      'runtime-health': () => page({ instanceId: 'fixture', conversationId: 'main', mainId: 'main', checkedAt: Date.now() }),
+      'usage-breakdown': () => usageReport([row(day, 5)]),
+    },
+  })
+  const entries = app.document.querySelectorAll('[data-page=health]')
+  assert.equal(entries.length, 1)
+  assert.ok(!app.requests.some(request => request.endpoint === 'usage-breakdown'))
+  await app.click(entries[0])
+  assert.equal(app.layout.panelInfo.getSnapshot().activePanelId, 'superagent-health')
+  return app
 }
 
 function assertReadsOnly(requests) {
@@ -218,108 +232,152 @@ function assertReadsOnly(requests) {
   assert.deepEqual(writes, [])
 }
 
-test('health drilldown targets the original job, waiting question and delivery, and restores the card and scroll', async context => {
-  const { click, document, findButton, toggle, link, row, requests, health } = await healthWorkbench(context)
-  const before = structuredClone(health)
-  const back = () => click(findButton('Back to runtime health'))
-  await click(toggle('devices'))
-  await click(toggle('roles'))
-  assert.match(row('device:lab').textContent, /Paired device probe.*Last confirmed.*Reconnect the device.*Verify build.*Work controls/u)
-  assert.equal(link('device:lab', 'ask'), null)
-  assert.equal(link('model:worker', 'ask'), null)
-  assert.ok(link('model:worker', 'build'))
-  document.querySelector('.bt-runtime-health').scrollTop = 310
-  await click(link('device:lab', 'build'))
-  assert.ok(requests.some(call => call.endpoint === 'work-board' && call.payload.focusItem === 'build'))
-  assert.equal(document.querySelector('[data-work-control]')?.dataset.workControl, 'build')
-  assert.ok(findButton('Check original jobs'))
-  await back()
-  assert.equal(document.activeElement, link('device:lab', 'build'))
-  assert.equal(document.querySelector('.bt-runtime-health').scrollTop, 310)
-  assert.equal(toggle('roles').getAttribute('aria-expanded'), 'true')
-  await click(link('worker', 'ask'))
-  assert.equal(document.activeElement.closest('[data-main-question]')?.dataset.mainQuestion, 'choice')
-  assert.ok(document.querySelector('.bt-question textarea'))
-  await back()
-  await click(toggle('delivery'))
-  assert.ok(link('channel:github', 'receipt'))
-  assert.equal(link('channel:github', 'build'), null)
-  await click(link('delivery', 'receipt'))
-  assert.equal(document.querySelector('[data-work-detail]')?.dataset.workDetail, 'receipt')
-  assert.ok(document.querySelector('[data-delivery-state=unknown]'))
-  assert.deepEqual(requests.find(call => call.endpoint === 'work-detail' && call.payload.workItemId === 'receipt')?.payload,
-    { instanceId: 'fixture', conversationId: 'main', mainId: 'main', workItemId: 'receipt', workBriefId: 'brief-receipt', ticketId: 'receipt-ticket' })
-  await back()
-  assert.equal(document.activeElement, link('delivery', 'receipt'))
-  assert.deepEqual(health, before)
+test('the saved health pin opens Dashboard, refreshes the current instance and returns from settings', async context => {
+  const { click, document, requests, findButton, responses } = await healthWorkbench(context)
+  const dashboard = document.querySelector('.bt-runtime-health')
+  const usage = () => requests.filter(request => request.endpoint === 'usage-breakdown').map(request => request.payload)
+  assert.equal(dashboard.querySelector('h1').textContent, 'Dashboard')
+  assert.match(dashboard.textContent, /Active on 1 day/u)
+  assert.deepEqual(usage(), [{ instanceId: 'fixture' }])
+  dashboard.scrollTop = 310
+  responses['usage-breakdown'] = () => usageReport([row(day, 5), row(day - hour, 2)])
+  await click(dashboard.querySelector('.bt-health-header button:enabled'))
+  assert.equal(dashboard.scrollTop, 310)
+  assert.deepEqual(usage(), [{ instanceId: 'fixture' }, { instanceId: 'fixture' }])
+  assert.match(dashboard.textContent, /Active on 2 days/u)
+  await click(findButton('Settings'))
+  await click(findButton('Back to dashboard'))
+  assert.ok(document.querySelector('.bt-runtime-health'))
   assertReadsOnly(requests)
+  const entry = document.querySelector('[data-page=health]')
+  assert.match(entry.getAttribute('aria-label'), /Dashboard/u)
+  assert.equal(entry.getAttribute('aria-current'), 'page')
+  await click(findButton('More pages'))
+  assert.equal(document.querySelector('[data-menu-action=health]').textContent, 'Dashboard')
 })
 
-test('health drilldown returns from model and channel settings to the exact row after remount', async context => {
-  const { click, document, findButton, window, act, row, toggle, requests } = await healthWorkbench(context)
-  for (const [card, id, destination] of [['roles', 'model:worker', 'models'], ['delivery', 'channel:github', 'connectors']]) {
-    await click(toggle(card))
-    const action = () => row(id).querySelector('[data-health-settings="' + destination + '"]')
-    document.querySelector('.bt-runtime-health').scrollTop = 210
-    await click(action())
-    assert.ok(findButton('Back to workbench'))
-    await click(findButton('Back to workbench'))
-    await act(async () => new Promise(resolve => window.requestAnimationFrame(resolve)))
-    assert.equal(document.activeElement, action())
-    assert.equal(document.querySelector('.bt-runtime-health').scrollTop, 210)
-  }
-  assertReadsOnly(requests)
-})
-
-test('health drilldown limits readers to authorized work, receipts and question text', async context => {
+test('a remote read-only dashboard never requests local or unsupported usage', async context => {
   const reader = { ...connection, instanceId: 'fixture', capabilities: ['read'] }
-  const { click, document, findButton, toggle, link, requests } = await healthWorkbench(context, { connection: reader })
-  await click(toggle('delivery'))
-  assert.equal(document.querySelector('[data-health-settings]'), null)
-  assert.match(document.querySelector('.bt-runtime-health').textContent, /Read-only connection/u)
-  await click(link('delivery', 'receipt'))
-  assert.ok(document.querySelector('[data-delivery-state=unknown]'))
-  assert.equal(document.querySelectorAll('.bt-delivery-review button').length, 1)
-  await click(findButton('Back to runtime health'))
-  await click(toggle('roles'))
-  await click(link('worker', 'ask'))
-  assert.equal(document.querySelector('[data-main-question]')?.dataset.state, 'permission')
-  assert.equal(document.querySelector('.bt-question textarea'), null)
+  const { click, document, requests } = await healthWorkbench(context, reader)
+  const dashboard = document.querySelector('.bt-runtime-health')
+  await click(dashboard.querySelector('.bt-health-header button:enabled'))
+  assert.match(dashboard.textContent, /Read-only connection/u)
+  assert.match(dashboard.textContent, /Usage unavailable/u)
+  assert.doesNotMatch(dashboard.textContent, /Active on 0 days/u)
+  assert.ok(requests.some(request => request.endpoint === 'runtime-health'))
+  assert.equal(requests.some(request => request.endpoint === 'usage-breakdown'), false)
   assertReadsOnly(requests)
 })
 
-test('health drilldown rejects stale scopes, disabled access and partial or disconnected claims', () => {
-  const snapshot = page({ cursor: 'next', work: [work], channels: [{ state: 'failed', kind: 'github' }] })
-  const runtime = { connection: 'online', snapshot }
-  for (const props of [{ conversationId: 'another' }, { mainId: 'another' }, { connection: { ...connection, capabilities: [] } }]) {
-    const { document } = render(runtime, props)
-    assert.doesNotMatch(document.textContent, /Verify build|Job ID original/u)
+test('a card has one target and restores scroll and focus on return, with conversation and access checks', async context => {
+  const { document, show } = await mountPage(context)
+  const position = {}
+  const card = id => document.querySelector('[data-health-card=' + id + ']')
+  let opened
+  const cards = Object.fromEntries(['recent', 'context', 'progress', 'models', 'channels'].map(id => [id, {
+    children: h('span', null, 'summary ' + id), onOpen: trigger => { opened = trigger },
+  }]))
+  const dashboard = props => h(RuntimeHealth, { ...binding, monitor: monitorStub, position, cards, ...props })
+  await show(dashboard({ conversationId: null }))
+  for (const id of ['recent', 'context', 'progress']) {
+    assert.equal(card(id).disabled, true)
+    assert.match(card(id).textContent, /Select a conversation first/u)
+    assert.doesNotMatch(card(id).textContent, /summary/u)
   }
-  assert.match(render(runtime).row('channel:github').textContent, /No affected work on the loaded pages/u)
-  const offline = render({ ...runtime, connection: 'offline' }, { openWork: () => {}, openSettings: () => {} })
-  assert.equal(offline.document.querySelector('[data-health-settings], [data-health-work]:enabled'), null)
-  assert.match(offline.row('device:lab').textContent, /Last known.*Verify build/u)
-  const recovered = render(runtime, { openWork: () => {} })
-  assert.ok(recovered.row('device:lab').querySelector('[data-health-work]:enabled'))
+  assert.equal(card('models').disabled, false)
+  assert.equal(card('channels').disabled, false)
+  await show(dashboard())
+  for (const id of Object.keys(cards)) {
+    document.querySelector('.bt-runtime-health').scrollTop = 210
+    assert.equal(card(id).querySelector('button, a'), null)
+    await act(async () => card(id).click())
+    assert.equal(opened, card(id))
+    await show(h(DashboardReturn, { onReturn: () => { opened = null } }))
+    const back = document.querySelector('.bt-health-return button')
+    assert.equal(back.textContent, 'Back to dashboard')
+    await act(async () => back.click())
+    assert.equal(opened, null)
+    await show(dashboard())
+    assert.equal(document.activeElement, card(id))
+    assert.equal(document.querySelector('.bt-runtime-health').scrollTop, 210)
+    assert.equal(position.returnTo, null)
+  }
+  await show(dashboard({ connection: { ...connection, capabilities: [] } }))
+  assert.equal(document.querySelector('[data-health-card]:enabled'), null)
+  assert.doesNotMatch(document.body.textContent, /summary/u)
+  assert.match(document.body.textContent, /Access denied/u)
 })
 
-test('health drilldown ignores a work response received after changing Main conversations', async context => {
-  const pending = Promise.withResolvers()
-  const { click, act, requests, toggle, link, document, findButton } = await healthWorkbench(context, { responses: {
-    'main-conversations': () => ({ items: ['main', 'second'].map(conversationId => ({ conversationId, mainId: conversationId, title: conversationId })) }),
-    history: ({ conversationId }) => ({ conversationId, mainId: conversationId, mainSessionId: 'main-fixture', works: [], messages: [], health: { state: 'ready' } }),
-    'work-detail': () => pending.promise,
-  } })
-  await click(toggle('devices'))
-  await click(link('device:lab', 'build'))
-  const read = requests.find(call => call.endpoint === 'work-detail')
-  assert.ok(read)
-  await click(findButton('Conversations'))
-  await click(document.querySelectorAll('.bt-conversation-row')[1])
-  await act(async () => pending.resolve({ ...read.payload, directionVersion: 3, goal: 'Superseded job' }))
-  assert.equal(findButton('Back to runtime health'), undefined)
-  assert.doesNotMatch(document.body.textContent, /Superseded job/u)
-  assert.equal(requests.some(call => call.endpoint === 'work-control-read'), false)
+test('usage errors distinguish missing data, partial reads, failed refresh, revoked access and retry', async context => {
+  const { document, show, refresh } = await mountPage(context)
+  const revoked = []
+  let result = usageReport([row(day, 20)])
+  const call = async () => {
+    if (result instanceof Error) throw result
+    return result
+  }
+  const usage = () => document.querySelector('.bt-dashboard-usage').textContent
+  const retry = async value => {
+    result = value
+    await act(async () => refresh().click())
+  }
+  await show(h(RuntimeHealth, { ...binding, monitor: monitorStub, call, onRevoked: error => revoked.push(error.code) }))
+  await retry(new Error('network failure'))
+  assert.match(usage(), /Active on 1 day.*Could not load usage.*Out of date/u)
+  await retry(Object.assign(new Error(), { code: 'ACCESS_DENIED' }))
+  assert.match(usage(), /Access denied/u)
+  assert.doesNotMatch(usage(), /Active on/u)
+  assert.deepEqual(revoked, [])
+  await retry(new Error('network failure'))
+  assert.match(usage(), /Could not load usage/u)
+  for (const missing of [null, { coverage: { status: 'available' } }, usageReport([], { status: 'unavailable' }),
+    { ...usageReport([]), createdAt: null }, { ...usageReport([]), hourly: undefined }, usageReport([row(day, NaN)])]) {
+    await retry(missing)
+    assert.match(usage(), /Usage unavailable/u)
+    assert.doesNotMatch(usage(), /Active on/u)
+  }
+  await retry(usageReport([], { status: 'partial', workRecordsTruncated: true }))
+  assert.match(usage(), /Active days unavailable.*Partial usage.*Some work records/u)
+  await retry(usageReport([row(day, 8)]))
+  assert.match(usage(), /Active on 1 day/u)
+  assert.doesNotMatch(usage(), /Out of date/u)
+  await retry(Object.assign(new Error(), { code: 'CLIENT_REVOKED' }))
+  assert.deepEqual(revoked, ['CLIENT_REVOKED'])
+  assert.match(usage(), /Access denied/u)
+  assert.doesNotMatch(usage(), /Active on/u)
+})
+
+test('instance, conversation and connection changes discard late reports and denials', async context => {
+  const { document, show } = await mountPage(context)
+  const calls = [], revoked = []
+  const call = (endpoint, payload, signal) => {
+    const request = Promise.withResolvers()
+    calls.push({ ...request, endpoint, payload, signal })
+    return request.promise
+  }
+  const renderPage = props => show(h(RuntimeHealth, { ...binding, monitor: monitorStub, call, onRevoked: error => revoked.push(error), ...props }))
+  await renderPage()
+  await renderPage({ conversationId: 'second' })
+  await renderPage({ instanceId: 'second' })
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(calls[1].signal.aborted, true)
+  assert.deepEqual(calls[2].payload, { instanceId: 'second' })
+  await act(async () => {
+    calls[2].resolve(usageReport([row(day, 10)]))
+    calls[0].resolve(usageReport([], { status: 'none' }))
+    calls[1].reject(Object.assign(new Error(), { code: 'CLIENT_REVOKED' }))
+  })
+  assert.deepEqual(revoked, [])
+  assert.match(document.body.textContent, /Active on 1 day/u)
+  await renderPage()
+  assert.doesNotMatch(document.body.textContent, /Active on/u)
+  await act(async () => calls[3].resolve({ ...usageReport([row(day, 100)]), instanceId: 'second' }))
+  assert.match(document.body.textContent, /Access denied/u)
+  await renderPage({ connection: { ...connection, capabilities: ['read', 'command'] } })
+  assert.equal(calls.length, 4)
+  assert.match(document.body.textContent, /Usage unavailable/u)
+  assert.doesNotMatch(document.body.textContent, /Active on/u)
 })
 
 test('offline retains the selected work and snapshot, aborts late reads and catches up once before going online', async () => {
@@ -331,25 +389,21 @@ test('offline retains the selected work and snapshot, aborts late reads and catc
   assert.equal(calls[1].signal.aborted, true)
   assert.equal(runtime().snapshot, first)
   assert.equal(runtime().loading, false)
-  const offline = render(runtime())
-  assert.equal(offline.status('client'), 'offline')
-  assert.deepEqual(offline.titles('client'), ['Verify build'])
-  assert.match(offline.document.textContent, /Offline snapshot from/u)
-  for (const id of ['host', 'storage', 'worker', 'device:lab', 'model:main', 'channel:github', 'delivery', 'watchdog', 'supervision']) {
-    assert.equal(offline.status(id), 'unobservable', id)
-  }
+  assert.equal(healthIndicator(runtime()), 'Offline')
+  assert.deepEqual(runtime().snapshot.work, [work])
+  assert.match(render(runtime()).textContent, /Offline snapshot from/u)
   const recovering = monitor.connected()
   monitor.connected()
   monitor.poll()
   assert.equal(calls.length, 3)
   assert.equal(runtime().connection, 'catchup')
-  assert.match(render(runtime()).document.textContent, /Catching up on original jobs and receipts/u)
+  assert.match(render(runtime()).textContent, /Catching up on original jobs and receipts/u)
   calls[2].resolve(page({ work: [{ ...work, ranges: [{ ...range, state: 'exited', attached: false, revision: 4 }] }] }))
   await recovering
   calls[1].resolve(page({ checkedAt: checkedAt + 500 }))
   await stale
   assert.equal(runtime().connection, 'online')
-  assert.match(render(runtime()).row('device:lab').textContent, /Result received/u)
+  assert.deepEqual(runtime().snapshot.work[0].ranges[0], { ...range, state: 'exited', attached: false, revision: 4 })
   assert.equal(view.getSnapshot().route, 'work')
   assert.equal(view.getSnapshot().selectedWork, 'build')
   assert.ok(calls.every(call => call.endpoint === 'runtime-health'))
@@ -408,8 +462,8 @@ test('paged reads restart on journal drift and retain the previous complete snap
   await failed
   assert.equal(runtime().snapshot, complete)
   assert.equal(runtime().connection, 'unreachable')
-  assert.equal(render(runtime()).status('client'), 'online')
-  assert.equal(render(runtime()).status('host'), 'unreachable')
+  assert.equal(healthIndicator(runtime()), 'Host unreachable')
+  assert.match(render(runtime()).textContent, /Host unreachable/u)
 })
 
 test('late receipts, missing ranges and old generations cannot undo a human stop or a confirmed delivery', async () => {
@@ -418,7 +472,7 @@ test('late receipts, missing ranges and old generations cannot undo a human stop
   const stopped = { ...work, stop, ranges: [{ ...range, decision: 'stop', decidedAt: 24, state: 'unknown' }] }
   await apply(page({ work: [stopped] }))
   const first = runtime().snapshot
-  assert.match(render(runtime()).row('device:lab').textContent, /Stop requested · waiting for device/u)
+  assert.deepEqual(first.work[0].stop, stop)
   for (const stale of [work, { ...work, ranges: [] }, { ...stopped, generation: 'g1', assignmentRevision: 1 },
     { ...stopped, stop: undefined, resumedAt: 20 }, { ...stopped, ranges: [{ ...range, revision: 1 }] }]) {
     await apply(page({ checkedAt: checkedAt + 4, work: [stale] }))
@@ -430,8 +484,7 @@ test('late receipts, missing ranges and old generations cannot undo a human stop
   const exited = { ...range, state: 'exited', revision: 4, attached: false }
   const confirmed = { ...stopped, stop: { ...stop, at: 35, pending: false, confirmed: true }, ranges: [{ ...exited, decision: 'stop' }] }
   await apply(page({ work: [confirmed] }))
-  assert.match(render(runtime()).row('device:lab').textContent, /Stopped/u)
-  assert.doesNotMatch(render(runtime()).row('device:lab').textContent, /Result received/u)
+  assert.deepEqual(runtime().snapshot.work[0], confirmed)
   const resumed = { ...work, ranges: [exited], resumedAt: 40, status: 'success', delivery: { reportId: 'result', sequence: 3, state: 'sent' } }
   await apply(page({ work: [resumed] }))
   const latest = runtime().snapshot
@@ -457,7 +510,7 @@ test('an operation stop survives an incomplete snapshot and an assignment change
   assert.equal(runtime().snapshot.work[0].generation, 'g3')
 })
 
-test('only affected work raises a device alert, while model, delivery, channel and inspection show their own scopes', () => {
+test('only affected work raises a device or model alert and dashboard summaries omit technical details', () => {
   const devices = [{ id: 'lab', state: 'offline', label: 'Lab', confirmedAt: 70 }]
   const local = { ...work, id: 'local', title: 'Local checks', environmentKind: 'local', ranges: [] }
   const changed = { ...work, id: 'replaced', title: 'Old pairing', deviceChanged: true }
@@ -470,28 +523,18 @@ test('only affected work raises a device alert, while model, delivery, channel a
     ranges: [{ ...range, state: 'unknown', attached: false }] }
   runtime.snapshot.work = [item, ...unrelated]
   assert.equal(healthIndicator(runtime), 'Device offline')
-  const { row, status, titles, document } = render(runtime, { desktop: true, connection: { connected: false } })
-  assert.equal(status('host'), 'online')
-  assert.equal(status('storage'), 'ready')
-  assert.equal(status('device:lab'), 'offline')
-  assert.equal(status('channel:im'), 'unconfigured')
-  assert.equal(status('delivery'), 'unknown')
-  assert.deepEqual(titles('device'), ['Old pairing'])
-  for (const id of ['device:lab', 'channel:github', 'delivery', 'supervision']) assert.deepEqual(titles(id), ['Verify build'])
-  assert.match(row('supervision').textContent, /Repeated attempts/u)
-  assert.match(row('device:lab').textContent, /Check the original job.*Job ID original.*Attempts 1/u)
-  assert.match(document.textContent, /Quitting the app stops it/u)
-  const web = render(runtime).document.textContent
-  assert.match(web, /An independent Host can continue/u)
-  assert.doesNotMatch(web, /Quitting the app/u)
+  assert.doesNotMatch(render(runtime).textContent, /Lab|Verify build|Repeated attempts|Job ID original|Old pairing/u)
   runtime.snapshot.devices[0].state = 'online'
   runtime.snapshot.models[2].state = 'unavailable'
   runtime.snapshot.work = [item, { ...local, status: 'waiting' }]
   assert.equal(healthIndicator(runtime), 'Worker model · Unavailable')
-  assert.deepEqual(render(runtime).titles('model:worker'), ['Verify build'])
+  runtime.snapshot.work = [{ ...local, status: 'waiting' }]
+  assert.equal(healthIndicator(runtime), null)
   runtime.snapshot.models[0].state = 'unavailable'
   assert.equal(healthIndicator(runtime, { state: 'degraded' }), 'Main model · Unavailable')
-  assert.equal(render(runtime, { instanceId: 'another' }).row('device:lab'), null)
+  runtime.snapshot.checkedAt = Date.now() - healthMaxAge
+  assert.equal(healthIndicator(runtime), null)
+  assert.match(render(runtime).textContent, /Out of date/u)
 })
 
 test('bridge, Host, takeover, storage and device errors have separate effects on the monitor', async () => {
@@ -507,11 +550,11 @@ test('bridge, Host, takeover, storage and device errors have separate effects on
   calls.at(-1).reject(Object.assign(new Error('storage'), { code: 'STORAGE_UNAVAILABLE' }))
   await reading
   assert.equal(runtime().snapshot, saved)
-  assert.equal(render(runtime()).status('storage'), 'unavailable')
+  assert.match(render(runtime()).textContent, /Persistence · Unavailable/u)
   assert.equal(healthIndicator(runtime()), 'Persistence · Unavailable')
   const retry = monitor.connected()
   calls.at(-1).reject(Object.assign(new Error('unsupported'), { code: 'UNSUPPORTED_CAPABILITY' }))
   await retry
   assert.equal(runtime().snapshot, null)
-  assert.match(render(runtime()).document.textContent, /This Host does not provide runtime health/u)
+  assert.match(render(runtime()).textContent, /This Host does not provide runtime health/u)
 })

@@ -25,6 +25,7 @@ import { productMemoryZh, productMemoryZhTW } from './product-memory-i18n.js'
 import { automationSettingsZh, automationSettingsZhTW } from './automation-settings-i18n.js'
 import { deviceSettingsZh, deviceSettingsZhTW } from './device-settings-i18n.js'
 import { mainHandoffZh, mainHandoffZhTW } from './main-handoff-i18n.js'
+import { mainWelcomeZh, mainWelcomeZhTW } from './main-welcome-i18n.js'
 import { collaborationOverviewZh, collaborationOverviewZhTw } from './collaboration-overview-locales.js'
 import { returnSummaryZh, returnSummaryZhTw } from './return-summary-locales.js'
 import { workHistoryZh, workHistoryZhTw } from './work-history-locales.js'
@@ -122,8 +123,15 @@ const ZH = {
   'Router is establishing this independent local work item.': 'Router 正在建立此独立工作项。',
   'The Worker must complete this item and verify its acceptance criteria.': '由 Worker 完成此项并核对验收条件。',
   'No Ticket was established for this item. Resolve the stated blocker before a new decision.': '该工作项尚未建立执行记录，请先解除阻塞再重新决定。',
-  'Runtime health': '运行健康',
-  'Back to runtime health': '返回运行健康',
+  'Dashboard': '仪表盘',
+  'Back to dashboard': '返回仪表盘',
+  'Active days (UTC)': '活跃天数（UTC）',
+  'Active days unavailable': '活跃天数暂不可用',
+  'Could not load usage.': '读取用量失败。',
+  'Access denied.': '无访问权限。',
+  'Recent tasks': '最近任务',
+  'Task progress': '任务进度',
+  'Select a conversation first.': '请先选择对话',
   'No affected work on the loaded pages.': '已加载的页面中没有受影响的工作。',
   'No affected work in this conversation.': '当前对话没有受影响的工作。',
   'Connection and storage': '连接与存储',
@@ -3024,11 +3032,11 @@ Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhT
   'Input includes cached tokens. Estimates use the output reserve when output is unknown.': '輸入包含快取的詞元。輸出未知時，按預留的輸出量估算。',
 })
 
-Object.assign(ZH, resultAdjustmentZh, mainHandoffZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
+Object.assign(ZH, resultAdjustmentZh, mainHandoffZh, mainWelcomeZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
   returnSummaryZh, workHistoryZh, routerHandoffZh, sourceCenterZh, decisionCenterZh, supervisionDiagnosticsZh, preparationReviewZh, resultPreviewZh,
   roleSettingsZh, accountSettingsZh, capabilitySettingsZh, productMemoryZh, automationSettingsZh, deviceSettingsZh, shellNotificationZh,
   collaborationOverviewZh, contextPressureZh, contextUsageZh, workGraphZh, workTimelineZh, channelReceiptsZh)
-Object.assign(zhTW, resultAdjustmentZhTW, mainHandoffZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
+Object.assign(zhTW, resultAdjustmentZhTW, mainHandoffZhTW, mainWelcomeZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
   returnSummaryZhTw, workHistoryZhTw, routerHandoffZhTW, sourceCenterZhTW, decisionCenterZhTW, supervisionDiagnosticsZhTW, preparationReviewZhTW, resultPreviewZhTW,
   roleSettingsZhTw, accountSettingsZhTw, capabilitySettingsZhTW, productMemoryZhTW, automationSettingsZhTW, deviceSettingsZhTW, shellNotificationZhTw,
   collaborationOverviewZhTw, contextPressureZhTW, contextUsageZhTW, workGraphZhTW, workTimelineZhTW, channelReceiptsZhTW)
