@@ -33273,7 +33273,7 @@ var WORKBENCH_CSS = `
 .bt-page-heading>.bt-conversation-edit{flex:1;min-width:0}
 .bt-island{position:relative;isolation:isolate;display:flex;align-items:center;padding:2px var(--bt-island-edge);-webkit-app-region:no-drag}
 .bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:0 auto 0 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 2 * var(--bt-island-edge));translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
-.bt-island[data-expanded=true]::before{mask-image:linear-gradient(to right,transparent,#0006 5%,rgb(0 0 0/.75) 10%,black 20%,black 80%,rgb(0 0 0/.75) 90%,#0006 95%,transparent);mask-clip:no-clip}
+.bt-island[data-expanded=true]::before{mask-image:linear-gradient(to right,transparent,color-mix(in srgb,var(--bt-ink) 40%,transparent) 5%,color-mix(in srgb,var(--bt-ink) 75%,transparent) 10%,var(--bt-ink) 20%,var(--bt-ink) 80%,color-mix(in srgb,var(--bt-ink) 75%,transparent) 90%,color-mix(in srgb,var(--bt-ink) 40%,transparent) 95%,transparent);mask-clip:no-clip}
 .bt-island-track{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
 .bt-island-item{position:relative;flex:none;width:var(--bt-island-step);height:44px;scroll-snap-align:start}
 .bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:999px;corner-shape:round}
