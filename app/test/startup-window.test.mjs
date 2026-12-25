@@ -157,12 +157,13 @@ function playStartup({ quiet = false, reduced = false } = {}) {
   const style = { setProperty(name, value) { this[name] = value } }
   const state = { status: 'loading', motion: quiet ? 'reduced' : 'normal' }
   const skip = { hidden: true, addEventListener: listen }
-  const whale = { style, getBoundingClientRect: () => ({ left: 700, top: 355, width: 160, height: 94.5 }) }
+  const whale = { style, getBoundingClientRect: () => ({ left: 88, top: 100, width: 88, height: 51.975 }) }
   const nodes = new Map([['.whale', whale], ['[data-startup-action="skip"]', skip]])
   const window = { addEventListener: listen }
   const contextBridge = { exposeInMainWorld(name, api) { window[name] = api } }
   runInNewContext(readFileSync(new URL('../src/startup-preload.cjs', import.meta.url), 'utf8'), {
-    require: () => ({ contextBridge }), window, setTimeout, clearTimeout, performance,
+    require: () => ({ contextBridge }), window, setTimeout, clearTimeout, performance: { now: () => Date.now() },
+    getComputedStyle: () => ({ transform: 'matrix(0.6, 0, 0, 0.6, -60, -75)', opacity: '0.7' }),
     process: { isMainFrame: true }, location: { protocol: 'data:' }, innerWidth: 2000, innerHeight: 1000,
     matchMedia: () => ({ matches: reduced, addEventListener: listen }),
     document: { body: { dataset: state, style }, querySelector: selector => nodes.get(selector) },
@@ -171,11 +172,15 @@ function playStartup({ quiet = false, reduced = false } = {}) {
   return { animation: window.startupAnimation, state, style, skip, events }
 }
 
-test('an early workbench waits for four phases before a single 450 ms handoff at the current sidebar zoom', async t => {
+const introPhases = [
+  ['enter', 800], ['enlarge', 500], ['fly-to-brand', 800], ['reveal-name', 650], ['show-status', 450],
+]
+
+test('an early workbench waits for the full intro before a single 600 ms flight from the brand to the zoomed sidebar', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { state, style, animation } = playStartup()
+  const { state, style, animation, skip } = playStartup()
   const ready = animation.wait()
-  for (const [name, duration] of [['enter', 650], ['settle', 350], ['brand', 600], ['wait', 300]]) {
+  for (const [name, duration] of introPhases) {
     assert.equal(state.phase, name)
     assert.equal(style['--duration'], String(duration) + 'ms')
     t.mock.timers.tick(duration - 1)
@@ -183,17 +188,19 @@ test('an early workbench waits for four phases before a single 450 ms handoff at
     t.mock.timers.tick(1)
   }
   assert.equal(await ready, true)
+  assert.equal(state.phase, 'wait')
   const mark = {
     checkVisibility: () => true, contains: node => node === mark, getAnimations: () => [],
-    getBoundingClientRect: () => ({ left: 12, top: 10, width: 40, height: 23.625, right: 52, bottom: 33.625 }),
+    getBoundingClientRect: () => ({ left: 12, top: 10, width: 22, height: 12.99375, right: 34, bottom: 22.99375 }),
   }
   const document = { querySelector: selector => selector === '[data-slot="sidebar"] .bt-brand-whale' ? mark : null,
     elementFromPoint: () => mark }
   const product = { executeJavaScript: async code => runInNewContext(code, { document, innerWidth: 1000, innerHeight: 500 }) }
   const finished = animation.handoff(await measureBrandAnchor(product))
   assert.equal(state.handoff, 'anchor')
-  assert.equal(style['--destination'], 'translate(-676px, -335px) scale(0.5)')
-  t.mock.timers.tick(449)
+  assert.equal(skip.hidden, true)
+  assert.equal(style['--destination'], 'translate(-64px, -80px) scale(0.5)')
+  t.mock.timers.tick(599)
   assert.equal(state.phase, 'handoff')
   assert.equal(animation.handoff(null), finished)
   t.mock.timers.tick(1)
@@ -203,15 +210,37 @@ test('an early workbench waits for four phases before a single 450 ms handoff at
   assert.equal(await measureBrandAnchor(product), null)
 })
 
+test('resizing mid-flight fades the whale from its current position over the remaining handoff time', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { state, style, animation, events } = playStartup()
+  for (const [, duration] of introPhases) t.mock.timers.tick(duration)
+  const finished = animation.handoff({ x: .012, y: .02, width: .022, height: .0259875 })
+  assert.equal(state.handoff, 'anchor')
+  t.mock.timers.tick(500)
+  events.get('resize')()
+  assert.equal(state.handoff, 'fade')
+  assert.equal(style['--brand-left'], '88px')
+  assert.equal(style['--brand-top'], '100px')
+  assert.equal(style.transform, 'matrix(0.6, 0, 0, 0.6, -60, -75)')
+  assert.equal(style.opacity, '0.7')
+  assert.equal(style['--fade-time'], '100ms')
+  t.mock.timers.tick(100)
+  await finished
+  assert.equal(state.phase, 'done')
+})
+
 test('skip is available only after three seconds and long waits stay covered until the product is ready', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const slow = playStartup()
   const skipped = playStartup()
-  for (const duration of [650, 350, 600, 300, 1100]) t.mock.timers.tick(duration)
+  const ready = skipped.animation.wait()
+  for (const duration of [800, 500, 800, 650, 250]) t.mock.timers.tick(duration)
+  assert.equal(skipped.state.phase, 'show-status')
   assert.equal(skipped.skip.hidden, true)
   t.mock.timers.tick(1)
   assert.equal(skipped.skip.hidden, false)
   skipped.events.get('click')({ isTrusted: true })
+  assert.equal(await ready, false)
   assert.equal(skipped.state.motion, 'skipped')
   assert.equal(skipped.skip.hidden, true)
   t.mock.timers.tick(21_000)
@@ -221,7 +250,7 @@ test('skip is available only after three seconds and long waits stay covered unt
   assert.equal(await slow.animation.wait(), true)
   const finish = slow.animation.handoff(null)
   assert.equal(slow.state.handoff, 'fade')
-  t.mock.timers.tick(450)
+  t.mock.timers.tick(600)
   await finish
   assert.equal(slow.state.phase, 'done')
 })

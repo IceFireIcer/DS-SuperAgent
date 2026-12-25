@@ -13479,17 +13479,6 @@ function ConversationForkAction({ item, message, onFork, close }) {
     failure || unavailable12 ? (0, import_react13.createElement)("span", { className: "bt-fork-note", role: "status" }, failure ? t("Branch not confirmed. Retry to check the original request.") : unavailable12.boundary ? t("This turn is incomplete or unavailable. You can use the earlier reply.") : t("No complete turn is available yet.")) : null
   );
 }
-function BranchOrigin({ state, onSelect }) {
-  const fork = state.conversations.find((row2) => row2.conversationId === state.conversationId)?.fork;
-  if (!fork) return null;
-  const label2 = t("Branched after message {number}", { number: fork.sequence });
-  return (0, import_react13.createElement)("button", {
-    type: "button",
-    className: "bt-branch-origin",
-    onClick: () => onSelect(fork),
-    title: t("Open original conversation")
-  }, (0, import_react13.createElement)(ChatsIcon), label2);
-}
 function ForkMenu({ trigger, id, label: label2, item, message, branches, onSelect, onFork, onClose }) {
   const { button: button6, menu, open, close, shownPlace, leaving, isOpen } = useAnchoredMenu({
     minWidth: 268,
@@ -13582,10 +13571,7 @@ var CONVERSATION_FORK_CSS = `
 .bt-fork-mark svg{width:16px;height:16px}
 .bt-fork-note{padding:4px 8px;color:var(--bt-ink-2);font-size:var(--bt-font-small);line-height:18px;overflow-wrap:anywhere}
 .bt-fork-action[aria-busy=true]{cursor:progress}
-.bt-branch-origin{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;min-height:32px;padding:4px 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-font-small);line-height:18px}
-.bt-branch-origin svg{height:16px;width:16px;flex:none}
-button.bt-branch-origin:hover{background:var(--bt-hover);cursor:pointer;color:var(--bt-ink)}
-:is(.bt-branch-origin,.bt-fork-trigger):focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-fork-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 `;
 
 // src/client/conversation-search-style.js
@@ -32621,9 +32607,181 @@ ${CONTEXT_OBSERVER_CSS}
 @keyframes bt-role-reveal{from{opacity:0;translate:0 -4px}}
 `;
 
-// src/client/workbench-nav.js
+// src/client/shell-notification-list.js
 var import_react65 = require("react");
 var import_react_dom7 = require("react-dom");
+function NotificationList({ items, ...props }) {
+  if (!items?.length) return null;
+  return (0, import_react65.createElement)(NotificationBadge, { ...props, key: items[0].target.audience, items });
+}
+function stopPropagation(event) {
+  event.stopPropagation();
+}
+function NotificationBadge({ items, open, dismiss, onExpandedChange }) {
+  const [expanded, setExpanded] = (0, import_react65.useState)(false);
+  const trigger = (0, import_react65.useRef)(null);
+  const panel = (0, import_react65.useRef)(null);
+  const previousFocus = (0, import_react65.useRef)(null);
+  const viewport = useViewport();
+  const id = (0, import_react65.useId)();
+  const label2 = t("Notifications ({count})", { count: items.length });
+  (0, import_react65.useLayoutEffect)(() => {
+    if (!expanded) return;
+    onExpandedChange?.(true);
+    return () => onExpandedChange?.(false);
+  }, [expanded, onExpandedChange]);
+  (0, import_react65.useLayoutEffect)(() => {
+    if (!expanded) return;
+    const anchor = trigger.current.closest(".bt-island-item") ?? trigger.current;
+    const list = panel.current;
+    const place = (event) => {
+      if (event?.target === list) return;
+      const rect = anchor.getBoundingClientRect();
+      const view = window.visualViewport;
+      const start = (view?.offsetLeft ?? 0) + 8;
+      const available = Math.max(0, (view?.width ?? window.innerWidth) - 16);
+      const width = Math.min(328, available);
+      const left = Math.max(start, Math.min(rect.left + (rect.width - width) / 2, start + available - width));
+      const top = rect.bottom + 8;
+      list.style.left = left + "px";
+      list.style.top = top + "px";
+      list.style.width = width + "px";
+      list.style.maxHeight = Math.max(0, Math.min(420, viewBottom() - top - 8)) + "px";
+    };
+    place();
+    const observer = window.ResizeObserver && new window.ResizeObserver(place);
+    observer?.observe(anchor.closest(".bt-pages") ?? anchor);
+    anchor.addEventListener("animationend", place);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer?.disconnect();
+      anchor.removeEventListener("animationend", place);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [expanded, viewport]);
+  (0, import_react65.useLayoutEffect)(() => {
+    if (expanded) panel.current?.querySelector("[data-notice-key]")?.focus({ preventScroll: true });
+  }, [expanded]);
+  (0, import_react65.useEffect)(() => {
+    if (!expanded) return;
+    const outside = (event) => {
+      if (!trigger.current?.contains(event.target) && !panel.current?.contains(event.target)) setExpanded(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [expanded]);
+  function collapse() {
+    setExpanded(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  function keyDown(event) {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (event.key === "Escape" && expanded) {
+      event.preventDefault();
+      event.stopPropagation();
+      collapse();
+    } else if (!expanded && event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(true);
+    } else if (expanded) {
+      event.stopPropagation();
+      const selector = event.target.hasAttribute("data-notice-dismiss") ? "[data-notice-dismiss]" : "[data-notice-key]";
+      focusMenuItem(event, panel.current, selector);
+    }
+  }
+  function remove(key2, index) {
+    const buttons = panel.current.querySelectorAll("[data-notice-dismiss]");
+    const fallback = previousFocus.current?.isConnected ? previousFocus.current : trigger.current.parentElement.querySelector("[data-page=main]");
+    const next = buttons[index + 1] ?? buttons[index - 1] ?? fallback;
+    next?.focus();
+    dismiss(key2);
+  }
+  return (0, import_react65.createElement)(
+    import_react65.Fragment,
+    null,
+    (0, import_react65.createElement)(
+      "button",
+      {
+        type: "button",
+        ref: trigger,
+        "data-notice-toggle": "",
+        title: label2,
+        "aria-label": label2,
+        "aria-expanded": expanded,
+        "aria-controls": expanded ? id : void 0,
+        onKeyDown: keyDown,
+        onFocus: (event) => {
+          const from = event.relatedTarget;
+          if (from?.nodeType && !panel.current?.contains(from)) previousFocus.current = from;
+        },
+        onPointerDown: stopPropagation,
+        onClick: (event) => {
+          event.stopPropagation();
+          setExpanded((value) => !value);
+        }
+      },
+      (0, import_react65.createElement)("span", { "aria-live": "polite" }, items.length > 99 ? "99+" : items.length)
+    ),
+    expanded ? (0, import_react_dom7.createPortal)((0, import_react65.createElement)(
+      "ul",
+      {
+        id,
+        ref: panel,
+        className: "bt-notifications",
+        "aria-label": label2,
+        onKeyDown: keyDown,
+        onPointerDown: stopPropagation,
+        onClick: stopPropagation,
+        onWheel: stopPropagation
+      },
+      items.map(({ target, message, number: number6 }, index) => (0, import_react65.createElement)(
+        "li",
+        { key: target.key },
+        (0, import_react65.createElement)(
+          "button",
+          { type: "button", "data-notice-key": target.key, onClick: () => {
+            collapse();
+            void open(target);
+          } },
+          (0, import_react65.createElement)("span", null, number6),
+          t(message)
+        ),
+        (0, import_react65.createElement)("button", {
+          type: "button",
+          "data-notice-dismiss": target.key,
+          title: t("Dismiss"),
+          "aria-label": t("Dismiss notification {number}", { number: number6 }),
+          onClick: () => remove(target.key, index)
+        }, (0, import_react65.createElement)(CloseIcon))
+      ))
+    ), document.body) : null
+  );
+}
+var NOTIFICATION_CSS = `
+.bt-island-item[data-entry=main]>button[data-notice-toggle]{position:absolute;top:1px;right:1px;z-index:1;box-sizing:border-box;display:flex;align-items:center;justify-content:center;min-width:18px;min-height:18px;width:auto;height:18px;padding:0 4px;border:0;border-radius:999px;corner-shape:round;box-shadow:0 0 0 1px var(--bt-surface-raised);background:var(--bt-accent);color:var(--bt-accent-ink);font:650 11px/1 var(--bt-font);font-variant-numeric:tabular-nums;cursor:pointer;-webkit-app-region:no-drag}
+.bt-island-item button[data-notice-toggle]:is(:hover,[aria-expanded=true]){box-shadow:0 0 0 1px var(--bt-surface-raised),0 0 0 2px var(--bt-focus)}
+.bt-island-item button[data-notice-toggle]:focus-visible{outline:2px solid var(--bt-focus);outline-offset:0}
+.bt-notifications{position:fixed;z-index:30;box-sizing:border-box;list-style:none;overflow:auto;overscroll-behavior:contain;margin:0;padding:6px;border-radius:var(--bt-radius-card);border:1px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-glass-shadow);pointer-events:auto;-webkit-app-region:no-drag;font:var(--bt-font-body)/1.4 var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-ink)}
+.bt-notifications button{display:flex;align-items:center;justify-content:center;gap:6px;min-width:34px;min-height:34px;padding:5px 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:inherit;font:inherit;cursor:pointer;-webkit-app-region:no-drag}
+.bt-notifications button svg{width:17px;height:17px;flex:none}
+.bt-notifications button:hover{background:var(--bt-hover)}
+.bt-notifications button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
+.bt-notifications li{display:flex;align-items:center;gap:4px}
+.bt-notifications li+li{margin-top:2px}
+.bt-notifications [data-notice-key]{flex:1;min-width:0;justify-content:flex-start;text-align:start;overflow-wrap:anywhere}
+.bt-notifications [data-notice-key] span,.bt-notifications [data-notice-dismiss]{color:var(--bt-ink-2)}
+`;
+
+// src/client/workbench-nav.js
+var import_react66 = require("react");
+var import_react_dom8 = require("react-dom");
 var pinnedKey = "ds-superagent-pinned-pages";
 function readPins() {
   try {
@@ -32633,11 +32791,11 @@ function readPins() {
     return [];
   }
 }
-var step = 40;
-var edge = 8;
+var step = 48;
+var edge = 10;
 function useHeaderSpace(bar, title2, location, children) {
-  const [space, setSpace] = (0, import_react65.useState)({ slots: 7, pins: Infinity });
-  (0, import_react65.useLayoutEffect)(() => {
+  const [slots, setSlots] = (0, import_react66.useState)(5);
+  (0, import_react66.useLayoutEffect)(() => {
     const node = bar.current;
     const frame = node.parentElement;
     const overlay = window.navigator.windowControlsOverlay;
@@ -32652,12 +32810,10 @@ function useHeaderSpace(bar, title2, location, children) {
       const width = node.clientWidth;
       if (!width) return;
       const label2 = Math.min(168, [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0));
-      const context = [...tools.children].filter((item) => !item.classList.contains("bt-page-extra"));
-      const utilities = context.reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 46);
+      const utilities = [...tools.children].reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 0);
       const side = Math.max(72, label2, utilities) + 12;
-      const slots = Math.max(2, Math.min(7, Math.floor((width - 2 * (side + edge)) / step)));
-      const pins = Math.max(0, Math.floor(((width - Math.min(5, slots) * step) / 2 - edge - 12 - utilities) / 100));
-      setSpace((previous) => previous.slots === slots && previous.pins === pins ? previous : { slots, pins });
+      const capacity = Math.floor((width - 2 * (side + edge)) / step);
+      setSlots(capacity >= 5 ? 5 : capacity >= 3 ? 3 : 2);
     };
     measure();
     const observer = window.ResizeObserver && new window.ResizeObserver(measure);
@@ -32671,10 +32827,10 @@ function useHeaderSpace(bar, title2, location, children) {
       overlay?.removeEventListener("geometrychange", measure);
     };
   }, [bar, title2, location, children]);
-  return space;
+  return slots;
 }
 function navigateByKey(event) {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (!event.currentTarget.contains(event.target) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
   const activate = event.key === "Enter" || event.key === " ";
   if (event.nativeEvent.isComposing || event.keyCode === 229) {
     if (activate) event.preventDefault();
@@ -32692,38 +32848,13 @@ function navigateByKey(event) {
   event.preventDefault();
   buttons[(next + buttons.length) % buttons.length].focus({ preventScroll: true });
 }
-function menuRow({ id, name: name2, icon, open, selected, pinned, pin }, close) {
-  const label2 = t(pinned ? "Unpin {page}" : "Pin {page}", { page: name2 });
-  return (0, import_react65.createElement)(
-    "div",
-    { key: id, role: "none" },
-    (0, import_react65.createElement)("button", {
-      type: "button",
-      role: "menuitem",
-      "data-menu-action": id,
-      "aria-current": selected ? "page" : void 0,
-      onClick: () => {
-        close();
-        open();
-      }
-    }, icon && (0, import_react65.createElement)(icon), (0, import_react65.createElement)("span", null, name2)),
-    (0, import_react65.createElement)("button", {
-      type: "button",
-      role: "menuitemcheckbox",
-      "aria-checked": pinned,
-      "aria-label": label2,
-      title: label2,
-      onClick: () => pin(!pinned)
-    }, (0, import_react65.createElement)(PinIcon))
-  );
-}
 function WorkbenchNav(props) {
-  const { conversation, current } = props;
-  return (0, import_react65.createElement)(PageBar, { ...props, key: JSON.stringify([conversation?.key, current]) });
+  const { conversation } = props;
+  return (0, import_react66.createElement)(PageBar, { ...props, key: JSON.stringify(conversation?.key) });
 }
-function PageHint({ button: button6, page }) {
-  const hint = (0, import_react65.useRef)(null);
-  (0, import_react65.useLayoutEffect)(() => {
+function PageHint({ button: button6, page, expanded }) {
+  const hint = (0, import_react66.useRef)(null);
+  (0, import_react66.useLayoutEffect)(() => {
     const place = () => {
       const rect = button6.getBoundingClientRect();
       hint.current.style.left = rect.left + rect.width / 2 + "px";
@@ -32736,56 +32867,55 @@ function PageHint({ button: button6, page }) {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [button6]);
-  return (0, import_react_dom7.createPortal)((0, import_react65.createElement)(
+  }, [button6, expanded]);
+  return (0, import_react_dom8.createPortal)((0, import_react66.createElement)(
     "div",
     { ref: hint, className: "bt-island-hint", role: "tooltip" },
     page.name,
-    page.status && (0, import_react65.createElement)("span", null, page.status)
+    page.status && (0, import_react66.createElement)("span", null, page.status)
   ), document.body);
 }
-function islandWindow(entries, compact, slots, anchor) {
-  const hit = compact.findIndex((page) => page.id === anchor);
-  let count4 = Math.min(entries.length, slots);
-  if (hit < 0) return { count: count4, first: 0, shift: 0 };
-  while (count4 > compact.length) {
-    const origin = entries.indexOf(compact[hit]) - hit - (count4 - compact.length) / 2;
-    const first = Math.max(0, Math.min(entries.length - count4, Math.round(origin)));
-    const shift = first - origin;
-    if (count4 + 2 * Math.abs(shift) <= slots) return { count: count4, first, shift };
-    count4--;
-  }
-  return { count: count4, first: entries.indexOf(compact[hit]) - hit, shift: 0 };
+function islandPages(entries, selected, slots) {
+  const byId = new Map(entries.map((page) => [page.id, page]));
+  const leading = ["collaboration", "main", "work", "health"].filter((id) => id !== selected.id);
+  const order = selected.compact ? [leading[0], leading[1], selected.id, leading[2], "new"] : ["main", "work", selected.id, "health", "new"];
+  if (slots === 3) order.push(order.shift());
+  if (slots === 2) order.unshift(selected.id, "new");
+  order.push("actions");
+  const first = [...new Set(order)].map((id) => byId.get(id)).filter(Boolean);
+  const rest = entries.filter((page) => !first.includes(page));
+  return [...first, ...rest];
 }
-function NavigationIsland({ entries, activate, slots }) {
-  const track = (0, import_react65.useRef)(null);
-  const [interaction, setInteraction] = (0, import_react65.useState)({});
-  const { pointer, focus, anchor, tip } = interaction;
-  const narrow = slots < 3;
-  const selected = entries.find((page) => page.selected) ?? entries[0];
-  const compact = entries.filter((page) => narrow ? page === selected || page.id === "new" : page.compact);
-  const expanded = Boolean(pointer || focus);
-  const visible = expanded ? entries : compact;
-  const hinted = visible.find((page) => page.id === tip?.dataset.page);
-  const { count: count4, first, shift } = islandWindow(entries, compact, slots, expanded ? anchor : null);
-  const size = expanded ? count4 : compact.length;
+function useIslandTrack(track, size, expanded, selected, focus, visible, menuOpen) {
+  const previous = (0, import_react66.useRef)(null);
   const last = visible.length - size;
-  (0, import_react65.useLayoutEffect)(() => {
-    track.current.scrollLeft = first * step;
-  }, [expanded, first, count4, last]);
-  (0, import_react65.useLayoutEffect)(() => {
-    if (!focus) return;
+  (0, import_react66.useLayoutEffect)(() => {
     const node = track.current;
-    const index = [...node.children].indexOf(focus);
-    if (index < 0 || focus.disabled) {
-      node.querySelector("button:enabled")?.focus({ preventScroll: true });
-      return;
+    const before = previous.current;
+    const reset = !before || before.selected !== selected || before.expanded !== expanded;
+    if (reset) node.scrollLeft = 0;
+    const cells = [...node.children];
+    if (focus && !menuOpen) {
+      const index = cells.indexOf(focus.closest(".bt-island-item"));
+      if (index < 0 || focus.disabled) node.querySelector("button:enabled")?.focus({ preventScroll: true });
+      else {
+        const start = Math.round(node.scrollLeft / step);
+        node.scrollLeft = Math.max(index - size + 1, Math.min(start, index)) * step;
+      }
     }
-    const start = Math.round(node.scrollLeft / step);
-    node.scrollLeft = Math.max(index - size + 1, Math.min(start, index)) * step;
-  }, [focus, size, last, first, focus?.disabled]);
-  (0, import_react65.useLayoutEffect)(() => {
-    if (!last) return;
+    const ids = visible.map((page) => page.id);
+    if (before && reset && !reducedMotion()) {
+      for (const [index, cell] of cells.entries()) {
+        const oldIndex = before.ids.indexOf(ids[index]);
+        if (oldIndex < 0 || oldIndex >= before.size || index >= size) continue;
+        const offset = (oldIndex - index + (size - before.size) / 2) * step;
+        if (offset) cell.animate?.([{ transform: "translateX(" + offset + "px)" }, { transform: "none" }], SPRING_SHAPE);
+      }
+    }
+    previous.current = { ids, size, selected, expanded };
+  });
+  (0, import_react66.useLayoutEffect)(() => {
+    if (!last || menuOpen) return;
     const node = track.current;
     let distance = 0;
     let previousTime = 0;
@@ -32803,74 +32933,124 @@ function NavigationIsland({ entries, activate, slots }) {
       const start = Math.round(node.scrollLeft / step);
       const next = (start + direction4 + last + 1) % (last + 1);
       node.scrollLeft = next * step;
-      const focused = [...node.children].indexOf(document.activeElement);
+      const cells = [...node.children];
+      const focused = cells.findIndex((cell) => cell.contains(document.activeElement));
       if (focused >= 0 && (focused < next || focused >= next + size)) {
-        const buttons = [...node.children].slice(next, next + size);
+        const buttons = cells.slice(next, next + size).map((cell) => cell.querySelector("button:enabled"));
         if (direction4 < 0) buttons.reverse();
-        buttons.find((button6) => !button6.disabled)?.focus({ preventScroll: true });
+        buttons.find(Boolean)?.focus({ preventScroll: true });
       }
     };
     node.addEventListener("wheel", wheel, { passive: false });
     return () => node.removeEventListener("wheel", wheel);
-  }, [last, size]);
-  function enter(kind, button6) {
-    setInteraction((previous) => ({
-      ...previous,
-      [kind]: button6,
-      tip: button6,
-      anchor: previous.pointer || previous.focus ? previous.anchor : kind === "pointer" ? button6.dataset.page : null
-    }));
+  }, [last, size, menuOpen, track]);
+}
+function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger, showMenu, activate }) {
+  const track = (0, import_react66.useRef)(null);
+  const firstHit = (0, import_react66.useRef)(null);
+  const [noticesOpen, setNoticesOpen] = (0, import_react66.useState)(false);
+  const [interaction, setInteraction] = (0, import_react66.useState)({});
+  const { pointer, focus, tip } = interaction;
+  const narrow = slots < 3;
+  const held = menuOpen || noticesOpen;
+  const expanded = Boolean(pointer || focus || held);
+  const compact = narrow ? [selected, ...entries.filter((page) => page.id === "new")] : entries.filter((page) => page.compact);
+  const visible = expanded ? islandPages(entries, selected, slots) : compact;
+  const hinted = !held && visible.find((page) => page.id === tip?.dataset.page);
+  const count4 = Math.min(entries.length, slots);
+  const size = expanded ? count4 : compact.length;
+  useIslandTrack(track, size, expanded, selected.id, focus, visible, held);
+  function enter(event) {
+    if (!event.currentTarget.contains(event.target)) return;
+    const button6 = event.target.closest("button");
+    if (!expanded && button6) {
+      firstHit.current = { button: button6, x: event.clientX, y: event.clientY, time: event.timeStamp };
+    }
+    setInteraction((previous) => ({ ...previous, pointer: true, tip: button6 }));
   }
-  return (0, import_react65.createElement)(
-    "div",
-    {
-      className: "bt-island",
-      "data-expanded": expanded,
-      "data-narrow": narrow,
-      "data-overflow": last > 0,
-      style: {
-        "--bt-island-shift": shift,
-        "--bt-island-step": step + "px",
-        "--bt-island-edge": edge + "px",
-        "--bt-island-count": count4,
-        "--bt-island-scale": (size * step + 2 * edge) / (count4 * step + 2 * edge)
-      },
-      onPointerOver: (event) => {
-        let button6 = event.target.closest("[data-page]");
-        if (!button6 && !expanded) {
-          const bounds = track.current.getBoundingClientRect();
-          const index = Math.floor((event.clientX - bounds.left - edge) / step);
-          button6 = track.current.children[Math.max(0, Math.min(size - 1, index))];
-        }
-        enter("pointer", button6 ?? event.currentTarget);
-      },
-      onPointerLeave: () => setInteraction((previous) => ({ ...previous, pointer: null, tip: previous.focus })),
-      onFocus: (event) => enter("focus", event.target),
-      onBlur: (event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) {
-          setInteraction((previous) => ({ ...previous, focus: null, tip: previous.pointer }));
-        }
-      },
-      onKeyDown: navigateByKey
+  function protectClick(event) {
+    const hit = firstHit.current;
+    firstHit.current = null;
+    if (!hit || !event.detail || !hit.button.isConnected || hit.button.contains(event.target) || event.timeStamp - hit.time > SPRING_SHAPE.duration || Math.hypot(event.clientX - hit.x, event.clientY - hit.y) > 5) return;
+    event.preventDefault();
+    event.stopPropagation();
+    hit.button.focus({ preventScroll: true });
+    hit.button.click();
+  }
+  function openPinMenu(event, page) {
+    event.preventDefault();
+    showMenu(page, event.currentTarget);
+  }
+  return (0, import_react66.createElement)("div", {
+    className: "bt-island",
+    "data-expanded": expanded,
+    "data-narrow": narrow,
+    "data-overflow": visible.length > size,
+    style: {
+      "--bt-island-step": step + "px",
+      "--bt-island-edge": edge + "px",
+      "--bt-island-count": count4,
+      "--bt-island-scale": (size * step + 2 * edge) / (count4 * step + 2 * edge)
     },
-    (0, import_react65.createElement)(
+    onPointerOver: enter,
+    onClickCapture: protectClick,
+    onWheelCapture: () => {
+      firstHit.current = null;
+    },
+    onPointerLeave: () => {
+      firstHit.current = null;
+      setInteraction((previous) => ({ ...previous, pointer: false, tip: previous.focus }));
+    },
+    onFocus: (event) => {
+      if (!event.currentTarget.contains(event.target)) return;
+      const button6 = event.target;
+      setInteraction((previous) => ({ ...previous, focus: button6, tip: button6 }));
+    },
+    onBlur: (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) {
+        setInteraction((previous) => ({ ...previous, focus: null, tip: previous.pointer ? previous.tip : null }));
+      }
+    },
+    onKeyDown: navigateByKey
+  }, (0, import_react66.createElement)("div", {
+    className: "bt-island-track",
+    ref: track,
+    style: { width: size * step },
+    onScroll: () => {
+      firstHit.current = null;
+      setInteraction((previous) => previous.tip === previous.focus ? previous : { ...previous, tip: previous.focus });
+    }
+  }, visible.map((page) => {
+    const actions5 = page.id === "actions";
+    const badge = page.id === "main" && notices?.items.length > 0;
+    return (0, import_react66.createElement)(
       "div",
-      { className: "bt-island-track", ref: track, style: { width: size * step + 2 * edge } },
-      visible.map((page) => (0, import_react65.createElement)("button", {
+      { className: "bt-island-item", key: page.id, "data-entry": page.id },
+      (0, import_react66.createElement)("button", {
         type: "button",
-        key: page.id,
         "data-page": page.id,
         "aria-label": page.name,
         "aria-current": page.selected ? "page" : void 0,
         "aria-description": page.status || void 0,
         "aria-busy": page.busy || void 0,
         "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0,
-        disabled: !page.open || page.busy,
-        onClick: () => activate(page)
-      }, (0, import_react65.createElement)(page.icon), page.status && (0, import_react65.createElement)("span", { className: "bt-island-dot", "aria-hidden": true })))
-    ),
-    hinted && (0, import_react65.createElement)(PageHint, { button: tip, page: hinted })
-  );
+        "aria-haspopup": actions5 ? "menu" : void 0,
+        "aria-expanded": actions5 ? menuOpen && trigger === page.id : void 0,
+        disabled: !page.open && !actions5 || page.busy,
+        onClick: (event) => actions5 ? showMenu(page, event.currentTarget) : activate(page),
+        onContextMenu: page.pin ? (event) => openPinMenu(event, page) : void 0,
+        onKeyDown: (event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (page.pin && (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) openPinMenu(event, page);
+          if (actions5 && event.key === "ArrowDown") {
+            event.preventDefault();
+            showMenu(page, event.currentTarget);
+          }
+        }
+      }, (0, import_react66.createElement)(page.icon), page.status && !badge && (0, import_react66.createElement)("span", { className: "bt-island-dot", "aria-hidden": true })),
+      badge ? (0, import_react66.createElement)(NotificationList, { ...notices, onExpandedChange: setNoticesOpen }) : null
+    );
+  })), hinted && (0, import_react66.createElement)(PageHint, { button: tip, page: hinted, expanded }));
 }
 function PageBar({
   actions: actions5,
@@ -32884,11 +33064,13 @@ function PageBar({
   modalOpen,
   children,
   conversation,
-  views: views2
+  views: views2,
+  notices
 }) {
-  const [pinned, setPinned] = (0, import_react65.useState)(readPins);
-  const [editing, setEditing] = (0, import_react65.useState)(false);
-  const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: 264 });
+  const [pinned, setPinned] = (0, import_react66.useState)(readPins);
+  const [editing, setEditing] = (0, import_react66.useState)(false);
+  const [trigger, setTrigger] = (0, import_react66.useState)(null);
+  const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: trigger === "actions" ? 264 : 200 });
   const active2 = current === "main" ? views2?.entries.find((view) => view.active) : null;
   const currentTitle = title2 ?? conversation?.title;
   const primary = [
@@ -32925,157 +33107,145 @@ function PageBar({
       status: conversationCreating && t("Creating…")
     }
   ].filter((page) => page.id !== "new" || page.open).map((page) => ({ ...page, selected: !active2 && current === page.id }));
-  const pages4 = [
-    { id: "activity", name: t("Activity"), icon: ClockIcon, open: actions5.openActivity },
-    primary.find((page) => page.id === "health")
-  ].filter((page) => typeof page.open === "function").map((page) => ({
-    ...page,
-    selected: current === page.id,
-    pinned: pinned.includes(page.id),
-    pin: (enabled) => {
+  function pinnable(page) {
+    return { ...page, pinned: pinned.includes(page.id), pin: (enabled) => {
       const next = enabled ? [...pinned, page.id] : pinned.filter((id) => id !== page.id);
       setPinned(next);
       try {
         window.localStorage.setItem(pinnedKey, JSON.stringify(next));
       } catch {
       }
-    }
-  }));
-  const extensions = (views2?.entries ?? []).map((view) => ({
+    } };
+  }
+  const extras = (views2?.entries ?? []).map((view) => ({
     id: "view:" + view.id,
     name: view.label,
+    icon: PlugIcon,
     selected: active2 === view,
     pinned: view.pinned,
     open: () => views2.onOpen(view.id),
-    pin: (enabled) => views2.onPinnedChange(view.id, enabled)
+    pin: views2.onPinnedChange && ((enabled) => views2.onPinnedChange(view.id, enabled))
   }));
-  (0, import_react65.useEffect)(() => {
-    if (menu.isOpen && menu.shownPlace) menu.menu.current?.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
-  }, [menu.isOpen, Boolean(menu.shownPlace)]);
+  if (actions5.openActivity) extras.unshift(pinnable({
+    id: "activity",
+    name: t("Activity"),
+    icon: ClockIcon,
+    open: actions5.openActivity,
+    selected: current === "activity"
+  }));
+  const entries = primary.map((page) => page.id === "health" ? pinnable(page) : page);
+  if (conversation) entries.push({ id: "actions", name: t("Conversation actions"), icon: SlidersIcon });
+  entries.push(...extras.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))));
+  const selected = entries.find((page) => page.selected) ?? entries[0];
+  const target = entries.find((page) => page.id === trigger);
+  const previousPage = (0, import_react66.useRef)(selected.id);
+  (0, import_react66.useLayoutEffect)(() => {
+    if (previousPage.current !== selected.id || !target) {
+      if (menu.isOpen) menu.close();
+      setEditing(false);
+      previousPage.current = selected.id;
+    }
+  }, [selected.id, target?.id]);
+  (0, import_react66.useEffect)(() => {
+    if (menu.isOpen && menu.shownPlace) menu.menu.current?.querySelector("[role^=menuitem]")?.focus({ preventScroll: true });
+  }, [menu.isOpen, Boolean(menu.shownPlace), trigger]);
+  function showMenu(page, button6) {
+    if (menu.isOpen && trigger === page.id) return menu.close();
+    menu.button.current = button6;
+    setTrigger(page.id);
+    menu.open();
+  }
   function activate(page) {
     if (menu.isOpen) menu.close();
     page.open();
   }
-  function extraButton(page) {
-    return (0, import_react65.createElement)(
-      "button",
-      {
-        type: "button",
-        key: page.id,
-        "data-page": page.id,
-        "aria-label": page.name,
-        title: page.name,
-        "aria-current": page.selected ? "page" : void 0,
-        className: "bt-page-extra",
-        onClick: () => activate(page)
-      },
-      page.icon && (0, import_react65.createElement)(page.icon),
-      (0, import_react65.createElement)("span", null, page.name)
-    );
-  }
-  const popup = menu.shownPlace ? (0, import_react_dom7.createPortal)((0, import_react65.createElement)(
+  const label2 = target?.pin ? t(target.pinned ? "Unpin {page}" : "Pin {page}", { page: target.name }) : t("Conversation actions");
+  const popup = menu.shownPlace && target ? (0, import_react_dom8.createPortal)((0, import_react66.createElement)("div", {
+    className: "bt-pages-menu",
+    ref: menu.menu,
+    role: "menu",
+    "aria-label": label2,
+    style: menu.shownPlace,
+    inert: !menu.isOpen,
+    "data-leaving": menu.leaving || void 0,
+    onKeyDown: (event) => {
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === "Escape" || event.key === "Tab") {
+        event.preventDefault();
+        event.stopPropagation();
+        menu.close();
+      } else focusMenuItem(event, menu.menu.current);
+    }
+  }, target.pin ? (0, import_react66.createElement)("button", {
+    type: "button",
+    role: "menuitemcheckbox",
+    "aria-label": label2,
+    "aria-checked": target.pinned,
+    onClick: () => {
+      menu.close();
+      target.pin(!target.pinned);
+    }
+  }, (0, import_react66.createElement)(PinIcon), label2) : conversation && (0, import_react66.createElement)(
     "div",
-    {
-      className: "bt-pages-menu",
-      ref: menu.menu,
-      role: "menu",
-      "aria-label": t("More pages"),
-      style: menu.shownPlace,
-      inert: !menu.isOpen,
-      "data-leaving": menu.leaving || void 0,
-      onKeyDown: (event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === "Escape" || event.key === "Tab") {
-          event.preventDefault();
-          event.stopPropagation();
+    { className: "bt-pages-menu-group", role: "group", "aria-label": label2 },
+    (0, import_react66.createElement)(
+      ConversationActions,
+      { item: conversation.item, access: conversation.access, open: menu.isOpen, close: menu.close },
+      conversation.onRename ? (0, import_react66.createElement)("button", {
+        type: "button",
+        role: "menuitem",
+        "data-menu-action": "rename",
+        onClick: () => {
           menu.close();
-        } else focusMenuItem(event, menu.menu.current);
-      }
-    },
-    (0, import_react65.createElement)(
-      "div",
-      { className: "bt-pages-menu-group", role: "group", "aria-label": t("Workspace pages") },
-      pages4.map((page) => menuRow(page, menu.close))
-    ),
-    extensions.length ? (0, import_react65.createElement)(
-      "div",
-      { className: "bt-pages-menu-group", role: "group", "aria-label": t("Views") },
-      extensions.map((page) => menuRow(page, menu.close))
-    ) : null,
-    conversation ? (0, import_react65.createElement)(
-      "div",
-      { className: "bt-pages-menu-group", role: "group", "aria-label": t("Conversation actions") },
-      (0, import_react65.createElement)(
-        ConversationActions,
-        { item: conversation.item, access: conversation.access, open: menu.isOpen, close: menu.close },
-        conversation.onRename ? (0, import_react65.createElement)("button", {
+          setEditing(true);
+        }
+      }, (0, import_react66.createElement)(PencilIcon), t("Rename")) : null,
+      conversation.onFork ? (0, import_react66.createElement)(ConversationForkAction, {
+        item: conversation.item,
+        onFork: conversation.onFork,
+        close: menu.close
+      }) : null,
+      conversation.onOpenOrigin && conversation.item.fork ? (0, import_react66.createElement)(
+        "button",
+        {
           type: "button",
           role: "menuitem",
-          "data-menu-action": "rename",
+          title: t("Open original conversation"),
           onClick: () => {
             menu.close();
-            setEditing(true);
+            conversation.onOpenOrigin(conversation.item.fork);
           }
-        }, (0, import_react65.createElement)(PencilIcon), t("Rename")) : null,
-        conversation.onFork ? (0, import_react65.createElement)(ConversationForkAction, {
-          item: conversation.item,
-          onFork: conversation.onFork,
-          close: menu.close
-        }) : null
-      )
-    ) : null
-  ), document.body) : null;
-  const heading = editing && conversation?.onRename ? (0, import_react65.createElement)(RenameField, {
+        },
+        (0, import_react66.createElement)(ChatsIcon),
+        t("Branched after message {number}", { number: conversation.item.fork.sequence })
+      ) : null
+    )
+  )), document.body) : null;
+  const heading = editing && conversation?.onRename ? (0, import_react66.createElement)(RenameField, {
     item: conversation.item,
     onSave: conversation.onRename,
     onCancel: () => {
       setEditing(false);
       menu.button.current?.focus();
     }
-  }) : currentTitle && (0, import_react65.createElement)("strong", { className: "bt-page-title", title: currentTitle }, currentTitle);
-  const extras = [...pages4, ...extensions].filter((page) => page.id !== "health" && (page.selected || page.pinned));
-  const currentExtra = extras.find((page) => page.selected);
-  const bar = (0, import_react65.useRef)(null);
-  const space = useHeaderSpace(bar, currentTitle, currentExtra?.name, children);
-  const narrow = space.slots < 3;
-  const location = narrow ? currentExtra : primary.find((page) => page.selected && !page.compact);
-  const entries = narrow && currentExtra ? [{ ...currentExtra, icon: currentExtra.icon ?? PlugIcon }, ...primary] : primary;
-  const pins = extras.filter((page) => !page.selected).slice(0, Math.max(0, space.pins - (currentExtra ? 1 : 0)));
-  return (0, import_react65.createElement)(
+  }) : currentTitle && (0, import_react66.createElement)("strong", { className: "bt-page-title", title: currentTitle }, currentTitle);
+  const bar = (0, import_react66.useRef)(null);
+  const location = !selected.compact && selected;
+  const slots = useHeaderSpace(bar, currentTitle, location?.name, children);
+  return (0, import_react66.createElement)(
     "div",
     { className: "bt-workbench-nav", "data-window-drag": "" },
-    (0, import_react65.createElement)(
+    (0, import_react66.createElement)(
       "nav",
       { className: "bt-pages", ref: bar, "aria-label": t("Workspace pages") },
-      (0, import_react65.createElement)(
+      (0, import_react66.createElement)(
         "span",
         { className: "bt-page-heading" },
-        location && !editing && (0, import_react65.createElement)("strong", { className: "bt-page-location", title: location.name }, location.name),
+        location && !editing && (0, import_react66.createElement)("strong", { className: "bt-page-location", title: location.name }, location.name),
         heading
       ),
-      (0, import_react65.createElement)(NavigationIsland, { entries, activate, slots: space.slots }),
-      (0, import_react65.createElement)(
-        "span",
-        { className: "bt-workbench-tools" },
-        children,
-        !narrow && extras.filter((page) => page.selected || pins.includes(page)).map(extraButton)
-      ),
-      pages4.length || extensions.length || conversation ? (0, import_react65.createElement)("button", {
-        type: "button",
-        className: "bt-workbench-more",
-        ref: menu.button,
-        "aria-label": t("More pages"),
-        title: t("More pages"),
-        "aria-haspopup": "menu",
-        "aria-expanded": menu.isOpen,
-        onClick: menu.isOpen ? menu.close : menu.open,
-        onKeyDown: (event) => {
-          if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            menu.open();
-          }
-        }
-      }, (0, import_react65.createElement)(DotsIcon)) : null
+      (0, import_react66.createElement)(NavigationIsland, { entries, selected, activate, slots, notices, showMenu, trigger, menuOpen: menu.isOpen || editing }),
+      (0, import_react66.createElement)("span", { className: "bt-workbench-tools" }, children)
     ),
     popup
   );
@@ -33092,7 +33262,6 @@ var WORKBENCH_CSS = `
 .bt-pages button,.bt-pages-menu button{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;min-height:35px;min-width:34px;max-width:100%;padding:6px 11px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages button>svg,.bt-pages-menu button>svg{width:17px;height:17px;flex:none;transition:translate var(--bt-duration-base) var(--bt-ease-spring)}
 @media(prefers-reduced-motion:no-preference){body:not([data-bt-motion=quiet]) .bt-pages button:hover>svg{translate:0 -1px}}
-.bt-pages button[aria-haspopup=menu]>svg{stroke-width:3;stroke-linecap:round}
 .bt-pages button:hover,.bt-pages-menu button:hover,.bt-pages button[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-pages button[aria-current],.bt-pages-menu :is([aria-checked=true],[aria-current]){background:var(--bt-active);color:var(--bt-accent-text);font-weight:600}
 .bt-pages button:focus-visible,.bt-pages-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
@@ -33102,32 +33271,26 @@ var WORKBENCH_CSS = `
 .bt-page-location{flex:0 0 auto;max-width:100%}
 .bt-page-location+.bt-page-title{font-weight:400;color:var(--bt-ink-2)}
 .bt-page-heading>.bt-conversation-edit{flex:1;min-width:0}
-.bt-island{--bt-island-offset:calc(var(--bt-island-shift) * var(--bt-island-step));position:relative;isolation:isolate;display:flex;align-items:center;translate:var(--bt-island-offset) 0;margin-inline:abs(var(--bt-island-offset));-webkit-app-region:no-drag}
-.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:-2px auto -2px 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 2 * var(--bt-island-edge));translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
-.bt-island-track{display:flex;box-sizing:border-box;padding-inline:var(--bt-island-edge);overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-padding-inline:var(--bt-island-edge);scroll-snap-type:x mandatory}
-.bt-island[data-expanded=true] .bt-island-track{mask-image:linear-gradient(to right,transparent,black var(--bt-island-edge),black calc(100% - var(--bt-island-edge)),transparent)}
-.bt-island-track>button{scroll-snap-align:start}
-.bt-pages .bt-island button{position:relative;box-sizing:border-box;width:var(--bt-island-step);height:36px;padding:0;border-radius:999px;corner-shape:round}
-.bt-island button>svg{width:19px;height:19px;pointer-events:none}
+.bt-island{position:relative;isolation:isolate;display:flex;align-items:center;padding:2px var(--bt-island-edge);-webkit-app-region:no-drag}
+.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:0 auto 0 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 2 * var(--bt-island-edge));translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
+.bt-island[data-expanded=true]::before{mask-image:linear-gradient(to right,transparent,#0006 5%,rgb(0 0 0/.75) 10%,black 20%,black 80%,rgb(0 0 0/.75) 90%,#0006 95%,transparent);mask-clip:no-clip}
+.bt-island-track{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
+.bt-island-item{position:relative;flex:none;width:var(--bt-island-step);height:44px;scroll-snap-align:start}
+.bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:999px;corner-shape:round}
+.bt-island button[data-page]>svg{width:24px;height:24px;pointer-events:none}
 .bt-island button:disabled{cursor:default;color:var(--bt-ink-3)}
 .bt-island button[aria-busy=true]{cursor:progress}
-.bt-island-dot{position:absolute;top:4px;right:6px;width:7px;height:7px;border-radius:999px;corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
+.bt-island-dot{position:absolute;top:4px;right:6px;width:8px;height:8px;border-radius:999px;corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
 .bt-island :is([data-page=collaboration],[data-page=work]) .bt-island-dot{background:var(--bt-warn)}
 .bt-island [data-page=health] .bt-island-dot{background:var(--bt-danger)}
 .bt-island-hint{position:fixed;z-index:1000;translate:-50% 0;pointer-events:none;max-width:240px;padding:5px 10px;border-radius:var(--bt-radius-input);background:var(--bt-ink);color:var(--bt-main);box-shadow:var(--bt-shadow-md);font:500 var(--bt-font-small)/1.5 var(--bt-font);text-align:center;overflow-wrap:anywhere}
 .bt-island-hint span{display:block;font-weight:400}
 @media(prefers-reduced-motion:no-preference){
   body:not([data-bt-motion=quiet]) .bt-island::before{transition:${spring(SPRING_SHAPE, "scale")}}
-  body:not([data-bt-motion=quiet]) .bt-island :is([data-page=collaboration],[data-page=new])>svg{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+  body:not([data-bt-motion=quiet]) .bt-island[data-expanded=true] .bt-island-item{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 }
-@keyframes bt-island-enter{from{opacity:0;scale:.8}to{opacity:1;scale:1}}
+@keyframes bt-island-enter{from{scale:.9}to{scale:1}}
 .bt-workbench-tools{grid-column:3;grid-row:1;justify-content:flex-end;gap:4px}
-.bt-workbench-tools:has(+.bt-workbench-more){margin-right:46px}
-.bt-pages .bt-page-extra{min-width:0;max-width:min(16vw,180px);flex:0 1 auto}
-.bt-page-extra span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-pages .bt-workbench-more{grid-column:3;grid-row:1;justify-self:end;width:38px;padding-inline:0}
-.bt-workbench-tools>.bt-branch-origin,.bt-workbench-tools>.bt-page-extra{min-width:34px;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-workbench-tools>.bt-branch-origin{justify-content:flex-start}
 @container (max-width:360px){
   .bt-pages .bt-workbench-tools:not(:empty){grid-row:2;grid-column:1/-1;justify-content:flex-start;margin-right:0}
   .bt-pages:has(.bt-conversation-edit) .bt-page-heading{grid-column:1/-1;grid-row:2}
@@ -33136,8 +33299,6 @@ var WORKBENCH_CSS = `
 }
 .bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center;animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages-menu-group{display:flex;flex-direction:column;gap:2px;min-width:0}
-.bt-pages-menu-group+.bt-pages-menu-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--bt-line)}
-.bt-pages-menu>[role=group]>[role=none]{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-pages-menu [role=menuitem]{flex:1;min-width:0;justify-content:flex-start;gap:10px;overflow-wrap:anywhere;color:var(--bt-ink)}
 .bt-pages-menu [role=menuitem] span{min-width:0;overflow-wrap:anywhere;text-align:start}
 .bt-pages-menu [role=menuitemcheckbox]{min-width:34px;padding-inline:8px}
@@ -33156,29 +33317,28 @@ var WORKBENCH_CSS = `
 [data-slot="conversation.chat.aside"] [data-session-panel]:has(>[data-session-panel-section]:only-child [data-slot="conversation.session.panel.environment.row"]):not(:has([data-slot="conversation.session.panel.environment.row"]>[data-slot-item]>*)){display:none}
 body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
 @media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
-@container (max-width:420px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}
 @media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:8px}.bt-pages button{padding-inline:8px}}
 `;
 
 // src/client/shell-palette.js
-var import_react66 = require("react");
+var import_react67 = require("react");
 var PALETTE_EXIT_MS = 160;
 function ShellPalette({ actions: actions5, connectLabel, settingsAvailable, onClose, reportError }) {
-  const [query, setQuery] = (0, import_react66.useState)("");
-  const [cursor, setCursor] = (0, import_react66.useState)(0);
-  const [leaving, setLeaving] = (0, import_react66.useState)(false);
-  const dialog = (0, import_react66.useRef)(null);
-  const input = (0, import_react66.useRef)(null);
-  const timer = (0, import_react66.useRef)(null);
-  const listId = (0, import_react66.useId)();
+  const [query, setQuery] = (0, import_react67.useState)("");
+  const [cursor, setCursor] = (0, import_react67.useState)(0);
+  const [leaving, setLeaving] = (0, import_react67.useState)(false);
+  const dialog = (0, import_react67.useRef)(null);
+  const input = (0, import_react67.useRef)(null);
+  const timer = (0, import_react67.useRef)(null);
+  const listId = (0, import_react67.useId)();
   const quiet = document.body.dataset.btMotion === "quiet";
   const wanted = query.trim().toLowerCase();
   const rows3 = [
-    { key: "main", title: roleName("main"), avatar: (0, import_react66.createElement)(ProductBrandMark), run: actions5.openMain },
-    { key: "work", title: t("Work"), icon: (0, import_react66.createElement)(FolderIcon), run: actions5.openWork },
-    { key: "activity", title: t("Activity"), icon: (0, import_react66.createElement)(GaugeIcon), run: actions5.openActivity },
-    connectLabel ? { key: "connection", title: connectLabel, icon: (0, import_react66.createElement)(GlobeIcon), run: actions5.openConnection } : null,
-    settingsAvailable !== false && actions5.openSettings ? { key: "settings", title: t("Settings"), icon: (0, import_react66.createElement)(GearIcon), run: () => actions5.openSettings("overview") } : null
+    { key: "main", title: roleName("main"), avatar: (0, import_react67.createElement)(ProductBrandMark), run: actions5.openMain },
+    { key: "work", title: t("Work"), icon: (0, import_react67.createElement)(FolderIcon), run: actions5.openWork },
+    { key: "activity", title: t("Activity"), icon: (0, import_react67.createElement)(GaugeIcon), run: actions5.openActivity },
+    connectLabel ? { key: "connection", title: connectLabel, icon: (0, import_react67.createElement)(GlobeIcon), run: actions5.openConnection } : null,
+    settingsAvailable !== false && actions5.openSettings ? { key: "settings", title: t("Settings"), icon: (0, import_react67.createElement)(GearIcon), run: () => actions5.openSettings("overview") } : null
   ].filter((row2) => row2?.run && row2.title.toLowerCase().includes(wanted));
   const active2 = Math.min(cursor, Math.max(rows3.length - 1, 0));
   const shown = rows3.map((row2) => row2.key).join("\n");
@@ -33186,7 +33346,7 @@ function ShellPalette({ actions: actions5, connectLabel, settingsAvailable, onCl
 ${shown}`, { axis: "y", ...QUICK_EDGES });
   const listRef = glide.box;
   useFlip(listRef, shown, "[data-flip]");
-  (0, import_react66.useEffect)(() => {
+  (0, import_react67.useEffect)(() => {
     const element = dialog.current;
     const previous = document.activeElement;
     element.showModal();
@@ -33197,7 +33357,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
       if (document.activeElement === document.body && previous?.isConnected) previous.focus();
     };
   }, []);
-  (0, import_react66.useEffect)(() => {
+  (0, import_react67.useEffect)(() => {
     dialog.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" });
   }, [active2, query, shown]);
   const close = (run2) => {
@@ -33212,7 +33372,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
   const choose = (row2) => {
     if (row2) close(row2.run);
   };
-  return (0, import_react66.createElement)(
+  return (0, import_react67.createElement)(
     "dialog",
     {
       ref: dialog,
@@ -33225,15 +33385,15 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
         close();
       }
     },
-    (0, import_react66.createElement)("div", { className: "bt-backdrop", onMouseDown: () => close(), "aria-hidden": true }),
-    (0, import_react66.createElement)(
+    (0, import_react67.createElement)("div", { className: "bt-backdrop", onMouseDown: () => close(), "aria-hidden": true }),
+    (0, import_react67.createElement)(
       "div",
       { className: "bt-palette bt-product-palette" },
-      (0, import_react66.createElement)(
+      (0, import_react67.createElement)(
         "div",
         { className: "bt-palette-head" },
-        (0, import_react66.createElement)("span", { className: "bt-palette-glyph", "aria-hidden": true }, (0, import_react66.createElement)(SearchIcon)),
-        (0, import_react66.createElement)("input", {
+        (0, import_react67.createElement)("span", { className: "bt-palette-glyph", "aria-hidden": true }, (0, import_react67.createElement)(SearchIcon)),
+        (0, import_react67.createElement)("input", {
           ref: input,
           value: query,
           placeholder: t("Search commands"),
@@ -33261,7 +33421,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
             }
           }
         }),
-        (0, import_react66.createElement)("button", {
+        (0, import_react67.createElement)("button", {
           type: "button",
           className: "bt-palette-clear",
           "aria-label": query ? t("Clear search") : t("Close search"),
@@ -33274,22 +33434,22 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
             setCursor(0);
             input.current?.focus();
           }
-        }, (0, import_react66.createElement)(CloseIcon))
+        }, (0, import_react67.createElement)(CloseIcon))
       ),
-      (0, import_react66.createElement)(
+      (0, import_react67.createElement)(
         "div",
         { ref: quiet ? void 0 : listRef, id: listId, className: "bt-palette-list", role: "listbox", "aria-label": t("Results") },
-        (0, import_react66.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }),
-        rows3.length === 0 ? (0, import_react66.createElement)(
+        (0, import_react67.createElement)("span", { ref: glide.thumb, className: "bt-thumb", "aria-hidden": true }),
+        rows3.length === 0 ? (0, import_react67.createElement)(
           "div",
           { className: "bt-palette-empty", role: "status" },
-          (0, import_react66.createElement)("span", { className: "bt-palette-empty-icon", "aria-hidden": true }, (0, import_react66.createElement)(SearchIcon)),
-          (0, import_react66.createElement)("span", { className: "bt-palette-empty-label" }, t("No results"))
-        ) : (0, import_react66.createElement)(
-          import_react66.Fragment,
+          (0, import_react67.createElement)("span", { className: "bt-palette-empty-icon", "aria-hidden": true }, (0, import_react67.createElement)(SearchIcon)),
+          (0, import_react67.createElement)("span", { className: "bt-palette-empty-label" }, t("No results"))
+        ) : (0, import_react67.createElement)(
+          import_react67.Fragment,
           null,
-          (0, import_react66.createElement)("div", { className: "bt-palette-section", role: "presentation", "data-flip": "section:commands" }, t("Commands")),
-          rows3.map((row2, index) => (0, import_react66.createElement)(
+          (0, import_react67.createElement)("div", { className: "bt-palette-section", role: "presentation", "data-flip": "section:commands" }, t("Commands")),
+          rows3.map((row2, index) => (0, import_react67.createElement)(
             "button",
             {
               key: row2.key,
@@ -33306,8 +33466,8 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
               },
               onClick: () => choose(row2)
             },
-            (0, import_react66.createElement)("span", { className: "bt-palette-lead" }, row2.avatar ?? (0, import_react66.createElement)("span", { className: "bt-palette-cmd" }, row2.icon)),
-            (0, import_react66.createElement)("span", { className: "bt-palette-text" }, (0, import_react66.createElement)("span", { className: "bt-palette-title" }, row2.title))
+            (0, import_react67.createElement)("span", { className: "bt-palette-lead" }, row2.avatar ?? (0, import_react67.createElement)("span", { className: "bt-palette-cmd" }, row2.icon)),
+            (0, import_react67.createElement)("span", { className: "bt-palette-text" }, (0, import_react67.createElement)("span", { className: "bt-palette-title" }, row2.title))
           ))
         )
       )
@@ -33316,7 +33476,7 @@ ${shown}`, { axis: "y", ...QUICK_EDGES });
 }
 
 // src/client/return-summary.js
-var import_react67 = require("react");
+var import_react68 = require("react");
 var periods2 = { since: "Since last visit", today: "Today", "24h": "Last 24 hours", all: "All changes" };
 var labels3 = {
   question: "Question raised",
@@ -33367,19 +33527,19 @@ function Change({ item, onOpen, onRead, selected, busy, saving, failed }) {
   const label2 = t(labels3[item.kind]);
   const title2 = item.title || t("Work item");
   const action2 = item.read ? t("Read") : saving ? t("Saving…") : failed ? t("Retry marking as read") : t("Mark as read");
-  return (0, import_react67.createElement)(
+  return (0, import_react68.createElement)(
     "article",
     { className: "bt-return-row", "data-change-id": item.id, "data-read": item.read },
-    (0, import_react67.createElement)(
+    (0, import_react68.createElement)(
       "div",
       { className: "bt-return-fact" },
-      (0, import_react67.createElement)("strong", null, label2),
-      (0, import_react67.createElement)("time", { dateTime: new Date(item.at).toISOString() }, formatTime(item.at))
+      (0, import_react68.createElement)("strong", null, label2),
+      (0, import_react68.createElement)("time", { dateTime: new Date(item.at).toISOString() }, formatTime(item.at))
     ),
-    (0, import_react67.createElement)(
+    (0, import_react68.createElement)(
       "div",
       { className: "bt-return-body" },
-      (0, import_react67.createElement)("h3", null, (0, import_react67.createElement)("button", {
+      (0, import_react68.createElement)("h3", null, (0, import_react68.createElement)("button", {
         type: "button",
         "data-collab-action": `activity:${item.id}`,
         "data-open-work": item.work.workItemId,
@@ -33387,10 +33547,10 @@ function Change({ item, onOpen, onRead, selected, busy, saving, failed }) {
         "aria-current": selected || void 0,
         onClick: (event) => onOpen(item, event.currentTarget)
       }, title2)),
-      item.conversationTitle && item.conversationTitle !== title2 && (0, import_react67.createElement)("span", null, item.conversationTitle),
-      item.detail && item.detail !== title2 && item.detail !== item.conversationTitle && (0, import_react67.createElement)("p", null, item.detail)
+      item.conversationTitle && item.conversationTitle !== title2 && (0, import_react68.createElement)("span", null, item.conversationTitle),
+      item.detail && item.detail !== title2 && item.detail !== item.conversationTitle && (0, import_react68.createElement)("p", null, item.detail)
     ),
-    (0, import_react67.createElement)("button", {
+    (0, import_react68.createElement)("button", {
       type: "button",
       className: "bt-soft",
       "aria-disabled": item.read || busy,
@@ -33398,29 +33558,29 @@ function Change({ item, onOpen, onRead, selected, busy, saving, failed }) {
       onClick: () => {
         if (!item.read && !busy) void onRead(item);
       }
-    }, item.read && (0, import_react67.createElement)(CheckIcon), action2),
-    failed && (0, import_react67.createElement)("span", { role: "alert", className: "bt-return-error" }, t("Could not save your reading position."))
+    }, item.read && (0, import_react68.createElement)(CheckIcon), action2),
+    failed && (0, import_react68.createElement)("span", { role: "alert", className: "bt-return-error" }, t("Could not save your reading position."))
   );
 }
 function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list, loading, refresh, updates, children }) {
   const { instanceId, conversationId, scope: scope2 } = summary2;
   const address5 = { instanceId, conversationId, scope: scope2 };
-  const id = (0, import_react67.useId)();
-  const [changes2, showChanges] = (0, import_react67.useState)(false);
-  const [filter, setFilter] = (0, import_react67.useState)("since");
-  const [page, setPage] = (0, import_react67.useState)(null);
-  const [pending, setPending] = (0, import_react67.useState)(true);
-  const [failure, setFailure] = (0, import_react67.useState)(null);
-  const [selected, select] = (0, import_react67.useState)(null);
-  const [saving, setSaving] = (0, import_react67.useState)(null);
-  const failedReads = (0, import_react67.useRef)(/* @__PURE__ */ new Map());
-  const confirmed2 = (0, import_react67.useRef)(/* @__PURE__ */ new Set());
-  const flight = (0, import_react67.useRef)(null);
-  const serial = (0, import_react67.useRef)(0);
-  const mounted = (0, import_react67.useRef)(false);
-  const activity = (0, import_react67.useRef)(null);
-  const anchor = (0, import_react67.useRef)(null);
-  const period = (0, import_react67.useRef)(null);
+  const id = (0, import_react68.useId)();
+  const [changes2, showChanges] = (0, import_react68.useState)(false);
+  const [filter, setFilter] = (0, import_react68.useState)("since");
+  const [page, setPage] = (0, import_react68.useState)(null);
+  const [pending, setPending] = (0, import_react68.useState)(true);
+  const [failure, setFailure] = (0, import_react68.useState)(null);
+  const [selected, select] = (0, import_react68.useState)(null);
+  const [saving, setSaving] = (0, import_react68.useState)(null);
+  const failedReads = (0, import_react68.useRef)(/* @__PURE__ */ new Map());
+  const confirmed2 = (0, import_react68.useRef)(/* @__PURE__ */ new Set());
+  const flight = (0, import_react68.useRef)(null);
+  const serial = (0, import_react68.useRef)(0);
+  const mounted = (0, import_react68.useRef)(false);
+  const activity = (0, import_react68.useRef)(null);
+  const anchor = (0, import_react68.useRef)(null);
+  const period = (0, import_react68.useRef)(null);
   async function load(next, snapshot, after) {
     const request = ++serial.current;
     const payload = {
@@ -33495,7 +33655,7 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
       }
     }
   }
-  (0, import_react67.useLayoutEffect)(() => {
+  (0, import_react68.useLayoutEffect)(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -33503,10 +33663,10 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
       flight.current = null;
     };
   }, []);
-  (0, import_react67.useLayoutEffect)(() => {
+  (0, import_react68.useLayoutEffect)(() => {
     void load(filter);
   }, [refresh]);
-  (0, import_react67.useLayoutEffect)(() => {
+  (0, import_react68.useLayoutEffect)(() => {
     if (!anchor.current) return;
     const target = [...activity.current.querySelectorAll("[data-change-id]")].find((row2) => row2.dataset.changeId === anchor.current.id);
     anchor.current = null;
@@ -33518,27 +33678,27 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
   const visible = filter === page?.filter ? page : null;
   const unread = page?.items.some((item) => !item.read);
   const status3 = pending ? t("Syncing changes…") : failure ? t("Changes unavailable") : visible?.gap ? t("Some changes are missing. Retry to continue.") : updates || page?.hasNewer || page && summary2.position > page.position ? t("New changes available") : visible?.cursor ? t("More history to check") : null;
-  return (0, import_react67.createElement)(
-    import_react67.Fragment,
+  return (0, import_react68.createElement)(
+    import_react68.Fragment,
     null,
-    (0, import_react67.createElement)(
+    (0, import_react68.createElement)(
       "div",
       { className: "bt-return-head" },
-      (0, import_react67.createElement)("button", {
+      (0, import_react68.createElement)("button", {
         type: "button",
         className: "bt-soft",
         "aria-pressed": !changes2,
         "aria-controls": `${id}-pending`,
         onClick: () => showChanges(false)
       }, t("Open items")),
-      (0, import_react67.createElement)("button", {
+      (0, import_react68.createElement)("button", {
         type: "button",
         className: "bt-soft",
         "aria-pressed": changes2,
         "aria-controls": `${id}-changes`,
         onClick: () => showChanges(true)
-      }, (0, import_react67.createElement)(ClockIcon), t("Changes"), unread && (0, import_react67.createElement)("span", { className: "bt-return-unread" }, t("Unread"))),
-      (0, import_react67.createElement)(MenuSelect, {
+      }, (0, import_react68.createElement)(ClockIcon), t("Changes"), unread && (0, import_react68.createElement)("span", { className: "bt-return-unread" }, t("Unread"))),
+      (0, import_react68.createElement)(MenuSelect, {
         ref: period,
         className: "bt-select",
         label: t("Change period"),
@@ -33548,14 +33708,14 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
         onChange: (value) => void load(value, page.snapshot),
         options: Object.entries(periods2).map(([key2, label2]) => ({ value: key2, label: t(label2) }))
       }),
-      (0, import_react67.createElement)("div", { role: "status" }, page && (0, import_react67.createElement)(
+      (0, import_react68.createElement)("div", { role: "status" }, page && (0, import_react68.createElement)(
         "time",
         { dateTime: new Date(page.syncedAt).toISOString() },
         t("Last synced {time}", { time: formatTime(page.syncedAt) })
-      ), status3 && (0, import_react67.createElement)("span", null, status3))
+      ), status3 && (0, import_react68.createElement)("span", null, status3))
     ),
-    (0, import_react67.createElement)("div", { id: `${id}-pending`, className: "bt-collab-list", ref: list, hidden: changes2, "aria-busy": loading }, children),
-    (0, import_react67.createElement)(
+    (0, import_react68.createElement)("div", { id: `${id}-pending`, className: "bt-collab-list", ref: list, hidden: changes2, "aria-busy": loading }, children),
+    (0, import_react68.createElement)(
       "div",
       {
         id: `${id}-changes`,
@@ -33566,10 +33726,10 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
         "data-change-position": visible?.position,
         "data-change-filter": visible?.filter
       },
-      (0, import_react67.createElement)(
+      (0, import_react68.createElement)(
         "section",
         { className: "bt-return-changes", "aria-label": t("Changes") },
-        visible?.items.map((item) => (0, import_react67.createElement)(Change, {
+        visible?.items.map((item) => (0, import_react68.createElement)(Change, {
           key: item.id,
           item,
           selected: selected === item.id,
@@ -33582,18 +33742,18 @@ function ReturnSummary({ summary: summary2, call: call2, onOpen, onRevoked, list
           saving: saving === item.receipt,
           failed: failedReads.current.has(item.receipt) && saving !== item.receipt
         })),
-        !pending && !failure && visible && !visible.items.length && !visible.cursor ? (0, import_react67.createElement)("p", { className: "bt-empty" }, t("No changes in this period.")) : null,
-        failure ? (0, import_react67.createElement)(
+        !pending && !failure && visible && !visible.items.length && !visible.cursor ? (0, import_react68.createElement)("p", { className: "bt-empty" }, t("No changes in this period.")) : null,
+        failure ? (0, import_react68.createElement)(
           "div",
           { role: "alert", className: "bt-return-error" },
           failure.unsupported ? t("This host does not provide change history.") : t("Could not sync changes. Retry from the last sync."),
-          (0, import_react67.createElement)("button", {
+          (0, import_react68.createElement)("button", {
             className: "bt-soft",
             type: "button",
             "data-return-more": true,
             onClick: () => void load(failure.next, failure.snapshot, failure.after)
           }, t("Retry"))
-        ) : visible?.cursor ? (0, import_react67.createElement)(
+        ) : visible?.cursor ? (0, import_react68.createElement)(
           "button",
           {
             type: "button",
@@ -33826,117 +33986,6 @@ function watchNotices(instanceId, actions5, setList) {
   return { refresh, stop };
 }
 
-// src/client/shell-notification-list.js
-var import_react68 = require("react");
-var import_react_dom8 = require("react-dom");
-function NotificationList({ items, open, dismiss }) {
-  const [expanded, setExpanded] = (0, import_react68.useState)(false);
-  const trigger = (0, import_react68.useRef)(null);
-  const panel = (0, import_react68.useRef)(null);
-  const previousFocus = (0, import_react68.useRef)(null);
-  const id = (0, import_react68.useId)();
-  const label2 = t("Notifications ({count})", { count: items.length });
-  (0, import_react68.useLayoutEffect)(() => {
-    if (expanded) panel.current?.querySelector("[data-notice-key]")?.focus({ preventScroll: true });
-  }, [expanded]);
-  (0, import_react68.useEffect)(() => {
-    if (!expanded) return;
-    const outside = (event) => {
-      if (!trigger.current?.contains(event.target) && !panel.current?.contains(event.target)) setExpanded(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
-  }, [expanded]);
-  function collapse() {
-    setExpanded(false);
-    trigger.current?.focus({ preventScroll: true });
-  }
-  function keyDown(event) {
-    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
-    if (event.key === "Escape" && expanded) {
-      event.preventDefault();
-      event.stopPropagation();
-      collapse();
-    } else if (!expanded && event.key === "ArrowDown") {
-      event.preventDefault();
-      setExpanded(true);
-    } else if (expanded) {
-      const selector = event.target.hasAttribute("data-notice-dismiss") ? "[data-notice-dismiss]" : "[data-notice-key]";
-      focusMenuItem(event, panel.current, selector);
-    }
-  }
-  function remove(key2, index) {
-    const buttons = panel.current.querySelectorAll("[data-notice-dismiss]");
-    const next = buttons[index + 1] ?? buttons[index - 1] ?? previousFocus.current;
-    next?.focus?.();
-    dismiss(key2);
-  }
-  return (0, import_react_dom8.createPortal)((0, import_react68.createElement)(
-    "div",
-    {
-      className: "bt-notifications",
-      onKeyDown: keyDown,
-      onFocus: (event) => {
-        if (event.relatedTarget?.nodeType && !event.currentTarget.contains(event.relatedTarget)) previousFocus.current = event.relatedTarget;
-      }
-    },
-    (0, import_react68.createElement)(
-      "button",
-      {
-        type: "button",
-        ref: trigger,
-        "data-notice-toggle": "",
-        title: label2,
-        "aria-label": label2,
-        "aria-expanded": expanded,
-        "aria-controls": expanded ? id : void 0,
-        onClick: () => setExpanded(!expanded)
-      },
-      (0, import_react68.createElement)(UnreadIcon),
-      (0, import_react68.createElement)("span", { "aria-live": "polite" }, items.length > 99 ? "99+" : items.length)
-    ),
-    expanded ? (0, import_react68.createElement)("ul", { id, ref: panel, "aria-label": label2 }, items.map(({ target, message, number: number6 }, index) => (0, import_react68.createElement)(
-      "li",
-      { key: target.key },
-      (0, import_react68.createElement)(
-        "button",
-        { type: "button", "data-notice-key": target.key, onClick: () => {
-          collapse();
-          void open(target);
-        } },
-        (0, import_react68.createElement)("span", null, number6),
-        t(message)
-      ),
-      (0, import_react68.createElement)("button", {
-        type: "button",
-        "data-notice-dismiss": target.key,
-        title: t("Dismiss"),
-        "aria-label": t("Dismiss notification {number}", { number: number6 }),
-        onClick: () => remove(target.key, index)
-      }, (0, import_react68.createElement)(CloseIcon))
-    ))) : null
-  ), document.body);
-}
-var NOTIFICATION_CSS = `
-body:has(>.bt-notifications) :is(.bt-work-detail>header,.bt-workbench-panel>.bt-workbench-nav,[data-slot="conversation.header"] header:has(.bt-pages)){padding-inline-end:88px}
-.bt-notifications{--bt-notice-top:var(--dsh-frame-chrome-top,0px);position:fixed;top:calc(var(--bt-notice-top) + 7px);right:12px;z-index:30;pointer-events:auto;-webkit-app-region:no-drag;font:var(--bt-font-body)/1.4 var(--bt-font);font-variant-numeric:tabular-nums;color:var(--bt-ink)}
-html[data-windows-titlebar]:not([data-fullscreen]) .bt-notifications{--bt-notice-top:max(var(--dsh-frame-chrome-top,0px),var(--dsh-windows-titlebar-height,0px))}
-.bt-notifications button{display:flex;align-items:center;justify-content:center;gap:6px;min-width:34px;min-height:34px;padding:5px 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:inherit;font:inherit;cursor:pointer;-webkit-app-region:no-drag}
-.bt-notifications button svg{width:17px;height:17px;flex:none}
-.bt-notifications [data-notice-toggle]{color:var(--bt-accent-text);background:var(--bt-active);font-weight:600}
-.bt-notifications button:hover,.bt-notifications button[aria-expanded=true]{background:var(--bt-hover)}
-.bt-notifications button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
-.bt-notifications ul{position:absolute;right:0;top:calc(100% + 6px);box-sizing:border-box;list-style:none;width:328px;max-height:min(420px,calc(100vh - var(--bt-notice-top) - 64px));overflow:auto;overscroll-behavior:contain;margin:0;padding:6px;border-radius:var(--bt-radius-card);border:1px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-glass-shadow)}
-.bt-notifications li{display:flex;align-items:center;gap:4px}
-.bt-notifications li+li{margin-top:2px}
-.bt-notifications [data-notice-key]{flex:1;min-width:0;justify-content:flex-start;text-align:start;overflow-wrap:anywhere}
-.bt-notifications [data-notice-key] span,.bt-notifications [data-notice-dismiss]{color:var(--bt-ink-2)}
-`;
-
 // src/client/shell-notifications.js
 var import_react69 = require("react");
 var TOAST_MS = 5200;
@@ -33950,11 +33999,10 @@ function shellNoticeKind({ before, after, viewing, focused, enabled }) {
 function ShellNotificationWatcher(props) {
   return (0, import_react69.createElement)(props.readNotices ? DecisionNotifications : MainNotifications, props);
 }
-function DecisionNotifications({ useShell, ...actions5 }) {
-  const { notificationScope: instanceId, notificationIdentity: identity2, notificationPosition, modalOpen } = useShell();
+function DecisionNotifications({ useShell, noticeSource, ...actions5 }) {
+  const { notificationScope: instanceId, notificationIdentity: identity2, notificationPosition } = useShell();
   const callbacks = (0, import_react69.useRef)(actions5);
   const feed = (0, import_react69.useRef)(null);
-  const [list, setList] = (0, import_react69.useState)(null);
   (0, import_react69.useLayoutEffect)(() => {
     callbacks.current = actions5;
   });
@@ -33966,12 +34014,16 @@ function DecisionNotifications({ useShell, ...actions5 }) {
     feed.current?.stop(true);
     feed.current = null;
     if (typeof identity2 !== "string" || !identity2.trim() || typeof instanceId !== "string" || !instanceId.trim()) return;
-    feed.current = watchNotices(instanceId, callbacks, setList);
-  }, [identity2, instanceId]);
+    feed.current = watchNotices(instanceId, callbacks, (list) => {
+      if (!list?.items.length) return noticeSource.set(null);
+      const { items, open, dismiss } = list;
+      noticeSource.set({ instanceId, identity: identity2, notices: { items, open, dismiss } });
+    });
+  }, [identity2, instanceId, noticeSource]);
   (0, import_react69.useEffect)(() => {
     feed.current?.refresh();
-  }, [identity2, instanceId, notificationPosition]);
-  return !modalOpen && list?.items.length ? (0, import_react69.createElement)(NotificationList, list) : null;
+  }, [identity2, instanceId, noticeSource, notificationPosition]);
+  return null;
 }
 function MainNotifications({ useShell, onOpenMain, showNotice }) {
   const { notificationScope, unread, pending, activity } = useShell();
@@ -34699,6 +34751,7 @@ function leaveSidebarDrawer(layout, trigger) {
 function installProductShell(ctx, { useShell, actions: actions5, Overlay, overlayChildren, WorkDirectory, RoleCards: RoleCards2, ConversationNav: ConversationNav2, collect, settingsInSidebar = true, nativeHeader = false }) {
   const palette = createSource(false);
   const toast = createSource(null);
+  const noticeSource = createSource(null);
   let restoreDrawer;
   const openPalette = (event) => {
     restoreDrawer = leaveSidebarDrawer(ctx.layout, event?.currentTarget ?? document.activeElement);
@@ -34751,9 +34804,12 @@ function installProductShell(ctx, { useShell, actions: actions5, Overlay, overla
   };
   const Header = (props) => {
     const state = useNavigation();
+    const inbox = (0, import_react73.useSyncExternalStore)(noticeSource.subscribe, noticeSource.getSnapshot, noticeSource.getSnapshot);
+    const notices = inbox && !state.modalOpen && inbox.identity === state.notificationIdentity && inbox.instanceId === state.notificationScope ? inbox.notices : null;
     const current = state.collaboration ? "collaboration" : state.runtimeHealth ? "health" : state.work ? "work" : state.observing || state.activity ? "activity" : "main";
     return (0, import_react73.createElement)(WorkbenchNav, {
       current,
+      notices,
       healthLabel: state.healthLabel,
       modalOpen: state.modalOpen,
       actions: { ...actions5, createConversation: state.createConversation },
@@ -34792,6 +34848,7 @@ function installProductShell(ctx, { useShell, actions: actions5, Overlay, overla
       null,
       (0, import_react73.createElement)(ShellNotificationWatcher, {
         useShell,
+        noticeSource,
         onOpenMain: actions5.openMain,
         showNotice,
         readNotices: actions5.readNotices,
@@ -55051,7 +55108,6 @@ function applyProduct(ctx) {
       (0, import_react127.createElement)(
         Header,
         { title: title2 },
-        (0, import_react127.createElement)(BranchOrigin, { state, onSelect: openForkOrigin }),
         state.connection?.connected ? (0, import_react127.createElement)(
           "span",
           { className: "bt-main-remote", title: state.connection.address },
@@ -56443,7 +56499,6 @@ function applyProduct(ctx) {
     return (0, import_react127.createElement)(
       Header,
       null,
-      (0, import_react127.createElement)(BranchOrigin, { state, onSelect: openForkOrigin }),
       waiting ? (0, import_react127.createElement)(
         "span",
         { role: "status", className: "bt-main-status", "data-native-main-question": "" },
@@ -57252,7 +57307,8 @@ function applyProduct(ctx) {
         access,
         title: conversationTitle(item),
         onRename: writable ? renameConversation : null,
-        onFork: writable ? forkConversation : null
+        onFork: writable ? forkConversation : null,
+        onOpenOrigin: item.fork ? openForkOrigin : null
       } : null;
       const views2 = conversation && !usesProductHistory(state) && native && native.sessionId === state.binding.mainSessionId ? {
         entries: native.entries,

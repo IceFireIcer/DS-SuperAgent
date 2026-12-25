@@ -4,9 +4,10 @@ import { focusMenuItem, useAnchoredMenu } from './anchored-menu.js'
 import { ConversationActions } from './conversation-actions.js'
 import { ConversationForkAction } from './conversation-fork.js'
 import { RenameField } from './conversation-nav.js'
-import { ChatsIcon, ClockIcon, DotsIcon, FolderIcon, GaugeIcon, PeopleIcon, PencilIcon, PinIcon, PlugIcon, PlusIcon } from './icons.js'
+import { ChatsIcon, ClockIcon, FolderIcon, GaugeIcon, PeopleIcon, PencilIcon, PinIcon, PlugIcon, PlusIcon, SlidersIcon } from './icons.js'
 import { t } from './i18n.js'
-import { spring, SPRING_SHAPE, SPRING_TAP } from './motion.js'
+import { NotificationList } from './shell-notification-list.js'
+import { reducedMotion, spring, SPRING_SHAPE, SPRING_TAP } from './motion.js'
 
 const pinnedKey = 'ds-superagent-pinned-pages'
 
@@ -17,11 +18,11 @@ function readPins() {
   } catch { return [] }
 }
 
-const step = 40
-const edge = 8
+const step = 48
+const edge = 10
 
 function useHeaderSpace(bar, title, location, children) {
-  const [space, setSpace] = useState({ slots: 7, pins: Infinity })
+  const [slots, setSlots] = useState(5)
   useLayoutEffect(() => {
     const node = bar.current
     const frame = node.parentElement
@@ -39,13 +40,10 @@ function useHeaderSpace(bar, title, location, children) {
       const width = node.clientWidth
       if (!width) return
       const label = Math.min(168, [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0))
-      const context = [...tools.children].filter(item => !item.classList.contains('bt-page-extra'))
-      const utilities = context.reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 46)
-      // Leave a drag strip on each side. Pins use leftover room and cannot squeeze the island.
+      const utilities = [...tools.children].reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 0)
       const side = Math.max(72, label, utilities) + 12
-      const slots = Math.max(2, Math.min(7, Math.floor((width - 2 * (side + edge)) / step)))
-      const pins = Math.max(0, Math.floor(((width - Math.min(5, slots) * step) / 2 - edge - 12 - utilities) / 100))
-      setSpace(previous => previous.slots === slots && previous.pins === pins ? previous : { slots, pins })
+      const capacity = Math.floor((width - 2 * (side + edge)) / step)
+      setSlots(capacity >= 5 ? 5 : capacity >= 3 ? 3 : 2)
     }
     measure()
     const observer = window.ResizeObserver && new window.ResizeObserver(measure)
@@ -59,11 +57,11 @@ function useHeaderSpace(bar, title, location, children) {
       overlay?.removeEventListener('geometrychange', measure)
     }
   }, [bar, title, location, children])
-  return space
+  return slots
 }
 
 function navigateByKey(event) {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+  if (!event.currentTarget.contains(event.target) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
   const activate = event.key === 'Enter' || event.key === ' '
   if (event.nativeEvent.isComposing || event.keyCode === 229) {
     if (activate) event.preventDefault()
@@ -82,22 +80,13 @@ function navigateByKey(event) {
   buttons[(next + buttons.length) % buttons.length].focus({ preventScroll: true })
 }
 
-function menuRow({ id, name, icon, open, selected, pinned, pin }, close) {
-  const label = t(pinned ? 'Unpin {page}' : 'Pin {page}', { page: name })
-  return h('div', { key: id, role: 'none' },
-    h('button', { type: 'button', role: 'menuitem', 'data-menu-action': id, 'aria-current': selected ? 'page' : undefined,
-      onClick: () => { close(); open() } }, icon && h(icon), h('span', null, name)),
-    h('button', { type: 'button', role: 'menuitemcheckbox', 'aria-checked': pinned,
-      'aria-label': label, title: label, onClick: () => pin(!pinned) }, h(PinIcon)))
-}
-
 export function WorkbenchNav(props) {
-  const { conversation, current } = props
+  const { conversation } = props
   // Remounting also aborts any in-flight export when authority or the session changes.
-  return h(PageBar, { ...props, key: JSON.stringify([conversation?.key, current]) })
+  return h(PageBar, { ...props, key: JSON.stringify(conversation?.key) })
 }
 
-function PageHint({ button, page }) {
+function PageHint({ button, page, expanded }) {
   const hint = useRef(null)
   useLayoutEffect(() => {
     const place = () => {
@@ -112,58 +101,57 @@ function PageHint({ button, page }) {
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [button])
+  }, [button, expanded])
   return createPortal(h('div', { ref: hint, className: 'bt-island-hint', role: 'tooltip' },
     page.name, page.status && h('span', null, page.status)), document.body)
 }
 
-function islandWindow(entries, compact, slots, anchor) {
-  const hit = compact.findIndex(page => page.id === anchor)
-  let count = Math.min(entries.length, slots)
-  if (hit < 0) return { count, first: 0, shift: 0 }
-  // Scroll off-screen entries first, then offset the viewport by any remaining half/full slot.
-  // Dropping one edge slot is safer than sliding a different action under the pointer.
-  while (count > compact.length) {
-    const origin = entries.indexOf(compact[hit]) - hit - (count - compact.length) / 2
-    const first = Math.max(0, Math.min(entries.length - count, Math.round(origin)))
-    const shift = first - origin
-    if (count + 2 * Math.abs(shift) <= slots) return { count, first, shift }
-    count--
-  }
-  return { count, first: entries.indexOf(compact[hit]) - hit, shift: 0 }
+function islandPages(entries, selected, slots) {
+  const byId = new Map(entries.map(page => [page.id, page]))
+  const leading = ['collaboration', 'main', 'work', 'health'].filter(id => id !== selected.id)
+  const order = selected.compact
+    ? [leading[0], leading[1], selected.id, leading[2], 'new']
+    : ['main', 'work', selected.id, 'health', 'new']
+  // With three seats keep the selected page between its two neighbours.
+  if (slots === 3) order.push(order.shift())
+  if (slots === 2) order.unshift(selected.id, 'new')
+  order.push('actions')
+  const first = [...new Set(order)].map(id => byId.get(id)).filter(Boolean)
+  const rest = entries.filter(page => !first.includes(page))
+  return [...first, ...rest]
 }
 
-function NavigationIsland({ entries, activate, slots }) {
-  const track = useRef(null)
-  const [interaction, setInteraction] = useState({})
-  const { pointer, focus, anchor, tip } = interaction
-  const narrow = slots < 3
-  const selected = entries.find(page => page.selected) ?? entries[0]
-  const compact = entries.filter(page => narrow ? page === selected || page.id === 'new' : page.compact)
-  const expanded = Boolean(pointer || focus)
-  const visible = expanded ? entries : compact
-  const hinted = visible.find(page => page.id === tip?.dataset.page)
-  const { count, first, shift } = islandWindow(entries, compact, slots, expanded ? anchor : null)
-  const size = expanded ? count : compact.length
+function useIslandTrack(track, size, expanded, selected, focus, visible, menuOpen) {
+  const previous = useRef(null)
   const last = visible.length - size
-
   useLayoutEffect(() => {
-    track.current.scrollLeft = first * step
-  }, [expanded, first, count, last])
-  useLayoutEffect(() => {
-    if (!focus) return
     const node = track.current
-    const index = [...node.children].indexOf(focus)
-    if (index < 0 || focus.disabled) {
-      node.querySelector('button:enabled')?.focus({ preventScroll: true })
-      return
+    const before = previous.current
+    const reset = !before || before.selected !== selected || before.expanded !== expanded
+    if (reset) node.scrollLeft = 0
+    const cells = [...node.children]
+    if (focus && !menuOpen) {
+      const index = cells.indexOf(focus.closest('.bt-island-item'))
+      if (index < 0 || focus.disabled) node.querySelector('button:enabled')?.focus({ preventScroll: true })
+      else {
+        const start = Math.round(node.scrollLeft / step)
+        node.scrollLeft = Math.max(index - size + 1, Math.min(start, index)) * step
+      }
     }
-    const start = Math.round(node.scrollLeft / step)
-    node.scrollLeft = Math.max(index - size + 1, Math.min(start, index)) * step
-  }, [focus, size, last, first, focus?.disabled])
+    const ids = visible.map(page => page.id)
+    if (before && reset && !reducedMotion()) {
+      for (const [index, cell] of cells.entries()) {
+        const oldIndex = before.ids.indexOf(ids[index])
+        if (oldIndex < 0 || oldIndex >= before.size || index >= size) continue
+        const offset = (oldIndex - index + (size - before.size) / 2) * step
+        if (offset) cell.animate?.([{ transform: 'translateX(' + offset + 'px)' }, { transform: 'none' }], SPRING_SHAPE)
+      }
+    }
+    previous.current = { ids, size, selected, expanded }
+  })
 
   useLayoutEffect(() => {
-    if (!last) return
+    if (!last || menuOpen) return
     const node = track.current
     let distance = 0
     let previousTime = 0
@@ -181,56 +169,114 @@ function NavigationIsland({ entries, activate, slots }) {
       const start = Math.round(node.scrollLeft / step)
       const next = (start + direction + last + 1) % (last + 1)
       node.scrollLeft = next * step
-      const focused = [...node.children].indexOf(document.activeElement)
+      const cells = [...node.children]
+      const focused = cells.findIndex(cell => cell.contains(document.activeElement))
       if (focused >= 0 && (focused < next || focused >= next + size)) {
-        const buttons = [...node.children].slice(next, next + size)
+        const buttons = cells.slice(next, next + size).map(cell => cell.querySelector('button:enabled'))
         if (direction < 0) buttons.reverse()
-        buttons.find(button => !button.disabled)?.focus({ preventScroll: true })
+        buttons.find(Boolean)?.focus({ preventScroll: true })
       }
     }
     node.addEventListener('wheel', wheel, { passive: false })
     return () => node.removeEventListener('wheel', wheel)
-  }, [last, size])
+  }, [last, size, menuOpen, track])
+}
 
-  function enter(kind, button) {
-    setInteraction(previous => ({ ...previous, [kind]: button, tip: button,
-      anchor: previous.pointer || previous.focus ? previous.anchor : kind === 'pointer' ? button.dataset.page : null }))
+function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger, showMenu, activate }) {
+  const track = useRef(null)
+  const firstHit = useRef(null)
+  const [noticesOpen, setNoticesOpen] = useState(false)
+  const [interaction, setInteraction] = useState({})
+  const { pointer, focus, tip } = interaction
+  const narrow = slots < 3
+  const held = menuOpen || noticesOpen
+  const expanded = Boolean(pointer || focus || held)
+  const compact = narrow ? [selected, ...entries.filter(page => page.id === 'new')] : entries.filter(page => page.compact)
+  const visible = expanded ? islandPages(entries, selected, slots) : compact
+  const hinted = !held && visible.find(page => page.id === tip?.dataset.page)
+  const count = Math.min(entries.length, slots)
+  const size = expanded ? count : compact.length
+  useIslandTrack(track, size, expanded, selected.id, focus, visible, held)
+
+  function enter(event) {
+    if (!event.currentTarget.contains(event.target)) return
+    const button = event.target.closest('button')
+    if (!expanded && button) {
+      firstHit.current = { button, x: event.clientX, y: event.clientY, time: event.timeStamp }
+    }
+    setInteraction(previous => ({ ...previous, pointer: true, tip: button }))
   }
-  return h('div', { className: 'bt-island', 'data-expanded': expanded, 'data-narrow': narrow, 'data-overflow': last > 0,
-    style: { '--bt-island-shift': shift, '--bt-island-step': step + 'px', '--bt-island-edge': edge + 'px',
-      '--bt-island-count': count, '--bt-island-scale': (size * step + 2 * edge) / (count * step + 2 * edge) },
-    onPointerOver: event => {
-      let button = event.target.closest('[data-page]')
-      if (!button && !expanded) {
-        const bounds = track.current.getBoundingClientRect()
-        const index = Math.floor((event.clientX - bounds.left - edge) / step)
-        button = track.current.children[Math.max(0, Math.min(size - 1, index))]
-      }
-      enter('pointer', button ?? event.currentTarget)
+  function protectClick(event) {
+    // The compact button can move under a stationary pointer as the selected page centres.
+    const hit = firstHit.current
+    firstHit.current = null
+    if (!hit || !event.detail || !hit.button.isConnected || hit.button.contains(event.target)
+      || event.timeStamp - hit.time > SPRING_SHAPE.duration || Math.hypot(event.clientX - hit.x, event.clientY - hit.y) > 5) return
+    event.preventDefault()
+    event.stopPropagation()
+    hit.button.focus({ preventScroll: true })
+    hit.button.click()
+  }
+  function openPinMenu(event, page) {
+    event.preventDefault()
+    showMenu(page, event.currentTarget)
+  }
+  return h('div', { className: 'bt-island', 'data-expanded': expanded, 'data-narrow': narrow, 'data-overflow': visible.length > size,
+    style: { '--bt-island-step': step + 'px', '--bt-island-edge': edge + 'px', '--bt-island-count': count,
+      '--bt-island-scale': (size * step + 2 * edge) / (count * step + 2 * edge) },
+    onPointerOver: enter, onClickCapture: protectClick,
+    onWheelCapture: () => { firstHit.current = null },
+    onPointerLeave: () => {
+      firstHit.current = null
+      setInteraction(previous => ({ ...previous, pointer: false, tip: previous.focus }))
     },
-    onPointerLeave: () => setInteraction(previous => ({ ...previous, pointer: null, tip: previous.focus })),
-    onFocus: event => enter('focus', event.target),
+    onFocus: event => {
+      if (!event.currentTarget.contains(event.target)) return
+      const button = event.target
+      setInteraction(previous => ({ ...previous, focus: button, tip: button }))
+    },
     onBlur: event => {
       if (!event.currentTarget.contains(event.relatedTarget)) {
-        setInteraction(previous => ({ ...previous, focus: null, tip: previous.pointer }))
+        setInteraction(previous => ({ ...previous, focus: null, tip: previous.pointer ? previous.tip : null }))
       }
     },
     onKeyDown: navigateByKey,
-  }, h('div', { className: 'bt-island-track', ref: track, style: { width: size * step + 2 * edge } },
-    visible.map(page => h('button', { type: 'button', key: page.id, 'data-page': page.id,
-      'aria-label': page.name, 'aria-current': page.selected ? 'page' : undefined,
-      'aria-description': page.status || undefined, 'aria-busy': page.busy || undefined,
-      'aria-keyshortcuts': page.id === 'main' ? 'Control+l Meta+l' : undefined,
-      disabled: !page.open || page.busy, onClick: () => activate(page),
-    }, h(page.icon), page.status && h('span', { className: 'bt-island-dot', 'aria-hidden': true })))),
-  hinted && h(PageHint, { button: tip, page: hinted }))
+  }, h('div', { className: 'bt-island-track', ref: track, style: { width: size * step },
+    onScroll: () => {
+      firstHit.current = null
+      setInteraction(previous => previous.tip === previous.focus ? previous : { ...previous, tip: previous.focus })
+    },
+  }, visible.map(page => {
+    const actions = page.id === 'actions'
+    const badge = page.id === 'main' && notices?.items.length > 0
+    return h('div', { className: 'bt-island-item', key: page.id, 'data-entry': page.id },
+      h('button', { type: 'button', 'data-page': page.id,
+        'aria-label': page.name, 'aria-current': page.selected ? 'page' : undefined,
+        'aria-description': page.status || undefined, 'aria-busy': page.busy || undefined,
+        'aria-keyshortcuts': page.id === 'main' ? 'Control+l Meta+l' : undefined,
+        'aria-haspopup': actions ? 'menu' : undefined, 'aria-expanded': actions ? menuOpen && trigger === page.id : undefined,
+        disabled: (!page.open && !actions) || page.busy,
+        onClick: event => actions ? showMenu(page, event.currentTarget) : activate(page),
+        onContextMenu: page.pin ? event => openPinMenu(event, page) : undefined,
+        onKeyDown: event => {
+          if (event.nativeEvent.isComposing) return
+          if (page.pin && (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) openPinMenu(event, page)
+          if (actions && event.key === 'ArrowDown') {
+            event.preventDefault()
+            showMenu(page, event.currentTarget)
+          }
+        },
+      }, h(page.icon), page.status && !badge && h('span', { className: 'bt-island-dot', 'aria-hidden': true })),
+      badge ? h(NotificationList, { ...notices, onExpandedChange: setNoticesOpen }) : null)
+  })), hinted && h(PageHint, { button: tip, page: hinted, expanded }))
 }
 
 function PageBar({ actions, current, title, unread, pending, workPending, healthLabel, conversationCreating,
-  modalOpen, children, conversation, views }) {
+  modalOpen, children, conversation, views, notices }) {
   const [pinned, setPinned] = useState(readPins)
   const [editing, setEditing] = useState(false)
-  const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: 264 })
+  const [trigger, setTrigger] = useState(null)
+  const menu = useAnchoredMenu({ dismiss: modalOpen, minWidth: trigger === 'actions' ? 264 : 200 })
   const active = current === 'main' ? views?.entries.find(view => view.active) : null
   const currentTitle = title ?? conversation?.title
   const primary = [
@@ -244,35 +290,48 @@ function PageBar({ actions, current, title, unread, pending, workPending, health
     { id: 'new', name: t('New conversation'), icon: PlusIcon, open: actions.createConversation,
       busy: conversationCreating, status: conversationCreating && t('Creating…') },
   ].filter(page => page.id !== 'new' || page.open).map(page => ({ ...page, selected: !active && current === page.id }))
-  const pages = [
-    { id: 'activity', name: t('Activity'), icon: ClockIcon, open: actions.openActivity },
-    primary.find(page => page.id === 'health'),
-  ].filter(page => typeof page.open === 'function').map(page => ({ ...page,
-    selected: current === page.id, pinned: pinned.includes(page.id), pin: enabled => {
+  function pinnable(page) {
+    return { ...page, pinned: pinned.includes(page.id), pin: enabled => {
       const next = enabled ? [...pinned, page.id] : pinned.filter(id => id !== page.id)
       setPinned(next)
       try { window.localStorage.setItem(pinnedKey, JSON.stringify(next)) } catch { /* Storage can be disabled. */ }
-    },
-  }))
-  const extensions = (views?.entries ?? []).map(view => ({ id: 'view:' + view.id, name: view.label,
+    } }
+  }
+  const extras = (views?.entries ?? []).map(view => ({ id: 'view:' + view.id, name: view.label, icon: PlugIcon,
     selected: active === view, pinned: view.pinned, open: () => views.onOpen(view.id),
-    pin: enabled => views.onPinnedChange(view.id, enabled) }))
+    pin: views.onPinnedChange && (enabled => views.onPinnedChange(view.id, enabled)) }))
+  if (actions.openActivity) extras.unshift(pinnable({ id: 'activity', name: t('Activity'), icon: ClockIcon,
+    open: actions.openActivity, selected: current === 'activity' }))
+  const entries = primary.map(page => page.id === 'health' ? pinnable(page) : page)
+  if (conversation) entries.push({ id: 'actions', name: t('Conversation actions'), icon: SlidersIcon })
+  entries.push(...extras.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))))
+  const selected = entries.find(page => page.selected) ?? entries[0]
+  const target = entries.find(page => page.id === trigger)
+  const previousPage = useRef(selected.id)
+  useLayoutEffect(() => {
+    if (previousPage.current !== selected.id || !target) {
+      if (menu.isOpen) menu.close()
+      setEditing(false)
+      previousPage.current = selected.id
+    }
+  }, [selected.id, target?.id])
   useEffect(() => {
-    if (menu.isOpen && menu.shownPlace) menu.menu.current?.querySelector('[role=menuitem]')?.focus({ preventScroll: true })
-  }, [menu.isOpen, Boolean(menu.shownPlace)])
+    if (menu.isOpen && menu.shownPlace) menu.menu.current?.querySelector('[role^=menuitem]')?.focus({ preventScroll: true })
+  }, [menu.isOpen, Boolean(menu.shownPlace), trigger])
 
+  function showMenu(page, button) {
+    if (menu.isOpen && trigger === page.id) return menu.close()
+    menu.button.current = button
+    setTrigger(page.id)
+    menu.open()
+  }
   function activate(page) {
     if (menu.isOpen) menu.close()
     page.open()
   }
-  function extraButton(page) {
-    return h('button', { type: 'button', key: page.id, 'data-page': page.id,
-      'aria-label': page.name, title: page.name, 'aria-current': page.selected ? 'page' : undefined,
-      className: 'bt-page-extra', onClick: () => activate(page) },
-    page.icon && h(page.icon), h('span', null, page.name))
-  }
-  const popup = menu.shownPlace ? createPortal(h('div', {
-    className: 'bt-pages-menu', ref: menu.menu, role: 'menu', 'aria-label': t('More pages'),
+  const label = target?.pin ? t(target.pinned ? 'Unpin {page}' : 'Pin {page}', { page: target.name }) : t('Conversation actions')
+  const popup = menu.shownPlace && target ? createPortal(h('div', {
+    className: 'bt-pages-menu', ref: menu.menu, role: 'menu', 'aria-label': label,
     style: menu.shownPlace, inert: !menu.isOpen, 'data-leaving': menu.leaving || undefined,
     onKeyDown: event => {
       if (event.nativeEvent.isComposing) return
@@ -282,42 +341,30 @@ function PageBar({ actions, current, title, unread, pending, workPending, health
         menu.close()
       } else focusMenuItem(event, menu.menu.current)
     },
-  },
-  h('div', { className: 'bt-pages-menu-group', role: 'group', 'aria-label': t('Workspace pages') },
-    pages.map(page => menuRow(page, menu.close))),
-  extensions.length ? h('div', { className: 'bt-pages-menu-group', role: 'group', 'aria-label': t('Views') },
-    extensions.map(page => menuRow(page, menu.close))) : null,
-  conversation ? h('div', { className: 'bt-pages-menu-group', role: 'group', 'aria-label': t('Conversation actions') },
-    h(ConversationActions, { item: conversation.item, access: conversation.access, open: menu.isOpen, close: menu.close },
-      conversation.onRename ? h('button', { type: 'button', role: 'menuitem', 'data-menu-action': 'rename',
-        onClick: () => { menu.close(); setEditing(true) } }, h(PencilIcon), t('Rename')) : null,
-      conversation.onFork ? h(ConversationForkAction, { item: conversation.item,
-        onFork: conversation.onFork, close: menu.close }) : null)) : null), document.body) : null
+  }, target.pin ? h('button', { type: 'button', role: 'menuitemcheckbox', 'aria-label': label, 'aria-checked': target.pinned,
+    onClick: () => { menu.close(); target.pin(!target.pinned) } }, h(PinIcon), label)
+    : conversation && h('div', { className: 'bt-pages-menu-group', role: 'group', 'aria-label': label },
+      h(ConversationActions, { item: conversation.item, access: conversation.access, open: menu.isOpen, close: menu.close },
+        conversation.onRename ? h('button', { type: 'button', role: 'menuitem', 'data-menu-action': 'rename',
+          onClick: () => { menu.close(); setEditing(true) } }, h(PencilIcon), t('Rename')) : null,
+        conversation.onFork ? h(ConversationForkAction, { item: conversation.item,
+          onFork: conversation.onFork, close: menu.close }) : null,
+        conversation.onOpenOrigin && conversation.item.fork ? h('button', { type: 'button', role: 'menuitem',
+          title: t('Open original conversation'), onClick: () => { menu.close(); conversation.onOpenOrigin(conversation.item.fork) } },
+        h(ChatsIcon), t('Branched after message {number}', { number: conversation.item.fork.sequence })) : null))), document.body) : null
   const heading = editing && conversation?.onRename
     ? h(RenameField, { item: conversation.item, onSave: conversation.onRename,
       onCancel: () => { setEditing(false); menu.button.current?.focus() } })
     : currentTitle && h('strong', { className: 'bt-page-title', title: currentTitle }, currentTitle)
-  const extras = [...pages, ...extensions].filter(page => page.id !== 'health' && (page.selected || page.pinned))
-  const currentExtra = extras.find(page => page.selected)
   const bar = useRef(null)
-  const space = useHeaderSpace(bar, currentTitle, currentExtra?.name, children)
-  const narrow = space.slots < 3
-  const location = narrow ? currentExtra : primary.find(page => page.selected && !page.compact)
-  const entries = narrow && currentExtra ? [{ ...currentExtra, icon: currentExtra.icon ?? PlugIcon }, ...primary] : primary
-  const pins = extras.filter(page => !page.selected).slice(0, Math.max(0, space.pins - (currentExtra ? 1 : 0)))
+  const location = !selected.compact && selected
+  const slots = useHeaderSpace(bar, currentTitle, location?.name, children)
   return h('div', { className: 'bt-workbench-nav', 'data-window-drag': '' },
     h('nav', { className: 'bt-pages', ref: bar, 'aria-label': t('Workspace pages') },
       h('span', { className: 'bt-page-heading' },
         location && !editing && h('strong', { className: 'bt-page-location', title: location.name }, location.name), heading),
-      h(NavigationIsland, { entries, activate, slots: space.slots }),
-      h('span', { className: 'bt-workbench-tools' }, children,
-        !narrow && extras.filter(page => page.selected || pins.includes(page)).map(extraButton)),
-      pages.length || extensions.length || conversation ? h('button', { type: 'button', className: 'bt-workbench-more', ref: menu.button,
-        'aria-label': t('More pages'), title: t('More pages'), 'aria-haspopup': 'menu', 'aria-expanded': menu.isOpen,
-        onClick: menu.isOpen ? menu.close : menu.open,
-        onKeyDown: event => {
-          if (event.key === 'ArrowDown' && !event.nativeEvent.isComposing) { event.preventDefault(); menu.open() }
-        } }, h(DotsIcon)) : null),
+      h(NavigationIsland, { entries, selected, activate, slots, notices, showMenu, trigger, menuOpen: menu.isOpen || editing }),
+      h('span', { className: 'bt-workbench-tools' }, children)),
     popup)
 }
 
@@ -333,7 +380,6 @@ export const WORKBENCH_CSS = `
 .bt-pages button,.bt-pages-menu button{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;min-height:35px;min-width:34px;max-width:100%;padding:6px 11px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages button>svg,.bt-pages-menu button>svg{width:17px;height:17px;flex:none;transition:translate var(--bt-duration-base) var(--bt-ease-spring)}
 @media(prefers-reduced-motion:no-preference){body:not([data-bt-motion=quiet]) .bt-pages button:hover>svg{translate:0 -1px}}
-.bt-pages button[aria-haspopup=menu]>svg{stroke-width:3;stroke-linecap:round}
 .bt-pages button:hover,.bt-pages-menu button:hover,.bt-pages button[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-pages button[aria-current],.bt-pages-menu :is([aria-checked=true],[aria-current]){background:var(--bt-active);color:var(--bt-accent-text);font-weight:600}
 .bt-pages button:focus-visible,.bt-pages-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
@@ -343,32 +389,26 @@ export const WORKBENCH_CSS = `
 .bt-page-location{flex:0 0 auto;max-width:100%}
 .bt-page-location+.bt-page-title{font-weight:400;color:var(--bt-ink-2)}
 .bt-page-heading>.bt-conversation-edit{flex:1;min-width:0}
-.bt-island{--bt-island-offset:calc(var(--bt-island-shift) * var(--bt-island-step));position:relative;isolation:isolate;display:flex;align-items:center;translate:var(--bt-island-offset) 0;margin-inline:abs(var(--bt-island-offset));-webkit-app-region:no-drag}
-.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:-2px auto -2px 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 2 * var(--bt-island-edge));translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
-.bt-island-track{display:flex;box-sizing:border-box;padding-inline:var(--bt-island-edge);overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-padding-inline:var(--bt-island-edge);scroll-snap-type:x mandatory}
-.bt-island[data-expanded=true] .bt-island-track{mask-image:linear-gradient(to right,transparent,black var(--bt-island-edge),black calc(100% - var(--bt-island-edge)),transparent)}
-.bt-island-track>button{scroll-snap-align:start}
-.bt-pages .bt-island button{position:relative;box-sizing:border-box;width:var(--bt-island-step);height:36px;padding:0;border-radius:999px;corner-shape:round}
-.bt-island button>svg{width:19px;height:19px;pointer-events:none}
+.bt-island{position:relative;isolation:isolate;display:flex;align-items:center;padding:2px var(--bt-island-edge);-webkit-app-region:no-drag}
+.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:0 auto 0 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 2 * var(--bt-island-edge));translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
+.bt-island[data-expanded=true]::before{mask-image:linear-gradient(to right,transparent,#0006 5%,rgb(0 0 0/.75) 10%,black 20%,black 80%,rgb(0 0 0/.75) 90%,#0006 95%,transparent);mask-clip:no-clip}
+.bt-island-track{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
+.bt-island-item{position:relative;flex:none;width:var(--bt-island-step);height:44px;scroll-snap-align:start}
+.bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:999px;corner-shape:round}
+.bt-island button[data-page]>svg{width:24px;height:24px;pointer-events:none}
 .bt-island button:disabled{cursor:default;color:var(--bt-ink-3)}
 .bt-island button[aria-busy=true]{cursor:progress}
-.bt-island-dot{position:absolute;top:4px;right:6px;width:7px;height:7px;border-radius:999px;corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
+.bt-island-dot{position:absolute;top:4px;right:6px;width:8px;height:8px;border-radius:999px;corner-shape:round;background:var(--bt-accent);box-shadow:0 0 0 1.5px var(--bt-surface-raised);pointer-events:none}
 .bt-island :is([data-page=collaboration],[data-page=work]) .bt-island-dot{background:var(--bt-warn)}
 .bt-island [data-page=health] .bt-island-dot{background:var(--bt-danger)}
 .bt-island-hint{position:fixed;z-index:1000;translate:-50% 0;pointer-events:none;max-width:240px;padding:5px 10px;border-radius:var(--bt-radius-input);background:var(--bt-ink);color:var(--bt-main);box-shadow:var(--bt-shadow-md);font:500 var(--bt-font-small)/1.5 var(--bt-font);text-align:center;overflow-wrap:anywhere}
 .bt-island-hint span{display:block;font-weight:400}
 @media(prefers-reduced-motion:no-preference){
   body:not([data-bt-motion=quiet]) .bt-island::before{transition:${spring(SPRING_SHAPE, 'scale')}}
-  body:not([data-bt-motion=quiet]) .bt-island :is([data-page=collaboration],[data-page=new])>svg{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+  body:not([data-bt-motion=quiet]) .bt-island[data-expanded=true] .bt-island-item{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 }
-@keyframes bt-island-enter{from{opacity:0;scale:.8}to{opacity:1;scale:1}}
+@keyframes bt-island-enter{from{scale:.9}to{scale:1}}
 .bt-workbench-tools{grid-column:3;grid-row:1;justify-content:flex-end;gap:4px}
-.bt-workbench-tools:has(+.bt-workbench-more){margin-right:46px}
-.bt-pages .bt-page-extra{min-width:0;max-width:min(16vw,180px);flex:0 1 auto}
-.bt-page-extra span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-pages .bt-workbench-more{grid-column:3;grid-row:1;justify-self:end;width:38px;padding-inline:0}
-.bt-workbench-tools>.bt-branch-origin,.bt-workbench-tools>.bt-page-extra{min-width:34px;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-workbench-tools>.bt-branch-origin{justify-content:flex-start}
 @container (max-width:360px){
   .bt-pages .bt-workbench-tools:not(:empty){grid-row:2;grid-column:1/-1;justify-content:flex-start;margin-right:0}
   .bt-pages:has(.bt-conversation-edit) .bt-page-heading{grid-column:1/-1;grid-row:2}
@@ -377,8 +417,6 @@ export const WORKBENCH_CSS = `
 }
 .bt-pages-menu{position:fixed;z-index:1000;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border:1px solid var(--bt-line);border-radius:var(--bt-radius-card);background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-lg);font:var(--bt-font-body)/1.4 var(--bt-font);transform-origin:top center;animation:bt-menu-enter var(--bt-duration-base) var(--bt-ease-spring)}
 .bt-pages-menu-group{display:flex;flex-direction:column;gap:2px;min-width:0}
-.bt-pages-menu-group+.bt-pages-menu-group{margin-top:4px;padding-top:4px;border-top:1px solid var(--bt-line)}
-.bt-pages-menu>[role=group]>[role=none]{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-pages-menu [role=menuitem]{flex:1;min-width:0;justify-content:flex-start;gap:10px;overflow-wrap:anywhere;color:var(--bt-ink)}
 .bt-pages-menu [role=menuitem] span{min-width:0;overflow-wrap:anywhere;text-align:start}
 .bt-pages-menu [role=menuitemcheckbox]{min-width:34px;padding-inline:8px}
@@ -397,6 +435,5 @@ export const WORKBENCH_CSS = `
 [data-slot="conversation.chat.aside"] [data-session-panel]:has(>[data-session-panel-section]:only-child [data-slot="conversation.session.panel.environment.row"]):not(:has([data-slot="conversation.session.panel.environment.row"]>[data-slot-item]>*)){display:none}
 body[data-bt-motion=quiet] :is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}
 @media(prefers-reduced-motion:reduce){:is(.bt-pages button,.bt-pages-menu,.bt-soft){transition:none}}
-@container (max-width:420px){.bt-pages .bt-page-extra:not([aria-current]){display:none}}
 @media(max-width:1151px){.bt-workbench-nav{gap:8px}.bt-pages{gap:8px}.bt-pages button{padding-inline:8px}}
 `

@@ -9,7 +9,7 @@ import { DelegationCards, DELEGATION_CSS } from './delegation-card.js'
 import { nativeWorkReply, linkedMessages, mergeWorkHistory } from './delegation-state.js'
 import { conversationOrganizer } from './conversation-organization.js'
 import { ConversationSearch, createConversationSearch } from './conversation-search.js'
-import { BranchOrigin, canFork, CONVERSATION_FORK_CSS, createConversationFork, MessageForkMenu, nativeForkMessage } from './conversation-fork.js'
+import { canFork, CONVERSATION_FORK_CSS, createConversationFork, MessageForkMenu, nativeForkMessage } from './conversation-fork.js'
 import { acceptMainLocation, MainLocationDirectory, useMainLocation, MAIN_LOCATION_CSS } from './main-location.js'
 import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
 import { MAIN_INPUT_CSS, MainComposer } from './composer.js'
@@ -1547,7 +1547,6 @@ export function applyProduct(ctx) {
     const title = conversationTitle(state.conversations.find(item => item.conversationId === state.conversationId))
     return h('section', { className: 'bt-main-conversation bt-workbench-panel', 'aria-label': roleName('main') },
       h(Header, { title },
-        h(BranchOrigin, { state, onSelect: openForkOrigin }),
         state.connection?.connected ? h('span', { className: 'bt-main-remote', title: state.connection.address },
           t('Remote Host') + ' · ' + state.connection.client.label) : null,
         state.health?.queuedInputs ? h('span', { className: 'bt-main-health-detail', role: 'status' },
@@ -2446,7 +2445,6 @@ export function applyProduct(ctx) {
     const status = useSyncExternalStore(nativeStatus?.subscribe ?? noopSubscribe, nativeStatus?.getSnapshot ?? noEvents)
     const waiting = status?.get(state.binding?.mainSessionId)?.pendingInteraction
     return h(Header, null,
-      h(BranchOrigin, { state, onSelect: openForkOrigin }),
       waiting ? h('span', { role: 'status', className: 'bt-main-status', 'data-native-main-question': '' },
         t('Respond to the current session prompt to continue. Queued messages will follow in order.')) : null)
   }
@@ -3120,7 +3118,8 @@ export function applyProduct(ctx) {
       const writable = canFork(state)
       const conversation = access && item && state.binding.conversationId === item.conversationId && state.binding.mainId === item.mainId
         ? { key: [access.instanceId, access.scope, item.mainId, state.binding.mainSessionId, state.connectionGeneration, writable],
-          item, access, title: conversationTitle(item), onRename: writable ? renameConversation : null, onFork: writable ? forkConversation : null }
+          item, access, title: conversationTitle(item), onRename: writable ? renameConversation : null,
+          onFork: writable ? forkConversation : null, onOpenOrigin: item.fork ? openForkOrigin : null }
         : null
       const views = conversation && !usesProductHistory(state) && native && native.sessionId === state.binding.mainSessionId ? {
         entries: native.entries,

@@ -380,7 +380,7 @@ test('model and channel cards open the matching settings page and return to the 
 })
 
 test('the saved health pin opens Dashboard, refreshes the current instance and returns from settings', async context => {
-  const { click, document, requests, findButton, responses } = await healthWorkbench(context)
+  const { act, click, document, key, requests, findButton, responses } = await healthWorkbench(context)
   const dashboard = document.querySelector('.bt-runtime-health')
   const usage = () => requests.filter(request => request.endpoint === 'usage-breakdown').map(request => request.payload)
   assert.equal(dashboard.querySelector('h1').textContent, 'Dashboard')
@@ -396,11 +396,14 @@ test('the saved health pin opens Dashboard, refreshes the current instance and r
   await click(findButton('Back to dashboard'))
   assert.ok(document.querySelector('.bt-runtime-health'))
   assertReadsOnly(requests)
-  const entry = document.querySelector('[data-page=health]')
+  await act(async () => document.querySelector('.bt-island [data-page=health]').focus())
+  const entry = document.querySelector('.bt-island [data-page=health]')
   assert.match(entry.getAttribute('aria-label'), /Dashboard/u)
   assert.equal(entry.getAttribute('aria-current'), 'page')
-  await click(findButton('More pages'))
-  assert.equal(document.querySelector('[data-menu-action=health]').textContent, 'Dashboard')
+  await key(entry, 'ContextMenu')
+  const pin = document.querySelector('.bt-pages-menu:not([inert]) [role=menuitemcheckbox]')
+  assert.equal(pin.getAttribute('aria-checked'), 'true')
+  assert.match(pin.getAttribute('aria-label') || pin.textContent, /Dashboard/u)
 })
 
 test('a remote read-only dashboard never requests local or unsupported usage', async context => {

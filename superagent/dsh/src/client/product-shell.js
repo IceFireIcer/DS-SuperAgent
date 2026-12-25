@@ -112,6 +112,8 @@ export function leaveSidebarDrawer(layout, trigger) {
 export function installProductShell(ctx, { useShell, actions, Overlay, overlayChildren, WorkDirectory, RoleCards, ConversationNav, collect, settingsInSidebar = true, nativeHeader = false }) {
   const palette = createSource(false)
   const toast = createSource(null)
+  // Headers come and go with the active page. The overlay owns the single inbox for this shell.
+  const noticeSource = createSource(null)
   let restoreDrawer
   const openPalette = event => {
     restoreDrawer = leaveSidebarDrawer(ctx.layout, event?.currentTarget ?? document.activeElement)
@@ -144,9 +146,12 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
   }
   const Header = props => {
     const state = useNavigation()
+    const inbox = useSyncExternalStore(noticeSource.subscribe, noticeSource.getSnapshot, noticeSource.getSnapshot)
+    const notices = inbox && !state.modalOpen && inbox.identity === state.notificationIdentity
+      && inbox.instanceId === state.notificationScope ? inbox.notices : null
     const current = state.collaboration ? 'collaboration' : state.runtimeHealth ? 'health' : state.work ? 'work'
       : state.observing || state.activity ? 'activity' : 'main'
-    return h(WorkbenchNav, { current, healthLabel: state.healthLabel, modalOpen: state.modalOpen,
+    return h(WorkbenchNav, { current, notices, healthLabel: state.healthLabel, modalOpen: state.modalOpen,
       actions: { ...actions, createConversation: state.createConversation }, conversationCreating: state.conversationCreating,
       unread: Boolean(state.unread || state.conversationUnread), workPending: state.workPending,
       pending: Boolean(state.pending || state.pendingDecision || pendingQuestions(state.roleNavigation).size),
@@ -176,7 +181,7 @@ export function installProductShell(ctx, { useShell, actions, Overlay, overlayCh
       return () => document.removeEventListener('keydown', onKeyDown)
     }, [modalOpen, searchOpen])
     return h(Fragment, null,
-      h(ShellNotificationWatcher, { useShell, onOpenMain: actions.openMain, showNotice,
+      h(ShellNotificationWatcher, { useShell, noticeSource, onOpenMain: actions.openMain, showNotice,
         readNotices: actions.readNotices, onOpenNotice: actions.openNotice }),
       Overlay ? createPortal(h(Overlay, { renderSlot }), document.body) : null,
       searchOpen && !modalOpen ? createPortal(h(ShellPalette, { actions, connectLabel, settingsAvailable,

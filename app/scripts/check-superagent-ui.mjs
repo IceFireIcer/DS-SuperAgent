@@ -566,6 +566,18 @@ export async function checkProductUi(ctx) {
     await page.goto(url).catch(() => { throw new Error('Could not load the isolated DSH profile in Chromium.') })
     const main = page.locator('.bt-native-main-input')
     const transcript = page.locator('[data-chat-flow]').first()
+    const navigation = page.locator('.bt-pages')
+    const island = navigation.locator('.bt-island')
+    const entry = id => island.locator('[data-page="' + id + '"]')
+    const focusEntry = async id => {
+      await entry('main').focus()
+      await entry(id).focus()
+      await entry(id).and(page.locator(':focus')).waitFor()
+    }
+    const go = async id => {
+      await focusEntry(id)
+      await entry(id).click()
+    }
     if (evidenceDirectory) {
       await page.locator('.bt-workbench-nav').waitFor()
       await page.locator('.bt-pages [data-page="main"]').click()
@@ -579,47 +591,63 @@ export async function checkProductUi(ctx) {
       page.setDefaultTimeout(9000)
       await transcript.waitFor()
       const input = main.locator('.bt-main-composer textarea')
-      const navigation = page.locator('.bt-pages')
-      const island = navigation.locator('.bt-island')
-      const expand = async () => {
-        await island.hover()
-        await island.locator('[data-page=collaboration]').waitFor()
-      }
-      const go = async id => {
-        await expand()
-        await island.locator('[data-page="' + id + '"]').click()
-      }
-      const more = navigation.locator('.bt-workbench-more')
       const menu = page.locator('.bt-pages-menu:not([inert])')
-      const positions = async () => {
+      const firstPages = {
+        main: ['collaboration', 'work', 'main', 'health', 'new'],
+        collaboration: ['main', 'work', 'collaboration', 'health', 'new'],
+        work: ['collaboration', 'main', 'work', 'health', 'new'],
+      }
+      const positions = async (current = 'main') => {
         await page.evaluate(() => document.fonts.ready)
         const header = page.locator('[data-slot="conversation.header"] header:has(.bt-pages),.bt-workbench-panel>.bt-workbench-nav').first()
-        assert.equal(await header.locator('button[aria-haspopup=menu]:visible').count(), 1)
+        await header.waitFor()
+        assert.equal(await header.locator('button:is([aria-haspopup=menu],[data-page]):not(.bt-island *):visible').count(), 0)
         await page.mouse.move(0, 0)
-        await more.focus()
+        await island.evaluate(node => {
+          if (node.contains(document.activeElement)) document.activeElement.blur()
+        })
         await navigation.locator('.bt-island[data-expanded=false]').waitFor()
         const entries = island.locator('[data-page]')
         const collapsed = await entries.evaluateAll(elements => elements.map(el => el.dataset.page))
         assert.deepEqual(collapsed, ['main', 'work', 'health'])
-        await expand()
+        const compact = await island.boundingBox()
+        assert.equal(compact.width, 164)
+        assert.equal(compact.height, 48)
+        await island.hover()
+        await entry('activity').waitFor({ state: 'attached' })
+        await entry(current).and(page.locator('[aria-current=page]')).waitFor()
+        await island.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true })
+          .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+          .map(animation => animation.finished)))
+        const expanded = await island.boundingBox()
+        assert.equal(expanded.x + expanded.width / 2, compact.x + compact.width / 2)
         const buttons = await entries.evaluateAll(elements => elements.map(el => {
           const { x, y, width, height } = el.getBoundingClientRect()
-          return [el.dataset.page, x, y, width, height]
+          return { id: el.dataset.page, x, y, width, height }
         }))
-        assert.deepEqual(buttons.map(row => row[0]), ['main', 'collaboration', 'work', 'health', 'new'])
-        assert.ok(buttons.every(([, x, y, w, h]) => x > 0 && y >= 0 && w >= 34 && h >= 34))
-        return buttons
+        const ids = buttons.map(button => button.id)
+        assert.equal(new Set(ids).size, ids.length)
+        assert.ok(ids.includes('actions') && ids.includes('activity'))
+        const visible = buttons.filter(button => button.x >= expanded.x && button.x + button.width <= expanded.x + expanded.width)
+        const expected = expanded.width === 164 ? firstPages[current].slice(1, 4) : firstPages[current]
+        assert.deepEqual(ids.slice(0, expected.length), expected)
+        assert.deepEqual(visible.map(button => button.id), expected)
+        assert.equal(expanded.width, expected.length * 48 + 20)
+        assert.ok(visible.every(({ x, y, width, height }) => x > 0 && y >= 0 && width === 48 && height === 44))
+        return visible.map(({ x, y, width, height }) => [x, y, width, height])
       }
       const measure = async width => {
         await page.setViewportSize({ width, height: 900 })
         await transcript.waitFor()
         const reference = await positions()
-        if (width === 1440) await captureEvidence('ux01-main-1440.png')
+        if (width === 1440) {
+          assert.equal(reference.length, 5, 'the wide island shows all five primary entries')
+          await captureEvidence('ux01-main-1440.png')
+        }
         for (const id of ['collaboration', 'work']) {
           await go(id)
           await page.locator('[data-workbench-ready="' + id + '"]').waitFor()
-          assert.deepEqual(await positions(), reference)
-          await island.locator('[data-page="' + id + '"][aria-current=page]').waitFor()
+          assert.deepEqual(await positions(id), reference)
           if (width === 1440) await captureEvidence('ux01-' + id + '-1440.png')
         }
         await go('main')
@@ -627,19 +655,35 @@ export async function checkProductUi(ctx) {
         assert.deepEqual(await positions(), reference)
       }
       for (const width of [1000, 1120, 1440]) await measure(width)
-      console.log('One overflow menu and stable navigation island at 1000, 1120 and 1440 CSS pixels.')
-      await more.press('ArrowDown')
-      const pin = menu.locator('[data-menu-action="view:trajectory"] + button')
+      console.log('Centered island navigation at 1000, 1120 and 1440 CSS pixels.')
+      const trajectory = entry('view:trajectory')
+      const openTrajectory = async () => {
+        await go('view:trajectory')
+        await page.locator('[data-slot="conversation.header"] .bt-island [data-page=main]').focus()
+        await trajectory.and(page.locator('[aria-current=page]')).waitFor()
+      }
+      const pin = menu.getByRole('menuitemcheckbox')
+      await focusEntry('view:trajectory')
+      await trajectory.press('Shift+F10')
+      assert.equal(await pin.getAttribute('aria-checked'), 'true')
       await pin.click()
-      await pin.and(page.locator('[aria-checked=false]')).waitFor()
+      await menu.waitFor({ state: 'hidden' })
+      await focusEntry('view:trajectory')
+      await trajectory.click({ button: 'right' })
+      assert.equal(await pin.getAttribute('aria-checked'), 'false')
       await pin.click()
-      await pin.and(page.locator('[aria-checked=true]')).waitFor()
+      await menu.waitFor({ state: 'hidden' })
+      await focusEntry('view:trajectory')
+      await trajectory.press('Shift+F10')
+      assert.equal(await pin.getAttribute('aria-checked'), 'true')
       await captureEvidence('ux01-menu-1440.png')
-      await menu.locator('[data-menu-action="view:trajectory"]').click()
-      await navigation.locator('[data-page="view:trajectory"][aria-current=page]').waitFor()
+      await page.keyboard.press('Escape')
+      await trajectory.and(page.locator(':focus')).waitFor()
+      await openTrajectory()
       await go('main')
       await input.waitFor()
-      await more.click()
+      await focusEntry('actions')
+      await entry('actions').press('ArrowDown')
       await menu.locator('[data-menu-action=rename]').click()
       const rename = navigation.locator('.bt-conversation-edit input')
       const name = 'Workspace navigation and terminal continuity in a conversation with a long title'
@@ -647,17 +691,20 @@ export async function checkProductUi(ctx) {
       await rename.press('Enter')
       await navigation.getByTitle(name).waitFor()
       await page.setViewportSize({ width: 1000, height: 900 })
-      assert.ok(await more.evaluate(button => button.getBoundingClientRect().right <= innerWidth))
+      await focusEntry('actions')
+      assert.ok(await entry('actions').evaluate(button => {
+        const track = button.closest('.bt-island-track').getBoundingClientRect()
+        const bounds = button.getBoundingClientRect()
+        return bounds.left >= track.left && bounds.right <= track.right && track.right <= innerWidth
+      }))
       await page.setViewportSize({ width: 1440, height: 900 })
       await go('work')
-      await more.click()
+      await go('actions')
       const [download] = await Promise.all([page.waitForEvent('download'), menu.getByRole('menuitem', { name: /JSON/u }).click()])
       assert.match(download.suggestedFilename(), /\.json$/u)
       await page.keyboard.press('Escape')
-      assert.ok(await more.evaluate(button => button === document.activeElement))
-      await more.click()
-      await menu.locator('[data-menu-action="view:trajectory"]').click()
-      await navigation.locator('[data-page="view:trajectory"][aria-current=page]').waitFor()
+      await entry('actions').and(page.locator(':focus')).waitFor()
+      await openTrajectory()
       await go('main')
       await transcript.waitFor()
       const outline = page.locator('[data-slot="conversation.session.header.utilities"] button').first()
@@ -701,8 +748,7 @@ export async function checkProductUi(ctx) {
         ['completed', 'completed', 'stopped'])
       await verifyTerminals?.()
       await checkMainWhale(page, (name, target) => target.screenshot({ path: join(evidenceDirectory, name + '.png') }))
-      await more.click()
-      await menu.locator('[data-menu-action=health]').click()
+      await go('health')
       await page.locator('.bt-health-card').nth(4).waitFor()
       await page.locator('.bt-health-header button:enabled').waitFor()
       await captureEvidence('ux05-health-1440.png')
@@ -882,8 +928,8 @@ export async function checkProductUi(ctx) {
     await workTab.waitFor()
     if (await workTab.getAttribute('aria-current') !== 'page') await workTab.click()
     await board.getByRole('heading', { name: /profile-beta\.txt/u }).waitFor()
-    await page.locator('.bt-pages [aria-haspopup=menu]').click()
-    await page.locator('.bt-pages-menu').getByRole('menuitem', { name: /^(Activity|活动记录)$/u }).click()
+    await focusEntry('activity')
+    await island.getByRole('button', { name: /^(Activity|活动记录|活動記錄)$/u }).click()
     await page.locator('.bt-observation').waitFor()
     await page.locator('.bt-pages [data-page=main]').click()
     await transcript.waitFor()

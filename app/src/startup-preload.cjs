@@ -20,7 +20,7 @@ function startAnimation() {
   const media = matchMedia('(prefers-reduced-motion: reduce)')
   const intro = Promise.withResolvers()
   const exit = Promise.withResolvers()
-  const handoffDuration = 450
+  const handoffDuration = 600
   let timer
   let skipTimer
   let finishAt
@@ -48,7 +48,11 @@ function startAnimation() {
       return exit.promise
     }
     clearTimeout(skipTimer)
+    skip.hidden = true
     const from = whale.getBoundingClientRect()
+    // Keep the departure point fixed if a resize interrupts the flight.
+    body.style.setProperty('--brand-left', `${from.left}px`)
+    body.style.setProperty('--brand-top', `${from.top}px`)
     state.handoff = 'fade'
     if (anchor && from.width && from.height) {
       // The two renderers may have different CSS zoom factors on the same display.
@@ -82,7 +86,9 @@ function startAnimation() {
   media.addEventListener('change', () => { if (media.matches) stop('reduced') })
   window.addEventListener('resize', () => {
     if (state.phase !== 'handoff' || state.handoff !== 'anchor') return
-    whale.style.transform = getComputedStyle(whale).transform
+    const visual = getComputedStyle(whale)
+    whale.style.transform = visual.transform
+    whale.style.opacity = visual.opacity
     whale.style.setProperty('--fade-time', `${Math.max(0, finishAt - performance.now())}ms`)
     state.handoff = 'fade'
   })
@@ -90,9 +96,18 @@ function startAnimation() {
     if (event.isTrusted && !skip.hidden) stop('skipped')
   })
   skipTimer = setTimeout(() => { skip.hidden = false }, 3001)
-  const sequence = [['enter', 650], ['settle', 350], ['brand', 600], ['wait', 300]]
+  const sequence = [
+    ['enter', 800],
+    ['enlarge', 500],
+    ['fly-to-brand', 800],
+    ['reveal-name', 650],
+    ['show-status', 450],
+  ]
   function advance() {
-    if (!sequence.length) return intro.resolve(true)
+    if (!sequence.length) {
+      state.phase = 'wait'
+      return intro.resolve(true)
+    }
     const [name, duration] = sequence.shift()
     phase(name, duration, advance)
   }

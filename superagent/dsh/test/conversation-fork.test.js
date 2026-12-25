@@ -31,6 +31,16 @@ const mount = (t, fork, options = {}) => {
   })
 }
 
+async function branchOrigin(ui) {
+  const { act, click, document, findButton } = ui
+  await act(async () => document.querySelector('.bt-island [data-page=main]').focus())
+  await click(document.querySelector('.bt-island [data-page=actions]'))
+  const menu = document.querySelector('.bt-pages-menu:not([inert])')
+  const origin = findButton('Branched after message 2', menu)
+  assert.ok(origin)
+  return origin
+}
+
 test('message menu targets the exact reply and keeps a navigable origin on both sides', async t => {
   const commands = []
   const ui = await mount(t, command => { commands.push(command); return created })
@@ -46,7 +56,7 @@ test('message menu targets the exact reply and keeps a navigable origin on both 
   assert.deepEqual(commands, [{ commandId: commands[0].commandId, scope, instanceId: 'fixture',
     conversationId: 'main', mainId: 'one', messageId: 'reply:a' }])
   assert.equal(selection(ui), 'Draft')
-  await ui.click(ui.findButton('Branched after message 2'))
+  await ui.click(await branchOrigin(ui))
   assert.equal(selection(ui), 'Same name')
   await ui.click(actions(ui)[0])
   await ui.click(ui.findButton('Open branch “Draft”'))
@@ -97,8 +107,9 @@ test('a branch opens its origin even when that conversation is outside the curre
       : { scope, items: [branch], cursor: 'next-page' },
   })
   assert.equal(selection(ui), 'Draft')
+  const origin = await branchOrigin(ui)
   await ui.act(async () => {
-    ui.findButton('Branched after message 2').click()
+    origin.click()
     for (let attempt = 0; attempt < 20 && selection(ui) !== 'Same name'; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 10))
     }

@@ -84,14 +84,6 @@ export function ConversationForkAction({ item, message, onFork, close }) {
         : t('No complete turn is available yet.')) : null)
 }
 
-export function BranchOrigin({ state, onSelect }) {
-  const fork = state.conversations.find(row => row.conversationId === state.conversationId)?.fork
-  if (!fork) return null
-  const label = t('Branched after message {number}', { number: fork.sequence })
-  return h('button', { type: 'button', className: 'bt-branch-origin',
-    onClick: () => onSelect(fork), title: t('Open original conversation') }, h(ChatsIcon), label)
-}
-
 function ForkMenu({ trigger, id, label, item, message, branches, onSelect, onFork, onClose }) {
   const { button, menu, open, close, shownPlace, leaving, isOpen } = useAnchoredMenu({ minWidth: 268,
     align: message.role === 'main' ? 'start' : 'end' })
@@ -153,8 +145,5 @@ export const CONVERSATION_FORK_CSS = `
 .bt-fork-mark svg{width:16px;height:16px}
 .bt-fork-note{padding:4px 8px;color:var(--bt-ink-2);font-size:var(--bt-font-small);line-height:18px;overflow-wrap:anywhere}
 .bt-fork-action[aria-busy=true]{cursor:progress}
-.bt-branch-origin{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;min-height:32px;padding:4px 8px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-size:var(--bt-font-small);line-height:18px}
-.bt-branch-origin svg{height:16px;width:16px;flex:none}
-button.bt-branch-origin:hover{background:var(--bt-hover);cursor:pointer;color:var(--bt-ink)}
-:is(.bt-branch-origin,.bt-fork-trigger):focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+.bt-fork-trigger:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 `
