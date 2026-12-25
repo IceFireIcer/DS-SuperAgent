@@ -21,15 +21,18 @@
     --bt-accent-ink: #101c34;
   }
 }
-html, body { height: 100%; margin: 0; background: var(--bt-main); }
+html, body { height: 100%; margin: 0; }
 body {
+  --whale-width: clamp(112px, 12vw, 172px);
   color: var(--bt-ink);
   font: 14px/22px var(--font);
   user-select: none;
   cursor: default;
 }
-.band { position: fixed; inset: 0 0 auto; height: 40px; -webkit-app-region: drag; app-region: drag; }
+.band { position: fixed; inset: 0 0 auto; z-index: 1; height: 40px; -webkit-app-region: drag; app-region: drag; }
 .stage {
+  position: relative;
+  isolation: isolate;
   box-sizing: border-box;
   height: 100%;
   padding: 44px 32px;
@@ -40,6 +43,13 @@ body {
   gap: 24px;
   overflow: auto;
 }
+.stage::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--bt-main);
+}
 .brand {
   display: flex;
   align-items: center;
@@ -49,9 +59,71 @@ body {
   font-weight: 650;
   letter-spacing: -.035em;
 }
-.whale { width: clamp(112px, 12vw, 172px); }
+.whale { width: var(--whale-width); }
 .whale-svg { display: block; width: 100%; }
+.startup-feedback {
+  position: absolute;
+  top: calc(50% + var(--whale-width) * 945 / 3200 + 24px);
+  text-align: center;
+}
 .startup-status { color: var(--bt-ink-2); margin: 0; font-size: 16px; }
+.startup-feedback button {
+  margin-top: 16px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bt-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.startup-feedback button:hover { background: var(--bt-hover); }
+.startup-feedback button:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
+body[data-status=loading] .stage { overflow: clip; }
+body[data-phase=done] .stage { opacity: 0; }
+
+/* The product's shape and layout springs, sampled as in motion.js. */
+@media (prefers-reduced-motion: no-preference) {
+  body[data-status=loading][data-motion=normal] {
+    --shape: linear(0, .051, .1692, .3153, .4639, .6001, .7163, .8102, .8823, .935, .9717, .9955, 1.0098, 1.0171, 1.0198, 1.0195, 1.0175, 1.0147, 1.0117, 1.0089, 1.0064, 1.0044, 1.0028, 1.0016, 1);
+    --glide: linear(0, .0569, .1787, .3185, .4527, .5706, .669, .7484, .8109, .8592, .896, .9237, .9443, .9596, .9708, .979, .9849, .9892, .9923, .9945, .9961, .9973, .9981, .9986, 1);
+    --center: translateX(calc(50% - var(--whale-width) / 2));
+    --crest: translateY(-18%) rotate(3deg);
+
+    &:not([data-phase]) .brand { visibility: hidden; }
+    &:is([data-phase=enter], [data-phase=settle]) .brand { transform: var(--center); }
+    &:is([data-phase=enter], [data-phase=settle]) .brand-name { opacity: 0; }
+    &:not(:is([data-phase=wait], [data-phase=handoff])) .startup-feedback { opacity: 0; }
+    &[data-phase=enter] .whale { animation: swim-in var(--duration) var(--shape) both; }
+    &[data-phase=settle] .whale { animation: settle var(--duration) var(--shape) both; }
+    &[data-phase=brand] .brand { animation: make-room var(--duration) var(--glide) both; }
+    &[data-phase=brand] .brand-name {
+      mask-image: linear-gradient(to right, black 40%, transparent 60%);
+      mask-size: 250% 100%;
+      animation: reveal-name var(--duration) linear both;
+    }
+    &[data-phase=wait] .startup-status { animation: appear var(--duration) ease-out both; }
+    &[data-phase=handoff] :is(.brand-name, .startup-feedback) { animation: disappear 160ms ease-out both; }
+    &[data-phase=handoff] .stage::before { animation: dissolve var(--duration) ease-in-out both; }
+    &[data-phase=handoff] .whale { transform-origin: top left; }
+    &[data-handoff=anchor] .whale {
+      animation: dock var(--duration) var(--glide) both, blend var(--duration) linear both;
+    }
+    &[data-handoff=fade] .whale { animation: disappear var(--fade-time, var(--duration)) ease-out both; }
+  }
+}
+@keyframes swim-in {
+  from { transform: translate(-34vw, -32vh) rotate(-14deg) scale(.72); }
+  to { transform: var(--crest); }
+}
+@keyframes settle { from { transform: var(--crest); } to { transform: none; } }
+@keyframes make-room { from { transform: var(--center); } to { transform: none; } }
+@keyframes reveal-name { from { mask-position: 100% 0; } to { mask-position: 0 0; } }
+@keyframes appear { from { opacity: 0; } to { opacity: 1; } }
+@keyframes disappear { to { opacity: 0; } }
+@keyframes dissolve { 0%, 20% { opacity: 1; } to { opacity: 0; } }
+@keyframes dock { to { transform: var(--destination); } }
+@keyframes blend { 0%, 78% { opacity: 1; } to { opacity: 0; } }
 .status-panel {
   box-sizing: border-box;
   width: min(560px, 100%);

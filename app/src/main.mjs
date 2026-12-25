@@ -3,7 +3,7 @@
 // origin as the address the browser comes back to, and accepts only a loopback one.
 import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { release } from 'node:os'
@@ -38,13 +38,14 @@ import { SUPERAGENT_PROFILE, assertLocalBackupProfile, profileHome } from './pro
 import { RemoteProductClient } from './remote-product-client.mjs'
 import { createDesktopClassicAgent } from './classic-agent.mjs'
 import { createShell, SHELL_TEXT } from './shell.mjs'
-import { handoffMain, waitForMainView } from './startup-handoff.mjs'
+import { handoffMain, measureBrandAnchor, waitForMainView } from './startup-handoff.mjs'
 import { createComputerIndicator, createStartupScreen, startupColors, startupText, statusPage } from './status-window.mjs'
 import { UPDATE_TEXT, isNewer, watchReleases, watchUpdates } from './updates.mjs'
 import { createDeferredPrompt } from './update-prompt.mjs'
 import { CAPTION_HEIGHT, cssColor, micaAvailable, nativeThemeSource } from './window-frame.mjs'
 
 const IPC = {
+  quietMotion: 'ds-superagent:quiet-motion',
   caption: 'ds-superagent:caption-colors', nativeTheme: 'ds-superagent:native-theme', fullscreen: 'ds-superagent:fullscreen',
   dataLocation: 'ds-superagent:data-location', moveData: 'ds-superagent:move-data', teamWorkspace: 'ds-superagent:team-workspace',
   directoryPick: 'ds-superagent:directory-pick',
@@ -122,6 +123,7 @@ let updates
 let maintenance
 let resetting = false
 let startup
+let quietStartup = false
 let updateLaunchPending = false
 let updateExitAllowed = false
 let updateExitCommitted = false
@@ -639,10 +641,29 @@ function startProductHost(home, { rollback = false } = {}) {
 async function start() {
   // The product preload needs its exact loopback origin at construction, before
   // the first-run dialogs and before the Host is allowed to open the profile.
-  const port = await hostPort(join(app.getPath('userData'), 'host-port.json'))
+  const portFile = join(app.getPath('userData'), 'host-port.json')
+  const returning = existsSync(portFile)
+  const port = await hostPort(portFile)
   if (shell.isQuitting()) return
   hostPortNumber = port
   origin = `http://127.0.0.1:${String(port)}`
+  // The product stores appearance per origin. Remember only its quiet setting
+  // so the next cold start can respect it before the Host serves any document.
+  const motionFile = join(app.getPath('userData'), 'startup-motion')
+  let cachedMotion
+  try { cachedMotion = readFileSync(motionFile, 'utf8') } catch { /* No desktop preference yet. */ }
+  // An older installation may have Quiet saved only in renderer storage.
+  // Keep that first upgrade static until the trusted product reports its setting.
+  quietStartup = cachedMotion === undefined ? returning : cachedMotion === origin
+  ipcMain.on(IPC.quietMotion, (event, quiet) => {
+    if (!fromWindow(event) || typeof quiet !== 'boolean' || stopping || shell.isQuitting()) return
+    const preference = quiet ? origin : ''
+    if (cachedMotion === preference) return
+    quietStartup = quiet
+    if (quiet) startupScreen.reduceMotion()
+    cachedMotion = preference
+    try { writeFileSync(motionFile, preference) } catch { /* Keep the in-memory preference. */ }
+  })
   const win = createWindow()
   win.show()
   choosing = new AbortController()
@@ -1352,7 +1373,7 @@ function createWindow() {
 function showLoading(win) {
   const { lang, starting } = startupText(app.getLocale())
   if (process.platform === 'win32') win.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
-  void startupScreen.show(win, starting, { lang }).catch(fail)
+  void startupScreen.show(win, starting, { lang, quiet: quietStartup }).catch(fail)
 }
 
 function openProduct(home, options) {
@@ -1394,10 +1415,22 @@ async function loadProductPage(win, url, current, signal) {
     // Set this on the loaded renderer. The opaque startup view otherwise hides
     // the document and suspends the first product poll needed for handoff.
     contents.setBackgroundThrottling(false)
+    const foreground = () => !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
+    // Sample the actual landing page after the intro. An early composer may
+    // have been replaced by the restored conversation or a requested work.
+    const play = foreground() && await startupScreen.waitForIntro()
+    if (!current()) return
+    if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
     const state = await waitForMainView(contents, signal)
     if (!current()) return
     if (!state?.ready || !trustedPage(contents.getURL())) throw new Error('The product page closed before it became ready.')
-    const foreground = () => !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
+    if (play && !state.reducedMotion && foreground()) {
+      const anchor = await measureBrandAnchor(contents)
+      if (!current()) return
+      if (foreground() && trustedPage(contents.getURL())) await startupScreen.handoff(anchor)
+      if (!current()) return
+      if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
+    }
     await handoffMain(win, startupScreen, current, foreground)
     if (!current()) return
     if (process.platform === 'win32') {
@@ -1606,6 +1639,7 @@ async function fail(error) {
   console.error(error)
   failed = true
   opening?.abort()
+  startupScreen.cancelAnimation()
   const owner = mainWindow
   loadedWindows.delete(owner)
   hostState = HOST_STATE.failed

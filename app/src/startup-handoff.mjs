@@ -80,6 +80,25 @@ export async function waitForMainView(contents, signal = new AbortController().s
   }
 }
 
+// Run at the end of the intro, when the sidebar and product zoom have settled.
+// Fractions of the shared content area also account for different renderer zooms.
+function sidebarAnchor() {
+  const mark = document.querySelector('[data-slot="sidebar"] .bt-brand-whale')
+  if (!mark?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+  const { left, top, width, height, right, bottom } = mark.getBoundingClientRect()
+  if (!width || !height || left < 0 || top < 0 || right > innerWidth / 2 || bottom > innerHeight / 2) return null
+  const hit = document.elementFromPoint(left + width / 2, top + height / 2)
+  if (!hit || !(mark.contains(hit) || hit.contains(mark))) return null
+  for (let node = mark; node; node = node.parentElement) {
+    if (node.getAnimations().some(animation => animation.playState === 'running')) return null
+  }
+  return { x: left / innerWidth, y: top / innerHeight, width: width / innerWidth, height: height / innerHeight }
+}
+
+export function measureBrandAnchor(contents) {
+  return contents.executeJavaScript(`(${sidebarAnchor.toString()})()`).catch(() => null)
+}
+
 export async function handoffMain(main, screen, current, foreground) {
   if (!current()) return
   // A background window must be ready when the user returns, without being raised.

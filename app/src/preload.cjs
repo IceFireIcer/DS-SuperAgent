@@ -7,6 +7,14 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 const host = process.argv.find(value => value.startsWith('--ds-superagent-origin='))?.slice('--ds-superagent-origin='.length)
 if (process.isMainFrame && host !== undefined && location.origin === host) {
+  globalThis.window?.addEventListener('DOMContentLoaded', () => {
+    const reportMotion = () => {
+      const motion = document.body?.dataset.btMotion
+      if (motion) ipcRenderer.send('ds-superagent:quiet-motion', motion === 'quiet')
+    }
+    new MutationObserver(reportMotion).observe(document.body, { attributeFilter: ['data-bt-motion'] })
+    reportMotion()
+  }, { once: true })
   const notifications = notificationBridge()
   // Product settings show and move the app's data location through this.
   contextBridge.exposeInMainWorld('dsSuperagentApp', {

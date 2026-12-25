@@ -38,13 +38,17 @@ ${actions.length ? `<div class="status-actions">${actions.map(({ action, label }
   return `data:text/html;charset=utf-8,${encodeURIComponent(markup)}`
 }
 
-export function startupPage(message, { loading = true, lang = 'en', detail, actions = [], page = 0 } = {}) {
+export function startupPage(message, { loading = true, lang = 'en', detail, actions = [], page = 0, quiet = false } = {}) {
   const failure = detail !== undefined
   const kind = failure ? 'failure' : loading ? 'loading' : 'notice'
+  const skip = { zh: '跳过动画', 'zh-Hant': '跳過動畫' }[lang] ?? 'Skip animation'
   const buttons = actions.map(({ action, label }, index) =>
     `<button type="button" data-startup-action="${escapeHtml(action)}"${index === 0 ? ' autofocus' : ''}>${escapeHtml(label)}</button>`).join('')
   const status = loading && !failure
-    ? `<p class="startup-status" role="status">${escapeHtml(message)}</p>`
+    ? `<div class="startup-feedback">
+<p class="startup-status" role="status">${escapeHtml(message)}</p>
+<button type="button" data-startup-action="skip" hidden>${skip}</button>
+</div>`
     : `<section class="status-panel" role="${failure ? 'alert' : 'status'}">
 <p class="status-message">${escapeHtml(message)}</p>
 ${failure ? `<p class="status-detail">${escapeHtml(detail)}</p>` : ''}
@@ -56,6 +60,7 @@ ${buttons ? `<div class="status-actions">${buttons}</div>` : ''}
     .replace('__TITLE__', escapeHtml(PRODUCT_NAME))
     .replace('__STYLE__', startupStylesheet)
     .replace('__STATUS__', kind)
+    .replace('__MOTION__', quiet ? 'reduced' : 'normal')
     .replace('__LOGO__', logoMarkup)
     .replace('__STATUS_PANEL__', () => status)
   return `data:text/html;charset=utf-8,${encodeURIComponent(markup)}`
@@ -102,6 +107,17 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
     if (!win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused() && win.isEnabled()) view.webContents.focus()
   }
 
+  async function motion(script) {
+    const current = page
+    if (!current || current.actions.length || quitting()) return
+    try {
+      await Promise.race([current.loaded, current.answer.promise])
+      if (current !== page || quitting()) return
+      // Replacement and close settle the old page even when its JS context has gone.
+      return await Promise.race([layer.view.webContents.executeJavaScript(script), current.answer.promise])
+    } catch { /* A failed animation must not block a ready workbench. */ }
+  }
+
   function attach(win) {
     const view = new WebContentsView({ webPreferences: {
       preload: startupPreload, sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -121,7 +137,6 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
       view.setBounds({ x: 0, y: 0, width, height })
     }
     layer = { win, view, layout }
-    view.setBackgroundColor(startupColors(nativeTheme.shouldUseDarkColors).color)
     win.contentView.addChildView(view)
     win.contentView.on('bounds-changed', layout)
     layout()
@@ -131,19 +146,39 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
     active: () => Boolean(layer),
     close,
     focus,
+    reduceMotion() { void motion('window.startupAnimation?.reduce()') },
+    cancelAnimation() {
+      layer?.view.setBackgroundColor(startupColors(nativeTheme.shouldUseDarkColors).color)
+      void motion('window.startupAnimation?.cancel()')
+    },
+    async waitForIntro() {
+      const loading = page
+      if (!loading || !layer.win.isVisible() || layer.win.isMinimized()) return false
+      const play = await motion('window.startupAnimation?.wait()')
+      return play === true && loading === page
+    },
+    async handoff(anchor) {
+      if (!layer || !layer.win.isVisible() || layer.win.isMinimized() || page?.actions.length || quitting()) return
+      // Keep the native surface opaque until its CSS backdrop can fade over the product.
+      layer.view.setBackgroundColor('#00000000')
+      await motion(`window.startupAnimation?.handoff(${JSON.stringify(anchor)})`)
+    },
     raise() {
       if (layer) layer.win.contentView.addChildView(layer.view)
     },
-    async show(win, message, { detail, actions = [], lang } = {}) {
+    async show(win, message, { detail, actions = [], lang, quiet } = {}) {
       if (quitting() || win.isDestroyed()) return
       if (layer && layer.win !== win) close()
       if (!layer) attach(win)
       page?.answer.resolve(undefined)
-      const url = startupPage(message, { detail, actions, lang, page: ++sequence })
+      const url = startupPage(message, { detail, actions, lang, quiet, page: ++sequence })
       const current = { actions, answer: Promise.withResolvers(), url }
       page = current
-      try { await layer.view.webContents.loadURL(url) }
-      catch (error) {
+      layer.view.setBackgroundColor(startupColors(nativeTheme.shouldUseDarkColors).color)
+      try {
+        current.loaded = layer.view.webContents.loadURL(url)
+        await current.loaded
+      } catch (error) {
         if (page !== current || quitting()) return
         close()
         if (!actions.length) onFailure(new Error(`Startup view could not load (${error.code ?? 'load failed'}).`))
