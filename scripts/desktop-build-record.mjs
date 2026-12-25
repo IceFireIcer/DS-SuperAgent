@@ -26,12 +26,6 @@ const ARTIFACT_SPECS = [
     filename: version => `DS-SuperAgent-${version}-mac-arm64.zip`,
   },
   {
-    platform: 'macos',
-    architecture: 'x64',
-    distributionForm: 'zip',
-    filename: version => `DS-SuperAgent-${version}-mac-x64.zip`,
-  },
-  {
     platform: 'linux',
     architecture: 'x64',
     distributionForm: 'deb',

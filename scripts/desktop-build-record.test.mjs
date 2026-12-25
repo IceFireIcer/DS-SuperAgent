@@ -20,7 +20,6 @@ const script = fileURLToPath(new URL('./desktop-build-record.mjs', import.meta.u
 const FILES = new Map([
   [`DS-SuperAgent-${VERSION}-win-x64.exe`, 'windows installer\n'],
   [`DS-SuperAgent-${VERSION}-mac-arm64.zip`, 'mac arm64 zip\n'],
-  [`DS-SuperAgent-${VERSION}-mac-x64.zip`, 'mac x64 zip\n'],
   [`DS-SuperAgent-${VERSION}-linux-amd64.deb`, 'linux deb\n'],
   [`DS-SuperAgent-${VERSION}-linux-x86_64.AppImage`, 'linux appimage\n'],
 ])
@@ -47,19 +46,18 @@ test('the complete matrix binds every package to one commit and does not declare
   assert.equal(record.recordType, RECORD_TYPE)
   assert.equal(record.status, 'complete')
   assert.deepEqual(record.candidate, identity)
-  assert.deepEqual(record.matrix, { requiredArtifactCount: 5, producedArtifactCount: 5, complete: true })
+  assert.deepEqual(record.matrix, { requiredArtifactCount: 4, producedArtifactCount: 4, complete: true })
   assert.equal(record.supportStatus, SUPPORT_STATUS)
   assert.equal(record.artifactAcceptance, ARTIFACT_ACCEPTANCE)
   assert.equal(record.supportStatus, 'not_declared')
   assert.equal(record.artifactAcceptance, 'not_assessed')
-  assert.equal(record.artifacts.length, 5)
+  assert.equal(record.artifacts.length, 4)
 
   assert.deepEqual(record.artifacts.map(({ platform, architecture, distributionForm, filename }) => ({
     platform, architecture, distributionForm, filename,
   })), [
     { platform: 'windows', architecture: 'x64', distributionForm: 'nsis-installer', filename: `DS-SuperAgent-${VERSION}-win-x64.exe` },
     { platform: 'macos', architecture: 'arm64', distributionForm: 'zip', filename: `DS-SuperAgent-${VERSION}-mac-arm64.zip` },
-    { platform: 'macos', architecture: 'x64', distributionForm: 'zip', filename: `DS-SuperAgent-${VERSION}-mac-x64.zip` },
     { platform: 'linux', architecture: 'x64', distributionForm: 'deb', filename: `DS-SuperAgent-${VERSION}-linux-amd64.deb` },
     { platform: 'linux', architecture: 'x64', distributionForm: 'appimage', filename: `DS-SuperAgent-${VERSION}-linux-x86_64.AppImage` },
   ])
@@ -75,10 +73,10 @@ test('the complete matrix binds every package to one commit and does not declare
 })
 
 test('a missing required package fails without writing a complete record', async context => {
-  const { artifacts, output } = await fixture(context, { omit: `DS-SuperAgent-${VERSION}-mac-x64.zip` })
+  const { artifacts, output } = await fixture(context, { omit: `DS-SuperAgent-${VERSION}-mac-arm64.zip` })
   await assert.rejects(
     writeBuildRecord({ ...identity, artifactDirectory: artifacts, output }),
-    /artifact set does not match.*missing: DS-SuperAgent-1\.2\.3-mac-x64\.zip/u,
+    /artifact set does not match.*missing: DS-SuperAgent-1\.2\.3-mac-arm64\.zip/u,
   )
   assert.equal(existsSync(output), false)
 })
@@ -130,6 +128,6 @@ test('the CLI writes the record after validating the complete matrix', async con
   assert.equal(result.status, 0, result.stderr)
   const record = JSON.parse(readFileSync(output, 'utf8'))
   assert.equal(record.status, 'complete')
-  assert.equal(record.artifacts.length, 5)
-  assert.match(result.stdout, /Desktop build matrix complete: 5 artifacts/u)
+  assert.equal(record.artifacts.length, 4)
+  assert.match(result.stdout, /Desktop build matrix complete: 4 artifacts/u)
 })
