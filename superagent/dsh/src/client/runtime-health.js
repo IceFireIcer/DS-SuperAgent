@@ -58,7 +58,7 @@ function useExpired(checkedAt) {
 }
 
 export function RuntimeHealth({ runtime, connection, instanceId, conversationId, mainId, monitor, call,
-  roleNavigation, mainGeneration, openRecent, openProgress, refreshMembers, openContext, openModels, openChannels,
+  roleNavigation, mainGeneration, memberStatus, openRecent, openProgress, refreshMembers, openContext, openModels, openChannels,
   onRevoked, position: initialPosition, cards }) {
   const [position] = useState(() => initialPosition ?? {})
   const remote = Boolean(connection?.connected)
@@ -80,11 +80,12 @@ export function RuntimeHealth({ runtime, connection, instanceId, conversationId,
     (expired || runtime?.issue === 'stale' && data) && t('Out of date'),
   ].filter(Boolean).join(' · ') : ''
   const key = JSON.stringify([runtimeConnectionKey(connection), connection?.capabilities, instanceId, conversationId, mainId])
-  const context = dashboardContext({ roleNavigation, conversationId, mainGeneration, allowed, offline: disconnected, openContext })
+  const context = dashboardContext({ roleNavigation, conversationId, mainGeneration, memberStatus, allowed,
+    offline: disconnected, openContext })
   const connections = dashboardConnections({ data, allowed, offline: disconnected, readOnly, openChannels,
-    openModels: remote ? undefined : openModels,
+    openModels: remote ? undefined : openModels, loading: runtime?.loading,
     stale: Boolean(runtime?.issue) || expired })
   return h(Dashboard, { key, position, instanceId, conversationId, mainId, call, onRevoked, allowed, remote, monitor,
-    openRecent, openProgress, refreshMembers, runtimeLoading: runtime?.loading, offline: state === 'offline', notices,
+    openRecent, openProgress, refreshMembers, memberStatus, runtimeLoading: runtime?.loading, offline: disconnected, notices,
     cards: { context, ...connections, ...cards } })
 }

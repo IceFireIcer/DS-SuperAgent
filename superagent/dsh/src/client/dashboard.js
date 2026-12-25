@@ -55,7 +55,7 @@ function useUsageReport({ instanceId, call, onRevoked, allowed, remote, refreshK
         const denied = activityAccessError(error)
         if (denied || error?.code === 'FORBIDDEN' || error?.code === 'PERMISSION_DENIED' || error?.message === 'Access denied.') {
           setUsage({ error: 'Access denied.' })
-          if (denied && !['ACCESS_DENIED', 'ACTOR_NOT_ALLOWED'].includes(denied.code)) onRevoked?.(denied)
+          if (denied && !['ACCESS_DENIED', 'ACTOR_NOT_ALLOWED'].includes(error?.code)) onRevoked?.(denied)
         } else if (['UNAVAILABLE', 'NOT_FOUND', 'HTTP_404', 'UNSUPPORTED_CAPABILITY'].includes(error?.code)) {
           setUsage({ error: 'Usage unavailable.' })
         } else {
@@ -82,17 +82,20 @@ function DashboardUsage({ usage, offline }) {
 }
 
 export function Dashboard({ position, instanceId, conversationId, mainId, call, onRevoked, allowed, remote, offline,
-  openRecent, openProgress, refreshMembers, monitor, runtimeLoading, notices, cards = {} }) {
+  openRecent, openProgress, refreshMembers, memberStatus, monitor, runtimeLoading, notices, cards = {} }) {
   const title = useRef(null)
   const [saved] = useState(() => position.returnTo)
   const [refreshKey, setRefreshKey] = useState(0)
   const usage = useUsageReport({ instanceId, call, onRevoked, allowed, remote, refreshKey })
   const work = useDashboardWork({ instanceId, conversationId, mainId, call: openRecent || openProgress ? call : undefined,
     allowed, offline, onRevoked, refreshKey, openRecent, openProgress })
-  const busy = Boolean(usage.loading || runtimeLoading || work.loading)
+  const busy = Boolean(usage.loading || runtimeLoading || work.loading || memberStatus === 'loading')
   useEffect(() => {
     if (allowed) void monitor.read()
   }, [allowed, monitor, refreshKey])
+  useEffect(() => {
+    if (allowed && conversationId && !offline) void refreshMembers?.()
+  }, [allowed, conversationId, offline, refreshKey, refreshMembers])
   useLayoutEffect(() => {
     position.returnTo = null
     const page = title.current.closest('.bt-runtime-health')
@@ -107,10 +110,7 @@ export function Dashboard({ position, instanceId, conversationId, mainId, call, 
   return h('div', { className: 'bt-runtime-health' }, h('div', { className: 'bt-health-inner', style },
     h('div', { className: 'bt-health-header' }, h('h1', { tabIndex: -1, ref: title }, t('Dashboard')),
       h('button', { type: 'button', className: 'bt-soft', disabled: !allowed || busy || offline, 'aria-busy': busy,
-        onClick: () => {
-          if (conversationId) refreshMembers?.()
-          setRefreshKey(key => key + 1)
-        } }, t(busy ? 'Checking…' : 'Refresh'))),
+        onClick: () => setRefreshKey(key => key + 1) }, t(busy ? 'Checking…' : 'Refresh'))),
     h(DashboardUsage, { usage, offline }),
     notices ? h('p', { className: 'bt-health-note', role: 'status' }, notices) : null,
     h('div', { className: 'bt-health-grid' }, Object.entries(titles).map(([id, title]) => {

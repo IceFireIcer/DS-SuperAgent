@@ -12,14 +12,21 @@ function mainReading(navigation, conversationId, mainGeneration) {
   return remaining
 }
 
-export function dashboardContext({ roleNavigation, conversationId, allowed, offline, openContext, mainGeneration }) {
+export function dashboardContext({ roleNavigation, conversationId, allowed, offline, openContext, mainGeneration, memberStatus }) {
   if (!allowed || !conversationId) {
     return { children: null, onOpen: undefined, disabledReason: !allowed ? t('Access denied.') : t('Select a conversation first.') }
   }
   const remaining = mainReading(roleNavigation, conversationId, mainGeneration)
+  if (memberStatus === 'denied' || memberStatus === 'unavailable') {
+    return { disabledReason: memberStatus === 'denied' ? t('Access denied.') : t('Unavailable') }
+  }
   const disabledReason = offline ? t('Offline') : openContext ? null : t('Unavailable')
-  const meter = h(RoleContextMeter, { remaining })
-  const children = offline && remaining && remaining.kind !== 'unavailable'
-    ? h(Fragment, null, meter, h('span', { className: 'bt-health-note' }, t('Out of date'))) : meter
+  const hasReading = remaining && remaining.kind !== 'unavailable'
+  const stale = hasReading && (offline || memberStatus === 'stale')
+  const message = stale ? t('Out of date') : memberStatus === 'stale' ? t('Could not load context.')
+    : !hasReading && memberStatus === 'loading' ? t('Loading…') : null
+  const children = h(Fragment, null,
+    hasReading || !message ? h(RoleContextMeter, { remaining }) : null,
+    message ? h('span', { className: 'bt-health-note', role: 'status' }, message) : null)
   return { children, onOpen: disabledReason ? undefined : openContext, disabledReason }
 }

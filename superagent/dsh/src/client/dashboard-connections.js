@@ -30,13 +30,17 @@ function modelSummary(models, stale) {
   return ROLE_IDS.map((role, index) => summaryRow(roleName(role), modelStates.get(states[index]), stale))
 }
 
-export function dashboardConnections({ data, allowed, offline, readOnly, openModels, openChannels, stale = false }) {
+export function dashboardConnections({ data, allowed, offline, readOnly, openModels, openChannels, loading, stale = false }) {
   const blocked = !allowed ? t('Access denied.') : readOnly ? t('Read-only connection') : offline ? t('Offline') : null
   function card(children, onOpen) {
     const disabledReason = blocked || (onOpen ? null : t('Unavailable'))
     return { children, onOpen: disabledReason ? undefined : onOpen, disabledReason }
   }
   if (!allowed) return { models: card(null), channels: card(null) }
+  if (loading && !data) {
+    const pending = h('span', { className: 'bt-health-note', role: 'status' }, t('Loading…'))
+    return { models: card(pending, openModels), channels: card(pending, openChannels) }
+  }
 
   const lastKnown = stale || offline || Number.isFinite(data?.checkedAt) && Date.now() - data.checkedAt >= healthMaxAge
   const models = Array.isArray(data?.models) ? data.models : []

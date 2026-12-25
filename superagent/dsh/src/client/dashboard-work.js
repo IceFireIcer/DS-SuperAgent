@@ -80,7 +80,8 @@ export function useDashboardWork({ instanceId, conversationId, mainId, scopeKey,
       } catch (error) {
         if (signal.aborted) return
         const denied = activityAccessError(error)
-        if (denied && !['ACCESS_DENIED', 'ACTOR_NOT_ALLOWED'].includes(denied.code)) {
+        // Electron may forward only the Host's revocation message over IPC.
+        if (denied && !['ACCESS_DENIED', 'ACTOR_NOT_ALLOWED'].includes(error?.code)) {
           controller.abort()
           setState({ key, refreshKey, denied: true })
           onRevoked?.(denied)

@@ -214,8 +214,8 @@ test('refresh updates usage once, while background health polling preserves the 
   assert.ok(calls.every(call => call.endpoint === 'runtime-health'))
 })
 
-async function healthWorkbench(context, connection) {
-  const app = await mountProduct(context, {
+function mountPinnedWorkbench(context, connection) {
+  return mountProduct(context, {
     connection, extensions: window => window.localStorage.setItem('ds-superagent-pinned-pages', JSON.stringify(['health'])),
     responses: {
       'runtime-health': () => page({ instanceId: 'fixture', conversationId: 'main', mainId: 'main', checkedAt: Date.now() }),
@@ -225,6 +225,10 @@ async function healthWorkbench(context, connection) {
       'im-accounts': () => ({ accounts: [] }),
     },
   })
+}
+
+async function healthWorkbench(context, connection) {
+  const app = await mountPinnedWorkbench(context, connection)
   const entries = app.document.querySelectorAll('[data-page=health]')
   assert.equal(entries.length, 1)
   assert.ok(!app.requests.some(request => request.endpoint === 'usage-breakdown'))
@@ -239,6 +243,58 @@ function assertReadsOnly(requests) {
   assert.ok(requests.every(({ endpoint, payload }) => endpoint !== 'im-accounts' || payload.operation === 'list'))
   assert.ok(!requests.some(({ endpoint }) => endpoint === 'connector-save' || endpoint === 'work-follow-up'))
 }
+
+test('dashboard reads each source once per refresh and keeps stale Main context until work-members recovers', async context => {
+  const { click, document, requests, responses } = await mountPinnedWorkbench(context)
+  const beforeEntry = requests.length
+  const assertReads = expected => {
+    const reads = requests.slice(beforeEntry)
+    for (const endpoint of ['usage-breakdown', 'work-board', 'collaboration-summary', 'runtime-health', 'work-members']) {
+      assert.equal(reads.filter(request => request.endpoint === endpoint).length, expected, endpoint)
+    }
+  }
+  const members = tokens => ({ workers: [], navigation: { conversationId: 'main', mainId: 'main', mainSessionId: 'main-fixture',
+    generation: 0, remaining: { kind: 'actual', tokens, windowTokens: 1000, generation: '0' }, active: [], history: [] } })
+  const card = id => document.querySelector('[data-health-card=' + id + ']').textContent
+  const refresh = () => document.querySelector('.bt-health-header button')
+  responses['work-members'] = () => members(300)
+  await click(document.querySelector('[data-page=health]'))
+  assertReads(1)
+  assert.match(card('context'), /300 tokens left · Actual30%/u)
+  assert.doesNotMatch(card('context'), /Out of date/u)
+
+  const pending = Promise.withResolvers()
+  responses['work-members'] = () => pending.promise
+  responses['usage-breakdown'] = () => usageReport([row(day, 5), row(day - hour, 2)])
+  responses['work-board'] = () => ({ items: [{ id: 'draft', conversationId: 'main', mainId: 'main', goal: 'Review draft', status: 'running' }] })
+  responses['collaboration-summary'] = ({ instanceId, conversationId, scope }) => ({ instanceId, conversationId, scope,
+    sections: [{ id: 'active', total: 3, items: [] }] })
+  const snapshot = responses['runtime-health']
+  responses['runtime-health'] = () => ({ ...snapshot(), models: [{ role: 'main', state: 'unavailable' }],
+    channels: [{ kind: 'github', state: 'failed' }] })
+  await click(refresh())
+  assert.equal(refresh().getAttribute('aria-busy'), 'true')
+  assert.equal(refresh().disabled, true)
+  await click(refresh())
+  assertReads(2)
+  await act(async () => pending.reject(new Error('Temporary member read failure')))
+  assert.equal(refresh().disabled, false)
+  assert.match(card('context'), /300 tokens left · Actual30%/u)
+  assert.match(card('context'), /Out of date/u)
+  assert.match(document.querySelector('.bt-dashboard-usage').textContent, /Active on 2 days/u)
+  assert.match(card('recent'), /Review draft/u)
+  assert.match(card('progress'), /In progress3/u)
+  assert.match(card('models'), /MainUnavailable/u)
+  assert.match(card('channels'), /GitHubReception failed/u)
+
+  responses['work-members'] = () => members(250)
+  await click(refresh())
+  assertReads(3)
+  assert.equal(refresh().disabled, false)
+  assert.match(card('context'), /250 tokens left · Actual25%/u)
+  assert.doesNotMatch(card('context'), /Out of date/u)
+  assertReadsOnly(requests)
+})
 
 async function visitCard(app, id, checkDestination) {
   const { document, click, findButton, layout } = app

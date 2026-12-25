@@ -113,7 +113,8 @@ export function createRuntimeMonitor({ view, epoch, active, revoke, call = produ
   let pages = 1
   let next = 0
   const update = fields => view.set(state => ({ ...state, runtime: { ...state.runtime, ...fields } }))
-  const scopeKey = state => JSON.stringify([epoch(), runtimeConnectionKey(state.connection), state.conversationScope, address(state)])
+  const scopeKey = state => JSON.stringify([epoch(), runtimeConnectionKey(state.connection), state.connection?.capabilities,
+    state.conversationScope, address(state)])
   const reset = () => {
     pending?.abort()
     pending = undefined
@@ -152,6 +153,7 @@ export function createRuntimeMonitor({ view, epoch, active, revoke, call = produ
     const state = currentState()
     if (offline()) { lost('offline'); return }
     if (pending || !state.binding) return
+    if (state.connection?.connected && state.connection.capabilities && !state.connection.capabilities.includes('read')) return
     const previous = state.runtime?.snapshot
     const target = address(state)
     target.mainId ??= previous?.mainId
@@ -186,7 +188,7 @@ export function createRuntimeMonitor({ view, epoch, active, revoke, call = produ
       const reason = connectionFailure(error)
       if (reason === 'storage') update({ connection: 'online', issue: reason })
       else if (reason) update({ connection: reason, issue: null })
-      else if (['UNAVAILABLE', 'NOT_FOUND', 'HTTP_404', 'UNSUPPORTED_CAPABILITY'].includes(error?.code)) {
+      else if (['UNAVAILABLE', 'NOT_FOUND', 'HTTP_404', 'UNSUPPORTED_CAPABILITY', 'FORBIDDEN', 'PERMISSION_DENIED'].includes(error?.code)) {
         update({ snapshot: null, issue: 'unavailable', connection: 'online' })
       } else update({ issue: 'stale', connection: 'unobservable' })
     } finally {

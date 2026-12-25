@@ -130,6 +130,7 @@ export function applyProduct(ctx) {
     boardItems: null,
     workerMembers: [],
     roleNavigation: null,
+    memberStatus: null,
     boardError: '',
     activeTurn: null,
     health: null,
@@ -201,7 +202,7 @@ export function applyProduct(ctx) {
   let nextMainPoll = 0
   let nextObservationPoll = 0
   let nextRoleObservationPoll = 0
-  let memberRequest = 0
+  let memberFlight
   let conversationEpoch = 0
   let coldStart = true
   let rememberedMainScrollTop = 0
@@ -257,13 +258,14 @@ export function applyProduct(ctx) {
     roleObservationListRequest++
     observationRequest++
     observationDetailRequest++
-    memberRequest++
+    memberFlight?.controller.abort()
+    memberFlight = undefined
     nextMemberPoll = nextMainPoll = nextObservationPoll = nextRoleObservationPoll = 0
     boardFlight = undefined
     return { ...monitor.reset(), ...noObservationState(), route: 'main', messages: [], works: [], collaborationSummary: null,
       collaborationPage: null, journalPosition: null, boardItems: null, boardError: '',
       messageBefore: null, messagesComplete: false, messagesLoading: false, activeTurn: null, mainInput: null, health: null,
-      workerMembers: [], roleNavigation: null,
+      workerMembers: [], roleNavigation: null, memberStatus: null,
       sources: [], preparations: [], mainEvidence: null, mainEvidenceWorkItemId: null, mainEvidenceLoading: false,
       mainEvidenceError: null, observations: [], roleObservations: [], observationCursor: null, observationQuery: '',
       activityLoading: false, activityError: null }
@@ -294,19 +296,47 @@ export function applyProduct(ctx) {
     return true
   }
 
-  async function refreshMembers(binding) {
-    const request = ++memberRequest
-    const conversationId = view.getSnapshot().conversationId ?? 'main'
+  function refreshMembers(binding) {
+    const state = view.getSnapshot()
+    const { connection, conversationId } = state
+    if (!binding || !conversationId || stopped || binding.instanceId !== state.binding?.instanceId) return
+    if (connection?.connected && !connection.capabilities?.includes('read')) return
+    if (memberFlight) return memberFlight.promise
+    const controller = new AbortController()
+    memberFlight = { controller, promise: readMembers(binding.instanceId, conversationId, controller.signal) }
+    view.set(current => ({ ...current, memberStatus: 'loading' }))
+    return memberFlight.promise
+  }
+
+  function refreshDashboardMembers() {
+    return refreshMembers(view.getSnapshot().binding)
+  }
+
+  async function readMembers(instanceId, conversationId, signal) {
     nextMemberPoll = Number.POSITIVE_INFINITY
     try {
-      const { workers, navigation } = await productCall('work-members', { instanceId: binding.instanceId, conversationId })
-      if (stopped || request !== memberRequest) return
+      const { workers, navigation } = await productCall('work-members', { instanceId, conversationId }, signal)
+      if (stopped || signal.aborted) return
       const state = view.getSnapshot()
       const selected = state.conversations.find(row => row.conversationId === conversationId)
-      if (navigation && (navigation.conversationId !== conversationId || selected?.mainId && navigation.mainId !== selected.mainId)) return
-      view.set({ ...state, workerMembers: workers, roleNavigation: navigation ?? null })
-    } catch (error) { if (request === memberRequest) clearRevokedRead(error) }
-    finally { if (request === memberRequest) nextMemberPoll = Date.now() + 5000 }
+      if (navigation && (navigation.conversationId !== conversationId || selected?.mainId && navigation.mainId !== selected.mainId)) {
+        view.set({ ...state, workerMembers: [], roleNavigation: null, memberStatus: 'denied' })
+        return
+      }
+      view.set({ ...state, workerMembers: workers, roleNavigation: navigation ?? null, memberStatus: null })
+    } catch (error) {
+      if (stopped || signal.aborted || clearRevokedRead(error)) return
+      const denied = ['FORBIDDEN', 'PERMISSION_DENIED'].includes(error.code) || error.message === 'Access denied.'
+      const unavailable = ['UNAVAILABLE', 'NOT_FOUND', 'HTTP_404', 'UNSUPPORTED_CAPABILITY'].includes(error.code)
+      view.set(state => denied || unavailable
+        ? { ...state, workerMembers: [], roleNavigation: null, memberStatus: denied ? 'denied' : 'unavailable' }
+        : { ...state, memberStatus: 'stale' })
+    } finally {
+      if (!signal.aborted) {
+        memberFlight = undefined
+        nextMemberPoll = Date.now() + 5000
+      }
+    }
   }
 
   function refreshBoard(binding) {
@@ -898,6 +928,7 @@ export function applyProduct(ctx) {
     void poll()
     return () => {
       stopped = true
+      memberFlight?.controller.abort()
       releaseInputs(false)
       clearTimeout(timer)
       window.removeEventListener('offline', loseConnection)
@@ -2183,7 +2214,7 @@ export function applyProduct(ctx) {
           shellActions.openWork()
         },
         openProgress: shellActions.openCollaboration,
-        refreshMembers: () => refreshMembers(state.binding),
+        refreshMembers: refreshDashboardMembers, memberStatus: state.memberStatus,
         openContext: () => shellActions.openRoleCard({ id: 'context', role: 'context', conversationId }),
         openModels: trigger => shellActions.openSettings('roles', { trigger }),
         openChannels: (trigger, imOnly) => shellActions.openSettings(imOnly ? 'im' : 'connectors', { trigger }),
@@ -3044,6 +3075,7 @@ export function applyProduct(ctx) {
     const card = state.roleTarget
     if (!card) return null
     if (card.role === 'context') return h(RoleContextPage, { navigation: state.roleNavigation, call: productCall,
+      mainGeneration: state.binding?.generation,
       scopeKey: workScope(state), readOnly: Boolean(state.connection?.connected),
       instanceId: state.binding?.instanceId, conversationId: state.conversationId ?? 'main', onOpenRole(target) {
         if (target.role === 'main') return shellActions.openMain()

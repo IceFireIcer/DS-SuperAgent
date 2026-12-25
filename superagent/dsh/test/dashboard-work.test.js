@@ -172,6 +172,9 @@ test('refresh isolates transient failures, unavailable capabilities, offline and
   assert.deepEqual(revoked, ['CLIENT_REVOKED'])
   assert.doesNotMatch(document.body.textContent, /saved|Private details|In progress/u)
   for (const id of ['recent', 'progress']) assert.equal(card(id).disabled, true)
+  await render({ refreshKey: 5, call: async () => { throw new Error('Electron IPC: This client credential was revoked.') } })
+  assert.deepEqual(revoked, ['CLIENT_REVOKED', 'ACCESS_DENIED'])
+  for (const id of ['recent', 'progress']) assert.equal(card(id).disabled, true)
 })
 
 test('switching conversation and reader drops late responses, denials and mismatched scopes', async context => {

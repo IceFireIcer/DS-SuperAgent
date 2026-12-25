@@ -19,6 +19,7 @@ export default {
   "No active conversations": "目前沒有對話",
   "Pending decisions · {count}": "待決定 · {count}",
   "Context unavailable": "暫無上下文資料",
+  "Could not load context.": "無法讀取上下文。",
   "1 token left": "剩餘 1 個 token",
   "{count} tokens left": "剩餘 {count} 個 token",
   "Waiting for delegation": "等待委託",

@@ -1196,6 +1196,7 @@ var zh_tw_default = {
   "No active conversations": "目前沒有對話",
   "Pending decisions · {count}": "待決定 · {count}",
   "Context unavailable": "暫無上下文資料",
+  "Could not load context.": "無法讀取上下文。",
   "1 token left": "剩餘 1 個 token",
   "{count} tokens left": "剩餘 {count} 個 token",
   "Waiting for delegation": "等待委託",
@@ -5579,6 +5580,7 @@ var ZH = {
   "No active conversations": "暂无对话",
   "Pending decisions · {count}": "待决定 · {count}",
   "Context unavailable": "暂无上下文数据",
+  "Could not load context.": "无法读取上下文。",
   "1 token left": "剩余 1 个 token",
   "{count} tokens left": "剩余 {count} 个 token",
   "Waiting for delegation": "等待委托",
@@ -14882,7 +14884,13 @@ function createRuntimeMonitor({ view, epoch, active: active2, revoke, call: call
   let pages4 = 1;
   let next = 0;
   const update = (fields8) => view.set((state) => ({ ...state, runtime: { ...state.runtime, ...fields8 } }));
-  const scopeKey2 = (state) => JSON.stringify([epoch(), runtimeConnectionKey(state.connection), state.conversationScope, address(state)]);
+  const scopeKey2 = (state) => JSON.stringify([
+    epoch(),
+    runtimeConnectionKey(state.connection),
+    state.connection?.capabilities,
+    state.conversationScope,
+    address(state)
+  ]);
   const reset = () => {
     pending?.abort();
     pending = void 0;
@@ -14924,6 +14932,7 @@ function createRuntimeMonitor({ view, epoch, active: active2, revoke, call: call
       return;
     }
     if (pending || !state.binding) return;
+    if (state.connection?.connected && state.connection.capabilities && !state.connection.capabilities.includes("read")) return;
     const previous = state.runtime?.snapshot;
     const target = address(state);
     target.mainId ??= previous?.mainId;
@@ -14960,7 +14969,7 @@ function createRuntimeMonitor({ view, epoch, active: active2, revoke, call: call
       const reason = connectionFailure(error);
       if (reason === "storage") update({ connection: "online", issue: reason });
       else if (reason) update({ connection: reason, issue: null });
-      else if (["UNAVAILABLE", "NOT_FOUND", "HTTP_404", "UNSUPPORTED_CAPABILITY"].includes(error?.code)) {
+      else if (["UNAVAILABLE", "NOT_FOUND", "HTTP_404", "UNSUPPORTED_CAPABILITY", "FORBIDDEN", "PERMISSION_DENIED"].includes(error?.code)) {
         update({ snapshot: null, issue: "unavailable", connection: "online" });
       } else update({ issue: "stale", connection: "unobservable" });
     } finally {
@@ -32208,10 +32217,12 @@ var WorkerRow = (0, import_react63.memo)(function WorkerRow2({ worker, ...props 
     sessionId: worker.sessionId
   });
 }, (before, after) => before.locale === after.locale && before.call === after.call && before.onOpenRole === after.onOpenRole && JSON.stringify(before.worker) === JSON.stringify(after.worker));
-function ContextTable({ navigation, ...props }) {
+function ContextTable({ navigation, mainGeneration, ...props }) {
   const [showEnded, setShowEnded] = (0, import_react63.useState)(false);
   const { mainId, mainSessionId, remaining: remaining2, routerRemaining } = navigation;
-  const generation = navigation.generation ?? remaining2?.generation;
+  const navigationGeneration = navigation.generation ?? remaining2?.generation;
+  const generation = mainGeneration ?? navigationGeneration;
+  const mainCurrent = mainGeneration == null || String(mainGeneration) === String(navigationGeneration);
   const routerGeneration = navigation.routerGeneration ?? routerRemaining?.generation;
   const active2 = navigation.active ?? [];
   const history = navigation.history ?? [];
@@ -32261,10 +32272,11 @@ function ContextTable({ navigation, ...props }) {
             ...props,
             mainId,
             role: "main",
-            sessionId: mainSessionId,
             generation,
-            reading: remaining2,
-            key: JSON.stringify(["main", mainSessionId, generation])
+            sessionId: mainCurrent ? mainSessionId : void 0,
+            reading: mainCurrent ? remaining2 : void 0,
+            call: mainCurrent ? props.call : void 0,
+            key: JSON.stringify(["main", mainSessionId, String(generation), mainCurrent])
           }),
           (0, import_react63.createElement)(ContextRow, {
             ...props,
@@ -32286,13 +32298,14 @@ function ContextTable({ navigation, ...props }) {
     )
   );
 }
-function RoleContextPage({ navigation, instanceId, conversationId = "main", call: call2, onOpenRole, scopeKey: scopeKey2, readOnly }) {
+function RoleContextPage({ navigation, mainGeneration, instanceId, conversationId = "main", call: call2, onOpenRole, scopeKey: scopeKey2, readOnly }) {
   if (!navigation || navigation.conversationId !== conversationId) {
     return (0, import_react63.createElement)("p", { role: "status" }, t("Context unavailable"));
   }
   return (0, import_react63.createElement)(ContextTable, {
     key: JSON.stringify([scopeKey2, readOnly, instanceId, conversationId, navigation.mainId]),
     navigation,
+    mainGeneration,
     instanceId,
     conversationId,
     call: call2,
@@ -40886,7 +40899,7 @@ function useDashboardWork({
       } catch (error) {
         if (signal.aborted) return;
         const denied5 = activityAccessError(error);
-        if (denied5 && !["ACCESS_DENIED", "ACTOR_NOT_ALLOWED"].includes(denied5.code)) {
+        if (denied5 && !["ACCESS_DENIED", "ACTOR_NOT_ALLOWED"].includes(error?.code)) {
           controller.abort();
           setState({ key: key2, refreshKey, denied: true });
           onRevoked?.(denied5);
@@ -40987,7 +41000,7 @@ function useUsageReport({ instanceId, call: call2, onRevoked, allowed: allowed2,
         const denied5 = activityAccessError(error);
         if (denied5 || error?.code === "FORBIDDEN" || error?.code === "PERMISSION_DENIED" || error?.message === "Access denied.") {
           setUsage({ error: "Access denied." });
-          if (denied5 && !["ACCESS_DENIED", "ACTOR_NOT_ALLOWED"].includes(denied5.code)) onRevoked?.(denied5);
+          if (denied5 && !["ACCESS_DENIED", "ACTOR_NOT_ALLOWED"].includes(error?.code)) onRevoked?.(denied5);
         } else if (["UNAVAILABLE", "NOT_FOUND", "HTTP_404", "UNSUPPORTED_CAPABILITY"].includes(error?.code)) {
           setUsage({ error: "Usage unavailable." });
         } else {
@@ -41026,6 +41039,7 @@ function Dashboard({
   openRecent,
   openProgress,
   refreshMembers,
+  memberStatus,
   monitor,
   runtimeLoading,
   notices,
@@ -41047,10 +41061,13 @@ function Dashboard({
     openRecent,
     openProgress
   });
-  const busy = Boolean(usage.loading || runtimeLoading || work.loading);
+  const busy = Boolean(usage.loading || runtimeLoading || work.loading || memberStatus === "loading");
   (0, import_react96.useEffect)(() => {
     if (allowed2) void monitor.read();
   }, [allowed2, monitor, refreshKey]);
+  (0, import_react96.useEffect)(() => {
+    if (allowed2 && conversationId && !offline3) void refreshMembers?.();
+  }, [allowed2, conversationId, offline3, refreshKey, refreshMembers]);
   (0, import_react96.useLayoutEffect)(() => {
     position.returnTo = null;
     const page = title2.current.closest(".bt-runtime-health");
@@ -41072,10 +41089,7 @@ function Dashboard({
         className: "bt-soft",
         disabled: !allowed2 || busy || offline3,
         "aria-busy": busy,
-        onClick: () => {
-          if (conversationId) refreshMembers?.();
-          setRefreshKey((key2) => key2 + 1);
-        }
+        onClick: () => setRefreshKey((key2) => key2 + 1)
       }, t(busy ? "Checking…" : "Refresh"))
     ),
     (0, import_react96.createElement)(DashboardUsage, { usage, offline: offline3 }),
@@ -41155,13 +41169,17 @@ function modelSummary(models, stale3) {
   if (!states9.some(Boolean)) return (0, import_react97.createElement)("span", { className: "bt-health-note" }, t("No model status"));
   return ROLE_IDS.map((role, index) => summaryRow(roleName(role), modelStates.get(states9[index]), stale3));
 }
-function dashboardConnections({ data, allowed: allowed2, offline: offline3, readOnly, openModels, openChannels, stale: stale3 = false }) {
+function dashboardConnections({ data, allowed: allowed2, offline: offline3, readOnly, openModels, openChannels, loading, stale: stale3 = false }) {
   const blocked2 = !allowed2 ? t("Access denied.") : readOnly ? t("Read-only connection") : offline3 ? t("Offline") : null;
   function card(children, onOpen) {
     const disabledReason = blocked2 || (onOpen ? null : t("Unavailable"));
     return { children, onOpen: disabledReason ? void 0 : onOpen, disabledReason };
   }
   if (!allowed2) return { models: card(null), channels: card(null) };
+  if (loading && !data) {
+    const pending = (0, import_react97.createElement)("span", { className: "bt-health-note", role: "status" }, t("Loading…"));
+    return { models: card(pending, openModels), channels: card(pending, openChannels) };
+  }
   const lastKnown = stale3 || offline3 || Number.isFinite(data?.checkedAt) && Date.now() - data.checkedAt >= healthMaxAge;
   const models = Array.isArray(data?.models) ? data.models : [];
   const channels = Array.isArray(data?.channels) ? data.channels : [];
@@ -41186,14 +41204,24 @@ function mainReading(navigation, conversationId, mainGeneration) {
   if (remaining2?.generation != null && String(remaining2.generation) !== String(version2)) return;
   return remaining2;
 }
-function dashboardContext({ roleNavigation, conversationId, allowed: allowed2, offline: offline3, openContext, mainGeneration }) {
+function dashboardContext({ roleNavigation, conversationId, allowed: allowed2, offline: offline3, openContext, mainGeneration, memberStatus }) {
   if (!allowed2 || !conversationId) {
     return { children: null, onOpen: void 0, disabledReason: !allowed2 ? t("Access denied.") : t("Select a conversation first.") };
   }
   const remaining2 = mainReading(roleNavigation, conversationId, mainGeneration);
+  if (memberStatus === "denied" || memberStatus === "unavailable") {
+    return { disabledReason: memberStatus === "denied" ? t("Access denied.") : t("Unavailable") };
+  }
   const disabledReason = offline3 ? t("Offline") : openContext ? null : t("Unavailable");
-  const meter = (0, import_react98.createElement)(RoleContextMeter, { remaining: remaining2 });
-  const children = offline3 && remaining2 && remaining2.kind !== "unavailable" ? (0, import_react98.createElement)(import_react98.Fragment, null, meter, (0, import_react98.createElement)("span", { className: "bt-health-note" }, t("Out of date"))) : meter;
+  const hasReading = remaining2 && remaining2.kind !== "unavailable";
+  const stale3 = hasReading && (offline3 || memberStatus === "stale");
+  const message = stale3 ? t("Out of date") : memberStatus === "stale" ? t("Could not load context.") : !hasReading && memberStatus === "loading" ? t("Loading…") : null;
+  const children = (0, import_react98.createElement)(
+    import_react98.Fragment,
+    null,
+    hasReading || !message ? (0, import_react98.createElement)(RoleContextMeter, { remaining: remaining2 }) : null,
+    message ? (0, import_react98.createElement)("span", { className: "bt-health-note", role: "status" }, message) : null
+  );
   return { children, onOpen: disabledReason ? void 0 : openContext, disabledReason };
 }
 
@@ -41255,6 +41283,7 @@ function RuntimeHealth({
   call: call2,
   roleNavigation,
   mainGeneration,
+  memberStatus,
   openRecent,
   openProgress,
   refreshMembers,
@@ -41282,7 +41311,15 @@ function RuntimeHealth({
     (expired || runtime?.issue === "stale" && data) && t("Out of date")
   ].filter(Boolean).join(" · ") : "";
   const key2 = JSON.stringify([runtimeConnectionKey(connection), connection?.capabilities, instanceId, conversationId, mainId]);
-  const context = dashboardContext({ roleNavigation, conversationId, mainGeneration, allowed: allowed2, offline: disconnected3, openContext });
+  const context = dashboardContext({
+    roleNavigation,
+    conversationId,
+    mainGeneration,
+    memberStatus,
+    allowed: allowed2,
+    offline: disconnected3,
+    openContext
+  });
   const connections = dashboardConnections({
     data,
     allowed: allowed2,
@@ -41290,6 +41327,7 @@ function RuntimeHealth({
     readOnly,
     openChannels,
     openModels: remote ? void 0 : openModels,
+    loading: runtime?.loading,
     stale: Boolean(runtime?.issue) || expired
   });
   return (0, import_react99.createElement)(Dashboard, {
@@ -41306,8 +41344,9 @@ function RuntimeHealth({
     openRecent,
     openProgress,
     refreshMembers,
+    memberStatus,
     runtimeLoading: runtime?.loading,
-    offline: state === "offline",
+    offline: disconnected3,
     notices,
     cards: { context, ...connections, ...cards }
   });
@@ -53103,6 +53142,7 @@ function applyProduct(ctx) {
     boardItems: null,
     workerMembers: [],
     roleNavigation: null,
+    memberStatus: null,
     boardError: "",
     activeTurn: null,
     health: null,
@@ -53174,7 +53214,7 @@ function applyProduct(ctx) {
   let nextMainPoll = 0;
   let nextObservationPoll = 0;
   let nextRoleObservationPoll = 0;
-  let memberRequest = 0;
+  let memberFlight;
   let conversationEpoch = 0;
   let coldStart = true;
   let rememberedMainScrollTop = 0;
@@ -53248,7 +53288,8 @@ function applyProduct(ctx) {
     roleObservationListRequest++;
     observationRequest++;
     observationDetailRequest++;
-    memberRequest++;
+    memberFlight?.controller.abort();
+    memberFlight = void 0;
     nextMemberPoll = nextMainPoll = nextObservationPoll = nextRoleObservationPoll = 0;
     boardFlight = void 0;
     return {
@@ -53270,6 +53311,7 @@ function applyProduct(ctx) {
       health: null,
       workerMembers: [],
       roleNavigation: null,
+      memberStatus: null,
       sources: [],
       preparations: [],
       mainEvidence: null,
@@ -53328,21 +53370,42 @@ function applyProduct(ctx) {
     });
     return true;
   }
-  async function refreshMembers(binding2) {
-    const request = ++memberRequest;
-    const conversationId = view.getSnapshot().conversationId ?? "main";
+  function refreshMembers(binding2) {
+    const state = view.getSnapshot();
+    const { connection, conversationId } = state;
+    if (!binding2 || !conversationId || stopped2 || binding2.instanceId !== state.binding?.instanceId) return;
+    if (connection?.connected && !connection.capabilities?.includes("read")) return;
+    if (memberFlight) return memberFlight.promise;
+    const controller = new AbortController();
+    memberFlight = { controller, promise: readMembers(binding2.instanceId, conversationId, controller.signal) };
+    view.set((current) => ({ ...current, memberStatus: "loading" }));
+    return memberFlight.promise;
+  }
+  function refreshDashboardMembers() {
+    return refreshMembers(view.getSnapshot().binding);
+  }
+  async function readMembers(instanceId, conversationId, signal) {
     nextMemberPoll = Number.POSITIVE_INFINITY;
     try {
-      const { workers, navigation } = await productCall("work-members", { instanceId: binding2.instanceId, conversationId });
-      if (stopped2 || request !== memberRequest) return;
+      const { workers, navigation } = await productCall("work-members", { instanceId, conversationId }, signal);
+      if (stopped2 || signal.aborted) return;
       const state = view.getSnapshot();
       const selected = state.conversations.find((row2) => row2.conversationId === conversationId);
-      if (navigation && (navigation.conversationId !== conversationId || selected?.mainId && navigation.mainId !== selected.mainId)) return;
-      view.set({ ...state, workerMembers: workers, roleNavigation: navigation ?? null });
+      if (navigation && (navigation.conversationId !== conversationId || selected?.mainId && navigation.mainId !== selected.mainId)) {
+        view.set({ ...state, workerMembers: [], roleNavigation: null, memberStatus: "denied" });
+        return;
+      }
+      view.set({ ...state, workerMembers: workers, roleNavigation: navigation ?? null, memberStatus: null });
     } catch (error) {
-      if (request === memberRequest) clearRevokedRead(error);
+      if (stopped2 || signal.aborted || clearRevokedRead(error)) return;
+      const denied5 = ["FORBIDDEN", "PERMISSION_DENIED"].includes(error.code) || error.message === "Access denied.";
+      const unavailable12 = ["UNAVAILABLE", "NOT_FOUND", "HTTP_404", "UNSUPPORTED_CAPABILITY"].includes(error.code);
+      view.set((state) => denied5 || unavailable12 ? { ...state, workerMembers: [], roleNavigation: null, memberStatus: denied5 ? "denied" : "unavailable" } : { ...state, memberStatus: "stale" });
     } finally {
-      if (request === memberRequest) nextMemberPoll = Date.now() + 5e3;
+      if (!signal.aborted) {
+        memberFlight = void 0;
+        nextMemberPoll = Date.now() + 5e3;
+      }
     }
   }
   function refreshBoard(binding2) {
@@ -54048,6 +54111,7 @@ function applyProduct(ctx) {
     void poll();
     return () => {
       stopped2 = true;
+      memberFlight?.controller.abort();
       releaseInputs(false);
       clearTimeout(timer);
       window.removeEventListener("offline", loseConnection);
@@ -56067,7 +56131,8 @@ function applyProduct(ctx) {
           shellActions.openWork();
         },
         openProgress: shellActions.openCollaboration,
-        refreshMembers: () => refreshMembers(state.binding),
+        refreshMembers: refreshDashboardMembers,
+        memberStatus: state.memberStatus,
         openContext: () => shellActions.openRoleCard({ id: "context", role: "context", conversationId }),
         openModels: (trigger) => shellActions.openSettings("roles", { trigger }),
         openChannels: (trigger, imOnly) => shellActions.openSettings(imOnly ? "im" : "connectors", { trigger }),
@@ -57109,6 +57174,7 @@ function applyProduct(ctx) {
     if (card.role === "context") return (0, import_react127.createElement)(RoleContextPage, {
       navigation: state.roleNavigation,
       call: productCall,
+      mainGeneration: state.binding?.generation,
       scopeKey: workScope(state),
       readOnly: Boolean(state.connection?.connected),
       instanceId: state.binding?.instanceId,

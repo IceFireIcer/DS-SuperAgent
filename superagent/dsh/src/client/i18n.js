@@ -63,6 +63,7 @@ const ZH = {
   'No active conversations': '暂无对话',
   'Pending decisions · {count}': '待决定 · {count}',
   'Context unavailable': '暂无上下文数据',
+  'Could not load context.': '无法读取上下文。',
   '1 token left': '剩余 1 个 token',
   '{count} tokens left': '剩余 {count} 个 token',
   'Waiting for delegation': '等待委托',
