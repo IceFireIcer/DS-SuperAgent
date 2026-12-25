@@ -592,11 +592,11 @@ export async function checkProductUi(ctx) {
       await transcript.waitFor()
       const input = main.locator('.bt-main-composer textarea')
       const menu = page.locator('.bt-pages-menu:not([inert])')
-      const firstPages = {
-        main: ['collaboration', 'work', 'main', 'health', 'new'],
-        collaboration: ['main', 'work', 'collaboration', 'health', 'new'],
-        work: ['collaboration', 'main', 'work', 'health', 'new'],
-      }
+      const firstPages = ['collaboration', 'main', 'work', 'health', 'new']
+      const buttonBounds = elements => elements.map(el => {
+        const { x, y, width, height } = el.getBoundingClientRect()
+        return { id: el.dataset.page, x, y, width, height }
+      })
       const positions = async (current = 'main') => {
         await page.evaluate(() => document.fonts.ready)
         const header = page.locator('[data-slot="conversation.header"] header:has(.bt-pages),.bt-workbench-panel>.bt-workbench-nav').first()
@@ -608,12 +608,12 @@ export async function checkProductUi(ctx) {
         })
         await navigation.locator('.bt-island[data-expanded=false]').waitFor()
         const entries = island.locator('[data-page]')
-        const collapsed = await entries.evaluateAll(elements => elements.map(el => el.dataset.page))
-        assert.deepEqual(collapsed, ['main', 'work', 'health'])
+        const collapsed = await entries.evaluateAll(buttonBounds)
+        assert.deepEqual(collapsed.map(button => button.id), ['main', 'work', 'health'])
         const compact = await island.boundingBox()
         assert.equal(compact.width, 164)
         assert.equal(compact.height, 48)
-        await island.hover()
+        await entry('work').hover()
         await entry('activity').waitFor({ state: 'attached' })
         await entry(current).and(page.locator('[aria-current=page]')).waitFor()
         await island.evaluate(node => Promise.allSettled(node.getAnimations({ subtree: true })
@@ -621,18 +621,18 @@ export async function checkProductUi(ctx) {
           .map(animation => animation.finished)))
         const expanded = await island.boundingBox()
         assert.equal(expanded.x + expanded.width / 2, compact.x + compact.width / 2)
-        const buttons = await entries.evaluateAll(elements => elements.map(el => {
-          const { x, y, width, height } = el.getBoundingClientRect()
-          return { id: el.dataset.page, x, y, width, height }
-        }))
+        const buttons = await entries.evaluateAll(buttonBounds)
+        assert.deepEqual(buttons.filter(button => ['main', 'work', 'health'].includes(button.id)), collapsed)
+        assert.ok(await entry('work').evaluate(button => button.matches(':hover')))
+        assert.equal(await island.locator('.bt-island-scroll:visible').count(), 2)
         const ids = buttons.map(button => button.id)
         assert.equal(new Set(ids).size, ids.length)
         assert.ok(ids.includes('actions') && ids.includes('activity'))
         const visible = buttons.filter(button => button.x >= expanded.x && button.x + button.width <= expanded.x + expanded.width)
-        const expected = expanded.width === 164 ? firstPages[current].slice(1, 4) : firstPages[current]
+        const expected = visible.length === 3 ? firstPages.slice(1, 4) : firstPages
         assert.deepEqual(ids.slice(0, expected.length), expected)
         assert.deepEqual(visible.map(button => button.id), expected)
-        assert.equal(expanded.width, expected.length * 48 + 20)
+        assert.equal(expanded.width, expected.length * 48 + 56)
         assert.ok(visible.every(({ x, y, width, height }) => x > 0 && y >= 0 && width === 48 && height === 44))
         return visible.map(({ x, y, width, height }) => [x, y, width, height])
       }

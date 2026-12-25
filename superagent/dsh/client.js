@@ -8324,6 +8324,8 @@ var ZH = {
   "Execution location": "执行位置",
   "Workspace pages": "工作台页面",
   "More pages": "更多页面",
+  "Scroll left": "向左滚动",
+  "Scroll right": "向右滚动",
   Outline: "大纲",
   "Right tools": "右侧工具",
   Views: "视图",
@@ -32793,32 +32795,37 @@ function readPins() {
 }
 var step = 48;
 var edge = 10;
-function useHeaderSpace(bar, title2, location, children) {
+var scrollEdge = 28;
+function useHeaderSpace(bar, title2, location, children, total) {
   const [slots, setSlots] = (0, import_react66.useState)(5);
   (0, import_react66.useLayoutEffect)(() => {
     const node = bar.current;
     const frame = node.parentElement;
+    const header = frame.closest('[data-slot="conversation.header"] header');
     const overlay = window.navigator.windowControlsOverlay;
     const heading = node.querySelector(".bt-page-heading");
     const tools = node.querySelector(".bt-workbench-tools");
     const measure = () => {
       const currentOverlay = window.navigator.windowControlsOverlay;
       const area = currentOverlay?.visible && currentOverlay.getTitlebarAreaRect();
-      const bounds = frame.getBoundingClientRect();
+      const bounds = (header ?? frame).getBoundingClientRect();
       const inset = area && bounds.top < area.y + area.height && bounds.bottom > area.y ? Math.max(0, Math.ceil(bounds.right - area.x - area.width)) : 0;
-      frame.style.setProperty("--bt-caption-inset", inset + "px");
+      const trailing = header ? bounds.right - frame.getBoundingClientRect().right - parseFloat(window.getComputedStyle(header).paddingRight) : 0;
+      frame.style.setProperty("--bt-leading-inset", Math.max(0, trailing - inset) + "px");
+      frame.style.setProperty("--bt-caption-inset", Math.max(0, inset - trailing) + "px");
       const width = node.clientWidth;
       if (!width) return;
       const label2 = Math.min(168, [...heading.children].reduce((sum, item) => sum + item.scrollWidth, 0));
       const utilities = [...tools.children].reduce((sum, item) => sum + Math.min(96, item.scrollWidth) + 4, 0);
       const side = Math.max(72, label2, utilities) + 12;
-      const capacity = Math.floor((width - 2 * (side + edge)) / step);
-      setSlots(capacity >= 5 ? 5 : capacity >= 3 ? 3 : 2);
+      const fits = (count4) => width >= count4 * step + 2 * (side + (total > count4 ? scrollEdge : edge));
+      setSlots(fits(5) ? 5 : fits(3) ? 3 : 2);
     };
     measure();
     const observer = window.ResizeObserver && new window.ResizeObserver(measure);
     observer?.observe(node);
     observer?.observe(frame);
+    if (header) observer?.observe(header);
     window.addEventListener("resize", measure);
     overlay?.addEventListener("geometrychange", measure);
     return () => {
@@ -32826,7 +32833,7 @@ function useHeaderSpace(bar, title2, location, children) {
       window.removeEventListener("resize", measure);
       overlay?.removeEventListener("geometrychange", measure);
     };
-  }, [bar, title2, location, children]);
+  }, [bar, title2, location, children, total]);
   return slots;
 }
 function navigateByKey(event) {
@@ -32875,48 +32882,39 @@ function PageHint({ button: button6, page, expanded }) {
     page.status && (0, import_react66.createElement)("span", null, page.status)
   ), document.body);
 }
-function islandPages(entries, selected, slots) {
-  const byId = new Map(entries.map((page) => [page.id, page]));
-  const leading = ["collaboration", "main", "work", "health"].filter((id) => id !== selected.id);
-  const order = selected.compact ? [leading[0], leading[1], selected.id, leading[2], "new"] : ["main", "work", selected.id, "health", "new"];
-  if (slots === 3) order.push(order.shift());
-  if (slots === 2) order.unshift(selected.id, "new");
-  order.push("actions");
-  const first = [...new Set(order)].map((id) => byId.get(id)).filter(Boolean);
-  const rest = entries.filter((page) => !first.includes(page));
-  return [...first, ...rest];
-}
-function useIslandTrack(track, size, expanded, selected, focus, visible, menuOpen) {
-  const previous = (0, import_react66.useRef)(null);
-  const last = visible.length - size;
+function useIslandTrack(track, size, expanded, focus, overflow, menuOpen) {
   (0, import_react66.useLayoutEffect)(() => {
+    track.current.scrollLeft = 0;
+  }, [track, expanded, size]);
+  (0, import_react66.useLayoutEffect)(() => {
+    if (!focus || menuOpen) return;
     const node = track.current;
-    const before = previous.current;
-    const reset = !before || before.selected !== selected || before.expanded !== expanded;
-    if (reset) node.scrollLeft = 0;
-    const cells = [...node.children];
-    if (focus && !menuOpen) {
-      const index = cells.indexOf(focus.closest(".bt-island-item"));
-      if (index < 0 || focus.disabled) node.querySelector("button:enabled")?.focus({ preventScroll: true });
-      else {
-        const start = Math.round(node.scrollLeft / step);
-        node.scrollLeft = Math.max(index - size + 1, Math.min(start, index)) * step;
-      }
+    if (!focus.isConnected || focus.disabled) {
+      node.querySelector("button:enabled")?.focus({ preventScroll: true });
+      return;
     }
-    const ids = visible.map((page) => page.id);
-    if (before && reset && !reducedMotion()) {
-      for (const [index, cell] of cells.entries()) {
-        const oldIndex = before.ids.indexOf(ids[index]);
-        if (oldIndex < 0 || oldIndex >= before.size || index >= size) continue;
-        const offset = (oldIndex - index + (size - before.size) / 2) * step;
-        if (offset) cell.animate?.([{ transform: "translateX(" + offset + "px)" }, { transform: "none" }], SPRING_SHAPE);
-      }
-    }
-    previous.current = { ids, size, selected, expanded };
+    const index = [...node.children].indexOf(focus.closest(".bt-island-item"));
+    if (index < 0) return;
+    const start = Math.round(node.scrollLeft / step);
+    node.scrollLeft = Math.max(index - size + 1, Math.min(start, index)) * step;
   });
-  (0, import_react66.useLayoutEffect)(() => {
-    if (!last || menuOpen) return;
+  const scroll = (0, import_react66.useCallback)((direction4) => {
     const node = track.current;
+    const cells = [...node.children];
+    const positions2 = cells.length - size + 1;
+    const start = Math.round(node.scrollLeft / step);
+    const next = (start + direction4 + positions2) % positions2;
+    node.scrollLeft = next * step;
+    const focused = cells.findIndex((cell) => cell.contains(document.activeElement));
+    if (focused >= 0 && (focused < next || focused >= next + size)) {
+      const buttons = cells.slice(next, next + size).map((cell) => cell.querySelector("button:enabled"));
+      if (direction4 < 0) buttons.reverse();
+      buttons.find(Boolean)?.focus({ preventScroll: true });
+    }
+  }, [track, size]);
+  (0, import_react66.useLayoutEffect)(() => {
+    if (!overflow || menuOpen) return;
+    const node = track.current.parentElement;
     let distance = 0;
     let previousTime = 0;
     const wheel = (event) => {
@@ -32928,26 +32926,16 @@ function useIslandTrack(track, size, expanded, selected, focus, visible, menuOpe
       previousTime = event.timeStamp;
       distance += event.deltaMode ? Math.sign(delta) * step : delta;
       if (Math.abs(distance) < step / 2) return;
-      const direction4 = Math.sign(distance);
+      scroll(Math.sign(distance));
       distance = 0;
-      const start = Math.round(node.scrollLeft / step);
-      const next = (start + direction4 + last + 1) % (last + 1);
-      node.scrollLeft = next * step;
-      const cells = [...node.children];
-      const focused = cells.findIndex((cell) => cell.contains(document.activeElement));
-      if (focused >= 0 && (focused < next || focused >= next + size)) {
-        const buttons = cells.slice(next, next + size).map((cell) => cell.querySelector("button:enabled"));
-        if (direction4 < 0) buttons.reverse();
-        buttons.find(Boolean)?.focus({ preventScroll: true });
-      }
     };
     node.addEventListener("wheel", wheel, { passive: false });
     return () => node.removeEventListener("wheel", wheel);
-  }, [last, size, menuOpen, track]);
+  }, [overflow, menuOpen, track, scroll]);
+  return scroll;
 }
 function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger, showMenu, activate }) {
   const track = (0, import_react66.useRef)(null);
-  const firstHit = (0, import_react66.useRef)(null);
   const [noticesOpen, setNoticesOpen] = (0, import_react66.useState)(false);
   const [interaction, setInteraction] = (0, import_react66.useState)({});
   const { pointer, focus, tip } = interaction;
@@ -32955,102 +32943,106 @@ function NavigationIsland({ entries, selected, slots, notices, menuOpen, trigger
   const held = menuOpen || noticesOpen;
   const expanded = Boolean(pointer || focus || held);
   const compact = narrow ? [selected, ...entries.filter((page) => page.id === "new")] : entries.filter((page) => page.compact);
-  const visible = expanded ? islandPages(entries, selected, slots) : compact;
-  const hinted = !held && visible.find((page) => page.id === tip?.dataset.page);
-  const count4 = Math.min(entries.length, slots);
+  const wings = slots === 5 && entries.length >= 5;
+  const count4 = wings ? 5 : compact.length;
   const size = expanded ? count4 : compact.length;
-  useIslandTrack(track, size, expanded, selected.id, focus, visible, held);
+  const expandedPages = wings ? entries : [...compact, ...entries.filter((page) => !compact.includes(page))];
+  const pages4 = expanded ? expandedPages : compact;
+  const hinted = !held && pages4.find((page) => page.id === tip?.dataset.page);
+  const overflow = expanded && entries.length > count4;
+  const fullWidth = count4 * step + 2 * (entries.length > count4 ? scrollEdge : edge);
+  const scroll = useIslandTrack(track, size, expanded, focus, overflow, held);
+  function scrollButton(direction4, label2, icon) {
+    return (0, import_react66.createElement)("button", {
+      type: "button",
+      className: "bt-island-scroll",
+      "aria-label": label2,
+      disabled: held,
+      onMouseDown: (event) => event.preventDefault(),
+      onClick: () => scroll(direction4)
+    }, (0, import_react66.createElement)(icon));
+  }
   function enter(event) {
     if (!event.currentTarget.contains(event.target)) return;
     const button6 = event.target.closest("button");
-    if (!expanded && button6) {
-      firstHit.current = { button: button6, x: event.clientX, y: event.clientY, time: event.timeStamp };
-    }
     setInteraction((previous) => ({ ...previous, pointer: true, tip: button6 }));
-  }
-  function protectClick(event) {
-    const hit = firstHit.current;
-    firstHit.current = null;
-    if (!hit || !event.detail || !hit.button.isConnected || hit.button.contains(event.target) || event.timeStamp - hit.time > SPRING_SHAPE.duration || Math.hypot(event.clientX - hit.x, event.clientY - hit.y) > 5) return;
-    event.preventDefault();
-    event.stopPropagation();
-    hit.button.focus({ preventScroll: true });
-    hit.button.click();
   }
   function openPinMenu(event, page) {
     event.preventDefault();
     showMenu(page, event.currentTarget);
   }
-  return (0, import_react66.createElement)("div", {
-    className: "bt-island",
-    "data-expanded": expanded,
-    "data-narrow": narrow,
-    "data-overflow": visible.length > size,
-    style: {
-      "--bt-island-step": step + "px",
-      "--bt-island-edge": edge + "px",
-      "--bt-island-count": count4,
-      "--bt-island-scale": (size * step + 2 * edge) / (count4 * step + 2 * edge)
-    },
-    onPointerOver: enter,
-    onClickCapture: protectClick,
-    onWheelCapture: () => {
-      firstHit.current = null;
-    },
-    onPointerLeave: () => {
-      firstHit.current = null;
-      setInteraction((previous) => ({ ...previous, pointer: false, tip: previous.focus }));
-    },
-    onFocus: (event) => {
-      if (!event.currentTarget.contains(event.target)) return;
-      const button6 = event.target;
-      setInteraction((previous) => ({ ...previous, focus: button6, tip: button6 }));
-    },
-    onBlur: (event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) {
-        setInteraction((previous) => ({ ...previous, focus: null, tip: previous.pointer ? previous.tip : null }));
+  return (0, import_react66.createElement)(
+    "div",
+    {
+      className: "bt-island",
+      "data-expanded": expanded,
+      "data-narrow": narrow,
+      "data-overflow": overflow,
+      "data-wings": expanded && wings,
+      style: {
+        "--bt-island-step": step + "px",
+        "--bt-island-edge": (overflow ? scrollEdge : edge) + "px",
+        "--bt-island-width": fullWidth + "px",
+        "--bt-island-scale": expanded ? 1 : (size * step + 2 * edge) / fullWidth
+      },
+      onPointerOver: enter,
+      onPointerLeave: () => {
+        setInteraction((previous) => ({ ...previous, pointer: false, tip: previous.focus }));
+      },
+      onFocus: (event) => {
+        if (!event.currentTarget.contains(event.target)) return;
+        const button6 = event.target;
+        setInteraction((previous) => ({ ...previous, focus: button6, tip: button6 }));
+      },
+      onBlur: (event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setInteraction((previous) => ({ ...previous, focus: null, tip: previous.pointer ? previous.tip : null }));
+        }
       }
     },
-    onKeyDown: navigateByKey
-  }, (0, import_react66.createElement)("div", {
-    className: "bt-island-track",
-    ref: track,
-    style: { width: size * step },
-    onScroll: () => {
-      firstHit.current = null;
-      setInteraction((previous) => previous.tip === previous.focus ? previous : { ...previous, tip: previous.focus });
-    }
-  }, visible.map((page) => {
-    const actions5 = page.id === "actions";
-    const badge = page.id === "main" && notices?.items.length > 0;
-    return (0, import_react66.createElement)(
-      "div",
-      { className: "bt-island-item", key: page.id, "data-entry": page.id },
-      (0, import_react66.createElement)("button", {
-        type: "button",
-        "data-page": page.id,
-        "aria-label": page.name,
-        "aria-current": page.selected ? "page" : void 0,
-        "aria-description": page.status || void 0,
-        "aria-busy": page.busy || void 0,
-        "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0,
-        "aria-haspopup": actions5 ? "menu" : void 0,
-        "aria-expanded": actions5 ? menuOpen && trigger === page.id : void 0,
-        disabled: !page.open && !actions5 || page.busy,
-        onClick: (event) => actions5 ? showMenu(page, event.currentTarget) : activate(page),
-        onContextMenu: page.pin ? (event) => openPinMenu(event, page) : void 0,
-        onKeyDown: (event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (page.pin && (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) openPinMenu(event, page);
-          if (actions5 && event.key === "ArrowDown") {
-            event.preventDefault();
-            showMenu(page, event.currentTarget);
+    overflow && scrollButton(-1, t("Scroll left"), ChevronLeftIcon),
+    (0, import_react66.createElement)("div", {
+      className: "bt-island-track",
+      ref: track,
+      style: { width: size * step },
+      onKeyDown: navigateByKey,
+      onScroll: () => {
+        setInteraction((previous) => previous.tip === previous.focus ? previous : { ...previous, tip: previous.focus });
+      }
+    }, pages4.map((page) => {
+      const actions5 = page.id === "actions";
+      const badge = page.id === "main" && notices?.items.length > 0;
+      return (0, import_react66.createElement)(
+        "div",
+        { className: "bt-island-item", key: page.id, "data-entry": page.id },
+        (0, import_react66.createElement)("button", {
+          type: "button",
+          "data-page": page.id,
+          "aria-label": page.name,
+          "aria-current": page.selected ? "page" : void 0,
+          "aria-description": page.status || void 0,
+          "aria-busy": page.busy || void 0,
+          "aria-keyshortcuts": page.id === "main" ? "Control+l Meta+l" : void 0,
+          "aria-haspopup": actions5 ? "menu" : void 0,
+          "aria-expanded": actions5 ? menuOpen && trigger === page.id : void 0,
+          disabled: !page.open && !actions5 || page.busy,
+          onClick: (event) => actions5 ? showMenu(page, event.currentTarget) : activate(page),
+          onContextMenu: page.pin ? (event) => openPinMenu(event, page) : void 0,
+          onKeyDown: (event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (page.pin && (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)) openPinMenu(event, page);
+            if (actions5 && event.key === "ArrowDown") {
+              event.preventDefault();
+              showMenu(page, event.currentTarget);
+            }
           }
-        }
-      }, (0, import_react66.createElement)(page.icon), page.status && !badge && (0, import_react66.createElement)("span", { className: "bt-island-dot", "aria-hidden": true })),
-      badge ? (0, import_react66.createElement)(NotificationList, { ...notices, onExpandedChange: setNoticesOpen }) : null
-    );
-  })), hinted && (0, import_react66.createElement)(PageHint, { button: tip, page: hinted, expanded }));
+        }, (0, import_react66.createElement)(page.icon), page.status && !badge && (0, import_react66.createElement)("span", { className: "bt-island-dot", "aria-hidden": true })),
+        badge ? (0, import_react66.createElement)(NotificationList, { ...notices, onExpandedChange: setNoticesOpen }) : null
+      );
+    })),
+    overflow && scrollButton(1, t("Scroll right"), ChevronRightIcon),
+    hinted && (0, import_react66.createElement)(PageHint, { button: tip, page: hinted, expanded })
+  );
 }
 function PageBar({
   actions: actions5,
@@ -33075,19 +33067,19 @@ function PageBar({
   const currentTitle = title2 ?? conversation?.title;
   const primary = [
     {
+      id: "collaboration",
+      name: t("Collaboration overview"),
+      icon: PeopleIcon,
+      open: actions5.openCollaboration,
+      status: pending && t("Needs your decision")
+    },
+    {
       id: "main",
       name: t("Conversation"),
       icon: ChatsIcon,
       open: actions5.openMain,
       compact: true,
       status: unread && t("Unread activity")
-    },
-    {
-      id: "collaboration",
-      name: t("Collaboration overview"),
-      icon: PeopleIcon,
-      open: actions5.openCollaboration,
-      status: pending && t("Needs your decision")
     },
     {
       id: "work",
@@ -33136,7 +33128,7 @@ function PageBar({
   const entries = primary.map((page) => page.id === "health" ? pinnable(page) : page);
   if (conversation) entries.push({ id: "actions", name: t("Conversation actions"), icon: SlidersIcon });
   entries.push(...extras.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))));
-  const selected = entries.find((page) => page.selected) ?? entries[0];
+  const selected = entries.find((page) => page.selected) ?? entries.find((page) => page.id === "main");
   const target = entries.find((page) => page.id === trigger);
   const previousPage = (0, import_react66.useRef)(selected.id);
   (0, import_react66.useLayoutEffect)(() => {
@@ -33231,7 +33223,7 @@ function PageBar({
   }) : currentTitle && (0, import_react66.createElement)("strong", { className: "bt-page-title", title: currentTitle }, currentTitle);
   const bar = (0, import_react66.useRef)(null);
   const location = !selected.compact && selected;
-  const slots = useHeaderSpace(bar, currentTitle, location?.name, children);
+  const slots = useHeaderSpace(bar, currentTitle, location?.name, children, entries.length);
   return (0, import_react66.createElement)(
     "div",
     { className: "bt-workbench-nav", "data-window-drag": "" },
@@ -33255,13 +33247,12 @@ var WORKBENCH_CSS = `
 .bt-workbench-panel>:is(.bt-main-conversation,.bt-observation){height:auto;flex:1;min-height:0}
 .bt-workbench-nav{display:flex;align-items:center;gap:16px;box-sizing:border-box;min-width:0;max-width:100%;font:var(--bt-font-body)/var(--bt-line-heading) var(--bt-font);color:var(--bt-ink);flex:none;-webkit-app-region:drag;container-type:inline-size}
 .bt-workbench-nav :is(button,input,.bt-conversation-edit,.bt-island){-webkit-app-region:no-drag}
-.bt-workbench-nav>.bt-pages{margin-inline-end:var(--bt-caption-inset,0px)}
+.bt-workbench-nav>.bt-pages{margin-inline:var(--bt-leading-inset,0px) var(--bt-caption-inset,0px)}
 .bt-workbench-panel>.bt-workbench-nav{min-height:54px;padding:8px 18px 8px max(18px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--bt-line);background:var(--bt-main)}
 .bt-workbench-panel>:not(.bt-workbench-nav,.bt-collab-nav){animation:bt-surface-enter var(--bt-duration-enter) var(--bt-ease-out)}
 .bt-pages{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;min-width:0;flex:1;width:100%}
 .bt-pages button,.bt-pages-menu button{display:inline-flex;flex:none;align-items:center;justify-content:center;gap:7px;min-height:35px;min-width:34px;max-width:100%;padding:6px 11px;border:0;border-radius:var(--bt-radius-input);background:transparent;color:var(--bt-ink-2);font:inherit;font-weight:500;cursor:pointer;-webkit-app-region:no-drag;transition:background-color var(--bt-duration-fast),color var(--bt-duration-fast),scale var(--bt-duration-base) var(--bt-ease-spring)}
-.bt-pages button>svg,.bt-pages-menu button>svg{width:17px;height:17px;flex:none;transition:translate var(--bt-duration-base) var(--bt-ease-spring)}
-@media(prefers-reduced-motion:no-preference){body:not([data-bt-motion=quiet]) .bt-pages button:hover>svg{translate:0 -1px}}
+.bt-pages button>svg,.bt-pages-menu button>svg{width:17px;height:17px;flex:none}
 .bt-pages button:hover,.bt-pages-menu button:hover,.bt-pages button[aria-expanded=true]{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-pages button[aria-current],.bt-pages-menu :is([aria-checked=true],[aria-current]){background:var(--bt-active);color:var(--bt-accent-text);font-weight:600}
 .bt-pages button:focus-visible,.bt-pages-menu button:focus-visible{outline:2px solid var(--bt-focus);outline-offset:-2px}
@@ -33272,8 +33263,17 @@ var WORKBENCH_CSS = `
 .bt-page-location+.bt-page-title{font-weight:400;color:var(--bt-ink-2)}
 .bt-page-heading>.bt-conversation-edit{flex:1;min-width:0}
 .bt-island{position:relative;isolation:isolate;display:flex;align-items:center;padding:2px var(--bt-island-edge);-webkit-app-region:no-drag}
-.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:0 auto 0 50%;width:calc(var(--bt-island-count) * var(--bt-island-step) + 2 * var(--bt-island-edge));translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
-.bt-island[data-expanded=true]::before{mask-image:linear-gradient(to right,transparent,color-mix(in srgb,var(--bt-ink) 40%,transparent) 5%,color-mix(in srgb,var(--bt-ink) 75%,transparent) 10%,var(--bt-ink) 20%,var(--bt-ink) 80%,color-mix(in srgb,var(--bt-ink) 75%,transparent) 90%,color-mix(in srgb,var(--bt-ink) 40%,transparent) 95%,transparent);mask-clip:no-clip}
+.bt-island::before{content:'';position:absolute;z-index:-1;pointer-events:none;inset:0 auto 0 50%;width:var(--bt-island-width);translate:-50% 0;scale:var(--bt-island-scale) 1;box-sizing:border-box;border:1px solid var(--bt-line);border-radius:999px;corner-shape:round;background:var(--bt-surface-raised);box-shadow:var(--bt-shadow-sm)}
+.bt-island[data-overflow=true]::before{
+  --bt-fade-low:color-mix(in srgb,var(--bt-ink) 18%,transparent);
+  --bt-fade-high:color-mix(in srgb,var(--bt-ink) 65%,transparent);
+  mask-image:linear-gradient(to right,transparent,var(--bt-fade-low) 10%,var(--bt-fade-high) 23%,var(--bt-ink) 36%,var(--bt-ink) 64%,var(--bt-fade-high) 77%,var(--bt-fade-low) 90%,transparent);
+  mask-clip:no-clip
+}
+.bt-island .bt-island-scroll{position:absolute;width:var(--bt-island-edge);min-width:0;height:36px;padding:0;border-radius:999px;corner-shape:round}
+.bt-island .bt-island-scroll:first-child{left:0}
+.bt-island .bt-island-scroll:last-child{right:0}
+.bt-island .bt-island-scroll>svg{width:18px;height:18px;pointer-events:none}
 .bt-island-track{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-behavior:auto;scroll-snap-type:x mandatory}
 .bt-island-item{position:relative;flex:none;width:var(--bt-island-step);height:44px;scroll-snap-align:start}
 .bt-pages .bt-island button[data-page]{position:relative;box-sizing:border-box;width:100%;height:100%;padding:0;border-radius:999px;corner-shape:round}
@@ -33287,9 +33287,12 @@ var WORKBENCH_CSS = `
 .bt-island-hint span{display:block;font-weight:400}
 @media(prefers-reduced-motion:no-preference){
   body:not([data-bt-motion=quiet]) .bt-island::before{transition:${spring(SPRING_SHAPE, "scale")}}
-  body:not([data-bt-motion=quiet]) .bt-island[data-expanded=true] .bt-island-item{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+  .bt-island[data-wings=true] .bt-island-item:first-child{--bt-enter-from:20px}
+  .bt-island[data-wings=true] .bt-island-item:nth-child(5){--bt-enter-from:-20px}
+  body:not([data-bt-motion=quiet]) .bt-island[data-wings=true] .bt-island-item:is(:first-child,:nth-child(5)) button>:is(svg,.bt-island-dot),
+  body:not([data-bt-motion=quiet]) .bt-island-scroll>svg{animation:bt-island-enter ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 }
-@keyframes bt-island-enter{from{scale:.9}to{scale:1}}
+@keyframes bt-island-enter{from{opacity:0;transform:translateX(var(--bt-enter-from,0px))}to{opacity:1;transform:none}}
 .bt-workbench-tools{grid-column:3;grid-row:1;justify-content:flex-end;gap:4px}
 @container (max-width:360px){
   .bt-pages .bt-workbench-tools:not(:empty){grid-row:2;grid-column:1/-1;justify-content:flex-start;margin-right:0}

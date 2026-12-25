@@ -2561,6 +2561,8 @@ const ZH = {
   'Execution location': '执行位置',
   'Workspace pages': '工作台页面',
   'More pages': '更多页面',
+  'Scroll left': '向左滚动',
+  'Scroll right': '向右滚动',
   Outline: '大纲',
   'Right tools': '右侧工具',
   Views: '视图',

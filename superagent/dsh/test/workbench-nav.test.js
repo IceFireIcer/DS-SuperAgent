@@ -71,36 +71,64 @@ test('WorkbenchNav keeps the three primary pages stable with no outside actions'
   assert.match(WORKBENCH_CSS, /\.bt-pages button:focus-visible[^}]*outline:2px solid var\(--bt-focus\)/u)
 })
 
-test('the island keeps the current page in the middle and the actions after the first five seats', async context => {
+test('expanding around the three compact buttons keeps their order on every page', async context => {
   const { document, entries, page, focus, render } = await mount(context, {
     actions: baseActions([]), current: 'main', conversation: conversation('a'),
   })
-  for (const [current, first] of [
-    ['main', ['collaboration', 'work', 'main', 'health', 'new']],
-    ['work', ['collaboration', 'main', 'work', 'health', 'new']],
-    ['health', ['collaboration', 'main', 'health', 'work', 'new']],
-    ['collaboration', ['main', 'work', 'collaboration', 'health', 'new']],
-    ['activity', ['main', 'work', 'activity', 'health', 'new']],
-  ]) {
+  for (const current of ['main', 'work', 'health', 'collaboration', 'activity']) {
     await render({ current })
-    await focus(page('main'))
-    assert.deepEqual(entries().slice(0, 5), first)
-    assert.equal(entries()[5], 'actions')
-    assert.equal(new Set(entries()).size, entries().length)
+    const compact = entries().map(page)
+    await focus(page('work'))
+    assert.deepEqual(entries(), ['collaboration', 'main', 'work', 'health', 'new', 'actions', 'activity'])
+    entries().slice(1, 4).forEach((id, index) => assert.equal(page(id), compact[index]))
     assert.equal(page(current).getAttribute('aria-current'), 'page')
     assert.equal(document.querySelector('.bt-island-track').scrollLeft, 0)
     await focus(document.querySelector('#outside'))
   }
 })
 
-test('a first click at the compact location still opens the intended page as the buttons move', async context => {
+test('the first click opens the hovered button and the edge controls scroll one seat at a time', async context => {
   const calls = []
-  const { document, move, page } = await mount(context, { actions: baseActions(calls), current: 'main' })
-  await move(document.body, page('main'))
-  await act(async () => page('work').dispatchEvent(new document.defaultView.MouseEvent('click', { bubbles: true, detail: 1 })))
-  assert.deepEqual(calls, ['main'])
-  await act(async () => page('work').click())
-  assert.deepEqual(calls, ['main', 'work'])
+  const { document, move, page, render, focus, click } = await mount(context, {
+    actions: baseActions(calls), current: 'main', conversation: conversation('a'),
+  })
+  const track = document.querySelector('.bt-island-track')
+  const work = page('work')
+  await move(document.body, work)
+  assert.equal(page('work'), work)
+  await act(async () => work.dispatchEvent(new document.defaultView.MouseEvent('click', { bubbles: true, detail: 1 })))
+  assert.deepEqual(calls, ['work'])
+  const left = document.querySelector('[aria-label="Scroll left"]')
+  const right = document.querySelector('[aria-label="Scroll right"]')
+  await click(right)
+  assert.equal(track.scrollLeft, 48)
+  await render({ current: 'work' })
+  assert.equal(track.scrollLeft, 48)
+  await click(left)
+  assert.equal(track.scrollLeft, 0)
+  await click(left)
+  assert.equal(track.scrollLeft, 96)
+  assert.deepEqual(calls, ['work'])
+  await focus(document.querySelector('#outside'))
+  await move(left, document.body)
+  await move(document.body, work)
+  assert.equal(track.scrollLeft, 0)
+  await render({ actions: { ...baseActions(calls), openActivity: undefined }, conversation: null })
+  assert.equal(document.querySelector('.bt-island-scroll'), null)
+})
+
+test('three seats stay aligned when space or permissions limit the expanded row', async context => {
+  const actions = baseActions([])
+  const { document, focus, entries, page, render } = await mount(context, { current: 'health', actions })
+  await resize(document, 400)
+  await focus(page('health'))
+  const track = document.querySelector('.bt-island-track')
+  assert.equal(track.style.width, '144px')
+  assert.deepEqual(entries().slice(0, 3), ['main', 'work', 'health'])
+  await render({ actions: { ...actions, createConversation: undefined, openActivity: undefined } })
+  await resize(document, 850)
+  assert.equal(track.style.width, '144px')
+  assert.deepEqual(entries(), ['main', 'work', 'health', 'collaboration'])
 })
 
 test('focus and pointer share one hint and keep the island open until both leave', async context => {
@@ -110,7 +138,7 @@ test('focus and pointer share one hint and keep the island open until both leave
   assert.equal(document.querySelector('.bt-pages [aria-current]'), null)
   await focus(page('main'))
   assert.deepEqual(entries().map(id => page(id).getAttribute('aria-label')),
-    ['Conversation', 'Work', 'Collaboration overview', 'Dashboard', 'New conversation', 'Activity'])
+    ['Collaboration overview', 'Conversation', 'Work', 'Dashboard', 'New conversation', 'Activity'])
   assert.equal(page('collaboration').getAttribute('aria-current'), 'page')
   assert.equal(document.querySelector('[role=tooltip]').textContent, 'Conversation')
   await move(document.body, page('work'))
@@ -242,7 +270,9 @@ test('the selected extension retains one target and caption buttons keep their o
   await resize(document, 850)
   assert.equal(frame.style.getPropertyValue('--bt-caption-inset'), '0px')
   assert.equal(document.querySelector('.bt-page-extra'), null)
-  assert.equal(entries()[2], 'view:outline')
+  assert.deepEqual(entries().slice(0, 5), ['collaboration', 'main', 'work', 'health', 'new'])
+  assert.equal(entries()[5], 'view:outline')
+  assert.equal(document.activeElement, page('view:outline'))
 })
 
 test('live status dots describe their meaning and clear, including a pinned Dashboard', async context => {
