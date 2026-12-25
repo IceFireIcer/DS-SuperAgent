@@ -61,36 +61,74 @@ body {
 }
 .whale { width: var(--whale-width); }
 .whale-svg { display: block; width: 100%; }
+.tide { display: none; }
 body[data-status=loading] {
-  --brand-left: clamp(40px, 5vw, 88px);
-  --brand-top: max(56px, 10vh);
-  --brand-width: 88px;
+  --brand-width: clamp(96px, min(12vw, 19vh), 196px);
+  --mark-height: calc(var(--brand-width) * 945 / 1600);
+  --brand-left: calc(50vw - var(--brand-width) / 2);
+  --brand-top: calc(35vh - var(--mark-height) / 2);
+  --sea-blue: #397aff;
+  --sea-aqua: #28d4f9;
+  --sea-glint: #fff;
+  --sky: #f9fcff;
+  --horizon: #c5e9ff;
 
   & .stage {
-    padding: var(--brand-top) var(--brand-left);
-    align-items: flex-start;
     justify-content: flex-start;
-    gap: clamp(12px, 2vh, 28px);
+    padding: calc(var(--brand-top) + var(--mark-height) + clamp(18px, 3vh, 40px)) 24px 0;
+    gap: clamp(16px, 2.5vh, 28px);
     overflow: clip;
   }
+  & .stage::before {
+    background:
+      radial-gradient(ellipse 65% 50% at 50% 46%, var(--sky) 18%, transparent 100%),
+      linear-gradient(var(--bt-main) 5%, var(--horizon) 95%);
+  }
+  & .tide {
+    display: block;
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    bottom: -2px;
+    left: -8%;
+    width: 116%;
+    height: 46%;
+    stroke: var(--sea-glint);
+    stroke-opacity: .55;
+    stroke-width: 1.25;
+  }
   & .brand {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: clamp(16px, 2.5vh, 36px);
-    font-size: clamp(56px, min(10.25vw, 16vh), 220px);
-    line-height: 1.15;
+    font-size: clamp(42px, min(5.2vw, 8.4vh), 96px);
+    line-height: 1.2;
     letter-spacing: -.045em;
     white-space: nowrap;
   }
-  & .whale { width: var(--brand-width); }
+  & .whale {
+    position: absolute;
+    width: var(--brand-width);
+    left: var(--brand-left);
+    top: var(--brand-top);
+  }
 }
+@media (prefers-color-scheme: dark) {
+  body[data-status=loading] {
+    --sky: #172f57;
+    --horizon: #091431;
+    --sea-blue: #3064d9;
+    --sea-aqua: #28b2dc;
+    --sea-glint: #528df2;
+  }
+}
+.startup-feedback { text-align: center; }
 .startup-status {
   margin: 0;
   color: var(--bt-ink-2);
-  font-size: clamp(24px, min(3.6vw, 5.6vh), 76px);
+  font-size: clamp(17px, min(1.65vw, 2.7vh), 26px);
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1.4;
+  letter-spacing: .04em;
 }
+.startup-status:lang(zh) { letter-spacing: .18em; padding-left: .18em; }
 .startup-feedback button {
   margin-top: 16px;
   padding: 6px 16px;
@@ -105,41 +143,33 @@ body[data-status=loading] {
 .startup-feedback button:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
 body[data-phase=done] .stage { opacity: 0; }
 
-/* The product's shape and layout springs, sampled as in motion.js. */
 @media (prefers-reduced-motion: no-preference) {
   body[data-status=loading][data-motion=normal] {
-    --shape: linear(0, .051, .1692, .3153, .4639, .6001, .7163, .8102, .8823, .935, .9717, .9955, 1.0098, 1.0171, 1.0198, 1.0195, 1.0175, 1.0147, 1.0117, 1.0089, 1.0064, 1.0044, 1.0028, 1.0016, 1);
-    --glide: linear(0, .0569, .1787, .3185, .4527, .5706, .669, .7484, .8109, .8592, .896, .9237, .9443, .9596, .9708, .979, .9849, .9892, .9923, .9945, .9961, .9973, .9981, .9986, 1);
-    --center-scale: calc(var(--whale-width) / var(--brand-width));
-    --center-x: calc(50vw - var(--brand-left) - 50%);
+    --glide: cubic-bezier(.33, 0, .16, 1);
     --center-y: calc(50vh - var(--brand-top) - 50%);
-    --center: translateX(var(--center-x)) scale(var(--center-scale));
-    --enlarged: translateX(var(--center-x)) scale(calc(var(--center-scale) * 1.12));
+    --enlarged: translateY(var(--center-y)) scale(1.12);
 
     &:not([data-phase]) .brand { visibility: hidden; }
     &:is([data-phase=enter], [data-phase=enlarge], [data-phase=fly-to-brand]) .brand-name { visibility: hidden; }
     &:not(:is([data-phase=show-status], [data-phase=wait], [data-phase=handoff])) .startup-feedback { visibility: hidden; }
-
-    /* Separate horizontal and vertical easing bends the two flights in opposite directions. */
+    & .tide g { animation: drift 7s ease-in-out infinite alternate; }
+    & .tide .current { animation-direction: alternate-reverse; animation-duration: 9s; }
+    & .tide .surf { animation-duration: 5s; }
     &[data-phase=enter] .whale {
-      animation: swim-in var(--duration) ease-out both, descend var(--duration) ease-in-out both;
+      animation: swim-in var(--duration) cubic-bezier(.2, .55, .24, 1) both, descend var(--duration) ease-in-out both;
     }
-    &[data-phase=enlarge] .whale {
-      translate: 0 var(--center-y);
-      animation: enlarge var(--duration) var(--shape) both;
-    }
-    &[data-phase=fly-to-brand] .whale {
-      animation: fly-to-brand var(--duration) ease-out both, descend var(--duration) ease-in-out reverse both;
-    }
+    &[data-phase=enlarge] .whale { animation: enlarge var(--duration) ease-in-out both; }
+    &[data-phase=fly-to-brand] .whale { animation: surface var(--duration) var(--glide) both; }
     &[data-phase=reveal-name] .brand-name {
       mask-image: linear-gradient(to right, black 40%, transparent 60%);
       mask-size: 250% 100%;
       mask-repeat: no-repeat;
-      animation: reveal-name var(--duration) linear both;
+      animation: reveal-name var(--duration) ease-in-out both;
     }
     &[data-phase=show-status] .startup-status { animation: appear var(--duration) ease-out both; }
-    &[data-phase=handoff] :is(.brand-name, .startup-feedback) { animation: disappear 160ms ease-out both; }
-    &[data-phase=handoff] .stage::before { animation: dissolve var(--duration) ease-in-out both; }
+    & .startup-feedback button { animation: appear 240ms ease-out both; }
+    &[data-phase=handoff] :is(.brand-name, .startup-feedback) { animation: disappear 190ms ease-out both; }
+    &[data-phase=handoff] .stage::before, &[data-phase=handoff] .tide { animation: dissolve var(--duration) ease-in-out both; }
     &[data-phase=handoff] .whale { transform-origin: top left; }
     &[data-handoff=anchor] .whale {
       animation: dock var(--duration) var(--glide) both, blend var(--duration) linear both;
@@ -147,14 +177,22 @@ body[data-phase=done] .stage { opacity: 0; }
     &[data-handoff=fade] .whale { animation: disappear var(--fade-time, var(--duration)) ease-out both; }
   }
 }
-@keyframes swim-in {
-  from { transform: translateX(0) scale(calc(var(--center-scale) * .72)); }
-  to { transform: var(--center); }
+@keyframes drift {
+  from { transform: translate(-4%, 0); }
+  to { transform: translate(4%, 3%); }
 }
-@keyframes descend { from { translate: 0 0; } to { translate: 0 var(--center-y); } }
-@keyframes enlarge { from { transform: var(--center); } to { transform: var(--enlarged); } }
-@keyframes fly-to-brand { from { transform: var(--enlarged); } to { transform: none; } }
-@keyframes reveal-name { from { mask-position: 100% 0; } to { mask-position: 0 0; } }
+@keyframes swim-in {
+  from { transform: translateX(-28vw) rotate(-12deg) scale(.72); opacity: 0; }
+  28% { opacity: 1; }
+  to { transform: none; }
+}
+@keyframes descend { from { translate: 0 -15vh; } to { translate: 0 var(--center-y); } }
+@keyframes enlarge { from { transform: translateY(var(--center-y)); } to { transform: var(--enlarged); } }
+@keyframes surface { from { transform: var(--enlarged); } to { transform: none; } }
+@keyframes reveal-name {
+  from { mask-position: 100% 0; transform: translateY(8px); }
+  to { mask-position: 0 0; transform: none; }
+}
 @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
 @keyframes disappear { to { opacity: 0; } }
 @keyframes dissolve { 0%, 20% { opacity: 1; } to { opacity: 0; } }

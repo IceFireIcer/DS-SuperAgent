@@ -11,6 +11,37 @@
 <body data-status="__STATUS__" data-startup-page="__PAGE__" data-motion="__MOTION__">
 <div class="band" aria-hidden="true"></div>
 <main class="stage">
+  <svg class="tide" aria-hidden="true" focusable="false" viewBox="0 0 1600 500" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="swell" x1="0" y1="0" x2="1" y2=".45">
+        <stop stop-color="var(--sea-blue)" stop-opacity=".34"/>
+        <stop offset=".52" stop-color="var(--sea-blue)" stop-opacity=".08"/>
+        <stop offset="1" stop-color="var(--sea-aqua)" stop-opacity=".48"/>
+      </linearGradient>
+      <linearGradient id="current" x1=".05" y1=".75" x2="1" y2=".15">
+        <stop stop-color="var(--sea-blue)" stop-opacity=".42"/>
+        <stop offset=".5" stop-color="var(--sea-aqua)" stop-opacity=".1"/>
+        <stop offset="1" stop-color="var(--sea-blue)" stop-opacity=".54"/>
+      </linearGradient>
+      <linearGradient id="surf" x1=".08" y1=".1" x2=".92" y2=".9">
+        <stop stop-color="var(--sea-glint)" stop-opacity=".65"/>
+        <stop offset=".56" stop-color="var(--sea-aqua)" stop-opacity=".22"/>
+        <stop offset="1" stop-color="var(--sea-blue)" stop-opacity=".52"/>
+      </linearGradient>
+    </defs>
+    <g class="swell">
+      <path fill="url(#swell)" d="M0 48C292 42 474 359 866 295S1320 41 1600 21V500H0Z"/>
+      <path fill="none" d="M0 75C277 65 507 367 865 286S1320 27 1600 3"/>
+    </g>
+    <g class="current">
+      <path fill="url(#current)" d="M0 223C396 411 560 112 963 208S1379 302 1600 139V500H0Z"/>
+      <path fill="none" d="M0 201C389 427 563 80 964 202S1380 287 1600 159"/>
+    </g>
+    <g class="surf">
+      <path fill="url(#surf)" d="M0 143C280 142 378 351 739 369S1291 108 1600 111V500H0Z"/>
+      <path fill="none" d="M0 166C280 149 378 399 744 370S1290 93 1600 86"/>
+    </g>
+  </svg>
   <div class="brand">
     <div class="whale">__LOGO__</div>
     <span class="brand-name">DS-SuperAgent</span>
