@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
-import { startApp, waitFor, window } from './helpers/app-harness.mjs'
+import { startApp, startupView, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 import { createProductBackup, restoreProductBackup } from '../src/product-backups.mjs'
 
@@ -30,9 +30,8 @@ test('a failed restore boot can undo the swap under the data lock and load the p
   } })
   t.after(() => app.quit())
   hostState.release()
-  const restorePrompt = () => state.windows.find(win => win.visible && win.url.includes('Undo%20unfinished%20restore'))
-  await waitFor(() => restorePrompt() !== undefined, 'offer to undo the interrupted restore')
-  const { webContents } = restorePrompt()
+  await waitFor(() => startupView()?.url.includes('Undo%20unfinished%20restore'), 'offer to undo the interrupted restore')
+  const { webContents } = startupView()
   hostState.fail = false
   state.ipc.get('ds-superagent:startup-action')({ sender: webContents, senderFrame: webContents.mainFrame }, 'rollback')
   await waitFor(() => hostState.starts === 2 && window().loaded.some(url => url.includes('token=')), 'load the previous Host state')

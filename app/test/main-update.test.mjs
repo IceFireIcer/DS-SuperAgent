@@ -8,7 +8,7 @@ import { before, test } from 'node:test'
 import { app, autoUpdater, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { state as updaterState, updater } from './helpers/fake-updater.mjs'
-import { startApp, trayOpen, waitFor, window } from './helpers/app-harness.mjs'
+import { productReady, startApp, trayOpen, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 await installHooks()
@@ -32,7 +32,7 @@ test('the update waits for the window, stays uninstalled after Later, and instal
   await waitFor(() => state.tray !== undefined, 'build the tray')
   const win = window()
   hostState.release()
-  await waitFor(() => win.visible === true, 'show the window')
+  await waitFor(productReady, 'show the product')
   // The window goes away, and the update is downloaded while it is gone.
   win.close()
   await waitFor(() => win.visible === false, 'hide the window')

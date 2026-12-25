@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { state as updaterState, updater } from './helpers/fake-updater.mjs'
-import { startApp, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
+import { productReady, startApp, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 await installHooks()
@@ -19,7 +19,7 @@ test('the update chosen for Later is not installed when the app quits', async ()
   await waitFor(() => state.tray !== undefined, 'build the tray')
   const win = window()
   hostState.release()
-  await waitFor(() => win.visible === true, 'show the window')
+  await waitFor(productReady, 'show the product')
 
   state.dialogAnswer = { response: 1 }
   updater.emit('update-downloaded', { version: '9.9.9' })

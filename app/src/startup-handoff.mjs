@@ -1,23 +1,24 @@
-import { setTimeout as sleep } from 'node:timers/promises'
-
-const MAIN_VIEW_TIMEOUT_MS = 20_000
-const CROSSFADE = { duration: 220, step: 16 }
-
+// These two functions run in the trusted product document. Read the same signals at
+// handoff as during loading, since the product may restore a different landing page.
 function inspectMain(focus) {
-  const rendered = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden'
+  if (document.querySelector('[data-startup-pending]')) return { ready: false }
+  const rendered = element => element.getClientRects().length > 0
+    && element.checkVisibility({ visibilityProperty: true, opacityProperty: true })
   const find = selector => Array.from(document.querySelectorAll(selector)).find(rendered)
   const composer = find('.bt-main-composer[data-main-input-ready] #main-message')
-  const questions = '.bt-q-dock, [data-main-question]'
-  const question = find(`${questions}, .bt-native-main-actions[data-native-main-question]`)
+  const questions = ':is(.bt-q-dock, [data-main-question][data-state="waiting"], [data-native-main-question])'
+  const question = find(questions)
   const landing = find('[data-workbench-ready]')
-  const modal = find('[aria-modal="true"], dialog[open]')
-  const input = composer && !composer.disabled ? composer
-    : find(`:is(${questions}) :is(textarea, input, select, button):enabled`)
-      ?? find('[data-workbench-ready] [data-collab-action]:enabled')
-      ?? find('[data-workbench-ready] :is(select, button):enabled')
   const neutralFocus = !document.activeElement || [document.body, document.documentElement].includes(document.activeElement)
-  if (focus && input && !modal && neutralFocus) {
-    input.focus({ preventScroll: true, focusVisible: true })
+  if (focus && neutralFocus && document.hasFocus() && !find('[aria-modal="true"], dialog[open], [role="dialog"]')) {
+    const controls = ':is(textarea, input, select, button):enabled:not([aria-disabled="true"])'
+    const target = find(`${questions} .bt-question-fields ${controls}`)
+      ?? find(`${questions} ${controls}`)
+      ?? find('[data-workbench-ready="work"] [data-open-work][aria-current="true"]:enabled')
+      ?? find('[data-workbench-ready="collaboration"] [data-collab-action]:enabled')
+      ?? find(`[data-workbench-ready] ${controls}`)
+      ?? (composer?.disabled ? undefined : composer)
+    target?.focus({ preventScroll: true, focusVisible: true })
   }
   return {
     ready: Boolean(composer || question || landing),
@@ -25,73 +26,65 @@ function inspectMain(focus) {
   }
 }
 
-export async function waitForMainView(contents) {
-  const state = await Promise.race([
-    contents.executeJavaScript(`(${awaitMainView.toString()})(${inspectMain.toString()}, ${MAIN_VIEW_TIMEOUT_MS})`),
-    sleep(MAIN_VIEW_TIMEOUT_MS + 250, undefined, { ref: false }),
-  ])
-  if (!state?.ready) throw new Error('Main did not become ready. Try again to reopen the product window.')
-  return state
-}
-
-function awaitMainView(inspect, timeout) {
+function awaitMainView(inspect) {
   return new Promise(resolve => {
-    const finish = () => {
-      clearTimeout(timer)
+    let frame
+    const observer = new MutationObserver(check)
+    const events = ['resize', 'visibilitychange', 'transitionend', 'animationend']
+    function finish(state) {
       observer.disconnect()
-      resolve(inspect(false))
+      cancelAnimationFrame(frame)
+      for (const name of events) window.removeEventListener(name, check, true)
+      window.removeEventListener('pagehide', leave)
+      resolve(state)
     }
-    const ready = () => {
-      const state = inspect(false)
-      if (state.ready) finish()
+    function leave() { finish({ ready: false }) }
+    function check() {
+      if (document.hidden) {
+        const state = inspect(false)
+        if (state.ready) finish(state)
+        return
+      }
+      if (frame !== undefined) return
+      // Give the restored page a paint before uncovering it. The hidden renderer
+      // above can be throttled by Chromium and must not depend on an animation frame.
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        if (!inspect(false).ready) return
+        frame = requestAnimationFrame(() => {
+          frame = undefined
+          const state = inspect(false)
+          if (state.ready) finish(state)
+        })
+      })
     }
-    const observer = new MutationObserver(ready)
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ['class', 'hidden', 'data-main-input-ready', 'data-main-question', 'data-native-main-question', 'data-workbench-ready'] })
-    const timer = setTimeout(finish, timeout)
-    ready()
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'disabled', 'data-state', 'data-startup-pending', 'data-main-input-ready',
+        'data-main-question', 'data-native-main-question', 'data-workbench-ready'] })
+    for (const name of events) window.addEventListener(name, check, true)
+    window.addEventListener('pagehide', leave)
+    check()
   })
 }
 
-function fadeIn(duration) {
-  return document.documentElement.animate([{ opacity: 0 }, { opacity: 1 }], { duration, easing: 'ease-in-out' }).finished.then(() => {})
+export async function waitForMainView(contents, signal = new AbortController().signal) {
+  if (signal.aborted) return
+  const canceled = Promise.withResolvers()
+  const cancel = () => canceled.resolve(undefined)
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const ready = contents.executeJavaScript(`(${awaitMainView.toString()})(${inspectMain.toString()})`)
+    return await Promise.race([ready, canceled.promise])
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
 }
 
-export async function handoffMain(main, start, reducedMotion, current) {
-  const minimized = start.isMinimized()
-  const focused = !start.isVisible() || start.isFocused()
-  if (!reducedMotion && !minimized && start.isVisible()) {
-    if (process.platform === 'linux') {
-      const animation = main.webContents.executeJavaScript(`(${fadeIn.toString()})(${CROSSFADE.duration})`).catch(() => {})
-      main.showInactive()
-      await Promise.race([animation, sleep(CROSSFADE.duration + 250, undefined, { ref: false })])
-    } else {
-      main.setOpacity(0)
-      main.showInactive()
-      if (focused) start.moveTop()
-      const began = performance.now()
-      while (current() && !start.isDestroyed() && !start.isMinimized()) {
-        const time = Math.min(1, (performance.now() - began) / CROSSFADE.duration)
-        const eased = time * time * (3 - 2 * time)
-        main.setOpacity(eased)
-        start.setOpacity(1 - eased)
-        if (time === 1) break
-        await sleep(CROSSFADE.step)
-      }
-      if (!main.isDestroyed()) main.setOpacity(1)
-      if (!start.isDestroyed()) start.setOpacity(1)
-    }
-  }
+export async function handoffMain(main, screen, current, foreground) {
   if (!current()) return
-  if (minimized || start.isMinimized()) {
-    if (!main.isVisible()) main.showInactive()
-    main.minimize()
-  } else if (focused && (!start.isVisible() || start.isFocused())) {
-    main.show()
-    main.focus()
-    main.webContents.focus()
-  } else if (!main.isVisible()) {
-    main.showInactive()
-  }
-  if (!main.isMinimized()) await main.webContents.executeJavaScript(`(${inspectMain.toString()})(true)`).catch(() => {})
+  // A background window must be ready when the user returns, without being raised.
+  screen.close()
+  if (!current() || !foreground() || !main.isVisible() || main.isMinimized() || !main.isFocused() || !main.isEnabled()) return
+  main.webContents.focus()
+  await main.webContents.executeJavaScript(`(${inspectMain.toString()})(true)`).catch(() => {})
 }
