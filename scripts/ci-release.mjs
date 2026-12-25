@@ -43,7 +43,6 @@ export function releaseFiles(version) {
   return {
     'win-x64': [`DS-SuperAgent-${version}-win-x64.exe`, `DS-SuperAgent-${version}-win-x64.exe.blockmap`, 'latest.yml'],
     'mac-arm64': [`DS-SuperAgent-${version}-mac-arm64.zip`],
-    'mac-x64': [`DS-SuperAgent-${version}-mac-x64.zip`],
     'linux-x64': [`DS-SuperAgent-${version}-linux-x86_64.AppImage`, `DS-SuperAgent-${version}-linux-amd64.deb`, 'latest-linux.yml'],
     'npm-package': [`ds-superagent-${version}.tgz`],
   }
@@ -104,7 +103,7 @@ function checkRecordIdentity(record, candidate, runId) {
   } else {
     // Historical records used workflow display names.
     for (const name of ['Release validation scope', 'Leak scan', 'Super-agent CI', 'Desktop app profile', 'Mobile app typecheck',
-      'Desktop app package (Windows)', 'Desktop app package (macOS arm64)', 'Desktop app package (macOS x64)', 'Desktop app package (Linux x64)']) {
+      'Desktop app package (Windows)', 'Desktop app package (macOS arm64)', 'Desktop app package (Linux x64)']) {
       requireValue(record.jobs.some(job => job.name === name), `Legacy validation is missing ${name}`)
     }
   }

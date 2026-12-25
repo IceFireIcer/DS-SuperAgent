@@ -160,11 +160,12 @@ test('validation lookup rejects failed runs, missing assets and expired evidence
 })
 
 test('failed-jobs-only reruns keep earlier successful packages and replace only the recovered group', () => {
-  const first = Object.keys(releaseFiles(candidate.version)).map((group, index) =>
+  const first = ['win-x64', 'mac-arm64', 'linux-x64', 'npm-package'].map((group, index) =>
     ({ id: index + 1, name: artifactName(group, candidate.commitSha, 1), expired: false }))
   const second = { id: 9, name: artifactName('linux-x64', candidate.commitSha, 2), expired: false }
   const groups = selectArtifactGroups(candidate, [...first, second], 2)
   assert.equal(groups['win-x64'].runAttempt, 1)
+  assert.equal(groups['mac-arm64'].runAttempt, 1)
   assert.equal(groups['linux-x64'].runAttempt, 2)
   assert.throws(() => selectArtifactGroups(candidate, [second], 2), /Missing/u)
 })
@@ -226,9 +227,9 @@ test('promotion downloads each group once, stages every tested file and verifies
       await writeFile(join(folder, file.filename), file.filename)
     }
   })
-  assert.equal(downloads.length, 5)
-  assert.equal(new Set(downloads).size, 5)
-  assert.equal(files.length, 11)
+  assert.equal(downloads.length, 4)
+  assert.equal(new Set(downloads).size, 4)
+  assert.equal(files.length, 10)
   const release = { assets: files.map(file => ({ name: file.filename, size: file.sizeBytes, digest: `sha256:${file.sha256}` })) }
   checkReleaseAssets(release, files)
   release.assets.find(asset => asset.name === 'latest.yml').digest = 'sha256:replaced'

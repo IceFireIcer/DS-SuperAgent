@@ -86,7 +86,7 @@ async function producers(directory) {
   const needs = Object.fromEntries(validationJobs.map(name => [name, { result: 'success', outputs: {} }]))
   needs.changes.outputs.shards = '[{"id":"win1"},{"id":"win2"}]'
   needs['superagent-tests'].outputs = { win1: 'passed', win2: 'passed' }
-  const jobs = { 'win-x64': 'app-package', 'mac-arm64': 'app-package-macos', 'mac-x64': 'app-package-macos',
+  const jobs = { 'win-x64': 'app-package', 'mac-arm64': 'app-package-macos',
     'linux-x64': 'app-package-linux', 'npm-package': 'superagent-check' }
   const artifacts = Object.entries(jobs).map(([group, job], index) => {
     needs[job].outputs[group] = JSON.stringify(files.filter(file => file.group === group))
@@ -98,7 +98,7 @@ async function producers(directory) {
 test('validation hashes every named release file and rejects replaced update metadata', async t => {
   const directory = await artifacts(t)
   const record = createValidationRecord(await producers(directory))
-  assert.equal(record.files.length, 9)
+  assert.equal(record.files.length, 8)
   await verifyValidationRecord(record, { candidate, directory, runId: 60 })
   await writeFile(join(directory, 'win-x64', 'latest.yml'), 'replaced update feed')
   await assert.rejects(verifyValidationRecord(record, { candidate, directory, runId: 60 }), /latest.yml/u)
@@ -109,7 +109,7 @@ test('job failure, missing shard receipts or missing platform outputs prevent a 
   for (const result of ['failure', 'cancelled', 'skipped']) {
     assert.throws(() => createValidationRecord({ ...input, needs: { ...input.needs, app: { result } } }), /app/u)
   }
-  delete input.needs['app-package-macos'].outputs['mac-x64']
+  delete input.needs['app-package-macos'].outputs['mac-arm64']
   assert.throws(() => createValidationRecord(input), /manifest/u)
   delete input.needs['superagent-tests'].outputs.win2
   assert.throws(() => createValidationRecord(input), /receipt.*win2/u)
@@ -119,11 +119,11 @@ test('legacy records require exact filenames and hashes for every current publis
   const directory = await artifacts(t)
   const record = createValidationRecord(await producers(directory))
   const jobs = ['Release validation scope', 'Leak scan', 'Super-agent CI', 'Desktop app profile', 'Mobile app typecheck',
-    'Desktop app package (Windows)', 'Desktop app package (macOS arm64)', 'Desktop app package (macOS x64)', 'Desktop app package (Linux x64)']
+    'Desktop app package (Windows)', 'Desktop app package (macOS arm64)', 'Desktop app package (Linux x64)']
     .map(name => ({ name, conclusion: 'success' }))
   const legacy = { validated: true, commitSha: candidate.commitSha, runId: 60, jobs,
     artifacts: { sha256: record.files.map(file => `${file.sha256}  ./${file.filename}`).join('\n') } }
-  assert.equal((await verifyValidationRecord(legacy, { candidate, directory, runId: 60 })).files.length, 9)
+  assert.equal((await verifyValidationRecord(legacy, { candidate, directory, runId: 60 })).files.length, 8)
   await assert.rejects(verifyValidationRecord({ ...legacy, artifacts: { sha256: legacy.artifacts.sha256.replace('latest.yml', 'fake.yml') } },
     { candidate, directory, runId: 60 }), /latest.yml/u)
 })
