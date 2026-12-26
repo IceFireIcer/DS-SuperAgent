@@ -1,6 +1,6 @@
 /* Adapted from DS Bot's start page (Apache-2.0); see NOTICE. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bt-main: #dceaff;
   --bt-card: #fff;
   --bt-ink: #142343;
@@ -10,16 +10,15 @@
   --bt-accent-ink: #fff;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bt-main: #101c34;
-    --bt-card: #1b2a46;
-    --bt-ink: #f2f6ff;
-    --bt-ink-2: #bfcee8;
-    --bt-hover: #304260;
-    --bt-accent: #a9c4ff;
-    --bt-accent-ink: #101c34;
-  }
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --bt-main: #101c34;
+  --bt-card: #1b2a46;
+  --bt-ink: #f2f6ff;
+  --bt-ink-2: #bfcee8;
+  --bt-hover: #304260;
+  --bt-accent: #a9c4ff;
+  --bt-accent-ink: #101c34;
 }
 html, body { height: 100%; margin: 0; }
 body {
@@ -61,45 +60,51 @@ body {
 }
 .whale { width: var(--whale-width); }
 .whale-svg { display: block; width: 100%; }
-.tide { display: none; }
+/* Limit overscan to the open water around the action. The final 12%-wide
+   SVG is centred at (50%, 35%) in the same 16:9 coordinate system. */
+.cinema {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+.cinema img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: var(--frame-width);
+  height: calc(var(--frame-width) * .5625);
+  visibility: hidden;
+}
+.cinema-poster { min-width: 100%; min-height: 100%; }
+@media (aspect-ratio < 40/27) {
+  .cinema-film { mask-image: linear-gradient(transparent, black 9% 91%, transparent); }
+}
+@media (aspect-ratio > 32/15) {
+  .cinema-film { mask-image: linear-gradient(to right, transparent, black 9% 91%, transparent); }
+}
+body[data-film=playing] .cinema-film,
+body[data-ocean=ready] .cinema-poster { visibility: visible; }
 body[data-status=loading] {
-  --brand-width: clamp(96px, min(12vw, 19vh), 196px);
+  --frame-width: min(max(100vw, 177.777778vh), 120vw, 213.333333vh);
+  --brand-width: calc(var(--frame-width) * .12);
   --mark-height: calc(var(--brand-width) * 945 / 1600);
   --brand-left: calc(50vw - var(--brand-width) / 2);
-  --brand-top: calc(35vh - var(--mark-height) / 2);
-  --sea-blue: #397aff;
-  --sea-aqua: #28d4f9;
-  --sea-glint: #fff;
-  --sky: #f9fcff;
-  --horizon: #c5e9ff;
+  --brand-top: calc(50vh - var(--frame-width) * .084375 - var(--mark-height) / 2);
+  --sea: #f5fcff;
+  --light: #dff7f5;
 
   & .stage {
     justify-content: flex-start;
     padding: calc(var(--brand-top) + var(--mark-height) + clamp(18px, 3vh, 40px)) 24px 0;
-    gap: clamp(16px, 2.5vh, 28px);
     overflow: clip;
   }
   & .stage::before {
-    background:
-      radial-gradient(ellipse 65% 50% at 50% 46%, var(--sky) 18%, transparent 100%),
-      linear-gradient(var(--bt-main) 5%, var(--horizon) 95%);
-  }
-  & .tide {
-    display: block;
-    position: absolute;
-    z-index: -1;
-    pointer-events: none;
-    bottom: -2px;
-    left: -8%;
-    width: 116%;
-    height: 46%;
-    stroke: var(--sea-glint);
-    stroke-opacity: .55;
-    stroke-width: 1.25;
+    background: radial-gradient(ellipse 62% 60% at 50% 42%, var(--light), var(--sea) 90%);
   }
   & .brand {
-    font-size: clamp(42px, min(5.2vw, 8.4vh), 96px);
-    line-height: 1.2;
+    font-size: clamp(36px, min(4.3vw, 7vh), 76px);
     letter-spacing: -.045em;
     white-space: nowrap;
   }
@@ -109,95 +114,54 @@ body[data-status=loading] {
     left: var(--brand-left);
     top: var(--brand-top);
   }
-}
-@media (prefers-color-scheme: dark) {
-  body[data-status=loading] {
-    --sky: #172f57;
-    --horizon: #091431;
-    --sea-blue: #3064d9;
-    --sea-aqua: #28b2dc;
-    --sea-glint: #528df2;
+  &[data-film=playing] .whale, &[data-phase=loading-media] .whale { visibility: hidden; }
+  &:is([data-phase=story], [data-phase=loading-media]) .brand-name { opacity: 0; }
+  &[data-phase=signature] .brand-name { animation: appear 180ms ease-out both; }
+  &[data-motion=reduced] .stage { animation: appear 200ms ease-out both; }
+  &[data-phase=handoff] :is(.brand-name, .startup-feedback) { animation: disappear 170ms ease-out both; }
+  &[data-phase=handoff] .stage::before, &[data-phase=handoff] .cinema { animation: disappear var(--duration) ease-in-out both; }
+  &[data-phase=handoff] .whale { transform-origin: top left; }
+  &[data-handoff=anchor] .whale {
+    animation: dock var(--duration) cubic-bezier(.22, 1, .36, 1) both, blend var(--duration) linear both;
   }
+  &[data-handoff=fade] .whale { animation: disappear var(--fade-time, var(--duration)) ease-out both; }
 }
-.startup-feedback { text-align: center; }
+:root[data-theme=dark] body[data-status=loading] { --sea: #020a14; --light: #041828; }
+.startup-feedback {
+  position: absolute;
+  bottom: max(7.5vh, 42px);
+  width: 66%;
+  text-align: center;
+  z-index: 1;
+  text-shadow: 0 1px 3px var(--sea), 0 0 12px var(--sea);
+}
+.startup-feedback::before {
+  content: "";
+  position: absolute;
+  inset: -6vh 20%;
+  background: radial-gradient(ellipse closest-side, var(--sea), transparent);
+  z-index: -1;
+  opacity: .52;
+}
 .startup-status {
   margin: 0;
-  color: var(--bt-ink-2);
-  font-size: clamp(17px, min(1.65vw, 2.7vh), 26px);
+  color: var(--bt-ink);
+  font-size: clamp(15px, min(1.32vw, 2.35vh), 22px);
   font-weight: 500;
   line-height: 1.4;
   letter-spacing: .04em;
 }
 .startup-status:lang(zh) { letter-spacing: .18em; padding-left: .18em; }
-.startup-feedback button {
-  margin-top: 16px;
-  padding: 6px 16px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--bt-accent);
-  font: inherit;
-  cursor: pointer;
+body[data-status=failure] .whale { filter: saturate(.35); }
+body[data-status=failure] .stage::before {
+  background: radial-gradient(ellipse closest-side, var(--bt-main) 70%, var(--bt-hover) 71%, var(--bt-main) 76%);
+  filter: saturate(.3);
 }
-.startup-feedback button:hover { background: var(--bt-hover); }
-.startup-feedback button:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
 body[data-phase=done] .stage { opacity: 0; }
-
-@media (prefers-reduced-motion: no-preference) {
-  body[data-status=loading][data-motion=normal] {
-    --glide: cubic-bezier(.33, 0, .16, 1);
-    --center-y: calc(50vh - var(--brand-top) - 50%);
-    --enlarged: translateY(var(--center-y)) scale(1.12);
-
-    &:not([data-phase]) .brand { visibility: hidden; }
-    &:is([data-phase=enter], [data-phase=enlarge], [data-phase=fly-to-brand]) .brand-name { visibility: hidden; }
-    &:not(:is([data-phase=show-status], [data-phase=wait], [data-phase=handoff])) .startup-feedback { visibility: hidden; }
-    & .tide g { animation: drift 7s ease-in-out infinite alternate; }
-    & .tide .current { animation-direction: alternate-reverse; animation-duration: 9s; }
-    & .tide .surf { animation-duration: 5s; }
-    &[data-phase=enter] .whale {
-      animation: swim-in var(--duration) cubic-bezier(.2, .55, .24, 1) both, descend var(--duration) ease-in-out both;
-    }
-    &[data-phase=enlarge] .whale { animation: enlarge var(--duration) ease-in-out both; }
-    &[data-phase=fly-to-brand] .whale { animation: surface var(--duration) var(--glide) both; }
-    &[data-phase=reveal-name] .brand-name {
-      mask-image: linear-gradient(to right, black 40%, transparent 60%);
-      mask-size: 250% 100%;
-      mask-repeat: no-repeat;
-      animation: reveal-name var(--duration) ease-in-out both;
-    }
-    &[data-phase=show-status] .startup-status { animation: appear var(--duration) ease-out both; }
-    & .startup-feedback button { animation: appear 240ms ease-out both; }
-    &[data-phase=handoff] :is(.brand-name, .startup-feedback) { animation: disappear 190ms ease-out both; }
-    &[data-phase=handoff] .stage::before, &[data-phase=handoff] .tide { animation: dissolve var(--duration) ease-in-out both; }
-    &[data-phase=handoff] .whale { transform-origin: top left; }
-    &[data-handoff=anchor] .whale {
-      animation: dock var(--duration) var(--glide) both, blend var(--duration) linear both;
-    }
-    &[data-handoff=fade] .whale { animation: disappear var(--fade-time, var(--duration)) ease-out both; }
-  }
-}
-@keyframes drift {
-  from { transform: translate(-4%, 0); }
-  to { transform: translate(4%, 3%); }
-}
-@keyframes swim-in {
-  from { transform: translateX(-28vw) rotate(-12deg) scale(.72); opacity: 0; }
-  28% { opacity: 1; }
-  to { transform: none; }
-}
-@keyframes descend { from { translate: 0 -15vh; } to { translate: 0 var(--center-y); } }
-@keyframes enlarge { from { transform: translateY(var(--center-y)); } to { transform: var(--enlarged); } }
-@keyframes surface { from { transform: var(--enlarged); } to { transform: none; } }
-@keyframes reveal-name {
-  from { mask-position: 100% 0; transform: translateY(8px); }
-  to { mask-position: 0 0; transform: none; }
-}
 @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
 @keyframes disappear { to { opacity: 0; } }
-@keyframes dissolve { 0%, 20% { opacity: 1; } to { opacity: 0; } }
 @keyframes dock { to { transform: var(--destination); } }
-@keyframes blend { 0%, 78% { opacity: 1; } to { opacity: 0; } }
+@keyframes blend { 0%, 60% { opacity: 1; } to { opacity: 0; } }
 .status-panel {
   box-sizing: border-box;
   width: min(560px, 100%);
@@ -238,4 +202,31 @@ body[data-phase=done] .stage { opacity: 0; }
 @media (max-height: 540px) {
   body[data-status=failure] .whale { width: 88px; }
   body[data-status=failure] .stage { gap: 16px; }
+}
+
+.startup-controls {
+  position: fixed;
+  right: 24px;
+  bottom: 20px;
+  z-index: 2;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.startup-controls button {
+  min-height: 34px;
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--bt-ink-2) 18%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bt-main) 82%, transparent);
+  color: var(--bt-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.startup-controls button:hover { background: var(--bt-hover); }
+.startup-controls button:focus-visible { outline: 2px solid var(--bt-accent); outline-offset: 2px; }
+.startup-controls[hidden], .startup-controls [hidden] { display: none; }
+@media (max-width: 560px), (max-height: 520px) {
+  .startup-controls { right: 14px; bottom: 12px; }
+  .startup-controls button { min-height: 32px; padding-inline: 10px; }
 }

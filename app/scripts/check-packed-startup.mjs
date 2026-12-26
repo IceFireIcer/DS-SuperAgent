@@ -190,15 +190,17 @@ try {
         product: win.webContents.getURL().startsWith('http://127.0.0.1:'), overlay: view?.getBounds() }
     })
   })()`)
+  // The debugger can advertise the failure URL before WebContents commits it.
+  // Measure the native view after the recovery document has focus.
+  const startScreen = await connect(failure.webSocketDebuggerUrl)
+  const retry = 'document.activeElement?.dataset.startupAction'
+  await startScreen.call('Emulation.setFocusEmulationEnabled', { enabled: true })
+  await until('the Retry button to receive initial focus', async () => (await startScreen.evaluate(retry)) === 'retry', 5000)
   const initial = await windows()
   assert.equal(initial.length, 1, 'only one visible BrowserWindow during recovery')
   const [owner] = initial
   assert.equal(owner.product, false)
   assert.deepEqual(owner.overlay, { x: 0, y: 0, width: owner.width, height: owner.height })
-  const startScreen = await connect(failure.webSocketDebuggerUrl)
-  const retry = 'document.activeElement?.dataset.startupAction'
-  await startScreen.call('Emulation.setFocusEmulationEnabled', { enabled: true })
-  await until('the Retry button to receive initial focus', async () => (await startScreen.evaluate(retry)) === 'retry', 5000)
   assert.match(await startScreen.evaluate('document.querySelector(".status-detail").textContent'), new RegExp(`still running on this data.*${process.pid}`, 'u'))
   await startScreen.key('Tab', 9)
   assert.equal(await startScreen.evaluate(retry), 'quit')

@@ -1,0 +1,5 @@
+/render/
+/board/*
+!/board/storyboard.mp4
+*.blend1
+*.part.blend

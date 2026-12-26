@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { PRODUCT_NAME } from './product.mjs'
 
@@ -38,30 +39,44 @@ ${actions.length ? `<div class="status-actions">${actions.map(({ action, label }
   return `data:text/html;charset=utf-8,${encodeURIComponent(markup)}`
 }
 
-export function startupPage(message, { loading = true, lang = 'en', detail, actions = [], page = 0, quiet = false } = {}) {
+export function startupPage(message, { loading = true, lang = 'en', detail, actions = [],
+  page = 0, quiet = false, soundMuted = false, coldStart = true, dark = false } = {}) {
   const failure = detail !== undefined
   const kind = failure ? 'failure' : loading ? 'loading' : 'notice'
   const skip = { zh: '跳过动画', 'zh-Hant': '跳過動畫' }[lang] ?? 'Skip animation'
+  const delayed = { zh: '仍在启动，工作台就绪后会自动打开', 'zh-Hant': '仍在啟動，工作台就緒後會自動開啟' }[lang]
+    ?? 'Still starting. The workspace will open when it is ready.'
+  const play = { zh: '播放动画', 'zh-Hant': '播放動畫' }[lang] ?? 'Play animation'
+  const soundOn = { zh: '声音已开', 'zh-Hant': '聲音已開' }[lang] ?? 'Sound on'
+  const soundOff = { zh: '声音已关', 'zh-Hant': '聲音已關' }[lang] ?? 'Sound off'
   const buttons = actions.map(({ action, label }, index) =>
     `<button type="button" data-startup-action="${escapeHtml(action)}"${index === 0 ? ' autofocus' : ''}>${escapeHtml(label)}</button>`).join('')
   const status = loading && !failure
     ? `<div class="startup-feedback">
-<p class="startup-status" role="status">${escapeHtml(message)}</p>
-<button type="button" data-startup-action="skip" hidden>${skip}</button>
+<p class="startup-status" role="status" data-delayed="${delayed}">${escapeHtml(message)}</p>
 </div>`
     : `<section class="status-panel" role="${failure ? 'alert' : 'status'}">
 <p class="status-message">${escapeHtml(message)}</p>
 ${failure ? `<p class="status-detail">${escapeHtml(detail)}</p>` : ''}
 ${buttons ? `<div class="status-actions">${buttons}</div>` : ''}
 </section>`
+  const mediaControls = loading && !failure && coldStart
+    ? `<div class="startup-controls">
+<button type="button" data-startup-action="sound" data-on="${soundOn}" data-off="${soundOff}" aria-pressed="${!soundMuted}">${soundMuted ? soundOff : soundOn}</button>
+<button type="button" data-startup-action="play" hidden>${play}</button>
+<button type="button" data-startup-action="skip" hidden>${skip}</button></div>`
+    : ''
   const markup = startupTemplate
     .replace('__LANG__', ['zh', 'zh-Hant'].includes(lang) ? lang : 'en')
+    .replace('__THEME__', dark ? 'dark' : 'light')
     .replace('__PAGE__', String(page))
     .replace('__TITLE__', escapeHtml(PRODUCT_NAME))
     .replace('__STYLE__', startupStylesheet)
     .replace('__STATUS__', kind)
-    .replace('__MOTION__', quiet ? 'reduced' : 'normal')
+    .replace('__MOTION__', !coldStart ? 'static' : quiet ? 'reduced' : 'normal')
+    .replace('__SOUND__', soundMuted ? 'muted' : 'on')
     .replace('__LOGO__', logoMarkup)
+    .replace('__MEDIA_CONTROLS__', () => mediaControls)
     .replace('__STATUS_PANEL__', () => status)
   return `data:text/html;charset=utf-8,${encodeURIComponent(markup)}`
 }
@@ -74,17 +89,39 @@ export function statusWindow(BrowserWindow, options, preload) {
   return window
 }
 
-export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFailure, nativeTheme }) {
+export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFailure,
+  nativeTheme, getSoundMuted = () => false, setSoundMuted = () => {} }) {
   let layer
   let sequence = 0
   let page
 
-  ipcMain.on('ds-superagent:startup-action', (event, action) => {
+  function trustedStartupSender(event) {
     const contents = layer?.view.webContents
-    if (!contents || contents.isDestroyed() || !page || quitting() || event.sender !== contents
-      || event.senderFrame !== contents.mainFrame || event.senderFrame?.url !== page.url
-      || !page.actions.some(choice => choice.action === action)) return
-    page.answer.resolve(action)
+    return Boolean(contents && !contents.isDestroyed() && page && !quitting()
+      && event.sender === contents && event.senderFrame === contents.mainFrame
+      && event.senderFrame?.url === page.url)
+  }
+
+  ipcMain.on('ds-superagent:startup-action', (event, action) => {
+    if (trustedStartupSender(event) && page.actions.some(choice => choice.action === action)) {
+      page.answer.resolve(action)
+    }
+  })
+
+  ipcMain.handle('ds-superagent:startup-assets', (event, kind) => {
+    if (!trustedStartupSender(event) || !page.coldStart) return null
+    const suffix = page.dark ? '' : '-light'
+    const files = {
+      animation: `glass-sea-gate${suffix}.webp`,
+      poster: `glass-sea-gate-poster${suffix}.webp`,
+      sound: 'glass-sea-gate.ogg',
+    }
+    if (typeof kind !== 'string' || !Object.hasOwn(files, kind)) return null
+    return readFile(new URL(`../assets/startup/${files[kind]}`, import.meta.url)).catch(() => null)
+  })
+
+  ipcMain.on('ds-superagent:startup-sound', (event, muted) => {
+    if (trustedStartupSender(event) && page.coldStart && typeof muted === 'boolean') setSoundMuted(muted)
   })
 
   function close() {
@@ -109,7 +146,7 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
 
   async function motion(script) {
     const current = page
-    if (!current || current.actions.length || quitting()) return
+    if (!current?.coldStart || quitting()) return
     try {
       await Promise.race([current.loaded, current.answer.promise])
       if (current !== page || quitting()) return
@@ -121,7 +158,7 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
   function attach(win) {
     const view = new WebContentsView({ webPreferences: {
       preload: startupPreload, sandbox: true, contextIsolation: true, nodeIntegration: false,
-      webviewTag: false, devTools: false, partition: 'ds-superagent-startup',
+      webviewTag: false, devTools: false, autoplayPolicy: 'no-user-gesture-required', partition: 'ds-superagent-startup',
     } })
     const contents = view.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -151,6 +188,10 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
       layer?.view.setBackgroundColor(startupColors(nativeTheme.shouldUseDarkColors).color)
       void motion('window.startupAnimation?.cancel()')
     },
+    waitForSignature() {
+      if (!layer?.win.isVisible() || layer.win.isMinimized()) return
+      return motion('window.startupAnimation?.waitForSignature()')
+    },
     async waitForIntro() {
       const loading = page
       if (!loading || !layer.win.isVisible() || layer.win.isMinimized()) return false
@@ -166,15 +207,19 @@ export function createStartupScreen({ WebContentsView, ipcMain, quitting, onFail
     raise() {
       if (layer) layer.win.contentView.addChildView(layer.view)
     },
-    async show(win, message, { detail, actions = [], lang, quiet } = {}) {
+    async show(win, message, { detail, actions = [], lang, quiet,
+      coldStart = true } = {}) {
       if (quitting() || win.isDestroyed()) return
       if (layer && layer.win !== win) close()
       if (!layer) attach(win)
       page?.answer.resolve(undefined)
-      const url = startupPage(message, { detail, actions, lang, quiet, page: ++sequence })
-      const current = { actions, answer: Promise.withResolvers(), url }
+      coldStart = coldStart && detail === undefined && !actions.length
+      const dark = nativeTheme.shouldUseDarkColors
+      const url = startupPage(message, { detail, actions, lang, quiet, coldStart, dark, soundMuted: getSoundMuted(),
+        page: ++sequence })
+      const current = { actions, coldStart, dark, answer: Promise.withResolvers(), url }
       page = current
-      layer.view.setBackgroundColor(startupColors(nativeTheme.shouldUseDarkColors).color)
+      layer.view.setBackgroundColor(startupColors(dark).color)
       try {
         current.loaded = layer.view.webContents.loadURL(url)
         await current.loaded

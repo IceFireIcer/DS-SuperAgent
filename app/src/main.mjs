@@ -124,6 +124,7 @@ let maintenance
 let resetting = false
 let startup
 let quietStartup = false
+let startupSoundMuted = false
 let updateLaunchPending = false
 let updateExitAllowed = false
 let updateExitCommitted = false
@@ -239,7 +240,16 @@ const shell = createShell({
   // Without a tray the close asks whether the app should end.
   fallback: { show: (options) => dialog.showMessageBox(options) },
 })
-const startupScreen = createStartupScreen({ WebContentsView, ipcMain, nativeTheme, quitting: shell.isQuitting, onFailure: fail })
+const startupScreen = createStartupScreen({ WebContentsView, ipcMain, nativeTheme,
+  quitting: shell.isQuitting, onFailure: fail,
+  getSoundMuted: () => startupSoundMuted,
+  setSoundMuted(muted) {
+    startupSoundMuted = muted
+    try {
+      writeFileSync(join(app.getPath('userData'), 'startup-sound'), muted ? 'muted' : 'enabled')
+    } catch { /* Keep the in-memory preference. */ }
+  },
+})
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
 app.once('will-quit', () => {
   opening?.abort()
@@ -650,6 +660,8 @@ async function start() {
   // The product stores appearance per origin. Remember only its quiet setting
   // so the next cold start can respect it before the Host serves any document.
   const motionFile = join(app.getPath('userData'), 'startup-motion')
+  try { startupSoundMuted = readFileSync(join(app.getPath('userData'), 'startup-sound'), 'utf8') === 'muted' }
+  catch { /* Use the sound-enabled default until a preference has been saved. */ }
   let cachedMotion
   try { cachedMotion = readFileSync(motionFile, 'utf8') } catch { /* No desktop preference yet. */ }
   // An older installation may have Quiet saved only in renderer storage.
@@ -664,7 +676,7 @@ async function start() {
     cachedMotion = preference
     try { writeFileSync(motionFile, preference) } catch { /* Keep the in-memory preference. */ }
   })
-  const win = createWindow()
+  const win = createWindow({ coldStart: true })
   win.show()
   choosing = new AbortController()
   const where = await chooseLocations(choosing.signal, win).finally(() => { choosing = undefined })
@@ -1260,7 +1272,7 @@ function updateBadge(win) {
   }
 }
 
-function createWindow() {
+function createWindow({ coldStart = false } = {}) {
   const dark = nativeTheme.shouldUseDarkColors
   const win32 = process.platform === 'win32'
   const win = new BrowserWindow({
@@ -1296,7 +1308,12 @@ function createWindow() {
   // The tabs that outlived the last window join this one.
   botViews.attach(win)
   const contents = win.webContents
-  showLoading(win)
+  showLoading(win, coldStart)
+  const background = () => {
+    if (win === mainWindow && startupScreen.active()) startupScreen.cancelAnimation()
+  }
+  win.on('minimize', background)
+  win.on('hide', background)
   win.on('focus', startupScreen.focus)
   contents.on('focus', startupScreen.focus)
   contents.once('destroyed', () => { if (mainWindow === win) notifications.clear() })
@@ -1370,10 +1387,12 @@ function createWindow() {
   return win
 }
 
-function showLoading(win) {
+function showLoading(win, coldStart = false) {
   const { lang, starting } = startupText(app.getLocale())
   if (process.platform === 'win32') win.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
-  void startupScreen.show(win, starting, { lang, quiet: quietStartup }).catch(fail)
+  void startupScreen.show(win, starting, {
+    lang, quiet: quietStartup, coldStart,
+  }).catch(fail)
 }
 
 function openProduct(home, options) {
@@ -1416,14 +1435,16 @@ async function loadProductPage(win, url, current, signal) {
     // the document and suspends the first product poll needed for handoff.
     contents.setBackgroundThrottling(false)
     const foreground = () => !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
-    // Sample the actual landing page after the intro. An early composer may
-    // have been replaced by the restored conversation or a requested work.
-    const play = foreground() && await startupScreen.waitForIntro()
+    // Give the restored landing page its two paints while the name fades in.
+    if (foreground()) await startupScreen.waitForSignature()
     if (!current()) return
     if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
     const state = await waitForMainView(contents, signal)
     if (!current()) return
     if (!state?.ready || !trustedPage(contents.getURL())) throw new Error('The product page closed before it became ready.')
+    // Manual playback can start while a reduced-motion window waits for Main.
+    const play = foreground() && await startupScreen.waitForIntro()
+    if (!current()) return
     if (play && !state.reducedMotion && foreground()) {
       const anchor = await measureBrandAnchor(contents)
       if (!current()) return

@@ -10,6 +10,40 @@ const decode = url => decodeURIComponent(url.slice(url.indexOf(',') + 1))
 const page = (...args) => decode(startupPage(...args))
 const whaleContents = value => value.match(/<svg[^>]*viewBox="0 0 1600 945"[^>]*>(.*?)<\/svg>/su)[1].replace(/\r\n/gu, '\n').trim()
 
+test('both packaged films play 180 ticks once in six seconds within the combined media budget', () => {
+  const media = file => readFileSync(new URL('../assets/startup/glass-sea-gate' + file, import.meta.url))
+  const sound = media('.ogg')
+  assert.ok(sound.includes('OpusHead'))
+  let bytes = sound.length
+  for (const theme of ['', '-light']) {
+    const movie = media(theme + '.webp')
+    const poster = media('-poster' + theme + '.webp')
+    assert.equal(poster.toString('ascii', 8, 12), 'WEBP')
+    assert.ok(movie.length <= 1_400_000)
+    assert.equal(movie.readUInt32LE(4), movie.length - 8)
+    assert.equal(movie[20] & 0x12, 0x12, 'animation with alpha')
+    assert.equal(movie.readUIntLE(24, 3) + 1, 1280)
+    assert.equal(movie.readUIntLE(27, 3) + 1, 720)
+    let frames = 0
+    let elapsed = 0
+    let loops
+    for (let offset = 12; offset < movie.length;) {
+      const chunk = movie.toString('ascii', offset, offset + 4)
+      const size = movie.readUInt32LE(offset + 4)
+      if (chunk === 'ANIM') loops = movie.readUInt16LE(offset + 12)
+      if (chunk === 'ANMF') {
+        elapsed += movie.readUIntLE(offset + 20, 3)
+        frames++
+        assert.equal(elapsed, Math.round(frames * 1000 / 30))
+      }
+      offset += 8 + size + (size & 1)
+    }
+    assert.deepEqual([frames, elapsed, loops], [180, 6000, 1])
+    bytes += movie.length + poster.length
+  }
+  assert.ok(bytes <= 2_600_000)
+})
+
 test('the startup page uses the formal whale mark and a full-window loading surface', () => {
   const html = page('Starting…', { lang: 'en' })
   const source = readFileSync(new URL('../../logo/whale.svg', import.meta.url), 'utf8')
@@ -20,6 +54,10 @@ test('the startup page uses the formal whale mark and a full-window loading surf
   assert.match(html, /viewBox="0 0 1600 945"/u)
   assert.match(html, /DS-SuperAgent/u)
   assert.match(html, /class="startup-status" role="status"/u)
+  assert.match(html, /default-src 'none'; img-src blob:/u)
+  assert.match(page('啟動中', { lang: 'zh-Hant' }), /仍在啟動/u)
+  assert.match(page('启动中', { lang: 'zh' }), /仍在启动/u)
+  assert.match(page('Starting…', { coldStart: false }), /data-motion="static"/u)
   assert.match(html, /data-startup-action="skip" hidden>Skip animation/u)
   assert.match(page('启动中', { lang: 'zh' }), /hidden>跳过动画/u)
   assert.match(page('啟動中', { lang: 'zh-Hant', quiet: true }), /data-motion="reduced".*hidden>跳過動畫/su)
@@ -37,6 +75,7 @@ test('failure pages expose the reason and only the allowed recovery actions', ()
   assert.match(html, /data-startup-action="retry" autofocus/u)
   assert.match(html, /data-startup-action="quit"/u)
   assert.doesNotMatch(html, /data-startup-action="(?:open-data|skip)"/u)
+  assert.match(html, /data-status=failure.*saturate\(/su)
   assert.deepEqual(startupColors(false), { color: '#dceaff', symbolColor: '#142343' })
   assert.deepEqual(startupColors(true), { color: '#101c34', symbolColor: '#f2f6ff' })
   assert.equal(startupText('zh-CN').lang, 'zh')
@@ -45,6 +84,8 @@ test('failure pages expose the reason and only the allowed recovery actions', ()
 
 test('loading, failure and retry stay in one trusted WebContentsView', async () => {
   const ipc = new EventEmitter()
+  ipc.handle = (name, callback) => { ipc[name] = callback }
+  let muted = false
   const theme = { shouldUseDarkColors: false }
   const win = {
     webContents: { mainFrame: {}, isDestroyed: () => false, setBackgroundThrottling(enabled) { this.throttled = enabled } },
@@ -74,6 +115,7 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   const failures = []
   let quitting = false
   const screen = createStartupScreen({ WebContentsView: View, ipcMain: ipc, nativeTheme: theme,
+    getSoundMuted: () => muted, setSoundMuted: value => { muted = value },
     quitting: () => quitting, onFailure: error => failures.push(error.message) })
 
   await screen.show(win, 'Starting…', { lang: 'en' })
@@ -97,6 +139,23 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   win.contentView.emit('bounds-changed')
   assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1000, height: 480 })
   const firstUrl = view.url
+  assert.match(decode(firstUrl), /data-theme="light"/u)
+  const assets = ipc['ds-superagent:startup-assets']
+  const event = { sender: view.webContents, senderFrame: view.webContents.mainFrame }
+  for (const kind of ['poster', 'animation', 'sound']) {
+    assert.equal(await assets({ ...event, sender: win.webContents }, kind), null)
+    assert.equal(await assets({ ...event, senderFrame: { url: firstUrl } }, kind), null)
+  }
+  assert.equal(await assets(event, '../logo.svg'), null)
+  assert.equal(await assets(event, 'constructor'), null)
+  const media = file => readFileSync(new URL('../assets/startup/glass-sea-gate' + file, import.meta.url))
+  assert.deepEqual(await assets(event, 'animation'), media('-light.webp'))
+  assert.deepEqual(await assets(event, 'poster'), media('-poster-light.webp'))
+  assert.deepEqual(await assets(event, 'sound'), media('.ogg'))
+  ipc.emit('ds-superagent:startup-sound', event, 'true')
+  assert.equal(muted, false)
+  ipc.emit('ds-superagent:startup-sound', event, true)
+  assert.equal(muted, true)
 
   const pending = Promise.withResolvers()
   view.webContents.executeJavaScript = () => pending.promise
@@ -109,6 +168,7 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   pending.resolve(true)
   assert.equal(win.contentView.children[0], view)
   assert.notEqual(view.url, firstUrl)
+  assert.equal(await assets(event, 'sound'), null)
   const action = (value, sender = view.webContents, senderFrame = sender.mainFrame) => {
     ipc.emit('ds-superagent:startup-action', { sender, senderFrame }, value)
   }
@@ -124,7 +184,15 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   action('retry')
   action('quit')
   assert.equal(await answer, 'retry')
+  await screen.show(win, 'Starting…', { coldStart: false })
+  assert.equal(await assets(event, 'animation'), null)
+  assert.doesNotMatch(decode(view.url), /data-startup-action="play"/u)
+  theme.shouldUseDarkColors = true
   await screen.show(win, 'Starting…')
+  assert.match(decode(view.url), /data-sound="muted"/u)
+  assert.match(decode(view.url), /data-theme="dark"/u)
+  assert.deepEqual(await assets(event, 'animation'), media('.webp'))
+  assert.deepEqual(await assets(event, 'poster'), media('-poster.webp'))
   assert.equal(win.contentView.children[0], view)
   const old = screen.show(win, 'Stopped', { detail: 'one', actions: [{ action: 'quit', label: 'Quit' }] })
   const staleUrl = view.url
@@ -151,44 +219,107 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   assert.deepEqual(win.contentView.children, [])
 })
 
-function playStartup({ quiet = false, reduced = false } = {}) {
+function playStartup({ quiet = false, reduced = false, muted = false, fail = '', pending, failure = false } = {}) {
   const events = new Map()
   const listen = (name, callback) => events.set(name, callback)
   const style = { setProperty(name, value) { this[name] = value } }
-  const state = { status: 'loading', motion: quiet ? 'reduced' : 'normal' }
-  const skip = { hidden: true, addEventListener: listen }
+  const state = { status: failure ? 'failure' : 'loading', motion: quiet ? 'reduced' : 'normal', sound: muted ? 'muted' : 'on' }
+  const skip = { hidden: true }
+  const manual = { hidden: true }
+  const button = { dataset: { on: 'on', off: 'off' }, setAttribute() {} }
+  const status = { textContent: 'Starting', dataset: { delayed: 'Waiting' } }
   const whale = { style, getBoundingClientRect: () => ({ left: 88, top: 100, width: 88, height: 51.975 }) }
-  const nodes = new Map([['.whale', whale], ['[data-startup-action="skip"]', skip]])
-  const window = { addEventListener: listen }
+  const image = kind => ({
+    set src(url) {
+      this.url = url
+      if (kind === fail) this.onerror()
+      else this.onload()
+    },
+    get src() { return this.url },
+    removeAttribute() { delete this.url },
+  })
+  const nodes = new Map([['.whale', whale], ['[data-startup-action="skip"]', skip], ['.startup-status', status],
+    ['.startup-controls', {}], ['[data-startup-action="play"]', manual], ['[data-startup-action="sound"]', button],
+    ['.cinema-film', image('animation')], ['.cinema-poster', image('poster')]])
+  const document = { body: { dataset: state, style }, querySelector: selector => nodes.get(selector), addEventListener: listen }
+  const audio = []
+  class AudioContext {
+    currentTime = 0
+    state = 'running'
+    async decodeAudioData() {
+      if (fail === 'sound') throw new Error('unsupported audio')
+      return { duration: 6 }
+    }
+    async resume() {}
+    async close() { audio.push('closed') }
+    createBufferSource() {
+      return { connect() {}, disconnect() {}, start: () => audio.push('started'), stop: () => audio.push('stopped') }
+    }
+    createGain() {
+      return { connect() {}, disconnect() {}, gain: {
+        cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime: value => audio.push(value),
+        linearRampToValueAtTime: (value, time) => audio.push([value, time]),
+      } }
+    }
+  }
+  const window = { addEventListener: listen, AudioContext }
   const contextBridge = { exposeInMainWorld(name, api) { window[name] = api } }
+  const sent = []
+  const requested = []
+  const ipcRenderer = {
+    async invoke(name, kind) {
+      assert.equal(name, 'ds-superagent:startup-assets')
+      requested.push(kind)
+      if (pending && kind === 'animation') await pending
+      return fail === 'ipc' ? null : new Uint8Array([1])
+    },
+    send: (...args) => sent.push(args),
+  }
+  const urls = new Set()
+  const blobUrls = {
+    createObjectURL() { const url = 'blob:' + urls.size; urls.add(url); return url },
+    revokeObjectURL(url) { urls.delete(url) },
+  }
   runInNewContext(readFileSync(new URL('../src/startup-preload.cjs', import.meta.url), 'utf8'), {
-    require: () => ({ contextBridge }), window, setTimeout, clearTimeout, performance: { now: () => Date.now() },
+    require: () => ({ contextBridge, ipcRenderer }), window, document, setTimeout, clearTimeout, Blob, URL: blobUrls,
+    requestAnimationFrame: callback => callback(),
+    performance: { now: () => Date.now(), mark: () => ({ startTime: Date.now() }), getEntriesByName: () => [{}] },
     getComputedStyle: () => ({ transform: 'matrix(0.6, 0, 0, 0.6, -60, -75)', opacity: '0.7' }),
     process: { isMainFrame: true }, location: { protocol: 'data:' }, innerWidth: 2000, innerHeight: 1000,
     matchMedia: () => ({ matches: reduced, addEventListener: listen }),
-    document: { body: { dataset: state, style }, querySelector: selector => nodes.get(selector) },
   })
   events.get('DOMContentLoaded')()
-  return { animation: window.startupAnimation, state, style, skip, events }
+  const click = action => events.get('click')({ isTrusted: true,
+    target: { closest: () => ({ dataset: { startupAction: action } }) } })
+  return { animation: window.startupAnimation, state, style, skip, events, status, manual, requested,
+    click, sent, audio, button, urls, document }
 }
 
-const introPhases = [
-  ['enter', 800], ['enlarge', 500], ['fly-to-brand', 800], ['reveal-name', 650], ['show-status', 450],
-]
+const decoded = () => new Promise(resolve => setImmediate(resolve))
 
-test('an early workbench waits for the full intro before a single 600 ms flight from the brand to the zoomed sidebar', async t => {
+test('first frame starts one 5680 ms story and a 320 ms flight to the actual zoomed sidebar', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { state, style, animation, skip } = playStartup()
+  const pending = Promise.withResolvers()
+  const { state, style, animation, skip, urls, audio } = playStartup({ pending: pending.promise })
   const ready = animation.wait()
-  for (const [name, duration] of introPhases) {
-    assert.equal(state.phase, name)
-    assert.equal(style['--duration'], String(duration) + 'ms')
-    t.mock.timers.tick(duration - 1)
-    assert.equal(state.phase, name)
-    t.mock.timers.tick(1)
-  }
+  await decoded()
+  assert.equal(state.ocean, 'ready')
+  assert.deepEqual(audio, [])
+  pending.resolve()
+  await decoded()
+  assert.deepEqual(audio, ['started'])
+  assert.equal(state.film, 'playing')
+  assert.equal(state.ocean, 'ready')
+  t.mock.timers.tick(5499)
+  assert.equal(state.phase, 'story')
+  t.mock.timers.tick(1)
+  assert.equal(state.phase, 'signature')
+  await animation.waitForSignature()
+  t.mock.timers.tick(180)
   assert.equal(await ready, true)
   assert.equal(state.phase, 'wait')
+  assert.equal(state.ocean, 'ready')
+  assert.equal(urls.size, 0)
   const mark = {
     checkVisibility: () => true, contains: node => node === mark, getAnimations: () => [],
     getBoundingClientRect: () => ({ left: 12, top: 10, width: 22, height: 12.99375, right: 34, bottom: 22.99375 }),
@@ -200,7 +331,7 @@ test('an early workbench waits for the full intro before a single 600 ms flight 
   assert.equal(state.handoff, 'anchor')
   assert.equal(skip.hidden, true)
   assert.equal(style['--destination'], 'translate(-64px, -80px) scale(0.5)')
-  t.mock.timers.tick(599)
+  t.mock.timers.tick(319)
   assert.equal(state.phase, 'handoff')
   assert.equal(animation.handoff(null), finished)
   t.mock.timers.tick(1)
@@ -210,13 +341,14 @@ test('an early workbench waits for the full intro before a single 600 ms flight 
   assert.equal(await measureBrandAnchor(product), null)
 })
 
-test('resizing mid-flight fades the whale from its current position over the remaining handoff time', async t => {
+test('resizing mid-flight fades from the current position for the remaining time', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const { state, style, animation, events } = playStartup()
-  for (const [, duration] of introPhases) t.mock.timers.tick(duration)
+  await decoded()
+  t.mock.timers.tick(5680)
   const finished = animation.handoff({ x: .012, y: .02, width: .022, height: .0259875 })
   assert.equal(state.handoff, 'anchor')
-  t.mock.timers.tick(500)
+  t.mock.timers.tick(220)
   events.get('resize')()
   assert.equal(state.handoff, 'fade')
   assert.equal(style['--brand-left'], '88px')
@@ -229,43 +361,144 @@ test('resizing mid-flight fades the whale from its current position over the rem
   assert.equal(state.phase, 'done')
 })
 
-test('skip is available only after three seconds and long waits stay covered until the product is ready', async t => {
+test('skip appears at three seconds and slow starts hold the static mark with localized feedback', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const slow = playStartup()
   const skipped = playStartup()
-  const ready = skipped.animation.wait()
-  for (const duration of [800, 500, 800, 650, 250]) t.mock.timers.tick(duration)
-  assert.equal(skipped.state.phase, 'show-status')
+  await decoded()
+  t.mock.timers.tick(2999)
   assert.equal(skipped.skip.hidden, true)
   t.mock.timers.tick(1)
   assert.equal(skipped.skip.hidden, false)
-  skipped.events.get('click')({ isTrusted: true })
-  assert.equal(await ready, false)
+  skipped.click('skip')
   assert.equal(skipped.state.motion, 'skipped')
+  assert.equal(skipped.state.ocean, 'ready')
   assert.equal(skipped.skip.hidden, true)
-  t.mock.timers.tick(21_000)
-  assert.equal(skipped.state.phase, 'wait')
+  assert.ok(skipped.audio.some(entry => Array.isArray(entry) && entry[1] === .06))
+  t.mock.timers.tick(60)
   assert.equal(await skipped.animation.wait(), false)
+  assert.equal(skipped.audio.at(-1), 'closed')
+  t.mock.timers.tick(2620)
+  t.mock.timers.tick(319)
+  assert.equal(slow.status.textContent, 'Starting')
+  t.mock.timers.tick(1)
+  assert.equal(slow.status.textContent, 'Waiting')
+  assert.equal(slow.audio.at(-1), 'closed')
+  t.mock.timers.tick(21_000)
   assert.equal(slow.state.phase, 'wait')
+  assert.equal(slow.state.film, 'static')
   assert.equal(await slow.animation.wait(), true)
   const finish = slow.animation.handoff(null)
   assert.equal(slow.state.handoff, 'fade')
-  t.mock.timers.tick(600)
+  t.mock.timers.tick(320)
   await finish
   assert.equal(slow.state.phase, 'done')
 })
 
-test('system and product quiet settings, cancellation and page loss leave no pending animation', async t => {
+test('trusted keys and pointer input skip immediately, including in-flight decode', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const views = [playStartup({ reduced: true }), playStartup({ quiet: true }), playStartup(), playStartup(), playStartup()]
-  t.mock.timers.tick(250)
-  views[2].animation.reduce()
-  views[3].animation.cancel()
-  views[4].events.get('pagehide')()
-  t.mock.timers.tick(21_000)
-  for (const { state, animation, skip } of views) {
-    assert.equal(await animation.wait(), false)
-    assert.equal(state.phase, 'wait')
-    assert.equal(skip.hidden, true)
+  for (const name of ['keydown', 'pointerdown']) {
+    const pending = Promise.withResolvers()
+    const view = playStartup({ pending: pending.promise })
+    await decoded()
+    view.events.get(name)({ isTrusted: false, target: {} })
+    assert.equal(view.state.phase, 'loading-media')
+    view.events.get(name)({ isTrusted: true, target: {} })
+    pending.resolve()
+    await decoded()
+    assert.equal(view.urls.size, 0)
+    assert.equal(view.state.motion, 'skipped')
+    assert.equal(await view.animation.wait(), false)
+    assert.ok(!view.audio.includes('started'))
   }
+})
+
+test('reduced motion fetches only the poster and manual playback keeps an early workbench covered', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const quiet = playStartup({ quiet: true })
+  const system = playStartup({ reduced: true })
+  const early = quiet.animation.wait()
+  await decoded()
+  assert.equal(system.state.ocean, 'ready')
+  assert.deepEqual(quiet.requested, ['poster'])
+  assert.equal(quiet.manual.hidden, false)
+  t.mock.timers.tick(599)
+  quiet.click('play')
+  await decoded()
+  t.mock.timers.tick(1)
+  assert.equal(await system.animation.wait(), false)
+  assert.equal(quiet.state.phase, 'story')
+  assert.equal(quiet.requested.filter(kind => kind === 'poster').length, 1)
+  system.animation.play()
+  await decoded()
+  t.mock.timers.tick(5680)
+  assert.equal(await early, true)
+  assert.equal(await system.animation.wait(), true)
+})
+
+test('switching to reduced motion cancels image decoding and lets a manual replay start cleanly', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const view = playStartup()
+  const film = view.document.querySelector('.cinema-film')
+  const original = Object.getOwnPropertyDescriptor(film, 'src')
+  Object.defineProperty(film, 'src', { set(url) { this.url = url } })
+  await decoded()
+  assert.equal(view.state.phase, 'loading-media')
+  assert.equal(view.urls.size, 1)
+  view.animation.reduce()
+  assert.equal(film.onload, null)
+  assert.equal(view.urls.size, 0)
+  Object.defineProperty(film, 'src', original)
+  await view.animation.play()
+  assert.equal(view.state.phase, 'story')
+  await view.animation.cancel()
+  assert.equal(view.urls.size, 0)
+})
+
+test('sound toggle remembers mute and an audio decode error leaves the film playing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const view = playStartup({ muted: true })
+  const silent = playStartup({ fail: 'sound' })
+  await decoded()
+  assert.ok(!view.requested.includes('sound'))
+  view.click('sound')
+  await decoded()
+  assert.deepEqual(view.audio, ['started'])
+  view.animation.toggleSound()
+  assert.equal(view.audio.at(-1), 0)
+  assert.equal(view.button.textContent, 'off')
+  assert.deepEqual(view.sent.at(-1), ['ds-superagent:startup-sound', true])
+  assert.equal(silent.state.phase, 'story')
+  assert.deepEqual(silent.audio, ['closed'])
+})
+
+test('broken imagery, stalled delivery, cancellation and hiding a window always release the workspace', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const views = [playStartup({ fail: 'ipc' }), playStartup({ fail: 'animation' }),
+    playStartup({ pending: new Promise(() => {}) }), playStartup(), playStartup(), playStartup(), playStartup(),
+    playStartup({ fail: 'poster' })]
+  await decoded()
+  assert.equal(views[1].state.ocean, 'ready')
+  assert.equal(views[1].state.motion, 'fallback')
+  assert.equal(views[7].state.motion, 'fallback')
+  views[3].animation.reduce()
+  views[4].animation.cancel()
+  views[5].document.hidden = true
+  views[5].events.get('visibilitychange')()
+  views[6].events.get('pagehide')()
+  t.mock.timers.tick(21_000)
+  for (const view of views) {
+    assert.equal(await view.animation.wait(), false)
+    assert.equal(view.state.phase, 'wait')
+    assert.equal(view.skip.hidden, true)
+    assert.equal(view.urls.size, 0)
+    assert.ok(!view.audio.includes('started') || view.audio.includes('closed'))
+  }
+})
+
+test('recovery controls still send actions through the isolated preload', () => {
+  const view = playStartup({ failure: true })
+  view.click('retry')
+  assert.deepEqual(view.sent, [['ds-superagent:startup-action', 'retry']])
+  assert.deepEqual(view.requested, [])
 })
