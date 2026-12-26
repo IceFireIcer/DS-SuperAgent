@@ -1,24 +1,49 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import WebSocket from 'ws'
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 
-const [program, output, motion] = process.argv.slice(2)
-assert.ok(program && output && (motion === undefined || motion === '--reduce-motion'),
-  'Usage: node app/scripts/check-packed-startup.mjs <packaged executable> <screenshot directory> [--reduce-motion]')
-const executable = await realpath(program)
+const [program, output, ...options] = process.argv.slice(2)
+assert.ok(program && output,
+  'Usage: node app/scripts/check-packed-startup.mjs <packaged executable|--development> <screenshot directory> [--reduce-motion] [--fixture <account check root>]')
+const { values } = parseArgs({ args: options, options: {
+  'reduce-motion': { type: 'boolean' }, fixture: { type: 'string' },
+} })
+const motion = values['reduce-motion']
+const development = program === '--development'
+const executable = await realpath(development ? createRequire(import.meta.url)('electron') : program)
+const appRoot = fileURLToPath(new URL('../', import.meta.url))
 const pictures = resolve(output)
-const fixture = await mkdtemp(join(await realpath(tmpdir()), 'ds-superagent-startup-'))
-const profile = join(fixture, 'home', 'superagent')
+const temporary = values.fixture === undefined
+const tempRoot = await realpath(tmpdir())
+async function existingFixture(path) {
+  const root = await realpath(path)
+  assert.ok(!relative(tempRoot, dirname(root)) && /^superagent-account-check-[\da-z]+$/iu.test(basename(root)),
+    'Use an existing isolated superagent-account-check-* directory under the temporary folder.')
+  return root
+}
+const fixture = temporary ? await mkdtemp(join(tempRoot, 'ds-superagent-startup-')) : await existingFixture(values.fixture)
+const data = join(fixture, temporary ? 'home' : 'data')
+const profile = join(data, 'superagent')
+const shellData = join(fixture, 'shell')
+const workspace = join(fixture, 'workspace')
+const config = join(profile, 'profiles', 'ds-superagent')
+const patch = join(config, 'cordis.patch.yml')
+const mockConfig = ['- id: superagent', '  config:',
+  ...['main', 'router', 'worker'].map(role => `    ${role}: { provider: deepseek-official, model: deepseek-flash }`), ''].join('\n')
 const lock = join(profile, 'host.lock')
 const children = []
 const sockets = []
+const lockContents = JSON.stringify({ pid: process.pid })
+let ownsLock = false
 
 function start(file, args, options) {
   const child = spawn(file, args, options)
@@ -96,11 +121,17 @@ let imageApp
 let debugPort
 let appExit
 try {
-  const config = join(profile, 'profiles', 'ds-superagent')
-  await Promise.all([mkdir(pictures, { recursive: true }), mkdir(config, { recursive: true }), mkdir(join(fixture, 'workspace'))])
-  await writeFile(lock, JSON.stringify({ pid: process.pid }))
-  await writeFile(join(config, 'cordis.patch.yml'), ['- id: superagent', '  config:',
-    ...['main', 'router', 'worker'].map(role => `    ${role}: { provider: deepseek-official, model: deepseek-flash }`), ''].join('\n'))
+  if (temporary) {
+    await Promise.all([mkdir(pictures, { recursive: true }), mkdir(config, { recursive: true }), mkdir(workspace, { recursive: true })])
+  } else {
+    for (const path of [profile, config, workspace, shellData]) {
+      assert.ok((await stat(path)).isDirectory() && !relative(path, await realpath(path)), 'Expected an existing isolated fixture directory without links.')
+    }
+    assert.ok((await stat(pictures)).isDirectory(), 'Supply an existing screenshot directory.')
+  }
+  await writeFile(lock, lockContents, { flag: 'wx' })
+  ownsLock = true
+  if (temporary) await writeFile(patch, mockConfig, { flag: 'wx' })
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(?:ELECTRON_RUN_AS_NODE$|DS_SUPERAGENT_|DS_BOT_|DSH_|DEEPSEEK_|NODE_OPTIONS$|NODE_PATH$)/iu.test(key)))
   const mockScript = fileURLToPath(new URL('../../superagent/dsh/dev/mock-llm.mjs', import.meta.url))
@@ -110,12 +141,14 @@ try {
   mock.stdout.setEncoding('utf8').on('data', data => { mockOutput += data })
   const model = await until('the mock model', () => /http:\/\/127\.0\.0\.1:\d+\/v1/u.exec(mockOutput)?.[0], 10_000)
   debugPort = await freePort()
-  const args = [`--remote-debugging-port=${debugPort}`]
+  const mainPort = await freePort()
+  const args = [`--remote-debugging-port=${debugPort}`, `--inspect=127.0.0.1:${mainPort}`]
+  if (development) args.unshift(appRoot)
   if (motion) args.push('--force-prefers-reduced-motion')
   imageApp = start(executable, args, { stdio: 'ignore', env: {
     ...env,
-    DS_SUPERAGENT_HOME: join(fixture, 'home'), DS_SUPERAGENT_SHELL_DATA: join(fixture, 'shell'),
-    DS_SUPERAGENT_WORKSPACE: join(fixture, 'workspace'), DSH_HOME: join(fixture, 'personal-dsh'),
+    DS_SUPERAGENT_HOME: data, DS_SUPERAGENT_SHELL_DATA: shellData,
+    DS_SUPERAGENT_WORKSPACE: workspace, DSH_HOME: join(fixture, 'personal-dsh'),
     DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: model, DEEPSEEK_API_KEY: 'mock-key',
   } })
   appExit = new Promise(done => imageApp.once('exit', (code, signal) => done({ code, signal })))
@@ -144,8 +177,24 @@ try {
       await main.screenshot(name)
     }
   }
-  const failure = await until('the packed startup error page', async () => (await pages()).find(page =>
-    page.type === 'page' && page.url.startsWith('data:text/html;') && page.url.includes(encodeURIComponent('data-status="failure"'))))
+  const failure = await until('the startup error view', async () => (await pages()).find(page =>
+    page.webSocketDebuggerUrl && page.url.startsWith('data:text/html;') && page.url.includes(encodeURIComponent('data-status="failure"'))))
+  const [inspector] = await (await fetch(`http://127.0.0.1:${mainPort}/json/list`)).json()
+  const processDebug = await connect(inspector.webSocketDebuggerUrl)
+  const windows = () => processDebug.evaluate(`(() => {
+    const { BrowserWindow } = process.getBuiltinModule('module').createRequire(process.execPath)('electron')
+    return BrowserWindow.getAllWindows().filter(win => win.isVisible()).map(win => {
+      const view = win.contentView.children.find(child => child.webContents?.getURL().startsWith('data:text/html;'))
+      const { width, height } = win.contentView.getBounds()
+      return { id: win.id, contents: win.webContents.id, bounds: win.getBounds(), width, height,
+        product: win.webContents.getURL().startsWith('http://127.0.0.1:'), overlay: view?.getBounds() }
+    })
+  })()`)
+  const initial = await windows()
+  assert.equal(initial.length, 1, 'only one visible BrowserWindow during recovery')
+  const [owner] = initial
+  assert.equal(owner.product, false)
+  assert.deepEqual(owner.overlay, { x: 0, y: 0, width: owner.width, height: owner.height })
   const startScreen = await connect(failure.webSocketDebuggerUrl)
   const retry = 'document.activeElement?.dataset.startupAction'
   await startScreen.call('Emulation.setFocusEmulationEnabled', { enabled: true })
@@ -157,36 +206,40 @@ try {
   assert.equal(await startScreen.evaluate(retry), 'retry')
   assert.equal(await startScreen.evaluate("document.activeElement.matches(':focus-visible')"), true)
   await startScreen.screenshot('startup-retry')
+  assert.ok(await readFile(lock, 'utf8') === lockContents, 'the startup test still owns its lock')
   await rm(lock)
+  ownsLock = false
   await startScreen.key('Enter', 13)
-  await until('a screenshot of the existing startup window loading after Retry', async () => {
-    const loading = (await pages()).find(page => page.id === failure.id && page.url.includes(encodeURIComponent('data-status="loading"')))
-    if (!loading) return false
-    const duringRetry = await connect(loading.webSocketDebuggerUrl)
-    try {
-      // Electron can list the new URL before the loading page can answer a screenshot request.
-      if (!await duringRetry.evaluate('document.body?.dataset.status === "loading"')) return false
-      await duringRetry.screenshot('startup-retrying')
-      return true
-    } catch (error) {
-      if (error.message !== 'Not attached to an active page') throw error
-      return false
-    } finally {
-      duringRetry.socket.terminate()
-    }
-  }, 5000)
-  const ready = await until('the product Main page', async () => (await pages()).find(page =>
-    page.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(page.url)))
+  const duringRetry = await windows()
+  assert.equal(duringRetry.length, 1, 'Retry keeps one visible BrowserWindow')
+  assert.equal(duringRetry[0].id, owner.id)
+  assert.equal(duringRetry[0].contents, owner.contents)
+  const ready = await until('the product Main page', async () => {
+    const targets = await pages()
+    assert.ok(!targets.some(target => target.url !== failure.url && target.url.startsWith('data:text/html;')
+      && target.url.includes(encodeURIComponent('data-status="failure"'))), 'Retry returned to the startup error view')
+    return targets.find(page => page.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(page.url))
+  })
   let main = await connect(ready.webSocketDebuggerUrl)
-  await until('the startup surface to close', async () => !(await pages()).some(page => page.id === failure.id))
+  await until('the startup view to detach', async () => (await windows()).some(win => win.id === owner.id && win.product && !win.overlay))
+  const { overlay, ...sameWindow } = owner
+  assert.deepEqual(await windows(), [{ ...sameWindow, product: true }], 'the original visible window and product contents take over in place')
+  processDebug.socket.terminate()
+  if (!temporary) {
+    // An existing fixture may restore collaboration before Main.
+    await evaluateOnMain('if (document.querySelector("[data-workbench-ready=collaboration]")) document.querySelector(".bt-island [data-page=main]").click()')
+  }
   await until('the Main composer to become ready', () => evaluateOnMain('!!document.querySelector(".bt-main-composer[data-main-input-ready] #main-message:enabled")'))
   await evaluateOnMain(`[...document.querySelectorAll('[role="dialog"] button')].find(button => /^(Continue|继续)$/u.test(button.textContent.trim()))?.click()`)
   await until('focused Main input after the startup handoff', () => evaluateOnMain('document.activeElement?.id === "main-message"'))
   if (motion) assert.equal(await evaluateOnMain('matchMedia("(prefers-reduced-motion: reduce)").matches'), true)
+  if (!temporary) await evaluateOnMain('document.querySelector(".bt-sidebar-directory")?.style.setProperty("visibility", "hidden")')
+  await captureMain('startup-main-ready')
+  const input = 'packaged startup retry check ' + Date.now()
   await until('the Main input to accept retry text', async () => {
     try {
-      await main.call('Input.insertText', { text: 'packaged startup retry check' })
-      return await main.evaluate('document.querySelector("#main-message")?.value === "packaged startup retry check"')
+      await main.call('Input.insertText', { text: input })
+      return await main.evaluate('document.querySelector("#main-message")?.value') === input
     } catch (error) {
       if (error.message !== 'Not attached to an active page') throw error
       main = await currentMain()
@@ -203,8 +256,13 @@ try {
       return false
     }
   })
-  await until('a Main reply after retry', () => evaluateOnMain('document.body.innerText.includes("收到：packaged startup retry check")'))
-  await captureMain('startup-main-ready')
+  // DSH can prepend context to the user turn echoed by the mock.
+  await until('a Main reply after retry', async () => {
+    const transcript = await evaluateOnMain('document.body.innerText')
+    const sent = transcript.indexOf(input)
+    const reply = transcript.indexOf('收到：', sent + input.length)
+    return sent >= 0 && reply > sent && transcript.includes(input, reply)
+  })
   const browser = await connect((await debuggerJson('version')).webSocketDebuggerUrl)
   browser.socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
   const exit = await Promise.race([appExit, sleep(integrationBudget(40_000), null, { ref: false })])
@@ -225,5 +283,8 @@ try {
     }
     if (child.exitCode === null && child.signalCode === null) child.kill()
   }
-  await rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  if (temporary) await rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  else {
+    if (ownsLock && await readFile(lock, 'utf8').catch(() => '') === lockContents) await rm(lock)
+  }
 }

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { JSDOM } from 'jsdom'
-import { act, createElement as h } from 'react'
+import { act, createElement as h, Fragment } from 'react'
 import { NOTIFY_CHANGE, NOTIFY_KEY } from '../src/client/notification-preferences.js'
+import { installProductShell } from '../src/client/product-shell.js'
 import { NOTIFICATION_CSS, ShellNotificationWatcher } from '../src/client/shell-notifications.js'
 import { shellNotificationZh, shellNotificationZhTw } from '../src/client/shell-notification-i18n.js'
 
@@ -18,7 +19,8 @@ const review = notice('review', 'review')
 async function mount(context, { web, legacy, cold } = {}) {
   const { window } = new JSDOM('<input value="Unsent draft"><main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { document } = window
-  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true }
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window) }
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
   Object.assign(globalThis, globals)
   const { createRoot } = await import('react-dom/client')
@@ -31,7 +33,7 @@ async function mount(context, { web, legacy, cold } = {}) {
       else delete globalThis[key]
     }
   })
-  const state = { notificationScope: 'local', notificationIdentity: 'connection', notificationPosition: 0 }
+  const state = { notificationScope: 'local', notificationIdentity: 'connection', notificationPosition: 0, header: true }
   const fixture = { calls: [], sent: [], opened: [], badges: [], cleared: 0, toasts: [], result: page() }
   window.setInterval = callback => { fixture.tick = callback; return 1 }
   window.clearInterval = () => { fixture.tick = undefined }
@@ -59,13 +61,22 @@ async function mount(context, { web, legacy, cold } = {}) {
     if (fixture.result instanceof Error) throw fixture.result
     return Promise.resolve(fixture.result)
   }
+  const slots = new Map()
+  const ctx = { effect() {}, slots: {
+    inject: (_name, install) => install(),
+    register: ({ name }, component) => slots.set(name, component),
+  } }
+  const { Header } = installProductShell(ctx, { useShell: props.useShell,
+    actions: { readNotices: props.readNotices, openNotice: target => props.onOpenNotice(target), openMain: props.onOpenMain } })
+  const Overlays = slots.get('shell.overlay')
   const find = selector => document.querySelector(selector)
   return Object.assign(fixture, { props, find,
     toggle: () => find('[data-notice-toggle]'),
     keys: () => [...document.querySelectorAll('[data-notice-key]')].map(button => button.dataset.noticeKey),
     render: changes => act(async () => {
       Object.assign(state, changes)
-      root.render(h(ShellNotificationWatcher, props))
+      root.render(legacy ? h(ShellNotificationWatcher, props) : h(Fragment, null,
+        state.header && h(Header), state.overlay !== false && h(Overlays)))
     }),
     click: selector => act(async () => { find(selector).click() }),
     key: key => act(async () => { document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true })) }),
@@ -90,9 +101,12 @@ test('Web keeps independent question references, supports keyboard dismissal and
   assert.equal(document.activeElement, draft)
   assert.equal(ui.toggle().getAttribute('aria-label'), 'Notifications (3)')
   assert.equal(ui.toggle().getAttribute('aria-expanded'), 'false')
-  assert.equal(ui.toggle().parentElement.parentElement, document.body)
-  ui.toggle().focus()
+  assert.equal(ui.toggle().parentElement, ui.find('[data-page=main]').parentElement)
+  assert.equal(ui.toggle().textContent, '3')
+  await act(async () => ui.toggle().focus())
   await ui.key('ArrowDown')
+  assert.equal(ui.find('.bt-notifications').parentElement, document.body)
+  assert.equal(ui.find('.bt-island').dataset.expanded, 'true')
   assert.deepEqual(ui.keys(), ['one', 'two', 'approve'])
   assert.equal(document.activeElement.dataset.noticeKey, 'one')
   await ui.key('End')
@@ -115,6 +129,57 @@ test('Web keeps independent question references, supports keyboard dismissal and
   await ui.event('online')
   assert.equal(ui.toggle(), null)
   assert.equal(draft.value, 'Unsent draft')
+})
+
+test('one shell feed survives header changes and clears an open badge on overlay teardown', async context => {
+  const ui = await mount(context)
+  ui.result = page(first)
+  await ui.render({ header: false })
+  const listener = ui.listener
+  assert.equal(ui.toggle(), null)
+  assert.equal(ui.badges.at(-1), 1)
+  ui.result = page(second)
+  await ui.event('online')
+  await ui.render({ header: true, unread: 'new' })
+  assert.equal(ui.toggle().textContent, '2')
+  assert.equal(ui.find('[data-page=main] .bt-island-dot'), null)
+  await ui.click('[data-notice-toggle]')
+  assert.deepEqual(ui.keys(), ['one', 'two'])
+  await ui.render({ header: false })
+  assert.equal(ui.find('.bt-notifications'), null)
+  await ui.render({ header: true })
+  assert.equal(ui.toggle().getAttribute('aria-expanded'), 'false')
+  assert.equal(ui.listener, listener)
+  assert.equal(ui.calls.length, 2)
+  await ui.click('[data-notice-toggle]')
+  await ui.render({ overlay: false })
+  assert.equal(ui.toggle(), null)
+  assert.equal(ui.find('.bt-notifications'), null)
+  assert.equal(ui.find('.bt-island').dataset.expanded, 'false')
+  assert.equal(ui.listener, undefined)
+  assert.equal(ui.badges.at(-1), 0)
+})
+
+test('the badge caps its visible count and keeps a portaled list within the viewport', async context => {
+  const ui = await mount(context, { web: true })
+  ui.result = page(...Array.from({ length: 100 }, (_, index) => notice(String(index))))
+  await ui.render()
+  assert.equal(ui.toggle().textContent, '99+')
+  assert.equal(ui.toggle().getAttribute('aria-label'), 'Notifications (100)')
+  ui.toggle().parentElement.getBoundingClientRect = () => ({ left: 260, width: 48, bottom: 52 })
+  await ui.click('[data-notice-toggle]')
+  const panel = ui.find('.bt-notifications')
+  window.innerWidth = 300
+  await ui.event('resize')
+  assert.equal(panel.style.left, '8px')
+  assert.equal(panel.style.width, '284px')
+  assert.equal(panel.style.top, '60px')
+  await ui.click('[data-notice-dismiss="0"]')
+  assert.equal(ui.toggle().textContent, '99')
+  assert.equal(document.activeElement.dataset.noticeDismiss, '1')
+  await act(async () => ui.find('input').focus())
+  assert.equal(ui.find('.bt-notifications'), null)
+  assert.deepEqual(ui.opened, [])
 })
 
 test('desktop waits for a valid audience before taking cold clicks, then merges hidden polls, events and reconnects', async context => {

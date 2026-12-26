@@ -142,13 +142,27 @@ test('large releases use bounded batches and one consolidation pass with validat
   assert.equal(pr.split(fix.en).length, 2)
 })
 
+test('a timeout after the response headers retries the full request and keeps bilingual notes', async () => {
+  let calls = 0
+  const prBody = await prepareNotes(selection, config, { ...options, request: async () => {
+    if (++calls === 1) return { ok: true, async json() { throw new DOMException('timed out', 'TimeoutError') } }
+    return response([fix])
+  } })
+  assert.equal(calls, 2)
+  const notes = promotionNotes({ ...selection, prBody }, options)
+  assert.ok(notes.includes(fix.zh) && notes.includes(fix.en))
+})
+
 test('missing configuration, timeout, quota, bad JSON, invalid sources and malformed PRs fall back without model output', async () => {
   for (const [expected, request] of [[2, () => { throw new Error('private reason') }], [2, () => new Response('', { status: 429 })],
     [1, () => new Response('', { status: 401 })], [1, () => Response.json({ choices: [{ message: { content: 'broken' } }] })],
     [1, () => response([{ ...fix, sources: ['unknown'] }])], [1, () => response([{ ...fix, zh: fix.en }])], [0, () => {}]]) {
     let attempts = 0
     const logs = []
-    const prBody = await prepareNotes(selection, expected ? config : {}, { ...options, log: text => logs.push(text),
+    const prBody = await prepareNotes(selection, expected ? config : {}, { ...options, log: (text, level) => {
+      assert.equal(level, 'warning')
+      logs.push(text)
+    },
       request: () => { attempts++; return request() } })
     assert.equal(attempts, expected)
     assert.ok(logs.length && !logs.join('').includes('private reason'))

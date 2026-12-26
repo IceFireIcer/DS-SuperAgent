@@ -105,10 +105,12 @@ const WorkerRow = memo(function WorkerRow({ worker, ...props }) {
 }, (before, after) => before.locale === after.locale && before.call === after.call && before.onOpenRole === after.onOpenRole
   && JSON.stringify(before.worker) === JSON.stringify(after.worker))
 
-function ContextTable({ navigation, ...props }) {
+function ContextTable({ navigation, mainGeneration, ...props }) {
   const [showEnded, setShowEnded] = useState(false)
   const { mainId, mainSessionId, remaining, routerRemaining } = navigation
-  const generation = navigation.generation ?? remaining?.generation
+  const navigationGeneration = navigation.generation ?? remaining?.generation
+  const generation = mainGeneration ?? navigationGeneration
+  const mainCurrent = mainGeneration == null || String(mainGeneration) === String(navigationGeneration)
   const routerGeneration = navigation.routerGeneration ?? routerRemaining?.generation
   const active = navigation.active ?? []
   const history = navigation.history ?? []
@@ -126,8 +128,9 @@ function ContextTable({ navigation, ...props }) {
           h('th', { scope: 'col' }, t('Input')), h('th', { scope: 'col' }, t('Output')),
           h('th', { scope: 'col' }, t('Output reserve')), h('th', { scope: 'col' }, t('Last observed')))),
         h('tbody', null,
-          h(ContextRow, { ...props, mainId, role: 'main', sessionId: mainSessionId, generation, reading: remaining,
-            key: JSON.stringify(['main', mainSessionId, generation]) }),
+          h(ContextRow, { ...props, mainId, role: 'main', generation, sessionId: mainCurrent ? mainSessionId : undefined,
+            reading: mainCurrent ? remaining : undefined, call: mainCurrent ? props.call : undefined,
+            key: JSON.stringify(['main', mainSessionId, String(generation), mainCurrent]) }),
           h(ContextRow, { ...props, mainId, role: 'router', generation: routerGeneration, reading: routerRemaining,
             key: JSON.stringify(['router', routerGeneration, routerRemaining?.observationId]) }),
           active.map(workerRow)),
@@ -135,12 +138,12 @@ function ContextTable({ navigation, ...props }) {
           h('tr', null, h('th', { scope: 'rowgroup', colSpan: 7 }, t('Ended'))), history.map(workerRow)) : null)))
 }
 
-export function RoleContextPage({ navigation, instanceId, conversationId = 'main', call, onOpenRole, scopeKey, readOnly }) {
+export function RoleContextPage({ navigation, mainGeneration, instanceId, conversationId = 'main', call, onOpenRole, scopeKey, readOnly }) {
   if (!navigation || navigation.conversationId !== conversationId) {
     return h('p', { role: 'status' }, t('Context unavailable'))
   }
   return h(ContextTable, { key: JSON.stringify([scopeKey, readOnly, instanceId, conversationId, navigation.mainId]),
-    navigation, instanceId, conversationId, call, onOpenRole, scopeKey, readOnly })
+    navigation, mainGeneration, instanceId, conversationId, call, onOpenRole, scopeKey, readOnly })
 }
 
 export const ROLE_CONTEXT_CSS = `

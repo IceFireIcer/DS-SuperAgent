@@ -4,7 +4,6 @@ import { CloseIcon } from './icons.js'
 import { t } from './i18n.js'
 import { notificationPreferences } from './notification-preferences.js'
 import { watchNotices } from './shell-notification-feed.js'
-import { NotificationList } from './shell-notification-list.js'
 
 export { NOTIFY_KEY } from './notification-preferences.js'
 export { NOTIFICATION_CSS } from './shell-notification-list.js'
@@ -23,11 +22,10 @@ export function ShellNotificationWatcher(props) {
   return h(props.readNotices ? DecisionNotifications : MainNotifications, props)
 }
 
-function DecisionNotifications({ useShell, ...actions }) {
-  const { notificationScope: instanceId, notificationIdentity: identity, notificationPosition, modalOpen } = useShell()
+function DecisionNotifications({ useShell, noticeSource, ...actions }) {
+  const { notificationScope: instanceId, notificationIdentity: identity, notificationPosition } = useShell()
   const callbacks = useRef(actions)
   const feed = useRef(null)
-  const [list, setList] = useState(null)
   useLayoutEffect(() => { callbacks.current = actions })
   useLayoutEffect(() => () => {
     feed.current?.stop()
@@ -38,10 +36,14 @@ function DecisionNotifications({ useShell, ...actions }) {
     feed.current?.stop(true)
     feed.current = null
     if (typeof identity !== 'string' || !identity.trim() || typeof instanceId !== 'string' || !instanceId.trim()) return
-    feed.current = watchNotices(instanceId, callbacks, setList)
-  }, [identity, instanceId])
-  useEffect(() => { feed.current?.refresh() }, [identity, instanceId, notificationPosition])
-  return !modalOpen && list?.items.length ? h(NotificationList, list) : null
+    feed.current = watchNotices(instanceId, callbacks, list => {
+      if (!list?.items.length) return noticeSource.set(null)
+      const { items, open, dismiss } = list
+      noticeSource.set({ instanceId, identity, notices: { items, open, dismiss } })
+    })
+  }, [identity, instanceId, noticeSource])
+  useEffect(() => { feed.current?.refresh() }, [identity, instanceId, noticeSource, notificationPosition])
+  return null
 }
 
 function MainNotifications({ useShell, onOpenMain, showNotice }) {

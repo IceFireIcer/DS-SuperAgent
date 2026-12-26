@@ -4,7 +4,7 @@ import { mountProduct } from './helpers/mount-product.js'
 import { chooseMenu } from './helpers/menu-select.js'
 
 const item = { id: 'work-one', ticketId: 'ticket-one', goal: 'Read the report', state: 'running', detail: 'running', createdAt: 2 }
-const page = (document, id) => document.querySelector(`.bt-pages [data-page="${id}"]`)
+const page = (document, id) => document.querySelector(`.bt-island [data-page="${id}"]`)
 
 for (const native of [true, false]) {
   test(`Work owns the full panel and Main retains its draft and focus (${native ? 'native' : 'product history'})`, async context => {
@@ -42,27 +42,74 @@ for (const native of [true, false]) {
   })
 }
 
-test('More pages retains the chosen pin and closes just the keyboard menu', async context => {
+test('the island opens Dashboard and clears pending work and health indicators on return to Main', async context => {
+  const work = { brief: { id: 'brief', workItemId: 'item', goal: 'Read the report' }, status: 'waiting',
+    receipt: { status: 'accepted', ticketId: 'ticket' }, control: { ticketId: 'ticket', workItemId: 'item',
+      ticketVersion: 1, permissions: { canAnswer: true },
+      assignment: { id: 'assignment', generation: 'one', sessionId: 'worker', state: 'ended' },
+      attention: { id: 'question', version: 1, status: 'waiting', question: 'Keep this file?', read: false } } }
+  let waiting = true
+  const { act, click, document, layout } = await mountProduct(context, { responses: {
+    history: () => ({ mainSessionId: 'main-fixture', messages: [], works: waiting ? [work] : [],
+      health: { state: waiting ? 'degraded' : 'ready' } }),
+    'runtime-health': () => ({ instanceId: 'fixture', conversationId: 'main', mainId: 'main', checkedAt: Date.now(),
+      hostAt: 90, epoch: 1, position: '1', storage: 'sqlite', main: { state: 'ready' },
+      work: [], devices: [], models: [], channels: [], supervision: { state: 'completed' }, watchdog: { state: 'healthy' } }),
+  } })
+  const expand = () => act(async () => page(document, 'main').focus())
+  await expand()
+  assert.equal(page(document, 'collaboration').getAttribute('aria-description'), 'Needs your decision')
+  assert.equal(page(document, 'work').getAttribute('aria-description'), 'Needs attention')
+  assert.equal(page(document, 'health').getAttribute('aria-description'), 'Main needs attention')
+  await click(page(document, 'health'))
+  assert.equal(layout.panelInfo.getSnapshot().activePanelId, 'superagent-health')
+  assert.equal(page(document, 'health').getAttribute('aria-current'), 'page')
+  waiting = false
+  await click(page(document, 'main'))
+  await expand()
+  assert.equal(page(document, 'main').getAttribute('aria-current'), 'page')
+  for (const id of ['collaboration', 'work', 'health']) {
+    assert.equal(page(document, id).getAttribute('aria-description'), null)
+    assert.equal(page(document, id).querySelector('.bt-island-dot'), null)
+  }
+})
+
+test('the island retains the Activity pin across pages and closes just the keyboard menu', async context => {
   const { click, document, key, act, window } = await mountProduct(context)
-  const more = () => document.querySelector('.bt-pages [aria-haspopup=menu]')
-  await key(more(), 'ArrowDown')
-  assert.equal(document.activeElement.getAttribute('role'), 'menuitem')
-  await key(document.activeElement, 'ArrowDown')
-  assert.equal(document.activeElement.getAttribute('role'), 'menuitemcheckbox')
-  await click(document.activeElement)
-  assert.equal(document.activeElement.getAttribute('aria-checked'), 'true')
+  const activity = () => page(document, 'activity')
+  const pin = () => document.querySelector('.bt-pages-menu:not([inert]) [role=menuitemcheckbox]')
+  const focusActivity = async () => {
+    await act(async () => page(document, 'main').focus())
+    await act(async () => activity().focus())
+  }
+  await focusActivity()
+  await key(activity(), 'ContextMenu')
+  assert.equal(document.activeElement, pin())
+  assert.equal(pin().getAttribute('aria-checked'), 'false')
   await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', {
     key: 'Escape', isComposing: true, bubbles: true, cancelable: true,
   })))
-  assert.equal(more().getAttribute('aria-expanded'), 'true')
+  assert.equal(document.activeElement, pin())
   await key(document.activeElement, 'Escape')
-  assert.equal(document.activeElement, more())
+  assert.equal(pin(), null)
+  assert.equal(document.activeElement, activity())
+  await key(activity(), 'ContextMenu')
+  await click(pin())
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('ds-superagent-pinned-pages')), ['activity'])
   await click(page(document, 'work'))
-  assert.ok(page(document, 'activity'))
-  await click(more())
-  await click(document.querySelector('.bt-pages-menu [role=menuitemcheckbox]'))
-  await key(document.activeElement, 'Escape')
-  assert.equal(page(document, 'activity'), null)
+  assert.equal(page(document, 'work').getAttribute('aria-current'), 'page')
+  assert.equal(activity(), null)
+  await focusActivity()
+  await act(async () => activity().dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'F10', shiftKey: true, bubbles: true, cancelable: true,
+  })))
+  assert.equal(pin().getAttribute('aria-checked'), 'true')
+  await click(pin())
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('ds-superagent-pinned-pages')), [])
+  await click(page(document, 'main'))
+  await focusActivity()
+  await key(activity(), 'ContextMenu')
+  assert.equal(pin().getAttribute('aria-checked'), 'false')
 })
 
 test('a failed Work refresh retries without granting write access or stealing the active page', async context => {

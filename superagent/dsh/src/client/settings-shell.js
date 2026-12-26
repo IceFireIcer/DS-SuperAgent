@@ -87,7 +87,7 @@ function moveFocus(event, previous, next) {
   buttons[index].focus()
 }
 
-function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavigate, returnFocus, roleDraft,
+function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavigate, returnFocus, backLabel, roleDraft,
   leaveRequest, overview, readOnly }) {
   const available = entry => entry.id === 'overview' || (Object.hasOwn(sections, entry.id)
     && settingsSectionAvailable(sections[entry.id], readOnly))
@@ -390,7 +390,7 @@ function SettingsWorkspace({ sections, renderSlot, initialPage, onClose, onNavig
       tabIndex: -1, 'aria-label': t('Settings'), onKeyDown },
       h('div', { className: 'bt-settings-rail', inert: palette || !!confirmation },
         h('button', { className: 'bt-settings-back bt-settings-close', type: 'button',
-          onClick: event => requestLeave(onClose, event.currentTarget) }, h(ChevronLeftIcon), t('Back to workbench')),
+          onClick: event => requestLeave(onClose, event.currentTarget) }, h(ChevronLeftIcon), backLabel ?? t('Back to workbench')),
         h('button', { ref: searchButton, type: 'button', className: 'bt-set-search', 'aria-label': t('Search'), 'aria-haspopup': 'dialog',
           'aria-keyshortcuts': mac ? 'Meta+K' : 'Control+K', onClick: openPalette },
         h(SearchIcon), h('span', { className: 'bt-set-search-label' }, t('Search')), h('kbd', { className: 'bt-set-kbd' }, searchShortcut)),
@@ -454,13 +454,13 @@ export const SETTINGS_SHELL_CSS = `
   container: bt-settings-workspace / inline-size;
   position: relative; display: flex; min-width: 0; min-height: 0; width: 100%; height: 100%;
   overflow: hidden; box-sizing: border-box; font: var(--bt-font-body)/var(--bt-line-body) var(--bt-font);
-  color: var(--bt-ink); background: var(--bt-surface-soft);
+  color: var(--bt-ink); background: var(--bt-main);
 }
 .bt-settings-rail {
   --bt-rail-inset: 12px;
   flex: none; width: clamp(200px, 22%, 240px); min-height: 0; display: flex; flex-direction: column;
   box-sizing: border-box; border-inline-end: 1px solid var(--bt-line);
-  background: var(--bt-sidebar);
+  background: var(--bt-main);
 }
 .bt-superagent-settings .bt-settings-back, .bt-set-search {
   position: static; flex: none; display: flex; gap: 8px; align-items: center; justify-content: flex-start;

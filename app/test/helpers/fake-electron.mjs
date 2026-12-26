@@ -5,7 +5,6 @@ import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runInNewContext } from 'node:vm'
 
 // The data of the app in this process: a folder of its own, so that a test never writes
 // into the data of the user.
@@ -58,6 +57,15 @@ export class FakeWindow extends EventEmitter {
     this.shown = 0
     this.focused = 0
     this.webContents = new FakeWebContents(this)
+    this.contentView = Object.assign(new EventEmitter(), {
+      children: [],
+      getBounds: () => ({ x: 0, y: 0, width: options.width, height: options.height }),
+      addChildView(view) {
+        this.removeChildView(view)
+        this.children.push(view)
+      },
+      removeChildView(view) { this.children = this.children.filter(child => child !== view) },
+    })
     state.windows.push(this)
   }
 
@@ -71,12 +79,13 @@ export class FakeWindow extends EventEmitter {
   hide() { this.visible = false; this.emit('hide') }
   focus() { this.focused += 1 }
   isFocused() { return this.visible && !this.minimized }
+  isEnabled() { return true }
   setOpacity(value) { (this.opacities ??= []).push(value) }
   restore() { this.minimized = false; this.visible = true; this.emit('restore') }
   minimize() { this.minimized = true }
   destroy() { this.destroyed = true; this.emit('closed') }
   close() { this.emit('close', { preventDefault: () => { this.prevented = true } }) }
-  setTitleBarOverlay() {}
+  setTitleBarOverlay(colors) { this.caption = colors }
   setProgressBar() {}
   setMinimumSize() {}
   setOverlayIcon(image, description) { state.badge = { image, description } }
@@ -112,24 +121,12 @@ class FakeWebContents extends EventEmitter {
     this.getURL = () => this.win.url
     this.getTitle = () => win.options?.title ?? ''
     this.messages = []
-    this.animations = []
     this.send = (...message) => this.messages.push(message)
     this.setWindowOpenHandler = () => {}
+    this.setBackgroundThrottling = enabled => { this.throttled = enabled }
     this.insertCSS = async () => {}
     this.focus = () => { this.focused = true }
-    this.executeJavaScript = async script => {
-      if (!script.includes('.animate(')) return { ready: true, reducedMotion: state.reducedMotion === true }
-      const animate = () => {
-        const animation = { finished: false, visibleAtFinish: false }
-        this.animations.push(animation)
-        return { finished: new Promise(resolve => setImmediate(() => {
-          animation.finished = true
-          animation.visibleAtFinish = this.win.isVisible()
-          resolve()
-        })) }
-      }
-      return runInNewContext(script, { document: { documentElement: { animate } } })
-    }
+    this.executeJavaScript = async () => ({ ready: true, reducedMotion: state.reducedMotion === true })
     this.toggleDevTools = () => {}
     this.loadURL = async url => { await this.win.loadURL(url) }
   }
@@ -175,8 +172,17 @@ export const autoUpdater = new EventEmitter()
 export const BrowserWindow = FakeWindow
 
 export const WebContentsView = class {
-  constructor(options) { this.options = options; this.webContents = new FakeWebContents({ destroyed: false, url: '' }) }
-  setBounds() {}
+  constructor(options) {
+    this.options = options
+    this.destroyed = false
+    this.url = ''
+    this.webContents = new FakeWebContents(this)
+    this.webContents.close = () => { this.destroyed = true; this.webContents.emit('destroyed') }
+  }
+  async loadURL(url) { this.url = url; this.webContents.mainFrame = { url } }
+  setBounds(bounds) { this.bounds = bounds }
+  getBounds() { return this.bounds }
+  setBackgroundColor(value) { this.background = value }
   setVisible() {}
 }
 
@@ -213,7 +219,7 @@ export const nativeImage = {
   }),
 }
 
-export const nativeTheme = { shouldUseDarkColors: false, themeSource: 'system' }
+export const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: false, themeSource: 'system' })
 export const screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
 export const Notification = class extends EventEmitter {
   static isSupported() { return state.notificationsUnavailable !== true }

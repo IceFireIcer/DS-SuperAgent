@@ -11,7 +11,7 @@ import { mountProduct } from '../../superagent/dsh/test/helpers/mount-product.js
 import { conversationDirectory, resolveConversationDirectory } from '../src/conversation-directory.mjs'
 import { paths, state, shell } from './helpers/fake-electron.mjs'
 import { HostProcess, state as hostState } from './helpers/fake-host-process.mjs'
-import { startApp, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
+import { productReady, startApp, startupView, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 const target = { instanceId: 'personal', scope: 'owner', conversationId: 'second', mainId: 'two' }
@@ -33,9 +33,10 @@ test('the same-title row menu opens its own persisted directory through preload,
   const { home, workspace } = await startApp({ packaged: false })
   t.after(() => { delete shell.openPath; trayQuit()?.click() })
   await waitFor(() => window() !== undefined, 'prepare the product window')
-  const startup = state.windows[0]
+  const startup = startupView()
   hostState.release()
-  await waitFor(() => window().visible && startup.isDestroyed(), 'open the product window')
+  await waitFor(productReady, 'open the product window')
+  assert.ok(startup.webContents.isDestroyed())
 
   const first = await realpath(workspace)
   const second = await realpath(paths.downloads)

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { app, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { state as updaterState, updater } from './helpers/fake-updater.mjs'
-import { startApp, waitFor } from './helpers/app-harness.mjs'
+import { startApp, startupView, waitFor } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 await installHooks()
@@ -25,10 +25,10 @@ test('a failed startup reports the candidate without installing it', async (t) =
   await waitFor(() => hostState.starts === 1, 'start the Host')
   hostState.release()
 
-  await waitFor(() => state.dialogs.some(box => String(box.message).includes('9.9.9')), 'report the candidate')
-  const candidate = state.dialogs.find(box => String(box.message).includes('9.9.9'))
-  assert.match(candidate.message, /is available/u)
-  assert.match(candidate.message, /not installed unless you confirm/u)
+  await waitFor(() => startupView()?.url.includes('9.9.9'), 'report the candidate on the failure panel')
+  const candidate = decodeURIComponent(startupView().url)
+  assert.match(candidate, /is available/u)
+  assert.match(candidate, /not installed unless you confirm/u)
   assert.equal(updaterState.quitAndInstall.length, 0, 'the failure does not install')
 
   updater.emit('update-downloaded', { version: '9.9.9' })

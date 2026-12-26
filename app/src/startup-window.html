@@ -8,17 +8,45 @@
 <title>__TITLE__</title>
 <style>__STYLE__</style>
 </head>
-<body data-status="__STATUS__">
+<body data-status="__STATUS__" data-startup-page="__PAGE__" data-motion="__MOTION__">
 <div class="band" aria-hidden="true"></div>
-<main class="stage" aria-hidden="true">
-<div class="pond">
-<svg class="ring" viewBox="0 0 220 220"><g class="arc" data-phase="data" data-state="done"><path class="arc-base" d="M119.24 4.40A106 106 0 0 1 206.07 154.80" pathLength="100"/><path class="arc-fill" d="M119.24 4.40A106 106 0 0 1 206.07 154.80" pathLength="100"/><path class="arc-glow" d="M119.24 4.40A106 106 0 0 1 206.07 154.80" pathLength="100"/></g><g class="arc" data-phase="engine" data-state="active"><path class="arc-base" d="M196.83 170.80A106 106 0 0 1 23.17 170.80" pathLength="100"/><path class="arc-fill" d="M196.83 170.80A106 106 0 0 1 23.17 170.80" pathLength="100"/><path class="arc-glow" d="M196.83 170.80A106 106 0 0 1 23.17 170.80" pathLength="100"/></g><g class="arc" data-phase="team" data-state="pending"><path class="arc-base" d="M13.93 154.80A106 106 0 0 1 100.76 4.40" pathLength="100"/><path class="arc-fill" d="M13.93 154.80A106 106 0 0 1 100.76 4.40" pathLength="100"/><path class="arc-glow" d="M13.93 154.80A106 106 0 0 1 100.76 4.40" pathLength="100"/></g></svg>
-<svg class="props" viewBox="0 0 40 40"><g data-p="team"><g transform="translate(8 30)"><g class="mate"><circle cx="0" cy="0" r="7"/><rect x=".8" y="-3.3" width="1.9" height="4.6" rx=".95"/><rect x="3.8" y="-3.7" width="1.6" height="4.3" rx=".8"/></g></g><g transform="translate(20 22)"><g class="mate"><circle cx="0" cy="0" r="7"/><rect x=".8" y="-3.3" width="1.9" height="4.6" rx=".95"/><rect x="3.8" y="-3.7" width="1.6" height="4.3" rx=".8"/></g></g><g transform="translate(32 30)"><g class="mate"><circle cx="0" cy="0" r="7"/><rect x=".8" y="-3.3" width="1.9" height="4.6" rx=".95"/><rect x="3.8" y="-3.7" width="1.6" height="4.3" rx=".8"/></g></g></g></svg>
-<div class="water"></div>
-<div class="lane"><div class="whale-x"><div class="whale-move">__LOGO__</div></div></div>
-<div class="ripple"></div>
-</div>
+<main class="stage">
+  <svg class="tide" aria-hidden="true" focusable="false" viewBox="0 0 1600 500" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="swell" x1="0" y1="0" x2="1" y2=".45">
+        <stop stop-color="var(--sea-blue)" stop-opacity=".34"/>
+        <stop offset=".52" stop-color="var(--sea-blue)" stop-opacity=".08"/>
+        <stop offset="1" stop-color="var(--sea-aqua)" stop-opacity=".48"/>
+      </linearGradient>
+      <linearGradient id="current" x1=".05" y1=".75" x2="1" y2=".15">
+        <stop stop-color="var(--sea-blue)" stop-opacity=".42"/>
+        <stop offset=".5" stop-color="var(--sea-aqua)" stop-opacity=".1"/>
+        <stop offset="1" stop-color="var(--sea-blue)" stop-opacity=".54"/>
+      </linearGradient>
+      <linearGradient id="surf" x1=".08" y1=".1" x2=".92" y2=".9">
+        <stop stop-color="var(--sea-glint)" stop-opacity=".65"/>
+        <stop offset=".56" stop-color="var(--sea-aqua)" stop-opacity=".22"/>
+        <stop offset="1" stop-color="var(--sea-blue)" stop-opacity=".52"/>
+      </linearGradient>
+    </defs>
+    <g class="swell">
+      <path fill="url(#swell)" d="M0 48C292 42 474 359 866 295S1320 41 1600 21V500H0Z"/>
+      <path fill="none" d="M0 75C277 65 507 367 865 286S1320 27 1600 3"/>
+    </g>
+    <g class="current">
+      <path fill="url(#current)" d="M0 223C396 411 560 112 963 208S1379 302 1600 139V500H0Z"/>
+      <path fill="none" d="M0 201C389 427 563 80 964 202S1380 287 1600 159"/>
+    </g>
+    <g class="surf">
+      <path fill="url(#surf)" d="M0 143C280 142 378 351 739 369S1291 108 1600 111V500H0Z"/>
+      <path fill="none" d="M0 166C280 149 378 399 744 370S1290 93 1600 86"/>
+    </g>
+  </svg>
+  <div class="brand">
+    <div class="whale">__LOGO__</div>
+    <span class="brand-name">DS-SuperAgent</span>
+  </div>
+  __STATUS_PANEL__
 </main>
-__STATUS_PANEL__
 </body>
 </html>

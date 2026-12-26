@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { finishProductReset } from '../src/product-reset.mjs'
-import { startApp, waitFor, window } from './helpers/app-harness.mjs'
+import { productReady, startApp, waitFor, window } from './helpers/app-harness.mjs'
 import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { installHooks } from './helpers/register.mjs'
@@ -15,7 +15,7 @@ test('only a confirmed local owner can queue one offline reset and restart setup
   t.after(() => app.quit())
   const { home: dataDir, workspace } = await startApp({ packaged: false })
   hostState.release()
-  await waitFor(() => window()?.visible && state.windows[0].isDestroyed(), 'show the local product')
+  await waitFor(productReady, 'show the local product')
   const main = window()
   const sender = main.webContents
   const event = { sender, senderFrame: sender.mainFrame }

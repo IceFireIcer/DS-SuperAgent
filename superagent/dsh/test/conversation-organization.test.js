@@ -226,11 +226,18 @@ test('project buckets use project IDs, omit pinned duplicates and keep equal lab
   assert.deepEqual(sections.flatMap(section => section.items), rows)
 })
 
+async function islandNew(ui) {
+  await ui.act(async () => ui.document.querySelector('.bt-island [data-page=main]').focus())
+  return ui.document.querySelector('.bt-island [data-page=new]')
+}
+
 test('new conversation reuses a fully loaded empty placeholder and focuses Main', async t => {
   const data = { scope, items: [{ conversationId: 'main', mainId: 'main-main', title: 'Main conversation' }] }
   let creates = 0
   const ui = await mount(t, data, { 'main-conversation-create': () => { creates += 1 } })
   await ui.click(ui.findButton('New conversation'))
+  assert.equal(ui.document.activeElement, ui.document.getElementById('main-message'))
+  await ui.click(await islandNew(ui))
   assert.equal(creates, 0)
   assert.equal(ui.document.activeElement, ui.document.getElementById('main-message'))
 })
@@ -255,6 +262,10 @@ test('all new-conversation entry points share one creation flight', async t => {
   const sidebar = ui.document.querySelector('.bt-sidebar-action[aria-label="New conversation"]')
   const empty = ui.document.querySelector('.bt-empty-conversations button')
   await ui.click(sidebar)
+  const island = await islandNew(ui)
+  assert.equal(island.disabled, true)
+  assert.equal(island.getAttribute('aria-busy'), 'true')
+  await ui.click(island)
   await ui.click(empty)
   assert.equal(creates, 1)
   await ui.act(async () => creation.resolve())
@@ -284,7 +295,7 @@ for (const reason of ['named', 'branch', 'draft', 'queued', 'active turn']) {
     })
     const input = () => ui.document.getElementById('main-message')
     if (reason === 'draft') await ui.fill(input(), 'Saved on the original Main')
-    await ui.click(ui.findButton('New conversation'))
+    await ui.click(await islandNew(ui))
     assert.equal(data.items.length, 2)
     assert.equal(input().value, '')
     await ui.click(key(ui, 'main-main'))

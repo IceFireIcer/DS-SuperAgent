@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
 import { state } from './helpers/fake-electron.mjs'
-import { startApp, waitFor } from './helpers/app-harness.mjs'
+import { startApp, startupView, waitFor } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 await installHooks()
@@ -24,6 +24,7 @@ test('the application menu of macOS carries a Quit when there is no tray', async
   const quit = items.at(-1)
   assert.equal(quit.label, 'Quit DS SuperAgent', 'the menu ends the app')
   assert.equal(typeof quit.click, 'function', 'the entry works')
+  const start = startupView()
   quit.click()
-  await waitFor(() => state.windows[0]?.isDestroyed(), 'close the startup window after quit')
+  await waitFor(() => start.webContents.isDestroyed() && !startupView(), 'close the startup view after quit')
 })

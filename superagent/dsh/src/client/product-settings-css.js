@@ -16,7 +16,7 @@ export const PRODUCT_SETTINGS_CSS = `
 .bt-ps-page > .bt-settings-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--bt-ps-title); line-height: 28px; overflow-wrap: anywhere; }
 .bt-ps-page > .bt-settings-scroll { min-height: 0; padding: 4px 24px 24px; gap: var(--bt-ps-gap); }
 :is(.bt-ps-page, .bt-superagent-settings) .bt-settings-scroll { container: bt-settings-content / inline-size; }
-.bt-superagent-settings .bt-settings-scroll { background: var(--bt-surface-soft); }
+.bt-superagent-settings .bt-settings-scroll { background: var(--bt-main); }
 .bt-set-part-body, .bt-set-effective { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .bt-set-part-body[hidden], .bt-set-palette .bt-set-search-list[hidden] { display: none; }
 .bt-set-part-body > .bt-ps-description, .bt-set-effective > .bt-ps-description { margin: 0; }

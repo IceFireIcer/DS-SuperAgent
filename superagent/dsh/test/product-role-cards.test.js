@@ -3,9 +3,9 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mountProduct } from './helpers/mount-product.js'
 
-async function openActivity(document, click) {
-  await click(document.querySelector('.bt-pages [aria-haspopup=menu]'))
-  await click(document.querySelector('.bt-pages-menu [role=menuitem]'))
+async function activityButton(document, act) {
+  await act(async () => document.querySelector('.bt-island [data-page=main]').focus())
+  return document.querySelector('.bt-island [data-page=activity]')
 }
 
 const mainConversations = () => ({ items: [{ conversationId: 'main', mainId: 'main', title: 'First' }] })
@@ -358,7 +358,7 @@ test('changing Main discards the old activity, cursor, members and pending tool 
   assert.equal(roleCard(document, 'worker'), null)
   assert.equal(requests.some(({ endpoint }) => endpoint === 'observe-read'), false)
   assert.ok(document.querySelector('#main-message'))
-  await openActivity(document, click)
+  await click(await activityButton(document, act))
   assert.equal(document.querySelector('.bt-observation-nav-item'), null)
   assert.equal(findButton('Load more activity'), undefined)
 })
@@ -373,7 +373,7 @@ test('a revoked reader loses the displayed Worker and its context when the next 
   await click(roleCard(document, 'worker'))
   assert.ok(document.querySelector('.bt-observation'))
   responses['observe-list'] = () => { throw Object.assign(new Error('Access revoked'), { code: 'CLIENT_REVOKED' }) }
-  await openActivity(document, click)
+  await click(await activityButton(document, act))
   assert.equal(document.querySelector('.bt-observation, .bt-observation-nav-item, .bt-context-dialog'), null)
   assert.equal(roleCard(document, 'worker'), null)
   assert.doesNotMatch(document.body.textContent, /Prepare the report/u)
@@ -450,7 +450,7 @@ test('role cards open read-only observations and Main keeps its draft', async co
   assert.equal(document.querySelector('#main-message'), null)
   assert.ok(document.querySelector('.bt-observation'))
   assert.equal(roleCard(document, 'worker').getAttribute('aria-current'), 'page')
-  const activity = document.querySelector('.bt-pages [data-page=activity]')
+  const activity = await activityButton(document, act)
   assert.equal(activity.getAttribute('aria-current'), 'page')
   assert.equal(requests.some(({ endpoint }) => ['send', 'work-stop', 'work-retry', 'work-answer',
     'answer-question', 'work-follow-up', 'work-resume', 'work-handoff'].includes(endpoint)), false)
@@ -480,7 +480,7 @@ test('leaving Main for Activity does not cancel its in-flight reply', async cont
   })
   await fill(document.querySelector('#main-message'), 'Keep replying while I inspect Activity')
   await click(findButton('Send'))
-  await openActivity(document, click)
+  await click(await activityButton(document, act))
   assert.equal(document.querySelector('#main-message'), null)
   messages.push(
     { id: 'switch-input', sequence: 1, role: 'user', text: 'Keep replying while I inspect Activity', status: 'completed' },
@@ -534,7 +534,9 @@ test('the narrow sidebar keeps the same role cards and opens a read-only view', 
   await click(roleCard(document, 'router'))
   assert.ok(document.querySelector('.bt-router-overview'))
   assert.equal(document.querySelector('#main-message'), null)
-  await click(document.querySelector('.bt-pages [aria-label="Back to Main"]'))
+  const conversation = document.querySelector('.bt-pages [data-page=main]')
+  assert.equal(conversation.getAttribute('aria-label'), 'Conversation')
+  await click(conversation)
   const narrowWorker = roleCard(document, 'worker')
   narrowWorker.focus()
   assert.equal(document.activeElement, narrowWorker)
@@ -572,7 +574,7 @@ test('Activity search does not remove the role cards', async context => {
     },
   })
   await settle(act)
-  await openActivity(document, click)
+  await click(await activityButton(document, act))
   await settle(act)
   await fill(document.querySelector('#work-observation-search'), 'report')
   await settle(act, 1800)
@@ -589,7 +591,7 @@ test('loading older Activity pages does not replace the role cards', async conte
     },
   })
   await settle(act)
-  await openActivity(document, click)
+  await click(await activityButton(document, act))
   await settle(act)
   await click(findButton('Load more activity'))
   await settle(act)
@@ -805,7 +807,7 @@ test('the sidebar history is bounded while Activity keeps the full result', asyn
   })
   await settle(act)
   assert.match(document.querySelector('.bt-role-card-history summary').textContent, /Ended · 20/u)
-  await openActivity(document, click)
+  await click(await activityButton(document, act))
   await settle(act)
   assert.equal(document.querySelectorAll('.bt-observation-nav-item').length, 25)
 })

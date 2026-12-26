@@ -25,6 +25,7 @@ import { productMemoryZh, productMemoryZhTW } from './product-memory-i18n.js'
 import { automationSettingsZh, automationSettingsZhTW } from './automation-settings-i18n.js'
 import { deviceSettingsZh, deviceSettingsZhTW } from './device-settings-i18n.js'
 import { mainHandoffZh, mainHandoffZhTW } from './main-handoff-i18n.js'
+import { mainWelcomeZh, mainWelcomeZhTW } from './main-welcome-i18n.js'
 import { collaborationOverviewZh, collaborationOverviewZhTw } from './collaboration-overview-locales.js'
 import { returnSummaryZh, returnSummaryZhTw } from './return-summary-locales.js'
 import { workHistoryZh, workHistoryZhTw } from './work-history-locales.js'
@@ -62,6 +63,7 @@ const ZH = {
   'No active conversations': '暂无对话',
   'Pending decisions · {count}': '待决定 · {count}',
   'Context unavailable': '暂无上下文数据',
+  'Could not load context.': '无法读取上下文。',
   '1 token left': '剩余 1 个 token',
   '{count} tokens left': '剩余 {count} 个 token',
   'Waiting for delegation': '等待委托',
@@ -122,8 +124,23 @@ const ZH = {
   'Router is establishing this independent local work item.': 'Router 正在建立此独立工作项。',
   'The Worker must complete this item and verify its acceptance criteria.': '由 Worker 完成此项并核对验收条件。',
   'No Ticket was established for this item. Resolve the stated blocker before a new decision.': '该工作项尚未建立执行记录，请先解除阻塞再重新决定。',
-  'Runtime health': '运行健康',
-  'Back to runtime health': '返回运行健康',
+  'Dashboard': '仪表盘',
+  'Back to dashboard': '返回仪表盘',
+  'Active days (UTC)': '活跃天数（UTC）',
+  'Active days unavailable': '活跃天数暂不可用',
+  'Could not load usage.': '读取用量失败。',
+  'Access denied.': '无访问权限。',
+  'Recent tasks': '最近任务',
+  'Task progress': '任务进度',
+  'Needs a decision': '需要决定',
+  'No tasks yet': '暂无任务',
+  'No tasks in progress': '暂无进行中的任务',
+  'No model status': '暂无模型状态',
+  'No message channels configured': '暂未配置消息渠道',
+  'Connecting': '正在连接',
+  'Reception stopped': '已停止接收',
+  'Reception failed': '接收失败',
+  'Select a conversation first.': '请先选择对话',
   'No affected work on the loaded pages.': '已加载的页面中没有受影响的工作。',
   'No affected work in this conversation.': '当前对话没有受影响的工作。',
   'Connection and storage': '连接与存储',
@@ -230,9 +247,6 @@ const ZH = {
   'Select turn': '选择回合',
   'Earlier turns': '更早回合',
   'Latest turns': '最新回合',
-  'Custom instructions require {{goal}}. {{constraints}} and {{evidence}} are optional.': '自定义指令须包含 {{goal}}，可选填 {{constraints}} 和 {{evidence}}。',
-  'Custom instructions require {{goal}} and {{constraints}}. {{evidence}} is optional.': '自定义指令须包含 {{goal}} 和 {{constraints}}，可选填 {{evidence}}。',
-  'Write freely or use {{goal}}, {{constraints}} and {{evidence}}.': '可自由编写，也可使用 {{goal}}、{{constraints}} 和 {{evidence}}。',
   'Summarize the changes in the draft.': '概述草稿中的改动。',
   'Example turn input': '回合输入示例',
   'Preview uses the example for {{goal}}. At runtime it uses this role’s current turn input.': '预览时 {{goal}} 使用示例，运行时使用该角色当轮的输入。',
@@ -2547,6 +2561,8 @@ const ZH = {
   'Execution location': '执行位置',
   'Workspace pages': '工作台页面',
   'More pages': '更多页面',
+  'Scroll left': '向左滚动',
+  'Scroll right': '向右滚动',
   Outline: '大纲',
   'Right tools': '右侧工具',
   Views: '视图',
@@ -3027,11 +3043,11 @@ Object.assign(zhTW, workerObservationZhTW, routerObservationZhTw, searchBoardZhT
   'Input includes cached tokens. Estimates use the output reserve when output is unknown.': '輸入包含快取的詞元。輸出未知時，按預留的輸出量估算。',
 })
 
-Object.assign(ZH, resultAdjustmentZh, mainHandoffZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
+Object.assign(ZH, resultAdjustmentZh, mainHandoffZh, mainWelcomeZh, workDirectionZh, workControlZh, workMigrationZh, resultReviewZh, deliveryReviewZh,
   returnSummaryZh, workHistoryZh, routerHandoffZh, sourceCenterZh, decisionCenterZh, supervisionDiagnosticsZh, preparationReviewZh, resultPreviewZh,
   roleSettingsZh, accountSettingsZh, capabilitySettingsZh, productMemoryZh, automationSettingsZh, deviceSettingsZh, shellNotificationZh,
   collaborationOverviewZh, contextPressureZh, contextUsageZh, workGraphZh, workTimelineZh, channelReceiptsZh)
-Object.assign(zhTW, resultAdjustmentZhTW, mainHandoffZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
+Object.assign(zhTW, resultAdjustmentZhTW, mainHandoffZhTW, mainWelcomeZhTW, workDirectionZhTW, workControlZhTw, workMigrationZhTW, resultReviewZhTW, deliveryReviewZhTW,
   returnSummaryZhTw, workHistoryZhTw, routerHandoffZhTW, sourceCenterZhTW, decisionCenterZhTW, supervisionDiagnosticsZhTW, preparationReviewZhTW, resultPreviewZhTW,
   roleSettingsZhTw, accountSettingsZhTw, capabilitySettingsZhTW, productMemoryZhTW, automationSettingsZhTW, deviceSettingsZhTW, shellNotificationZhTw,
   collaborationOverviewZhTw, contextPressureZhTW, contextUsageZhTW, workGraphZhTW, workTimelineZhTW, channelReceiptsZhTW)

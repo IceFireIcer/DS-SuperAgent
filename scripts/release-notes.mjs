@@ -5,7 +5,9 @@ import { pages } from './ci-github.mjs'
 import { baseCommit, collectChanges, linkedContext } from './release-changes.mjs'
 import { categories, summarize } from './release-summary.mjs'
 
-function report(message) {
+function report(message, level = 'info') {
+  const prefix = level === 'warning' ? '::warning title=Release notes::' : ''
+  if (process.env.GITHUB_ACTIONS === 'true') console.log(`${prefix}Release notes · ${message}`)
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- Release notes · ${message}\n`)
 }
 
@@ -64,7 +66,7 @@ export async function prepareNotes(selection, config, { collect = collectChanges
   if (!changes.length) {
     log(facts.hasProductChanges ? 'No attributable product commits.' : 'Maintenance release.')
   } else if (!config.baseUrl || !config.model || !config.apiKey) {
-    log('Using commit summaries. Configure RELEASE_NOTES_BASE_URL, RELEASE_NOTES_MODEL and RELEASE_NOTES_API_KEY to enable AI.')
+    log('Using commit summaries. Configure RELEASE_NOTES_BASE_URL, RELEASE_NOTES_MODEL and RELEASE_NOTES_API_KEY to enable AI.', 'warning')
   } else {
     let references = {}
     try { references = context(selection.candidate.repository, changes) } catch {
@@ -76,7 +78,7 @@ export async function prepareNotes(selection, config, { collect = collectChanges
       log(`Generated ${items.length} bilingual items from ${changes.length} product commits.`)
       for (const item of items) log(`${item.category} · ${item.sources.join(', ')}`)
     } catch (error) {
-      log(`Using commit summaries due to ${error.message}.`)
+      log(`Using commit summaries due to ${error.message}.`, 'warning')
     }
   }
   const notes = render(selection, content)

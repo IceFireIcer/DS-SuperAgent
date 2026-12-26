@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { paths, powerMonitor, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
-import { startApp, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
+import { productReady, startApp, startupView, trayQuit, waitFor, window } from './helpers/app-harness.mjs'
 import { installHooks } from './helpers/register.mjs'
 
 await installHooks()
@@ -23,25 +23,23 @@ test('the desktop hands off to the local Host and keeps native actions on that w
   context.after(() => trayQuit()?.click())
   const root = realpathSync.native(home)
   await waitFor(() => window() !== undefined, 'prepare the product window')
-  const startup = state.windows[0]
+  const startup = startupView()
   const main = window()
-  assert.notEqual(startup, main)
-  assert.equal(startup.visible, true)
+  assert.equal(state.windows.length, 1)
+  assert.equal(main.contentView.children.at(-1), startup)
+  assert.deepEqual(startup.getBounds(), main.contentView.getBounds())
   assert.notEqual(startup.options.webPreferences.preload, main.options.webPreferences.preload)
   assert.equal(startup.options.webPreferences.sandbox, true)
-  assert.equal(main.visible, false)
+  assert.equal(startup.options.webPreferences.webviewTag, false)
+  assert.equal(main.visible, true)
   assert.equal(main.options.minWidth, 1000)
   hostState.release()
-  await waitFor(() => main.visible && startup.isDestroyed(), 'hand off the startup window')
+  await waitFor(productReady, 'hand off the startup view')
+  assert.equal(startup.webContents.isDestroyed(), true)
+  assert.equal(main.shown, 1)
+  assert.equal(main.webContents.focused, true)
   assert.equal(main.loaded.filter(url => url.includes('token=')).length, 1)
-  if (process.platform === 'linux') {
-    assert.equal(main.opacities, undefined)
-    assert.ok(main.webContents.animations.some(animation => animation.finished && animation.visibleAtFinish))
-  } else {
-    assert.equal(main.opacities?.[0], 0)
-    assert.ok(main.opacities?.some(opacity => opacity > 0 && opacity < 1))
-    assert.equal(main.opacities?.at(-1), 1)
-  }
+  assert.equal(main.opacities, undefined)
 
   const picker = state.ipc.get('ds-superagent:directory-pick')
   await assert.rejects(picker(eventFor(startup)), /unknown page/u)

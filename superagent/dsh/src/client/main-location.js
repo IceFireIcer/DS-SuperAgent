@@ -262,7 +262,7 @@ export function useMainLocation({ state, input, compose, canCommand, call, loadD
   const directoryControl = model && state.binding ? h(LocationControl, { key: input?.key, state, input, compose, call,
     loadDirectories, onManage, canCommand, registry, model, selection }) : state.directoryError
       ? h('span', { className: 'bt-main-error', role: 'alert' }, state.directoryError) : null
-  return { directoryControl, request, environmentId, uploadEnvironmentId, ready: Boolean(input && (pending || current && !current.blocked)) }
+  return { current, directoryControl, request, environmentId, uploadEnvironmentId, ready: Boolean(input && (pending || current && !current.blocked)) }
 }
 
 export const MAIN_LOCATION_CSS = `

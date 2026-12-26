@@ -50,6 +50,17 @@ test('the product leaves host bubble variables to the host and its skins', () =>
   }
 })
 
+test('the shell sidebar and conversation share the product background in every theme', () => {
+  for (const [id, theme] of Object.entries(allThemes())) {
+    const tokens = shellTokens(theme)
+    for (const mode of ['light', 'dark']) {
+      const background = varsOf(theme, undefined, mode === 'dark')['--bt-main']
+      assert.equal(tokens['--dsw-alias-bg-base'][mode], background, id)
+      assert.equal(tokens['--dsw-specific-sidebar-fill'][mode], background, id)
+    }
+  }
+})
+
 const varsOf = (theme, accent, dark) => {
   const selector = dark ? ':root:has(> body[data-ds-dark-theme])' : ':root'
   const block = themeCss(theme, accent).split('\n').find(line => line.startsWith(`${selector}{`))

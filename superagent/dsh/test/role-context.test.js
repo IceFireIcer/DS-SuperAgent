@@ -138,6 +138,40 @@ test('a new generation drops outstanding detail, suppresses stale metrics and pr
   assert.equal(calls.length, 1)
 })
 
+test('a Main rollover clears its reading and pending dialog while the other roles stay visible', async context => {
+  const pending = Promise.withResolvers()
+  let signal
+  const { render, click, row, document } = await mount(context, (_method, _payload, requestSignal) => {
+    signal = requestSignal
+    return pending.promise
+  })
+  const navigation = snapshot([worker(1)])
+  await render(navigation, { mainGeneration: '0' })
+  await click(document.querySelector('header button'))
+  const routerRow = row('router')
+  const workerRow = row('worker')
+  assert.match(row('main').textContent, /300 tokens left/u)
+  await click(row('main').querySelector('[aria-haspopup=dialog]'))
+  assert.ok(document.querySelector('dialog'))
+
+  await render(navigation, { mainGeneration: 1 })
+  assert.equal(signal.aborted, true)
+  assert.equal(document.querySelector('dialog'), null)
+  assert.match(row('main').textContent, /Generation 1Context unavailable/u)
+  assert.doesNotMatch(row('main').textContent, /300 tokens left|small|640Actual/u)
+  assert.equal(row('main').querySelector('time, [aria-haspopup=dialog]'), null)
+  assert.equal(row('router'), routerRow)
+  assert.equal(row('worker'), workerRow)
+  assert.ok(document.querySelector('[data-assignment="job-80"]'))
+
+  await render({ ...navigation, generation: 1, mainSessionId: 'next-session',
+    remaining: { ...main, generation: '1', tokens: 450, turnId: 'next-turn' } }, { mainGeneration: 1 })
+  await act(async () => pending.resolve({ role: 'main', items: [{ ...main, role: 'main', id: main.turnId }] }))
+  assert.equal(document.querySelector('dialog'), null)
+  assert.match(row('main').textContent, /450 tokens left · Actual45%/u)
+  assert.ok(row('main').querySelector('[aria-haspopup=dialog]'))
+})
+
 test('a pinned Main turn keeps generation zero and rejects a mismatched response', async context => {
   let payload
   const { render, click, row, document } = await mount(context, async (_method, request) => {

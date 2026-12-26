@@ -299,7 +299,7 @@ test('status download matches the feedback preview and remote settings skip priv
     return node
   }
   await show('status', { call, app, openHealth: () => { health++ } })
-  await click('Runtime health')
+  await click('Dashboard')
   assert.equal(health, 1)
   t.mock.timers.enable({ apis: ['setTimeout'] })
   await click('Download diagnostic summary')
@@ -312,7 +312,7 @@ test('status download matches the feedback preview and remote settings skip priv
   assert.equal(document.querySelector('textarea[readonly]').value, exported)
   assert.equal(new URL(document.querySelector('a').href).search, '')
   await show('status', { call, app: null })
-  assert.equal(button('Runtime health'), undefined)
+  assert.equal(button('Dashboard'), undefined)
   assert.equal(button('Install and restart'), undefined)
   assert.deepEqual(Object.keys(createAutomationSections({ binding, call, remote: true })), ['feedback', 'about'])
   await show('feedback', { call, app, remote: true })

@@ -80,6 +80,8 @@ export const startEmptyUpdateFeed = async () => {
 
 /** The window of the app: the last one it built. */
 export const window = () => state.windows.findLast(win => win.options.webPreferences?.additionalArguments?.some(value => value.startsWith('--ds-superagent-origin=')))
+export const startupView = () => window()?.contentView.children.find(view => view.options.webPreferences.partition === 'ds-superagent-startup')
+export const productReady = () => window()?.visible && window().url.startsWith('http://127.0.0.1:') && !startupView()
 
 /** The entries of the tray's menu: the status, Open, Quit, with lines between them. */
 export const trayMenu = () => state.tray.menu.template

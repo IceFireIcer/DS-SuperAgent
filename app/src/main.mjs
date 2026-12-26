@@ -3,12 +3,11 @@
 // origin as the address the browser comes back to, and accepts only a loopback one.
 import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { release } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { backupBeforeProfileChange, completeProductRestore, createProductBackup, listProductBackups, pendingProductRestore, recordProfileVersion,
   recoverInterruptedProductRestore, restoreProductBackup } from './product-backups.mjs'
@@ -39,13 +38,14 @@ import { SUPERAGENT_PROFILE, assertLocalBackupProfile, profileHome } from './pro
 import { RemoteProductClient } from './remote-product-client.mjs'
 import { createDesktopClassicAgent } from './classic-agent.mjs'
 import { createShell, SHELL_TEXT } from './shell.mjs'
-import { handoffMain, waitForMainView } from './startup-handoff.mjs'
-import { createComputerIndicator, createStartupScreen, statusPage } from './status-window.mjs'
+import { handoffMain, measureBrandAnchor, waitForMainView } from './startup-handoff.mjs'
+import { createComputerIndicator, createStartupScreen, startupColors, startupText, statusPage } from './status-window.mjs'
 import { UPDATE_TEXT, isNewer, watchReleases, watchUpdates } from './updates.mjs'
 import { createDeferredPrompt } from './update-prompt.mjs'
 import { CAPTION_HEIGHT, cssColor, micaAvailable, nativeThemeSource } from './window-frame.mjs'
 
 const IPC = {
+  quietMotion: 'ds-superagent:quiet-motion',
   caption: 'ds-superagent:caption-colors', nativeTheme: 'ds-superagent:native-theme', fullscreen: 'ds-superagent:fullscreen',
   dataLocation: 'ds-superagent:data-location', moveData: 'ds-superagent:move-data', teamWorkspace: 'ds-superagent:team-workspace',
   directoryPick: 'ds-superagent:directory-pick',
@@ -77,7 +77,6 @@ const IMPORT_FILE_MAX = 32 * 1024 * 1024
 const CREDENTIAL_IMPORT_FILE_MAX = 1024 * 1024
 const PRODUCT_BROWSER_IMPORT_ERRORS = new Set(['BROWSER_IMPORT_NOT_FOUND', 'BROWSER_IMPORT_CONFLICT'])
 const MOVE_PROBLEMS = { drive: 'moveDrive', nested: 'moveNested', workspace: 'moveWorkspace', program: 'inProgram', notEmpty: 'moveNotEmpty' }
-const UPDATE_CHECK_WAIT_MS = 15_000
 
 const here = dirname(fileURLToPath(import.meta.url))
 const packageInfo = createRequire(import.meta.url)
@@ -90,7 +89,7 @@ const iconFile = join(assets, process.platform === 'win32' ? 'icon.ico' : 'icon.
 // The tray icon of this platform: Windows takes the .ico, macOS the template and its @2x,
 // Linux the plain png.
 const trayIconFile = () => join(assets, process.platform === 'win32' ? 'tray.ico' : process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png')
-// Windows 11 draws Mica behind the page; mica.css lets it through the sidebar.
+// Windows 11 draws Mica behind the product frame.
 const mica = micaAvailable(process.platform, release())
 let identityError
 try { configureIdentity(app) }
@@ -114,6 +113,8 @@ if (primary) {
 
 let mainWindow
 const loadedWindows = new WeakSet()
+const captions = new WeakMap()
+let opening
 let host
 // The Host's loopback origin, which the window loads.
 let origin
@@ -122,6 +123,7 @@ let updates
 let maintenance
 let resetting = false
 let startup
+let quietStartup = false
 let updateLaunchPending = false
 let updateExitAllowed = false
 let updateExitCommitted = false
@@ -145,10 +147,7 @@ let hostPortNumber
 let places
 // The Host answered and the window may talk to it without the launch URL.
 let hostReady = false
-// The Host's launch URL: the first window trades it for the Host's cookie.
-let launchUrl
-// The first load of the Host, which mints that cookie. It ends when the first load came
-// through (true) or when it never did (false).
+// A replacement window can join the current Host startup without replaying a spent URL.
 let bootstrap
 // The launch URL is good for one use only: once a browser has carried it, no browser
 // carries it again.
@@ -215,16 +214,14 @@ const shell = createShell({
   platform: process.platform,
   messages: () => localeText(SHELL_TEXT),
   trayImage: () => trayImage(),
-  window: () => !failed && loadedWindows.has(mainWindow) ? mainWindow : startupScreen.window() ?? mainWindow,
+  window: () => mainWindow,
   build: () => rebuildWindow(),
   reveal: (target) => {
-    const start = startupScreen.window()
-    if (target !== start && (failed || !loadedWindows.has(target))) return
     // macOS: the application menu's Hide hides the app itself, so it comes back first.
     if (process.platform === 'darwin') app.show()
     target.show()
     target.focus()
-    if (target === start && !failed && !mainWindow && bootstrap) rebuildWindow()
+    startupScreen.focus()
   },
   quit: () => { app.quit() },
   locations: () => {
@@ -236,18 +233,23 @@ const shell = createShell({
   status: () => hostState,
   onSuspend: () => { suspended = true; clearComputer(true) },
   onResume: () => resumeHost(),
-  busy: () => choosing !== undefined || copying !== undefined,
-  // Before the first run has chosen its places there is no window to show, and before the
-  // first load of the Host there is no address to load.
-  ready: () => places !== undefined && origin !== undefined && (bootstrap !== undefined || hostState === HOST_STATE.running),
+  busy: () => choosing !== undefined || copying !== undefined || startupScreen.active(),
+  ready: () => !failed && !stopping && bootstrap !== undefined,
   notice: { marker: () => join(app.getPath('userData'), 'tray-close-acknowledged'), show: (options) => dialog.showMessageBox(options) },
   // Without a tray the close asks whether the app should end.
   fallback: { show: (options) => dialog.showMessageBox(options) },
 })
-const startupScreen = createStartupScreen({ BrowserWindow, ipcMain, icon: iconFile, lang: language,
-  screen, nativeTheme, mica, quitting: shell.isQuitting, quit: shell.quit })
+const startupScreen = createStartupScreen({ WebContentsView, ipcMain, nativeTheme, quitting: shell.isQuitting, onFailure: fail })
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
-app.once('will-quit', () => { startupScreen.close(); clearComputer(true); notifications.dispose(); shell.dispose(); botViews.dispose(); updates?.stop() })
+app.once('will-quit', () => {
+  opening?.abort()
+  startupScreen.close()
+  clearComputer(true)
+  notifications.dispose()
+  shell.dispose()
+  botViews.dispose()
+  updates?.stop()
+})
 
 // A packaged app started through an 8.3 short path or a junction restarts once on the
 // canonical path: the lock below and every path the Host sees then agree with the long
@@ -624,8 +626,9 @@ function startProductHost(home, { rollback = false } = {}) {
     }
     if (shell.isQuitting() && !maintenance) { unlockProductData(); return undefined }
     const answer = await launchHost(hostFactory())
-    if (answer?.url !== undefined) {
+    if (answer?.url !== undefined && !failed && !shell.isQuitting()) {
       await finishProfileStart(home)
+      if (failed || shell.isQuitting()) return
       hostState = HOST_STATE.running
       shell.refresh()
       note('host', 'HOST_READY', app.getVersion())
@@ -636,10 +639,37 @@ function startProductHost(home, { rollback = false } = {}) {
 }
 
 async function start() {
-  void startupScreen.show(text().starting)
+  // The product preload needs its exact loopback origin at construction, before
+  // the first-run dialogs and before the Host is allowed to open the profile.
+  const portFile = join(app.getPath('userData'), 'host-port.json')
+  const returning = existsSync(portFile)
+  const port = await hostPort(portFile)
+  if (shell.isQuitting()) return
+  hostPortNumber = port
+  origin = `http://127.0.0.1:${String(port)}`
+  // The product stores appearance per origin. Remember only its quiet setting
+  // so the next cold start can respect it before the Host serves any document.
+  const motionFile = join(app.getPath('userData'), 'startup-motion')
+  let cachedMotion
+  try { cachedMotion = readFileSync(motionFile, 'utf8') } catch { /* No desktop preference yet. */ }
+  // An older installation may have Quiet saved only in renderer storage.
+  // Keep that first upgrade static until the trusted product reports its setting.
+  quietStartup = cachedMotion === undefined ? returning : cachedMotion === origin
+  ipcMain.on(IPC.quietMotion, (event, quiet) => {
+    if (!fromWindow(event) || typeof quiet !== 'boolean' || stopping || shell.isQuitting()) return
+    const preference = quiet ? origin : ''
+    if (cachedMotion === preference) return
+    quietStartup = quiet
+    if (quiet) startupScreen.reduceMotion()
+    cachedMotion = preference
+    try { writeFileSync(motionFile, preference) } catch { /* Keep the in-memory preference. */ }
+  })
+  const win = createWindow()
+  win.show()
   choosing = new AbortController()
-  const where = await chooseLocations(choosing.signal, startupScreen.window()).finally(() => { choosing = undefined })
-  if (where.quit) { startupScreen.close(); app.quit(); return }
+  const where = await chooseLocations(choosing.signal, win).finally(() => { choosing = undefined })
+  if (where.quit) { app.quit(); return }
+  if (failed || shell.isQuitting() || win.isDestroyed()) return
   const hostHome = profileHome(where.dataDir)
   const workspace = where.workspace
   // A link can be made after the first run's check: the folders the Host will write to are
@@ -649,10 +679,6 @@ async function start() {
     if (problem !== undefined) throw new Error(problem)
   }
   places = { dataDir: where.dataDir, ...(workspace === undefined ? {} : { workspace }) }
-  const port = await hostPort(join(app.getPath('userData'), 'host-port.json'))
-  if (shell.isQuitting()) return
-  hostPortNumber = port
-  origin = `http://127.0.0.1:${String(port)}`
   const pnpm = join(app.getAppPath(), 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')
   const runtimeDir = app.isPackaged ? process.resourcesPath : join(here, '..', 'build', 'runtime')
   const profileDir = join(hostHome, 'profiles', SUPERAGENT_PROFILE)
@@ -666,18 +692,19 @@ async function start() {
       DS_SUPERAGENT_PROTECTED_PATHS: JSON.stringify([app.getPath('userData'), ...formerDataFolders(app)]) }
     if (places.workspace === undefined) delete env.DS_SUPERAGENT_WORKSPACE
     else env.DS_SUPERAGENT_WORKSPACE = places.workspace
-    return new HostProcess({
+    const instance = new HostProcess({
       entry: join(here, 'host.mjs'),
       cwd: profileDir,
       env,
       pnpm,
-      onFailure: hostFailure,
+      onFailure: error => { if (host === instance) hostFailure(error) },
     })
+    return instance
   }
   // After a failed or interrupted Host the shell starts another one on the same profile and
   // port, rather than sending the user back through the first run.
-  hostFactory = newHost
   await checkLastInstall().catch(() => {})
+  if (failed || shell.isQuitting()) return
   updates = startUpdates()
   updates?.subscribe((state) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.appUpdateChanged, state)
@@ -750,7 +777,12 @@ async function start() {
     assertWindow(event)
     return botViews.sync(String(botId))
   })
-  ipcMain.handle(IPC.browserViewPlace, (event, tabId, rect, visible) => { assertWindow(event); return botViews.place(String(tabId), rect, visible === true) })
+  ipcMain.handle(IPC.browserViewPlace, (event, tabId, rect, visible) => {
+    assertWindow(event)
+    const placed = botViews.place(String(tabId), rect, visible === true)
+    if (visible) startupScreen.raise()
+    return placed
+  })
   ipcMain.handle(IPC.browserViewNavigate, (event, botId, tabId, url) => { assertWindow(event); return botViews.operate(String(botId), 'navigate', { tabId: String(tabId), url }) })
   ipcMain.handle(IPC.browserViewCommand, (event, botId, tabId, command) => { assertWindow(event); return botViews.operate(String(botId), 'command', { tabId: String(tabId), command }) })
   ipcMain.handle(IPC.browserViewFocus, (event, botId, tabId) => { assertWindow(event); return botViews.operate(String(botId), 'focus', { tabId: String(tabId) }) })
@@ -875,37 +907,25 @@ async function start() {
     // Windows ignores the alpha of the caption buttons' color, so they take the opaque color
     // of the surface under them, which the page measures.
     ipcMain.on(IPC.caption, (event, color, symbolColor) => {
-      if (fromWindow(event) && cssColor(color) && cssColor(symbolColor)) mainWindow.setTitleBarOverlay({ color, symbolColor })
+      if (!fromWindow(event) || !cssColor(color) || !cssColor(symbolColor)) return
+      captions.set(mainWindow, { color, symbolColor })
+      if (!startupScreen.active()) mainWindow.setTitleBarOverlay({ color, symbolColor })
     })
     // Mica and the caption buttons follow the app's theme, not only the system's.
     ipcMain.on(IPC.nativeTheme, (event, source) => {
       const value = nativeThemeSource(source)
       if (fromWindow(event) && value !== undefined) nativeTheme.themeSource = value
     })
+    nativeTheme.on('updated', () => {
+      if (mainWindow && startupScreen.active()) mainWindow.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
+    })
   }
 
   setMenu()
   // A packaged app has the icon in its bundle; Electron's own run shows Electron's.
   if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(iconFile)
-  createWindow()
-  const ready = startProductHost(hostHome)
-  void ready.catch(fail)
-  // The launch URL trades its token for the Host's cookie and goes on to the page. The cookie
-  // is there once that load came through. The token is good for one browser only: it is spent
-  // as soon as a window carries it.
-  bootstrap = (async () => {
-    const { url } = await ready ?? {}
-    if (!url) return false
-    launchUrl = url
-    const win = mainWindow
-    if (win === undefined) return false
-    tokenSpent = true
-    hostReady = await loadProductPage(win, url)
-    return hostReady
-  })().catch(error => {
-    if (hostState === HOST_STATE.running && !shell.isQuitting()) void fail(error)
-    return false
-  })
+  hostFactory = newHost
+  void openProduct(hostHome)
 }
 
 async function showLocations() {
@@ -1048,7 +1068,7 @@ function startUpdates() {
 // A prompt that belongs to a window is not asked while the window is hidden or minimized: it
 // waits for the window to be on the screen again.
 function windowShown() {
-  return startupScreen.window() === undefined && loadedWindows.has(mainWindow)
+  return !startupScreen.active() && loadedWindows.has(mainWindow)
     && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
 }
 
@@ -1247,11 +1267,10 @@ function createWindow() {
     width: 1320, height: 860, minWidth: 1000, minHeight: 480,
     title: PRODUCT_NAME, show: false, icon: iconFile,
     backgroundColor: mica ? '#00000000' : dark ? '#1b1b1c' : '#ffffff',
-    // Frameless as in DSH Desktop: the caption buttons overlay the page's band. They keep the
-    // sidebar's colors until the page sends the colors of the surface under them.
+    // Native caption controls stay in this window across the entire handoff.
     ...(win32 ? {
       titleBarStyle: 'hidden',
-      titleBarOverlay: { height: CAPTION_HEIGHT, color: dark ? '#1b1b1c' : '#f9fafb', symbolColor: dark ? '#f9fafb' : '#0f1115' },
+      titleBarOverlay: { height: CAPTION_HEIGHT, ...startupColors(dark) },
       ...(mica ? { backgroundMaterial: 'mica' } : {}),
     } : {}),
     webPreferences: {
@@ -1263,6 +1282,8 @@ function createWindow() {
   win.on('page-title-updated', (event) => { event.preventDefault() })
   win.on('closed', () => {
     if (mainWindow !== win) return
+    opening?.abort()
+    startupScreen.close()
     notifications.clear()
     classicAgent.revoke({ navigation: true })
     mainWindow = undefined
@@ -1275,6 +1296,9 @@ function createWindow() {
   // The tabs that outlived the last window join this one.
   botViews.attach(win)
   const contents = win.webContents
+  showLoading(win)
+  win.on('focus', startupScreen.focus)
+  contents.on('focus', startupScreen.focus)
   contents.once('destroyed', () => { if (mainWindow === win) notifications.clear() })
   contents.on('did-start-navigation', event => {
     if (mainWindow !== win || !event.isMainFrame || event.isSameDocument) return
@@ -1282,10 +1306,11 @@ function createWindow() {
     if (!trustedPage(event.url)) notifications.clear()
     classicAgent.revoke({ navigation: true })
   })
-  contents.on('render-process-gone', () => {
+  contents.on('render-process-gone', (_event, details = {}) => {
     if (mainWindow !== win) return
     notifications.clear()
     classicAgent.revoke({ navigation: true })
+    if (!win.isDestroyed()) void fail(new Error(`Product renderer stopped (${details.reason ?? 'unknown'}, exit ${details.exitCode ?? 'unknown'}).`))
   })
   // The session is the same for every window of the app, so the handler is bound once.
   if (!downloadsBound) {
@@ -1345,65 +1370,103 @@ function createWindow() {
   return win
 }
 
-// The window is gone for good: a new one takes its place and talks to the Host that runs.
+function showLoading(win) {
+  const { lang, starting } = startupText(app.getLocale())
+  if (process.platform === 'win32') win.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
+  void startupScreen.show(win, starting, { lang, quiet: quietStartup }).catch(fail)
+}
+
+function openProduct(home, options) {
+  bootstrap = startProductHost(home, options)
+  if (mainWindow && !mainWindow.isDestroyed()) return connectHost(mainWindow)
+  return bootstrap.catch(fail)
+}
+
+// Only an explicit open in the shell creates a replacement for a destroyed window.
 function rebuildWindow() {
   const win = createWindow()
-  void connectHost(win).catch(fail)
+  void connectHost(win)
   return win
 }
 
-async function loadProductPage(win, url) {
-  if (win.isDestroyed() || shell.isQuitting()) return false
+async function loadProductPage(win, url, current, signal) {
   if (!trustedPage(url)) throw new Error('The Host returned an invalid local launch address.')
-  try { await win.loadURL(url) }
-  catch {
-    if (win.isDestroyed() || win !== mainWindow || shell.isQuitting()) return false
+  const contents = win.webContents
+  const checkStatus = (_event, _url, code) => {
+    if (current() && code >= 400) void fail(new Error(`The product page returned HTTP ${code}.`))
+  }
+  contents.on('did-navigate', checkStatus)
+  try {
+    await win.loadURL(url)
+  } catch (error) {
+    if (!current()) return
     note('shell', 'PRODUCT_WINDOW_LOAD_FAILED')
-    throw new Error('The product window could not load. Check the local Host and try again.')
+    // Electron's message includes the one-use launch URL. Keep the actual network
+    // reason without putting that address in diagnostics or the startup document.
+    const reason = /\bERR_[A-Z_]+\b/u.exec(error.message)?.[0] ?? error.code ?? error.errno ?? 'navigation failed'
+    throw new Error(`The product window could not load (${reason}). Check the local Host and try again.`)
+  } finally {
+    contents.off('did-navigate', checkStatus)
   }
-  if (win.isDestroyed() || win !== mainWindow || shell.isQuitting()) return false
-  const firstLoad = !loadedWindows.has(win)
-  const start = startupScreen.window()
-  if (start && !shell.isHidden(win)) {
-    const current = () => !failed && !win.isDestroyed() && win === mainWindow && !shell.isQuitting()
-    const state = await waitForMainView(win.webContents).catch(error => { if (current()) throw error })
-    if (!current()) return false
-    loadedWindows.add(win)
-    if (!shell.isHidden(win)) {
-      if (state && start === startupScreen.window()) {
-        await handoffMain(win, start, state.reducedMotion, () => current() && !shell.isHidden(win))
-      } else win.show()
+  if (!current()) return
+  if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
+  const covered = startupScreen.active()
+  if (covered) {
+    // Set this on the loaded renderer. The opaque startup view otherwise hides
+    // the document and suspends the first product poll needed for handoff.
+    contents.setBackgroundThrottling(false)
+    const foreground = () => !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
+    // Sample the actual landing page after the intro. An early composer may
+    // have been replaced by the restored conversation or a requested work.
+    const play = foreground() && await startupScreen.waitForIntro()
+    if (!current()) return
+    if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
+    const state = await waitForMainView(contents, signal)
+    if (!current()) return
+    if (!state?.ready || !trustedPage(contents.getURL())) throw new Error('The product page closed before it became ready.')
+    if (play && !state.reducedMotion && foreground()) {
+      const anchor = await measureBrandAnchor(contents)
+      if (!current()) return
+      if (foreground() && trustedPage(contents.getURL())) await startupScreen.handoff(anchor)
+      if (!current()) return
+      if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
     }
-    if (!current()) return false
-  } else {
-    loadedWindows.add(win)
-    if (firstLoad && !shell.isHidden(win)) win.show()
+    await handoffMain(win, startupScreen, current, foreground)
+    if (!current()) return
+    if (process.platform === 'win32') {
+      const dark = nativeTheme.shouldUseDarkColors
+      win.setTitleBarOverlay(captions.get(win) ?? { color: dark ? '#1b1b1c' : '#f9fafb', symbolColor: dark ? '#f9fafb' : '#0f1115' })
+    }
   }
-  startupScreen.close()
+  loadedWindows.add(win)
   updateBadge(win)
   signalNotificationOpen()
-  if (start) void flushDeferredUpdate().catch(error => console.error(error))
-  return true
+  if (covered) void flushDeferredUpdate().catch(error => console.error(error))
 }
 
-// The window talks to the Host that runs. The first one trades the launch URL for the Host's
-// cookie; the later ones use the plain address, which that cookie carries. The launch URL is
-// used again only when no browser carried it at all, so that a token is never spent twice.
+// The first browser to carry a launch URL spends its token even if that window is
+// destroyed. Later windows use only the cookie at the same loopback origin.
 async function connectHost(win) {
-  if (bootstrap !== undefined) await bootstrap
-  if (win.isDestroyed() || win !== mainWindow) return
-  if (hostReady) {
-    await loadProductPage(win, `${origin}/`)
-    return
-  }
-  if (launchUrl !== undefined && !tokenSpent) {
+  if (!bootstrap || !win || win.isDestroyed() || win !== mainWindow || failed || shell.isQuitting()) return
+  opening?.abort()
+  const attempt = new AbortController()
+  opening = attempt
+  const current = () => !attempt.signal.aborted && !failed && !stopping && !shell.isQuitting()
+    && win === mainWindow && !win.isDestroyed()
+  try {
+    const answer = await bootstrap
+    if (!current() || !answer?.url) return
+    const first = !tokenSpent
+    const authenticated = first || hostReady || await hostCookie()
+    if (!current()) return
     tokenSpent = true
-    hostReady = await loadProductPage(win, launchUrl)
-    return
+    await loadProductPage(win, first ? answer.url : `${origin}/`, current, attempt.signal)
+    if (current()) hostReady = authenticated
+  } catch (error) {
+    if (current()) void fail(error)
+  } finally {
+    if (opening === attempt) opening = undefined
   }
-  const hasCookie = await hostCookie()
-  const loaded = await loadProductPage(win, `${origin}/`)
-  hostReady = hasCookie && loaded
 }
 
 // The Host's cookie: the launch URL trades its token for it. The app does not need to know
@@ -1504,80 +1567,85 @@ async function resumeHost() {
 // sending the user back through the first run. The old Host goes first, so a replaced Host can
 // never overlap the new one; the old launch URL goes with it.
 async function relaunchHost(cause, { rollback = false } = {}) {
-  if (stopping || hostFactory === undefined) return
+  if (stopping || shell.isQuitting() || hostFactory === undefined) return
   if (cause !== undefined) console.warn(`${PRODUCT_NAME}: replacing the Host: ${cause instanceof Error ? cause.message : String(cause)}`)
-  let confirmed = true
-  await host?.stop().catch((error) => {
+  opening?.abort()
+  bootstrap = undefined
+  if (mainWindow && startupScreen.active()) showLoading(mainWindow)
+  try {
+    await host?.stop()
+  } catch (error) {
+    if (error?.code === 'STOP_UNKNOWN') {
+      failed = false
+      await fail(error)
+      return
+    }
     console.error(error)
-    if (error?.code === 'STOP_UNKNOWN') confirmed = false
-  })
-  if (!confirmed) {
-    hostState = HOST_STATE.failed
-    shell.refresh()
-    return
   }
+  // A renderer can fail while the previous Host is still finishing its profile.
+  // Do not release the lock or start a second writer until that attempt has settled.
+  await startup?.catch(() => {})
+  if (shell.isQuitting() || stopping) return
   unlockProductData()
   host = undefined
   hostStop = undefined
   failed = false
   hostState = HOST_STATE.starting
   shell.refresh()
-  if (startupScreen.window() || !loadedWindows.has(mainWindow)) void startupScreen.show(text().starting)
   hostReady = false
   tokenSpent = false
-  launchUrl = undefined
-  bootstrap = undefined
-  try {
-    const answer = await startProductHost(profileHome(places.dataDir), { rollback })
-    if (answer?.url !== undefined) launchUrl = answer.url
-    const win = mainWindow
-    if (win !== undefined && !win.isDestroyed()) await connectHost(win)
-    else if (places !== undefined) rebuildWindow()
-  } catch (error) {
-    hostState = HOST_STATE.failed
-    shell.refresh()
-    await fail(error)
-  }
+  await openProduct(profileHome(places.dataDir), { rollback })
 }
 
-// A directory or an account can be fixed without starting the whole app again: offer the same
-// Host on the same data again, and say what went wrong.
-async function askStartupAction(error, next) {
-  const t = text()
-  const canRollback = !managed() && places
-    && await pendingProductRestore({ home: profileHome(places.dataDir) }).catch(() => false)
-  const log = (await operationsLog.read().catch(() => [])).slice(-6)
-  const diagnostics = log.map(event => `${new Date(event.at).toLocaleString()}  ${event.code}${event.version ? ` · ${event.version}` : ''}`)
+// A directory or an account can be fixed without starting the whole app again.
+async function askStartupAction(error, owner) {
+  const t = { ...text(), ...startupText(app.getLocale()) }
+  const [canRollback, log] = await Promise.all([
+    !managed() && places && pendingProductRestore({ home: profileHome(places.dataDir) }).catch(() => false),
+    operationsLog.read().catch(() => []),
+  ])
+  const current = () => !shell.isQuitting() && owner === mainWindow && !owner?.isDestroyed()
+  if (!current()) return
+  const diagnostics = log.slice(-6).map(event => `${new Date(event.at).toLocaleString()}  ${event.code}${event.version ? ` · ${event.version}` : ''}`)
   const actions = []
   if (hostFactory) actions.push({ action: 'retry', label: t.tryAgain })
   actions.push({ action: 'quit', label: t.quit })
-  if (canRollback) actions.push({ action: 'rollback', label: localeText(UPDATE_TEXT).rollbackRestore })
-  const detail = [String(error?.message ?? error) + next, diagnostics.join('\n')].filter(Boolean).join('\n\n')
-  const action = await startupScreen.show(t.notStarted, { detail, actions })
-  if (action || shell.isQuitting()) return action ?? 'quit'
-  const { response } = await dialog.showMessageBox({
-    type: 'error', title: PRODUCT_NAME, noLink: true,
-    message: t.notStarted, detail, buttons: actions.map(choice => choice.label), defaultId: 0, cancelId: hostFactory ? 1 : 0,
-  })
-  return actions[response]?.action ?? 'quit'
+  const updateText = localeText(UPDATE_TEXT)
+  if (canRollback) actions.push({ action: 'rollback', label: t.rollback ?? updateText.rollbackRestore })
+  // A network update check may still be running. Recovery must not wait for it.
+  const update = updates?.state()
+  const found = update?.version && ['available', 'downloading', 'downloaded'].includes(update.phase)
+  const page = found && !process.env.DS_SUPERAGENT_HOME && update.page
+  const hint = found && (page ? updateText.onFailurePage(update.version) : updateText.onFailure(update.version))
+  const detail = [String(error?.message ?? error), hint, diagnostics.join('\n')].filter(Boolean).join('\n\n')
+  let action
+  if (owner) {
+    if (process.platform === 'win32') owner.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
+    action = await startupScreen.show(owner, t.notStarted, { detail, actions, lang: t.lang }).catch(() => undefined)
+  }
+  if (!current()) return
+  if (!action) {
+    const options = { type: 'error', title: PRODUCT_NAME, noLink: true, message: t.notStarted, detail,
+      buttons: actions.map(choice => choice.label), defaultId: 0, cancelId: hostFactory ? 1 : 0 }
+    const { response } = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options))
+    action = actions[response]?.action ?? 'quit'
+  }
+  if (page && current()) void electronShell.openExternal(page).catch(() => {})
+  return action
 }
 
 async function fail(error) {
   if (failed || stopping || shell.isQuitting()) return
   console.error(error)
   failed = true
+  opening?.abort()
+  startupScreen.cancelAnimation()
+  const owner = mainWindow
+  loadedWindows.delete(owner)
   hostState = HOST_STATE.failed
   shell.refresh()
-  const found = await Promise.race([updates?.latest() ?? null, sleep(UPDATE_CHECK_WAIT_MS, null, { ref: false })])
-  const throwaway = Boolean(process.env.DS_SUPERAGENT_HOME)
-  const t = localeText(UPDATE_TEXT)
-  const next = found ? `\n\n${found.page ? t.onFailurePage(found.version) : t.onFailure(found.version)}` : ''
-  if (found) {
-    dialog.showErrorBox(PRODUCT_NAME, `${text().notStarted}\n\n${error instanceof Error ? error.message : String(error)}${next}`)
-    if (found.page && !throwaway) await electronShell.openExternal(found.page)
-  }
-  const action = await askStartupAction(error, next)
-  if (shell.isQuitting()) return
-  if (action !== 'quit') { await relaunchHost(undefined, { rollback: action === 'rollback' }); return }
-  app.quit()
+  const action = await askStartupAction(error, owner)
+  if (!action || shell.isQuitting() || owner !== mainWindow || owner?.isDestroyed()) return
+  if (action === 'quit') app.quit()
+  else await relaunchHost(undefined, { rollback: action === 'rollback' })
 }

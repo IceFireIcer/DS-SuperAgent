@@ -10,7 +10,7 @@ export const main = { model: { provider: official.id, model: 'chat' } }
 const require = createRequire(import.meta.url)
 
 export async function mountProduct(context, { connection = { connected: false }, settings, native, nativeTurn, classicNavigationError, extensions,
-  responses: overrides, remotes = {} } = {}) {
+  responses: overrides, remotes = {}, nativeBinding } = {}) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
   const { document } = window
@@ -107,7 +107,7 @@ export async function mountProduct(context, { connection = { connected: false },
   runInNewContext(outputFiles[0].text, { module, exports: module.exports,
     require: name => name.startsWith('@deepseek-ai/') ? { MarkdownText: ({ text }) => h('p', null, text) } : require(name),
     window, document, fetch, console, crypto: globalThis.crypto, sessionStorage: window.sessionStorage, localStorage: window.localStorage,
-    setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, AbortController, btoa, TextEncoder,
+    setTimeout, clearTimeout, setInterval, clearInterval, structuredClone, AbortController, AbortSignal, btoa, TextEncoder,
     navigator: window.navigator, MutationObserver: window.MutationObserver, requestAnimationFrame: window.requestAnimationFrame,
     cancelAnimationFrame: window.cancelAnimationFrame, performance: window.performance })
 
@@ -180,7 +180,7 @@ export async function mountProduct(context, { connection = { connected: false },
   const sessionListeners = new Set()
   const sessionBinding = nativeTurn ? { eventSource: { getSnapshot: () => nativeTurn.events, subscribe: () => () => {} } } : undefined
   const nativeContext = native ? {
-    sessions: { binding: () => sessionBinding, list: { getSnapshot: () => ({ phase: 'ready', byId: { [listedSession]: {} } }),
+    sessions: { binding: () => nativeBinding ?? sessionBinding, list: { getSnapshot: () => ({ phase: 'ready', byId: { [listedSession]: {} } }),
       subscribe(listener) { sessionListeners.add(listener); return () => sessionListeners.delete(listener) } },
       async refresh() {
         await Promise.resolve()

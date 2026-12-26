@@ -6,7 +6,7 @@ import { lookOf, BotMark } from './mark.js'
 import { t } from './i18n.js'
 import { MenuSelect } from './menu-select.js'
 import { ROLE_IDS, roleName } from './roles.js'
-import { ROLE_SETTINGS_CSS, RoleChangeReview, sameProfile, useRoleFacts } from './role-settings.js'
+import { ROLE_SETTINGS_CSS, RoleChangeReview, sameProfile } from './role-settings.js'
 import { resolveRoleModels } from '../../../src/role-models.ts'
 
 const roleOptions = ROLE_IDS.map(value => ({ value, label: roleName(value) }))
@@ -156,7 +156,6 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
       throw failure
     }
   }, [requestProduct])
-  const facts = useRoleFacts(instanceId, call, settingsRevision, revoked)
   const [items, setItems] = useState(null)
   const [cursor, setCursor] = useState(null)
   const [listError, setListError] = useState('')
@@ -424,7 +423,7 @@ function PresetEditor({ binding, call: requestProduct, settingsRevision, roleSet
     review && review.revision !== revision ? h(InlineNotice, { action: h('button', { type: 'button', className: 'bt-soft bt-soft-sm',
       onClick: () => setReview(current => ({ ...current, revision })) }, t('Review latest version')) },
     t('The configuration changed elsewhere. Your edits are still here.')) : null,
-    review ? h(RoleChangeReview, { snapshot: roleSettings, review, facts, blocked: blocked || review.revision !== revision,
+    review ? h(RoleChangeReview, { snapshot: roleSettings, review, instanceId, call, blocked: blocked || review.revision !== revision,
       busy: Boolean(busy), onCancel: cancelReview, onConfirm: confirm }) : null,
     mode === 'import' && !preview ? h('form', { className: 'bt-product-preset-form', onSubmit: prepare },
       h(Card, { title: t('Review old configuration') },
