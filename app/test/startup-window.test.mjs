@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { measureBrandAnchor } from '../src/startup-handoff.mjs'
@@ -10,36 +12,39 @@ const decode = url => decodeURIComponent(url.slice(url.indexOf(',') + 1))
 const page = (...args) => decode(startupPage(...args))
 const whaleContents = value => value.match(/<svg[^>]*viewBox="0 0 1600 945"[^>]*>(.*?)<\/svg>/su)[1].replace(/\r\n/gu, '\n').trim()
 
-test('both packaged films play 180 ticks once in six seconds within the combined media budget', () => {
-  const media = file => readFileSync(new URL('../assets/startup/glass-sea-gate' + file, import.meta.url))
+test('four packaged films play once at 30 fps within the combined media budget', () => {
+  const media = file => readFileSync(new URL('../assets/startup/wait-for-me' + file, import.meta.url))
   const sound = media('.ogg')
   assert.ok(sound.includes('OpusHead'))
   let bytes = sound.length
   for (const theme of ['', '-light']) {
-    const movie = media(theme + '.webp')
     const poster = media('-poster' + theme + '.webp')
     assert.equal(poster.toString('ascii', 8, 12), 'WEBP')
-    assert.ok(movie.length <= 1_400_000)
-    assert.equal(movie.readUInt32LE(4), movie.length - 8)
-    assert.equal(movie[20] & 0x12, 0x12, 'animation with alpha')
-    assert.equal(movie.readUIntLE(24, 3) + 1, 1280)
-    assert.equal(movie.readUIntLE(27, 3) + 1, 720)
-    let frames = 0
-    let elapsed = 0
-    let loops
-    for (let offset = 12; offset < movie.length;) {
-      const chunk = movie.toString('ascii', offset, offset + 4)
-      const size = movie.readUInt32LE(offset + 4)
-      if (chunk === 'ANIM') loops = movie.readUInt16LE(offset + 12)
-      if (chunk === 'ANMF') {
-        elapsed += movie.readUIntLE(offset + 20, 3)
-        frames++
-        assert.equal(elapsed, Math.round(frames * 1000 / 30))
+    bytes += poster.length
+    for (const [clip, ticks] of [['intro', 180], ['daily', 60]]) {
+      const movie = media('-' + clip + theme + '.webp')
+      assert.ok(movie.length <= 1_400_000)
+      assert.equal(movie.readUInt32LE(4), movie.length - 8)
+      assert.equal(movie[20] & 0x12, 0x12, 'animation with alpha')
+      assert.equal(movie.readUIntLE(24, 3) + 1, 1280)
+      assert.equal(movie.readUIntLE(27, 3) + 1, 720)
+      let frames = 0
+      let elapsed = 0
+      let loops
+      for (let offset = 12; offset < movie.length;) {
+        const chunk = movie.toString('ascii', offset, offset + 4)
+        const size = movie.readUInt32LE(offset + 4)
+        if (chunk === 'ANIM') loops = movie.readUInt16LE(offset + 12)
+        if (chunk === 'ANMF') {
+          elapsed += movie.readUIntLE(offset + 20, 3)
+          frames++
+          assert.equal(elapsed, Math.round(frames * 1000 / 30))
+        }
+        offset += 8 + size + (size & 1)
       }
-      offset += 8 + size + (size & 1)
+      assert.deepEqual([frames, elapsed, loops], [ticks, ticks * 1000 / 30, 1])
+      bytes += movie.length
     }
-    assert.deepEqual([frames, elapsed, loops], [180, 6000, 1])
-    bytes += movie.length + poster.length
   }
   assert.ok(bytes <= 2_600_000)
 })
@@ -48,6 +53,7 @@ test('the startup page uses the formal whale mark and a full-window loading surf
   const html = page('Starting…', { lang: 'en' })
   const source = readFileSync(new URL('../../logo/whale.svg', import.meta.url), 'utf8')
   assert.equal(whaleContents(html), whaleContents(source))
+  assert.match(page('启动中', { lang: 'zh', clip: 'daily' }), /data-clip="daily"[\s\S]*播放完整版/u)
   assert.match(html, /data-status="loading"/u)
   assert.match(html, /data-startup-page="\d+"/u)
   assert.match(html, /class="whale-svg"/u)
@@ -82,7 +88,10 @@ test('failure pages expose the reason and only the allowed recovery actions', ()
   assert.equal(startupText('zh-TW').lang, 'zh-Hant')
 })
 
-test('loading, failure and retry stay in one trusted WebContentsView', async () => {
+test('loading, failure and retry stay in one trusted WebContentsView', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'startup-viewing-'))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const marker = join(profile, 'startup-v4')
   const ipc = new EventEmitter()
   ipc.handle = (name, callback) => { ipc[name] = callback }
   let muted = false
@@ -106,6 +115,8 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
       this.webContents.isDestroyed = () => this.closed === true
       this.webContents.close = () => { this.closed = true }
       this.webContents.focus = () => { this.webContents.focused = true }
+      this.webContents.setBackgroundThrottling = value => { this.webContents.throttled = value }
+      this.webContents.executeJavaScript = async () => true
       this.webContents.setWindowOpenHandler = handler => { this.open = handler }
       this.webContents.loadURL = async url => { this.url = url; this.webContents.mainFrame.url = url }
     }
@@ -114,13 +125,19 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   }
   const failures = []
   let quitting = false
-  const screen = createStartupScreen({ WebContentsView: View, ipcMain: ipc, nativeTheme: theme,
+  const screen = createStartupScreen({ WebContentsView: View, ipcMain: ipc, nativeTheme: theme, viewingFile: () => marker,
     getSoundMuted: () => muted, setSoundMuted: value => { muted = value },
     quitting: () => quitting, onFailure: error => failures.push(error.message) })
 
+  win.visible = false
   await screen.show(win, 'Starting…', { lang: 'en' })
   const view = win.contentView.children[0]
   assert.ok(view)
+  assert.equal(view.webContents.throttled, false)
+  assert.equal(await screen.waitForIntro(), false)
+  await screen.rememberViewing()
+  assert.equal(existsSync(marker), false)
+  win.visible = true
   assert.equal(screen.active(), true)
   assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1320, height: 860 })
   assert.equal(view.background, '#dceaff')
@@ -142,14 +159,14 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   assert.match(decode(firstUrl), /data-theme="light"/u)
   const assets = ipc['ds-superagent:startup-assets']
   const event = { sender: view.webContents, senderFrame: view.webContents.mainFrame }
-  for (const kind of ['poster', 'animation', 'sound']) {
+  for (const kind of ['poster', 'intro', 'daily', 'sound']) {
     assert.equal(await assets({ ...event, sender: win.webContents }, kind), null)
     assert.equal(await assets({ ...event, senderFrame: { url: firstUrl } }, kind), null)
   }
   assert.equal(await assets(event, '../logo.svg'), null)
   assert.equal(await assets(event, 'constructor'), null)
-  const media = file => readFileSync(new URL('../assets/startup/glass-sea-gate' + file, import.meta.url))
-  assert.deepEqual(await assets(event, 'animation'), media('-light.webp'))
+  const media = file => readFileSync(new URL('../assets/startup/wait-for-me' + file, import.meta.url))
+  assert.deepEqual(await assets(event, 'intro'), media('-intro-light.webp'))
   assert.deepEqual(await assets(event, 'poster'), media('-poster-light.webp'))
   assert.deepEqual(await assets(event, 'sound'), media('.ogg'))
   ipc.emit('ds-superagent:startup-sound', event, 'true')
@@ -157,6 +174,7 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   ipc.emit('ds-superagent:startup-sound', event, true)
   assert.equal(muted, true)
 
+  assert.match(decode(view.url), /data-clip="intro"/u)
   const pending = Promise.withResolvers()
   view.webContents.executeJavaScript = () => pending.promise
   const intro = screen.waitForIntro()
@@ -166,6 +184,8 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   ] })
   assert.equal(await intro, false, 'a superseded intro cannot uncover the failure page')
   pending.resolve(true)
+  await screen.rememberViewing()
+  assert.equal(existsSync(marker), false, 'a failed boot cannot consume the first viewing')
   assert.equal(win.contentView.children[0], view)
   assert.notEqual(view.url, firstUrl)
   assert.equal(await assets(event, 'sound'), null)
@@ -185,15 +205,33 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   action('quit')
   assert.equal(await answer, 'retry')
   await screen.show(win, 'Starting…', { coldStart: false })
-  assert.equal(await assets(event, 'animation'), null)
+  assert.equal(await assets(event, 'intro'), null)
   assert.doesNotMatch(decode(view.url), /data-startup-action="play"/u)
   theme.shouldUseDarkColors = true
   await screen.show(win, 'Starting…')
   assert.match(decode(view.url), /data-sound="muted"/u)
   assert.match(decode(view.url), /data-theme="dark"/u)
-  assert.deepEqual(await assets(event, 'animation'), media('.webp'))
+  assert.deepEqual(await assets(event, 'intro'), media('-intro.webp'))
   assert.deepEqual(await assets(event, 'poster'), media('-poster.webp'))
   assert.equal(win.contentView.children[0], view)
+  view.webContents.executeJavaScript = async () => false
+  await screen.rememberViewing()
+  assert.equal(existsSync(marker), false)
+  view.webContents.executeJavaScript = async () => true
+  screen.cancelAnimation()
+  await screen.rememberViewing()
+  assert.equal(existsSync(marker), false, 'hide followed by restore cancels the viewing')
+  await screen.show(win, 'Starting…')
+  assert.match(decode(view.url), /data-clip="intro"/u)
+  await screen.rememberViewing()
+  assert.equal(readFileSync(marker, 'utf8'), 'seen')
+  await screen.show(win, 'Starting…')
+  assert.match(decode(view.url), /data-clip="daily"/u)
+  assert.deepEqual(await assets(event, 'daily'), media('-daily.webp'))
+  await screen.show(win, 'Starting…', { replay: true })
+  assert.equal(screen.replaying(), true)
+  assert.match(decode(view.url), /data-motion="manual".*data-clip="intro"/u)
+  assert.equal(win.contentView.children.length, 1)
   const old = screen.show(win, 'Stopped', { detail: 'one', actions: [{ action: 'quit', label: 'Quit' }] })
   const staleUrl = view.url
   const latest = screen.show(win, 'Stopped', { detail: 'one', actions: [{ action: 'quit', label: 'Quit' }] })
@@ -219,11 +257,12 @@ test('loading, failure and retry stay in one trusted WebContentsView', async () 
   assert.deepEqual(win.contentView.children, [])
 })
 
-function playStartup({ quiet = false, reduced = false, muted = false, fail = '', pending, failure = false } = {}) {
+function playStartup({ clip = 'intro', replay = false, quiet = false, reduced = false, muted = false, fail = '', pending, failure = false } = {}) {
   const events = new Map()
   const listen = (name, callback) => events.set(name, callback)
   const style = { setProperty(name, value) { this[name] = value } }
-  const state = { status: failure ? 'failure' : 'loading', motion: quiet ? 'reduced' : 'normal', sound: muted ? 'muted' : 'on' }
+  const state = { clip, status: failure ? 'failure' : 'loading', motion: replay ? 'manual' : quiet ? 'reduced' : 'normal',
+    sound: muted ? 'muted' : 'on' }
   const skip = { hidden: true }
   const manual = { hidden: true }
   const button = { dataset: { on: 'on', off: 'off' }, setAttribute() {} }
@@ -270,7 +309,7 @@ function playStartup({ quiet = false, reduced = false, muted = false, fail = '',
     async invoke(name, kind) {
       assert.equal(name, 'ds-superagent:startup-assets')
       requested.push(kind)
-      if (pending && kind === 'animation') await pending
+      if (pending && kind === clip) await pending
       return fail === 'ipc' ? null : new Uint8Array([1])
     },
     send: (...args) => sent.push(args),
@@ -337,8 +376,98 @@ test('first frame starts one 5680 ms story and a 320 ms flight to the actual zoo
   t.mock.timers.tick(1)
   await finished
   assert.equal(state.phase, 'done')
+  assert.equal(animation.watched(), true)
   mark.checkVisibility = () => false
   assert.equal(await measureBrandAnchor(product), null)
+})
+
+test('daily plays the compressed swim silently, signs at 1500 ms and docks once at 2000 ms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const view = playStartup({ clip: 'daily' })
+  await decoded()
+  assert.deepEqual(view.requested, ['poster', 'daily'])
+  assert.equal(view.manual.hidden, false)
+  assert.equal(view.button.hidden, true)
+  view.animation.toggleSound()
+  t.mock.timers.tick(1499)
+  assert.equal(view.state.phase, 'story')
+  t.mock.timers.tick(1)
+  await view.animation.waitForSignature()
+  assert.equal(view.state.phase, 'signature')
+  t.mock.timers.tick(180)
+  assert.equal(await view.animation.wait(), true)
+  const dock = view.animation.handoff(null)
+  assert.equal(view.animation.handoff(null), dock)
+  t.mock.timers.tick(320)
+  await dock
+  assert.equal(view.state.phase, 'done')
+  assert.deepEqual(view.audio, [])
+  assert.deepEqual(view.sent, [])
+  assert.equal(view.animation.watched(), false)
+})
+
+test('play full takes over a pending or playing daily cut without releasing Main or leaking its timer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pending = Promise.withResolvers()
+  const daily = playStartup({ clip: 'daily', pending: pending.promise })
+  const playing = playStartup({ clip: 'daily' })
+  const early = daily.animation.wait()
+  await decoded()
+  t.mock.timers.tick(750)
+  daily.click('play')
+  playing.click('play')
+  pending.resolve()
+  await decoded()
+  t.mock.timers.tick(2999)
+  for (const view of [daily, playing]) {
+    assert.equal(view.state.phase, 'story')
+    assert.equal(view.skip.hidden, true)
+    assert.deepEqual(view.requested, ['poster', 'daily', 'intro', 'sound'])
+    assert.deepEqual(view.audio, ['started'])
+    assert.equal(view.urls.size, 1)
+  }
+  t.mock.timers.tick(2681)
+  assert.equal(await early, true)
+  assert.equal(await playing.animation.wait(), true)
+  assert.equal(playing.urls.size, 0)
+})
+
+test('a slow daily start offers the full film until Main takes over the poster', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const slow = playStartup({ clip: 'daily' })
+  const ready = playStartup({ clip: 'daily' })
+  await decoded()
+  t.mock.timers.tick(7000)
+  assert.equal(slow.state.delayed, 'true')
+  assert.equal(slow.document.querySelector('.startup-controls').hidden, false)
+  assert.equal(await ready.animation.wait(), true)
+  assert.equal(ready.document.querySelector('.startup-controls').hidden, true)
+  await ready.animation.play()
+  assert.equal(ready.state.phase, 'wait')
+  slow.click('play')
+  await decoded()
+  assert.equal(slow.state.clip, 'intro')
+  assert.equal(slow.state.delayed, undefined)
+  const playback = slow.animation.wait()
+  t.mock.timers.tick(5680)
+  assert.equal(await playback, true)
+  assert.equal(slow.animation.watched(), true)
+  const flight = slow.animation.handoff(null)
+  slow.animation.skip()
+  assert.equal(slow.state.phase, 'done')
+  t.mock.timers.tick(60)
+  await flight
+})
+
+test('explicit replay honors mute and can play over the reduced-motion poster', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const view = playStartup({ replay: true, reduced: true, muted: true })
+  await decoded()
+  assert.deepEqual(view.requested, ['poster', 'intro'])
+  assert.equal(view.state.phase, 'story')
+  await view.animation.cancel()
+  assert.equal(await view.animation.wait(), false)
+  assert.equal(view.animation.watched(), false)
 })
 
 test('resizing mid-flight fades from the current position for the remaining time', async t => {
@@ -372,6 +501,7 @@ test('skip appears at three seconds and slow starts hold the static mark with lo
   assert.equal(skipped.skip.hidden, false)
   skipped.click('skip')
   assert.equal(skipped.state.motion, 'skipped')
+  assert.equal(skipped.animation.watched(), true)
   assert.equal(skipped.state.ocean, 'ready')
   assert.equal(skipped.skip.hidden, true)
   assert.ok(skipped.audio.some(entry => Array.isArray(entry) && entry[1] === .06))
@@ -490,6 +620,7 @@ test('broken imagery, stalled delivery, cancellation and hiding a window always 
   for (const view of views) {
     assert.equal(await view.animation.wait(), false)
     assert.equal(view.state.phase, 'wait')
+    assert.equal(view.animation.watched(), false)
     assert.equal(view.skip.hidden, true)
     assert.equal(view.urls.size, 0)
     assert.ok(!view.audio.includes('started') || view.audio.includes('closed'))

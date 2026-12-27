@@ -3,7 +3,7 @@
 // origin as the address the browser comes back to, and accepts only a loopback one.
 import { app, autoUpdater as nativeUpdater, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell as electronShell, Tray } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { release } from 'node:os'
@@ -225,6 +225,7 @@ const shell = createShell({
     startupScreen.focus()
   },
   quit: () => { app.quit() },
+  replay: () => { void replayStartup().catch(() => note('shell', 'STARTUP_REPLAY_UNAVAILABLE')) },
   locations: () => {
     if (!places || !loadedWindows.has(mainWindow) || hostState !== HOST_STATE.running) return
     shell.open()
@@ -234,7 +235,7 @@ const shell = createShell({
   status: () => hostState,
   onSuspend: () => { suspended = true; clearComputer(true) },
   onResume: () => resumeHost(),
-  busy: () => choosing !== undefined || copying !== undefined || startupScreen.active(),
+  busy: () => choosing !== undefined || copying !== undefined || (startupScreen.active() && !startupScreen.replaying()),
   ready: () => !failed && !stopping && bootstrap !== undefined,
   notice: { marker: () => join(app.getPath('userData'), 'tray-close-acknowledged'), show: (options) => dialog.showMessageBox(options) },
   // Without a tray the close asks whether the app should end.
@@ -242,6 +243,7 @@ const shell = createShell({
 })
 const startupScreen = createStartupScreen({ WebContentsView, ipcMain, nativeTheme,
   quitting: shell.isQuitting, onFailure: fail,
+  viewingFile: () => join(app.getPath('userData'), 'startup-v4'),
   getSoundMuted: () => startupSoundMuted,
   setSoundMuted(muted) {
     startupSoundMuted = muted
@@ -652,7 +654,6 @@ async function start() {
   // The product preload needs its exact loopback origin at construction, before
   // the first-run dialogs and before the Host is allowed to open the profile.
   const portFile = join(app.getPath('userData'), 'host-port.json')
-  const returning = existsSync(portFile)
   const port = await hostPort(portFile)
   if (shell.isQuitting()) return
   hostPortNumber = port
@@ -664,9 +665,7 @@ async function start() {
   catch { /* Use the sound-enabled default until a preference has been saved. */ }
   let cachedMotion
   try { cachedMotion = readFileSync(motionFile, 'utf8') } catch { /* No desktop preference yet. */ }
-  // An older installation may have Quiet saved only in renderer storage.
-  // Keep that first upgrade static until the trusted product reports its setting.
-  quietStartup = cachedMotion === undefined ? returning : cachedMotion === origin
+  quietStartup = cachedMotion === origin
   ipcMain.on(IPC.quietMotion, (event, quiet) => {
     if (!fromWindow(event) || typeof quiet !== 'boolean' || stopping || shell.isQuitting()) return
     const preference = quiet ? origin : ''
@@ -676,8 +675,13 @@ async function start() {
     cachedMotion = preference
     try { writeFileSync(motionFile, preference) } catch { /* Keep the in-memory preference. */ }
   })
-  const win = createWindow({ coldStart: true })
-  win.show()
+  const win = createWindow()
+  // Prepare the sandbox and its local images while the native window is
+  // still hidden. The first paint can then show the swim immediately.
+  await showLoading(win, true)
+  if (shell.isQuitting() || win.isDestroyed()) return
+  if (!shell.isHidden(win)) win.show()
+  if (failed) return
   choosing = new AbortController()
   const where = await chooseLocations(choosing.signal, win).finally(() => { choosing = undefined })
   if (where.quit) { app.quit(); return }
@@ -1272,7 +1276,7 @@ function updateBadge(win) {
   }
 }
 
-function createWindow({ coldStart = false } = {}) {
+function createWindow() {
   const dark = nativeTheme.shouldUseDarkColors
   const win32 = process.platform === 'win32'
   const win = new BrowserWindow({
@@ -1308,7 +1312,6 @@ function createWindow({ coldStart = false } = {}) {
   // The tabs that outlived the last window join this one.
   botViews.attach(win)
   const contents = win.webContents
-  showLoading(win, coldStart)
   const background = () => {
     if (win === mainWindow && startupScreen.active()) startupScreen.cancelAnimation()
   }
@@ -1390,9 +1393,9 @@ function createWindow({ coldStart = false } = {}) {
 function showLoading(win, coldStart = false) {
   const { lang, starting } = startupText(app.getLocale())
   if (process.platform === 'win32') win.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
-  void startupScreen.show(win, starting, {
+  return startupScreen.show(win, starting, {
     lang, quiet: quietStartup, coldStart,
-  }).catch(fail)
+  }).catch(error => { void fail(error) })
 }
 
 function openProduct(home, options) {
@@ -1404,8 +1407,61 @@ function openProduct(home, options) {
 // Only an explicit open in the shell creates a replacement for a destroyed window.
 function rebuildWindow() {
   const win = createWindow()
+  void showLoading(win)
   void connectHost(win)
   return win
+}
+
+function inForeground(win) {
+  return !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
+}
+
+function restoreCaption(win) {
+  if (process.platform !== 'win32') return
+  const dark = nativeTheme.shouldUseDarkColors
+  win.setTitleBarOverlay(captions.get(win) ?? { color: dark ? '#1b1b1c' : '#f9fafb', symbolColor: dark ? '#f9fafb' : '#0f1115' })
+}
+
+async function finishStartup(win, current, reducedMotion) {
+  const contents = win.webContents
+  const foreground = () => inForeground(win)
+  // Manual playback can start while a reduced-motion window waits for Main.
+  const play = foreground() && await startupScreen.waitForIntro()
+  if (!current()) return
+  if (play && !reducedMotion && foreground()) {
+    const anchor = await measureBrandAnchor(contents)
+    if (!current()) return
+    if (foreground() && trustedPage(contents.getURL())) await startupScreen.handoff(anchor)
+    if (!current()) return
+    if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
+  }
+  if (foreground()) await startupScreen.rememberViewing()
+  await handoffMain(win, startupScreen, current, foreground)
+  if (current()) restoreCaption(win)
+}
+
+async function replayStartup() {
+  const win = mainWindow
+  const current = () => win && mainWindow === win && !win.isDestroyed() && loadedWindows.has(win)
+    && !failed && !stopping && !shell.isQuitting()
+  if (startupScreen.active()) return startupScreen.playFull()
+  if (!current() || !trustedPage(win.webContents.getURL())) return
+  const { lang, starting } = startupText(app.getLocale())
+  if (process.platform === 'win32') win.setTitleBarOverlay(startupColors(nativeTheme.shouldUseDarkColors))
+  try {
+    win.webContents.setBackgroundThrottling(false)
+    await startupScreen.show(win, starting, { lang, replay: true })
+    if (!current()) return
+    await finishStartup(win, current, false)
+  } catch (error) {
+    if (current() && (!startupScreen.active() || startupScreen.replaying())) {
+      startupScreen.close()
+      win.webContents.setBackgroundThrottling(true)
+      restoreCaption(win)
+    }
+    throw error
+  }
+  if (current()) void flushDeferredUpdate().catch(error => console.error(error))
 }
 
 async function loadProductPage(win, url, current, signal) {
@@ -1434,30 +1490,15 @@ async function loadProductPage(win, url, current, signal) {
     // Set this on the loaded renderer. The opaque startup view otherwise hides
     // the document and suspends the first product poll needed for handoff.
     contents.setBackgroundThrottling(false)
-    const foreground = () => !shell.isHidden(win) && !shell.isSuspended() && !shell.isSessionEnding()
     // Give the restored landing page its two paints while the name fades in.
-    if (foreground()) await startupScreen.waitForSignature()
+    if (inForeground(win)) await startupScreen.waitForSignature()
     if (!current()) return
     if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
     const state = await waitForMainView(contents, signal)
     if (!current()) return
     if (!state?.ready || !trustedPage(contents.getURL())) throw new Error('The product page closed before it became ready.')
-    // Manual playback can start while a reduced-motion window waits for Main.
-    const play = foreground() && await startupScreen.waitForIntro()
+    await finishStartup(win, current, state.reducedMotion)
     if (!current()) return
-    if (play && !state.reducedMotion && foreground()) {
-      const anchor = await measureBrandAnchor(contents)
-      if (!current()) return
-      if (foreground() && trustedPage(contents.getURL())) await startupScreen.handoff(anchor)
-      if (!current()) return
-      if (!trustedPage(contents.getURL())) throw new Error('The product window left its trusted local address.')
-    }
-    await handoffMain(win, startupScreen, current, foreground)
-    if (!current()) return
-    if (process.platform === 'win32') {
-      const dark = nativeTheme.shouldUseDarkColors
-      win.setTitleBarOverlay(captions.get(win) ?? { color: dark ? '#1b1b1c' : '#f9fafb', symbolColor: dark ? '#f9fafb' : '#0f1115' })
-    }
   }
   loadedWindows.add(win)
   updateBadge(win)
@@ -1592,7 +1633,7 @@ async function relaunchHost(cause, { rollback = false } = {}) {
   if (cause !== undefined) console.warn(`${PRODUCT_NAME}: replacing the Host: ${cause instanceof Error ? cause.message : String(cause)}`)
   opening?.abort()
   bootstrap = undefined
-  if (mainWindow && startupScreen.active()) showLoading(mainWindow)
+  if (mainWindow && startupScreen.active()) void showLoading(mainWindow)
   try {
     await host?.stop()
   } catch (error) {

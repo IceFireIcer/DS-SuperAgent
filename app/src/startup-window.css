@@ -78,6 +78,21 @@ body {
   visibility: hidden;
 }
 .cinema-poster { min-width: 100%; min-height: 100%; }
+body[data-film=playing] .cinema::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 25% 68% at 19% -4%, #cef5ff12, transparent),
+    linear-gradient(112deg, transparent 16%, #d7f6ff08 20%, transparent 24% 28%, #abe5ff09 32%, transparent 40%);
+  animation: refract 5.5s ease-in-out both;
+}
+body[data-clip=daily] .cinema::after { animation-duration: 1.5s; }
+@keyframes refract {
+  from { opacity: 0; }
+  45% { opacity: 1; }
+  to { opacity: 0; transform: translateX(2%); }
+}
 @media (aspect-ratio < 40/27) {
   .cinema-film { mask-image: linear-gradient(transparent, black 9% 91%, transparent); }
 }
@@ -94,7 +109,7 @@ body[data-status=loading] {
   --brand-top: calc(50vh - var(--frame-width) * .084375 - var(--mark-height) / 2);
   --sea: #f5fcff;
   --light: #dff7f5;
-
+  &:not([data-motion=static], [data-delayed=true]) .startup-feedback { opacity: 0; }
   & .stage {
     justify-content: flex-start;
     padding: calc(var(--brand-top) + var(--mark-height) + clamp(18px, 3vh, 40px)) 24px 0;
@@ -122,7 +137,7 @@ body[data-status=loading] {
   &[data-phase=handoff] .stage::before, &[data-phase=handoff] .cinema { animation: disappear var(--duration) ease-in-out both; }
   &[data-phase=handoff] .whale { transform-origin: top left; }
   &[data-handoff=anchor] .whale {
-    animation: dock var(--duration) cubic-bezier(.22, 1, .36, 1) both, blend var(--duration) linear both;
+    animation: dock var(--duration) cubic-bezier(.42, 0, .35, 1) both, blend var(--duration) linear both;
   }
   &[data-handoff=fade] .whale { animation: disappear var(--fade-time, var(--duration)) ease-out both; }
 }

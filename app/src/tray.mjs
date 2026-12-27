@@ -11,12 +11,13 @@ import { PRODUCT_NAME } from './product.mjs'
  *   tooltip: string,
  *   status: () => string,
  *   open: { label: string, run: () => void },
+ *   replay?: { label: string, enabled: () => boolean, run: () => void },
  *   quit: { label: string, run: () => void },
  *   log?: Pick<Console, 'warn'>,
- * }} options the mark, the tooltip and the two entries of the menu
+ * }} options the mark, the tooltip and the menu actions
  * @returns {{ tray: object, relabel: () => void, dispose: () => void }}
  */
-export function createTray({ Tray, Menu, platform, image, tooltip, status, open, locations, computerStop, quit, log = console }) {
+export function createTray({ Tray, Menu, platform, image, tooltip, status, open, replay, locations, computerStop, quit, log = console }) {
   const tray = new Tray(image)
   let disposed = false
   const relabel = () => {
@@ -27,6 +28,7 @@ export function createTray({ Tray, Menu, platform, image, tooltip, status, open,
       { label: current, enabled: false },
       { type: 'separator' },
       { label: open.label, click: () => { open.run() } },
+      ...(replay ? [{ label: replay.label, enabled: replay.enabled(), click: () => { replay.run() } }] : []),
       ...(locations ? [{ label: locations.label, enabled: locations.enabled(), click: () => { locations.run() } }] : []),
       ...(computerStop?.active() ? [{ label: computerStop.label, click: () => { computerStop.run() } }] : []),
       { type: 'separator' },

@@ -65,17 +65,18 @@ function soundtrack(button) {
       if (current !== context) return
       await current.resume()
       if (current !== context) return
-      const elapsed = Math.max(0, (performance.now() - startedAt) / 1000)
+      const latency = (current.baseLatency || 0) + (current.outputLatency || 0)
+      const elapsed = Math.max(0, (performance.now() - startedAt) / 1000 + latency)
       if (elapsed >= buffer.duration) return close()
       const track = current.createBufferSource()
       track.buffer = buffer
       gain = current.createGain()
-      gain.gain.value = muted ? 0 : .28
+      gain.gain.value = muted ? 0 : 1
       track.connect(gain)
       gain.connect(current.destination)
       track.start(0, elapsed)
       source = track
-      performance.mark('startup-sound-start', { detail: { offset: elapsed } })
+      performance.mark('startup-sound-start', { detail: { offset: elapsed, latency } })
     } catch {
       if (current === context) close()
     }
@@ -102,7 +103,7 @@ function soundtrack(button) {
       state.sound = muted ? 'muted' : 'on'
       button.textContent = muted ? button.dataset.off : button.dataset.on
       button.setAttribute('aria-pressed', String(!muted))
-      if (gain) gain.gain.setTargetAtTime(muted ? 0 : .28, context.currentTime, .004)
+      if (gain) gain.gain.setTargetAtTime(muted ? 0 : 1, context.currentTime, .004)
       else if (!muted) void prepare()
       ipcRenderer.send('ds-superagent:startup-sound', muted)
     },
@@ -113,7 +114,10 @@ function startAnimation() {
   const body = document.body
   const state = body.dataset
   const status = document.querySelector('.startup-status')
-  const showDelay = () => { status.textContent = status.dataset.delayed }
+  const showDelay = () => {
+    status.textContent = status.dataset.delayed
+    state.delayed = 'true'
+  }
   let delayed = setTimeout(showDelay, 6000)
   if (state.motion === 'static') {
     state.phase = 'wait'
@@ -125,14 +129,16 @@ function startAnimation() {
   const controls = document.querySelector('.startup-controls')
   const skip = document.querySelector('[data-startup-action="skip"]')
   const manual = document.querySelector('[data-startup-action="play"]')
-  const sound = soundtrack(document.querySelector('[data-startup-action="sound"]'))
+  const soundButton = document.querySelector('[data-startup-action="sound"]')
+  const sound = soundtrack(soundButton)
   const media = matchMedia('(prefers-reduced-motion: reduce)')
   const exit = Promise.withResolvers()
   const handoffDuration = 320
   const timers = new Set()
   let intro = Promise.withResolvers()
   let signature = Promise.withResolvers()
-  let reducedWaitFinished = false
+  let playbackEnded = false
+  let watched = false
   let finishAt
   let generation = 0
   let cancelFilmLoad
@@ -155,7 +161,8 @@ function startAnimation() {
   async function settle(reason) {
     if (state.phase === 'done') return
     clearPlayback()
-    controls.hidden = true
+    watched = state.clip === 'intro' && (reason === 'normal' || reason === 'skipped')
+    controls.hidden = reason !== 'normal' || state.clip !== 'daily'
     state.motion = reason
     state.phase = state.phase === 'handoff' ? 'done' : 'wait'
     if (reason !== 'normal') {
@@ -168,6 +175,7 @@ function startAnimation() {
     }
     // The last 320 ms belong to the native view. Audio finishes over the flight.
     later(handoffDuration, () => sound.close())
+    playbackEnded = true
     intro.resolve(true)
   }
 
@@ -196,23 +204,30 @@ function startAnimation() {
     return ready
   })
 
-  async function play() {
-    if (state.phase === 'wait' && state.motion === 'reduced') {
+  async function play(clip = 'intro') {
+    const onPoster = state.phase === 'wait' && !controls.hidden && !manual.hidden
+    const switching = state.clip === 'daily' && ['loading-media', 'story', 'signature'].includes(state.phase)
+    if (onPoster || switching) {
       clearPlayback()
-      if (reducedWaitFinished) {
+      if (playbackEnded) {
         signature = Promise.withResolvers()
         intro = Promise.withResolvers()
       }
-      reducedWaitFinished = false
+      playbackEnded = false
     } else if (state.phase) return
     const id = generation
-    manual.hidden = true
+    const daily = clip === 'daily'
+    const duration = daily ? 2000 : 6000
+    state.clip = clip
+    delete state.delayed
+    manual.hidden = !daily
+    soundButton.hidden = daily
     state.motion = 'normal'
     state.phase = 'loading-media'
     // A stalled IPC or image decoder must never hold a ready workspace indefinitely.
     const deadline = setTimeout(() => settle('fallback'), 1800)
     timers.add(deadline)
-    const [background, ready] = await Promise.all([ocean, load(film, 'animation', id)])
+    const [background, ready] = await Promise.all([ocean, load(film, clip, id)])
     if (generation !== id) return
     if (!background || !ready) return settle('fallback')
     requestAnimationFrame(() => {
@@ -223,33 +238,46 @@ function startAnimation() {
       const start = performance.mark('startup-first-frame')
       clearTimeout(delayed)
       delayed = setTimeout(showDelay, 6000)
-      sound.start(start.startTime)
-      later(3000, () => { skip.hidden = false })
-      later(5500, () => {
+      if (!daily) {
+        sound.start(start.startTime)
+        later(3000, () => { skip.hidden = false })
+      }
+      later(duration - 500, () => {
+        state.film = 'static'
         state.phase = 'signature'
+        performance.mark('startup-signature')
         signature.resolve()
       })
-      later(6000 - handoffDuration, () => settle('normal'))
+      later(duration - handoffDuration, () => settle('normal'))
     })
   }
 
   function reduce() {
-    if (state.phase === 'handoff') return settle('reduced')
+    if (state.phase === 'handoff' || (state.phase === 'wait' && state.motion === 'normal')) return settle('reduced')
     if (state.phase === 'done' || state.phase === 'wait') return
     clearPlayback()
     sound.close()
     state.motion = 'reduced'
     state.phase = 'wait'
     manual.hidden = false
+    soundButton.hidden = true
     later(600, () => {
-      reducedWaitFinished = true
+      playbackEnded = true
       signature.resolve()
       intro.resolve(false)
     })
   }
 
   function requestSkip() {
-    if (['loading-media', 'story', 'signature'].includes(state.phase)) settle('skipped')
+    if (['loading-media', 'story', 'signature', 'handoff'].includes(state.phase)) settle('skipped')
+  }
+
+  async function wait() {
+    const ready = await intro.promise
+    // A slow boot can leave the daily poster up for several seconds. Keep
+    // Play full available until Main claims this cut for the sidebar flight.
+    if (ready) controls.hidden = true
+    return ready
   }
 
   function handoff(anchor) {
@@ -279,10 +307,14 @@ function startAnimation() {
     return exit.promise
   }
 
+  function toggleSound() {
+    if (!soundButton.hidden && !controls.hidden) sound.toggle()
+  }
+
   window.addEventListener('click', event => {
     if (!event.isTrusted) return
     const action = event.target.closest?.('button[data-startup-action]')?.dataset.startupAction
-    if (action === 'sound') sound.toggle()
+    if (action === 'sound') toggleSound()
     if (action === 'play') void play()
     if (action === 'skip') requestSkip()
   })
@@ -308,9 +340,10 @@ function startAnimation() {
     state.handoff = 'fade'
   })
   media.addEventListener('change', () => { if (media.matches) reduce() })
-  if (document.hidden) void settle('canceled')
-  else if (state.motion === 'reduced' || media.matches) reduce()
-  else void play()
-  return { waitForSignature: () => signature.promise, wait: () => intro.promise, handoff, reduce, cancel: () => settle('canceled'),
-    play, skip: requestSkip, toggleSound: sound.toggle }
+  // The first document can start hidden while its native window prepares
+  // the first paint. Subsequent hides are handled by visibilitychange and Main.
+  if (state.motion !== 'manual' && (state.motion === 'reduced' || media.matches)) reduce()
+  else void play(state.clip)
+  return { waitForSignature: () => signature.promise, wait, handoff, reduce, cancel: () => settle('canceled'),
+    play: () => play(), skip: requestSkip, toggleSound, watched: () => watched }
 }
