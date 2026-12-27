@@ -1,65 +1,50 @@
-// From app/artwork, after the Blender master pass and build_startup_sound.mjs:
-// node encode_startup_webp.mjs [--previews]
+// From app/artwork, after render_wait_for_me.py and build_startup_sound.mjs:
+// node encode_startup_webp.mjs [--proof | --previews]
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import sharp from 'sharp'
 
 const art = import.meta.dirname
+const work = join(art, 'render', 'film')
 const runtime = join(art, '..', 'assets', 'startup')
+const proof = process.argv.includes('--proof')
 const width = 1280
 const height = 720
-const frames = 180
-const lockup = 170
 const clock = index => Math.round(index * 1000 / 30)
 const duration = index => clock(index + 1) - clock(index)
-const framePath = (folder, frame) => join(folder, 'frame_' + String(frame).padStart(4, '0') + '.png')
+const framePath = (folder, frame) => join(folder, String(frame).padStart(4, '0') + '.png')
 
-function ease(value) {
-  const t = Math.min(1, Math.max(0, value))
-  return t * t * (3 - 2 * t)
-}
-
-// Widen the desktop composition to leave room for live status text. Open
-// the aperture fully for the close pass, then match the original SVG at rest.
-async function compose(folder, frame, ocean) {
-  const zoom = ease((frame - 75) / 12) - ease((frame - 109) / 13) + ease((frame - 141) / 23)
-  const extent = 2 * Math.round(512 + 128 * zoom)
-  const shot = sharp(framePath(folder, frame)).resize(extent)
-  const focus = ease((frame - 84) / 10) - ease((frame - 101) / 10)
-  if (frame < 159) shot.blur(.9 * (1 + .8 * focus))
-  const { data, info } = await shot.ensureAlpha().raw().toBuffer({ resolveWithObject: true })
-  const left = (width - extent) / 2
-  const top = Math.floor((height - info.height) / 2)
-  const rgba = Buffer.from(ocean)
-  for (let y = 0; y < info.height; y++) {
-    let dst = 4 * ((y + top) * width + left)
-    for (let src = 4 * y * extent; src < 4 * (y + 1) * extent; src += 4, dst += 4) {
-      if (data[src + 3] < 14) continue
-      const alpha = data[src + 3] / 255
-      for (let c = 0; c < 3; c++) {
-        rgba[dst + c] = Math.round(ocean[dst + c] + alpha * (data[src + c] - ocean[dst + c]))
-      }
+// A fixed opaque centre lets WebP predict unchanged water between frames.
+// Feather into the same poster at the edges. Keep one camera projection for
+// both cuts, including the lossless, transparent SVG hold.
+function plate(poster) {
+  const pixels = Buffer.from(poster)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const margin = Math.min(x - 218, 1062 - x, y - 72, 616 - y)
+      pixels[(y * width + x) * 4 + 3] = Math.min(255, Math.max(0, margin * 5))
     }
   }
-  // A feathered overlap keeps low-bitrate glass edges from forming a box on
-  // the static water plate. During the breach the whale fills the entire lens.
-  if (frame < 82 || frame >= 146) {
-    const margin = frame < 82 ? 80 : 112
-    const bottom = frame < 82 ? 704 : 688
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const edge = Math.min(x - margin, width - margin - x, y - 32, bottom - y)
-        rgba[(y * width + x) * 4 + 3] = Math.min(255, Math.max(0, edge * 4))
-      }
-    }
+  return pixels
+}
+
+async function compose(folder, frame, ocean) {
+  const shot = await sharp(framePath(folder, frame)).resize(width).raw().toBuffer()
+  assert.equal(shot.length, width * height * 4)
+  const rgba = Buffer.from(ocean)
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (!shot[i + 3]) continue
+    if (shot[i + 3] > 24) assert.equal(rgba[i + 3], 255, 'Subject left safe area at ' + frame)
+    const alpha = shot[i + 3] / 255
+    for (let c = i; c < i + 3; c++) rgba[c] = Math.round(ocean[c] + alpha * (shot[c] - ocean[c]))
   }
   return rgba
 }
 
-async function encode(folder, ocean, quality) {
+async function encode(folder, ocean, quality, sequence) {
   const ffmpeg = spawn('ffmpeg', ['-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgba',
     '-s', '1280x720', '-framerate', '30', '-i', 'pipe:0', '-pix_fmt', 'bgra', '-c:v', 'libwebp_anim',
     '-compression_level', '6', '-quality', String(quality), '-loop', '1', '-f', 'webp', 'pipe:1'],
@@ -68,7 +53,7 @@ async function encode(folder, ocean, quality) {
   ffmpeg.stdout.on('data', chunk => chunks.push(chunk))
   const done = once(ffmpeg, 'close')
   try {
-    for (let frame = 1; frame < lockup; frame++) {
+    for (const frame of sequence) {
       const pixels = await compose(folder, frame, ocean)
       if (!ffmpeg.stdin.write(pixels)) await once(ffmpeg.stdin, 'drain')
     }
@@ -94,7 +79,7 @@ function stillFrame(webp, w, h, index) {
   return Buffer.concat([header, webp.subarray(12)])
 }
 
-async function finish(movie, mark) {
+async function finish(movie, mark, lockup, frames) {
   let index = 0
   for (let offset = 12; offset < movie.length;) {
     const size = movie.readUInt32LE(offset + 4)
@@ -115,11 +100,11 @@ async function finish(movie, mark) {
   return film
 }
 
-async function verify(film, mark) {
+async function verify(film, mark, lockup, frames) {
   const info = await sharp(film).metadata()
   assert.deepEqual([info.width, info.height, info.pages, info.loop, info.hasAlpha], [width, height, frames, 1, true])
   assert.deepEqual(info.delay, Array.from({ length: frames }, (_, i) => duration(i)))
-  assert.equal(info.delay.reduce((sum, ms) => sum + ms, 0), 6000)
+  assert.equal(info.delay.reduce((sum, ms) => sum + ms, 0), clock(frames))
   const bytes = width * height * 4
   for (let page = 0; page < frames; page += 30) {
     const decoded = await sharp(film, { page, pages: 30 }).ensureAlpha().raw().toBuffer()
@@ -138,43 +123,96 @@ async function verify(film, mark) {
   }
 }
 
-function preview(folder, name) {
-  const result = spawnSync('ffmpeg', ['-loglevel', 'error', '-y', '-loop', '1', '-framerate', '30',
-    '-i', join(folder, 'ocean.png'), '-framerate', '30', '-start_number', '1', '-i', join(folder, 'frame_%04d.png'),
-    '-i', join(art, 'glass-sea-gate.wav'), '-t', '6', '-filter_complex',
-    '[0:v][1:v]overlay=shortest=1:format=rgb,format=yuv420p[film]', '-map', '[film]', '-map', '2:a',
-    '-c:v', 'libx264', '-crf', '15', '-movflags', '+faststart', '-c:a', 'aac', '-b:a', '192k', join(art, name + '.mp4')],
-  { stdio: 'inherit' })
+// Rasterize the same vector once for all four holds. Sampling a moving
+// shutter at the boundary can otherwise change individual edge pixels.
+async function signature() {
+  const source = readFileSync(join(art, '..', '..', 'logo', 'whale.svg'), 'utf8')
+  const scale = width * .12 / 1600
+  const top = height * .35 - 945 * scale / 2
+  const plane = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><g transform="translate('
+    + width * .44 + ' ' + top + ') scale(' + scale + ')">' + source + '</g></svg>'
+  return sharp(Buffer.from(plane), { density: 216 }).resize(width).webp({ lossless: true }).toBuffer()
+}
+
+async function lookdev(folder, name) {
+  const output = join(art, 'lookdev')
+  mkdirSync(output, { recursive: true })
+  for (const frame of [24, 45, 76, 105, 132, 165]) {
+    await sharp(join(folder, 'ocean.png')).composite([{ input: framePath(folder, frame) }])
+      .removeAlpha().png().toFile(join(output, name + '-f' + frame + '.png'))
+  }
+}
+
+async function preview(folder, name, frames) {
+  const full = frames === 180
+  const seconds = frames / 30
+  const ink = name.endsWith('-light') ? '#142343' : '#f2f6ff'
+  const title = join(folder, 'title.png')
+  // Only the MP4 proof needs a raster title. Electron typesets the name and
+  // moves the live SVG to the measured sidebar of the user's workspace.
+  const branding = '<svg width="1920" height="1080" xmlns="http://www.w3.org/2000/svg">'
+    + '<text x="960" y="542" text-anchor="middle" font-family="Segoe UI, sans-serif" '
+    + 'font-weight="650" font-size="76" letter-spacing="-3.42" fill="' + ink + '">DS-SuperAgent</text></svg>'
+  await sharp(Buffer.from(branding)).png().toFile(title)
+  const filter = [
+    '[0:v][1:v]overlay=format=rgb[water]',
+    '[2:v]format=rgba,fade=t=in:st=' + (seconds - .5) + ':d=0.18:alpha=1[name]',
+    '[water][name]overlay=format=rgb,format=yuv420p[film]',
+  ].join(';')
+  const loop = ['-loop', '1', '-framerate', '30', '-i']
+  const output = join(art, name + '.mp4')
+  const temp = join(folder, 'proof.mp4')
+  const result = spawnSync('ffmpeg', ['-loglevel', 'error', '-y', ...loop, join(folder, 'ocean.png'),
+    '-framerate', '30', '-start_number', '1', '-i', join(folder, '%04d.png'), ...loop, title,
+    ...(full ? ['-i', join(work, 'wait-for-me.wav')] : []), '-t', String(seconds),
+    '-filter_complex', filter, '-map', '[film]', ...(full ? ['-map', '3:a', '-c:a', 'aac', '-b:a', '192k'] : ['-an']),
+    '-c:v', 'libx264', '-qp', '13', '-preset', 'medium', '-force_key_frames', 'expr:gte(n,' + (frames - 9) + ')',
+    '-movflags', '+faststart', temp], { stdio: 'inherit' })
   assert.equal(result.status, 0, 'Preview encoding failed')
+  renameSync(temp, output)
 }
 
 mkdirSync(runtime, { recursive: true })
+const mark = await signature()
 const files = new Map()
-let total = statSync(join(runtime, 'glass-sea-gate.ogg')).size
-for (const [theme, suffix, quality] of [['midnight-abyss', '', 21], ['morning-lagoon', '-light', 23]]) {
-  const folder = join(art, 'render', theme)
-  const name = 'glass-sea-gate' + suffix
-  // Blender records different frame numbers in the PNG metadata even on a hold.
-  const encodeMark = frame => sharp(framePath(folder, frame)).resize(width).webp({ lossless: true }).toBuffer()
-  const last = await encodeMark(frames)
-  for (let i = lockup; i < frames; i++) assert.ok((await encodeMark(i)).equals(last), 'Check the lockup at F' + i)
-  // The real vector mark is composed over the poster in Electron. Keeping
-  // it separate prevents a second, stationary whale during the sidebar flight.
-  const poster = await sharp(join(folder, 'ocean.png')).resize(width).webp({ quality: 83 }).toBuffer()
-  const ocean = await sharp(poster).ensureAlpha().raw().toBuffer()
-  const film = await finish(await encode(folder, ocean, quality), last)
-  await verify(film, last)
-  console.log(theme, film.length, 'bytes, 180 RGBA frames, 6000 ms, one play, poster', poster.length)
-  assert.ok(film.length <= 1_400_000, 'Animation exceeds 1.4 MB')
-  files.set(name + '.webp', film)
-  files.set('glass-sea-gate-poster' + suffix + '.webp', poster)
-  total += film.length + poster.length
-  if (process.argv.includes('--previews')) preview(folder, name)
+let total = statSync(join(runtime, 'wait-for-me.ogg')).size
+for (const suffix of ['', '-light']) {
+  const source = join(work, 'intro' + suffix, 'ocean.png')
+  const poster = await sharp(source).resize(width).webp({ quality: 89 }).toBuffer()
+  const ocean = plate(await sharp(poster).ensureAlpha().raw().toBuffer())
+  files.set('wait-for-me-poster' + suffix + '.webp', poster)
+  total += poster.length
+  for (const cut of ['intro', 'daily']) {
+    const daily = cut === 'daily'
+    const frames = daily ? 60 : 180
+    const lockup = frames - 15
+    const folder = join(work, cut + suffix)
+    const name = 'wait-for-me-' + cut + suffix
+    const quality = 86
+    if (!daily) await lookdev(folder, name)
+    if (proof) {
+      const sequence = daily ? [10, 15, 22, 26, 39, 40, 41] : [24, 45, 76, 93, 94, 95, 105, 132, 139, 140, 141, 161]
+      const sample = await encode(folder, ocean, quality, sequence)
+      const estimate = Math.round(sample.length * (lockup - 1) / sequence.length)
+      console.log(name, 'sample', sample.length, 'projection', estimate)
+      continue
+    }
+    const sequence = Array.from({ length: lockup - 1 }, (_, i) => i + 1)
+    const film = await finish(await encode(folder, ocean, quality, sequence), mark, lockup, frames)
+    await verify(film, mark, lockup, frames)
+    console.log(name, film.length, 'bytes,', frames, 'RGBA frames,', clock(frames), 'ms, one play')
+    assert.ok(film.length <= 1_400_000, 'Animation exceeds 1.4 MB')
+    files.set(name + '.webp', film)
+    total += film.length
+    if (process.argv.includes('--previews')) await preview(folder, name, frames)
+  }
 }
-console.log('Runtime bytes including sound', total)
-assert.ok(total <= 2_600_000, 'Exceeded total startup budget')
-for (const [name, data] of files) {
-  const dest = join(runtime, name)
-  writeFileSync(dest + '.part', data)
-  renameSync(dest + '.part', dest)
+if (!proof) {
+  console.log('Runtime bytes including sound', total)
+  assert.ok(total <= 2_600_000, 'Exceeded total startup budget')
+  for (const [name, data] of files) {
+    const dest = join(runtime, name)
+    writeFileSync(dest + '.part', data)
+    renameSync(dest + '.part', dest)
+  }
 }
