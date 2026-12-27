@@ -1,10 +1,13 @@
 """Reopen and render the four RGBA passes, or the two silent studies.
-        if not STUDY and bpy.context.preferences.addons['cycles'].preferences.compute_device_type == 'OPTIX':
-            scene.cycles.denoiser = 'OPTIX'
-            scene.cycles.denoising_use_gpu = True
+
+From app/artwork, after building the scenes with build_wait_for_me.py:
 blender -b wait-for-me.blend --python-exit-code 1 -P render_wait_for_me.py
-Pass -- --proof for representative poses or -- --resume to finish those passes.
-Use render/wait-clay.blend for the silent studies built with -- --clay.
+node build_startup_sound.mjs
+node encode_startup_webp.mjs --previews
+
+For a size estimate, append -- --proof to the Blender command and replace
+--previews with --proof. Use -- --resume to render the missing frames.
+For the silent studies, run only the Blender command on render/wait-clay.blend.
 """
 
 import json
