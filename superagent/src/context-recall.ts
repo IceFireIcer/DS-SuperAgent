@@ -20,6 +20,7 @@ export interface RecallCandidate {
   kind?: 'source-event'
   scope?: string
   revision?: number
+  fact?: { id: string; revision: number }
 }
 export type RecallScore = (text: string) => number
 type Search = (score: RecallScore) => Promise<RecallCandidate[]>
@@ -93,11 +94,14 @@ export async function prepareContextRecall(input: ContextRecallInput): Promise<s
     signal?.throwIfAborted()
   }
   hits.sort((a, b) => b.score - a.score)
+  const includedFacts = new Set<string>()
   const lines: string[] = []
   let reduced = 0
   let remaining = budget - Buffer.byteLength(header) - 2
-  for (const { score: relevance, snippet, ...ref } of hits) {
+  for (const { score: relevance, snippet, fact, ...ref } of hits) {
     if (lines.length >= 8) break
+    const key = fact && JSON.stringify([fact.id, fact.revision])
+    if (key && includedFacts.has(key)) continue
     let line = JSON.stringify(ref)
     if ((!plan?.reduce || input.onReduced) && relevance >= 2 && !credentialLike(snippet)) {
       const inline = JSON.stringify({ ...ref, summary: contextSummary(snippet, 192) })
@@ -108,6 +112,7 @@ export async function prepareContextRecall(input: ContextRecallInput): Promise<s
     }
     const bytes = Buffer.byteLength(line) + 1
     if (bytes > remaining) continue
+    if (key) includedFacts.add(key)
     lines.push(line)
     remaining -= bytes
   }

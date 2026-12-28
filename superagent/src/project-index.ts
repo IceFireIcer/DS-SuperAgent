@@ -13,7 +13,7 @@ import type { MainWorkBrief, MainWorkOutcome, WorkRouterSessionState } from './w
 
 const mutation = ['instanceId', 'commandId', 'id', 'expectedRevision']
 const address = ['instanceId', 'conversationId', 'workspaceId', 'projectId', 'after']
-const filters = ['scope', 'kind', 'workItemId', 'query', 'limit']
+const filters = ['scope', 'kind', 'source', 'workItemId', 'query', 'limit']
 export const projectIndexFields = {
   'project-index-save': [...mutation, 'conversationId', 'scope', 'kind', 'text', 'workItemId', 'expiresAt'],
   'project-index-share': [...mutation, 'projectIds'],
@@ -360,7 +360,10 @@ function metadata(fact: Fact, access: Access, shared: boolean) {
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase()
 async function queryIn(tx: AsyncTx, access: Access, input: Payload, now: number, recall?: RecallScore) {
-  const { after, query = '', limit = 5, workItemId, scope } = input
+  const { after, query = '', limit = 5, workItemId, scope, source } = input
+  if (source !== undefined && source !== 'main' && source !== 'work') {
+    throw new CoreError('INVALID_INPUT', 'Choose main or work as the source.')
+  }
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20
     || typeof query !== 'string' || Buffer.byteLength(query) > 256
     || scope !== undefined && scope !== 'global' && scope !== 'workspace' && scope !== 'project') {
@@ -384,6 +387,7 @@ async function queryIn(tx: AsyncTx, access: Access, input: Payload, now: number,
         if (++scanned > 1000) throw new CoreError('MEMORY_BUDGET', 'Search exceeded the project index budget.')
         const fact = await tx.get<Fact>('project-index', row.value.id)
         if (!fact || row.id !== prefix + fact.id || fact.revision !== row.value.revision || kind && kind !== fact.kind
+          || source && fact.source.kind !== source
           || workItemId && (fact.source.kind !== 'work' || fact.source.workItemId !== workItemId)) continue
         const visible = visibility(fact, access)
         if (!visible) continue
@@ -404,6 +408,7 @@ async function queryIn(tx: AsyncTx, access: Access, input: Payload, now: number,
   }
   results.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
   const version = digest([access.version, phrase, scope ?? null, kind ?? null, workItemId ?? null,
+    ...(source ? [source] : []),
     results.map(item => [item.id, item.revision])])
   const offset = contextOffset(after, version, results.length)
   const end = offset + limit
@@ -501,8 +506,8 @@ export class ProjectIndex {
 
   tools(reader: ProjectReader): NativeTool[] {
     return [
-      { name: 'query_project_index', description: 'Find published facts in your current scope. Filter scope by global, workspace or project and kind by fact, decision, occupancy or outcome. Use the returned cursor as after.',
-        parameters: { query: { type: 'string' }, scope: { type: 'string' }, kind: { type: 'string' },
+      { name: 'query_project_index', description: 'Find published facts in your current scope. Filter scope by global, workspace or project and kind by fact, decision, occupancy or outcome. Omit query to browse by source (main or work) or scope. Use the returned cursor as after.',
+        parameters: { query: { type: 'string' }, scope: { type: 'string' }, kind: { type: 'string' }, source: { type: 'string' },
           workItemId: { type: 'string' }, limit: { type: 'number' }, after: { type: 'string' } },
         execute: async (args, signal) => { signal.throwIfAborted(); return JSON.stringify(await this.query(reader, args)) } },
       bindRecall({ name: 'read_project_index', description: 'Read a published fact and its authorized work evidence. Use the page cursor as after. Work references confer no execution rights.',
@@ -511,6 +516,7 @@ export class ProjectIndex {
       reader, score => this.storage.transaction(this.instanceId, async tx => {
         const page = await queryIn(tx, await roleAccess(tx, reader), { limit: 8 }, this.now(), score)
         return page.items.map(item => ({ id: item.id, scope: item.scope.kind, revision: item.revision,
+          fact: { id: item.id, revision: item.revision },
           snippet: item.summary, score: item.score }))
       })),
     ]

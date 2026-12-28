@@ -370,7 +370,7 @@ export class ProductMemory {
   }
 
   private async searchIn(tx: AsyncTx, reader: MemoryReader, workItemId: string | undefined, wanted: string[] | RecallScore, limit: number) {
-    const matches: Array<{ id: string; scope: MemoryScope; snippet: string; score: number }> = []
+    const matches: Array<{ id: string; scope: MemoryScope; snippet: string; score: number; fact?: Pick<MemoryFactReference, 'id' | 'revision'> }> = []
     let after: string | undefined
     for (let scanned = 0; scanned < MAX_SCAN; scanned += 100) {
       const page = await tx.scan<MemoryEntry>('product-memory', { limit: 100, ...(after ? { after } : {}) })
@@ -379,7 +379,8 @@ export class ProductMemory {
         const text = value.text!.toLocaleLowerCase()
         const score = typeof wanted === 'function' ? wanted(text) : wanted.filter(token => text.includes(token)).length
         if (score && await this.validity(tx, value, reader) === 'current') {
-          matches.push({ id: value.id, scope: this.readerScope(value.scope, reader, workItemId), snippet: value.text!.slice(0, 200), score })
+          matches.push({ id: value.id, scope: this.readerScope(value.scope, reader, workItemId), snippet: value.text!.slice(0, 200), score,
+            ...(value.fact ? { fact: { id: value.fact.id, revision: value.fact.revision } } : {}) })
         }
       }
       if (!page.cursor) break
@@ -401,8 +402,9 @@ export class ProductMemory {
   async recall(reader: MemoryReader, score: RecallScore) {
     return this.storage.transaction(this.instanceId, async tx => {
       const { workItemId } = await this.authorize(tx, reader)
-      const matches = await this.searchIn(tx, reader, workItemId, score, 8)
-      return matches.map(({ id, scope, snippet, score }) => ({ id, scope: scope.kind, snippet, score }))
+      // Several approved memories may cite the same fact. Apply the role limit after merging with the index.
+      const matches = await this.searchIn(tx, reader, workItemId, score, MAX_SCAN)
+      return matches.map(({ scope, ...match }) => ({ ...match, scope: scope.kind }))
     })
   }
 
