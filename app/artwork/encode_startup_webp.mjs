@@ -146,6 +146,7 @@ async function lookdev(folder, name) {
 async function preview(folder, name, frames) {
   const full = frames === 180
   const seconds = frames / 30
+  const titleFade = full ? 'st=5.5:d=0.18' : 'st=1.56:d=0.12'
   const ink = name.endsWith('-light') ? '#142343' : '#f2f6ff'
   const title = join(folder, 'title.png')
   // Only the MP4 proof needs a raster title. Electron typesets the name and
@@ -156,7 +157,7 @@ async function preview(folder, name, frames) {
   await sharp(Buffer.from(branding)).png().toFile(title)
   const filter = [
     '[0:v][1:v]overlay=format=rgb[water]',
-    '[2:v]format=rgba,fade=t=in:st=' + (seconds - .5) + ':d=0.18:alpha=1[name]',
+    '[2:v]format=rgba,fade=t=in:' + titleFade + ':alpha=1[name]',
     '[water][name]overlay=format=rgb,format=yuv420p[film]',
   ].join(';')
   const loop = ['-loop', '1', '-framerate', '30', '-i']
@@ -185,13 +186,14 @@ for (const suffix of ['', '-light']) {
   for (const cut of ['intro', 'daily']) {
     const daily = cut === 'daily'
     const frames = daily ? 60 : 180
-    const lockup = frames - 15
+    // The daily swim continues under the title until the 320 ms sidebar flight.
+    const lockup = daily ? 50 : 165
     const folder = join(work, cut + suffix)
     const name = 'wait-for-me-' + cut + suffix
     const quality = 86
     if (!daily) await lookdev(folder, name)
     if (proof) {
-      const sequence = daily ? [10, 15, 22, 26, 39, 40, 41] : [24, 45, 76, 93, 94, 95, 105, 132, 139, 140, 141, 161]
+      const sequence = daily ? [11, 15, 22, 25, 39, 40, 41, 46, 48, 49] : [24, 45, 76, 93, 94, 95, 105, 132, 139, 140, 141, 161]
       const sample = await encode(folder, ocean, quality, sequence)
       const estimate = Math.round(sample.length * (lockup - 1) / sequence.length)
       console.log(name, 'sample', sample.length, 'projection', estimate)

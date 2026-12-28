@@ -257,7 +257,9 @@ test('loading, failure and retry stay in one trusted WebContentsView', async t =
   assert.deepEqual(win.contentView.children, [])
 })
 
-function playStartup({ clip = 'intro', replay = false, quiet = false, reduced = false, muted = false, fail = '', pending, failure = false } = {}) {
+function playStartup({
+  clip = 'intro', replay = false, quiet = false, reduced = false, muted = false, fail = '', pending, failure = false, paint,
+} = {}) {
   const events = new Map()
   const listen = (name, callback) => events.set(name, callback)
   const style = { setProperty(name, value) { this[name] = value } }
@@ -321,8 +323,11 @@ function playStartup({ clip = 'intro', replay = false, quiet = false, reduced = 
   }
   runInNewContext(readFileSync(new URL('../src/startup-preload.cjs', import.meta.url), 'utf8'), {
     require: () => ({ contextBridge, ipcRenderer }), window, document, setTimeout, clearTimeout, Blob, URL: blobUrls,
-    requestAnimationFrame: callback => callback(),
-    performance: { now: () => Date.now(), mark: () => ({ startTime: Date.now() }), getEntriesByName: () => [{}] },
+    requestAnimationFrame: callback => paint ? paint.frames.push(callback) : callback(),
+    performance: {
+      now: () => Date.now(), mark: () => ({ startTime: Date.now() }),
+      getEntriesByName: () => paint && !paint.ready ? [] : [{}],
+    },
     getComputedStyle: () => ({ transform: 'matrix(0.6, 0, 0, 0.6, -60, -75)', opacity: '0.7' }),
     process: { isMainFrame: true }, location: { protocol: 'data:' }, innerWidth: 2000, innerHeight: 1000,
     matchMedia: () => ({ matches: reduced, addEventListener: listen }),
@@ -383,8 +388,19 @@ test('first frame starts one 5680 ms story and a 320 ms flight to the actual zoo
 
 test('daily plays the compressed swim silently, signs at 1500 ms and docks once at 2000 ms', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const view = playStartup({ clip: 'daily' })
+  const paint = { ready: false, frames: [] }
+  function tickFrame() {
+    for (const callback of paint.frames.splice(0)) callback()
+  }
+  const view = playStartup({ clip: 'daily', paint })
   await decoded()
+  tickFrame()
+  t.mock.timers.tick(265)
+  assert.equal(view.state.ocean, 'ready')
+  assert.equal(view.state.phase, 'loading-media', 'cold window paints do not consume the swim')
+  paint.ready = true
+  tickFrame()
+  assert.equal(view.state.film, 'playing')
   assert.deepEqual(view.requested, ['poster', 'daily'])
   assert.equal(view.manual.hidden, false)
   assert.equal(view.button.hidden, true)
@@ -394,8 +410,11 @@ test('daily plays the compressed swim silently, signs at 1500 ms and docks once 
   t.mock.timers.tick(1)
   await view.animation.waitForSignature()
   assert.equal(view.state.phase, 'signature')
-  t.mock.timers.tick(180)
+  t.mock.timers.tick(179)
+  assert.equal(view.state.film, 'playing', 'the whale keeps swimming during the title fade')
+  t.mock.timers.tick(1)
   assert.equal(await view.animation.wait(), true)
+  assert.equal(view.state.film, 'static')
   const dock = view.animation.handoff(null)
   assert.equal(view.animation.handoff(null), dock)
   t.mock.timers.tick(320)

@@ -629,21 +629,16 @@ def pearl():
     return orb
 
 
-def performance():
-    for frame in range(1, end - 14):
-        yield frame, motion.sample(motion.DAILY_CUT, frame) if daily else frame
-
-
 def timing_keys(keys):
     if daily:
-        return [(frame, motion.sample(keys, f)) for frame, f in performance()]
+        return [(frame, motion.sample(keys, f)) for frame, f in route.poses]
     return keys
 
 
 def animate(route, guide, orb):
     bones = rig.pose.bones
-    for frame, f in performance():
-        distance = motion.sample(route.timing, f)
+    for frame, f in route.poses:
+        distance = motion.sample(route.timing, frame)
         center = route.at(distance)
         fold, flap, fins, blink = motion.pose(f)
         orientation = motion.heading(f - 3)
@@ -683,19 +678,19 @@ def animate(route, guide, orb):
             rest = fluke.bone.matrix_local.to_quaternion()
             delta = rest.inverted() @ turn.to_quaternion() @ rest
             key(fluke, 'rotation_quaternion', frame, delta)
-        key(orb, 'location', frame, motion.pearl(f, center))
+        key(orb, 'location', frame, motion.pearl(f, center, daily))
         scale = 1 + 0.048 * sin(0.54 * f)
         scale *= 1 - motion.ease(160, 165, f)
         key(orb, 'scale', frame, (max(scale, 0.001),) * 3)
-    key(orb, 'hide_render', end - 16, False)
-    key(orb, 'hide_render', end - 15, True)
+    key(orb, 'hide_render', settle - 1, False)
+    key(orb, 'hide_render', settle, True)
     for obj in whale:
-        key(obj, 'color', end - (17 if daily else 18), (1, 1, 1, 1))
-        key(obj, 'color', end - 15, (1, 1, 1, 0))
-        key(obj, 'hide_render', end - 16, False)
-        key(obj, 'hide_render', end - 15, True)
-        key(obj, 'hide_viewport', end - 17, False)
-        key(obj, 'hide_viewport', end - 16, True)
+        key(obj, 'color', settle - (2 if daily else 3), (1, 1, 1, 1))
+        key(obj, 'color', settle, (1, 1, 1, 0))
+        key(obj, 'hide_render', settle - 1, False)
+        key(obj, 'hide_render', settle, True)
+        key(obj, 'hide_viewport', settle - 2, False)
+        key(obj, 'hide_viewport', settle - 1, True)
 
 
 def path_curve(route):
@@ -772,7 +767,7 @@ def wake(name, points, radius, color, fade, timing, offset=0):
 def currents(route):
     length = route.stops[8]
     points = [route.at(length * i / 640) for i in range(641)]
-    timing = [(f, max(0.0001, min(1, (d - 0.47) / length))) for f, d in timing_keys(route.timing)]
+    timing = [(f, max(0.0001, min(1, (d - 0.47) / length))) for f, d in route.timing]
     fade = [(1, 0.08), (29, 0.22), (87, 0.18), (110, 0.25), (140, 0.37), (147, 0.32), (165, 0)]
     fade = timing_keys(fade)
     wake('Return stroke', points, 0.071, (0.43, 0.71, 0.82), fade, timing)
@@ -800,7 +795,7 @@ def build():
     scene.render.fps = 30
     if daily:
         scene.render.use_motion_blur = True
-        scene.render.motion_blur_shutter = 0.14
+        scene.render.motion_blur_shutter = 0.28
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'RGB'
     scene.render.image_settings.compression = 12
@@ -809,13 +804,12 @@ def build():
     markers = (
         [
             (1, 'Together'),
-            (10, 'Look back'),
+            (11, 'Look back'),
             (15, 'Turn'),
-            (22, 'Wait'),
-            (26, 'Catch up'),
-            (39, 'Infinity'),
-            (41, 'Fold'),
-            (45, 'Settle'),
+            (25, 'Catch up'),
+            (40, 'Infinity'),
+            (44, 'Fold'),
+            (settle, 'Settle'),
         ]
         if daily
         else [
@@ -827,7 +821,7 @@ def build():
             (108, 'Catch up'),
             (138, 'Infinity'),
             (145, 'Fold'),
-            (165, 'Settle'),
+            (settle, 'Settle'),
         ]
     )
     for f, name in markers:
@@ -845,9 +839,8 @@ def build():
         plate.visible_glossy = False
         light_rig()
     signature = image_plane('Signature • whale.svg', mark, (1.92, 1.134), (0, -1.7, 1.35), True)
-    key(signature, 'hide_viewport', end - 17, True)
-    key(signature, 'hide_viewport', end - 16, False)
-    route = motion.Route()
+    key(signature, 'hide_viewport', settle - 2, True)
+    key(signature, 'hide_viewport', settle - 1, False)
     whale = []
     root = add('Travel')
     travel = root.constraints.new('FOLLOW_PATH')
@@ -855,7 +848,7 @@ def build():
     travel.target = path_curve(route)
     travel.use_fixed_location = True
     travel.use_curve_follow = False
-    track(travel, 'offset_factor', [(f, d / route.stops[-1]) for f, d in timing_keys(route.timing)])
+    track(travel, 'offset_factor', [(f, d / route.stops[-1]) for f, d in route.timing])
     root.empty_display_size = 0.12
     rig, guide = controls()
     body()
@@ -888,6 +881,8 @@ for day in [False] if blocking else [False, True]:
         fin = satin('Indigo • fins', (0.01, 0.099, 0.54) if day else (0.015, 0.167, 0.71))
     for daily in (False, True):
         shot, end = ('Daily', 60) if daily else ('Intro', 180)
+        route = motion.Route(daily)
+        settle = route.poses[-1][0]
         name = shot + ('-light' if day else '')
         prefix = name + ' '
         scene = intro if not daily and not day else bpy.data.scenes.new(name)

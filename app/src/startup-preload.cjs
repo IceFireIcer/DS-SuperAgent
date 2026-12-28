@@ -230,8 +230,14 @@ function startAnimation() {
     const [background, ready] = await Promise.all([ocean, load(film, clip, id)])
     if (generation !== id) return
     if (!background || !ready) return settle('fallback')
-    requestAnimationFrame(() => {
+    requestAnimationFrame(function begin() {
       if (generation !== id) return
+      // Chromium can advance several WebP frames while presenting a cold
+      // window. Let the poster reach the screen before starting the short swim.
+      if (daily && !performance.getEntriesByName('first-contentful-paint').length) {
+        requestAnimationFrame(begin)
+        return
+      }
       clearTimeout(deadline)
       state.phase = 'story'
       state.film = 'playing'
@@ -243,7 +249,9 @@ function startAnimation() {
         later(3000, () => { skip.hidden = false })
       }
       later(duration - 500, () => {
-        state.film = 'static'
+        // The daily film folds into the mark during the title fade.
+        // Keep it visible until settle() hands the last frame to the SVG.
+        if (!daily) state.film = 'static'
         state.phase = 'signature'
         performance.mark('startup-signature')
         signature.resolve()

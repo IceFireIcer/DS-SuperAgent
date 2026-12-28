@@ -20,31 +20,10 @@ LOOPS = [
     ((0.94, 0.23, -1.03), (0.35, 0.26, -0.32), (0.14, 0.15, 0.20)),
     ((-0.03, 0.05, 0.62), (0, 0, 1.13), (0, 0, 1.35)),
 ]
-# Compress the long glides first. Give the glance and the last gap to the
-# pearl their own beats, and reserve the same half-second for the signature.
-DAILY_CUT = [
-    (1, 1),
-    (8, 32),
-    (10, 45),
-    (12, 53),
-    (15, 66),
-    (18, 77),
-    (21, 89),
-    (22, 94),
-    (24, 101),
-    (26, 107),
-    (29, 114),
-    (32.5, 123),
-    (35.5, 131),
-    (38.5, 139),
-    (41, 148),
-    (43, 158),
-    (45, 165),
-]
 
 
 class Route:
-    def __init__(self):
+    def __init__(self, daily=False):
         self.start = START
         self.segments = LOOPS
         self.points = [Vector(self.start)]
@@ -82,6 +61,20 @@ class Route:
             (150, s[9]),
             (161, s[10]),
         ]
+        self.poses = [(frame, frame) for frame in range(1, 166)]
+        if daily:
+            self.daily_swim()
+
+    def daily_swim(self):
+        # Advance by equal arc lengths. Sample the original poses at the
+        # curve joins so the fins, pearl and wake stay with each turn.
+        start = self.timing[0][1]
+        finish = self.stops[-1]
+        poses = [(start, 1)] + [(d, f) for f, d in self.timing if d in self.stops]
+        self.timing = [(i + 1, start + (finish - start) * i / 47) for i in range(48)]
+        self.poses = [(frame, sample(poses, distance)) for frame, distance in self.timing]
+        # Finish the silhouette as the name fades in, just before docking.
+        self.poses.extend([(49, 163), (50, 165)])
 
     def at(self, distance):
         i = min(len(self.length) - 1, max(1, bisect_right(self.length, distance)))
@@ -285,8 +278,19 @@ FOLLOW = [
 ]
 
 
-def pearl(f, center):
-    x, z = [sample([(pt[0], pt[i]) for pt in FOLLOW], f) for i in (1, 2)]
+# With no brake at the crossing, the pearl has to rise before the nose arrives.
+DAILY_FOLLOW = [
+    *FOLLOW[:7],
+    (81, 0.29, -1.06),
+    (94, 0.22, -0.35),
+    (105, 0.04, 0.47),
+    (112, 0.06, 0.80),
+]
+
+
+def pearl(f, center, daily=False):
+    follow = DAILY_FOLLOW if daily else FOLLOW
+    x, z = [sample([(pt[0], pt[i]) for pt in follow], f) for i in (1, 2)]
     effort = ease(1, 14, f) * (1 - ease(93, 107, f))
     point = Vector((x + 0.014 * effort * cos(f * 0.63), -1.32, z + 0.022 * effort * sin(f * 0.72)))
     side = sample(
@@ -318,4 +322,4 @@ def pearl(f, center):
         f,
     )
     together = center + Vector((side, -1.3, height))
-    return point.lerp(together, ease(105, 110, f))
+    return point.lerp(together, ease(108, 112, f) if daily else ease(105, 110, f))

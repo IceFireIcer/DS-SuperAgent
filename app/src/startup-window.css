@@ -78,6 +78,8 @@ body {
   visibility: hidden;
 }
 .cinema-poster { min-width: 100%; min-height: 100%; }
+/* Rasterize the water light with the poster, before the short film's first frame. */
+body[data-clip=daily][data-phase=loading-media] .cinema::after,
 body[data-film=playing] .cinema::after {
   content: "";
   position: absolute;
@@ -132,6 +134,8 @@ body[data-status=loading] {
   &[data-film=playing] .whale, &[data-phase=loading-media] .whale { visibility: hidden; }
   &:is([data-phase=story], [data-phase=loading-media]) .brand-name { opacity: 0; }
   &[data-phase=signature] .brand-name { animation: appear 180ms ease-out both; }
+  /* Let the rising tail clear the title before the sidebar handoff. */
+  &[data-clip=daily][data-phase=signature] .brand-name { animation: appear 120ms ease-out 60ms both; }
   &[data-motion=reduced] .stage { animation: appear 200ms ease-out both; }
   &[data-phase=handoff] :is(.brand-name, .startup-feedback) { animation: disappear 170ms ease-out both; }
   &[data-phase=handoff] .stage::before, &[data-phase=handoff] .cinema { animation: disappear var(--duration) ease-in-out both; }

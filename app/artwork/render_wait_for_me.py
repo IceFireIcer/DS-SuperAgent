@@ -62,6 +62,8 @@ def projected_bounds(objects, graph):
 def render(scene, folder, frames):
     bpy.context.window.scene = scene
     prefix = scene.name + ' '
+    settle = scene.timeline_markers['Settle'].frame
+    built = Path(bpy.data.filepath).stat().st_mtime_ns
     camera = scene.camera
     assert camera.data.type == 'ORTHO' and camera.data.ortho_scale == 16
     assert not camera.animation_data and not camera.data.animation_data
@@ -94,7 +96,7 @@ def render(scene, folder, frames):
     proof = (
         {24, 45, 76, 93, 94, 95, 105, 132, 139, 140, 141, 161, 165}
         if frames == 180
-        else {10, 15, 22, 26, 39, 40, 41, 45}
+        else {11, 15, 22, 25, 39, 40, 41, 46, 48, 49, settle}
     )
     samples = []
     for frame in range(1, frames + 1):
@@ -111,20 +113,26 @@ def render(scene, folder, frames):
                 pearl=list(orb.location),
             )
         )
-        if frame > frames - 15:
+        if frame > settle:
             continue
         path = folder / f'{frame:04}.png'
-        if (PROOF and frame not in proof) or (RESUME and path.exists()):
+        # A proof can share its directory with frames from an older cut.
+        if (PROOF and frame not in proof) or (RESUME and path.exists() and path.stat().st_mtime_ns >= built):
             continue
         scene.render.filepath = str(path.with_suffix('.part.png'))
         bpy.ops.render.render(write_still=True)
         Path(scene.render.filepath).replace(path)
+    if frames == 60:
+        # Compare the projected swim up to the two-frame dissolve into the SVG.
+        centers = np.array([s['center'] for s in samples[: settle - 2]])[:, [0, 2]]
+        steps = np.linalg.norm(np.diff(centers, axis=0), axis=1)
+        assert steps.min() > 0.95 * steps.max() > 0, 'Uneven daily swim'
     (folder / 'motion.json').write_text(json.dumps(samples), encoding='utf8')
     widths = [(s['bounds'][1] - s['bounds'][0]) / 0.16 for s in samples]
     print(scene.name, 'maximum projected width (%)', round(max(widths), 3), flush=True)
 
 
-def encode(folder, name, frames):
+def encode(folder, name, frames, settle):
     target = ART / f'wait-for-me-{name}-clay.mp4'
     temp = target.with_suffix('.part.mp4')
     # Use identical intra frames at a fixed quantizer for the held pose.
@@ -144,7 +152,7 @@ def encode(folder, name, frames):
             str(folder / '%04d.png'),
             '-an',
             '-vf',
-            f'trim=end_frame={frames - 15},tpad=stop_mode=clone:stop=15,format=yuv420p',
+            f'trim=end_frame={settle},tpad=stop_mode=clone:stop={frames - settle},format=yuv420p',
             '-frames:v',
             str(frames),
             '-c:v',
@@ -154,7 +162,7 @@ def encode(folder, name, frames):
             '-qp',
             '13',
             '-force_key_frames',
-            f'expr:gte(n,{frames - 16})',
+            f'expr:gte(n,{settle - 1})',
             '-movflags',
             '+faststart',
             str(temp),
@@ -179,4 +187,4 @@ if __name__ == '__main__':
         folder.mkdir(parents=True, exist_ok=True)
         render(scene, folder, frames)
         if STUDY and not PROOF:
-            encode(folder, name.lower(), frames)
+            encode(folder, name.lower(), frames, scene.timeline_markers['Settle'].frame)
