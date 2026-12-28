@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { connect, createServer } from 'node:net'
+import { connect } from 'node:net'
 import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -24,6 +24,7 @@ import { t55Question, t55Request, t55SlowReply } from '../../superagent/dsh/dev/
 import { integrationBudget } from '../../superagent/test/integration-budget.mjs'
 import { checkPackedP0, checkPackedModelSetup } from './check-packed-p0.mjs'
 import { captureApplicationScreenshots, captureInitialMainScreenshot, checkPackedVisuals } from './check-packed-visuals.mjs'
+import { launchPacked } from './packed-debug.mjs'
 import { openSettingsPart } from './packed-settings.mjs'
 import { fileUpdateFeed } from './update-fixture-feed.mjs'
 
@@ -259,18 +260,6 @@ function startMock() {
     })
     mock.once('exit', (code) => { reject(new Error(`check-packed: the mock model stopped (exit ${String(code)})`)) })
   })
-}
-
-// Let the OS avoid occupied and reserved ports instead of guessing a fixed range.
-async function freePort() {
-  const server = createServer()
-  await new Promise((done, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', done)
-  })
-  const { port } = server.address()
-  await new Promise((done, reject) => { server.close(error => error ? reject(error) : done()) })
-  return port
 }
 
 async function appPage(port, deadline, main = false, child) {
@@ -1272,12 +1261,12 @@ async function checkColdUpgrade(before, env) {
     assert.equal(setup.status, 0, 'the native installer must finish replacing the program')
     console.log('check-packed: native installer completed')
   } else packedApp = outsideCheckout(resolve(nextExecutable))
-  const port = await freePort()
   const reopenedEnv = { ...env }
   delete reopenedEnv.DS_SUPERAGENT_UPDATE_URL
-  const app = spawn(packedApp, [`--remote-debugging-port=${port}`], { env: reopenedEnv, stdio: 'inherit' })
+  const { app, ports } = launchPacked(packedApp, reopenedEnv)
   children.push(app)
   const exited = new Promise(done => app.once('exit', done))
+  const { port } = await ports
   const cdp = devtools((await appPage(port, Date.now() + integrationBudget(120_000), false, app)).webSocketDebuggerUrl, [])
   await cdp.opened
   try {
@@ -1360,8 +1349,6 @@ try {
     '    worker: { provider: deepseek-official, model: deepseek-flash }',
     '',
   ].join('\n'))
-  const port = await freePort()
-  const mainPort = await freePort()
   // A terminal inside an Electron-based editor may set ELECTRON_RUN_AS_NODE, which turns the app into plain Node.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(?:ELECTRON_RUN_AS_NODE$|DS_SUPERAGENT_|DS_BOT_|DSH_|DEEPSEEK_|NODE_OPTIONS$|NODE_PATH$)/iu.test(key)))
@@ -1386,9 +1373,10 @@ try {
     writeFileSync(oldSettings, sentinel)
     Object.assign(env, { DS_BOT_HOME: former, DS_BOT_SHELL_DATA: oldShell, DS_BOT_WORKSPACE: join(former, 'workspace') })
   }
-  const app = spawn(packedApp, [`--remote-debugging-port=${String(port)}`, `--inspect=127.0.0.1:${String(mainPort)}`], { stdio: 'inherit', env })
+  const { app, ports } = launchPacked(packedApp, env, { inspectMain: true })
   children.push(app)
   const exited = new Promise((done) => { app.once('exit', (code, signal) => { done({ code, signal }) }) })
+  const { port, mainPort } = await ports
   const cdp = devtools((await appPage(port, Date.now() + integrationBudget(120_000), false, app)).webSocketDebuggerUrl, problems)
   await cdp.opened
   const main = devtools((await appPage(mainPort, Date.now() + integrationBudget(30_000), true, app)).webSocketDebuggerUrl, problems)
@@ -1463,7 +1451,7 @@ try {
   console.log('check-packed: the window is hidden and the Host goes on')
   // Starting the app again brings the window back; the second copy ends at once, because the
   // first one holds the lock.
-  const second = spawn(packedApp, [`--remote-debugging-port=${String(await freePort())}`], { stdio: 'ignore', env })
+  const second = spawn(packedApp, [], { stdio: 'ignore', env })
   children.push(second)
   const secondExit = await Promise.race([
     new Promise(done => second.once('exit', done)),
