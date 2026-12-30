@@ -3,7 +3,7 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import { bindRecall, type RecallScore } from './context-recall.js'
 import {
-  externalMemoryScopeIn, type ExternalMemoryScope,
+  externalMemoryScopeIn, type ExternalMemoryScope, type MemoryFactReader,
   memoryFactCurrentIn, memoryFactIn, memoryFactScopeIn, memoryMainIn, memoryMainReaderIn, memoryRouterIn,
   memoryWorkCurrentIn, memoryWorkerIn, memoryWorkIn, ProjectIndex, type MemoryFactReference, type ProjectReader,
 } from './project-index.js'
@@ -306,7 +306,7 @@ export class ProductMemory {
     }
   }
 
-  private async validity(tx: AsyncTx, content: MemoryContent, reader?: MemoryReader) {
+  private async validity(tx: AsyncTx, content: MemoryContent, reader?: MemoryFactReader) {
     const now = this.now()
     if (content.expiresAt !== undefined && content.expiresAt <= now) return 'expired'
     if (content.fact && !await memoryFactCurrentIn(tx, content.fact, now, reader)) return 'conflict'
@@ -414,10 +414,11 @@ export class ProductMemory {
     const target: MemorySideTarget = scope.workItemId === undefined ? { kind: 'main', conversationId: scope.conversationId }
       : { kind: 'work', workItemId: scope.workItemId }
     const { reader, workItemId, version } = await this.sideReader(tx, target)
+    const factReader: MemoryFactReader = reader.role === 'main' ? { role: 'external', scopes: owner.scopes } : reader
     const read = async (id: string, revision: number) => {
       const entry = await tx.get<MemoryEntry>('product-memory', id)
       if (!entry || entry.id !== id || entry.revision !== revision || !this.visible(entry, reader, workItemId)
-        || await this.validity(tx, entry, reader) !== 'current') return undefined
+        || await this.validity(tx, entry, factReader) !== 'current') return undefined
       return entry.text
     }
     return { read, scopeKey: digest([tx.instanceId, owner.mainId, scope]), version: digest([owner.version, version]) }

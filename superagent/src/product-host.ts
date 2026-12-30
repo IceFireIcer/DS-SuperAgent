@@ -172,6 +172,7 @@ const browserFields: Record<string, string[]> = {
 }
 const memoryFields: Record<string, string[]> = {
   'memory-external-services': ['instanceId'],
+  'memory-external-verify': ['instanceId', 'serviceId', 'account', 'destination'],
   'memory-external-authorize': ['instanceId', 'commandId', 'request'],
   'memory-external-run': ['instanceId', 'grantId', 'request'],
   'memory-external-revoke': ['instanceId', 'grantId'],

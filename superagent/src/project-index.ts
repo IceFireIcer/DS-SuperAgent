@@ -28,6 +28,7 @@ type MainReader = { role: 'main'; sessionId: string; conversationId?: string; ge
 type WorkerReader = { role: 'worker'; ticketId: string; assignmentId: string; sessionId: string; generation?: string }
 type RouterReader = { role: 'router'; routerSessionId: string; sessionId: string; generation: number; workBriefId: string }
 export type ProjectReader = MainReader | WorkerReader | RouterReader
+export type MemoryFactReader = ProjectReader | { role: 'external'; scopes: ProjectIndexScope[] }
 export type ProjectIndexScope = { kind: 'global' } | { kind: 'workspace'; workspaceId: string } | { kind: 'project'; projectId: string }
 type FactKind = 'fact' | 'decision' | 'occupancy' | 'outcome'
 type WorkLink = { workBriefId: string; workItemId?: string; ticketId: string }
@@ -220,7 +221,7 @@ export async function externalMemoryScopeIn(tx: AsyncTx, scope: ExternalMemorySc
     if (brief.mainId !== main.mainId || brief.workspace?.workspaceId !== workspaceId || brief.workspace?.projectId !== projectId) throw denied()
   }
   const access = await accessIn(tx, [main.mainId, main.mainSessionId, main.generation ?? 0], true, workspaceId, projectId)
-  return { mainId: main.mainId, version: access.version }
+  return { mainId: main.mainId, version: access.version, scopes: access.scopes }
 }
 
 async function scopeOf(tx: AsyncTx, value: unknown): Promise<ProjectIndexScope> {
@@ -473,7 +474,7 @@ export async function memoryFactIn(tx: AsyncTx, reader: ProjectReader, id: strin
   return { ref, kind: item.kind, text: item.text, evidence: item.evidence?.evidence }
 }
 
-export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, reader?: ProjectReader) {
+export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, reader?: MemoryFactReader) {
   try {
     await scopeOf(tx, ref.scope)
     if (ref.scope.kind === 'project' && ref.workspaceId) {
@@ -481,7 +482,9 @@ export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, r
       if (!workspace.projectIds?.includes(ref.scope.projectId)) return false
     }
     if (!reader) return true
-    const access = await roleAccess(tx, reader)
+    const access = reader.role === 'external' ? reader : await roleAccess(tx, reader)
+    if (reader.role === 'external' && ref.workspaceId && !reader.scopes.some(scope =>
+      scope.kind === 'workspace' && scope.workspaceId === ref.workspaceId)) return false
     return access.scopes.some(scope => prefixOf(scope) === prefixOf(ref.scope))
   } catch (error) {
     if (error instanceof CoreError && ['MEMORY_DENIED', 'NOT_FOUND'].includes(error.code)) return false
@@ -489,7 +492,7 @@ export async function memoryFactScopeIn(tx: AsyncTx, ref: MemoryFactReference, r
   }
 }
 
-export async function memoryFactCurrentIn(tx: AsyncTx, ref: MemoryFactReference, now: number, reader?: ProjectReader) {
+export async function memoryFactCurrentIn(tx: AsyncTx, ref: MemoryFactReference, now: number, reader?: MemoryFactReader) {
   const fact = await tx.get<Fact>('project-index', ref.id)
   if (!fact || fact.id !== ref.id || fact.revision !== ref.revision || digest(fact.scope) !== digest(ref.scope)) return false
   return await memoryFactScopeIn(tx, ref, reader) && !!await currentWork(tx, fact, now)

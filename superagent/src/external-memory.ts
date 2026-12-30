@@ -57,7 +57,7 @@ function supported(service: ExternalMemoryService) {
 }
 
 function describe({ id, host, port, database, account, ssl, method, billing }: ExternalMemoryService) {
-  return { id, account, destination: host + ':' + port + '/' + database, ssl, method, billing, operations: ['query', 'write'] }
+  return { id, account, destination: host + ':' + port + '/' + database, ssl, method, billing }
 }
 
 function validate(value: unknown): Request {
@@ -96,6 +96,21 @@ const write = `INSERT INTO public.ds_keyword_memory AS existing (scope_key, sour
   WHERE existing.revision < excluded.revision OR (existing.revision = excluded.revision AND existing.content = excluded.content)
   RETURNING scope_key, source, revision, content`
 
+async function withAccount<T>(service: ExternalMemoryService, use: (client: Client, operations: Selection['operation'][]) => Promise<T>) {
+  const client = new Client({ host: service.host, port: service.port, user: service.account, database: service.database,
+    ssl: service.ssl, password: service.password, connectionTimeoutMillis: 5000, statement_timeout: 5000, query_timeout: 6000,
+    options: '-c search_path=pg_catalog' })
+  client.on('error', () => {})
+  try {
+    await client.connect()
+    const identity = (await client.query(verify)).rows[0]
+    if (identity?.account !== service.account || identity.database !== service.database || identity.readable !== true) throw denied()
+    return await use(client, identity.writable === true ? ['query', 'write'] : ['query'])
+  } finally {
+    await client.end().catch(() => {})
+  }
+}
+
 export class ExternalMemory {
   private readonly services: ExternalMemoryService[]
 
@@ -107,7 +122,15 @@ export class ExternalMemory {
 
   async dispatch(endpoint: string, payload: Record<string, unknown>) {
     if (payload.instanceId !== this.instanceId) throw denied()
-    if (endpoint === 'memory-external-services') return this.services.map(describe)
+    if (endpoint === 'memory-external-services') return this.services.map(service => ({ ...describe(service), verified: false, operations: [] }))
+    if (endpoint === 'memory-external-verify') {
+      const service = this.select(payload)
+      try {
+        return await withAccount(service, async (_, operations) => ({ ...describe(service), verified: true, operations }))
+      } catch (error) {
+        throw error instanceof CoreError ? error : unavailable()
+      }
+    }
     if (endpoint === 'memory-external-revoke') {
       const id = payload.grantId
       identifier(id, 'grantId')
@@ -119,8 +142,7 @@ export class ExternalMemory {
       })
     }
     const request = validate(payload.request)
-    const service = this.services.find(row => row.id === request.serviceId && row.account === request.account)
-    if (!service || describe(service).destination !== request.destination) throw denied()
+    const service = this.select(request)
     const { conversationId, workspaceId, projectId, workItemId } = request
     const scope = { conversationId, ...(workspaceId !== undefined ? { workspaceId } : {}),
       ...(projectId !== undefined ? { projectId } : {}), ...(workItemId !== undefined ? { workItemId } : {}) }
@@ -174,19 +196,15 @@ export class ExternalMemory {
     let transferred = 0
     for (let attempts = 1; attempts <= request.maxAttempts; attempts++) {
       await this.storage.transaction(this.instanceId, tx => check(tx))
-      const client = new Client({ host: service.host, port: service.port, user: service.account, database: service.database,
-        ssl: service.ssl, password: service.password, connectionTimeoutMillis: 5000, statement_timeout: 5000, query_timeout: 6000,
-        options: '-c search_path=pg_catalog' })
-      client.on('error', () => {})
       try {
-        await client.connect()
-        const identity = (await client.query(verify)).rows[0]
-        if (identity?.account !== service.account || identity.database !== service.database || !identity.readable
-          || request.operation === 'write' && !identity.writable) throw denied()
-        const { args, bytes } = await this.storage.transaction(this.instanceId, tx => check(tx))
-        transferred += bytes
-        if (transferred > request.maxBytes) throw denied()
-        const { rows } = await client.query<Row>(request.operation === 'query' ? lookup : write, args)
+        const { rows, operations, args } = await withAccount(service, async (client, operations) => {
+          if (!operations.includes(request.operation)) throw denied()
+          const { args, bytes } = await this.storage.transaction(this.instanceId, tx => check(tx))
+          transferred += bytes
+          if (transferred > request.maxBytes) throw denied()
+          const { rows } = await client.query<Row>(request.operation === 'query' ? lookup : write, args)
+          return { rows, operations, args }
+        })
         return await this.storage.transaction(this.instanceId, async tx => {
           const { scopeKey, read } = await check(tx)
           if (rows.length > 8 || request.operation === 'write' && rows.length !== 1) throw denied()
@@ -199,15 +217,19 @@ export class ExternalMemory {
             if (row.source.startsWith('local:') && await read(row.source.slice(6), row.revision) !== row.content) continue
             items.push({ source: row.source, revision: row.revision, content: row.content })
           }
-          return { ...describe(service), operation: request.operation, scope: scopeKey, attempts, transferred, items }
+          return { ...describe(service), verified: true, operations, operation: request.operation, scope: scopeKey, attempts, transferred, items }
         })
       } catch (error) {
         if (error instanceof CoreError) throw error
         if (attempts === request.maxAttempts || !retryable.has((error as { code: string })?.code)) throw unavailable()
-      } finally {
-        await client.end().catch(() => {})
       }
     }
     throw unavailable()
+  }
+
+  private select({ serviceId, account, destination }: { serviceId?: unknown; account?: unknown; destination?: unknown }) {
+    const service = this.services.find(row => row.id === serviceId && row.account === account)
+    if (!service || describe(service).destination !== destination) throw denied()
+    return service
   }
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Client } from 'pg'
@@ -20,7 +21,7 @@ const requestFor = ({ id, account, destination }, conversationId = 'main') => ({
   transfer: true, maxBytes: 1024, maxAttempts: 2,
 })
 
-async function setup(t, services) {
+async function setup(t, services, stateRoot) {
   const path = () => fileURLToPath(new URL('../dist/' + randomUUID() + '.sqlite', import.meta.url))
   const databasePath = path()
   const sessions = path()
@@ -29,14 +30,16 @@ async function setup(t, services) {
     calls++
     return textResponse('Unused.')
   }, { persistence, persistenceConfig: { databasePath: sessions } })
-  const product = await createProductHost(native, { databasePath, instanceId, externalMemory: services,
-    main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
+  let product
   t.after(async () => {
-    await product.close()
+    await product?.close()
     await native.fiber.dispose()
     for (const file of [databasePath, sessions]) await rm(file, { force: true })
     assert.equal(calls, 0)
   })
+  product = await createProductHost(native, { databasePath, instanceId, externalMemory: services,
+    ...(stateRoot ? { stateRoot, workspaceRoot: fileURLToPath(new URL('./fixtures/', import.meta.url)) } : {}),
+    main: { provider: 'mock', model: 'main' }, router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
   await product.dispatch('open')
   const call = (action, payload) => product.dispatch('memory-external-' + action, { instanceId, ...payload })
   const authorize = (request, commandId = randomUUID()) => call('authorize', { commandId, request })
@@ -61,17 +64,32 @@ test('external memory stays off for unknown methods and prices, local memory wor
     { code: 'SOURCE_NOT_AUTHORIZED' })
 })
 
-function connection(t, handle) {
+function connection(t, handle, writable = true) {
   const sent = []
   t.mock.method(Client.prototype, 'connect', async () => {})
   t.mock.method(Client.prototype, 'end', async () => {})
   t.mock.method(Client.prototype, 'query', async (sql, args) => {
-    if (!args) return { rows: [{ account: 'reader', database: 'notes', readable: true, writable: true }] }
+    if (!args) return { rows: [{ account: 'reader', database: 'notes', readable: true, writable }] }
     sent.push(args)
     return handle(args, sent.length)
   })
   return sent
 }
+
+test('only verified account privileges are shown, and read-only services receive no write parameters', async t => {
+  const { call, services, authorize, run, save } = await setup(t, [service])
+  assert.deepEqual(services[0].operations, [])
+  const request = requestFor(services[0])
+  const { serviceId, account, destination } = request
+  const sent = connection(t, () => ({ rows: [] }), false)
+  await assert.rejects(call('verify', { serviceId, account, destination: 'other' }))
+  assert.deepEqual((await call('verify', { serviceId, account, destination })).operations, ['query'])
+  const write = writeRequest(request, await save('Only local.'))
+  await assert.rejects(run(await authorize(write), write), { code: 'MEMORY_DENIED' })
+  assert.deepEqual(sent, [])
+  assert.deepEqual((await run(await authorize(request), request)).operations, ['query'])
+  assert.equal(sent.length, 1)
+})
 
 test('an exact grant can be claimed once, and changed fields, scope, stale writes and revoked grants send no data', async t => {
   const sent = connection(t, () => ({ rows: [] }))
@@ -159,6 +177,25 @@ test('the original project, Main, active work and memory grant must still agree 
   const external = engine.configureExternalMemory([service])
   const call = (action, fields) => external.dispatch('memory-external-' + action, { instanceId, ...fields })
   const selected = requestFor((await call('services'))[0])
+  const entry = { id: 'project-note', revision: 1, scope: { kind: 'main', conversationId: 'main' }, status: 'active',
+    fact: { id: 'fact', revision: 1, scope: { kind: 'project', projectId: workspace.projectId }, workspaceId: workspace.workspaceId },
+    text: 'Project example.' }
+  await storage.transaction(instanceId, async tx => {
+    await tx.insert('project-index', entry.fact.id, { ...entry.fact, kind: 'fact', text: entry.text,
+      source: { kind: 'main', conversationId: 'main' }, projectIds: [], updatedAt: Date.now() })
+    await tx.insert('product-memory', entry.id, entry)
+  })
+  const write = writeRequest(selected, entry)
+  await assert.rejects(call('authorize', { commandId: 'no-project', request: write }))
+  const projectWrite = { ...write, ...workspace }
+  const permission = await call('authorize', { commandId: 'matching-project', request: projectWrite })
+  const sent = connection(t, async ([scope_key, source, revision, content]) => {
+    if (content) return { rows: [{ scope_key, source, revision, content }] }
+    await engine.grantProductWorkMemory({ instanceId, commandId: 'revoke', workItemId, enabled: false, expectedRevision: 1 })
+    throw Object.assign(new Error('Service busy.'), { code: '40001' })
+  })
+  const result = await call('run', { grantId: permission.grantId, request: projectWrite })
+  assert.equal(result.items[0].content, entry.text)
   const request = { ...selected, ...workspace, workItemId }
   const approve = () => call('authorize', { commandId: randomUUID(), request })
   await assert.rejects(approve())
@@ -167,13 +204,9 @@ test('the original project, Main, active work and memory grant must still agree 
   const old = await approve()
   await storage.transaction(instanceId, tx => tx.replace('workspace-registry', workspace.projectId, { id: workspace.projectId, revision: 2 }))
   await assert.rejects(call('run', { grantId: old.grantId, request }))
-  const sent = connection(t, async () => {
-    await engine.grantProductWorkMemory({ instanceId, commandId: 'revoke', workItemId, enabled: false, expectedRevision: 1 })
-    throw Object.assign(new Error('Service busy.'), { code: '40001' })
-  })
   const { grantId } = await approve()
   await assert.rejects(call('run', { grantId, request }), { code: 'MEMORY_DENIED' })
-  assert.equal(sent.length, 1)
+  assert.deepEqual(sent.map(args => args[1]), ['local:project-note', keyword])
 })
 
 test('two Main conversations send only their chosen keywords and approved revisions to a real PostgreSQL service', { timeout: 60000 }, async t => {
@@ -181,19 +214,27 @@ test('two Main conversations send only their chosen keywords and approved revisi
   t.after(() => postgres.close())
   const { name, client } = await postgres.database()
   await client.query(postgresMemorySchema)
+  // Only new connections to this isolated, synthetic database record their parameter values.
+  assert.match(name, /^t_[0-9]+$/u)
+  await client.query(`ALTER DATABASE "${name}" SET log_statement = 'all'`)
   const actual = { ...service, account: postgres.configuration.user, database: name, port: postgres.port, password: async () => postgres.password }
-  const { services, authorize, run, save, product } = await setup(t, [actual])
+  const { services, authorize, run, save, product, call } = await setup(t, [actual], postgres.directory)
   const { binding } = await product.dispatch('main-conversation-create', { instanceId })
   const main = requestFor(services[0])
   const second = { ...requestFor(services[0], binding.conversationId), keyword: 'daisy' }
   assert.equal(services[0].billing, 'self-hosted-unmetered')
   assert.equal(services[0].method, 'postgres-keyword')
-  assert.deepEqual(services[0].operations, ['query', 'write'])
+  const { serviceId, account, destination } = main
+  assert.deepEqual((await call('verify', { serviceId, account, destination })).operations, ['query', 'write'])
   const request = async action => run(await authorize(action), action)
   const firstEntry = await save('Fuchsia reference A')
   const secondEntry = await save('Daisy reference B', binding.conversationId)
   await save('Unselected sample')
   await assert.rejects(authorize(writeRequest(second, firstEntry)))
+  await assert.rejects(run(await authorize(second), { ...second, keyword: 'unselected' }))
+  const withdrawn = await authorize(main)
+  await call('revoke', { grantId: withdrawn.grantId })
+  await assert.rejects(run(withdrawn, main))
   const a = await request(writeRequest(main, firstEntry))
   const b = await request(writeRequest(second, secondEntry))
   assert.notEqual(a.scope, b.scope)
@@ -208,4 +249,13 @@ test('two Main conversations send only their chosen keywords and approved revisi
   assert.deepEqual((await request({ ...second, keyword: 'iris' })).items, [])
   await product.dispatch('memory-forget', { instanceId, commandId: 'forget', id: firstEntry.id, expectedRevision: firstEntry.revision })
   assert.deepEqual((await request(main)).items, [])
+  const log = await readFile(join(postgres.directory, 'postgres.log'), 'utf8')
+  const received = Array.from(log.matchAll(/parameters: (.+)/gu), match => match[1])
+  const parameters = (...values) => values.map((value, i) => '$' + (i + 1) + " = '" + value + "'").join(', ')
+  assert.deepEqual(received, [
+    parameters(a.scope, 'local:' + firstEntry.id, firstEntry.revision, 'Fuchsia reference A'),
+    parameters(b.scope, 'local:' + secondEntry.id, secondEntry.revision, 'Daisy reference B'),
+    parameters(a.scope, keyword), parameters(b.scope, 'daisy'), parameters(b.scope, keyword), parameters(a.scope, 'daisy'),
+    parameters(a.scope, 'iris'), parameters(b.scope, 'iris'), parameters(a.scope, keyword),
+  ])
 })
