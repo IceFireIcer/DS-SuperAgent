@@ -218,21 +218,21 @@ async function startBrowser() {
           const html = document.documentElement.innerHTML
           const urls = performance.getEntriesByType('resource').map(entry => entry.name)
             .filter(url => url.includes('/plugins/??') && url.includes('ds-superagent'))
+          const diagnostics = { urls: urls.length, release: html.includes(version), candidate: false }
           for (const url of new Set(urls)) {
             const response = await fetch(url)
             if (!response.ok) continue
             const combo = await response.text()
-            const offset = combo.indexOf(source)
-            if (offset < 0) continue
-            const [prefix, modules] = url.split('??')
-            const product = modules.split(',').find(name => name.includes('ds-superagent'))
-            if (!product) continue
-            const module = await fetch(prefix + '??' + product)
-            if (module.ok && (await module.text()).trimEnd() === source) return html.includes(version)
+            // DSH wraps the module in the combo response. Match the complete installed file,
+            // including its trailing newline. startWeb compares its exact digest independently.
+            if (combo.includes(source)) {
+              diagnostics.candidate = true
+              break
+            }
           }
-          return false
-        }, client.trimEnd(), product.peerDependencies['@deepseek-ai/dsh-agent'])
-        assert.equal(served, true, 'Web must serve the candidate client in a loaded DSH combo and advertise the pinned release')
+          return diagnostics
+        }, client, product.peerDependencies['@deepseek-ai/dsh-agent'])
+        assert.ok(served.candidate && served.release, 'Expected the complete client and pinned release: ' + JSON.stringify(served))
       },
       async nativeInput(sessionId, text) {
         return evaluate(async (sessionId, text, rpcId) => {
