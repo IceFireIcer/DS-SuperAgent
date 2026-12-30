@@ -1,0 +1,330 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { nativeContext, textResponse, toolResponse } from '../dev/native-mock.mjs'
+import { reviewSources } from './preparation-review-sources.mjs'
+import { lastUserText, completedToolCount } from './input-support.mjs'
+
+const [{ NativeSessions }, { ContextCompaction }, { ContextEvidence }, { contextEndpoint }, { estimateContextTokens },
+  { mountSessionPersistence }, { OperationPolicy }, { AuxiliaryModels }, { Engine }, { effectiveMainModel }] = await reviewSources(
+  'native-sessions', 'context-compaction', 'context-evidence', 'role-context', 'context-window',
+  'session-persistence', 'operation-policy', 'auxiliary-models', 'engine', 'config')
+
+const instanceId = 'model-switch'
+const first = { provider: 'mock', model: 'wide' }
+const small = { provider: 'mock', model: 'small' }
+const remote = { provider: 'second', model: 'small' }
+const profile = model => ({ name: 'Main', model, instructions: '', skills: [] })
+const denied = { code: 'CONTEXT_TRANSFER_DENIED' }
+
+// Use the product persistence adapter, including cold reads and writer leases, entirely in memory.
+function storageFixture() {
+  const instances = new Map()
+  let tail = Promise.resolve()
+  return {
+    transaction(id, operation) {
+      const result = tail.then(async () => {
+        const draft = structuredClone(instances.get(id) ?? new Map())
+        function table(kind) {
+          if (!draft.has(kind)) draft.set(kind, new Map())
+          return draft.get(kind)
+        }
+        const value = await operation({
+          instanceId: id,
+          async get(kind, key) { return structuredClone(table(kind).get(key)) },
+          async insert(kind, key, item) {
+            assert.equal(table(kind).has(key), false)
+            table(kind).set(key, structuredClone(item))
+          },
+          async replace(kind, key, item) {
+            if (!table(kind).has(key)) return false
+            table(kind).set(key, structuredClone(item))
+            return true
+          },
+          async remove(kind, key) { return table(kind).delete(key) },
+          async scan(kind, { after = '', limit }) {
+            const keys = [...table(kind).keys()].filter(key => key > after).sort()
+            const items = keys.slice(0, limit).map(key => ({ id: key, value: structuredClone(table(kind).get(key)) }))
+            return { items, ...(keys.length > limit ? { cursor: items.at(-1).id } : {}) }
+          },
+          async list(kind, limit) { return (await this.scan(kind, { limit })).items.map(item => item.value) },
+        })
+        instances.set(id, draft)
+        return value
+      })
+      tail = result.catch(() => {})
+      return result
+    },
+    async close() {},
+  }
+}
+
+async function fixture(t, respond = () => textResponse('Recorded.')) {
+  const storage = storageFixture()
+  const calls = []
+  const state = { baseURL: 'https://first.invalid/v1', window: 4096 }
+  function capture(options) {
+    calls.push({ provider: options.provider, model: options.model, maxTokens: options.maxTokens,
+      messages: options.messages, tools: options.tools, endpoint: state.baseURL })
+    return respond(options)
+  }
+  const native = await nativeContext(undefined, capture, {
+    persistence: ctx => mountSessionPersistence(ctx, storage, 'context-switch'),
+  })
+  class SecondAdapter extends LlmAdapter {
+    async *stream(options) { yield* capture(options) }
+  }
+  native.llm.registerAdapter(['second'], new SecondAdapter())
+  native.llm.listConfigurableProviders = () => [{ provider: 'second', settingsNs: 'fixture', settingsPath: ['gateway'] }]
+  native.provide('settings', { describe({ redactSecrets }) {
+    assert.equal(redactSecrets, true)
+    return [{ ns: 'fixture', value: { gateway: { baseURL: state.baseURL } } }]
+  } })
+  native.llm.resolveModelInfo = async (provider, id) => ({ provider, id, name: id,
+    inputModalities: id === 'wide' ? ['text', 'image'] : ['text'], defaultMaxTokens: id === 'wide' ? 4096 : 300,
+    context: { contextWindow: id === 'wide' ? 32768 : state.window } })
+  const auxiliary = new AuxiliaryModels(storage, instanceId, native, undefined, tx => effectiveMainModel(tx, first))
+  const adapters = []
+  function open(route = first) {
+    const sessions = new NativeSessions(native, { main: route, router: route, worker: route, followMain: { worker: true, router: true } })
+    sessions.configureCompaction(new ContextCompaction(storage, instanceId, auxiliary))
+    adapters.push(sessions)
+    return sessions
+  }
+  t.after(async () => {
+    for (const sessions of adapters) await sessions.close()
+    await native.fiber.dispose()
+  })
+  const policy = new OperationPolicy(storage, instanceId)
+  const grant = (action, provider = 'second') => policy.dispatch('operation-policy-save', {
+    instanceId, commandId: 'grant-' + action, expectedRevision: 0, level: 'global', capability: 'model-context',
+    resource: contextEndpoint(native, provider), action, decision: 'allow', enabled: true,
+  })
+  const evidence = (role, sessionId) => new ContextEvidence(storage, instanceId).bind({ role, sessionId }, () => true)
+  return { sessions: open(), native, open, calls, grant, policy, state, storage, auxiliary, evidence }
+}
+
+const address = { instanceId, conversationId: 'main' }
+const source = { sourceInstanceId: 'product-desktop', actorId: 'user', allowedActorIds: ['user'] }
+
+test('Engine Main settings revalidate followers and stop private history before a provider switch', async t => {
+  const { sessions, storage, calls, auxiliary } = await fixture(t, options => {
+    if (lastUserText(options).startsWith('Classify')) return textResponse('{"kind":"request"}')
+    if (lastUserText(options).startsWith('Summarize')) return textResponse('Tuesday violet')
+    return textResponse('Private reconstructable answer')
+  })
+  const engine = new Engine(storage, instanceId, source, {}, sessions)
+  try {
+    await engine.acquireHost()
+    await engine.openMain(address)
+    for (const purpose of ['summary', 'classification']) {
+      await auxiliary.configure({ instanceId, commandId: purpose, purpose, enabled: true, expectedRevision: 0,
+        source: 'main', scopes: [purpose === 'summary' ? 'main' : 'desktop'] })
+      await auxiliary.dispatch('auxiliary-model-check', { instanceId, purpose, expectedRevision: 1 })
+    }
+    const send = (commandId, text) => engine.sendMainMessage({ ...address, commandId, text })
+    assert.equal((await send('one', 'Private original requirement')).status, 'completed')
+    const { revision, roles } = await engine.getRoleConfig()
+    const next = await engine.updateRoleConfig({ commandId: 'switch', expectedRevision: revision,
+      roles: { ...roles, main: profile(remote), worker: { ...roles.worker, modelSource: 'custom' } } })
+    assert.deepEqual(next.roles.router.model, remote)
+    assert.deepEqual(next.roles.worker.model, first)
+    const settings = await auxiliary.dispatch('auxiliary-models', { instanceId })
+    assert.deepEqual(settings.items.map(item => item.status), ['unchecked', 'unchecked'])
+    await assert.rejects(send('two', 'Continue with the same context.'), denied)
+    assert.equal(calls.filter(call => call.provider === 'second').length, 0)
+    assert.ok(calls.some(call => lastUserText(call) === 'Private original requirement'))
+  } finally { await engine.shutdown() }
+})
+
+test('a checked auxiliary endpoint cannot receive process notes or a reconstructable summary without a transfer grant', async t => {
+  const { sessions, auxiliary, calls, evidence, storage, grant } = await fixture(t, options => {
+    if (options.provider === 'second') return textResponse('Tuesday violet')
+    return textResponse(options.model === 'wide' ? 'PRIVATE DERIVATIVE '.repeat(800) : 'Checked.')
+  })
+  await auxiliary.configure({ instanceId, commandId: 'summary', purpose: 'summary', enabled: true,
+    expectedRevision: 0, ...remote, scopes: ['main'] })
+  await auxiliary.dispatch('auxiliary-model-check', { instanceId, purpose: 'summary', expectedRevision: 1 })
+  const turn = { role: 'main', sessionId: 'private', evidence: evidence('main', 'private'), tools: [] }
+  await sessions.run({ ...turn, text: 'PRIVATE ORIGINAL' })
+  await grant('history')
+  sessions.setMainProfile(profile(small))
+  await sessions.run({ ...turn, text: 'Keep the corrected requirement.',
+    checkpoint: { process: ['PRIVATE DERIVATIVE'], facts: { constraints: ['Read only'] } } })
+  const [saved] = await storage.transaction(instanceId, tx => tx.list('context-checkpoint', 1))
+  assert.equal(saved.summaryStatus, 'revoked')
+  assert.match(JSON.stringify(calls.at(-1).messages), /Read only/u)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1).messages), /PRIVATE DERIVATIVE/u)
+  const sent = calls.filter(call => call.provider === 'second')
+  assert.equal(sent.length, 1)
+  assert.match(lastUserText(sent[0]), /^Summarize/u)
+  assert.doesNotMatch(JSON.stringify(sent), /PRIVATE/u)
+  assert.equal(calls.at(-1).model, 'small')
+})
+
+test('all roles rebuild tool history within the smaller window with current facts and original local evidence', async t => {
+  const { sessions, calls, evidence } = await fixture(t, options => {
+    if (options.model === 'wide' && !completedToolCount(options)) return toolResponse('verify', {}, 'old-call')
+    return textResponse(options.model === 'wide' ? 'Obsolete reasoning. '.repeat(700) : 'OK', { inputTokens: 30, outputTokens: 2, totalTokens: 32 })
+  })
+  const facts = { permissions: ['Read only'], acceptanceCriteria: ['Check totals'], dependencies: ['ticket-7'],
+    questions: ['Which revision?'], failedReasons: ['Missing row'], deliverables: ['result.txt'] }
+  const tool = { name: 'verify', description: 'Verify rows.', parameters: {}, execute: async () => 'OLD TOOL OUTPUT' }
+  for (const role of ['main', 'router', 'worker']) {
+    sessions.setMainProfile(profile(first))
+    const turn = { role, sessionId: role, evidence: evidence(role, role),
+      ...(role === 'main' ? {} : { profile: { ...profile(first), modelSource: 'main' } }) }
+    await sessions.run({ ...turn, text: 'Original goal', tools: [tool] })
+    sessions.setMainProfile(profile(small))
+    await sessions.run({ ...turn, text: 'Newest direction', checkpoint: { facts }, tools: [] })
+    const sent = calls.at(-1)
+    assert.equal(sent.model, 'small')
+    assert.equal(sent.maxTokens, 300)
+    assert.ok(estimateContextTokens(JSON.stringify([sent.messages, sent.tools])) + sent.maxTokens <= 4096)
+    const payload = JSON.stringify(sent.messages)
+    assert.doesNotMatch(payload, /old-call|OLD TOOL OUTPUT|Obsolete reasoning/u)
+    for (const value of ['Original goal', 'Newest direction', ...Object.values(facts).flat()]) assert.ok(payload.includes(value), value)
+    assert.match(JSON.stringify(await sessions.readSessionEvents(role)), /OLD TOOL OUTPUT/u)
+  }
+})
+
+test('a restarted session requires destination-specific grants and rejects a changed URL with the same provider and model', async t => {
+  const { sessions, calls, open, grant, state } = await fixture(t)
+  const turn = { role: 'main', sessionId: 'retained', tools: [], text: 'Private source material', injections: ['RECALL PREVIEW'] }
+  await sessions.run(turn)
+  await sessions.close()
+  const resumed = open(remote)
+  const next = { role: 'main', sessionId: 'retained', tools: [], text: 'Continue.' }
+  await assert.rejects(resumed.run(next), denied)
+  await grant('history')
+  await assert.rejects(resumed.run(next), /permission for memory/u)
+  assert.equal(calls.length, 1)
+  await grant('memory')
+  await resumed.run(next)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].provider, 'second')
+  assert.match(JSON.stringify(calls[1].messages), /Private source material/u)
+  state.baseURL = 'https://replacement.invalid/v1'
+  await assert.rejects(resumed.run(next), denied)
+  assert.equal(calls.length, 2)
+})
+
+test('history permission cannot forward checkpoint facts, tool output or attachments', async t => {
+  const { sessions, calls, grant, evidence } = await fixture(t, options => {
+    if (options.model === 'wide' && !completedToolCount(options)) return toolResponse('inspect', {}, 'previous-call')
+    return textResponse('Done.')
+  })
+  const turn = { role: 'main', sessionId: 'evidence', evidence: evidence('main', 'evidence') }
+  const tools = [{ name: 'inspect', description: 'Inspect.', parameters: {}, execute: async () => 'PRIVATE TOOL RESULT' }]
+  await sessions.run({ ...turn, text: 'Original private task', tools })
+  sessions.setMainProfile(profile(small))
+  await sessions.run({ ...turn, text: 'Update', tools: [], checkpoint: { facts: { failedReasons: ['PRIVATE FAILURE'] } } })
+  assert.match(JSON.stringify(calls.at(-1).messages), /PRIVATE FAILURE/u)
+  sessions.setMainProfile(profile(remote))
+  const next = { ...turn, text: 'Continue', tools: [] }
+  await grant('history')
+  await grant('tools')
+  await assert.rejects(sessions.run(next), /permission for tool-results/u)
+  await grant('tool-results')
+  await assert.rejects(sessions.run(next), /permission for summary/u)
+  await grant('summary')
+  await assert.rejects(sessions.run({ ...next, content: [{ type: 'file', attachment: { attachmentId: 'private' } }] }), /permission for attachments/u)
+  assert.equal(calls.filter(call => call.provider === 'second').length, 0)
+})
+
+test('revoking a transfer after preparation prevents the first adapter call on the new route', async t => {
+  const { sessions, policy, grant, calls } = await fixture(t)
+  const turn = { role: 'main', sessionId: 'revoked', tools: [], text: 'Private text' }
+  await sessions.run(turn)
+  sessions.setMainProfile(profile(remote))
+  const rule = await grant('history')
+  let delivered = false
+  await assert.rejects(sessions.run({ ...turn, text: 'Continue', onDelivered: async () => {
+    delivered = true
+    await policy.dispatch('operation-policy-delete', { instanceId, id: rule.id, commandId: 'revoke', expectedRevision: rule.revision })
+  } }), denied)
+  assert.ok(delivered)
+  assert.equal(calls.length, 1)
+})
+
+test('a queued follower uses the latest route while an independent profile keeps its target', async t => {
+  const { sessions, calls } = await fixture(t)
+  const turn = { role: 'router', profile: { ...profile(first), modelSource: 'main' }, text: 'Plan', tools: [] }
+  const queued = sessions.run({ ...turn, sessionId: 'queued', coalesce: true, routerScope: 'one' })
+  sessions.setMainProfile(profile(small))
+  await assert.rejects(queued, { code: 'ROUTER_NOTICE_UNHANDLED' })
+  await sessions.run({ ...turn, sessionId: 'fixed', profile: { ...profile(first), modelSource: 'custom' } })
+  assert.deepEqual(calls.map(call => call.model), ['small', 'wide'])
+})
+
+test('a queued Router notice keeps its source boundary and cannot merge with a new endpoint notice', async t => {
+  const { sessions, calls } = await fixture(t)
+  const queued = { role: 'router', sessionId: 'pending', tools: [], coalesce: true, routerScope: 'shared' }
+  const pending = sessions.run({ ...queued, text: 'PRIVATE OLD NOTICE' })
+  sessions.setMainProfile(profile(remote))
+  const current = sessions.run({ ...queued, text: 'New notice' })
+  await assert.rejects(pending, denied)
+  await assert.rejects(current, { code: 'ROUTER_NOTICE_UNHANDLED' })
+  assert.equal(calls.length, 1)
+  assert.equal(lastUserText(calls[0]), 'New notice')
+  assert.doesNotMatch(JSON.stringify(calls), /PRIVATE/u)
+})
+
+test('the first Worker request inherits the original Main materials through the accepted ticket', async t => {
+  const { sessions, calls, storage, grant } = await fixture(t)
+  await sessions.run({ role: 'main', sessionId: 'source', text: 'PRIVATE', injections: ['PRIVATE NOTE'], tools: [] })
+  await storage.transaction(instanceId, async tx => {
+    await tx.insert('work-ticket', 'ticket', { workBriefId: 'brief' })
+    await tx.insert('work-brief', 'brief', { mainSessionId: 'source' })
+  })
+  sessions.setMainProfile(profile(remote))
+  const next = { role: 'worker', sessionId: 'fresh-worker', text: 'PRIVATE DERIVATIVE', tools: [], usageScope: { ticketId: 'ticket' } }
+  await assert.rejects(sessions.run(next), denied)
+  await grant('history')
+  await assert.rejects(sessions.run(next), /permission for memory/u)
+  assert.equal(calls.length, 1)
+  await grant('memory')
+  await sessions.run(next)
+  assert.equal(calls[1].provider, 'second')
+  assert.equal(lastUserText(calls[1]), next.text)
+})
+
+test('a profile-free Router request uses the current source setting even if it matched Main at startup', async t => {
+  const { sessions, calls } = await fixture(t)
+  const custom = { ...profile(first), modelSource: 'custom' }
+  sessions.setRoleInstructions(custom, custom)
+  sessions.setMainProfile(profile(small))
+  await sessions.run({ role: 'router', sessionId: 'custom', text: 'Route', tools: [] })
+  sessions.setRoleInstructions({ ...custom, modelSource: 'main' }, custom)
+  await sessions.run({ role: 'router', sessionId: 'follower', text: 'Route', tools: [] })
+  assert.deepEqual(calls.map(call => call.model), ['wide', 'small'])
+})
+
+test('a text target refuses required image input before delivery', async t => {
+  const { sessions, calls } = await fixture(t)
+  sessions.setMainProfile(profile(small))
+  await assert.rejects(sessions.run({ sessionId: 'image', role: 'main', tools: [], text: 'Review image',
+    content: [{ type: 'image', attachment: { attachmentId: 'private-image' } }],
+    onDelivered: () => assert.fail('Incompatible input was delivered') }), { code: 'CONTEXT_IMAGE_REQUIRED' })
+  assert.equal(calls.length, 0)
+})
+
+test('a provider switch while waiting for a tool call prevents execution and another send', async t => {
+  const started = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const { sessions, calls } = await fixture(t, async function* () {
+    started.resolve()
+    await resume.promise
+    yield* toolResponse('write', {}, 'stale-handle')
+  })
+  let uses = 0
+  const request = sessions.run({ role: 'worker', sessionId: 'waiting', text: 'Inspect',
+    tools: [{ name: 'write', description: 'Test', parameters: {}, execute: async () => { uses++; return 'late' } }] })
+  try {
+    await Promise.race([started.promise, request])
+    sessions.setMainProfile(profile(remote))
+  } finally { resume.resolve() }
+  await assert.rejects(request, { code: 'CONTEXT_MODEL_CHANGED' })
+  assert.equal(uses, 0)
+  assert.equal(calls.length, 1)
+})

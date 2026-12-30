@@ -2,6 +2,8 @@ import type { ContextObservations } from './context-observations.js'
 import type { ContextPressureInput } from './context-pressure.js'
 import { installAgentTools } from './native-tool-registry.js'
 import { renderRoleInstructions } from './instruction-history.js'
+import { foldSurface } from '@deepseek-ai/dsh-session-store'
+import { contextEndpoint, RoleContextAccess } from './role-context.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
 import type { UsageBudgets, UsageBudgetScope } from './usage-budgets.js'
@@ -19,7 +21,7 @@ import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionPersistence
 import type {} from '@deepseek-ai/dsh-session-title'
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { CoreError, type IntakeAssessment } from './model.js'
-import { estimateContextTokens, prepareNativeContext, shouldRolloverContext, type ContextWindowPlan, type ContextWindowPolicy } from './context-window.js'
+import { estimateContextTokens, planContextWindow, prepareNativeContext, requireSpace, shouldRolloverContext, type ContextWindowPlan, type ContextWindowPolicy } from './context-window.js'
 import type { BoundContextEvidence } from './context-evidence.js'
 import type { ProductUsageCall } from './product-usage.js'
 import type { RoleModel } from './config.js'
@@ -82,6 +84,7 @@ export interface SessionUsageSnapshot {
   buckets?: { at: number; provider: string; model: string; usage: SessionTokenUsage }[]
 }
 interface RouterTask {
+  queuedEndpoint: string
   request: NativeSessionRequest
   background: boolean
   runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
@@ -164,7 +167,7 @@ export class NativeSessions {
   readonly workerRoute: { provider: string; model: string }
   readonly routerRoute: { provider: string; model: string }
   readonly mainRoute: RoleModel | undefined
-  readonly followMain: NativeSessionsOptions['followMain']
+  followMain: NativeSessionsOptions['followMain']
   private readonly routes: { main?: RoleModel; router: RoleModel; worker: RoleModel }
   private roleInstructions: Record<NativeSessionRequest['role'], Pick<RoleProfile, 'instructions' | 'skills'>> = {
     main: { instructions: '', skills: [] }, router: { instructions: '', skills: [] }, worker: { instructions: '', skills: [] },
@@ -177,7 +180,8 @@ export class NativeSessions {
   onMainRollover?: (id: SessionId) => Promise<void>
   private readonly adoptionCuts = new Map<string, number>()
   private readonly routerQueue: RouterTask[] = []
-  private readonly contextWindows = new Map<string, Promise<number | undefined>>()
+  private readonly localAccess = new RoleContextAccess()
+  private readonly routeVersions = { main: 0, router: 0, worker: 0 }
   private routerDraining = false
   private closed = false
   constructor(readonly context: Context, private readonly options: NativeSessionsOptions) {
@@ -201,6 +205,8 @@ export class NativeSessions {
     for (const [route, label] of [[router, 'Router'], [worker, 'Worker']] as const) {
       if (!route?.provider || !route?.model) throw new CoreError('INVALID_CONFIG', `${label} route needs provider and model.`)
     }
+    if (!isDeepStrictEqual(this.routes.router, router)) this.routeVersions.router++
+    if (!isDeepStrictEqual(this.routes.worker, worker)) this.routeVersions.worker++
     this.routes.router = { ...router }; this.routes.worker = { ...worker }
     const { reasoningEffort: _routerEffort, ...routerOptions } = this.options.router
     const { reasoningEffort: _workerEffort, ...workerOptions } = this.options.worker
@@ -214,24 +220,19 @@ export class NativeSessions {
 
   getContextWindowPolicy(): ContextWindowPolicy { return structuredClone(this.options.contextWindowPolicy ?? {}) }
 
-  resolveContextWindow(model: RoleModel): Promise<number | undefined> {
-    const key = `${model.provider}/${model.model}`
-    let pending = this.contextWindows.get(key)
-    if (!pending) {
-      pending = (async () => {
-        const llm = this.context.get('llm') as { resolveModelInfo?: (provider: string, model: string) => Promise<{ context?: { contextWindow?: number } }> } | undefined
-        if (!llm?.resolveModelInfo) return undefined
-        const resolved = await llm.resolveModelInfo(model.provider, model.model).catch(() => undefined)
-        const contextWindow = resolved?.context?.contextWindow
-        if (!Number.isSafeInteger(contextWindow) || Number(contextWindow) < 1) {
-          this.contextWindows.delete(key)
-          return undefined
-        }
-        return Number(contextWindow)
-      })()
-      this.contextWindows.set(key, pending)
+  private async modelInfo(model: RoleModel, signal?: AbortSignal) {
+    const llm = this.context.get('llm')
+    if (!llm?.resolveModelInfo) return
+    const info = await llm.resolveModelInfo(model.provider, model.model, signal).catch(() => undefined)
+    signal?.throwIfAborted()
+    if (info && (info.provider && info.provider !== model.provider || info.id && info.id !== model.model)) {
+      throw new CoreError('CONTEXT_MODEL_CHANGED', 'The model catalog returned a different destination.')
     }
-    return pending
+    return info
+  }
+
+  async resolveContextWindow(model: RoleModel): Promise<number | undefined> {
+    return tokenCount((await this.modelInfo(model))?.context?.contextWindow) || undefined
   }
 
   /** The product's own authorized root, used when no product work directory is selected. */
@@ -239,11 +240,21 @@ export class NativeSessions {
 
   setMainProfile(profile: RoleProfile) {
     if (!profile.model.provider || !profile.model.model) throw new CoreError('INVALID_CONFIG', 'Main needs an explicit model route.')
+    if (!isDeepStrictEqual(this.routes.main, profile.model)) this.routeVersions.main++
     this.routes.main = { ...profile.model }
     this.roleInstructions.main = { instructions: profile.instructions, skills: [...profile.skills] }
   }
 
-  setRoleInstructions(router: Pick<RoleProfile, 'instructions' | 'skills'>, worker: Pick<RoleProfile, 'instructions' | 'skills'>) {
+  setRoleInstructions(router: Pick<RoleProfile, 'instructions' | 'skills' | 'modelSource'>,
+    worker: Pick<RoleProfile, 'instructions' | 'skills' | 'modelSource'>) {
+    const follows = {
+      router: router.modelSource ? router.modelSource === 'main' : !!this.followMain?.router,
+      worker: worker.modelSource ? worker.modelSource === 'main' : !!this.followMain?.worker,
+    }
+    for (const role of ['router', 'worker'] as const) {
+      if (follows[role] !== !!this.followMain?.[role]) this.routeVersions[role]++
+    }
+    this.followMain = follows
     this.roleInstructions = { main: this.roleInstructions.main, router: { instructions: router.instructions, skills: [...router.skills] },
       worker: { instructions: worker.instructions, skills: [...worker.skills] } }
   }
@@ -483,11 +494,24 @@ export class NativeSessions {
     }
   }
 
+  private routeFor({ role, profile }: NativeSessionRequest) {
+    if (role === 'main') return this.routes.main
+    const follows = profile ? profile.modelSource === 'main' : this.followMain?.[role]
+    if (follows && this.routes.main) {
+      const { provider, model } = this.routes.main
+      return { ...this.routes[role], provider, model }
+    }
+    return profile?.model ?? this.routes[role]
+  }
+
   run(request: NativeSessionRequest) {
-    if (request.role === 'main') return this.serialMain(this.mainTurns, SessionId(request.sessionId), () => this.execute(request))
-    if (request.role !== 'router') return this.execute(request)
+    const provider = request.profile?.model.provider ?? this.routeFor(request)?.provider
+    if (!provider) return Promise.reject(new CoreError('ROLE_NOT_CONFIGURED', 'The requested role has no model route.'))
+    const queuedEndpoint = contextEndpoint(this.context, provider)
+    if (request.role === 'main') return this.serialMain(this.mainTurns, SessionId(request.sessionId), () => this.execute(request, queuedEndpoint))
+    if (request.role !== 'router') return this.execute(request, queuedEndpoint)
     return new Promise<NativeSessionResult>((resolve, reject) => {
-      this.routerQueue.push({ request, resolve, reject, background: Boolean(this.budgets?.background.current),
+      this.routerQueue.push({ request, queuedEndpoint, resolve, reject, background: Boolean(this.budgets?.background.current),
         runInContext: AsyncLocalStorage.snapshot() })
       void this.drainRouterQueue()
     })
@@ -506,7 +530,8 @@ export class NativeSessions {
           await new Promise<void>(resolve => setImmediate(resolve))
           while (this.routerQueue[0]?.request.coalesce) {
             const next = this.routerQueue[0]
-            if (next.background || next.request.sessionId !== first.sessionId || next.request.routerScope !== first.routerScope) break
+            if (next.background || next.queuedEndpoint !== firstTask.queuedEndpoint || next.request.sessionId !== first.sessionId || next.request.routerScope !== first.routerScope) break
+            if (!isDeepStrictEqual(next.request.profile, first.profile) || !isDeepStrictEqual(next.request.usageScope, first.usageScope)) break
             const requests = [...batch.map(task => task.request), next.request]
             const toolCount = requests.reduce((count, task) => count + task.tools.length, 0)
             const byteCount = Buffer.byteLength(JSON.stringify(requests.map(task => ({ text: task.text, tools: task.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }))))
@@ -528,7 +553,7 @@ export class NativeSessions {
           onDelivered: async () => { for (const task of batch) await task.request.onDelivered?.() },
         }
         try {
-          const result = await firstTask.runInContext(() => this.execute(request))
+          const result = await firstTask.runInContext(() => this.execute(request, firstTask.queuedEndpoint))
           for (let index = 0; index < batch.length; index++) {
             const task = batch[index]
             if (!task) continue
@@ -573,7 +598,18 @@ export class NativeSessions {
     return tokens
   }
 
-  private async execute(request: NativeSessionRequest) {
+  private async execute(request: NativeSessionRequest, queuedEndpoint: string): Promise<NativeSessionResult> {
+    // A queued turn has not acquired any model or tool authority yet.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return await this.executeTurn(request, queuedEndpoint) }
+      catch (error) {
+        if (!(error instanceof CoreError) || error.code !== 'CONTEXT_PREPARATION_CHANGED') throw error
+      }
+    }
+    throw new CoreError('CONTEXT_MODEL_CHANGED', 'The model changed repeatedly during preparation. Retry on a stable route.')
+  }
+
+  private async executeTurn(request: NativeSessionRequest, queuedEndpoint: string) {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The native Session adapter is closed.')
     if (!this.context.get('sessionPersistence')) throw new CoreError('PERSISTENCE_REQUIRED', 'A native Session persistence provider is required before execution.')
     if (request.stepBudget !== undefined && (!Number.isInteger(request.stepBudget) || request.stepBudget < 1 || request.stepBudget > 100)) {
@@ -583,9 +619,28 @@ export class NativeSessions {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > MAX_TURN_TIMEOUT_MS) {
       throw new CoreError('INVALID_INPUT', `A Session turn timeout must be between 100 and ${MAX_TURN_TIMEOUT_MS} ms.`)
     }
-    const configured = structuredClone(request.profile ?? { model: this.routes[request.role], ...this.roleInstructions[request.role] })
-    const route = configured.model
+    const { role, profile } = request
+    const configured = structuredClone(profile ?? { model: this.routes[role], ...this.roleInstructions[role] })
+    const follows = profile?.modelSource === 'main' || !profile && role !== 'main' && this.followMain?.[role]
+    const currentRoute = () => this.routeFor(request)
+    const route = currentRoute()
     if (!route) throw new CoreError('ROLE_NOT_CONFIGURED', 'The requested role has no model route.')
+    const endpoint = contextEndpoint(this.context, route.provider)
+    const version = this.routeVersions[role]
+    const mainVersion = this.routeVersions.main
+    let active = true
+    let started = false
+    let dispatched = false
+    const assertCurrent = () => {
+      const current = currentRoute()
+      const sameEndpoint = current && current.provider === route.provider && contextEndpoint(this.context, route.provider) === endpoint
+      const changed = follows && mainVersion !== this.routeVersions.main || (!profile || role === 'main' || follows) && version !== this.routeVersions[role]
+      // An admitted Worker owns its revision until idle, within its original data boundary.
+      if (!active || !sameEndpoint || changed && !(dispatched && role === 'worker')) {
+        throw new CoreError(active && !started ? 'CONTEXT_PREPARATION_CHANGED' : 'CONTEXT_MODEL_CHANGED',
+          'The destination changed. Resume with the current model and permissions.')
+      }
+    }
     let steps = 0
     let stepBudgetExceeded = false
     const baseOptions = this.options[request.role]
@@ -610,8 +665,32 @@ export class NativeSessions {
       : 'You are the Worker. Read the original request. Use report_ready only after completing it and supplying verification evidence. Ordinary text or becoming idle does not complete work.')
       + (renderedInstructions.trim() ? `\n\nConfigured role instructions:\n${renderedInstructions}` : '')
       + (skills.length ? `\n\nConfigured skills: ${skills.join(', ')}. Use only tools already authorized for this role.` : '')
-    const windowTokens = await this.resolveContextWindow(route)
-    const history = windowTokens && persisted ? await this.readSessionEvents(request.sessionId) ?? [] : []
+    const info = await this.modelInfo(route, request.signal)
+    const windowTokens = tokenCount(info?.context?.contextWindow)
+    const outputCap = Math.min(tokenCount(info?.defaultMaxTokens) || Infinity, agentOptions.maxTokens ?? Infinity)
+    const history = persisted ? await this.readSessionEvents(request.sessionId) ?? [] : []
+    const prior = history.findLast(event => event.type === 'request/context')?.data
+    const switched = !!prior && (prior.provider !== route.provider || prior.model !== route.model)
+    const access = (this.compaction?.roleAccess ?? this.localAccess).bind(request, history, route.provider, endpoint, queuedEndpoint, persisted?.header.parentSession)
+    const verify = async (dispatch = false) => {
+      assertCurrent()
+      await access.verify(dispatch)
+      assertCurrent()
+    }
+    await verify()
+    const visible = new Set(foldSurface(history).nodes)
+    const surface = history.filter(event => visible.has(event.seq))
+    const attachments = surface.flatMap(event => event.type === 'user/message' ? [...event.data.content]
+      : event.type === 'tool/result' ? [...event.data.message.content] : []).filter(block => block.type === 'image' || block.type === 'file')
+    const needsImage = request.content?.some(block => block.type === 'image') || attachments.some(block => block.type === 'image')
+    if (info?.inputModalities && !info.inputModalities.includes('text')) {
+      throw new CoreError('CONTEXT_TEXT_REQUIRED', 'Select a model that accepts the required text instructions.')
+    }
+    if (needsImage && (switched || info?.inputModalities) && !info?.inputModalities?.includes('image')) {
+      throw new CoreError('CONTEXT_IMAGE_REQUIRED', 'Select an image-capable model to resume with the required image evidence.')
+    }
+    const rebuild = switched && !!windowTokens && !!this.compaction && !attachments.length
+      && surface.some(event => event.type === 'tool/result' || event.type === 'developer/message')
     const evidence = request.evidence
     const pressureTrace: ContextPressureInput | undefined = windowTokens && this.observations && evidence
       ? { policy: this.getContextWindowPolicy(), history } : undefined
@@ -621,17 +700,31 @@ export class NativeSessions {
         trace: { ...pressureTrace, failure: { ...failure, attemptId: randomUUID() } } })
         .catch(() => { /* Keep the original preflight error if diagnostics are unavailable. */ })
     }
-    const checkpoint: ContextCheckpointInput = { events: history,
+    const checkpoint: ContextCheckpointInput = {
+      ...request.checkpoint, events: history, destination: endpoint, rebuild,
       ...(request.signal ? { signal: request.signal } : {}),
-      ...(evidence ? { isCurrent: tx => evidence.current(tx), allowForward: true,
-        canForward: async tx => await evidence.current(tx),
-        process: history.flatMap(event => event.type === 'assistant/message' ? event.data.message.content
-          .flatMap(part => part.type === 'text' ? [part.text] : []) : []).slice(-32) } : {}),
-      ...request.checkpoint }
+      isCurrent: async tx => {
+        assertCurrent()
+        return (!evidence || await evidence.current(tx) === true)
+          && (!request.checkpoint?.isCurrent || await request.checkpoint.isCurrent(tx) === true)
+      },
+      allowForward: !!evidence && request.checkpoint?.allowForward !== false,
+      canForward: async (tx, target) => {
+        assertCurrent()
+        if (request.checkpoint?.canForward && !await request.checkpoint.canForward(tx, target)) return false
+        return access.canSummarize(tx, contextEndpoint(this.context, target.provider))
+      },
+      process: request.checkpoint?.process ?? surface.flatMap(event => event.type === 'assistant/message' ? event.data.message.content
+        .flatMap(part => part.type === 'text' ? [part.text] : []) : []).slice(-32),
+    }
+    const usedTokens = switched ? surface.reduce((total, event) => total + estimateContextTokens(JSON.stringify(event.data)), 0)
+      : this.historyTokens(history)
     const prepared = windowTokens ? await prepareNativeContext({ role: request.role, windowTokens,
       sessionId: request.sessionId, text: request.text, tools: request.tools, system,
-      usedTokens: this.historyTokens(history), pressureTrace,
-      ...(this.compaction && evidence ? { compaction: this.compaction, checkpoint } : {}),
+      usedTokens, pressureTrace,
+      ...(Number.isFinite(outputCap) ? { outputCap } : {}),
+      ...(request.content ? { nextInputTokens: Math.max(0, estimateContextTokens(JSON.stringify(request.content)) - estimateContextTokens(request.text)) } : {}),
+      ...(this.compaction && (evidence || rebuild) ? { compaction: this.compaction, checkpoint } : {}),
       ...(request.phase ? { phase: request.phase } : {}),
       ...(request.evidence ? { evidence: request.evidence } : {}),
       ...(request.injections ? { injections: request.injections } : {}),
@@ -644,6 +737,11 @@ export class NativeSessions {
       }
       throw error
     }) : undefined
+    if (prepared?.applyCompaction) {
+      if (attachments.length) throw new CoreError('CONTEXT_ATTACHMENT_REQUIRED', 'Use a larger window to preserve the original attachments.')
+      access.kinds.add('summary')
+      await verify()
+    }
     if (pressureTrace && request.content) delete pressureTrace.omittedInjections
     const messageId = request.messageId ?? randomUUID()
     const budgets = this.budgets
@@ -662,9 +760,14 @@ export class NativeSessions {
       pending = undefined
     }
     const sharedMain = request.role === 'main' && Boolean(persisted)
+    const failAdmission = (agent: Agent, error: unknown): never => {
+      admissionError ??= error
+      agent.cancel({ kind: 'hook', reason: 'The request no longer has permission to run.' })
+      throw error
+    }
     const creation = {
       sessionId: SessionId(request.sessionId), agentOptions: { ...agentOptions, ...modelSelection,
-        ...(prepared ? { maxTokens: Math.min(agentOptions.maxTokens ?? Infinity, prepared.plan.outputTokens) } : {}) },
+        ...(prepared ? { maxTokens: prepared.plan.outputTokens } : Number.isFinite(outputCap) ? { maxTokens: outputCap } : {}) },
       ...(cwd ? { meta: { cwd } } : {}),
       setup: (async (scoped, agent) => {
         await request.lifecycle?.beforeStep(prepared?.currentPlan())
@@ -673,8 +776,12 @@ export class NativeSessions {
             name: tool.name, description: tool.description, parameters: tool.parameters,
             output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
             execute: async (args, execution) => {
-              await request.revalidate?.()
+              try {
+                await request.revalidate?.()
+                await verify()
+              } catch (error) { return failAdmission(agent, error) }
               const value = await tool.execute(args, execution.signal, agent)
+              try { assertCurrent() } catch (error) { return failAdmission(agent, error) }
               request.lifecycle?.used(tool.name)
               return value
             },
@@ -705,13 +812,34 @@ export class NativeSessions {
           if (extra) assembly.sections.push({ name: 'superagent-evidence', order: 1, text: extra, interpolate: false })
           return next()
         })
-        scoped.on('agent/request', async ({ turn, step }, next) => {
-          try { await request.revalidate?.() }
-          catch (error) {
-            admissionError = error
-            agent.cancel({ kind: 'hook', reason: 'The request no longer has permission to run.' })
-            throw error
+        if (switched) scoped.on('agent/pre-step', async ({ step }, next) => {
+          const decision = await next()
+          return step === 1 && decision.kind === 'enter' ? { ...decision, startsRequestSeries: true } : decision
+        })
+        scoped.on('llm/stream', async function* (options, next) {
+          if (options.sessionId !== request.sessionId || options.purpose) return yield* next()
+          try {
+            if (options.provider !== route.provider || options.model !== route.model) {
+              throw new CoreError('CONTEXT_MODEL_CHANGED', 'The prepared model does not match the authorized destination.')
+            }
+            if (options.messages.some(message => message.role === 'tool')) access.kinds.add('tool-results')
+            if (options.tools?.length) access.kinds.add('tools')
+            if (windowTokens) {
+              const input = JSON.stringify([options.messages, options.tools, options.toolHistory])
+              requireSpace(planContextWindow({ role, windowTokens, nextInputTokens: estimateContextTokens(input),
+                ...(options.maxTokens ? { nextOutputTokens: options.maxTokens, outputCap: options.maxTokens } : {}) }))
+            }
+            await verify(true)
+            dispatched = true
+          } catch (error) { return failAdmission(agent, error) }
+          for await (const chunk of next()) {
+            try { assertCurrent() } catch (error) { return failAdmission(agent, error) }
+            yield chunk
           }
+        })
+        scoped.on('agent/request', async ({ turn, step }, next) => {
+          try { await request.revalidate?.(); assertCurrent() }
+          catch (error) { return failAdmission(agent, error) }
           steps++
           if (request.stepBudget !== undefined && steps > request.stepBudget) {
             stepBudgetExceeded = true
@@ -739,7 +867,7 @@ export class NativeSessions {
             }
           }
           const config = await next()
-          if (!sharedMain) return config
+          if (!persisted) return config
           // DSH can inherit output controls from the last logged request. Apply this turn's reservation.
           const { maxTokens: _previous, ...selection } = config
           const maxTokens = creation.agentOptions.maxTokens
@@ -806,7 +934,9 @@ export class NativeSessions {
     }
     try {
       request.signal?.throwIfAborted()
+      await verify()
       await request.onBeforeModel?.()
+      assertCurrent()
       if (prepared?.applyCompaction) {
         try {
           compacted = await prepared.applyCompaction(handle.agent)
@@ -819,8 +949,11 @@ export class NativeSessions {
           throw error
         }
       }
+      assertCurrent()
       if (persisted) handle.agent.model.select(modelSelection)
+      started = true
       await request.onDelivered?.()
+      assertCurrent()
       handle.agent.followup({ id: MessageId(messageId), role: 'user', content: request.content ?? [{ type: 'text', text: prepared?.text ?? request.text }], source: request.source ?? { kind: 'user' } })
       await handle.agent.whenIdle()
       await settle(handle.agent.session.snapshotEvents())
@@ -830,6 +963,7 @@ export class NativeSessions {
         }
         throw admissionError
       }
+      assertCurrent()
       if (timedOut) {
         throw new CoreError('TURN_TIMEOUT', `The ${request.role} turn exceeded its ${timeoutMs} ms budget.`)
       }
@@ -899,6 +1033,7 @@ export class NativeSessions {
       })
       throw error
     } finally {
+      active = false
       off(); clearTimeout(timer); request.signal?.removeEventListener('abort', abort)
       try { await settle(handle.agent.session.snapshotEvents()) }
       finally {

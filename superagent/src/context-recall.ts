@@ -35,7 +35,7 @@ export function bindRecall(tool: NativeTool, owner: RecallOwner, search: Search)
 
 /** These results must be resolved by their live reader, including when the normal spill budget is exhausted. */
 export function isRecallTool(name?: string) {
-  return !!name && /^(?:read_context|read_memory|search_memory|read_project_index|query_project_index)(?:_\d+)?$/u.test(name)
+  return !!name && /^(?:read_context|read_memory|search_memory|read_project_index|query_project_index|read_work_messages)(?:_\d+)?$/u.test(name)
 }
 
 const ignored = new Set(['and', 'are', 'can', 'for', 'from', 'has', 'have', 'into', 'our', 'please', 'that', 'the', 'this',
