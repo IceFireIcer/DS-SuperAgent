@@ -210,9 +210,10 @@ test('the original project, Main, active work and memory grant must still agree 
 })
 
 test('two Main conversations send only their chosen keywords and approved revisions to a real PostgreSQL service', { timeout: 60000 }, async t => {
-  const postgres = await startPostgres('ds-external-memory-')
+  const postgres = await startPostgres('ds-external-memory-', { jsonLog: true })
   t.after(() => postgres.close())
   const { name, client } = await postgres.database()
+  const { rows: [{ path }] } = await client.query("SELECT pg_current_logfile('jsonlog') AS path")
   await client.query(postgresMemorySchema)
   // Only new connections to this isolated, synthetic database record their parameter values.
   assert.match(name, /^t_[0-9]+$/u)
@@ -249,8 +250,13 @@ test('two Main conversations send only their chosen keywords and approved revisi
   assert.deepEqual((await request({ ...second, keyword: 'iris' })).items, [])
   await product.dispatch('memory-forget', { instanceId, commandId: 'forget', id: firstEntry.id, expectedRevision: firstEntry.revision })
   assert.deepEqual((await request(main)).items, [])
-  const log = await readFile(join(postgres.directory, 'postgres.log'), 'utf8')
-  const received = Array.from(log.matchAll(/parameters: (.+)/gu), match => match[1])
+  // Wait for the logging collector to flush the final request before comparing the complete trace.
+  await postgres.server.stop()
+  const log = await readFile(join(postgres.directory, 'cluster', path), 'utf8')
+  const records = log.trim().split(/\r?\n/u).map(line => JSON.parse(line))
+  const operations = records.filter(row => row.dbname === name && row.message.startsWith('execute '))
+  assert.equal(operations.length, 9)
+  const received = operations.map(row => row.detail?.slice(row.detail.indexOf('$1 = ')))
   const parameters = (...values) => values.map((value, i) => '$' + (i + 1) + " = '" + value + "'").join(', ')
   assert.deepEqual(received, [
     parameters(a.scope, 'local:' + firstEntry.id, firstEntry.revision, 'Fuchsia reference A'),
