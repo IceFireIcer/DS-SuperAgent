@@ -1,4 +1,5 @@
 import type { ProductWorkspaces, WorkspaceSnapshot } from './product-workspaces.js'
+import type { WorkerProfileRef, WorkerSelections } from './worker-profiles.js'
 import { ContextEvidence } from './context-evidence.js'
 import { linkAdjustment } from './result-adjustment.js'
 import { routerHandoffThreshold } from './context-pressure-policy.js'
@@ -81,6 +82,7 @@ export interface MainWorkAttachment {
 }
 
 export interface MainWorkBrief {
+  workerProfiles?: WorkerSelections
   id: string
   version: 1
   instanceId: string
@@ -192,6 +194,7 @@ export async function mainResultReply(tx: AsyncTx, ticketId: string, reportId: s
   return completedMainUpdateReply(tx, brief, update.id)
 }
 export interface MainWorkCardBrief extends MainWorkIntent {
+  workerProfile?: WorkerProfileRef
   id: string
   workItemId: string
   sourceEventId: string
@@ -262,6 +265,7 @@ export interface MainEvidenceCard extends ContextCard {
 }
 
 export interface MainWorkRequest {
+  workerProfiles?: WorkerSelections
   commandId: string
   mainId: string
   mainSessionId: string
@@ -494,6 +498,7 @@ export interface MainWorkControl {
     version: number
     status: 'waiting' | 'answered' | 'superseded'
     question: string
+    profileReview?: import('./attention.js').QuestionContext['profileReview']
     options: string[]
     freeText: boolean
     directionVersion?: number
@@ -990,7 +995,7 @@ export class WorkDelegation {
   async create(request: MainWorkRequest) {
     if (!request || Object.keys(request).some(key => !['commandId', 'mainId', 'mainSessionId', 'routerSessionId', 'mainMessageId', 'originalUserText',
       'items', 'goal', 'constraints', 'acceptanceCriteria', 'configurationRevision', 'sourceHandoffId', 'workspace', 'environmentId', 'expectedPairedAt', 'pathGrants', 'target', 'capabilities',
-      'resources', 'images', 'attachments', 'attachmentClientId'].includes(key))) {
+      'resources', 'images', 'attachments', 'attachmentClientId', 'workerProfiles'].includes(key))) {
       throw new CoreError('INVALID_INPUT', 'A Main delegation accepts only its source and independent work items.')
     }
     if (request.items !== undefined && (request.goal !== undefined || request.constraints !== undefined || request.acceptanceCriteria !== undefined)) {
@@ -1062,6 +1067,9 @@ export class WorkDelegation {
       throw new CoreError('INVALID_INPUT', 'The original Main request needs text or authorized attachments within the message limit.')
     }
     let requestedItems = requestIntents(request)
+    if (request.workerProfiles && (request.workerProfiles.length > requestedItems.length || request.sourceHandoffId)) {
+      throw new CoreError('INVALID_INPUT', 'Each selected Worker Profile needs its own item in the original Main request.')
+    }
     if (attachments?.length) {
       if (requestedItems.length === 1 && requestedItems[0]!.attachmentIds === undefined) {
         requestedItems = [{ ...requestedItems[0]!, attachmentIds: attachments.map(attachment => attachment.id).sort() }]
@@ -1126,6 +1134,7 @@ export class WorkDelegation {
         && canonicalJson(workIntents(priorItems)) === canonicalJson(requestedItems) ? priorItems : requestedItems
       const briefInput = [this.options.instanceId, request.mainId,
         request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, fingerprintItems,
+        ...(request.workerProfiles ? [{ workerProfiles: request.workerProfiles }] : []),
         environmentId ?? null, target, capabilities, request.configurationRevision, request.sourceHandoffId ?? null, resources ?? [], images ?? [],
         ...(attachments ? [attachments] : []), ...(request.attachmentClientId ? [request.attachmentClientId] : []),
         ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : []),
@@ -1148,7 +1157,7 @@ export class WorkDelegation {
             originalUserText.trim(), formerItems, environmentId ?? null, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
           if (expectedPairedAt !== undefined || oldBrief?.expectedPairedAt !== undefined
-            || request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
+            || request.workerProfiles || oldBrief?.workerProfiles || request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
             return { conflict: await this.recordConflict(transaction, oldBrief, existing.fingerprint, fingerprint, requestedItems,
@@ -1187,6 +1196,7 @@ export class WorkDelegation {
       if (attachments) await this.checkAttachments(transaction, attachments, environmentId!, sourceHandoff?.sourceActorId ?? this.options.source.actorId,
         request.attachmentClientId)
       const brief: MainWorkBrief = { id, version: 1, instanceId: this.options.instanceId,
+        ...(request.workerProfiles ? { workerProfiles: request.workerProfiles } : {}),
         mainId: request.mainId, mainSessionId: request.mainSessionId, routerSessionId: request.routerSessionId,
         mainMessageId: request.mainMessageId, originalUserText, ...(resources ? { resources } : {}), ...(images ? { images } : {}),
         ...(attachments ? { attachments, attachmentOwner: { actorId: sourceHandoff?.sourceActorId ?? this.options.source.actorId,
@@ -1313,7 +1323,7 @@ export class WorkDelegation {
           ...(config.revalidate ? { revalidate: config.revalidate } : {}),
           ...(config.injectedSkills ? { injectedSkills: config.injectedSkills } : {}),
           profile: structuredClone(config.roles.router),
-          text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${planInstruction} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
+          text: `${binding.handoff ? `${binding.handoff.context}\n\n` : ''}${planInstruction}${brief.workerProfiles ? ' Confirm requestedItems exactly as ordered to preserve per-item Worker Profiles.' : ''} Preserve the original source event. Call establish_work_plan once. After receiving its durable receipt, acknowledge it and finish the turn.\n${JSON.stringify(routerBrief)}`,
           tools: [tool, ...this.options.routerMemory?.(binding, brief.id) ?? []] })
         handoffReason = await this.routerHandoffReason(result, config.roles.router, attempt.contextWindowTokens)
         await this.finishRouterTurn(attempt, { ...result, status: 'completed', ...(handoffReason ? { handoffReason } : {}) })
@@ -1536,6 +1546,9 @@ export class WorkDelegation {
 
   private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding,
     revalidateIn?: (tx: AsyncTx) => Promise<void>) {
+    if (brief.workerProfiles && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
+      throw new CoreError('INVALID_INPUT', 'Keep the ordered Main work items with their selected Worker Profiles.')
+    }
     if (brief.attachments?.length && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
       throw new CoreError('ATTACHMENT_SCOPE_AMBIGUOUS', 'Router must confirm each Main-authorized work item and its exact attachment IDs.')
     }
@@ -1565,6 +1578,8 @@ export class WorkDelegation {
         fingerprint, itemIds: items.map(item => item.id), createdAt: this.now() }
       for (const item of items) {
         await tx.insert('work-item', item.id, item)
+        const selection = brief.workerProfiles?.[item.position]
+        if (selection) await tx.insert('worker-profile-selection', item.id, selection)
         const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'routing',
           nextStep: 'Router is establishing this independent local work item.', createdAt: this.now() }
         await tx.insert('work-receipt', item.id, receipt)
@@ -2437,6 +2452,7 @@ export class WorkDelegation {
     const cardBrief: MainWorkCardBrief = { id: brief.id, workItemId: item.id, sourceEventId: item.sourceEventId,
       position: item.position, mainMessageId: brief.mainMessageId, goal: item.goal, constraints: item.constraints, acceptanceCriteria: item.acceptanceCriteria,
       planned: item.id !== brief.id,
+      ...(brief.workerProfiles?.[item.position] ? { workerProfile: brief.workerProfiles[item.position]! } : {}),
       ...(brief.sourceHandoffId ? { sourceHandoffId: brief.sourceHandoffId } : {}),
       ...(item.position === 0 ? { requestedItems: brief.requestedItems ?? [{ goal: brief.goal, constraints: brief.constraints,
         acceptanceCriteria: brief.acceptanceCriteria }] } : {}),

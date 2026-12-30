@@ -13,6 +13,7 @@ import { canFork, CONVERSATION_FORK_CSS, createConversationFork, MessageForkMenu
 import { acceptMainLocation, MainLocationDirectory, useMainLocation, MAIN_LOCATION_CSS } from './main-location.js'
 import { directoryMenuOptions, workDirectoryRoot } from './product-work-directory.js'
 import { MAIN_INPUT_CSS, MainComposer } from './composer.js'
+import { WorkerProfiles, WORKER_PROFILE_CSS } from './worker-profiles.js'
 import { createMainInput, idleMainInput, mainInputError, mainInputKey, mainInputStatus, refreshInputWindow } from './main-inputs.js'
 import { clearInputRecovery } from './main-input-recovery.js'
 import { MAIN_CELL_CSS, installMainCells } from './main-cells.js'
@@ -1440,6 +1441,7 @@ export function applyProduct(ctx) {
       if (!input || input !== view.getSnapshot().mainInput || !canCommand) throw new Error(t('Main is unavailable.'))
       if (pending && pending.request.text === text) return input.send()
       return input.send({ text, ...location.request(),
+        ...(compose.workerProfiles ? { workerProfiles: compose.workerProfiles } : {}),
         ...(attachments.length ? { attachments: attachments.map(attachment => attachment.id) } : {}) })
     }
     const sendText = async text => {
@@ -1505,6 +1507,10 @@ export function applyProduct(ctx) {
       speechRemote: () => ctx.get('remote.speech') ?? undefined,
       onFiles: input && !pending && location.uploadEnvironmentId
         ? files => void input.addFiles(files, location.uploadEnvironmentId) : undefined,
+      workerProfiles: state.binding && input && !state.connection?.connected ? h(WorkerProfiles, {
+        instanceId: state.binding.instanceId, disabled: sending || Boolean(pending), value: compose.workerProfiles,
+        onChange: workerProfiles => input.update({ workerProfiles }),
+      }) : null,
       directoryControl: location.directoryControl })
     const showModelSetup = state.binding && !state.connection?.connected
     let modelChoice
@@ -3164,7 +3170,7 @@ export function applyProduct(ctx) {
   })
   shellSteps.push(() => installSettingsSections(ctx.slots), () => installAppearance(ctx.get('theme')))
   const register = (name, component, options = {}) => ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -200, ...options }, component))
-  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
+  const conversationSteps = [() => installCompiledStyles(SHELL_CSS + NOTIFICATION_CSS + CONVERSATION_CSS + CONVERSATION_NAV_CSS + SETTINGS_SHELL_CSS + PRODUCT_SETTINGS_CSS + PROVIDER_SETTINGS_CSS + MENU_TRIGGER_CSS + FOLDER_CSS + MENU_SELECT_CSS + PRODUCT_CSS + MAIN_LOCATION_CSS + MAIN_CELL_CSS + MAIN_CHAT_CSS + MAIN_INPUT_CSS + WORKER_PROFILE_CSS + MODEL_ONBOARDING_CSS + PRODUCT_SCHEDULE_CSS + PRODUCT_CREDENTIAL_CSS + CHAT_SECRET_CSS + PRODUCT_PRESET_CSS + PRODUCT_PROACTIVE_CSS + PRODUCT_SUPERVISION_CSS + PRODUCT_MEMORY_CSS + ROLE_SETTINGS_CSS + CAPABILITY_SETTINGS_CSS + AUTOMATION_SETTINGS_CSS + PRODUCT_BROWSER_CSS + PRODUCT_COMPUTER_CSS + PRODUCT_EXECUTION_CSS + PRODUCT_OPERATIONS_CSS + USAGE_HEATMAP_CSS + WORK_BOARD_CSS + COLLABORATION_OVERVIEW_CSS + RUNTIME_HEALTH_CSS + ROLE_INSTRUCTIONS_CSS + ROLE_CARDS_CSS + ROLE_CONVERSATION_CSS + WORKER_OBSERVATION_CSS + ROLE_CONTEXT_CSS + MAIN_VOICE_CSS + MAIN_QUESTION_CSS, 'main')]
   conversationSteps.push(() => installWorkDetails(ctx, workDetails))
   if (ctx.layout?.selectPanel) conversationSteps.push(
     () => register('main', SettingsPanel, { key: panelIds.settings, children: SETTINGS_CHILDREN }),

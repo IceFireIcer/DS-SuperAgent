@@ -5,6 +5,7 @@ import { digest } from './operation-approval.js'
 import { hostLeaseKey, type HostLeaseRecord } from './host.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { workerMessageTools } from './worker-messages.js'
+import { applyWorkerProfile, selectedWorkerIn } from './worker-profiles.js'
 import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
 import { checkpointBasis, latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
 import { WriteResources, writeIntent, type WriteIntent } from './resource-coordination.js'
@@ -1498,21 +1499,25 @@ export class Execution {
     const turnId = randomUUID()
     const botProfile = await this.botWorkerProfile(trigger.threadId)
     const worker = activeConfig.roles.worker
-    const configuration = botProfile ? { ...activeConfig, roles: { ...activeConfig.roles, worker: {
+    const base = botProfile ? { ...activeConfig, roles: { ...activeConfig.roles, worker: {
       ...worker,
       model: botProfile.model ?? worker.model,
       instructions: [worker.instructions, botProfile.instructions].filter(text => text.trim()).join('\n\n'),
       skills: [...worker.skills, ...botProfile.skills.filter(skill => !worker.skills.includes(skill))],
     } } } : activeConfig
     try {
-      const profile = configuration.roles.worker
+      const { link, selected } = await this.storage.transaction(this.instanceId, async tx => {
+        const link = await tx.get<{ workItemId?: string }>('work-ticket', ticketId)
+        return { link, selected: link?.workItemId && !botProfile ? await selectedWorkerIn(tx, link.workItemId) : undefined }
+      })
+      const profile = selected ? applyWorkerProfile(base.roles.worker, selected.profile) : base.roles.worker
+      const configuration = selected ? { ...base, roles: { ...base.roles, worker: profile } } : base
       const bindings = this.workerMcp ? [this.workerMcp] : []
-      const link = this.capabilities || this.operations ? await this.storage.transaction(this.instanceId,
-        tx => tx.get<{ workItemId?: string }>('work-ticket', ticketId)) : undefined
       let library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined
       if (this.capabilities) {
         const window = await this.sessions.resolveContextWindow?.(profile.model)
         const context = await this.capabilities.runtime({ role: 'worker', phase: cause,
+          ...(selected ? { userSelectedIds: [...selected.profile.skills, ...selected.profile.mcp] } : {}),
           generation: assignment.generation, sessionId: assignment.sessionId,
           ...(window ? { budgetTokens: Math.floor(window / 10) } : {}),
           ...(trigger.workspace ? { workspaceIds: [trigger.workspace.workspaceId], projectIds: [trigger.workspace.projectId] } : {}),
@@ -1521,6 +1526,28 @@ export class Execution {
           ...(assignment.environment === undefined ? {} : { environmentId: assignment.environment.id }),
         })
         library = context
+        if (selected && link?.workItemId && (cause === 'launch' || cause === 'environment-handoff')) {
+          const workItemId = link.workItemId
+          const paused = await commandTransaction(this.storage, this.instanceId, async tx => {
+            const current = await tx.get<Assignment>('assignment', ticketId)
+            const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+            if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running'
+              || ticket?.state !== 'open' || ticket.constraint || admitted.directionVersion !== (ticket.directionVersion ?? 1)) {
+              throw new CoreError('STALE_ASSIGNMENT', 'The selected Worker no longer owns this work.')
+            }
+            await context.revalidateIn(tx)
+            if (!await this.capabilities!.requestMissingIn(tx, this.attentions, assignment, workItemId,
+              selected.profile, context, environment?.config.permissions ?? [])) return false
+            await this.saveAssignment(tx, { ...assignment, state: 'ended' })
+            await this.slots?.release(tx, { ticketId, assignmentId: assignment.id })
+            return true
+          })
+          if (paused) {
+            context.lifecycle.close()
+            await this.wakeForFreedSlot()
+            return 'ran' as const
+          }
+        }
         // Host-pinned tools retain their stable names. Library services are selected on demand.
       }
       if (new Set(bindings.map(binding => workerMcpName(binding.config))).size !== bindings.length) {

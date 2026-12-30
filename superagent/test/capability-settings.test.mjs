@@ -66,6 +66,34 @@ test('independent writers serialize normalized capability names, retain command 
   assert.equal((await library.dispatch('capability-save', rename)).name, 'Report')
 })
 
+test('extension requests retain review and stage state while reporting the missing provider installer', async t => {
+  const path = join(tmpdir(), `ds-extension-request-${randomUUID()}.sqlite`)
+  const storage = await SqliteStorage.open(path)
+  t.after(async () => {
+    await storage.close()
+    for (const suffix of ['', '-shm', '-wal']) await rm(path + suffix, { force: true })
+  })
+  const library = new CapabilityLibrary(storage, instanceId, async () => {})
+  const request = { instanceId, commandId: randomUUID(), candidate: { kind: 'skill', source: 'configured-catalog', name: 'Invoice audit',
+    version: '2.1.0', dependencies: ['node'] }, purpose: 'Reconcile invoice totals.', environment: 'local Worker',
+    permissions: ['read'], requiresRestart: true }
+  const created = await library.dispatch('capability-request', request)
+  assert.deepEqual(await library.dispatch('capability-request', request), created)
+  assert.deepEqual(created.stages, { installation: 'blocked', enablement: 'pending', resourceGrant: 'pending', actionGrant: 'pending' })
+  assert.match(created.blocker, /provider install/u)
+  await assert.rejects(library.dispatch('capability-request-stage', { instanceId, id: created.id, commandId: randomUUID(),
+    expectedRevision: created.revision, stage: 'enablement', completed: true }), { code: 'GRANT_DENIED' })
+  const rejected = await library.dispatch('capability-request-review', { instanceId, id: created.id, commandId: randomUUID(),
+    expectedRevision: created.revision, approved: false })
+  assert.equal(rejected.decision, 'rejected')
+  assert.equal((await library.dispatch('capability-request-list', { instanceId })).requests[0].id, created.id)
+  const approved = await library.dispatch('capability-request-review', { instanceId, id: created.id, commandId: randomUUID(),
+    expectedRevision: rejected.revision, approved: true })
+  assert.equal(approved.decision, 'approved')
+  await assert.rejects(library.dispatch('capability-request-stage', { instanceId, id: created.id, commandId: randomUUID(),
+    expectedRevision: approved.revision, stage: 'actionGrant', completed: true }), { code: 'UNAVAILABLE' })
+})
+
 function inventory(invoke, browserPeer = {}) {
   const context = { connection: { browserPeer }, typertGateway: { invoke } }
   return builtinPlugins({ get: name => context[name] })

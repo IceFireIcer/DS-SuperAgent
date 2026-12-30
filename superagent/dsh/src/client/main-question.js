@@ -98,6 +98,30 @@ function plainAnswer(draft) {
   return [draft.choice, draft.text?.trim()].filter(Boolean).join('\n')
 }
 
+function profileQuestion(attention) {
+  const review = attention.profileReview
+  if (!review) return attention
+  const reasons = { approval: 'Needs approval', missing: 'Not installed', environment: 'Different execution environment',
+    disabled: 'Disabled by policy', binding: 'No matching binding', credential: 'No matching credential grant',
+    'unverified source': 'Unverified source', 'different capability kind': 'Different capability type', manual: 'Requires manual selection' }
+  const permissions = { read: 'Read files', write: 'Write files', command: 'Command', 'tool credential': 'Tool credential',
+    'Worker binding': 'Worker binding' }
+  const names = items => items.map(item => Object.hasOwn(permissions, item) ? t(permissions[item]) : item).join(', ') || t('None')
+  const environment = id => id === 'No working directory' ? t(id) : id
+  const details = { ...attention, question: t(attention.question) }
+  if (review.type === 'permissions') {
+    return { ...details, reason: environment(attention.reason), evidence: names(attention.evidence.split(', ')) }
+  }
+  details.reason = Object.hasOwn(reasons, attention.reason) ? t(reasons[attention.reason]) : t('Capability unavailable')
+  if (review.type === 'source') return details
+  const source = review.source === 'Local capability library' ? t(review.source) : review.source
+  const state = review.requiresRestart === null ? t('Not verified') : t(review.requiresRestart ? 'Yes' : 'No')
+  return { ...details, question: t('Review {kind} · {name}', { kind: review.kind, name: review.name }), impact: t(attention.impact),
+    evidence: [source, review.version, t('Dependencies · {items}', { items: review.dependencies.join(', ') || t('None') }),
+      t('Environment · {name}', { name: environment(review.environment) }), t('Permissions · {items}', { items: names(review.permissions) }),
+      t('Restart required · {state}', { state })].join('\n') }
+}
+
 function AnswerForm({ attention, draft, change, submit, busy }) {
   const answer = plainAnswer(draft)
   const canSubmit = !busy && answer && (attention.freeText !== false || attention.options.includes(answer))
@@ -110,7 +134,7 @@ function AnswerForm({ attention, draft, change, submit, busy }) {
       const selected = draft.choice === option
       return h('button', { key: option, className: 'bt-question-option', type: 'button', 'aria-pressed': selected,
         disabled: busy, onClick: () => change({ choice: selected ? undefined : option }) },
-      selected ? h(CheckIcon) : null, option)
+      selected ? h(CheckIcon) : null, attention.profileReview ? t(option) : option)
     })) : null,
   attention.freeText !== false ? h('textarea', { className: 'bt-input', value: draft.text ?? '', readOnly: busy,
     rows: 1, maxLength: 65536, 'aria-label': t('Answer this work question'),
@@ -158,7 +182,8 @@ function Evidence({ load, onFailure, redact }) {
 }
 
 export function MainQuestion({ control, goal, state, edits, expanded, call, onSettled, onFailure, redact }) {
-  const { attention, assignment } = control
+  const { assignment } = control
+  const attention = profileQuestion(control.attention)
   const { id, version, view } = attention
   const key = questionVersion(control)
   const target = { instanceId: state.binding.instanceId, conversationId: state.conversationId ?? 'main',
@@ -243,8 +268,10 @@ export function MainQuestion({ control, goal, state, edits, expanded, call, onSe
       t('Answer goes to {role} · {goal}', { role: roleName('worker'), goal })) : null,
     reason === 'permission' ? h('p', { key: 'permission' }, t('You can view this question, but only an authorized user can answer.')) : null,
     reason && view ? h(ProductWorkView, { key: 'result', title: '', view: view.view, answer: answer?.answerView ?? null }) : null,
-    reason && !view && attention.options?.length ? h('p', { key: 'options', className: 'bt-question-note' }, attention.options.join(' · ')) : null,
-    answer && !view ? h('p', { key: 'answer', className: 'bt-question-answer' }, answer.answeredBy ? `${t('Answered by')} ${answer.answeredBy} · ` : '', answer.answerText) : null,
+    reason && !view && attention.options?.length ? h('p', { key: 'options', className: 'bt-question-note' },
+      attention.options.map(option => attention.profileReview ? t(option) : option).join(' · ')) : null,
+    answer && !view ? h('p', { key: 'answer', className: 'bt-question-answer' }, answer.answeredBy ? `${t('Answered by')} ${answer.answeredBy} · ` : '',
+      attention.profileReview && answer.answerText ? t(answer.answerText) : answer.answerText) : null,
     ...Object.entries(records).filter(([id]) => id !== key || reason).map(([id, value]) => h(DraftReview, { key: id, edit: value })),
     !reason ? h('div', { key: 'fields', className: 'bt-question-fields', 'aria-busy': !!edit.busy,
       onFocus: () => void markRead() }, view ? h(WorkAnswerFields, { ...controls, view: view.view }) : h(AnswerForm, { ...controls, attention })) : null,

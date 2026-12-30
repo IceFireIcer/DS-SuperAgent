@@ -47,6 +47,7 @@ const productEndpoints = new Set(`
   usage-breakdown
   phone-status phone-set phone-pair phone-pair-cancel phone-remove
   capability-list capability-resolve capability-save capability-delete capability-approve capability-bind capability-policy capability-select
+  worker-profile-list worker-profile-create worker-profile-update capability-request-list
   operation-policy-list operation-policy-save operation-policy-delete operation-authorization
   operation-approval-list operation-approval-decide operation-approval-revoke
   channel-receipts connector-registry connector-save connector-auth connector-import mailbox-account mailbox-rule mailbox-reply im-accounts

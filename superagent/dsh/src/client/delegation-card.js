@@ -80,6 +80,7 @@ function WorkFacts({ work, assignment, phase, expanded }) {
   const plan = brief.planned ? t('Planned') : receipt.status === 'routing' ? t('Planning') : phaseLabel(receipt.status)
   const facts = [
     [t('Plan'), plan],
+    ...(brief.workerProfile ? [[t('Worker profile'), brief.workerProfile.profileId + ' · v' + brief.workerProfile.revision]] : []),
     [t('Waiting reason'), waitingReason(work, phase)],
     [t('Assignment'), arrangement],
     [t('Verification'), current && expanded && work.reviewTarget

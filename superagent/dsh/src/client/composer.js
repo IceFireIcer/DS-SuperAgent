@@ -58,7 +58,7 @@ function InputAttachment({ item, mismatch, disabled, onRetry, onRemove, textInpu
       } }, h(CloseIcon)) : null)
 }
 
-export function MainComposer({ onSend, onStop, busy, stopping, ready = true, readOnly = false, error, value, onValueChange, directoryControl,
+export function MainComposer({ onSend, onStop, busy, stopping, ready = true, readOnly = false, error, value, onValueChange, directoryControl, workerProfiles,
   errorAction, replying, activeMessageId, messages = [], receipts = [], pending, selection, native, renderAttachments,
   directoryBusy = false, attachments = [], environmentId, onFiles, onRetryAttachment, onRemoveAttachment, uploading = false,
   speechRemote, dictationActive = true, onDictationChange,
@@ -236,6 +236,7 @@ export function MainComposer({ onSend, onStop, busy, stopping, ready = true, rea
     h('div', { className: 'bt-main-send' },
       directoryControl,
       !readOnly ? h('div', { className: 'bt-main-tools' },
+        workerProfiles,
         h('button', { type: 'button', className: 'bt-soft bt-main-icon-btn', disabled: !canDictate || busy || voiceState === 'preparing' || voiceState === 'transcribing',
           'aria-pressed': voiceState === 'recording' || dictation.listening,
           'aria-label': t(voiceState === 'recording' || dictation.listening ? 'Stop dictation' : 'Start dictation'),

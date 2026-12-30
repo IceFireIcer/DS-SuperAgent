@@ -59,6 +59,7 @@ import { RoleConfigStore, validateRoleConfig, type RoleConfig, type RoleConfigUs
 import { resolveRoleModels } from './role-models.js'
 import { RolePresetStore, type RolePresetApplication } from './role-preset-store.js'
 import { prepareRolePresetApplication, type LegacyPresetCopy, type PresetRole } from './role-presets.js'
+import { WorkerProfileStore } from './worker-profiles.js'
 import { draftKey, instructionKey, validateBehaviorChange, type BehaviorChange, type BehaviorInterpreter,
   type BehaviorInstructionRecord, type ConfigDraft } from './config-instructions.js'
 import { DeliveryState, type DeliveryCondition, type DeliveryTarget } from './delivery-state.js'
@@ -186,6 +187,7 @@ export class Engine {
   private readonly productUsage: ProductUsage
   private readonly initialWorkDirectoryId: string | undefined
   private readonly rolePresets: RolePresetStore
+  private readonly workerProfiles: WorkerProfileStore
   private readonly executionPolicy: ExecutionPolicyStore
   private readonly hostCapabilities: HostCapabilities
   private readonly deliveryState: DeliveryState
@@ -374,6 +376,7 @@ export class Engine {
         ...(sessions?.followMain?.worker ? { modelSource: 'main' } : {}), instructions: '', skills: [] },
     }, Date.now)
     this.rolePresets = new RolePresetStore(storage, instanceId)
+    this.workerProfiles = new WorkerProfileStore(storage, instanceId, tx => this.assertHostAdmissionIn(tx))
     this.executionPolicy = new ExecutionPolicyStore(storage, instanceId, Date.now)
     if (!Array.isArray(source.allowedActorIds)) throw new CoreError('INVALID_CONFIG', 'allowedActorIds must be explicitly configured.')
     for (const actor of source.allowedActorIds) identifier(actor, 'allowedActorId')
@@ -605,6 +608,7 @@ export class Engine {
             ...(actorAllowed ? { handoff: handoffProjection } : {}),
             ...(attention ? { attention: { id: attention.id, version: attention.sequence, status: attention.status,
               question: attention.question, options: [...attention.options], freeText: attention.freeText ?? true,
+              ...(attention.profileReview ? { profileReview: structuredClone(attention.profileReview) } : {}),
               ...(attention.directionVersion === undefined ? {} : { directionVersion: attention.directionVersion }),
               ...(unavailable ? { unavailable } : {}),
               ...(attention.reason ? { reason: attention.reason } : {}),
@@ -3821,6 +3825,24 @@ export class Engine {
     return this.rolePresets.list(request)
   }
 
+  listWorkerProfiles(instanceId: string) {
+    this.assertPresetAccess(instanceId)
+    return this.workerProfiles.list()
+  }
+
+  createWorkerProfile(command: { instanceId: string; commandId: string; profile: unknown }) {
+    this.assertPresetAccess(command?.instanceId, true)
+    identifier(command.commandId, 'commandId')
+    return this.workerProfiles.save(this.commandKey(command.commandId), command.profile, 0)
+  }
+
+  updateWorkerProfile(command: { instanceId: string; commandId: string; expectedRevision: number; profile: unknown }) {
+    this.assertPresetAccess(command?.instanceId, true)
+    identifier(command.commandId, 'commandId')
+    if (!(command.expectedRevision > 0)) throw new CoreError('INVALID_INPUT', 'Choose the saved profile revision.')
+    return this.workerProfiles.save(this.commandKey(command.commandId), command.profile, command.expectedRevision)
+  }
+
   previewRolePreset(command: { instanceId: string; commandId: string; copy: LegacyPresetCopy }) {
     this.assertPresetAccess(command?.instanceId, true)
     identifier(command.commandId, 'commandId')
@@ -4962,6 +4984,7 @@ export class Engine {
         ...(command.expectedGeneration === undefined ? {} : { expectedGeneration: command.expectedGeneration }),
         ...(command.expectedVersion === undefined ? {} : { expectedVersion: command.expectedVersion }),
         ...(checkedViewAnswer ? { viewAnswer: checkedViewAnswer.answer } : {}) })
+      await this.capabilityLibrary?.answerRequestIn(tx, attention.id, mainAnswer?.target.workItemId, answerText)
       if (command.sourceEventId && crossQuestionInput?.association) {
         result.input = { ...result.input, association: { ...crossQuestionInput.association, sourceActorId: actorId,
           reason: `Authorized native answer to ${attention.id}`, checkedAt: Date.now() } }

@@ -44,6 +44,41 @@ function history(works, messages = [request, reply, update]) {
   return { mainSessionId: 'main-fixture', generation: 1, messages, works, health: { state: 'ready' } }
 }
 
+test('a profile selected on the second item is restored from the catalog and sent once with the Main request', async context => {
+  let saved
+  const { click, key, document, fill, findButton, requests, act, window } = await mountProduct(context, { responses: {
+    'worker-profile-list': () => saved ? [saved] : [],
+    'worker-profile-create': ({ profile }) => {
+      saved = { id: profile.id, profile, revision: 1, status: 'active' }
+      return saved
+    },
+    'capability-list': () => ({ items: [{ id: 'skill-A', approved: true, name: 'Auditing', definition: { kind: 'skill' } }] }),
+    'capability-request-list': () => ({ requests: [] }),
+    send: ({ commandId }) => ({ commandId, status: 'queued', messageId: 'm1' }),
+  } })
+  const button = findButton('Worker profiles')
+  await click(button)
+  const dialog = () => document.querySelector('.bt-worker-profiles')
+  const item = dialog().querySelector('select')
+  await act(async () => { item.value = '1'; item.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  await click(findButton('New profile'))
+  await fill(dialog().querySelector('input[required]'), 'Review')
+  await fill(dialog().querySelector('textarea'), 'Check totals')
+  await click([...dialog().querySelectorAll('label')].find(label => label.textContent === 'Auditing').querySelector('input'))
+  await click(findButton('Save and select'))
+  assert.deepEqual(saved.profile.skills, ['skill-A'])
+  await key(dialog(), 'Escape')
+  assert.equal(document.activeElement, button)
+  await click(button)
+  assert.match(dialog().textContent, /2 · Review/u)
+  await click(findButton('Close', dialog()))
+  await fill(document.querySelector('.bt-main-composer-form>textarea'), 'Prepare and review.')
+  await click(findButton('Send'))
+  assert.deepEqual(requests.find(item => item.endpoint === 'send').payload.workerProfiles,
+    [null, { profileId: saved.id, revision: 1 }])
+  assert.equal(button.textContent, 'Worker')
+})
+
 test('work status uses a matching assignment and running fact, including legacy, rejected and unlinked work', () => {
   assert.equal(workPhase(planning()), 'planning')
   const before = item(0)

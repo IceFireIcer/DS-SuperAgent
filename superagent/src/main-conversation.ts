@@ -1,6 +1,7 @@
 import { handoffReferences, mainHandoffView, recordMainProgress, type HandoffCheckpoint, type HandoffRecord,
   type PreparedMainFork } from './main-handoff.js'
 import type { WorkspaceSnapshot, WorkspaceSelection } from './product-workspaces.js'
+import { validateWorkerSelections, type WorkerSelections } from './worker-profiles.js'
 import type { AutomationOwner, AutomationState } from './automation-main.js'
 import { isExecutionPaused } from './execution-pauses.js'
 import { ContextEvidence } from './context-evidence.js'
@@ -81,6 +82,7 @@ export interface MainTurnStop {
 export interface MainTurnView { messageId: string; status: 'running' | 'stopping' | 'stopped'; stop?: MainTurnStop }
 interface MainCommand {
   fingerprint: string
+  workerProfiles?: WorkerSelections
   asyncAcceptance?: true
   messageId: string
   userSequence: number
@@ -164,6 +166,7 @@ export interface MainHealth {
 export interface MainAddress { instanceId: string; conversationId?: string }
 export interface MainInputAddress extends MainAddress { commandId: string; clientId?: string }
 export interface MainSend extends MainInputAddress { workspaceId?: string; projectId?: string; text: string; environmentId?: string; expectedPairedAt?: number; target?: ExecutionTarget;
+  workerProfiles?: WorkerSelections
   attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
@@ -1160,7 +1163,12 @@ export class MainConversation {
       || !request.text.trim() && !request.attachments?.length) throw new CoreError('INVALID_INPUT', 'Send text or an authorized attachment within the Main message limit.')
     if (request.attachments !== undefined && (!Array.isArray(request.attachments) || request.attachments.length > 10
       || request.attachments.some(id => typeof id !== 'string'))) throw new CoreError('INVALID_INPUT', 'Choose at most ten attachment references.')
+    if (request.workerProfiles !== undefined && request.clientId) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Choose Worker Profiles in the local Main conversation.')
+    }
+    const workerProfiles = structuredClone(request.workerProfiles)
     const fingerprint = createHash('sha256').update(canonicalJson([request.instanceId, request.text, request.attachments ?? [],
+      ...(workerProfiles === undefined ? [] : [{ workerProfiles }]),
       ...(request.environmentId === undefined ? [] : [request.environmentId]),
       ...(request.target === undefined ? [] : [request.target]),
       ...(request.clientId === undefined ? [] : [request.clientId]),
@@ -1204,6 +1212,10 @@ export class MainConversation {
       if (workspace && target !== workspace.target) throw new CoreError('ENVIRONMENT_DENIED', 'The selected project target changed.')
       const environmentId = automation?.environmentId ?? request.environmentId
         ?? (target === 'local-only' ? await this.defaultEnvironment?.(tx) ?? null : null)
+      if (workerProfiles !== undefined) {
+        if (!environmentId) throw new CoreError('ENVIRONMENT_DENIED', 'Choose an authorized directory for this Worker Profile.')
+        await validateWorkerSelections(root, workerProfiles)
+      }
       const references = request.attachments?.length ? await this.attachments?.resolve(tx, { instanceId: this.instanceId,
         actorId: this.source.actorId, ...(request.clientId ? { clientId: request.clientId } : {}),
         environmentId: environmentId ?? '', ids: request.attachments }) : undefined
@@ -1217,6 +1229,7 @@ export class MainConversation {
         ...(retryFailed ? {} : { asyncAcceptance: true }),
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target, ...(workspace ? { workspace } : {}),
+        ...(workerProfiles ? { workerProfiles } : {}),
         ...(expectedPairedAt === undefined ? {} : { expectedPairedAt }),
         ...(content ? { content, assets: references!.assets, attachmentIds: [...request.attachments!] } : {}),
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
@@ -1462,6 +1475,7 @@ export class MainConversation {
       ...this.memoryTools(binding, command.messageId),
       ...this.referencedProgress(binding, command, originalUserText),
       { name: 'delegate_work', description: 'Create one durable WorkBrief for one to four independent items on the execution target selected by the user. Give every item a clear goal, strict constraints and observable acceptance criteria. When attachments are present, assign their exact IDs to each item with attachmentIds; an item without attachments uses an empty array. Set capabilities to browser, mcp or office when the request requires one. Use pathGrants only for exact absolute paths and operations the user explicitly authorized for this task; never infer or expand them, and ask before adding access that the user has not granted. The Router cannot expand these grants. The Router decides and establishes the Tickets; this tool does not mean any Worker started or completed.'
+          + (command.workerProfiles ? ' Preserve the requested item order. The user selected a Worker Profile for item ' + command.workerProfiles.length + '. If the request has fewer items, ask the user to clarify before delegating.' : '')
           + (command.attachmentIds?.length ? ` Available attachments: ${JSON.stringify(command.attachmentIds.map((id, index) => ({ id, name: command.assets?.[index]?.name ?? '' })))}.` : ''),
         parameters: delegationParameters,
         execute: async args => {
@@ -1498,6 +1512,7 @@ export class MainConversation {
             ...(command.clientId ? { attachmentClientId: command.clientId } : {}),
             ...(items ? { items } : { goal: args.goal ?? '', constraints: args.constraints ?? '', acceptanceCriteria: args.acceptanceCriteria ?? '' }),
             configurationRevision, target, ...(capabilities?.length ? { capabilities } : {}),
+            ...(command.workerProfiles ? { workerProfiles: command.workerProfiles } : {}),
             ...(args.pathGrants === undefined ? {} : { pathGrants: args.pathGrants }),
             ...(command.workspace ? { workspace: command.workspace } : {}),
             ...(command.expectedPairedAt === undefined ? {} : { expectedPairedAt: command.expectedPairedAt }),

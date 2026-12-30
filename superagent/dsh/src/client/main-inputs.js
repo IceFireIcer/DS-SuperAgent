@@ -130,6 +130,7 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
       if (clearDraft) selection.current = null
       const received = { id: receipt.messageId, text: request.text ?? '', status: receipt.status, attachments: pending.attachments }
       return { pending: null, draft: clearDraft ? { text: '' } : state.draft,
+        ...(state.workerProfiles === request.workerProfiles ? { workerProfiles: undefined } : {}),
         attachments: state.attachments.filter(item => !pending.attachments?.includes(item)),
         lastAccepted: { commandId: request.commandId, messageId: receipt.messageId, status: receipt.status },
         receipts: [...state.receipts.filter(item => item.id !== receipt.messageId), received],

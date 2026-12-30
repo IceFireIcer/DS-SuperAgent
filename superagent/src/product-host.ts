@@ -923,7 +923,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
-                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles']
+                : endpoint === 'worker-profile-list' ? ['instanceId']
+                : endpoint === 'worker-profile-create' ? ['instanceId', 'commandId', 'profile']
+                : endpoint === 'worker-profile-update' ? ['instanceId', 'commandId', 'profile', 'expectedRevision']
                   : endpoint === 'session-main-send' ? ['instanceId', 'sessionId', 'commandId', 'text', 'nativeRequestId', 'environmentId', 'attachments', 'mode']
                     : endpoint === 'session-main-stop' ? ['instanceId', 'sessionId']
                   : endpoint === 'execution-options' ? ['instanceId']
@@ -1010,7 +1013,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint === 'proactive-approve' || endpoint === 'proactive-save' || endpoint === 'proactive-pause' || endpoint === 'proactive-artifact' || endpoint === 'proactive-work-artifact')) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Preparation settings and files require the local authorized product window.')
         }
-        if (client && endpoint.startsWith('preset-')) {
+        if (client && (endpoint.startsWith('preset-') || endpoint.startsWith('worker-profile-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Role presets require the local authorized product settings.')
         }
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
@@ -1957,6 +1960,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
             ...(payload.projectId === undefined ? {} : { projectId: payload.projectId as string }),
             ...(payload.target === undefined ? {} : { target: payload.target as import('./execution-target.js').ExecutionTarget }),
             ...(payload.attachments === undefined ? {} : { attachments: payload.attachments as string[] }),
+            ...(payload.workerProfiles === undefined ? {} : { workerProfiles: payload.workerProfiles as import('./worker-profiles.js').WorkerSelections }),
             ...(client ? { clientId: client.id } : {}) }
           if (payload.waitFor === 'accepted') {
             const receipt = await engine!.queueMainMessage(input, authorizeInput)
@@ -2120,6 +2124,10 @@ export async function createProductHost(context: Context, config: ProductHostCon
           expectedGeneration: payload.expectedGeneration as string, reason: payload.reason as string })
         if (endpoint === 'settings') return roleSettings(payload.limit === undefined ? 50 : payload.limit as number)
         if (endpoint === 'builtin-plugins') return builtinPlugins(context)
+        if (endpoint === 'worker-profile-list') return engine!.listWorkerProfiles(instanceId)
+        if (endpoint === 'worker-profile-create') return engine!.createWorkerProfile({ instanceId, commandId: payload.commandId as string, profile: payload.profile })
+        if (endpoint === 'worker-profile-update') return engine!.updateWorkerProfile({ instanceId, commandId: payload.commandId as string,
+          profile: payload.profile, expectedRevision: payload.expectedRevision as number })
         if (endpoint === 'preset-list') return engine!.listRolePresets({ instanceId,
           ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })

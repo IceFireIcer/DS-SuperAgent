@@ -9,6 +9,8 @@ import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
 
 export interface QuestionContext {
+  profileReview?: { type: 'permissions' | 'source' } | { type: 'capability'; kind: string; name: string;
+    source: string; version: string; dependencies: string[]; environment: string; permissions: string[]; requiresRestart: boolean | null }
   reason?: string
   impact?: string
   evidence?: string
@@ -78,7 +80,7 @@ export class Attentions {
     if (!request.question.trim() || Buffer.byteLength(request.question) > 4096) throw new CoreError('INVALID_INPUT', 'A human question needs bounded nonempty text.')
     if (!Array.isArray(request.options) || request.options.length > 10 || request.options.some(option => !option.trim() || Buffer.byteLength(option) > 512)) throw new CoreError('INVALID_ATTENTION', 'Attention options must contain at most ten bounded labels.')
     if (request.freeText === false && !request.options.length) throw new CoreError('INVALID_ATTENTION', 'A choice is required when text is disabled.')
-    const context: QuestionContext = {}
+    const context: QuestionContext = request.profileReview ? { profileReview: structuredClone(request.profileReview) } : {}
     for (const key of ['reason', 'impact', 'evidence'] as const) {
       const value = request[key]?.trim()
       if (!value) continue
@@ -108,6 +110,7 @@ export class Attentions {
         && previous.assignmentId === request.assignmentId && previous.sessionId === request.sessionId
         && previous.directionVersion === directionVersion && (previous.freeText ?? true) === (request.freeText ?? true)
         && previous.reason === context.reason && previous.impact === context.impact && previous.evidence === context.evidence
+        && JSON.stringify(previous.profileReview) === JSON.stringify(context.profileReview)
         && previous.destination.actorId === destination.actorId && previous.destination.eventId === destination.eventId
         && previous.destination.sourceInstanceId === destination.sourceInstanceId && previous.destination.threadId === destination.threadId
         && previous.options.length === options.length && previous.options.every((option, index) => option === options[index])
