@@ -257,24 +257,16 @@ image. Use one Host per data directory. The same profile upgrade checks apply.
 
 ## Testing
 
-On a Linux Actions runner with Node 24, Chrome and ChromeDriver on PATH, run
-`node docker/test.mjs ds-superagent:test` after building that image from the
-same checkout. The Docker release workflow invokes this script. To verify
-an upgrade, pass the published image as a second argument, for example
-`ghcr.io/icefireicer/ds-superagent:v1.8.2`. The script boots it with a fresh
-volume, then checks the original conversation and both Session identities
-on the candidate image across two starts.
+After building the image, run `node docker/test.mjs ds-superagent:local` from the
+repository root. The Docker release workflow runs this check on its candidate
+image. It uses isolated, network-disabled containers and disposable volumes.
+The checks cover entrypoint permissions, first start, pre-R5 profiles, UID/GID
+changes, restored files, workspace ownership and Web startup.
 
-The test uses disposable volumes and a private Docker bridge for the Web
-Host and repository mock model. Chrome opens the product directly and via a
-loopback HTTP and WebSocket proxy. The test reconnects from the same browser,
-records any required sign-in after a container replacement, checks the client served in the DSH module graph,
-reads native Main events and checks work, questions and local result attempts
-through `/api/product`. The original Worker generation stays addressable via
-`observe-read`. The suite simulates previous and same-version packages on the
-populated volume, failed activation, missing installation and legacy data.
-Separate network-disabled boots check ownership and restored files.
-
-Record the image SHA, version lines and reconnect results with the run.
-Record the original image tag for upgrade checks. TLS termination and
-production reverse proxies require separate deployment evidence.
+To verify an upgrade from a published version, pass its image as a second
+argument, for example `ghcr.io/icefireicer/ds-superagent:v1.8.2`. Build the
+candidate from the same checkout as the test. This also checks the installed
+versions and client digest, directory owners and initialization count. It
+opens Main through the authenticated product API on an empty volume and on
+a volume seeded by the previous release, then compares the conversation
+and both Session identities after upgrade and restart.
