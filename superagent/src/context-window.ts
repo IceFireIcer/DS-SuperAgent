@@ -142,9 +142,11 @@ export function estimateContextTokens(text: string) {
   return Math.ceil(Buffer.byteLength(text) / 3)
 }
 
-export function requireSpace(plan: ContextWindowPlan, reference?: ContextEvidenceRef, checkpointId?: string) {
+export function requireSpace(plan: ContextWindowPlan, reference?: ContextEvidenceRef, checkpointId?: string,
+  tools?: { tokens: number; evidenceReader: boolean }) {
   if (plan.exhausted) {
-    const message = `The ${plan.role} context needs ${plan.inputTokens} input tokens with ${plan.outputTokens} reserved for output in a ${plan.windowTokens}-token window. Resume from the saved progress after freeing context.`
+    const detail = tools?.tokens ? ` Required tools${tools.evidenceReader ? ', including the evidence reader,' : ''} use ${tools.tokens} input tokens.` : ''
+    const message = `The ${plan.role} context needs ${plan.inputTokens} input tokens with ${plan.outputTokens} reserved for output in a ${plan.windowTokens}-token window.${detail} Resume from the saved progress after freeing context.`
     throw Object.assign(new CoreError('CONTEXT_WINDOW_EXHAUSTED', message), { plan, ...(reference ? { evidenceId: reference.id } : {}),
       ...(checkpointId ? { checkpointId } : {}) })
   }
@@ -263,8 +265,8 @@ export async function prepareNativeContext(options: NativeContextInput) {
   const predictSpill = evidence && predictedResult * 3 > resultLimit(forecast, policy)
   // Forecast a bounded reference and the reader schema in place of a raw result that cannot be sent inline.
   const nextToolTokens = predictSpill ? Math.ceil(contextReferenceBytes / 3) + (readerActive ? 0 : readerCost) : predictedResult
-  const budget = { ...options, nextToolTokens,
-    nextInputTokens: base + toolTokens(active) + (readerActive ? readerCost : 0) + estimateContextTokens(text) }
+  const schemaTokens = toolTokens(active) + (readerActive ? readerCost : 0)
+  const budget = { ...options, nextToolTokens, nextInputTokens: base + schemaTokens + estimateContextTokens(text) }
   const initial = planContextWindow(budget)
   if (trace) {
     trace.forecast = forecast
@@ -294,7 +296,7 @@ export async function prepareNativeContext(options: NativeContextInput) {
       { checkpointId: prepared?.checkpoint.id })
   }
   const plan = prepared?.applyCompaction ? planContextWindow({ ...budget, usedTokens: prepared.historyTokens }) : initial
-  requireSpace(plan, undefined, prepared?.checkpoint.id)
+  requireSpace(plan, undefined, prepared?.checkpoint.id, { tokens: schemaTokens, evidenceReader: readerActive })
   let occupied = plan.inputTokens - nextToolTokens
   let resultBytes = 0
   const spills: { id: string; source: string; totalBytes: number; at: number; trigger: 'input-limit' | 'inline-limit' }[] = []

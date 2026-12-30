@@ -315,6 +315,34 @@ test('a profile-free Router request uses the current source setting even if it m
   assert.deepEqual(calls.map(call => call.model), ['wide', 'small'])
 })
 
+test('switching back restores the original session, required tools and readable evidence after a window refusal', async t => {
+  const { sessions, calls, storage, evidence } = await fixture(t)
+  const turn = { sessionId: 'resume', role: 'main', evidence: evidence('main', 'resume') }
+  await sessions.run({ ...turn, text: 'Verify the original order.', tools: [] })
+  const reference = await turn.evidence.store('Original verified item.', 'verify_rows')
+  const verify = { name: 'verify_rows', description: 'Required column. '.repeat(900), parameters: {}, execute: async () => 'Verified.' }
+  const request = { ...turn, text: 'Check the remaining rows.', tools: [verify],
+    checkpoint: { facts: { evidence: [reference.id], constraints: ['Read only'] } } }
+  sessions.setMainProfile(profile(small))
+  let checkpointId
+  await assert.rejects(sessions.run(request), error => {
+    assert.equal(error.code, 'CONTEXT_WINDOW_EXHAUSTED')
+    assert.match(error.message, /tool.*evidence/iu)
+    checkpointId = error.checkpointId
+    return !!checkpointId
+  })
+  assert.equal(calls.length, 1)
+  const saved = await storage.transaction(instanceId, tx => tx.list('context-checkpoint', 10))
+  assert.equal(saved.find(item => item.id === checkpointId).facts.latestRequirement, request.text)
+  sessions.setMainProfile(profile(first))
+  await sessions.run(request)
+  const sent = calls.at(-1)
+  assert.equal(sent.model, 'wide')
+  assert.match(JSON.stringify(sent.messages), /Verify the original order/u)
+  assert.equal(lastUserText(sent), request.text)
+  assert.deepEqual(sent.tools.map(tool => tool.name).sort(), ['read_context_evidence', 'verify_rows'])
+})
+
 test('a text target refuses required image input before delivery', async t => {
   const { sessions, calls } = await fixture(t)
   sessions.setMainProfile(profile(small))
