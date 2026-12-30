@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createProductHost } from '../dist/index.js'
+import { createProductHost, productHttpPlugin } from '../dist/index.js'
+import { createProductApi } from '../dsh/src/client/api.js'
 import { nativeContext, textResponse } from '../dev/native-mock.mjs'
 import { RemoteProductClient } from '../../app/src/remote-product-client.mjs'
 
@@ -26,7 +27,7 @@ async function fixture(t, { beforeReply, gateway = true } = {}) {
     await rm(directory, { recursive: true, force: true })
     await rm(workspaceRoot, { recursive: true, force: true })
   })
-  return { product, address: product.clientGateway?.url }
+  return { native, product, address: product.clientGateway?.url }
 }
 
 async function direct(address, token, path, body) {
@@ -38,10 +39,33 @@ async function direct(address, token, path, body) {
   return { status: response.status, body: await response.json() }
 }
 
-test('the Web product is available independently of the desktop gateway', async t => {
-  const { product } = await fixture(t, { gateway: false })
-  const { instanceId } = await product.dispatch('open')
-  assert.deepEqual(await product.dispatch('client-gateway-status', { instanceId }), { instanceId, enabled: false })
+test('a new Web client recovers the same Main and receipt through /api/product with the desktop gateway off', async t => {
+  const { native, product } = await fixture(t, { gateway: false })
+  const routes = new Map()
+  native.provide('superagentProduct', product)
+  native.provide('connection', { fetch: { register(route) {
+    routes.set(route.path, route)
+    return () => routes.delete(route.path)
+  } } })
+  native.provide('connection.authentication', {})
+  await native.plugin(productHttpPlugin)
+  const openPage = () => createProductApi({ fetch: async (url, options) => {
+    const request = new Request(new URL(url, 'http://fixture/'), options)
+    assert.equal(request.credentials, 'same-origin')
+    return routes.get(new URL(request.url).pathname).fetch(request)
+  } }).productCall
+  const web = openPage()
+  const { instanceId, mainId } = await web('open')
+  assert.equal(instanceId, 'personal')
+  assert.deepEqual(await web('client-gateway-status', { instanceId }), { instanceId, enabled: false })
+  const command = { instanceId, commandId: 'page-reload', text: 'Keep this Web conversation.' }
+  const receipt = await web('send', command)
+  const reconnected = openPage()
+  assert.equal((await reconnected('open')).mainId, mainId)
+  assert.equal((await reconnected('send', command)).messageId, receipt.messageId)
+  const { messages } = await reconnected('history', { instanceId })
+  assert.equal(messages[0].id, receipt.messageId)
+  assert.deepEqual(messages.map(message => message.text), [command.text, 'The same Main is here.'])
 })
 
 test('the Host completes an admitted turn while the desktop is disconnected', { timeout: 30000 }, async t => {

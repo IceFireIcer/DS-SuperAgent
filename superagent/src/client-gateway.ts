@@ -1,6 +1,8 @@
 import { isOrganizationEndpoint } from './conversation-organization.js'
+import { lookup } from 'node:dns/promises'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
+import { BlockList, isIPv6 } from 'node:net'
 import type { Engine } from './engine.js'
 import type { ClientAccess, ClientCapability, ClientIdentity } from './client-access.js'
 import type { ProductHost } from './product-host.js'
@@ -15,7 +17,13 @@ export interface ClientGatewayOptions {
   product?: Pick<ProductHost, 'dispatch'>
 }
 
-const loopback = new Set(['127.0.0.1', '::1', 'localhost'])
+const loopback = new BlockList()
+loopback.addSubnet('127.0.0.0', 8)
+loopback.addAddress('::1', 'ipv6')
+function isLoopback(address: string) {
+  return loopback.check(address, isIPv6(address) ? 'ipv6' : 'ipv4')
+}
+
 const commandRoutes = new Map<string, (engine: Engine, body: Record<string, unknown>) => Promise<unknown>>([
   ['submit', (engine, body) => engine.submit(body as never)],
   ['answer', (engine, body) => engine.answerAttention(body as never)],
@@ -74,7 +82,8 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
   access.assertEngine(engine)
   if (access.getInstanceId() !== instanceId) throw new CoreError('INVALID_CONFIG', 'Client access and the Engine must serve the same Instance.')
   const secure = options.tls !== undefined
-  if (!loopback.has(host) && !secure) {
+  const bindHost = host === 'localhost' ? (await lookup(host)).address : host
+  if (!secure && (!['127.0.0.1', '::1', 'localhost'].includes(host) || !isLoopback(bindHost))) {
     throw new CoreError('TRANSPORT_INSECURE', 'A client gateway may bind outside loopback only with TLS configured.')
   }
   const maxEvents = options.maxEvents ?? 100
@@ -209,11 +218,11 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
     ? createHttpsServer({ key: options.tls!.key, cert: options.tls!.cert }, (request, response) => { void handler(request, response) })
     : createHttpServer((request, response) => { void handler(request, response) })
   server.requestTimeout = 15000
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve) })
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, bindHost, resolve) })
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('The client gateway did not bind a TCP port.')
   const url = `${secure ? 'https' : 'http'}://${host.includes(':') ? `[${host}]` : host}:${address.port}`
-  const addressType = loopback.has(address.address) ? 'loopback' : 'network'
+  const addressType = isLoopback(address.address) ? 'loopback' : 'network'
   return { url, instanceId, secure, addressType, close: () => new Promise<void>((resolve, reject) => {
     server.close(error => error ? reject(error) : resolve())
     server.closeIdleConnections()
