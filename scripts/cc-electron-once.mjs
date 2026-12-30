@@ -233,7 +233,7 @@ async function inspectPlan(works, locale) {
   record('four work items ' + locale)
   const phases = []
   for (const work of works) {
-    const row = page.locator('.bt-brief-item[data-work-item-id="' + work.brief.workItemId + '"]').first()
+    const row = page.locator('.bt-brief-item[data-work-item-id=' + JSON.stringify(work.brief.workItemId) + ']').first()
     const summary = row.locator(':scope > summary')
     await showDetails(summary)
     assert.equal(await row.getAttribute('data-ticket-id'), work.receipt.ticketId)
@@ -254,7 +254,7 @@ async function inspectPlan(works, locale) {
   }
   console.log('CC PASS #494 one original plan, four item/ticket pairs, keyboard expansion, phases', locale, phases)
 }
-const questionFor = control => page.locator('.bt-main-questions [data-main-question="' + control.attention.id + '"]').first()
+const questionFor = control => page.locator('.bt-main-questions [data-main-question=' + JSON.stringify(control.attention.id) + ']').first()
 async function inspectQuestion(control, locale, environment) {
   record('capability request ' + locale)
   const question = questionFor(control)
@@ -310,13 +310,14 @@ async function hostSession(locale, gateway, control) {
   const writer = await command('client-enroll', { label: 'Invoice editor ' + locale, capabilities: ['read', 'command'] })
   const reader = await command('client-enroll', { label: 'Invoice reader ' + locale, capabilities: ['read'] })
   const current = questionFor(control)
-  const row = page.locator('.bt-brief-item[data-work-item-id="' + control.workItemId + '"]').first()
+  const row = page.locator('.bt-brief-item[data-work-item-id=' + JSON.stringify(control.workItemId) + ']').first()
   async function connect(enrollment, allow) {
     record('desktop ' + (allow ? 'command' : 'read-only') + ' ' + locale)
     await openForm()
     await page.locator('#product-host-address').fill(gateway.url)
     await page.locator('#product-host-instance').fill(instanceId)
     await page.locator('#product-host-credential').fill(enrollment.token)
+    record('submit Host connection')
     await dialog.locator('form button[type=submit]').press('Enter')
     await dialog.waitFor({ state: 'hidden' })
     const remote = await status()
@@ -326,6 +327,7 @@ async function hostSession(locale, gateway, control) {
     await current.waitFor()
     await row.waitFor({ state: 'attached' })
     assert.equal(await row.getAttribute('data-ticket-id'), control.ticketId)
+    record('verify connected Host question')
     const header = current.locator('.bt-question-header')
     if (await header.getAttribute('aria-expanded') !== 'true') await header.press('Enter')
     assert.equal(await current.locator('.bt-question-send').count(), allow ? 1 : 0)
@@ -403,6 +405,7 @@ async function run() {
   const control = works[1].control
   assert.equal(control.attention.reason, 'missing')
   assert.equal(control.attention.profileReview.environment, environment)
+  record('locate original Main question by its stored ID')
   await questionFor(control).waitFor()
   for (const locale of ['en', 'zh']) {
     if (locale === 'zh') {
