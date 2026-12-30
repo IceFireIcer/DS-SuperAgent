@@ -624,6 +624,7 @@ export class Engine {
           }
           return { ticketId, status, reason: conversation.reason, lifecycle: conversation.lifecycle,
             progress: {
+              ...(conversation.resources?.length ? { resources: conversation.resources } : {}),
               running: currentTicket?.id === ticketId && currentTicket.state === 'open' && !currentTicket.constraint && status === 'running'
                 && assignment?.ticketId === ticketId && assignment.state === 'running'
                 && (conversation.reason === 'worker-running' || conversation.reason === 'worker-background'),

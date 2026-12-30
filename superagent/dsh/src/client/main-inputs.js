@@ -168,7 +168,9 @@ export function createMainInput({ key, instanceId, conversationId, call, onAccep
         draft: state.draft === initialDraft ? draft : state.draft, attachments: [...restored.attachments, ...state.attachments],
         nextLocation: state.nextLocation ?? location,
         error: t('Main has no receipt for this message yet.') }))
-    } else if (!source.getSnapshot().sending) update({ error: t('Main has no receipt for this message yet.') })
+    } else if (!source.getSnapshot().sending && !source.getSnapshot().error) {
+      update({ error: t('Main has no receipt for this message yet.') })
+    }
     return result.receipt
   }
 

@@ -2235,15 +2235,17 @@ export class Execution {
           // DSH reports the exact calling Agent; the child is registered under that same live parent.
           const parent = caller ?? this.sessions.agentOf(assignment.sessionId)
           if (!parent) throw new CoreError('STALE_ASSIGNMENT', 'The delegating Worker Session is no longer live.')
+          const destination = this.sessions.childDestination(parent)
           const ticket = (await this.storage.transaction(this.instanceId, transaction => transaction.get<Work['ticket']>('ticket', ticketId)))!
           const scope = {
             parent, cwd: bound!.cwd, environmentId: assignment.environment!.id, mandateId: ticket.mandateId, tools,
-            model: configuration.roles.worker.model,
+            model: destination.model,
+            checkDestination: destination.check,
             configurationRevision: configuration.revision,
             recordUse: async (sessionId: string) => {
               await this.storage.transaction(this.instanceId, transaction => this.roleConfig.recordUse(transaction, {
                 sessionId, role: 'worker', revision: configuration.revision,
-                router: configuration.roles.router.model, worker: configuration.roles.worker.model,
+                router: configuration.roles.router.model, worker: destination.model,
               }))
             },
             authorize: async (tx: AsyncTx) => {
@@ -2283,7 +2285,7 @@ export class Execution {
         description: 'Read one child Agent of this Ticket: state and its bounded result. A running child is not a result.',
         parameters: { subagentId: { type: 'string', required: true } },
         execute: async (args: Record<string, string>) => {
-          const record = await this.storage.transaction(this.instanceId, transaction => this.subagents!.get(transaction, ticketId, args.subagentId!))
+          const record = await this.storage.transaction(this.instanceId, transaction => this.subagents!.getForWorker(transaction, assignment, args.subagentId!))
           if (!record) throw new CoreError('NOT_FOUND', 'The subagent does not belong to this Ticket.')
           return JSON.stringify({ subagentId: record.id, state: record.state, ...(record.result ? { result: record.result } : {}), ...(record.reason ? { reason: record.reason } : {}) })
         },
@@ -2296,7 +2298,7 @@ export class Execution {
           if (!reason || Buffer.byteLength(reason) > 2048) throw new CoreError('INVALID_INPUT', 'A subagent cancellation needs a bounded reason.')
           if (reported) throw new CoreError('REPORT_SEALED', 'Delegation is sealed after the ready report.')
           const requested = await this.storage.transaction(this.instanceId, transaction =>
-            this.subagents!.requestCancel(transaction, { ticketId, id: args.subagentId!, reason: 'worker' }))
+            this.subagents!.requestCancel(transaction, { ticketId, id: args.subagentId!, reason: 'worker', assignment }))
           const stopped = await this.stopSubagents(ticketId, [requested.id])
           return JSON.stringify({ subagentId: requested.id, state: stopped.length ? 'cancelled' : requested.state, cancelReason: requested.cancelReason })
         },
@@ -2446,6 +2448,10 @@ export class Execution {
               throw new CoreError('WORK_MESSAGE_DENIED', 'This Worker turn is no longer authorized to exchange messages.')
             }
             const location = this.environments.find(candidate => candidate.config.id === current.environment?.id)
+            if (!location || !current.environment || !sameEnvironment(current.environment, location) || !location.config.permissions.includes('read')) {
+              throw new CoreError('WORK_MESSAGE_DENIED', 'Restore the authorized working directory before exchanging evidence.')
+            }
+            location.authorize({ instanceId: this.instanceId, actorId: source.source.actorId })
             await this.assertWorkerLocationIn(tx, source, current, location)
           } }) : []),
       ...jobTools,

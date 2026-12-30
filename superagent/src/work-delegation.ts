@@ -226,6 +226,7 @@ export interface MainWorkCard {
 }
 
 export interface MainWorkProgress {
+  resources?: import('./resource-coordination.js').ResourceView[]
   running: boolean
   reason: Work['intent']['reason']
   verification: 'evidence' | 'missing' | 'stale'

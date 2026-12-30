@@ -47,6 +47,7 @@ export interface NativeSessionRequest {
   directionVersion?: number | undefined
   workLinks?: readonly { kind: 'checkpoint' | 'report'; id: string }[]
   usageScope?: Partial<UsageBudgetScope>
+  additionalScopes?: Partial<UsageBudgetScope>[]
   injectedSkills?: readonly string[]
   lifecycle?: CapabilityLifecycle
   checkpoint?: ContextCheckpointInput
@@ -181,6 +182,7 @@ export class NativeSessions {
   private readonly adoptionCuts = new Map<string, number>()
   private readonly routerQueue: RouterTask[] = []
   private readonly localAccess = new RoleContextAccess()
+  private readonly workerDestinations = new WeakMap<Agent, { model: RoleModel; check(toolResults: boolean): Promise<void> }>()
   private readonly routeVersions = { main: 0, router: 0, worker: 0 }
   private routerDraining = false
   private closed = false
@@ -261,6 +263,12 @@ export class NativeSessions {
 
   /** The live Worker for a child Session’s initiator scope. */
   agentOf(sessionId: string) { return this.agents.get(sessionId) }
+
+  childDestination(parent: Agent) {
+    const destination = this.workerDestinations.get(parent)
+    if (!destination) throw new CoreError('STALE_ASSIGNMENT', 'The Worker has no authorized model destination.')
+    return destination
+  }
 
   private async serialMain<T>(queue: Map<SessionId, Promise<unknown>>, id: SessionId, run: () => Promise<T>) {
     const previous = queue.get(id) ?? Promise.resolve()
@@ -495,7 +503,7 @@ export class NativeSessions {
   }
 
   private routeFor({ role, profile }: NativeSessionRequest) {
-    if (role === 'main') return this.routes.main
+    if (role === 'main') return profile?.model ?? this.routes.main
     const follows = profile ? profile.modelSource === 'main' : this.followMain?.[role]
     if (follows && this.routes.main) {
       const { provider, model } = this.routes.main
@@ -531,7 +539,8 @@ export class NativeSessions {
           while (this.routerQueue[0]?.request.coalesce) {
             const next = this.routerQueue[0]
             if (next.background || next.queuedEndpoint !== firstTask.queuedEndpoint || next.request.sessionId !== first.sessionId || next.request.routerScope !== first.routerScope) break
-            if (!isDeepStrictEqual(next.request.profile, first.profile) || !isDeepStrictEqual(next.request.usageScope, first.usageScope)) break
+            if (!isDeepStrictEqual(next.request.profile, first.profile) || next.request.usageScope?.lane !== first.usageScope?.lane
+              || next.request.usageScope?.purpose !== first.usageScope?.purpose) break
             const requests = [...batch.map(task => task.request), next.request]
             const toolCount = requests.reduce((count, task) => count + task.tools.length, 0)
             const byteCount = Buffer.byteLength(JSON.stringify(requests.map(task => ({ text: task.text, tools: task.tools.map(({ name, description, parameters }) => ({ name, description, parameters })) }))))
@@ -545,6 +554,7 @@ export class NativeSessions {
         const request = batch.length === 1 && !first.coalesce ? first : {
           ...first,
           coalesce: false,
+          additionalScopes: batch.slice(1).map(task => task.request.usageScope ?? {}),
           text: batch.length === 1 ? first.text : `Process these queued Router notifications together. Handle each item using its matching tools.\n${batch.map((task, index) => `Notification ${index + 1}:\n${task.request.text}`).join('\n')}`,
           tools: batch.flatMap((task, index) => task.request.tools.map(tool => ({ ...tool, ...(batch.length === 1 ? {} : { name: (toolNameCounts.get(tool.name) ?? 0) > 1 ? `${tool.name}_${index + 1}` : tool.name, description: `${tool.description} Handle notification ${index + 1} only.` }),
             execute: async (args: Record<string, string>, signal: AbortSignal) => { const result = await tool.execute(args, signal); handled[index] = true; return result } }))),
@@ -634,7 +644,7 @@ export class NativeSessions {
     const assertCurrent = () => {
       const current = currentRoute()
       const sameEndpoint = current && current.provider === route.provider && contextEndpoint(this.context, route.provider) === endpoint
-      const changed = follows && mainVersion !== this.routeVersions.main || (!profile || role === 'main' || follows) && version !== this.routeVersions[role]
+      const changed = follows && mainVersion !== this.routeVersions.main || (!profile || follows) && version !== this.routeVersions[role]
       // An admitted Worker owns its revision until idle, within its original data boundary.
       if (!active || !sameEndpoint || changed && !(dispatched && role === 'worker')) {
         throw new CoreError(active && !started ? 'CONTEXT_PREPARATION_CHANGED' : 'CONTEXT_MODEL_CHANGED',
@@ -770,6 +780,16 @@ export class NativeSessions {
         ...(prepared ? { maxTokens: prepared.plan.outputTokens } : Number.isFinite(outputCap) ? { maxTokens: outputCap } : {}) },
       ...(cwd ? { meta: { cwd } } : {}),
       setup: (async (scoped, agent) => {
+        if (role === 'worker') {
+          // A child may still be active after the parent turn is idle. Retain that turn's source and endpoint.
+          this.workerDestinations.set(agent, { model: { ...route }, check: async toolResults => {
+            if (toolResults) access.kinds.add('tool-results')
+            await access.verify()
+            if (contextEndpoint(this.context, route.provider) !== endpoint) {
+              throw new CoreError('CONTEXT_MODEL_CHANGED', 'The delegated model destination changed.')
+            }
+          } })
+        }
         await request.lifecycle?.beforeStep(prepared?.currentPlan())
         const entries = (prepared?.tools ?? request.tools).map(tool => ({
           definition: defineTool({
@@ -858,7 +878,7 @@ export class NativeSessions {
                 purpose: request.role === 'main' ? 'conversation' : request.role === 'router' ? 'planning' : 'execution',
                 ...request.usageScope, role: request.role, sessionId: request.sessionId, messageId, requestId: randomUUID(),
                 afterSeq: Number(events.at(-1)?.seq ?? -1), provider: route.provider, model: route.model, inputTokens: inputTokens + transientTokens,
-                outputTokens: creation.agentOptions.maxTokens ?? 4096, durationMs: timeoutMs })
+                outputTokens: creation.agentOptions.maxTokens ?? 4096, durationMs: timeoutMs }, request.additionalScopes)
               if (id) pending = { id, started: Date.now(), offset: events.length }
             } catch (error) {
               admissionError = error

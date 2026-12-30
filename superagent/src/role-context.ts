@@ -28,7 +28,8 @@ export function contextEndpoint(context: Context, provider: string) {
 }
 
 type Material = 'history' | 'memory' | 'attachments' | 'tool-results' | 'summary' | 'tools'
-interface Origin { endpoint: string; materials: Material[] }
+interface SourceScope { workItemId?: string; projectId?: string; workspaceId?: string }
+interface Origin { endpoint: string; materials: Material[]; scopes?: SourceScope[] }
 
 function materialKinds(request: NativeSessionRequest, history: readonly SessionEvent[]) {
   const kinds = new Set<Material>(['history'])
@@ -54,8 +55,7 @@ function denied(kind: Material, target: string) {
   return new CoreError('CONTEXT_TRANSFER_DENIED', 'The destination lacks permission for ' + kind + '. Resume with an authorized endpoint. Target ' + target)
 }
 
-async function operationScope(tx: AsyncTx, request: NativeSessionRequest) {
-  const scope = request.usageScope ?? {}
+async function operationScope(tx: AsyncTx, request: NativeSessionRequest, scope = request.usageScope ?? {}) {
   const ticketId = scope.ticketId ?? request.evidence?.scope.ticketId
   const link = ticketId ? await tx.get<{ workBriefId: string; workItemId?: string }>('work-ticket', ticketId) : undefined
   const briefId = scope.workBriefId ?? link?.workBriefId
@@ -89,28 +89,39 @@ export class RoleContextAccess {
       const read = (key: string) => tx ? tx.get<Origin>('context-evidence', key) : this.local.get(key)
       const saved = await read(id)
       const origin = saved ?? (parent ? await read(key(parent)) : undefined)
-      const { mainSessionId, ...scope } = tx ? await operationScope(tx, request) : { mainSessionId: undefined }
-      const source = mainSessionId && mainSessionId !== request.sessionId ? await read(key(mainSessionId)) : undefined
-      // A first dispatch can already carry a queued notice or an accepted Main brief.
-      const foreign = queuedEndpoint !== target || (origin ? origin.endpoint !== target : unbound)
-        || !!source && source.endpoint !== target
-      for (const kind of origin?.materials ?? []) kinds.add(kind)
-      for (const kind of source?.materials ?? []) kinds.add(kind)
+      const scopes = new Map<string, SourceScope>()
+      const remember = (scope: SourceScope) => scopes.set(fingerprint(scope), scope)
+      let foreign = queuedEndpoint !== target || (!origin && unbound)
+      const inherit = (source: Origin | undefined) => {
+        if (!source) return
+        foreign ||= source.endpoint !== target
+        for (const kind of source.materials) kinds.add(kind)
+        // Older records have no scoped grant. Only a global rule may authorize those materials.
+        for (const scope of source.scopes ?? [{}]) remember(scope)
+      }
+      inherit(origin)
+      if (tx) {
+        for (const input of [request.usageScope, ...request.additionalScopes ?? []]) {
+          const { mainSessionId, ...scope } = await operationScope(tx, request, input)
+          remember(scope)
+          if (mainSessionId && mainSessionId !== request.sessionId) inherit(await read(key(mainSessionId)))
+        }
+      }
       if (foreign && (!tx || !this.policy)) throw denied('history', target)
       if (tx && this.policy) {
         // Process notes can reveal their sources even before a checkpoint exists.
         const required = phase === 'summary' ? new Set(kinds).add('summary') : kinds
-        for (const kind of required) {
+        for (const scope of scopes.values()) for (const kind of required) {
           const auth = await this.policy.authorizeIn(tx, { ...scope, capability: 'model-context', resource: target, action: kind,
-            operationId: fingerprint([request.role, request.sessionId, target, kind]) })
+            operationId: fingerprint([request.role, request.sessionId, target, kind, scope]) })
           const explicit = auth.rules.some(rule => rule.matched && rule.capability === 'model-context' && rule.resource === target)
           const restricted = auth.rules.some(rule => rule.matched || rule.capability === 'model-context' && rule.resource === target)
           if (foreign && !explicit || (foreign || restricted) && auth.decision !== 'allow') throw denied(kind, target)
         }
       }
       if (phase !== 'dispatch') return
-      const next = { endpoint: foreign ? 'mixed' : endpoint, materials: [...kinds] }
-      if (saved?.endpoint === next.endpoint && saved.materials.length === next.materials.length) return
+      const next = { endpoint: foreign ? 'mixed' : endpoint, materials: [...kinds], scopes: [...scopes.values()] }
+      if (saved?.endpoint === next.endpoint && saved.materials.length === next.materials.length && saved.scopes?.length === next.scopes.length) return
       if (!tx) this.local.set(id, next)
       else if (saved) await tx.replace('context-evidence', id, next)
       else await tx.insert('context-evidence', id, next)

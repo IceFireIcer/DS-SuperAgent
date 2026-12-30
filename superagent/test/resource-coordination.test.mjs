@@ -243,6 +243,24 @@ test('an uncertain command blocks the write even after turn cleanup and a restar
   await assert.rejects(blocked, { name: 'AbortError' })
 })
 
+test('independent outputs can both upgrade to serial checkout verification', async t => {
+  const { manager, waiting } = fixture(t)
+  for (const name of ['alpha', 'beta']) await manager.run(request(name, name), async () => true)
+  const order = []
+  async function verify(name) {
+    await manager.run({ ...request(name, '.'), intent: writeIntent('run_shell', {}) }, async () => {
+      order.push(name)
+      await sleep(30)
+      order.push(name + ' done')
+    })
+    await manager.finishTurn(name)
+  }
+  const first = verify('alpha')
+  await waiting('alpha')
+  await Promise.all([first, verify('beta')])
+  assert.deepEqual(order, ['alpha', 'alpha done', 'beta', 'beta done'])
+})
+
 test('a third writer cannot complete a circular wait or take another writer’s output', async t => {
   const { manager, waiting } = fixture(t)
   for (const name of ['a', 'b', 'c']) await manager.run(request(name, name), async () => true)

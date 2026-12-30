@@ -34,6 +34,7 @@ interface Target {
 }
 
 interface Claim extends Target {
+  operation?: WriteIntent['operation']
   id: string
   sourceInstanceId: string
   ticketId: string
@@ -150,8 +151,18 @@ function sameWriter(left: Claim, right: Claim) {
 
 function blocker(claims: Claim[], request: Claim) {
   const conflicts = claims.filter(other => other.id !== request.id && overlaps(request, other))
-  const owner = conflicts.find(other => other.state !== 'waiting'
-    && (other.state === 'unknown' || other.state === 'writing' || !sameWriter(other, request)))
+  const owner = conflicts.find(other => {
+    if (other.state === 'waiting') return false
+    if (other.state !== 'held' || other.jobId) return true
+    if (sameWriter(other, request)) return false
+    // Two independent file writers can both need the checkout next. Let only the earlier
+    // command proceed. Keep both file reservations and verify the waiting writer's output again.
+    const queuedUpgrade = request.operation === 'command' && !request.subagentId && !other.subagentId
+      && other.world === 'local' && other.baseline && conflicts.some(waiter => waiter.state === 'waiting'
+        && waiter.operation === 'command' && waiter.path === request.path && waiter.sequence > request.sequence
+        && waiter.turnId === other.turnId && sameWriter(waiter, other))
+    return !queuedUpgrade
+  })
   if (owner) return owner
   // A writer must be able to finish validation before a waiter for its own output can advance.
   return conflicts.find(earlier => earlier.state === 'waiting' && earlier.sequence < request.sequence
@@ -305,13 +316,14 @@ export class WriteResources {
       const sequence = (await tx.get<number>('work-command', sequenceKey) ?? 0) + 1
       if (!await tx.replace('work-command', sequenceKey, sequence)) await tx.insert('work-command', sequenceKey, sequence)
       const { assignment, turnId, subagentId } = request
-      claim = { ...target, id, sequence, turnId, state: 'waiting', since: Date.now(), runtimeToken: this.runtimeToken,
+      claim = { ...target, operation: request.intent.operation, id, sequence, turnId, state: 'waiting', since: Date.now(), runtimeToken: this.runtimeToken,
         sourceInstanceId: this.sourceInstanceId, ticketId: assignment.ticketId, assignmentId: assignment.id,
         generation: assignment.generation, ...(subagentId ? { subagentId } : {}) }
       await tx.insert('work-command', id, claim)
     }
     if (claim.state === 'writing') return true
     if (claim.state !== 'waiting') throw new CoreError('STALE_ASSIGNMENT', 'The write reservation is no longer available.')
+    if (!waited) claims.push(claim)
     const owner = blocker(claims, claim)
     if (owner) {
       if (closesCycle(claims, claim, owner)) {
@@ -319,7 +331,18 @@ export class WriteResources {
       }
       return false
     }
-    if (waited) await request.validate(tx, true)
+    if (waited) {
+      await request.validate(tx, true)
+      if (claim.operation === 'command' && claim.world === 'local') {
+        for (const held of claims) {
+          if (held.state !== 'held' || held.jobId || held.turnId !== claim.turnId || !sameWriter(held, claim)) continue
+          const current = await writeTarget(request.assignment.environment!, { operation: 'write', path: held.path })
+          if (held.path !== current.path || !held.baseline || held.baseline !== current.baseline) {
+            throw new CoreError('RESOURCE_BASELINE_CHANGED', 'An earlier command changed this output. Read it again before verification.')
+          }
+        }
+      }
+    }
     await tx.replace('work-command', id, { ...claim, state: 'writing' })
     return true
   }
@@ -341,7 +364,7 @@ export class WriteResources {
       if (waited) {
         await request.recheck()
         const current = await inspect()
-        if (target.path !== current.path || target.world !== current.world || target.baseline !== current.baseline) {
+        if (!target.baseline || target.path !== current.path || target.world !== current.world || target.baseline !== current.baseline) {
           throw new CoreError('RESOURCE_BASELINE_CHANGED', 'The target changed while queued. Read the current version before retrying.')
         }
         await this.storage.transaction(this.instanceId, tx => request.validate(tx, true))
@@ -357,11 +380,12 @@ export class WriteResources {
         throw error
       }
     } finally {
+      const written = completed && request.intent.operation === 'write' ? await inspect().catch(() => undefined) : undefined
       await commandTransaction(this.storage, this.instanceId, async tx => {
         const claim = await tx.get<Claim>('work-command', id)
         if (!claim || claim.jobId) return
         if (unknown || completed && request.intent.operation === 'write') {
-          await tx.replace('work-command', id, { ...claim, state: unknown ? 'unknown' : 'held' })
+          await tx.replace('work-command', id, { ...claim, baseline: written?.baseline, state: unknown ? 'unknown' : 'held' })
         } else await tx.remove('work-command', id)
       })
     }

@@ -247,6 +247,21 @@ test('revoking a transfer after preparation prevents the first adapter call on t
   assert.equal(calls.length, 1)
 })
 
+test('an admitted Main keeps its model revision and Router checks every batched source', async t => {
+  const { sessions, calls, storage } = await fixture(t)
+  sessions.setMainProfile(profile(small))
+  await sessions.run({ role: 'main', sessionId: 'accepted', text: 'Accepted', profile: profile(first), tools: [] })
+  assert.equal(calls[0].model, first.model)
+  const queued = { role: 'router', sessionId: 'shared', tools: [], routerScope: 'same', coalesce: true }
+  const results = await Promise.allSettled(['a', 'b'].map(projectId => sessions.run({ ...queued, text: projectId,
+    usageScope: { ticketId: projectId, projectId } })))
+  assert.ok(results.every(result => result.reason?.code === 'ROUTER_NOTICE_UNHANDLED'))
+  assert.equal(calls.length, 2)
+  const origins = await storage.transaction(instanceId, tx => tx.list('context-evidence', 20))
+  const scopes = origins.flatMap(origin => origin.scopes ?? [])
+  assert.deepEqual(scopes.map(scope => scope.projectId).filter(Boolean).sort(), ['a', 'b'])
+})
+
 test('a queued follower uses the latest route while an independent profile keeps its target', async t => {
   const { sessions, calls } = await fixture(t)
   const turn = { role: 'router', profile: { ...profile(first), modelSource: 'main' }, text: 'Plan', tools: [] }

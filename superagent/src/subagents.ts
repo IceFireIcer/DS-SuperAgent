@@ -114,6 +114,7 @@ export interface SubagentScope {
   /** Tools that are safe to hand down. Router-only and delivery tools are never in this list. */
   tools: NativeTool[]
   model: RoleModel
+  checkDestination?(toolResults: boolean): Promise<void>
   configurationRevision: number
   recordUse(sessionId: string): Promise<void>
   /** Revalidate delegated authority before launch and each native operation. */
@@ -417,6 +418,15 @@ export class Subagents {
         agentOptions: { provider: scope.model.provider, model: scope.model.model,
           ...(scope.model.effort ? { reasoningEffort: ReasoningEffortId(scope.model.effort) } : {}) },
         setup: scoped => {
+          scoped.on('llm/stream', async function* (options, next) {
+            if (options.sessionId !== sessionId || options.purpose) return yield* next()
+            if (options.provider !== scope.model.provider || options.model !== scope.model.model) {
+              throw new CoreError('CONTEXT_MODEL_CHANGED', 'The child must use the delegating Worker model.')
+            }
+            await guard()
+            await scope.checkDestination?.(options.messages.some(message => message.role === 'tool'))
+            yield* next()
+          })
           scoped.on('agent/request', async ({ agent }, next) => {
             await settleBudget()
             await guard()

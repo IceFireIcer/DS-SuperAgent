@@ -25,6 +25,8 @@ function Requirements({ intent }) {
 
 function waitingReason(work, phase) {
   const { control, progress, executionSelection } = work
+  const resource = progress?.resources?.find(item => item.state === 'waiting' || item.state === 'unknown')
+  if (resource?.nextStep) return hostText(resource.nextStep)
   if (control?.stop && control.stop.resumedAt == null) return control.stop.reason || phaseLabel(phase)
   if (phase === 'environment-waiting') {
     return executionSelection?.status === 'waiting' && executionSelection.ticketId === work.receipt.ticketId && executionSelection.reason

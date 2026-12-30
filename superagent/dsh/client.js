@@ -15015,6 +15015,8 @@ function Requirements({ intent }) {
 }
 function waitingReason(work, phase) {
   const { control, progress, executionSelection } = work;
+  const resource = progress?.resources?.find((item) => item.state === "waiting" || item.state === "unknown");
+  if (resource?.nextStep) return hostText(resource.nextStep);
   if (control?.stop && control.stop.resumedAt == null) return control.stop.reason || phaseLabel(phase);
   if (phase === "environment-waiting") {
     return executionSelection?.status === "waiting" && executionSelection.ticketId === work.receipt.ticketId && executionSelection.reason ? hostText(executionSelection.reason) : phaseLabel(phase);
@@ -17911,7 +17913,9 @@ function createMainInput({ key: key2, instanceId, conversationId, call: call2, o
         nextLocation: state.nextLocation ?? location,
         error: t("Main has no receipt for this message yet.")
       }));
-    } else if (!source2.getSnapshot().sending) update({ error: t("Main has no receipt for this message yet.") });
+    } else if (!source2.getSnapshot().sending && !source2.getSnapshot().error) {
+      update({ error: t("Main has no receipt for this message yet.") });
+    }
     return result.receipt;
   }
   function check(pending) {

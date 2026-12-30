@@ -1612,7 +1612,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           }
           const rules = await engine!.getProactiveRules()
           const current = new Map(rules.rules.filter(rule => rule.enabled && rule.communication === 'notify').map(rule => [rule.id, rule]))
-          const runs = current.size ? await engine!.getRecentProactiveNotices() : []
+          const runs = current.size ? await engine!.getRecentProactiveNotices(page.mainId) : []
           const inputScope = createHash('sha256').update(JSON.stringify([instanceId, actorId, client?.id, page.mainId])).digest('hex')
           return { ...page, conversation, inputScope, mainSessionMode: await sessions.mainSessionMode(page.mainSessionId),
             preparations: runs.filter(run => run.state === 'prepared' && run.ruleRevision === rules.revision

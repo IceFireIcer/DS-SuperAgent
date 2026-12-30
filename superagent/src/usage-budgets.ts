@@ -469,11 +469,11 @@ export class UsageBudgets {
     })
   }
 
-  async reserve(input: UsageBudgetRequest): Promise<string | undefined> {
+  async reserve(input: UsageBudgetRequest, additionalScopes: Partial<UsageBudgetScope>[] = []): Promise<string | undefined> {
     const task = this.background.current
     const original = requestOf(task ? { ...input, ...backgroundScope(task, input) } : input)
     const { requestId } = original
-    const fingerprint = digest(task ? [task.stage, task.id, original] : original)
+    const fingerprint = digest(task ? [task.stage, task.id, original] : additionalScopes.length ? [original, additionalScopes] : original)
     const result = await commandTransaction(this.storage, this.instanceId, async tx => {
       const rules = await records<UsageBudgetRule>(tx, 'rule:')
       const key = `reservation:${requestId}`
@@ -486,7 +486,14 @@ export class UsageBudgets {
       if (!rules.length && !task) return
       const request = { ...original }
       await inheritWork(tx, request)
-      const applicable = rules.filter(rule => matches(rule, request))
+      // One model call counts once for every affected budget, including the other queued Router notices.
+      const scopes: UsageBudgetScope[] = [request]
+      for (const extra of additionalScopes) {
+        const scope = { lane: request.lane, purpose: request.purpose, ...extra }
+        await inheritWork(tx, scope)
+        scopes.push(scope)
+      }
+      const applicable = rules.filter(rule => scopes.some(scope => matches(rule, scope)))
       if (!applicable.length && !task) return
       const at = this.now()
       const entry = this.reservation(request, applicable, at, fingerprint)
