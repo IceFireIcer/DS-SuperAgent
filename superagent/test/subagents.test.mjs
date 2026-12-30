@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -46,7 +46,7 @@ function scripted(plan) {
 }
 
 async function fixture(t, { commands, plan, respond, source = {}, jobs = {}, subagents = {}, extraEnvironments = [], environmentByThread = {} }) {
-  const directory = await mkdtemp(join(tmpdir(), 'ds-superagent-subagents-'))
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'ds-superagent-subagents-')))
   const root = join(directory, 'work')
   await mkdir(root)
   const environments = []

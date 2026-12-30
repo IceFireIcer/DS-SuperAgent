@@ -61,8 +61,10 @@ async function fixture(t) {
       else yield* textResponse('Preparation submitted.')
     } else if (!completed) yield* toolResponse('write_file', { path: 'verified.txt', text: 'verified' })
     else if (completed === 1) yield* toolResponse('read_file', { path: 'verified.txt' })
-    else if (completed === 2) yield* toolResponse('report_ready', { result: 'Checked the file.',
-      evidence: 'Read back verified.txt.', artifacts: 'verified.txt' })
+    else if (completed === 2 && tools.includes('run_shell')) {
+      yield* toolResponse('run_shell', { command: `node -e "if (require('node:fs').readFileSync('verified.txt', 'utf8') !== 'verified') process.exit(1)"` })
+    } else if (completed === (tools.includes('run_shell') ? 3 : 2)) yield* toolResponse('report_ready', {
+      result: 'Checked the file.', evidence: 'Read back verified.txt.', artifacts: 'verified.txt' })
     else yield* textResponse('Report recorded.')
   })
   const config = { instanceId: 'personal', actorId: 'alice', databasePath: join(state, 'state.sqlite'), workspaceRoot,
