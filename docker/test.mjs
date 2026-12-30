@@ -51,8 +51,10 @@ function shell(script) {
 
 function stopWeb(server) {
   docker(['stop', '--time', '15', server])
+  const exit = docker(['inspect', '--format', '{{.State.ExitCode}}', server]).stdout.trim()
   docker(['rm', server])
   containers.delete(server)
+  return exit
 }
 
 async function until(label, read) {
@@ -422,7 +424,15 @@ async function checkProductRestarts(browser, origins, fixture) {
     if (results[0]?.state === 'sent') betaReceipt = results[0]
     return active[0]?.generation
   }
+  let restartAfter = 0
+  const stopForReplacement = () => {
+    const exit = stopWeb(server)
+    // A killed process cannot release the default 30-second Host lease.
+    restartAfter = exit === '0' ? 0 : Date.now() + 30_000
+    console.log('Web stopped for replacement', { exit })
+  }
   const checkRebuilt = async (phase, receipt) => {
+    if (restartAfter > Date.now()) await setTimeout(restartAfter - Date.now())
     server = await startWeb(1000, 1000, connection)
     const restartLogs = docker(['logs', server])
     const output = profileDiagnostics(restartLogs.stdout)
@@ -442,12 +452,23 @@ async function checkProductRestarts(browser, origins, fixture) {
       try {
         reopened = await openMain()
       } catch (error) {
-        if (error.status !== 401 && error.status !== 403) throw error
-        console.log('Web sign-in required after replacement', { phase, status: error.status, proxy: origin === origins[1] })
+        if (![401, 403, 404].includes(error.status)) throw error
+        console.log('Reopening with the replacement Web login', { phase, status: error.status, proxy: origin === origins[1] })
         const path = launchPath(restartLogs.stdout + restartLogs.stderr)
         assert.ok(path, 'The replacement must publish its own Web login')
         await browser.navigate(origin + path)
-        reopened = await openMain()
+        // The Web shell can load before Host recovery registers the product route.
+        reopened = await until('the authenticated product route after ' + phase, async () => {
+          try { return await openMain() }
+          catch (retry) { if (retry.status !== 404) throw retry }
+        }).catch(failure => {
+          const logs = docker(['logs', server])
+          const output = logs.stdout + logs.stderr
+          const signals = ['HOST_NOT_ACTIVE', 'HOST_LEASE', 'HOST_CONFLICT', 'already active', 'database is locked',
+            'SQLITE_', 'EACCES', 'ENOENT', 'STALE_ASSIGNMENT', 'recovery', 'failed to apply', 'TypeError', 'ReferenceError']
+          console.log('Worker setup after replacement', { phase, signals: signals.filter(signal => output.includes(signal)) })
+          throw failure
+        })
       }
       await browser.verifyClient()
       assert.deepEqual(reopened, binding)
@@ -484,12 +505,12 @@ async function checkProductRestarts(browser, origins, fixture) {
   }
 
   assert.equal(beta(await history()).control.assignment.state, 'running')
-  stopWeb(server)
+  stopForReplacement()
   simulateOldInstall('old-version')
   checkFailedUpgrade()
   await checkRebuilt('executing')
   shell('grep -q "0.0.1" /data/.ds-superagent-upgrade-*/previous/node_modules/ds-superagent/package.json')
-  stopWeb(server)
+  stopForReplacement()
   simulateOldInstall('same-version-host')
   await checkRebuilt('waiting')
   shell('cmp /data/profiles/web/node_modules/ds-superagent/dist/index.js /opt/dsh-template/profiles/web/node_modules/ds-superagent/dist/index.js')
@@ -509,7 +530,7 @@ async function checkProductRestarts(browser, origins, fixture) {
   })
   const artifact = '/workspace/alpha.txt'
   assert.equal(docker(['exec', server, 'cat', artifact]).stdout, 'T55 verified text\n')
-  stopWeb(server)
+  stopForReplacement()
   simulateOldInstall('same-version-client')
   await checkRebuilt('delivered', receipt)
   assert.equal((await call('send', command)).messageId, sent.messageId)
@@ -517,7 +538,7 @@ async function checkProductRestarts(browser, origins, fixture) {
   assert.deepEqual(await deliveries(), [receipt])
   assert.deepEqual(await browser.nativeInput(mainSessionId, t55Request), originalInput)
   assert.equal(docker(['exec', server, 'cat', artifact]).stdout, 'T55 verified text\n')
-  stopWeb(server)
+  stopForReplacement()
   simulateOldInstall('missing-install')
   await checkRebuilt('repaired', receipt)
   stopWeb(server)
