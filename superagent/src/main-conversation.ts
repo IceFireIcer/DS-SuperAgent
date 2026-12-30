@@ -1,18 +1,22 @@
 import { handoffReferences, mainHandoffView, recordMainProgress, type HandoffCheckpoint, type HandoffRecord,
   type PreparedMainFork } from './main-handoff.js'
 import type { WorkspaceSnapshot, WorkspaceSelection } from './product-workspaces.js'
+import type { AutomationOwner, AutomationState } from './automation-main.js'
+import { isExecutionPaused } from './execution-pauses.js'
 import { ContextEvidence } from './context-evidence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AdmittedPromptContentPart, FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { canonicalJson, commandTransaction } from './commands.js'
-import { CoreError, identifier, type DesktopSource, type RecordKind } from './model.js'
+import { CoreError, identifier, type DesktopSource, type RecordKind, type Work } from './model.js'
 import type { NativeSessions, NativeTool } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { RoleProfile } from './config.js'
 import type { ContextRef } from './context.js'
 import type { MainWorkCard, MainWorkFollowUpView, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
+import { authorizedScheduleEvent } from './product-schedules.js'
+import type { MainWorkBrief, MainWorkItem, MainWorkReceipt } from './work-delegation.js'
 import { assertWorkDirectionIn, workDirectionFingerprint, type WorkDirectionCommand } from './work-direction.js'
 import { automaticTitle, initialConversation, navigationScope, needsTitleUpgrade, recordMainActivity, recordMainInput, type MainConversationIndex } from './main-navigation.js'
 import { mainSourceText } from './main-source-text.js'
@@ -29,7 +33,7 @@ import { protectedResults } from './work-observations.js'
 
 export interface MainBinding { instanceId: string; conversationId: string; mainId: string; mainSessionId: string; routerSessionId: string; generation: number }
 type ForkTiming = Pick<HandoffCheckpoint, 'preparedAt' | 'checkpointAt' | 'successorAt'>
-interface MainState extends MainBinding { sequence: number; activeCommand?: string }
+interface MainState extends MainBinding { sequence: number; activeCommand?: string; automation?: AutomationState['automation'] }
 export type MainMessageStatus = 'queued' | 'running' | 'stopping' | 'stopped' | 'completed' | 'interrupted' | 'failed'
 export interface MainExternalSource {
   kind: 'github' | 'feishu' | 'schedule' | 'im'
@@ -382,6 +386,7 @@ function scopedMainStorage(storage: Storage, conversationId: string): Storage {
 }
 
 export interface MainSessionLink {
+  current?: boolean
   sessionId: string; conversationId: string; mainId: string; createdAt: number
   adopted?: boolean; adoptedThroughSeq?: number; readableThroughSeq?: number
 }
@@ -418,6 +423,7 @@ const failureMessage = (error: unknown) => sanitizeSecrets(error instanceof Erro
 
 /** Business facts stay separate from the native Session; no transaction spans a model turn. */
 export class MainConversation {
+  private readonly automationMains = new Map<string, MainConversation>()
   private readonly storage: Storage
   private tail: Promise<unknown> = Promise.resolve()
   private readonly scheduled = new Map<string, Promise<MainRunResult>>()
@@ -451,9 +457,13 @@ export class MainConversation {
   forConversation(conversationId: string) {
     identifier(conversationId, 'conversationId')
     if (conversationId === this.conversationId) return this
-    return new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
+    const existing = this.automationMains.get(conversationId)
+    if (existing) return existing
+    const main = new MainConversation(this.baseStorage, this.instanceId, this.source, this.sessions, this.prepare, this.work,
       this.defaultEnvironment, this.attachments, this.memoryTools, this.enqueueEffect, conversationId,
       this.allocateSessionId, this.resolveWorkspace, this.assertPairing)
+    if (conversationId.startsWith('automation:')) this.automationMains.set(conversationId, main)
+    return main
   }
 
   private authorize(request: MainAddress) {
@@ -475,6 +485,10 @@ export class MainConversation {
 
   private async state(tx: AsyncTx): Promise<MainState> {
     const prior = await tx.get<MainState>('main-state', 'main')
+    if (this.conversationId.startsWith('automation:') && (!prior?.automation || prior.conversationId !== this.conversationId
+      || prior.automation.workspace.automationActorId !== this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Choose an existing automation conversation for this account.')
+    }
     if (prior) {
       const generation = Number.isSafeInteger(prior.generation) && prior.generation >= 0 ? prior.generation : 0
       if (prior.conversationId === undefined || prior.generation !== generation) {
@@ -493,6 +507,78 @@ export class MainConversation {
     await tx.insert('main-session-link', allocated, { sessionId: allocated, conversationId: this.conversationId,
       mainId: initial.mainId, current: true, adopted: false, createdAt: Date.now() })
     return initial
+  }
+
+  private async automationWorkspace(tx: AsyncTx, state: MainState) {
+    const workspace = state.automation?.workspace
+    if (!workspace) return
+    if (!this.resolveWorkspace || workspace.automationActorId !== this.source.actorId || workspace.instanceId !== tx.instanceId) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The automation account changed.')
+    }
+    const { workspaceId, projectId, environmentId } = workspace
+    const current = await this.resolveWorkspace(tx, { workspaceId, projectId, environmentId, target: 'local-only', automationActorId: this.source.actorId })
+    if (current.directory !== workspace.directory) throw new CoreError('ENVIRONMENT_CHANGED', 'Restore the authorized automation directory.')
+    return current
+  }
+
+  private async checkAutomation(binding: MainBinding, background = false, handoff?: MainSourceHandoff) {
+    if (!binding.conversationId.startsWith('automation:')) return
+    return this.storage.transaction(this.instanceId, async tx => {
+      const state = await this.state(tx)
+      if (state.mainId !== binding.mainId || state.mainSessionId !== binding.mainSessionId || state.generation !== binding.generation) {
+        throw new CoreError('MAIN_TURN_STALE', 'The automation Main changed during this turn.')
+      }
+      const workspace = await this.automationWorkspace(tx, state)
+      if (background && await isExecutionPaused(tx, { background, projectId: workspace?.projectId })) {
+        throw new CoreError('EXECUTION_PAUSED', 'This automation is paused.')
+      }
+      if (handoff) {
+        const event = await tx.get<SourceEvent>('source-event', handoff.sourceEventId)
+        const rule = event && await authorizedScheduleEvent(tx, event, this.source.actorId, 'main')
+        if (rule?.target.kind !== 'main' || rule.target.workspaceId !== workspace?.workspaceId
+          || rule.target.goalId !== state.automation?.goalId || handoff.environmentId !== workspace?.environmentId
+          || handoff.mainId !== state.mainId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The automation target changed.')
+      }
+      return workspace
+    })
+  }
+
+  private referencedProgress(binding: MainBinding, command: MainCommand, text: string): NativeTool[] {
+    if (!binding.conversationId.startsWith('automation:') || command.clientId) return []
+    return [{ name: 'query_referenced_progress',
+      description: 'Read status only for an exact workItemId the local user cited in this message in the same workspace and project.',
+      parameters: { workItemId: { type: 'string', required: true } },
+      execute: async ({ workItemId }) => {
+        identifier(workItemId, 'workItemId')
+        if (!text.includes(workItemId)) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Cite the exact work item in the current message.')
+        return this.storage.transaction(this.instanceId, async tx => {
+          const state = await this.state(tx)
+          const workspace = await this.automationWorkspace(tx, state)
+          const item = await tx.get<MainWorkItem>('work-item', workItemId)
+          const brief = item && await tx.get<MainWorkBrief>('work-brief', item.workBriefId)
+          const receipt = await tx.get<MainWorkReceipt>('work-receipt', workItemId)
+          const ticketId = receipt?.ticketId
+          type Link = { workBriefId: string; workItemId: string; ticketId: string }
+          const forward = await tx.get<Link>('work-item-ticket', workItemId)
+          const reverse = ticketId && await tx.get<Link>('work-ticket', ticketId)
+          const ticket = ticketId && await tx.get<Work['ticket']>('ticket', ticketId)
+          const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
+          const intent = ticketId && await tx.get<Work['intent']>('intent', ticketId)
+          if (!workspace || state.mainId !== binding.mainId || state.mainSessionId !== binding.mainSessionId
+            || !item || item.id !== workItemId || !brief || brief.id !== item.workBriefId || brief.instanceId !== tx.instanceId
+            || brief.workspace?.workspaceId !== workspace.workspaceId || brief.workspace.projectId !== workspace.projectId
+            || brief.workspace.directory !== workspace.directory || brief.environmentId !== workspace.environmentId
+            || brief.authorization.actorId !== this.source.actorId || brief.authorization.sourceInstanceId !== this.source.sourceInstanceId
+            || receipt?.status !== 'accepted' || !ticketId || !ticket || !intent || !trigger
+            || [receipt, forward, reverse].some(link => !link || link.ticketId !== ticketId || link.workBriefId !== brief.id || link.workItemId !== workItemId)
+            || trigger.eventId !== item.sourceEventId || trigger.instanceId !== tx.instanceId || trigger.source.actorId !== this.source.actorId
+            || trigger.source.sourceInstanceId !== this.source.sourceInstanceId || trigger.workspace?.workspaceId !== workspace.workspaceId
+            || ticket.id !== ticketId || intent.ticketId !== ticketId) {
+            throw new CoreError('NOT_FOUND', 'This work reference is unavailable in the automation workspace.')
+          }
+          return JSON.stringify({ workItemId, status: ticket.constraint?.kind ?? intent.state, directionVersion: ticket.directionVersion ?? 1 })
+        })
+      } }]
   }
 
   /** A new logical Main cannot exist without a native DSH Session. */
@@ -1107,11 +1193,16 @@ export class MainConversation {
       const sequence = state.sequence + 1
       const messageId = `main-input-${randomUUID()}`
       await record?.(root, messageId, sequence)
-      const workspace = request.workspaceId ? await this.resolveWorkspace!(tx, { workspaceId: request.workspaceId,
-        ...(request.projectId ? { projectId: request.projectId } : {}), environmentId: request.environmentId! }) : undefined
+      const automation = await this.automationWorkspace(tx, state)
+      if (automation && (request.workspaceId && request.workspaceId !== automation.workspaceId
+        || request.projectId && request.projectId !== automation.projectId || request.environmentId && request.environmentId !== automation.environmentId)) {
+        throw new CoreError('ENVIRONMENT_DENIED', 'Use the directory linked to this automation conversation.')
+      }
+      const workspace = automation ?? (request.workspaceId ? await this.resolveWorkspace!(tx, { workspaceId: request.workspaceId,
+        ...(request.projectId ? { projectId: request.projectId } : {}), environmentId: request.environmentId! }) : undefined)
       const target = request.target ?? workspace?.target ?? 'local-only'
       if (workspace && target !== workspace.target) throw new CoreError('ENVIRONMENT_DENIED', 'The selected project target changed.')
-      const environmentId = request.environmentId
+      const environmentId = automation?.environmentId ?? request.environmentId
         ?? (target === 'local-only' ? await this.defaultEnvironment?.(tx) ?? null : null)
       const references = request.attachments?.length ? await this.attachments?.resolve(tx, { instanceId: this.instanceId,
         actorId: this.source.actorId, ...(request.clientId ? { clientId: request.clientId } : {}),
@@ -1167,6 +1258,7 @@ export class MainConversation {
         return prior.receipt
       }
       const state = await this.state(tx)
+      await this.automationWorkspace(tx, state)
       await assertWorkDirectionIn(tx, request, state.mainId)
       const sequence = state.sequence + 1
       const messageId = `main-direction-${randomUUID()}`
@@ -1368,6 +1460,7 @@ export class MainConversation {
     }
     return [
       ...this.memoryTools(binding, command.messageId),
+      ...this.referencedProgress(binding, command, originalUserText),
       { name: 'delegate_work', description: 'Create one durable WorkBrief for one to four independent items on the execution target selected by the user. Give every item a clear goal, strict constraints and observable acceptance criteria. When attachments are present, assign their exact IDs to each item with attachmentIds; an item without attachments uses an empty array. Set capabilities to browser, mcp or office when the request requires one. Use pathGrants only for exact absolute paths and operations the user explicitly authorized for this task; never infer or expand them, and ask before adding access that the user has not granted. The Router cannot expand these grants. The Router decides and establishes the Tickets; this tool does not mean any Worker started or completed.'
           + (command.attachmentIds?.length ? ` Available attachments: ${JSON.stringify(command.attachmentIds.map((id, index) => ({ id, name: command.assets?.[index]?.name ?? '' })))}.` : ''),
         parameters: delegationParameters,
@@ -1390,6 +1483,7 @@ export class MainConversation {
               message: 'Assign the original attachment IDs to each work item explicitly.' })
           }
           await checkAttachments()
+          await this.checkAutomation(binding)
           const capabilities = validateRequiredCapabilities(args.capabilities)
           const content = command.content?.filter(block => block.type !== 'text')
           if (command.attachmentIds?.length && (command.assets?.length !== command.attachmentIds.length
@@ -1463,7 +1557,8 @@ export class MainConversation {
         execute: async args => {
           const work = this.work?.()
           if (!work) return JSON.stringify({ status: 'unavailable', code: 'DELEGATION_UNAVAILABLE', ticketCreated: false })
-          return JSON.stringify(await work.followUp({
+          await this.checkAutomation(binding)
+          const followUp = {
             commandId: `main-follow-up:${command.messageId}:${args.workItemId}`,
             mainId: binding.mainId,
             mainSessionId: binding.mainSessionId,
@@ -1473,7 +1568,9 @@ export class MainConversation {
             text: args.text ?? '',
             ...(args.reason ? { reason: args.reason } : {}),
             ...(args.pathGrants === undefined ? {} : { pathGrants: args.pathGrants }),
-          }))
+          }
+          if (this.conversationId === 'main') return JSON.stringify(await work.followUp(followUp))
+          return JSON.stringify(await commandTransaction(this.storage, this.instanceId, tx => work.followUpIn(tx, followUp)))
         } },
     ]
   }
@@ -1527,6 +1624,7 @@ export class MainConversation {
             message: 'Assign each admitted source attachment explicitly to a work item.' })
         }
         await this.storage.transaction(this.instanceId, tx => this.sourceAttachments(tx, handoff))
+        const workspace = await this.checkAutomation(binding, true, handoff)
         const attachments = handoff.attachments?.map(({ id, asset, content }) => ({ id, asset,
           ...(content.type === 'image' ? { image: content.attachment } : {}) }))
         const capabilities = validateRequiredCapabilities(args.capabilities)
@@ -1538,6 +1636,7 @@ export class MainConversation {
           mainMessageId: messageId,
           originalUserText: handoff.text,
           sourceHandoffId: handoff.id,
+          ...(workspace ? { workspace, environmentId: workspace.environmentId, target: workspace.target } : {}),
           ...(attachments?.length ? { attachments, environmentId: handoff.environmentId } : {}),
           ...(items ? { items } : { goal: args.goal ?? '', constraints: args.constraints ?? '', acceptanceCriteria: args.acceptanceCriteria ?? '' }),
           configurationRevision, ...(capabilities?.length ? { capabilities } : {}),
@@ -1547,13 +1646,17 @@ export class MainConversation {
     }
   }
 
-  notifySource(handoff: MainSourceHandoff, signal: AbortSignal) {
+  notifySource(handoff: MainSourceHandoff & { automation?: AutomationOwner }, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
+    if (handoff.automation && this.conversationId === 'main') {
+      return this.forConversation(handoff.automation.conversationId).notifySource(handoff, signal)
+    }
     if (this.pendingTurns) throw new CoreError('MAIN_BUSY', 'Main is handling another turn; keep this source handoff queued.')
     this.pendingTurns++
     const turn = this.tail.then(async () => {
       signal.throwIfAborted()
-      const binding = await this.open({ instanceId: this.instanceId })
+      const binding = await this.open({ instanceId: this.instanceId, conversationId: this.conversationId })
+      const workspace = await this.checkAutomation(binding, true, handoff)
       if (handoff.mainId !== binding.mainId || handoff.instanceId !== this.instanceId) {
         throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The source handoff belongs to another Main.')
       }
@@ -1653,7 +1756,7 @@ export class MainConversation {
         rolloverPrepared = true
       }
       if (!answer) {
-        const configured = await this.prepare?.(prepared.sessionId)
+        const configured = await this.prepare?.(prepared.sessionId, workspace)
         const sourceContent = !persistedTurn.found ? await this.storage.transaction(this.instanceId, tx => this.sourceAttachments(tx, handoff)) : undefined
         const prompt = `[${fromIm ? 'Paired IM message' : handoff.sourceInstanceId.startsWith('schedule:') ? 'Scheduled occurrence'
           : `${handoff.sourceInstanceId.startsWith('feishu:') ? 'Feishu' : 'GitHub'} request`}${prepared.attempt > 1 ? ' recovery' : ''}]\nThis is one authorized source handoff, not a private transcript. ${prepared.attempt > 1
@@ -1665,15 +1768,19 @@ export class MainConversation {
               ...(handoff.attachments ? { attachments: handoff.attachments.map(({ id, name, kind }) => ({ id, name, kind })) } : {}),
             })}`
         const result = await this.sessions!.run({ role: 'main', sessionId: prepared.sessionId, messageId: prepared.turnMessageId, signal,
-          usageScope: { lane: 'background' },
+          usageScope: { lane: 'background', ...(workspace ? { workspaceId: workspace.workspaceId, projectId: workspace.projectId } : {}) },
           ...(!fromIm ? { evidence: this.mainEvidence(binding) } : {}), phase: 'source',
-          timeoutMs: 15_000, requireExisting: !fromIm && prepared.sessionGeneration > 0,
+          timeoutMs: 15_000, requireExisting: !!workspace || !fromIm && prepared.sessionGeneration > 0,
+          ...(workspace ? { cwd: workspace.directory } : {}),
           onForkPrepared: prepareFork,
           text: prompt,
           ...(sourceContent ? { content: [{ type: 'text' as const, text: prompt }, ...sourceContent.content],
             onDelivered: async () => { await this.storage.transaction(this.instanceId, tx => this.sourceAttachments(tx, handoff)) } } : {}),
           tools: [this.sourceTool(binding, handoff, prepared.messageId, configured?.revision ?? 1), ...(fromIm ? [] : this.memoryTools(binding))],
-          ...(configured?.revalidate ? { revalidate: configured.revalidate } : {}),
+          ...(workspace || configured?.revalidate ? { revalidate: async () => {
+            await this.checkAutomation(binding, true, handoff)
+            await configured?.revalidate?.()
+          } } : {}),
           ...(configured?.injectedSkills ? { injectedSkills: configured.injectedSkills } : {}),
           ...(configured ? { profile: configured.profile } : {}) })
         if (result.forkedSessionId) {
@@ -1739,7 +1846,7 @@ export class MainConversation {
           }
         }
       }).catch(() => {})
-      if (error instanceof CoreError && error.code === 'MAIN_SOURCE_ROLLOVER') throw error
+      if (error instanceof CoreError && ['MAIN_SOURCE_ROLLOVER', 'EXECUTION_PAUSED'].includes(error.code)) throw error
       throw new CoreError('MAIN_SOURCE_FAILED', error instanceof Error ? error.message : 'Main could not recover the source request.')
     }).finally(() => { this.pendingTurns-- })
     this.tail = turn.catch(() => {})
@@ -1797,7 +1904,8 @@ export class MainConversation {
           environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
       }
       // Once the turn is visible as running, a settings save must apply only to later turns.
-      const prepared = await this.prepare?.(current.mainSessionId, command.workspace)
+      const automation = await this.checkAutomation(current)
+      const prepared = await this.prepare?.(current.mainSessionId, automation ?? command.workspace)
       await this.updateCommand(key, 'running', undefined, { attempts, run: { attempts, messageId, sessionId: current.mainSessionId,
         generation: state.generation, startedAt: Date.now() } })
       this.turnControllers.set(key, controller)
@@ -1809,7 +1917,8 @@ export class MainConversation {
       await this.sessions!.pendingTurn?.(current.mainSessionId)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
         ...(command.workspace ? { usageScope: { workspaceId: command.workspace.workspaceId, projectId: command.workspace.projectId } } : {}),
-        evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: current.generation > 0,
+        evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: !!automation || current.generation > 0,
+        ...(automation ? { cwd: automation.directory } : {}),
         ...(!priorDelivery.found && command.content ? { content: command.content } : {}),
         ...(!priorDelivery.found && command.nativeRequestId ? { source: {
           kind: 'user' as const, rpcId: command.nativeRequestId as SessionRequestId,
@@ -1819,7 +1928,10 @@ export class MainConversation {
             actorId: this.source.actorId, ...(command.clientId ? { clientId: command.clientId } : {}),
             environmentId: command.environmentId ?? '', ids: command.attachmentIds! }))
         } } : {}),
-        ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
+        ...(automation || prepared?.revalidate ? { revalidate: async () => {
+          await this.checkAutomation(current)
+          await prepared?.revalidate?.()
+        } } : {}),
         ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
         tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
         onForkPrepared: async (sessionId, throughSeq, timing) => {
@@ -2053,7 +2165,8 @@ export class MainConversation {
         if (!answer && turn.ended) { await record('failed'); throw new CoreError('MAIN_UPDATE_FAILED', 'Main ended this notification without a visible reply.') }
         if (!answer) throw new CoreError('MAIN_TURN_UNKNOWN', 'The original Main update turn needs reconciliation.')
       } else {
-        const prepared = await this.prepare?.(binding.mainSessionId)
+        const automation = await this.checkAutomation(binding, true)
+        const prepared = await this.prepare?.(binding.mainSessionId, automation)
         if (!await isCurrent()) { await record('discarded'); return }
         signal.throwIfAborted()
         await record('running')
@@ -2066,14 +2179,18 @@ export class MainConversation {
             execute: async () => JSON.stringify({ status: notification.update.status, createdNewWork: false,
               workBriefId: notification.update.workBriefId, summary: notification.update.summary }),
           }
-          const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: binding.generation > 0,
+          const result = await this.sessions!.run({ role: 'main', sessionId: binding.mainSessionId, messageId, requireExisting: !!automation || binding.generation > 0,
+            ...(automation ? { cwd: automation.directory } : {}),
             usageScope: { workBriefId: notification.update.workBriefId },
             evidence: this.mainEvidence(binding), phase: 'delivery',
             onForkPrepared: async (_session, _through, times) => { timing = times },
             source: { kind: 'superagent-relay', form: 'relay', sender: 'router' }, tools: [...this.memoryTools(binding), receiptTool], signal,
             timeoutMs: 15_000,
             text: `[Work update]\nThis is a bounded Router notification, not a new user request. Report the existing work only. Do not call delegate_work or retry a failed Ticket. Explain the receipt or result briefly. For a successful result, write the reply you want delivered to the original requester in your own words, grounded in the evidence. Do not claim more than its evidence.\n${JSON.stringify(notification)}`,
-            ...(prepared?.revalidate ? { revalidate: prepared.revalidate } : {}),
+            ...(automation || prepared?.revalidate ? { revalidate: async () => {
+              await this.checkAutomation(binding, true)
+              await prepared?.revalidate?.()
+            } } : {}),
             ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
             ...(prepared ? { profile: prepared.profile } : {}) })
           forkedSessionId = result.forkedSessionId

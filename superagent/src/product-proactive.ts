@@ -12,7 +12,7 @@ export function productProactivePreparation(options: {
   sessions: NativeSessions
   engineForSource: (sourceInstanceId: string) => Engine | undefined
 }): NonNullable<ProactiveOptions['prepare']> {
-  return async ({ runId, ruleRevision, rule, candidate, incidentId, isolatedDirectory, resume, saveProgress }, signal) => {
+  const prepare: NonNullable<ProactiveOptions['prepare']> = async ({ runId, ruleRevision, rule, candidate, incidentId, isolatedDirectory, resume, saveProgress }, signal) => {
     const owner = options.engineForSource(candidate.sourceInstanceId)
     if (!owner) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The source adapter is unavailable.')
     await owner.assertProactiveRunCurrent(candidate, ruleRevision, runId)
@@ -101,4 +101,6 @@ export function productProactivePreparation(options: {
       return report ? { ...report, modelSteps: completed + result.stepCount } : undefined
     } finally { await environment.close() }
   }
+  // The receiving adapter checks source grants. Only the product Engine owns local directory grants and Main Sessions.
+  return Object.assign(prepare, { automationHost: () => options.engineForSource('product-desktop') })
 }

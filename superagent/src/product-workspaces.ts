@@ -35,12 +35,14 @@ type TargetStatus = 'available' | 'offline' | 'authorization-required' | 'unavai
 interface WorkspaceTarget extends EnvironmentLocation { label: string; status: TargetStatus; pairedAt?: number }
 export interface WorkspaceSelection {
   workspaceId: string
+  automationActorId?: string
   projectId?: string
   environmentId: string
   target?: 'local-only' | 'remote-only'
 }
 export interface WorkspaceSnapshot {
   instanceId: string
+  automationActorId?: string
   workspaceId: string
   workspaceName: string
   workspaceRevision: number
@@ -74,6 +76,32 @@ interface Workspace {
   defaultProjectId?: string
   sources?: WorkspaceSource[]
 }
+export interface AutomationTarget {
+  workspaceId: string
+  goalId?: string
+  projectId?: string
+  environmentId?: string
+}
+
+export function automationTarget(input: Partial<AutomationTarget>): AutomationTarget | undefined {
+  const { workspaceId, goalId, projectId, environmentId } = input
+  if ([workspaceId, goalId, projectId, environmentId].every(value => value === undefined)) return
+  identifier(workspaceId, 'workspaceId')
+  if (goalId !== undefined) identifier(goalId, 'goalId')
+  if (projectId !== undefined) identifier(projectId, 'projectId')
+  if (environmentId !== undefined) identifier(environmentId, 'environmentId')
+  return { workspaceId, ...(goalId && { goalId }), ...(projectId && { projectId }), ...(environmentId && { environmentId }) }
+}
+
+export async function automationWorkspaceIn(tx: AsyncTx, target: AutomationTarget) {
+  const workspace = target.workspaceId.startsWith('workspace-')
+    ? await tx.get<Workspace>('workspace-registry', target.workspaceId) : undefined
+  if (!workspace || workspace.id !== target.workspaceId || target.projectId && !workspace.projectIds.includes(target.projectId)) {
+    throw new CoreError('ENVIRONMENT_DENIED', 'Choose a workspace and a linked project for this automation.')
+  }
+  return workspace
+}
+
 interface Receipt { fingerprint: string; item: Project | Workspace }
 type Page<T> = { items: { id: string; value: T }[]; cursor?: string }
 
@@ -332,6 +360,29 @@ export class ProductWorkspaces {
     await this.checkedEnvironment(tx, environmentId, environmentLocation(environment), expectedPairedAt)
   }
 
+  async automationIn(tx: AsyncTx, target: AutomationTarget, actorId: string): Promise<WorkspaceSnapshot> {
+    const workspace = await automationWorkspaceIn(tx, target)
+    const projectId = target.projectId ?? workspace.defaultProjectId ?? (workspace.projectIds.length === 1 ? workspace.projectIds[0] : undefined)
+    const project = projectId && await tx.get<Project>('workspace-registry', projectId)
+    const local = project ? project.environmentIds.filter(id => !project.remoteLinks?.some(link => link.id === id)) : []
+    const environmentId = target.environmentId ?? (local.length === 1 ? local[0] : undefined)
+    if (!projectId || !environmentId || !local.includes(environmentId)) {
+      throw new CoreError('AUTOMATION_DIRECTORY_REQUIRED', 'Choose one authorized local project directory in this workspace.')
+    }
+    return this.resolveIn(tx, { workspaceId: target.workspaceId, projectId, environmentId, target: 'local-only', automationActorId: actorId })
+  }
+
+  private async checkAutomationDirectory(environmentId: string, actorId: string) {
+    const environment = this.environment(environmentId)
+    if (environment?.kind !== 'local' || !environment.config.allowedActorIds.includes(actorId) || environment.online === false) {
+      throw new CoreError('ENVIRONMENT_DENIED', 'This automation needs a local directory authorized for its owner.')
+    }
+    const probe = await environment.probe?.({ instanceId: this.instanceId, actorId })
+    if (!probe?.online || probe.root !== environment.config.root) {
+      throw new CoreError('ENVIRONMENT_CHANGED', 'The automation directory is unavailable or changed.')
+    }
+  }
+
   async resolveIn(tx: AsyncTx, selection: WorkspaceSelection): Promise<WorkspaceSnapshot> {
     if (tx.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This workspace belongs to another Instance.')
     const { workspaceId, environmentId } = selection
@@ -349,6 +400,7 @@ export class ProductWorkspaces {
     }
     const remote = project.remoteLinks?.find(link => link.id === environmentId)
     const environment = await this.checkedEnvironment(tx, environmentId, remote, remote?.pairedAt)
+    if (selection.automationActorId) await this.checkAutomationDirectory(environmentId, selection.automationActorId)
     const target = environment.kind === 'remote' ? 'remote-only' : 'local-only'
     if (selection.target !== undefined && selection.target !== target) {
       throw new CoreError('ENVIRONMENT_DENIED', 'The selected project target changed.')
@@ -357,6 +409,7 @@ export class ProductWorkspaces {
     for (const source of [...(workspace.sources ?? []), ...(project.sources ?? [])]) linked.set(source.id, source)
     const sources = [...linked.values()]
     return { instanceId: this.instanceId, workspaceId, workspaceName: workspace.name, workspaceRevision: workspace.revision,
+      ...(selection.automationActorId && { automationActorId: selection.automationActorId }),
       projectId, projectName: project.name, projectRevision: project.revision, environmentId, environment,
       directory: environment.root, target, ...(remote ? { pairedAt: remote.pairedAt } : {}),
       sources: currentSources(sources, await sourceCatalog(tx, this.options, sources)) }
@@ -371,6 +424,11 @@ export class ProductWorkspaces {
     if (!environment || environment.id !== environmentId || environment.root !== directory
       || target !== (environment.kind === 'remote' ? 'remote-only' : 'local-only')) {
       throw new CoreError('ENVIRONMENT_CHANGED', 'The selected project target changed.')
+    }
+    if (snapshot.automationActorId) {
+      const current = await this.automationIn(tx, snapshot, snapshot.automationActorId)
+      if (current.directory !== directory) throw new CoreError('ENVIRONMENT_CHANGED', 'The automation directory changed.')
+      return
     }
     await this.checkedEnvironment(tx, environmentId, environment, pairedAt)
   }

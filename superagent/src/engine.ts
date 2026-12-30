@@ -62,7 +62,7 @@ import { prepareRolePresetApplication, type LegacyPresetCopy, type PresetRole } 
 import { draftKey, instructionKey, validateBehaviorChange, type BehaviorChange, type BehaviorInterpreter,
   type BehaviorInstructionRecord, type ConfigDraft } from './config-instructions.js'
 import { DeliveryState, type DeliveryCondition, type DeliveryTarget } from './delivery-state.js'
-import { Proactive, type ProactiveCandidate, type ProactiveOptions, type ProactiveRule, type ProactiveRun } from './proactive.js'
+import { Proactive, awaitingAutomation, type ProactiveCandidate, type ProactiveOptions, type ProactiveRule, type ProactiveRun } from './proactive.js'
 import { SourceMembership, type MembershipSnapshot, type SourceMember } from './membership.js'
 import { ExecutionPolicyStore, loadExecutionSelection, selectExecutionTarget, targetMatches,
   type ExecutionPolicyConfig, type ExecutionPolicyView, type ExecutionTarget } from './execution-target.js'
@@ -102,7 +102,9 @@ import { preparationReviewNotices, type PreparationReviewGuard } from './prepara
 import { readContextEvidenceChain, type ContextEvidenceChainRequest } from './context-evidence-chain.js'
 import { readWorkBoard, type WorkBoardRequest } from './work-board.js'
 import { MainSourceHandoffs, type MainSourceDeliveryPage, type MainSourceDeliveryView, type MainSourceHandoff, type MainSourceView } from './main-source.js'
-import { ProductSchedules, authorizedScheduleEvent, scheduledOccurrenceKey, type ScheduleFamily,
+import { ensureAutomation, linkAutomationTicketIn, requireAutomationIn, type AutomationGuard, type AutomationOwner } from './automation-main.js'
+import { automationTarget, type AutomationTarget } from './product-workspaces.js'
+import { ProductSchedules, authorizedScheduleEvent, currentOccurrenceIn, scheduledOccurrenceKey, type ScheduleFamily,
   type ProductSchedule, type ScheduleCreate, type ScheduleTarget, type ScheduledOccurrence } from './product-schedules.js'
 import type { ProactiveWorkRecord } from './proactive-work.js'
 import { ProductMemory, memoryToolsFor, type MemoryReader, type MemoryScope, type MemorySideTarget } from './product-memory.js'
@@ -403,6 +405,7 @@ export class Engine {
     this.membership = new SourceMembership(storage, instanceId, this.source.sourceInstanceId, Date.now)
     this.deliveryState = new DeliveryState(storage, instanceId, this.sourceEvents, Date.now)
     this.proactive = proactiveOptions ? new Proactive(storage, instanceId, { ...proactiveOptions,
+      ...((source.kind ?? 'desktop') === 'desktop' ? { automationHost: () => this } : {}),
       guard: async (tx, candidate) => {
         const event = await tx.get<SourceEvent>('source-event', candidate.eventId)
         const scheduled = candidate.scheduleActorId === source.actorId && event?.source.kind === 'schedule'
@@ -2602,8 +2605,6 @@ export class Engine {
     return this.memory.decide(request)
   }
   private async authorizeScheduledTarget(tx: AsyncTx, target: ScheduleTarget) {
-    const binding = await tx.get<{ mainId: string }>('main-state', 'main')
-    if (!binding) throw new CoreError('MAIN_NOT_CONFIGURED', 'Open the authorized Main before creating schedules.')
     if (target.kind === 'main' || target.kind === 'proactive') return
     const item = await tx.get<MainWorkItem>('work-item', target.workItemId)
     const brief = item ? await tx.get<import('./work-delegation.js').MainWorkBrief>('work-brief', item.workBriefId) : undefined
@@ -2612,10 +2613,24 @@ export class Engine {
     const ticket = await tx.get<Work['ticket']>('ticket', target.ticketId)
     const mandate = ticket ? await tx.get<Work['mandate']>('mandate', ticket.mandateId) : undefined
     const decision = mandate ? await tx.get<Work['decision']>('decision', mandate.decisionId) : undefined
+    const origin = brief && await tx.get<MainSessionLink>('main-session-link', brief.mainSessionId)
+    const conversationId = target.conversationId ?? origin?.conversationId ?? 'main'
+    const { binding } = await this.conversationIndexIn(tx, conversationId)
+    const reverse = await tx.get<{ workItemId: string; workBriefId: string }>('work-ticket', target.ticketId)
+    const trigger = ticket && await tx.get<Work['trigger']>('trigger', ticket.triggerId)
     if (!item || !brief || brief.instanceId !== this.instanceId || brief.mainId !== binding.mainId
+      || origin && (origin.mainId !== binding.mainId || origin.conversationId !== conversationId)
+      || reverse?.workItemId !== item.id || reverse.workBriefId !== brief.id || index?.ticketId !== target.ticketId
+      || !trigger || !this.canReadTicket(trigger) || trigger.eventId !== item.sourceEventId || trigger.source.actorId !== this.source.actorId
+      || brief.authorization.actorId !== this.source.actorId || brief.authorization.sourceInstanceId !== this.source.sourceInstanceId
       || receipt?.status !== 'accepted' || (receipt.ticketId ?? index?.ticketId) !== target.ticketId
       || !ticket || !mandate || !decision || mandate.scope !== item.goal || decision.outcome !== 'accept') {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The scheduled target is not an established authorized Main work item.')
+    }
+    if (brief.workspace?.automationActorId) await this.workspaces?.assertCurrentIn(tx, brief.workspace)
+    if (trigger.proactive) {
+      if (!this.proactive) throw new CoreError('PROACTIVE_REVOKED', 'The original rule is unavailable.')
+      await this.proactive.assertPreparedIn(tx, trigger.proactive.runId)
     }
   }
 
@@ -2825,7 +2840,7 @@ export class Engine {
 
   async createSchedule(request: ScheduleCreate, family: ScheduleFamily = 'calendar') {
     this.requireProductScheduleActor()
-    await this.main.open({ instanceId: request?.instanceId })
+    if (request?.target?.kind === 'main' && !request.target.workspaceId) await this.main.open({ instanceId: request.instanceId })
     return this.schedules.create(request, family)
   }
   cancelSchedule(request: { instanceId: string; commandId: string; ruleId: string }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.cancel(request, family) }
@@ -2835,11 +2850,36 @@ export class Engine {
   }
   getScheduleSource(request: { instanceId: string }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.sourceState(request, family) }
   setScheduleSource(request: { instanceId: string; commandId: string; enabled: boolean }, family: ScheduleFamily = 'calendar') { this.requireProductScheduleActor(); return this.schedules.setSource(request, family) }
-  tickSchedules(now?: number) { this.requireProductScheduleActor(); return this.schedules.tick(now) }
+  async tickSchedules(now?: number) {
+    this.requireProductScheduleActor()
+    const result = await this.schedules.tick(now)
+    if (this.proactive) await this.reconcileProactiveCandidates()
+    return result
+  }
+
+  async ensureAutomationMain(target: AutomationTarget, guard: AutomationGuard) {
+    this.requireProductScheduleActor()
+    const { sessions, workspaces } = this
+    if (!sessions?.mainRoute || !workspaces) throw new CoreError('MAIN_SESSION_UNAVAILABLE', 'The automation Main needs an authorized local directory.')
+    const owner = await this.withMainRegistry(() => ensureAutomation(this.storage, this.instanceId, this.source.actorId, target, workspaces, sessions, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      return !this.processingPaused && await guard(tx)
+    }))
+    if (owner) this.mainsById.set(owner.mainId, this.mainFor({ instanceId: this.instanceId, conversationId: owner.conversationId }))
+    return owner
+  }
+
+  async automationOwnerIn(tx: AsyncTx, owner: AutomationOwner) {
+    this.requireProductScheduleActor()
+    return requireAutomationIn(tx, owner, this.source.actorId, this.workspaces)
+  }
 
   private async receiveScheduledOccurrence(rule: ProductSchedule, occurrence: ScheduledOccurrence): Promise<Partial<ScheduledOccurrence>> {
     await this.ensurePolicy()
     await this.assertHostAdmission()
+    const target = rule.target.kind === 'main' ? automationTarget(rule.target) : undefined
+    const owner = target && await this.ensureAutomationMain(target, tx => currentOccurrenceIn(tx, rule, occurrence))
+    if (target && !owner) throw new CoreError('EXECUTION_PAUSED', 'The scheduled occurrence needs a fresh claim.')
     const source = new SourceEvents(this.storage, this.instanceId, { kind: 'schedule', sourceInstanceId: `schedule:${rule.ruleId}`,
       actorId: 'schedule', allowedActorIds: ['schedule'], allowedThreadIds: [`schedule:${rule.ruleId}`], versionOrder: 'sequence' })
     const receipt = await source.receive({ commandId: `schedule:${rule.ruleId}:${occurrence.dueAt}`,
@@ -2857,13 +2897,18 @@ export class Engine {
         state = this.proactive ? await this.proactive.enqueueScheduled(tx, event, this.source.actorId)
           : { status: 'blocked', reason: 'PROACTIVE_UNAVAILABLE' }
       } else if (current.target.kind === 'main') {
-        const binding = await tx.get<{ mainId: string }>('main-state', 'main')
+        if (owner && !await currentOccurrenceIn(tx, current, occurrence)) throw new CoreError('EXECUTION_PAUSED', 'The schedule changed during admission.')
+        const binding = owner ? await this.automationOwnerIn(tx, owner) : await tx.get<MainBinding>('main-state', 'main')
         if (!binding) throw new CoreError('MAIN_NOT_CONFIGURED', 'The scheduled Main is unavailable.')
+        if (owner && await isExecutionPaused(tx, { background: true, projectId: owner.projectId })) {
+          throw new CoreError('EXECUTION_PAUSED', 'This project is paused.')
+        }
         const handoff = await this.mainSources.create(tx, { event, mainId: binding.mainId,
           commandId: `schedule-handoff:${event.id}`, authorizedBy: this.source.actorId })
+        if (owner) await tx.replace('main-source-handoff', handoff.id, { ...handoff, automation: owner, environmentId: owner.environmentId })
         await this.effects.enqueue(tx, { key: `handoff:${handoff.id}`, stream: 'notice', scope: `main:${binding.mainId}`,
           payload: { type: 'main-source-handoff', handoffId: handoff.id } })
-        state = { status: 'accepted', handoffId: handoff.id }
+        state = { status: 'accepted', handoffId: handoff.id, ...(owner && { automation: owner, conversationId: owner.conversationId, mainId: owner.mainId }) }
       } else {
         await this.authorizeScheduledTarget(tx, current.target)
         const ticket = await tx.get<Work['ticket']>('ticket', current.target.ticketId)
@@ -2880,7 +2925,6 @@ export class Engine {
       await tx.replace('product-schedule-occurrence', key, { ...pending, ...state, eventId: event.id, updatedAt: Date.now() })
     })
     if (receipt.status === 'filtered') return { status: 'blocked', reason: receipt.reason ?? 'SOURCE_FILTERED' }
-    if (rule.target.kind === 'proactive') await this.reconcileProactiveCandidates()
     return this.storage.transaction(this.instanceId, async tx => {
       const recorded = await tx.get<ScheduledOccurrence>('product-schedule-occurrence', scheduledOccurrenceKey(rule.ruleId, occurrence.dueAt))
       if (!recorded || !recorded.eventId) throw new CoreError('INCOMPLETE_STATE', 'The scheduled source receipt is missing.')
@@ -4011,11 +4055,12 @@ export class Engine {
   }
 
   /** Only the trusted product Router calls this after a real prepared run; the model supplies no scope or source. */
-  async admitProactiveWork(runId: string, environment: ExecutionEnvironment): Promise<Receipt> {
+  async admitProactiveWork(runId: string, environment: ExecutionEnvironment, configurationRevision?: number): Promise<Receipt> {
     if (!this.proactive || !this.execution || !this.proactiveSourceAvailable) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Proactive work needs an authorized product runtime.')
     identifier(runId, 'proactive run ID')
     await this.assertHostAdmission()
     const commandId = `proactive-ticket:${runId}`
+    const revision = configurationRevision ?? (await this.roleConfig.currentView()).revision
     return commandTransaction(this.storage, this.instanceId, async tx => {
       const { run, rule, event, reservation } = await this.proactive!.assertPreparedIn(tx, runId)
       if (run.sourceInstanceId === this.source.sourceInstanceId || !this.proactiveSourceAvailable!(run.sourceInstanceId, event.source.actorId)
@@ -4051,7 +4096,10 @@ export class Engine {
       const receipt = await this.accept(tx, commandId, trigger, fingerprint, { strength: 'inferred',
         policyVersion: `proactive-rule:${rule.id}:${run.ruleRevision}`, mandateScope: scope, proactive: true,
         linkTicket: async (transaction, accepted) => {
-          await transaction.replace('proactive-work', runId, { ...link, status: 'accepted', ticketId: accepted.ticketId, updatedAt: Date.now() })
+          const owner = reservation.automation
+          const work = owner && await linkAutomationTicketIn(transaction, await this.automationOwnerIn(transaction, owner),
+            trigger, accepted.ticketId, scope, revision)
+          await transaction.replace('proactive-work', runId, { ...link, ...work, status: 'accepted', ticketId: accepted.ticketId, updatedAt: Date.now() })
           await transaction.insert('proactive-work-source', run.eventId, { runId, ticketId: accepted.ticketId })
           await linkIncidentTicket(transaction, reservation, accepted.ticketId)
         } })
@@ -4141,9 +4189,9 @@ export class Engine {
     return this.proactive.listRuns(ruleId)
   }
 
-  async getRecentProactiveNotices(): Promise<ProactiveRun[]> {
+  async getRecentProactiveNotices(mainId?: string): Promise<ProactiveRun[]> {
     if (!this.proactive) throw new CoreError('PROACTIVE_NOT_CONFIGURED', 'Configure a proactive root directory before reading notices.')
-    return this.proactive.recentNotices()
+    return (await this.proactive.recentNotices()).filter(run => !run.automation || run.automation.mainId === mainId)
   }
 
   async getProactiveIncident(runId: string) {
@@ -4188,8 +4236,8 @@ export class Engine {
     if (!this.proactive || await this.storage.transaction(this.instanceId, tx => isExecutionPaused(tx, { background: true }))) return 0
     const candidates = await this.proactive.pending(this.source.sourceInstanceId)
     for (const pending of candidates) {
-      await this.proactive.evaluate(pending.candidate, pending.ruleRevision, pending.controlRevision)
-      await this.proactive.completePending(pending.id)
+      const runs = await this.proactive.evaluate(pending.candidate, pending.ruleRevision, pending.controlRevision, pending.queuedAt)
+      if (!runs.some(awaitingAutomation)) await this.proactive.completePending(pending.id)
     }
     return candidates.length
   }

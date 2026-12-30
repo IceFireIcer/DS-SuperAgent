@@ -1,11 +1,16 @@
-import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
-import { t } from './i18n.js'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { productCall } from './api.js'
+import { hostText, t } from './i18n.js'
+import { ResultReviewSummary } from './result-review.js'
 import { currentAssignment, groupDelegations, workPhase } from './delegation-state.js'
 import { CopyText, ProductChatRow } from './product-chat.js'
 import { workStatusCopy } from './work-feedback.js'
 
 const deliveryLabels = { pending: 'Delivery pending', sent: 'Delivery sent', dropped: 'Delivery dropped', unknown: 'Delivery needs reconciliation' }
-const phaseLabels = { routing: 'Awaiting acceptance', ended: 'Execution ended', missing: 'Work receipt unavailable.' }
+const phaseLabels = { planned: 'Planned', routing: 'Awaiting acceptance', ended: 'Execution ended', missing: 'Work receipt unavailable.',
+  'environment-waiting': 'Waiting for an execution environment' }
+const waitLabels = { 'slot-queued': 'Queued', 'slot-priority-waiting': 'Queued', 'setup-pending': 'Preparing',
+  'setup-failed': 'Environment setup failed', 'recovery-pending': 'Waiting for recovery', 'handoff-pending': 'Handoff requested' }
 
 function phaseLabel(phase) {
   return phaseLabels[phase] ? t(phaseLabels[phase]) : workStatusCopy(phase)
@@ -18,20 +23,68 @@ function Requirements({ intent }) {
     h('p', null, h('span', null, t('Acceptance criteria')), intent.acceptanceCriteria || t('Not recorded')))
 }
 
-function WorkFacts({ work, assignment }) {
-  const { receipt, progress, control } = work
+function waitingReason(work, phase) {
+  const { control, progress, executionSelection } = work
+  if (control?.stop && control.stop.resumedAt == null) return control.stop.reason || phaseLabel(phase)
+  if (phase === 'environment-waiting') {
+    return executionSelection?.status === 'waiting' && executionSelection.ticketId === work.receipt.ticketId && executionSelection.reason
+      ? hostText(executionSelection.reason) : phaseLabel(phase)
+  }
+  const attention = control?.attention
+  if (phase === 'waiting' && attention?.status === 'waiting' && (!attention.unavailable || attention.unavailable === 'permission')) {
+    return attention.reason || attention.question || attention.evidence || phaseLabel(phase)
+  }
+  if (waitLabels[progress?.reason]) return t(waitLabels[progress.reason])
+  if (['waiting', 'blocked', 'unknown'].includes(phase)) return hostText(work.outcome?.evidence || phaseLabel(phase))
+  return t('No wait reason recorded')
+}
+
+// Fetch the same authorized review as Work details, only for an expanded, current report.
+function Verification({ work, assignment }) {
+  const { instanceId, conversationId, mainId } = work.reviewTarget
+  const { id: workBriefId, workItemId } = work.brief
+  const { ticketId } = work.receipt
+  const { id: reportId, directionVersion } = work.progress.report
+  const { id: assignmentId, generation, sessionId } = assignment
+  const [summary, setSummary] = useState(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    const target = { instanceId, conversationId, mainId, workBriefId, workItemId, ticketId }
+    productCall('work-detail', { ...target, resultReview: true }, controller.signal).then(detail => {
+      const review = detail?.resultReview?.summary
+      if (controller.signal.aborted || !review || !Object.entries(target).every(([key, value]) => detail[key] === value)
+        || detail.directionVersion !== directionVersion || detail.assignment?.id !== assignmentId
+        || detail.assignment.sessionId !== sessionId || detail.assignment.generation !== generation
+        || review.generation !== generation || review.reportId !== reportId || review.directionVersion !== directionVersion) return
+      setSummary(review)
+    }).catch(() => { /* The report remains readable when the review is unavailable. */ })
+    return () => controller.abort()
+  }, [instanceId, conversationId, mainId, workBriefId, workItemId, ticketId, assignmentId, generation, sessionId, reportId, directionVersion])
+  return summary ? h(ResultReviewSummary, { summary }) : t('Verification needed')
+}
+
+function WorkFacts({ work, assignment, phase, expanded }) {
+  const { brief, receipt, progress, control } = work
   const report = progress?.report
-  const current = report && assignment && report.assignmentId === assignment.id && report.directionVersion === control.ticketVersion
+  const current = report?.id && assignment && report.assignmentId === assignment.id && report.directionVersion === control.ticketVersion
+    && progress.verification !== 'stale' && (!work.outcome?.reportId || work.outcome.reportId === report.id)
   const deliveries = current ? progress.deliveries ?? [] : []
   const evidence = current && progress.verification === 'evidence' ? t('Evidence recorded')
     : progress?.verification === 'stale' || report && !current ? t('Evidence out of date') : t('No evidence recorded')
+  const state = assignment?.state === 'pending' || assignment?.state === 'running' && !progress?.running ? 'assigned' : assignment?.state
+  const arrangement = assignment
+    ? [workStatusCopy(state), assignment.environment?.id].filter(Boolean).join(' · ')
+    : t('No assignment recorded')
+  const plan = brief.planned ? t('Planned') : receipt.status === 'routing' ? t('Planning') : phaseLabel(receipt.status)
   const facts = [
-    [t('Intake'), phaseLabel(receipt.status)],
-    [t('Assignment'), assignment ? t('Assigned') : t('No assignment recorded')],
-    [t('Verification'), evidence],
-    [t('Worker report'), current ? t('Report received') : t('No current report')],
-    [t('Delivery'), [...deliveries.map(item => t(deliveryLabels[item.state])),
-      ...(progress?.deliveryPending ? [t('Delivery conditions open')] : [])].join(' · ') || t('No delivery receipt')],
+    [t('Plan'), plan],
+    [t('Waiting reason'), waitingReason(work, phase)],
+    [t('Assignment'), arrangement],
+    [t('Verification'), current && expanded && work.reviewTarget
+      ? h(Verification, { key: JSON.stringify([work.reviewTarget, brief.id, brief.workItemId, receipt.ticketId,
+        assignment.id, assignment.generation, assignment.sessionId, report.id, report.directionVersion]), work, assignment }) : evidence],
+    [t('Delivery'), [...deliveries.map(item => t(deliveryLabels[item.state] ?? 'Delivery needs reconciliation')),
+      ...(current && progress.deliveryPending ? [t('Delivery conditions open')] : [])].join(' · ') || t('No delivery receipt')],
   ]
   return h('dl', { className: 'bt-brief-facts' }, facts.map(([label, value]) => h('div', { key: label },
     h('dt', null, label), h('dd', null, value))))
@@ -40,15 +93,20 @@ function WorkFacts({ work, assignment }) {
 function WorkItem({ work, onRole, renderItem, renderDetails }) {
   const { brief, receipt, control } = work
   const assignment = currentAssignment(work)
-  const phase = workPhase(work)
-  return h('details', { className: 'bt-brief-item', 'data-work-item-id': brief.workItemId ?? brief.id,
+  const [expanded, setExpanded] = useState(false)
+  let phase = workPhase(work)
+  if (phase === 'routing' && !receipt.ticketId) phase = 'planned'
+  if (phase === 'blocked' && work.progress?.reason === 'environment-waiting' && !assignment) phase = 'environment-waiting'
+  if (phase === 'reported' && (work.progress.verification === 'stale'
+    || work.outcome?.reportId && work.outcome.reportId !== work.progress.report.id)) phase = 'unconfirmed'
+  return h('details', { className: 'bt-brief-item', onToggle: event => setExpanded(event.currentTarget.open), 'data-work-item-id': brief.workItemId ?? brief.id,
     'data-ticket-id': receipt.ticketId, 'data-direction-version': control?.ticketVersion, tabIndex: -1 },
     h('summary', null, h('span', { className: 'bt-brief-goal' }, brief.goal || t('Work item')),
       control?.ticketVersion ? h('span', null, t('Direction v{version}', { version: control.ticketVersion })) : null,
       h('span', { className: 'bt-brief-phase', role: 'status', 'data-phase': phase }, phaseLabel(phase))),
     h('div', { className: 'bt-brief-body' },
       receipt.reason ? h('p', { className: 'bt-main-error' }, receipt.reason) : null,
-      h(WorkFacts, { work, assignment }),
+      h(WorkFacts, { work, assignment, phase, expanded }),
       receipt.ticketId && !work.progress ? h('p', { className: 'bt-main-status' }, t('This record lacks execution and delivery details.')) : null,
       h('div', { className: 'bt-brief-links' },
         renderDetails?.(work),
@@ -114,7 +172,8 @@ function Delegation({ group, updates, receipts, onQuote, onRole, renderItem, ren
   const requested = brief.requestedItems?.length ? brief.requestedItems : [brief]
   const placeholder = brief.planned === false && !rows[0].receipt.ticketId && rows[0].receipt.status !== 'accepted'
   const original = requested[0].goal ?? brief.goal
-  const ids = JSON.stringify({ workBriefId: id, mainMessageId: brief.mainMessageId, items: rows.map(work => ({
+  const conflict = rows[0].planConflict
+  const ids = JSON.stringify({ workBriefId: id, mainMessageId: brief.mainMessageId, conflict, items: rows.map(work => ({
     workItemId: work.brief.workItemId, ticketId: work.receipt.ticketId, directionVersion: work.control?.ticketVersion,
     assignmentId: work.control?.assignment?.id, generation: work.control?.assignment?.generation,
     sessionId: work.control?.assignment?.sessionId, reportId: work.progress?.report?.id, deliveries: work.progress?.deliveries,
@@ -127,6 +186,7 @@ function Delegation({ group, updates, receipts, onQuote, onRole, renderItem, ren
       h('button', { type: 'button', className: 'bt-soft', onClick: () => onRole({ role: 'router', id: 'router',
         workBriefId: id, title: original }) }, t('View in Router'))),
     !brief.mainMessageId ? h('p', { className: 'bt-main-status' }, t('Original message link unavailable.')) : null,
+    conflict ? h('p', { className: 'bt-main-error' }, t('Conflicting request. The original plan was kept.')) : null,
     placeholder ? h('div', null, requested.map((intent, index) => h(Requirements, { key: index, intent })), renderDetails?.(rows[0]),
       rows[0].receipt.reason ? h('p', { className: 'bt-main-error' }, rows[0].receipt.reason) : null)
       : rows.map(work => h(WorkItem, { key: work.brief.workItemId ?? id, work, onRole, renderItem, renderDetails })),
@@ -154,7 +214,7 @@ export const DELEGATION_CSS = `
 .bt-delegation>header,.bt-delegation>footer,.bt-brief-links,.bt-message-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--bt-ink-2);font-size:13px;line-height:20px}
 .bt-delegation>header{padding:8px 0}.bt-delegation>header strong{color:var(--bt-ink);font-size:14px;font-weight:600}.bt-delegation>header button{margin-inline-start:auto}
 .bt-delegation button.bt-soft,.bt-message-actions button.bt-soft{min-height:34px;height:auto;white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:4px 8px;border-radius:8px}
-.bt-delegation :is(button,summary,details):focus-visible,.bt-message-actions button:focus-visible,.bt-message-extra summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-delegation :is(button,summary,details):focus-visible,.bt-message-actions button:focus-visible,.bt-message-extra summary:focus-visible{outline:2px solid var(--bt-focus);outline-offset:2px}
 .bt-delegation summary,.bt-message-extra summary{cursor:pointer;min-height:34px;line-height:20px;padding:8px 0;box-sizing:border-box}
 .bt-delegation summary::marker,.bt-message-extra summary::marker{color:var(--bt-ink-2)}.bt-delegation summary:hover{color:var(--bt-accent)}
 .bt-brief-item,.bt-delegation>footer{border-top:1px solid var(--bt-line-2)}
@@ -165,7 +225,7 @@ export const DELEGATION_CSS = `
 .bt-brief-item[open]>summary:before{transform:rotate(45deg)}.bt-brief-goal{flex:1 1 160px;min-width:0;white-space:pre-wrap}
 .bt-brief-phase{color:var(--bt-ink-2);font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:8px}
 .bt-brief-phase:before{content:'';background:currentColor;border-radius:50%;width:6px;height:6px;flex:none}
-.bt-brief-phase[data-phase=running]:before{background:var(--bt-accent)}.bt-brief-phase:is([data-phase=waiting],[data-phase=blocked]):before{border-radius:0;transform:rotate(45deg);background:var(--bt-warn)}
+.bt-brief-phase[data-phase=running]:before{background:var(--bt-accent)}.bt-brief-phase:is([data-phase=waiting],[data-phase=environment-waiting],[data-phase=blocked]):before{border-radius:0;transform:rotate(45deg);background:var(--bt-warn)}
 .bt-brief-phase:is([data-phase=failed],[data-phase=rejected]):before{border-radius:0;background:var(--bt-danger)}
 .bt-brief-body{padding:0 0 16px}.bt-brief-body :is(.bt-main-work-detail,.bt-main-work-id){margin-top:8px;line-height:20px;white-space:pre-wrap}
 .bt-brief-body .bt-main-work-handoff-actions label{min-width:0;max-width:100%}.bt-brief-body select{max-width:100%}

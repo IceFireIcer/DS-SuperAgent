@@ -14,6 +14,9 @@ import type { Assignment } from './execution.js'
 
 export interface ProactiveWorkRecord {
   runId: string
+  automation?: ProactiveRun['automation']
+  workBriefId?: string
+  workItemId?: string
   sourceInstanceId: string
   eventId: string
   ruleId: string
@@ -136,6 +139,7 @@ export class ProactiveWork {
       if (existing.status !== 'routing' || !existing.budgetRevision || existing.waitingRevision || existing.ticketId) return
     } else {
       const record: ProactiveWorkRecord = { runId: run.id, sourceInstanceId: run.sourceInstanceId, eventId: run.eventId,
+        ...(run.automation && { automation: run.automation }),
         ruleId: run.ruleId, ruleRevision: run.ruleRevision, routerSessionId: `proactive-router-${digest(run.id)}`,
         status: 'routing', updatedAt: Date.now() }
       await tx.insert('proactive-work', run.id, record)
@@ -289,7 +293,7 @@ export class ProactiveWork {
         tools: [{ name: 'establish_proactive_ticket', description: 'Open one pending Ticket with the current rule scope and original source evidence. No external delivery or publication is authorized.',
           parameters: {}, execute: async (_args, callSignal) => {
             callSignal.throwIfAborted()
-            const receipt = await this.engine.admitProactiveWork(runId, environment)
+            const receipt = await this.engine.admitProactiveWork(runId, environment, configuration.revision)
             accepted = true
             const active = this.background?.current
             if (active?.runId === runId) {
@@ -468,7 +472,8 @@ export class ProactiveWork {
           const ticket = await this.engine.getTicket(value.ticketId)
           if (ticket?.ticket.constraint?.kind === 'stopped' || ticket?.ticket.state === 'ended') continue
         }
-        const current = await this.engine.assertProactiveWorkCurrent(value.runId).then(() => true, () => false)
+        const current = await this.engine.assertProactiveWorkCurrent(value.runId).then(() => true,
+          error => error instanceof CoreError && error.code === 'EXECUTION_PAUSED')
         if (!current && value.status === 'routing') await this.finish(value.runId, 'suppressed', reason)
         if (!current && value.ticketId) await this.engine.stopTicket({
           commandId: `proactive-revoked:${digest(`${value.runId}:${reason}`)}`, ticketId: value.ticketId, reason })

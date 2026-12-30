@@ -12,7 +12,7 @@ import type { AsyncTx, Storage } from './storage.js'
 import type { Effect, EffectHandler, EffectResult, Effects } from './effects.js'
 import type { InputDelivery, MainFollowUpAttachment, MainFollowUpAttachmentRequest, WorkInput, WorkOwnership } from './work-inputs.js'
 import type { MainSourceHandoff } from './main-source.js'
-import { completedMainUpdateReply, type MainMessage } from './main-conversation.js'
+import { completedMainUpdateReply, type MainMessage, type MainSessionLink } from './main-conversation.js'
 import type { Assignment, ReadyReport, StopState } from './execution.js'
 import type { Attention } from './attention.js'
 import { isCurrentSourceEvent, type SourceEvent } from './source-events.js'
@@ -212,6 +212,8 @@ export interface MainWorkCardBrief extends MainWorkIntent {
 }
 export interface MainWorkCard {
   brief: MainWorkCardBrief
+  planConflict?: Pick<MainWorkPlanConflict, 'id' | 'plannedFingerprint' | 'attemptedFingerprint'>
+  reviewTarget?: { instanceId: string; mainId: string; conversationId: string }
   receipt: MainWorkReceipt | { status: 'missing'; workBriefId: string; workItemId: string; ticketId?: never; nextStep: string }
   status: MainWorkStatus
   update?: MainWorkUpdate
@@ -591,7 +593,7 @@ function boundedText(value: unknown, label: string, maximum: number) {
   return value.trim()
 }
 
-function workIntents(items: unknown, label = 'Each work item'): MainWorkIntent[] {
+function workIntents(items: unknown, label = 'Each work item', hasAttachments = false): MainWorkIntent[] {
   if (!Array.isArray(items) || items.length < 1 || items.length > 4) throw new CoreError('INVALID_INPUT', 'A work plan needs between one and four independent work items.')
   const normalized = items.map((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)
@@ -607,7 +609,7 @@ function workIntents(items: unknown, label = 'Each work item'): MainWorkIntent[]
       goal: boundedText(value.goal, `Work item ${index + 1} goal`, 4096),
       constraints: boundedText(value.constraints, `Work item ${index + 1} constraints`, 4096),
       acceptanceCriteria: boundedText(value.acceptanceCriteria, `Work item ${index + 1} acceptance criteria`, 4096),
-      ...(Array.isArray(ids) ? { attachmentIds: [...ids].sort() } : {}),
+      ...(Array.isArray(ids) && (hasAttachments || ids.length) ? { attachmentIds: [...ids].sort() } : {}),
     }
   })
   const exact = new Set(normalized.map(item => canonicalJson(item)))
@@ -620,7 +622,7 @@ function workIntents(items: unknown, label = 'Each work item'): MainWorkIntent[]
 }
 
 function requestIntents(request: MainWorkRequest) {
-  if (request.items !== undefined) return workIntents(request.items)
+  if (request.items !== undefined) return workIntents(request.items, 'Each work item', !!request.attachments?.length)
   return workIntents([{ goal: request.goal, constraints: request.constraints, acceptanceCriteria: request.acceptanceCriteria }])
 }
 
@@ -1079,10 +1081,12 @@ export class WorkDelegation {
     const constraints = single?.constraints ?? 'Each item has its own constraints.'
     const acceptanceCriteria = single?.acceptanceCriteria ?? 'Each item has its own observable acceptance criteria.'
     const key = commandKey(this.options.source, request.commandId)
-    return commandTransaction(this.options.storage, this.options.instanceId, async transaction => {
+    const result = await commandTransaction(this.options.storage, this.options.instanceId, async transaction => {
       const existing = await transaction.get<{ fingerprint: string; workBriefId: string }>('work-brief-command', key)
       const oldBrief = existing ? await transaction.get<MainWorkBrief>('work-brief', existing.workBriefId) : undefined
-      if (existing && !oldBrief) throw new CoreError('INCOMPLETE_STATE', 'The accepted WorkBrief is missing.')
+      if (existing && (!oldBrief || oldBrief.id !== existing.workBriefId || oldBrief.instanceId !== this.options.instanceId)) {
+        throw new CoreError('INCOMPLETE_STATE', 'The accepted WorkBrief is missing.')
+      }
       const sourceHandoff = request.sourceHandoffId
         ? await transaction.get<MainSourceHandoff>('main-source-handoff', request.sourceHandoffId) : undefined
       const sourceEnvironmentKind = sourceHandoff?.environmentId
@@ -1115,14 +1119,21 @@ export class WorkDelegation {
         || attachments?.some(attachment => attachment.asset.environmentId !== environmentId)) {
         throw new CoreError('ENVIRONMENT_DENIED', 'The attached resources belong to a different work directory.')
       }
+      // Older requests without attachments could have persisted an explicit empty list per item.
+      const priorItems = oldBrief?.requestedItems
+      const fingerprintItems = !attachments && !oldBrief?.attachments && priorItems?.some(item => item.attachmentIds?.length === 0)
+        && canonicalJson(workIntents(priorItems)) === canonicalJson(requestedItems) ? priorItems : requestedItems
       const briefInput = [this.options.instanceId, request.mainId,
-        request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, requestedItems,
+        request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, fingerprintItems,
         environmentId ?? null, target, capabilities, request.configurationRevision, request.sourceHandoffId ?? null, resources ?? [], images ?? [],
         ...(attachments ? [attachments] : []), ...(request.attachmentClientId ? [request.attachmentClientId] : []),
         ...(request.workspace ? [request.workspace] : []), ...(pathGrants?.length ? [pathGrants] : []),
         ...(expectedPairedAt !== undefined ? [{ expectedPairedAt }] : [])]
       const fingerprint = createHash('sha256').update(canonicalJson(['main-work-brief-v3', ...briefInput])).digest('hex')
-      if (existing) {
+      if (existing && oldBrief) {
+        if (oldBrief.mainId !== request.mainId || oldBrief.mainMessageId !== request.mainMessageId) {
+          throw new CoreError('IDENTITY_CONFLICT', 'This delegation identity belongs to another Main request.')
+        }
         if (existing.fingerprint !== fingerprint) {
           const formerItems = requestedItems.map(({ attachmentIds: _ids, ...item }) => item)
           const formerResources = attachments?.map(attachment => attachment.asset) ?? resources ?? []
@@ -1133,18 +1144,17 @@ export class WorkDelegation {
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
           const legacyFingerprint = createHash('sha256').update(canonicalJson(['main-work-brief-v2', this.options.instanceId,
             request.mainId, request.mainSessionId, request.routerSessionId, request.mainMessageId,
-            originalUserText.trim(), formerItems, environmentId, request.configurationRevision,
+            originalUserText.trim(), formerItems, environmentId ?? null, request.configurationRevision,
             request.sourceHandoffId ?? null, formerResources, formerImages])).digest('hex')
           if (expectedPairedAt !== undefined || oldBrief?.expectedPairedAt !== undefined
             || request.workspace || oldBrief?.workspace || requestedItems.length !== 1 || oldBrief?.attachments
             || pathGrants?.length && !oldBrief?.pathGrants
             || existing.fingerprint !== formerFingerprint && existing.fingerprint !== legacyFingerprint) {
-            throw new CoreError('IDENTITY_CONFLICT', 'This Main delegation identity was already used for different work.')
+            return { conflict: await this.recordConflict(transaction, oldBrief, existing.fingerprint, fingerprint, requestedItems,
+              'Main submitted different work for the same request. The original delegation was retained.') }
           }
         }
-        const brief = await transaction.get<MainWorkBrief>('work-brief', existing.workBriefId)
-        if (!brief) throw new CoreError('INCOMPLETE_STATE', 'The accepted WorkBrief is missing.')
-        return brief
+        return oldBrief
       }
       await assertExpectedPairingIn(transaction, this.options.workspaces?.(), request)
       const id = randomUUID()
@@ -1199,6 +1209,13 @@ export class WorkDelegation {
         payload: { type: 'main-work-brief', workBriefId: brief.id } })
       return brief
     })
+    // Commit the conflict evidence before rejecting the caller's attempt.
+    if ('conflict' in result) {
+      const { conflict } = result
+      throw Object.assign(new CoreError('IDENTITY_CONFLICT',
+        `${conflict.message} Work brief ${conflict.workBriefId}, conflict ${conflict.id}.`), { conflict })
+    }
+    return result
   }
 
   async route(workBriefId: string, signal: AbortSignal) {
@@ -1245,7 +1262,8 @@ export class WorkDelegation {
       execute: async (args, callSignal) => {
         callSignal.throwIfAborted()
         if (!routerBinding) throw new CoreError('STALE_ROUTER', 'The Router turn has no active generation binding.')
-        const decision = await this.persistSplit(brief, workIntents(args.items, 'Router work item'), routerBinding, validatePlan)
+        const items = workIntents(args.items, 'Router work item', !!brief.attachments?.length)
+        const decision = await this.persistSplit(brief, items, routerBinding, validatePlan)
         await this.establishPlan(decision.brief, decision.items, callSignal, routerBinding)
         return JSON.stringify(await this.plan(brief.mainId, brief.id))
       },
@@ -1328,19 +1346,22 @@ export class WorkDelegation {
 
   async plan(mainId: string, workBriefId: string): Promise<MainWorkPlan> {
     identifier(mainId, 'mainId'); identifier(workBriefId, 'workBriefId')
-    const { brief, split, items, conflict } = await this.readPlan(workBriefId)
-    if (!brief || brief.mainId !== mainId || brief.instanceId !== this.options.instanceId) throw new CoreError('NOT_FOUND', 'This WorkBrief is not available in the current Main Instance.')
-    if (!split) throw new CoreError('WORK_PLAN_PENDING', 'Router has not established the work plan yet.')
-    const planItems = await Promise.all(items.map(async item => {
-      const receipt = await this.itemReceipt(item.id)
-      if (!receipt) throw new CoreError('INCOMPLETE_STATE', 'A work plan item receipt is missing.')
-      const ticket = await this.options.storage.transaction(this.options.instanceId, tx => tx.get<{ ticketId: string }>('work-item-ticket', item.id))
-      return { ...item, receipt, status: receipt.status, ...(receipt.ticketId ?? ticket?.ticketId ? { ticketId: receipt.ticketId ?? ticket!.ticketId } : {}) }
-    }))
-    const status = planItems.every(item => item.status === 'accepted') ? 'accepted'
-      : planItems.every(item => item.status === 'rejected') ? 'rejected'
-        : planItems.some(item => item.status === 'routing') ? 'routing' : 'partial'
-    return { workBriefId: brief.id, sourceEventId: brief.sourceEventId!, status, items: planItems, ...(conflict ? { conflict } : {}) }
+    return this.options.storage.transaction(this.options.instanceId, async tx => {
+      const { brief, split, items, conflict } = await this.readPlanIn(tx, workBriefId)
+      if (!brief || brief.mainId !== mainId || brief.instanceId !== tx.instanceId) {
+        throw new CoreError('NOT_FOUND', 'This WorkBrief is not available in the current Main Instance.')
+      }
+      if (!split) throw new CoreError('WORK_PLAN_PENDING', 'Router has not established the work plan yet.')
+      const planItems = await Promise.all(items.map(async item => {
+        const receipt = await this.cardReceipt(tx, brief, item)
+        if (!receipt) throw new CoreError('INCOMPLETE_STATE', 'A work plan item receipt is missing.')
+        return { ...item, receipt, status: receipt.status, ...(receipt.ticketId ? { ticketId: receipt.ticketId } : {}) }
+      }))
+      const status = planItems.every(item => item.status === 'accepted') ? 'accepted'
+        : planItems.every(item => item.status === 'rejected') ? 'rejected'
+          : planItems.every(item => item.status === 'routing') ? 'routing' : 'partial'
+      return { workBriefId, sourceEventId: split.sourceEventId, status, items: planItems, ...(conflict ? { conflict } : {}) }
+    })
   }
 
   handlers(base: Record<'notice' | 'relay', EffectHandler>, routeProactive?: (runId: string, signal: AbortSignal) => Promise<void>): Record<'notice' | 'relay', EffectHandler> {
@@ -1497,6 +1518,21 @@ export class WorkDelegation {
     throw new CoreError('ROUTER_CONTEXT_EXHAUSTED', 'The Router could not consume an authorized answer after three bounded context handoffs.')
   }
 
+  private async recordConflict(tx: AsyncTx, brief: MainWorkBrief, plannedFingerprint: string, attemptedFingerprint: string,
+    attemptedItems: MainWorkIntent[], message: string) {
+    const id = createHash('sha256').update(canonicalJson(['main-work-plan-conflict-v1', brief.id, plannedFingerprint, attemptedFingerprint])).digest('hex')
+    let conflict = await tx.get<MainWorkPlanConflict>('work-plan-conflict', id)
+    if (!conflict) {
+      conflict = { id, version: 1, workBriefId: brief.id, sourceEventId: brief.sourceEventId ?? `main-work-source:${brief.id}`,
+        plannedFingerprint, attemptedFingerprint, attemptedItems: structuredClone(attemptedItems), message, createdAt: this.now() }
+      await tx.insert('work-plan-conflict', id, conflict)
+    }
+    if (!await tx.replace('work-plan-conflict-head', brief.id, { conflictId: id })) {
+      await tx.insert('work-plan-conflict-head', brief.id, { conflictId: id })
+    }
+    return conflict
+  }
+
   private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding,
     revalidateIn?: (tx: AsyncTx) => Promise<void>) {
     if (brief.attachments?.length && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
@@ -1517,15 +1553,8 @@ export class WorkDelegation {
       if (!brief.sourceEventId) await tx.replace('work-brief', brief.id, normalizedBrief)
       if (prior) {
         if (prior.fingerprint !== fingerprint) {
-          const id = createHash('sha256').update(canonicalJson(['main-work-plan-conflict-v1', brief.id, prior.fingerprint, fingerprint])).digest('hex')
-          const conflict: MainWorkPlanConflict = { id, version: 1, workBriefId: brief.id, sourceEventId: persistedSourceEventId,
-            plannedFingerprint: prior.fingerprint, attemptedFingerprint: fingerprint, attemptedItems: structuredClone(suggestions),
-            message: 'Router suggested a different target decision for an already established WorkBrief. The existing item identities are retained; use a new Main request for a new decision.',
-            createdAt: this.now() }
-          if (!await tx.get('work-plan-conflict', id)) await tx.insert('work-plan-conflict', id, conflict)
-          if (!await tx.replace('work-plan-conflict-head', brief.id, { conflictId: id })) {
-            await tx.insert('work-plan-conflict-head', brief.id, { conflictId: id })
-          }
+          await this.recordConflict(tx, normalizedBrief, prior.fingerprint, fingerprint, suggestions,
+            'Router suggested a different target decision for an already established WorkBrief. The existing item identities are retained. Use a new Main request for a new decision.')
         }
         return { ...await this.readSplitIn(tx, prior), brief: normalizedBrief }
       }
@@ -1547,20 +1576,22 @@ export class WorkDelegation {
 
   private async establishPlan(brief: MainWorkBrief, items: MainWorkItem[], signal: AbortSignal, binding?: WorkRouterBinding) {
     for (const item of items) {
-      if (binding) await this.options.storage.transaction(this.options.instanceId, transaction => this.assertRouterGeneration(transaction, binding))
-      const receipt = await this.itemReceipt(item.id)
+      signal.throwIfAborted()
+      const receipt = await this.options.storage.transaction(this.options.instanceId, async tx => {
+        if (binding) await this.assertRouterGeneration(tx, binding)
+        return this.cardReceipt(tx, brief, item)
+      })
       if (!receipt || receipt.workBriefId !== brief.id || receipt.workItemId !== item.id || item.workBriefId !== brief.id) {
         throw new CoreError('INCOMPLETE_STATE', 'The saved plan has no matching work item receipt.')
       }
-      if (receipt.status === 'routing') await this.establishItem(brief, item, signal, binding)
+      if (receipt.status === 'routing' && receipt.ticketId) await this.acceptItem(brief, item, receipt.ticketId, binding)
+      else if (receipt.status === 'routing') await this.establishItem(brief, item, signal, binding)
       else await this.publishUpdate(brief, item, receipt, undefined, [], binding)
     }
   }
 
   private async establishItem(brief: MainWorkBrief, item: MainWorkItem, signal: AbortSignal, binding?: WorkRouterBinding) {
     signal.throwIfAborted()
-    const existing = await this.options.storage.transaction(this.options.instanceId, tx => tx.get<{ ticketId: string }>('work-item-ticket', item.id))
-    if (existing) return this.acceptItem(brief, item, existing.ticketId, binding)
     let ticket: { ticketId: string }
     try {
       if (brief.attachments?.length) {
@@ -1576,14 +1607,21 @@ export class WorkDelegation {
       }
       ticket = await this.options.createTicket(brief, item, binding)
     } catch (error) {
-      if (error instanceof CoreError && ['COMMIT_UNKNOWN', 'STORAGE_UNAVAILABLE', 'HOST_LEASE_LOST', 'STALE_ROUTER', 'EXECUTION_PAUSED'].includes(error.code)) throw error
-      const reason = error instanceof CoreError ? error.code : 'WORK_REJECTED'
-      const receipt: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'rejected', reason,
-        nextStep: 'No Ticket was established for this item. Resolve the stated blocker before a new decision.', createdAt: this.now() }
-      await this.options.storage.transaction(this.options.instanceId, async tx => {
-        await tx.replace('work-receipt', item.id, receipt)
+      signal.throwIfAborted()
+      if (!(error instanceof CoreError) || ['COMMIT_UNKNOWN', 'STORAGE_UNAVAILABLE', 'STORAGE_CLOSED', 'QUEUE_FULL', 'LOCK_TIMEOUT',
+        'RETRY_EXHAUSTED', 'HOST_LEASE_LOST', 'STALE_ROUTER', 'PROCESSING_PAUSED', 'EXECUTION_PAUSED'].includes(error.code)) throw error
+      const receipt = await this.options.storage.transaction(this.options.instanceId, async tx => {
+        if (binding) await this.assertRouterGeneration(tx, binding)
+        const current = await this.cardReceipt(tx, brief, item)
+        if (!current) throw new CoreError('INCOMPLETE_STATE', 'The work item receipt is missing.')
+        if (current.status !== 'routing' || current.ticketId) return current
+        const rejected: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'rejected', reason: error.code,
+          nextStep: 'No Ticket was established for this item. Resolve the stated blocker before a new decision.', createdAt: this.now() }
+        await tx.replace('work-receipt', item.id, rejected)
         await this.syncPlanReceiptByBriefIn(tx, brief)
+        return rejected
       })
+      if (receipt.ticketId) return this.acceptItem(brief, item, receipt.ticketId, binding)
       await this.publishUpdate(brief, item, receipt, undefined, [], binding)
       return receipt
     }
@@ -1604,16 +1642,28 @@ export class WorkDelegation {
   }
 
   private async acceptItem(brief: MainWorkBrief, item: MainWorkItem, ticketId: string, binding?: WorkRouterBinding) {
-    const current = await this.itemReceipt(item.id)
-    const receipt: MainWorkReceipt = current?.status === 'accepted' && current.ticketId === ticketId ? current
-      : { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'accepted', ticketId,
-        nextStep: 'The Worker must complete this item and verify its acceptance criteria.', createdAt: this.now() }
-    await this.options.storage.transaction(this.options.instanceId, async tx => {
+    const receipt = await this.options.storage.transaction(this.options.instanceId, async tx => {
+      if (binding) await this.assertRouterGeneration(tx, binding)
       const stored = await tx.get<MainWorkReceipt>('work-receipt', item.id)
-      if (stored?.status !== 'accepted') await tx.replace('work-receipt', item.id, receipt)
-      if (!await tx.get('work-ticket', ticketId)) await tx.insert('work-ticket', ticketId, { workBriefId: brief.id, workItemId: item.id, ticketId })
-      if (!await tx.get('work-item-ticket', item.id)) await tx.insert('work-item-ticket', item.id, { workBriefId: brief.id, workItemId: item.id, ticketId })
+      if (!stored || stored.workBriefId !== brief.id || (stored.workItemId ?? brief.id) !== item.id || item.workBriefId !== brief.id) {
+        throw new CoreError('INCOMPLETE_STATE', 'The Ticket has no matching work item receipt.')
+      }
+      const link = { workBriefId: brief.id, workItemId: item.id, ticketId }
+      const forward = await tx.get<typeof link>('work-item-ticket', item.id)
+      const back = await tx.get<typeof link>('work-ticket', ticketId)
+      const matches = (index: typeof link) => index.workBriefId === brief.id && index.workItemId === item.id && index.ticketId === ticketId
+      if (stored.status === 'rejected' || stored.ticketId && stored.ticketId !== ticketId
+        || forward && !matches(forward) || back && !matches(back)) {
+        throw new CoreError('IDENTITY_CONFLICT', 'The Ticket and work item have conflicting receipts.')
+      }
+      if (!back) await tx.insert('work-ticket', ticketId, link)
+      if (!forward) await tx.insert('work-item-ticket', item.id, link)
+      if (stored.status === 'accepted' && stored.ticketId) return stored
+      const accepted: MainWorkReceipt = { version: 1, workBriefId: brief.id, workItemId: item.id, status: 'accepted', ticketId,
+        nextStep: 'The Worker must complete this item and verify its acceptance criteria.', createdAt: this.now() }
+      await tx.replace('work-receipt', item.id, accepted)
       await this.syncPlanReceiptByBriefIn(tx, brief)
+      return accepted
     })
     await this.publishUpdate(brief, item, receipt, undefined, [], binding)
     return receipt
@@ -1622,8 +1672,8 @@ export class WorkDelegation {
   private async syncPlanReceiptByBriefIn(tx: AsyncTx, brief: MainWorkBrief) {
     const split = await tx.get<MainWorkSplit>('work-split', brief.id)
     if (!split) return
-    const items = await Promise.all(split.itemIds.map(id => tx.get<MainWorkItem>('work-item', id)))
-    await this.syncPlanReceipt(tx, brief, items.filter((item): item is MainWorkItem => !!item))
+    const { items } = await this.readSplitIn(tx, split)
+    await this.syncPlanReceipt(tx, brief, items)
   }
 
   private async syncPlanReceipt(tx: AsyncTx, brief: MainWorkBrief, items: MainWorkItem[]) {
@@ -1640,18 +1690,22 @@ export class WorkDelegation {
     else await tx.insert('work-receipt', brief.id, receipt)
   }
 
-  private async readPlan(workBriefId: string) {
-    return this.options.storage.transaction(this.options.instanceId, async tx => {
-      const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
-      if (!brief) return { brief: undefined, split: undefined, items: [] as MainWorkItem[], conflict: undefined }
-      const split = await tx.get<MainWorkSplit>('work-split', workBriefId)
-      const head = await tx.get<{ conflictId: string }>('work-plan-conflict-head', workBriefId)
-      const conflict = head ? await tx.get<MainWorkPlanConflict>('work-plan-conflict', head.conflictId) : undefined
-      if (!split) return { brief, split, items: [] as MainWorkItem[], conflict }
-      const items = await Promise.all(split.itemIds.map(id => tx.get<MainWorkItem>('work-item', id)))
-      if (items.some(item => !item)) throw new CoreError('INCOMPLETE_STATE', 'The durable work plan is missing a decided item.')
-      return { brief, split, items: items.filter((item): item is MainWorkItem => !!item).sort((left, right) => left.position - right.position), conflict }
-    })
+  private async readPlanIn(tx: AsyncTx, workBriefId: string) {
+    const brief = await tx.get<MainWorkBrief>('work-brief', workBriefId)
+    if (!brief) return { brief: undefined, split: undefined, items: [] as MainWorkItem[], conflict: undefined }
+    const split = await tx.get<MainWorkSplit>('work-split', workBriefId)
+    const head = await tx.get<{ conflictId: string }>('work-plan-conflict-head', workBriefId)
+    const conflict = head ? await tx.get<MainWorkPlanConflict>('work-plan-conflict', head.conflictId) : undefined
+    if (brief.id !== workBriefId || split && (split.workBriefId !== workBriefId || brief.sourceEventId && split.sourceEventId !== brief.sourceEventId)
+      || conflict && (conflict.workBriefId !== workBriefId || conflict.id !== head?.conflictId)) {
+      throw new CoreError('INCOMPLETE_STATE', 'The saved plan does not match this WorkBrief.')
+    }
+    const items = split ? (await this.readSplitIn(tx, split)).items : []
+    return { brief, split, items, conflict }
+  }
+
+  private readPlan(workBriefId: string) {
+    return this.options.storage.transaction(this.options.instanceId, tx => this.readPlanIn(tx, workBriefId))
   }
 
   private async readSplit(workBriefId: string) {
@@ -1660,9 +1714,14 @@ export class WorkDelegation {
   }
 
   private async readSplitIn(tx: AsyncTx, split: MainWorkSplit) {
-    const items = await Promise.all(split.itemIds.map(id => tx.get<MainWorkItem>('work-item', id)))
-    if (items.some(item => !item)) throw new CoreError('INCOMPLETE_STATE', 'The durable work plan is missing a decided item.')
-    return { split, items: items.filter((item): item is MainWorkItem => !!item) }
+    const items = await Promise.all(split.itemIds.map(async id => {
+      const item = await tx.get<MainWorkItem>('work-item', id)
+      if (!item || item.id !== id || item.workBriefId !== split.workBriefId || item.sourceEventId !== split.sourceEventId) {
+        throw new CoreError('INCOMPLETE_STATE', 'The durable work plan is missing a matching decided item.')
+      }
+      return item
+    }))
+    return { split, items: items.sort((left, right) => left.position - right.position) }
   }
 
   private itemReceipt(itemId: string) {
@@ -1684,8 +1743,13 @@ export class WorkDelegation {
       const index = await tx.get<{ workBriefId: string; workItemId?: string; ticketId?: string }>('work-ticket', ticketId)
       if (!index) return undefined
       const brief = await tx.get<MainWorkBrief>('work-brief', index.workBriefId)
-      const item = index.workItemId ? await tx.get<MainWorkItem>('work-item', index.workItemId) : undefined
-      return brief ? { brief, item: item ?? this.legacyItem(brief) } : undefined
+      if (!brief || brief.id !== index.workBriefId || brief.instanceId !== tx.instanceId || index.ticketId && index.ticketId !== ticketId) return undefined
+      const item = index.workItemId && index.workItemId !== brief.id
+        ? await tx.get<MainWorkItem>('work-item', index.workItemId) : this.legacyItem(brief)
+      if (!item || item.id !== (index.workItemId ?? brief.id) || item.workBriefId !== brief.id) return undefined
+      const receipt = await this.cardReceipt(tx, brief, item)
+      if (!receipt || receipt.ticketId !== ticketId) return undefined
+      return { brief, item, receipt }
     })
     if (!source) return
     const snapshot = await this.options.readTicket(ticketId)
@@ -1694,10 +1758,8 @@ export class WorkDelegation {
     const latestFollowUp = followUps.at(-1)
     const outcome = this.outcome(source.brief.id, source.item.id, snapshot, latestFollowUp)
     if (!outcome && latestFollowUp?.status !== 'handed-back') return
-    let receipt = await this.itemReceipt(source.item.id)
-      ?? await this.options.storage.transaction(this.options.instanceId, tx => tx.get<MainWorkReceipt>('work-receipt', source.brief.id))
-    if (!receipt) throw new CoreError('INCOMPLETE_STATE', 'The work receipt is missing.')
-    if (receipt.status !== 'accepted' || receipt.ticketId !== ticketId) receipt = await this.acceptItem(source.brief, source.item, ticketId)
+    const receipt = source.receipt.status === 'accepted' ? source.receipt
+      : await this.acceptItem(source.brief, source.item, ticketId)
     const updateId = this.updateId(source.brief.id, source.item.id, receipt, outcome, followUps)
     if (await this.options.storage.transaction(this.options.instanceId, tx => tx.get('work-update', updateId))) return
     let recorded = false
@@ -1894,10 +1956,17 @@ export class WorkDelegation {
       .filter((brief, index) => index < 20 || visible.has(brief.mainMessageId) || visible.has(`reply:${brief.mainMessageId}`)
         || updates.has(brief.id) || brief.sourceHandoffId && visible.has(`source-reply:${brief.sourceHandoffId}`))
     const sources = await Promise.all(recent.map(async brief => {
-      const split = await this.readSplit(brief.id)
-      return split?.items.map(item => ({ brief, item })) ?? [{ brief, item: this.legacyItem(brief) }]
+      const { split, items, conflict } = await this.readPlan(brief.id)
+      return (split ? items : [this.legacyItem(brief)]).map(item => ({ brief, item, conflict }))
     }))
-    const cards = await Promise.all(sources.flat().map(({ brief, item }) => this.card(brief, item)))
+    const cards = await Promise.all(sources.flat().map(async ({ brief, item, conflict }) => {
+      const card = await this.card(brief, item)
+      if (card && item.position === 0 && conflict) {
+        const { id, plannedFingerprint, attemptedFingerprint } = conflict
+        card.planConflict = { id, plannedFingerprint, attemptedFingerprint }
+      }
+      return card
+    }))
     return cards.filter((card): card is MainWorkCard => !!card)
       .sort((left, right) => left.brief.createdAt - right.brief.createdAt || left.brief.id.localeCompare(right.brief.id)
         || left.brief.position - right.brief.position)
@@ -2061,8 +2130,10 @@ export class WorkDelegation {
     if (selector.workItemId) {
       identifier(selector.workItemId, 'workItemId')
       const { brief, item } = await this.options.storage.transaction(this.options.instanceId, async tx => {
-        const item = await tx.get<MainWorkItem>('work-item', selector.workItemId!)
-        const brief = item ? await tx.get<MainWorkBrief>('work-brief', item.workBriefId) : undefined
+        const id = selector.workItemId!
+        const item = await tx.get<MainWorkItem>('work-item', id)
+        const brief = await tx.get<MainWorkBrief>('work-brief', item?.workBriefId ?? id)
+        if (!item && brief?.id === id && !await tx.get('work-split', id)) return { item: this.legacyItem(brief), brief }
         return { item, brief }
       })
       if (!item || !brief || brief.mainId !== mainId || brief.instanceId !== this.options.instanceId) {
@@ -2343,15 +2414,21 @@ export class WorkDelegation {
 
   private async cardReceipt(tx: AsyncTx, brief: MainWorkBrief, item: MainWorkItem) {
     const receipt = await tx.get<MainWorkReceipt>('work-receipt', item.id)
-    if (!receipt || receipt.workBriefId !== brief.id || receipt.workItemId && receipt.workItemId !== item.id) return undefined
-    if (receipt.ticketId || receipt.status === 'rejected') return receipt
+    if (!receipt || receipt.workBriefId !== brief.id || (receipt.workItemId ?? brief.id) !== item.id) return undefined
+    if (receipt.status === 'rejected' || item.id === brief.id) return receipt
     // Ticket creation commits both indexes before the Router can finish the receipt.
     type Link = { workBriefId: string; workItemId: string; ticketId: string }
     const link = await tx.get<Link>('work-item-ticket', item.id)
-    if (link?.workBriefId !== brief.id || link.workItemId !== item.id || !link.ticketId) return receipt
+    if (!link) {
+      // A pre-split single item can have just its accepted receipt.
+      if (receipt.ticketId && await tx.get('work-split', brief.id)) return undefined
+      return receipt
+    }
+    if (link.workBriefId !== brief.id || link.workItemId !== item.id || !link.ticketId
+      || receipt.ticketId && receipt.ticketId !== link.ticketId) return undefined
     const back = await tx.get<Link>('work-ticket', link.ticketId)
-    return back?.workBriefId === brief.id && back.workItemId === item.id && back.ticketId === link.ticketId
-      ? { ...receipt, ticketId: link.ticketId } : receipt
+    if (back?.workBriefId !== brief.id || back.workItemId !== item.id || back.ticketId !== link.ticketId) return undefined
+    return receipt.ticketId ? receipt : { ...receipt, ticketId: link.ticketId }
   }
 
   private async card(brief: MainWorkBrief, item: MainWorkItem): Promise<MainWorkCard | undefined> {
@@ -2375,7 +2452,11 @@ export class WorkDelegation {
     const projection = await this.options.storage.transaction(this.options.instanceId, async tx => {
       const receipt = await this.cardReceipt(tx, brief, item)
       if (!receipt) return undefined
-      return { receipt, update: await tx.get<MainWorkUpdate>('work-update-head', item.id),
+      const origin = receipt.status === 'accepted' && brief.mainSessionId
+        ? await tx.get<MainSessionLink>('main-session-link', brief.mainSessionId) : undefined
+      const reviewTarget = !origin || origin.mainId === brief.mainId && origin.sessionId === brief.mainSessionId
+        ? { instanceId: brief.instanceId, mainId: brief.mainId, conversationId: origin?.conversationId ?? 'main' } : undefined
+      return { receipt, reviewTarget, update: await tx.get<MainWorkUpdate>('work-update-head', item.id),
         outcome: await tx.get<MainWorkOutcome>('work-outcome', item.id), followUps: await this.followUpsForItem(tx, item) }
     })
     if (!projection) return { brief: cardBrief, status: 'unknown',
@@ -2388,9 +2469,12 @@ export class WorkDelegation {
     const latestFollowUp = projection.followUps.at(-1)
     const current = this.outcome(brief.id, item.id, snapshot, latestFollowUp)
     const persisted = !!current && projection.outcome?.status === current.status && projection.outcome.reportId === current.reportId
+      && projection.outcome.ticketId === receipt.ticketId && projection.outcome.workBriefId === brief.id
+      && (projection.outcome.workItemId ?? brief.id) === item.id && projection.outcome.evidence === current.evidence
     const outcome = persisted ? projection.outcome : current
-    const update = persisted || !current && projection.update?.status !== 'success' ? projection.update : undefined
     const snapshotStatus = this.status(snapshot)
+    const update = persisted || !current && (projection.update?.status === 'accepted' || projection.update?.status === snapshotStatus
+      || latestFollowUp?.status === 'handed-back' && projection.update?.status === 'waiting') ? projection.update : undefined
     const authoritative = ['stopped', 'waiting', 'blocked', 'unknown'].includes(snapshotStatus)
     const phase = authoritative ? snapshotStatus
       : latestFollowUp ? followUpCardStatus[latestFollowUp.status]
@@ -2399,6 +2483,7 @@ export class WorkDelegation {
     return { brief: cardBrief, receipt, status,
       ...(update ? { update } : {}), ...(outcome ? { outcome } : {}), ...followUps,
       ...(snapshot.progress ? { progress: snapshot.progress } : {}),
+      ...(snapshot.progress?.report && projection.reviewTarget ? { reviewTarget: projection.reviewTarget } : {}),
       ...(snapshot.executionLocation === undefined ? {} : { executionLocation: snapshot.executionLocation }),
       ...(snapshot.executionSelection ? { executionSelection: snapshot.executionSelection } : {}),
       ...(snapshot.control ? { control: { ...snapshot.control, workItemId: item.id } } : {}) }
@@ -2413,11 +2498,12 @@ export class WorkDelegation {
     if (snapshot.setupCode) return 'blocked'
     if (snapshot.status === 'waiting-human') return 'waiting'
     if (snapshot.status === 'stopped' || snapshot.status === 'stopping') return 'stopped'
-    if (snapshot.reason === 'environment-waiting') return 'blocked'
+    // A target retry commits the pending Assignment before the Worker refreshes the previous intent.
+    if (snapshot.reason === 'environment-waiting' && !snapshot.control?.assignment) return 'blocked'
     if (snapshot.reason === 'recovery-blocked' || snapshot.reason === 'recovery-exhausted') return 'unknown'
     if (snapshot.status === 'unknown') return 'unknown'
     if (snapshot.status === 'ready' && snapshot.report) return 'success'
-    if (snapshot.reason === 'worker-idle' || snapshot.lifecycle === 'ended') return 'failed'
+    if (snapshot.reason === 'worker-idle' || snapshot.reason === 'worker-failed' || snapshot.lifecycle === 'ended') return 'failed'
     if (snapshot.status === 'ready') return 'unknown'
     return snapshot.status
   }
@@ -2437,6 +2523,13 @@ export class WorkDelegation {
       artifacts: report.artifacts.slice(0, 10).map(({ path, bytes, sha256, reference }) => ({ path, bytes, sha256, ...(reference === undefined ? {} : { reference }) })),
       ...(report.view ? { view: structuredClone(report.view) } : {}),
       reportId: report.id, nextStep: 'Review the verified result and artifact references.', updatedAt: this.now() }
+    if (status === 'blocked' && snapshot.reason === 'environment-waiting' && !snapshot.setupCode) {
+      const selection = snapshot.executionSelection
+      const reason = selection?.ticketId === snapshot.ticketId && selection.status === 'waiting' ? selection.reason : undefined
+      return { version: 1, workBriefId, workItemId, ticketId: snapshot.ticketId, status,
+        summary: 'Waiting for an execution environment', evidence: reason?.slice(0, 2048) || 'Waiting for an eligible Environment',
+        nextStep: 'Check the execution target and retry when it is available.', artifacts: [], updatedAt: this.now() }
+    }
     const details = {
       blocked: ['The Worker could not prepare the configured local workspace.', `Setup status: ${snapshot.setupCode ?? snapshot.reason}.`, 'Resolve the workspace blocker before retrying.'],
       waiting: ['The Worker is waiting for an authorized answer.', 'See the work question attached to this Ticket.', 'Answer the current work question.'],
