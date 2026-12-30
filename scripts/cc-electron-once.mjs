@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -12,7 +15,7 @@ import { sendMockReply } from '../superagent/dsh/dev/mock-llm.mjs'
 import { previewAcceptanceReply } from '../superagent/dsh/dev/preview-acceptance-model.mjs'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
-const { _electron: electron } = createRequire(resolve('superagent/package.json'))('playwright')
+const { chromium } = createRequire(resolve('superagent/package.json'))('playwright')
 const appRoot = resolve('app')
 const requireApp = createRequire(join(appRoot, 'package.json'))
 const folder = await mkdtemp(join(tmpdir(), 'cc-main-'))
@@ -23,7 +26,8 @@ const items = ['A', 'B', 'C', 'D'].map(letter => ({ goal: 'Audit invoice ' + let
 let delegated = false
 let customRequests = 0
 let ordinaryRequests = 0
-let instanceId, app, page, stage, lastHistory
+let instanceId, child, browser, main, page, stage, lastHistory
+let sequence = 0
 const record = name => { stage = name; console.log('CC step', name) }
 const server = createServer(async (req, res) => {
   try {
@@ -84,11 +88,37 @@ async function start() {
     DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1', DEEPSEEK_API_KEY: randomUUID(),
   })
   record('launch Electron')
-  app = await electron.launch({ executablePath: requireApp('electron'), cwd: appRoot, args: [appRoot], env, timeout: 90000 })
-  console.log('CC runtime', await app.evaluate(() => ({ electron: process.versions.electron, platform: process.platform })),
+  const ports = Promise.withResolvers()
+  child = spawn(requireApp('electron'), [appRoot, '--remote-debugging-port=0', '--inspect=127.0.0.1:0'], {
+    env, cwd: appRoot, stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let devtoolsPort, mainSocket
+  child.once('error', ports.reject)
+  child.once('exit', (code, signal) => {
+    console.log('CC desktop exit', code, signal)
+    ports.reject(new Error('Desktop exited before showing the product'))
+  })
+  createInterface({ input: child.stderr }).on('line', line => {
+    const match = /^(DevTools|Debugger) listening on (ws:\/\/127\.0\.0\.1:(\d+)\/\S+)/u.exec(line)
+    if (match) {
+      if (match[1] === 'DevTools') devtoolsPort = Number(match[3])
+      else mainSocket = match[2]
+      if (devtoolsPort && mainSocket) ports.resolve()
+    } else {
+      const code = line.match(/ERR_[A-Z_]+|MODULE_NOT_FOUND|(?:Syntax|Reference|Type)Error|FATAL|No usable sandbox|Permission denied|cannot open shared object file/u)
+      if (code) console.log('CC desktop diagnostic', code[0])
+    }
+  })
+  const timer = setTimeout(() => ports.reject(new Error('Desktop ports timed out')), 30000)
+  await ports.promise.finally(() => clearTimeout(timer))
+  main = new WebSocket(mainSocket)
+  await once(main, 'open')
+  record('attach to the product window')
+  browser = await chromium.connectOverCDP('http://127.0.0.1:' + devtoolsPort, { noDefaults: true, timeout: 30000 })
+  console.log('CC runtime', await windowState('process.versions.electron'), process.platform,
     'Node', process.version, 'DSH', requireApp('./package.json').dependencies['@deepseek-ai/dsh'])
   record('wait for the product window')
-  page = await waitFor(() => app.windows().find(tab => /^http:\/\/(127\.0\.0\.1|localhost):/u.test(tab.url())), 90000)
+  page = await waitFor(() => browser.contexts()[0].pages().find(tab => /^http:\/\/(127\.0\.0\.1|localhost):/u.test(tab.url())), 90000)
   page.setDefaultTimeout(15000)
   page.on('pageerror', e => console.log('CC renderer exception', e.name))
   await page.bringToFront()
@@ -107,13 +137,27 @@ async function local(endpoint, data = {}) {
 const command = (name, fields) => local(name, { commandId: randomUUID(), ...fields })
 const worker = () => page.getByRole('button', { name: /^(Worker profiles|Worker 配置)$/u })
 const focused = target => target.and(page.locator(':focus')).waitFor()
+async function windowState(expression) {
+  const setup = "const { BrowserWindow } = process.getBuiltinModule('module').createRequire(process.execPath)('electron'); "
+    + "const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('http://')); "
+  const result = Promise.withResolvers()
+  const id = ++sequence
+  function receive(event) {
+    const message = JSON.parse(event.data)
+    if (message.id !== id) return
+    if (message.error || message.result.exceptionDetails) result.reject(new Error('Main window evaluation failed'))
+    else result.resolve(message.result.result.value)
+  }
+  const timer = setTimeout(() => result.reject(new Error('Main window evaluation timeout')), 10000)
+  main.addEventListener('message', receive)
+  main.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: {
+    expression: '(() => { ' + setup + 'return ' + expression + ' })()', returnByValue: true, awaitPromise: true,
+  } }))
+  return result.promise.finally(() => { clearTimeout(timer); main.removeEventListener('message', receive) })
+}
 async function resize(width, zoom) {
-  const minimum = await app.evaluate(({ BrowserWindow }, { width, zoom }) => {
-    const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('http://'))
-    win.setContentSize(width * zoom, 840 * zoom)
-    win.webContents.setZoomFactor(zoom)
-    return win.getMinimumSize()[0]
-  }, { width, zoom })
+  const minimum = await windowState('(win.setContentSize(' + width * zoom + ',' + 840 * zoom + '), '
+    + 'win.webContents.setZoomFactor(' + zoom + '), win.getMinimumSize()[0])')
   assert.equal(minimum, 1000)
   await page.waitForFunction(({ width, zoom }) => innerWidth === width && Math.abs(devicePixelRatio - zoom) < 0.03, { width, zoom })
   console.log('CC window', { minimum, width, zoom })
@@ -379,7 +423,7 @@ try {
   console.log('CC FAIL', stage, error.name, error.code, error.stack?.match(/cc-electron-once\.mjs:\d+:\d+/gu))
   const summary = error.message.split('\n')[0]
   if (!/token|credential|secret|cookie|password|https?:|authorization|key|DSH_HOME/iu.test(summary) && summary.length < 170) console.log('CC reason', summary)
-  if (app) console.log('CC windows', app.windows().map(tab => tab.url().split(':')[0]))
+  if (browser) console.log('CC windows', browser.contexts()[0]?.pages().map(tab => tab.url().split(':')[0]))
   if (page) console.log('CC DOM', await page.evaluate(() => ({ width: innerWidth, zoom: devicePixelRatio,
     active: document.activeElement?.className, input: Boolean(document.querySelector('#main-message:enabled')),
     dialogs: [...document.querySelectorAll('dialog[open], [role=dialog]')].map(node => node.className),
@@ -392,7 +436,18 @@ try {
 } finally {
   const shutdown = setTimeout(() => process.exit(1), 20000)
   shutdown.unref()
-  await app?.close()
+  main?.close()
+  if (browser?.isConnected()) {
+    const session = await browser.newBrowserCDPSession()
+    void session.send('Browser.close').catch(() => {})
+    await Promise.race([browser.close().catch(() => {}), delay(2000, null, { ref: false })])
+  }
+  if (child && child.exitCode === null && !child.signalCode) {
+    const exited = once(child, 'exit')
+    await Promise.race([exited, delay(4000, null, { ref: false })])
+    if (child.exitCode === null && !child.signalCode) child.kill()
+    await exited
+  }
   server.closeAllConnections()
   server.close()
   await rm(folder, { recursive: true, force: true })

@@ -104,8 +104,17 @@ function checkInstallation(output, phase) {
 
 async function inspectWeb(dataVolume, release, phase) {
   const server = await startWeb(1000, 1000, { dataVolume, release })
-  const logs = docker(['logs', server])
-  const output = logs.stdout + logs.stderr
+  // HTTP can be listening before the launcher has printed this process's login link.
+  const deadline = Date.now() + 30_000
+  let output, input
+  do {
+    const logs = docker(['logs', server])
+    output = logs.stdout + logs.stderr
+    input = launchPath(output)
+    if (input) break
+    await setTimeout(250)
+  } while (Date.now() < deadline)
+  assert.ok(input, 'Web must supply a login URL')
   if (phase === 'previous') {
     const installed = docker(['exec', server, 'node', '-p', 'require("/data/profiles/web/node_modules/ds-superagent/package.json").version'])
     assert.equal('v' + installed.stdout.trim(), release.split(':').at(-1))
@@ -114,8 +123,6 @@ async function inspectWeb(dataVolume, release, phase) {
     const owners = docker(['exec', server, 'stat', '-c', '%u:%g', '/data', '/data/profiles/web', '/workspace'])
     assert.deepEqual(owners.stdout.trim().split(/\s+/u), ['1000:1000', '1000:1000', '1000:1000'])
   }
-  const input = launchPath(output)
-  assert.ok(input, 'Web must supply a login URL')
   const probe = async () => {
     const origin = 'http://127.0.0.1:3080'
     const login = await fetch(origin + require('node:fs').readFileSync(0, 'utf8'), { redirect: 'manual' })
