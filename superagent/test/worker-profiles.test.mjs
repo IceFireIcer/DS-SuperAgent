@@ -28,7 +28,7 @@ async function setup(t, { withDirectory = true } = {}) {
   async function* respond(options) {
     if (options.model === 'main' && options.tools.some(tool => tool.name === 'delegate_work')) {
       if (!completedToolCount(options) && !lastUserText(options).startsWith('[Work update]')) {
-        const items = ['Review the contract.', 'Verify the examples.'].map(goal => ({ goal,
+        const items = ['Review the contract.', 'Audit the examples.'].map(goal => ({ goal,
           constraints: 'Read local evidence.', acceptanceCriteria: 'Explain the result.' }))
         yield* toolResponse('delegate_work', { items })
       } else yield* textResponse('Planned.')
@@ -100,7 +100,7 @@ test('a missing approved candidate reaches only the original Main card, and decl
     purpose: 'Check totals.', environment: 'project', permissions: ['read'], requiresRestart: true })
   await capabilities.dispatch('capability-request-review', { instanceId, commandId: 'allow-source', id: draft.id,
     expectedRevision: draft.revision, approved: true })
-  await engine.createWorkerProfile({ instanceId, commandId: 'create', profile: { ...profile, skills: [draft.id] } })
+  await engine.createWorkerProfile({ instanceId, commandId: 'create', profile: { ...profile, skills: [draft.id], mcp: ['unverified'] } })
   await engine.sendMainMessage({ ...request, workerProfiles: [ref] })
   const card = await wait(async () => (await engine.getMainConversation({ instanceId })).works.find(item => item.control?.attention))
   const { attention, assignment, ticketId, workItemId } = card.control
@@ -115,7 +115,17 @@ test('a missing approved candidate reaches only the original Main card, and decl
   await assert.rejects(engine.answerMainAttention({ ...answer, workItemId: 'unrelated' }))
   await engine.answerMainAttention(answer)
   await engine.answerMainAttention(answer)
-  await wait(() => observed.some(entry => entry.model === 'worker'))
+  const next = await wait(async () => (await engine.getMainConversation({ instanceId })).works
+    .find(item => item.control?.attention?.profileReview?.type === 'source')?.control)
+  assert.equal(next.ticketId, ticketId)
+  assert.match(next.attention.evidence, /unverified/u)
+  assert.equal(observed.some(entry => entry.model === 'review-model'), false)
+  await engine.answerMainAttention({ ...answer, commandId: 'continue', expectedGeneration: next.assignment.generation,
+    attentionId: next.attention.id, attentionVersion: next.attention.version, text: next.attention.options[0] })
+  const resumed = await wait(() => observed.find(entry => entry.model === 'review-model'))
+  assert.match(resumed.goal, /Goal:\nReview the contract\./u)
+  assert.match(resumed.goal, /Decline for this work/u)
+  assert.match(resumed.goal, /Continue with available permissions only/u)
   const { requests } = await capabilities.dispatch('capability-request-list', { instanceId })
   const [review] = requests.filter(item => item.work)
   assert.deepEqual(review.candidate, candidate)
@@ -198,5 +208,14 @@ for (const reason of ['approval', 'disabled', 'environment']) {
     assert.equal(requests.length, 1)
     assert.equal(requests[0].stages.installation, 'complete')
     assert.equal(requests[0].requiresRestart, null)
+    if (reason === 'approval') {
+      const { ticketId, workItemId, assignment, attention } = card.control
+      await call('approve', { id, expectedRevision: bound.revision, approved: true })
+      const reply = { instanceId, commandId: 'approve-old', workItemId, ticketId, expectedGeneration: assignment.generation,
+        attentionId: attention.id, attentionVersion: attention.version, text: attention.options[0] }
+      await assert.rejects(engine.answerMainAttention(reply), { code: 'ATTENTION_STALE' })
+      await engine.answerMainAttention({ ...reply, commandId: 'decline-old', text: attention.options[1] })
+      await wait(() => observed.some(entry => entry.model === 'review-model'))
+    }
   })
 }

@@ -22,6 +22,12 @@ export interface ThreadSubscription {
   addedBy: string
 }
 
+export interface ProfileResume {
+  cause: 'launch' | 'environment-handoff'
+  environment: string
+  decisions: { key: string; answer: string }[]
+}
+
 export interface WorkInput {
   id: string
   instanceId: string
@@ -37,6 +43,7 @@ export interface WorkInput {
   recoveryDecisionId?: string
   receivedAt: number
   delivery?: InputDelivery
+  profileResume?: ProfileResume
   association?: CrossSourceAssociation
 }
 
@@ -478,14 +485,16 @@ export class WorkInputs {
     return input
   }
 
-  async attachSyntheticInput(tx: AsyncTx, request: { ticketId: string; sourceEventId: string; threadId: string; text: string; authorId: string; reason: string; dispatch?: boolean; basis?: WorkOwnership['basis'] }) {
+  async attachSyntheticInput(tx: AsyncTx, request: { ticketId: string; sourceEventId: string; threadId: string; text: string; authorId: string;
+    reason: string; dispatch?: boolean; basis?: WorkOwnership['basis']; profileResume?: ProfileResume }) {
     const ticket = await this.authorizedTicket(tx, request.ticketId)
     const id = inputKey(ticket.id, request.sourceEventId)
     const existing = await tx.get<WorkInput>('work-input', id)
     if (existing) return existing
     const directionVersion = (ticket.directionVersion ?? 1) + 1
     const input: WorkInput = { id, instanceId: this.instanceId, ticketId: ticket.id, sourceEventId: request.sourceEventId, threadId: request.threadId,
-      objectId: request.sourceEventId, text: request.text, authorId: request.authorId, ownership: 'worker', directionVersion, state: 'pending', receivedAt: this.now() }
+      objectId: request.sourceEventId, text: request.text, authorId: request.authorId, ownership: 'worker', directionVersion, state: 'pending', receivedAt: this.now(),
+      ...(request.profileResume ? { profileResume: request.profileResume } : {}) }
     await this.insertInput(tx, input)
     await this.addOwnership(tx, ticket.id, request.sourceEventId, id, '__attention__', request.basis ?? 'attention-answer', request.reason)
     ticket.state = 'open'

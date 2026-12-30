@@ -80,6 +80,7 @@ const ZH = {
   'Worker binding': 'Worker 绑定',
   'Tool credential': '工具凭据',
   'Different capability type': '能力类型不匹配',
+  'Tool missing from MCP server': 'MCP 服务未提供所需工具',
   'Requires manual selection': '需要手动选择',
   'No working directory': '未选择工作目录',
   'Capability unavailable': '能力不可用',

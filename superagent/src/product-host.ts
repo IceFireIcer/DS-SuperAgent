@@ -702,7 +702,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         ...(config.feishu && !config.feishu.api.appSecret ? { feishu: { appId: config.feishu.api.appId, tenantKey: config.feishu.tenantKey } } : {}),
       },
       ...(remoteSecrets && records ? { records } : {}), ...(credentialImportAdapter ? { importAdapter: credentialImportAdapter } : {}) })
-    const capabilities = engine.configureCapabilityLibrary(resourceManager)
+    const capabilities = engine.configureCapabilityLibrary(resourceManager, () => builtinPlugins(context))
     if (config.workerMcpTool) {
       if (!resourceManager) throw new CoreError('UNAVAILABLE', 'The approved MCP tool requires a durable DSH record service.')
       mcpConfiguration = engine.createProductMcpConfiguration(config.workerMcpTool)

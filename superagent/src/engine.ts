@@ -44,7 +44,7 @@ import type { WorkerMcpBinding } from './worker-mcp-tool.js'
 import { ProductMcpConfiguration } from './product-mcp-configuration.js'
 import type { ProductWorkspaces } from './product-workspaces.js'
 import type { OperationPolicy } from './operation-policy.js'
-import { CapabilityLibrary, withCapabilityInstructions } from './capability-library.js'
+import { CapabilityLibrary, withCapabilityInstructions, type PluginInventory } from './capability-library.js'
 import type { WorkerMcpConfig } from './worker-mcp-tool.js'
 import { BrowserResources, type BrowserAdapter, type BrowserImportPreview } from './browser-resources.js'
 import type { ProductComputer } from './product-computer.js'
@@ -2749,13 +2749,13 @@ export class Engine {
     this.execution?.configureWorkScopes(workspaces, operations)
   }
 
-  configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials']) {
+  configureCapabilityLibrary(credentials?: WorkerMcpBinding['credentials'], inventory?: PluginInventory) {
     if ((this.source.kind ?? 'desktop') !== 'desktop' || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Capability settings require an authorized product actor.')
     }
     this.assertAuthoringActor()
     if (this.capabilityLibrary) return this.capabilityLibrary
-    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials)
+    this.capabilityLibrary = new CapabilityLibrary(this.storage, this.instanceId, tx => this.assertHostAdmissionIn(tx), credentials, inventory)
     this.execution?.configureCapabilities(this.capabilityLibrary)
     return this.capabilityLibrary
   }

@@ -1495,7 +1495,9 @@ export class Execution {
     if (admitted.outcome === 'stale') return 'skipped' as const
     if (admitted.outcome === 'consumed') return 'skipped' as const
     if (admitted.outcome === 'waiting') return 'waiting' as const
-    const { assignment, trigger, environment, input, job, subagent, cause } = admitted
+    const { assignment, trigger, environment, input, job, subagent } = admitted
+    const profileResume = admitted.cause === 'followup' ? input?.profileResume : undefined
+    const cause = profileResume?.cause ?? admitted.cause
     const turnId = randomUUID()
     const botProfile = await this.botWorkerProfile(trigger.threadId)
     const worker = activeConfig.roles.worker
@@ -1517,27 +1519,35 @@ export class Execution {
       if (this.capabilities) {
         const window = await this.sessions.resolveContextWindow?.(profile.model)
         const context = await this.capabilities.runtime({ role: 'worker', phase: cause,
-          ...(selected ? { userSelectedIds: [...selected.profile.skills, ...selected.profile.mcp] } : {}),
           generation: assignment.generation, sessionId: assignment.sessionId,
           ...(window ? { budgetTokens: Math.floor(window / 10) } : {}),
           ...(trigger.workspace ? { workspaceIds: [trigger.workspace.workspaceId], projectIds: [trigger.workspace.projectId] } : {}),
           ...(environment ? { environmentKind: environment.kind } : {}),
           ...(link?.workItemId === undefined ? {} : { workItemId: link.workItemId }),
           ...(assignment.environment === undefined ? {} : { environmentId: assignment.environment.id }),
-        })
+        }, selected?.profile)
         library = context
         if (selected && link?.workItemId && (cause === 'launch' || cause === 'environment-handoff')) {
           const workItemId = link.workItemId
-          const paused = await commandTransaction(this.storage, this.instanceId, async tx => {
+          const checkProfile = async (tx: AsyncTx) => {
             const current = await tx.get<Assignment>('assignment', ticketId)
             const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
             if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running'
               || ticket?.state !== 'open' || ticket.constraint || admitted.directionVersion !== (ticket.directionVersion ?? 1)) {
               throw new CoreError('STALE_ASSIGNMENT', 'The selected Worker no longer owns this work.')
             }
+            await this.assertWorkerLocationIn(tx, trigger, assignment, environment)
             await context.revalidateIn(tx)
+          }
+          const target = assignment.environment?.id ?? 'No working directory'
+          if (profileResume && profileResume.environment !== target) throw new CoreError('ENVIRONMENT_CHANGED', 'The profile review belongs to a different environment.')
+          const inspection = await this.capabilities.inspectProfile(selected.profile, context, workItemId, assignment.environment?.id,
+            () => this.storage.transaction(this.instanceId, checkProfile))
+          const paused = await commandTransaction(this.storage, this.instanceId, async tx => {
+            await checkProfile(tx)
             if (!await this.capabilities!.requestMissingIn(tx, this.attentions, assignment, workItemId,
-              selected.profile, context, environment?.config.permissions ?? [])) return false
+              selected.profile, context, environment?.config.permissions ?? [], profileResume ?? { cause, environment: target, decisions: [] }, inspection)) return false
+            if (input) await this.inputs.completeDelivery(tx, input.id, 'attention')
             await this.saveAssignment(tx, { ...assignment, state: 'ended' })
             await this.slots?.release(tx, { ticketId, assignmentId: assignment.id })
             return true
@@ -2400,7 +2410,14 @@ export class Execution {
       }
       if (!alreadyPersisted || !budgetContinuation) turnMessageId = delivery.recoveryMessageId ?? delivery.messageId
       await this.storage.transaction(this.instanceId, transaction => this.inputs.recordSent(transaction, input.id))
-      if (cause !== 'context-handoff') turnText = delivery.recoveryMessageId ? inputRecoveryPrompt(input, delivery.recoveryAttempts) : input.text
+      if (cause !== 'context-handoff') {
+        if (delivery.recoveryMessageId) turnText = inputRecoveryPrompt(input, delivery.recoveryAttempts)
+        else if (input.profileResume) {
+          const original = await this.turnTextFor(cause, assignment, trigger, input, job, subagent)
+          const decisions = input.profileResume.decisions.map(({ key, answer }) => key + ' · ' + answer)
+          turnText = original + '\n\nWorker Profile decisions (no additional grants):\n' + decisions.join('\n')
+        } else turnText = input.text
+      }
     }
     if (budgetContinuation) {
       const continuation = 'The background budget is available again. Continue from the previous tool results and retained progress. Do not repeat completed operations.'

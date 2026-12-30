@@ -3,7 +3,7 @@ import { CoreError, identifier, triggerDeliveryTarget, type PathGrant, type Work
 import type { AsyncTx, Storage } from './storage.js'
 import type { SourceEvent, SourceEvents } from './source-events.js'
 import type { Effects } from './effects.js'
-import type { WorkInput, WorkInputs } from './work-inputs.js'
+import type { ProfileResume, WorkInput, WorkInputs } from './work-inputs.js'
 import type { Deliveries } from './deliveries.js'
 import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
@@ -62,12 +62,15 @@ export class Attentions {
     private readonly now: () => number = Date.now,
   ) {}
 
-  ask(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; question: string; options: string[];
+  async ask(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; question: string; options: string[];
+    profileStep?: { resume: ProfileResume; key: string };
     input?: WorkInput; pathGrants?: PathGrant[]; freeText?: boolean }) {
     const pathGrants = normalizePathGrants(request.pathGrants)
-    return this.create(tx, { ...request, ...(pathGrants ? { pathGrants } : {}),
+    const attention = await this.create(tx, { ...request, ...(pathGrants ? { pathGrants } : {}),
       options: pathGrants ? [...request.options, attentionPathApproval] : request.options,
       ...(pathGrants ? { pathGrantApproval: attentionPathApproval } : {}) })
+    if (request.profileStep) await tx.insert('attention-meta', 'profile-step:' + attention.id, request.profileStep)
+    return attention
   }
 
   askView(tx: AsyncTx, request: QuestionContext & { ticketId: string; assignmentId: string; sessionId: string; title: string; view: ProductViewCard; input?: WorkInput }) {
@@ -169,7 +172,9 @@ export class Attentions {
       throw new CoreError('INVALID_INPUT', 'Choose one of the listed answers.')
     }
     const answerEventId = request.sourceEventId ?? JSON.stringify(['attention-answer', attention.id, request.commandId])
+    const step = attention.profileReview && await tx.get<{ resume: ProfileResume; key: string }>('attention-meta', 'profile-step:' + attention.id)
     const input = await this.inputs.attachSyntheticInput(tx, { ticketId: request.ticketId, sourceEventId: answerEventId,
+      ...(step ? { profileResume: { ...step.resume, decisions: [...step.resume.decisions, { key: step.key, answer: request.text }] } } : {}),
       threadId: attention.destination.threadId ?? '__attention__', text: request.text, authorId: request.actorId,
       reason: `Answer to ${attention.id}`, dispatch: true })
     const approvedPathGrants = request.text.trim() === (attention.pathGrantApproval ?? attentionPathApproval)

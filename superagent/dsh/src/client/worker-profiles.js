@@ -15,11 +15,11 @@ async function catalog(instanceId, signal) {
     query('worker-profile-list'), query('settings'), query('capability-list'), query('capability-request-list'),
   ])
   const entries = library.items.filter(item => Object.hasOwn(kinds, item.definition.kind)).map(item => ({ id: item.id,
-    field: kinds[item.definition.kind], name: item.name, status: item.approved ? '' : t('Needs approval') }))
+    field: kinds[item.definition.kind], name: item.name, status: item.approved ? '' : 'Needs approval' }))
   for (const { id, work, decision, candidate, environment } of reviews.requests) {
     if (work || decision !== 'approved') continue
     entries.push({ id, field: kinds[candidate.kind], name: candidate.name + ' ' + candidate.version,
-      status: t('Requires review') + ' · ' + environment })
+      status: 'Requires review', environment })
   }
   return { profiles: profiles.filter(item => item.status === 'active'), models: modelChoices(settings.providers ?? []), entries }
 }
@@ -41,7 +41,7 @@ function ProfileEditor({ draft, data, change }) {
     const options = data.entries.filter(item => item.field === field)
     const missing = (draft[field] ?? []).filter(id => !options.some(item => item.id === id))
     return h('fieldset', null, h('legend', null, label),
-      options.map(item => check(field, item.id, [item.name, item.status].filter(Boolean).join(' · '))),
+      options.map(item => check(field, item.id, [item.name, item.status && t(item.status), item.environment].filter(Boolean).join(' · '))),
       missing.map(id => check(field, id, t('Missing capability: {capability}', { capability: id }))),
       !options.length && !missing.length ? t('None') : null)
   }
@@ -72,10 +72,7 @@ function ProfileDialog({ instanceId, value, onChange, close }) {
   const change = patch => { attempt.current = undefined; setDraft({ ...draft, ...patch }) }
   const select = entry => {
     const selectedRef = entry ? { profileId: entry.id, revision: entry.revision } : null
-    const refs = Array.from({ length: 4 }, (_, i) => {
-      const prior = value?.[i] ?? null
-      return i === index || (entry && prior?.profileId === entry.id) ? selectedRef : prior
-    })
+    const refs = Array.from({ length: 4 }, (_, i) => i === index ? selectedRef : value?.[i] ?? null)
     while (refs.length && !refs.at(-1)) refs.pop()
     onChange(refs.length ? refs : undefined)
     setDraft(undefined)
@@ -146,7 +143,7 @@ export function WorkerProfiles({ instanceId, disabled, value, onChange }) {
 
 export const WORKER_PROFILE_CSS = `
 .bt-worker-profiles{box-sizing:border-box;width:min(460px,92vw);max-height:84vh;overflow:auto;border:1px solid var(--bt-line-2);border-radius:var(--bt-radius-popover);padding:18px;background:var(--bt-card);color:var(--bt-ink);font:inherit;overflow-wrap:anywhere}
-.bt-worker-profiles::backdrop{background:rgb(0 0 0 / .32)}
+.bt-worker-profiles::backdrop{background:var(--bt-scrim)}
 .bt-worker-profiles[open],.bt-worker-profiles label,.bt-worker-profiles fieldset{display:grid;gap:10px;min-width:0}
 .bt-worker-profiles fieldset{border:0;padding:0;margin:0}
 .bt-worker-profiles fieldset fieldset{border-top:1px solid var(--bt-line-2);padding-top:6px}

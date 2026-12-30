@@ -102,6 +102,7 @@ function profileQuestion(attention) {
   const review = attention.profileReview
   if (!review) return attention
   const reasons = { approval: 'Needs approval', missing: 'Not installed', environment: 'Different execution environment',
+    connection: 'Reconnect to verify', 'missing tool': 'Tool missing from MCP server',
     disabled: 'Disabled by policy', binding: 'No matching binding', credential: 'No matching credential grant',
     'unverified source': 'Unverified source', 'different capability kind': 'Different capability type', manual: 'Requires manual selection' }
   const permissions = { read: 'Read files', write: 'Write files', command: 'Command', 'tool credential': 'Tool credential',

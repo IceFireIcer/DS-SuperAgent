@@ -599,7 +599,7 @@ function boundedText(value: unknown, label: string, maximum: number) {
   return value.trim()
 }
 
-function workIntents(items: unknown, label = 'Each work item', hasAttachments = false): MainWorkIntent[] {
+function workIntents(items: unknown, label = 'Each work item', hasAttachments = false, preserveOrder = false): MainWorkIntent[] {
   if (!Array.isArray(items) || items.length < 1 || items.length > 4) throw new CoreError('INVALID_INPUT', 'A work plan needs between one and four independent work items.')
   const normalized = items.map((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)
@@ -620,6 +620,8 @@ function workIntents(items: unknown, label = 'Each work item', hasAttachments = 
   })
   const exact = new Set(normalized.map(item => canonicalJson(item)))
   if (exact.size !== normalized.length) throw new CoreError('INVALID_INPUT', 'A work plan cannot contain duplicate work items.')
+  // Explicit Worker selections belong to the positions presented by Main.
+  if (preserveOrder) return normalized
   return normalized.sort((left, right) => {
     const leftKey = canonicalJson(left)
     const rightKey = canonicalJson(right)
@@ -628,7 +630,7 @@ function workIntents(items: unknown, label = 'Each work item', hasAttachments = 
 }
 
 function requestIntents(request: MainWorkRequest) {
-  if (request.items !== undefined) return workIntents(request.items, 'Each work item', !!request.attachments?.length)
+  if (request.items !== undefined) return workIntents(request.items, 'Each work item', !!request.attachments?.length, !!request.workerProfiles)
   return workIntents([{ goal: request.goal, constraints: request.constraints, acceptanceCriteria: request.acceptanceCriteria }])
 }
 
@@ -1131,7 +1133,7 @@ export class WorkDelegation {
       // Older requests without attachments could have persisted an explicit empty list per item.
       const priorItems = oldBrief?.requestedItems
       const fingerprintItems = !attachments && !oldBrief?.attachments && priorItems?.some(item => item.attachmentIds?.length === 0)
-        && canonicalJson(workIntents(priorItems)) === canonicalJson(requestedItems) ? priorItems : requestedItems
+        && canonicalJson(workIntents(priorItems, 'Each work item', false, !!request.workerProfiles)) === canonicalJson(requestedItems) ? priorItems : requestedItems
       const briefInput = [this.options.instanceId, request.mainId,
         request.mainSessionId, request.routerSessionId, request.mainMessageId, originalUserText, fingerprintItems,
         ...(request.workerProfiles ? [{ workerProfiles: request.workerProfiles }] : []),
@@ -1273,7 +1275,7 @@ export class WorkDelegation {
       execute: async (args, callSignal) => {
         callSignal.throwIfAborted()
         if (!routerBinding) throw new CoreError('STALE_ROUTER', 'The Router turn has no active generation binding.')
-        const items = workIntents(args.items, 'Router work item', !!brief.attachments?.length)
+        const items = workIntents(args.items, 'Router work item', !!brief.attachments?.length, !!brief.workerProfiles)
         const decision = await this.persistSplit(brief, items, routerBinding, validatePlan)
         await this.establishPlan(decision.brief, decision.items, callSignal, routerBinding)
         return JSON.stringify(await this.plan(brief.mainId, brief.id))
