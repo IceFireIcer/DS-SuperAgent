@@ -63,8 +63,10 @@ and initial local Environment at `/workspace`. At startup the entrypoint supplie
 the other top-level container directories (including `/data`, `/opt` and `/tmp`) to
 the Host's protected-path check. It checks real paths when registering and
 reopening working directories, including symlink targets. Mount project shares
-under `/workspace`. Startup stops if the image layout exceeds the Host limit of
-16 protected roots. This check governs directory selection. Shell commands
+under `/workspace`. The entrypoint merges additional absolute paths supplied
+as a JSON array in `DS_SUPERAGENT_PROTECTED_PATHS`. Startup stops if the combined
+list exceeds 16 roots. Selecting a parent of a protected directory also fails.
+This check governs directory selection. Shell commands
 run with the service user's actual access to the mounted files and state.
 
 ## Network

@@ -13,6 +13,7 @@ const product = JSON.parse(readFileSync(new URL('../superagent/package.json', im
 const client = readFileSync(new URL('../superagent/dsh/client.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 let networkCreated = false
 const image = process.argv[2] ?? 'ds-superagent:local'
+const previousImage = process.argv[3]
 const name = `ds-superagent-test-${randomUUID()}`
 const data = `${name}-data`
 const workspace = `${name}-workspace`
@@ -64,14 +65,14 @@ async function until(label, read) {
   throw new Error('Timed out waiting for ' + label)
 }
 
-async function startWeb(uid, gid, { network = 'none', dataVolume = data, trustedHost } = {}) {
+async function startWeb(uid, gid, { network = 'none', dataVolume = data, trustedHost, release = image } = {}) {
   const server = name + '-web'
   containers.add(server)
   const model = network === 'none' ? [] : ['-e', 'DEEPSEEK_BASE_URL=http://127.0.0.1:8765', '-e', 'DEEPSEEK_API_KEY=mock-key']
   docker([
     'run', '--detach', '--name', server, '--network', network, ...mounts(dataVolume), ...model,
     ...(trustedHost ? ['-e', 'DSH_TRUSTED_HOST=' + trustedHost] : []),
-    '-e', 'PUID=' + uid, '-e', 'PGID=' + gid, '-e', 'DSH_TELEMETRY_DISABLED=1', image,
+    '-e', 'PUID=' + uid, '-e', 'PGID=' + gid, '-e', 'DSH_TELEMETRY_DISABLED=1', release,
   ])
   const logs = await until('the Web launch URL', () => {
     const result = docker(['logs', server])
@@ -81,6 +82,11 @@ async function startWeb(uid, gid, { network = 'none', dataVolume = data, trusted
       throw new Error('Web exited before publishing the launch URL. ' + profileDiagnostics(output))
     }
   })
+  if (release !== image) {
+    const installed = docker(['exec', server, 'node', '-p', 'require("/data/profiles/web/node_modules/ds-superagent/package.json").version'])
+    assert.equal('v' + installed.stdout.trim(), release.split(':').at(-1))
+    return server
+  }
   const version = JSON.parse(logs.match(/^entrypoint: Web profile (.+)$/mu)?.[1] ?? 'null')
   assert.equal(version?.version, product.version)
   assert.equal(version.dsh, product.peerDependencies['@deepseek-ai/dsh-agent'])
@@ -101,12 +107,13 @@ function profileDiagnostics(output = '') {
   return (output ?? '').split('\n').filter(line => line.startsWith('entrypoint: ')).join('\n')
 }
 
-async function checkWebBoot(uid, gid, { dataVolume = data, firstStart = false } = {}) {
-  const server = await startWeb(uid, gid, { dataVolume })
+async function checkWebBoot(uid, gid, { dataVolume = data, firstStart = false, release = image, upgrade = false } = {}) {
+  const server = await startWeb(uid, gid, { dataVolume, release })
   const logs = docker(['logs', server])
   const input = launchPath(logs.stdout + logs.stderr)
   const preparations = profileDiagnostics(logs.stdout).match(/preparing Web profile/gu) ?? []
-  assert.equal(preparations.length, firstStart ? 1 : 0, 'Initialize only a new volume and reuse a current installation')
+  assert.equal(preparations.length, firstStart || upgrade ? 1 : 0, 'Initialize or replace the installation exactly once')
+  if (upgrade) assert.match(profileDiagnostics(logs.stdout), /previous Web profile retained/u)
   const probe = async () => {
     const origin = 'http://127.0.0.1:3080'
     const login = await fetch(origin + require('node:fs').readFileSync(0, 'utf8'), { redirect: 'manual' })
@@ -115,10 +122,13 @@ async function checkWebBoot(uid, gid, { dataVolume = data, firstStart = false } 
     const response = await fetch(origin + '/api/product', { method: 'POST', headers, body: JSON.stringify({ endpoint: 'open' }) })
     const result = await response.json()
     if (!response.ok || !result.ok || !result.value.mainSessionId) throw new Error('Product Main failed to open')
+    const { instanceId, conversationId, mainId, mainSessionId, routerSessionId } = result.value
+    process.stdout.write(JSON.stringify({ instanceId, conversationId, mainId, mainSessionId, routerSessionId }))
   }
   const result = docker(['exec', '-i', server, 'node', '-e', '(' + probe + ')().catch(() => process.exit(1))'], { input, allowFailure: true })
   assert.equal(result.status, 0, 'Authenticated Web product must open under the migrated identity')
   stopWeb(server)
+  return JSON.parse(result.stdout)
 }
 
 // A stable network namespace keeps both browser authorities and the mock model
@@ -210,7 +220,15 @@ async function startBrowser() {
             .filter(url => url.includes('/plugins/??') && url.includes('ds-superagent'))
           for (const url of new Set(urls)) {
             const response = await fetch(url)
-            if (response.ok && (await response.text()).includes(source)) return html.includes(version)
+            if (!response.ok) continue
+            const combo = await response.text()
+            const offset = combo.indexOf(source)
+            if (offset < 0) continue
+            const [prefix, modules] = url.split('??')
+            const product = modules.split(',').find(name => name.includes('ds-superagent'))
+            if (!product) continue
+            const module = await fetch(prefix + '??' + product)
+            if (module.ok && (await module.text()).trimEnd() === source) return html.includes(version)
           }
           return false
         }, client.trimEnd(), product.peerDependencies['@deepseek-ai/dsh-agent'])
@@ -352,6 +370,12 @@ async function checkProductRestarts(browser, origins, fixture) {
     const page = await history()
     return alpha(page)?.control?.attention?.question === t55Question && alpha(page).control.permissions.canAnswer &&
       beta(page)?.control?.assignment?.state === 'running' && page
+  }).catch(async error => {
+    const page = await history()
+    const tools = docker(['exec', fixture, 'jq', '-r', '.block.name // .block.type', '/tmp/mock.jsonl'], { allowFailure: true })
+    console.log('Worker setup', { responses: tools.stdout.trim().split('\n').slice(-20),
+      phases: page.works.map(item => [item.receipt?.status, item.control?.assignment?.state, item.control?.attention?.status]) })
+    throw error
   })
   const originalInput = await browser.nativeInput(mainSessionId, t55Request)
   assert.ok(originalInput.length === 1 && originalInput[0], 'The Main Session must contain exactly one original input')
@@ -521,13 +545,24 @@ try {
   await checkWebBoot(1000, 1000, { dataVolume: empty, firstStart: true })
   await checkWebBoot(1000, 1000, { dataVolume: empty })
   console.log('PASS: empty volume initialized exactly once across two authenticated Main opens')
+  if (previousImage) {
+    const released = name + '-released'
+    docker(['volume', 'create', released])
+    volumes.push(released)
+    const original = await checkWebBoot(1000, 1000, { dataVolume: released, release: previousImage })
+    assert.ok(original.mainId && original.routerSessionId)
+    assert.deepEqual(await checkWebBoot(1000, 1000, { dataVolume: released, upgrade: true }), original)
+    assert.deepEqual(await checkWebBoot(1000, 1000, { dataVolume: released }), original)
+    console.log('PASS: published profile, original conversation and both native Sessions survived upgrade and restart', previousImage)
+  }
   shell(`
     cat > /data/cordis.patch.yml <<'PATCH'
 # retained home settings
-- id: agent-default-model
+- id: superagent
   config:
-    provider: deepseek-official
-    model: deepseek-flash
+    main: { provider: deepseek-official, model: deepseek-flash }
+    router: { provider: deepseek-official, model: deepseek-flash }
+    worker: { provider: deepseek-official, model: deepseek-flash }
 PATCH
     printf untouched > /workspace/keep.txt
     chown 1000:1000 /workspace

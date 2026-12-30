@@ -41,9 +41,16 @@ esac
 # paths before checking this list. Debian's /bin, /lib etc. alias /usr.
 DS_SUPERAGENT_PROTECTED_PATHS=$(node -e '
   const fs = require("node:fs")
-  const roots = fs.readdirSync("/", { withFileTypes: true })
+  let configured
+  try { configured = JSON.parse(process.env.DS_SUPERAGENT_PROTECTED_PATHS ?? "[]") } catch {}
+  if (!Array.isArray(configured) || !configured.every(path => typeof path === "string" && require("node:path").isAbsolute(path))) {
+    console.error("entrypoint: DS_SUPERAGENT_PROTECTED_PATHS requires a JSON array of absolute paths.")
+    process.exit(1)
+  }
+  const system = fs.readdirSync("/", { withFileTypes: true })
     .filter(entry => entry.isDirectory() && entry.name !== "workspace")
     .map(entry => "/" + entry.name)
+  const roots = [...new Set([...system, ...configured])]
   if (roots.length > 16 || fs.realpathSync("/workspace") !== "/workspace") {
     console.error("entrypoint: mount projects under /workspace. The Host supports up to 16 protected roots.")
     process.exit(1)
@@ -69,15 +76,16 @@ function stop(reason) {
   process.exit(1)
 }
 
-function checkProfile() {
-  const path = join(profile, 'package.json')
-  if (!stat(path)?.isFile()) stop('Missing or linked Web profile manifest in ' + profile)
+function checkProfile(directory) {
+  const path = join(directory, 'package.json')
+  if (!stat(path)?.isFile()) stop('Missing or linked Web profile manifest in ' + directory)
   let pkg
-  try { pkg = readJson(path) } catch { stop('Invalid Web profile manifest in ' + profile) }
+  try { pkg = readJson(path) } catch { stop('Invalid Web profile manifest in ' + directory) }
   if (!pkg?.dependencies?.[product]) stop('This profile predates the R5 product or has no ds-superagent dependency.')
   const bundles = pkg.dsh?.profile?.bundles
-  if (!Array.isArray(bundles) || !bundles.includes(product) || !bundles.includes('@deepseek-ai/dsh-web-app')) {
-    stop('Enable the Web and ds-superagent bundles in the original profile before upgrading.')
+  const required = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', product]
+  if (!Array.isArray(bundles) || !required.every(name => bundles.includes(name))) {
+    stop('Enable the base, Web and ds-superagent bundles in the original profile before upgrading.')
   }
 }
 
@@ -88,7 +96,8 @@ if (existing && !existing.isDirectory()) stop('The Web profile must be a directo
 if (!existing && readdirSync('/data').some(name => !['cordis.patch.yml', '.env', 'lost+found', '.gitkeep'].includes(name))) {
   stop('Existing data has no Web profile. Check /data/.ds-superagent-upgrade-*/previous before restarting.')
 }
-if (existing) checkProfile()
+checkProfile('/opt/dsh-template/profiles/web')
+if (existing) checkProfile(profile)
 PREFLIGHT
 
 # Existing profiles and restored backups can belong to a previous PUID/PGID.
@@ -156,9 +165,6 @@ function identity(dir) {
 
 function prepare() {
   const image = readJson(join(template, 'package.json'))
-  if (!image.dependencies?.[product] || !image.dsh?.profile?.bundles?.includes(product)) {
-    stop('The image is missing the product bundle. Rebuild the image before retrying.')
-  }
   const expected = identity(template)
   const dsh = execFileSync('dsh', ['--version'], { encoding: 'utf8' }).match(/\d+\.\d+\.\d+[-+.\w]*/u)?.[0]
   if (!dsh || dsh !== readJson(join(template, 'node_modules/ds-superagent/package.json')).peerDependencies['@deepseek-ai/dsh-agent']) {
