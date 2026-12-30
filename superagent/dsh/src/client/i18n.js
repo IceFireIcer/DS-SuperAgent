@@ -47,6 +47,12 @@ export const NAMESPACE = 'ds-superagent'
 
 const ZH = {
   'Worker profiles': 'Worker 配置',
+  'Web session · {address}': '网页会话 · {address}',
+  'Client Gateway · {instance}': '客户端网关 · {instance}',
+  'Loopback': '本机回环地址',
+  'Network address': '网络地址',
+  'Local HTTP': '本机 HTTP',
+  'Desktop gateway disabled': '桌面客户端网关未启用',
   'Worker profile': 'Worker 配置',
   'Follow the Worker role': '跟随 Worker 角色',
   'Lock model': '锁定模型',

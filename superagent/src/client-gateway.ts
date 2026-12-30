@@ -213,7 +213,8 @@ export async function createClientGateway(engine: Engine, access: ClientAccess, 
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('The client gateway did not bind a TCP port.')
   const url = `${secure ? 'https' : 'http'}://${host.includes(':') ? `[${host}]` : host}:${address.port}`
-  return { url, instanceId, secure, close: () => new Promise<void>((resolve, reject) => {
+  const addressType = loopback.has(address.address) ? 'loopback' : 'network'
+  return { url, instanceId, secure, addressType, close: () => new Promise<void>((resolve, reject) => {
     server.close(error => error ? reject(error) : resolve())
     server.closeIdleConnections()
   }) }

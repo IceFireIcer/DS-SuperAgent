@@ -5571,6 +5571,12 @@ var searchBoardZhTW = Object.fromEntries(Object.entries(copy19).map(([key2, [, z
 var NAMESPACE = "ds-superagent";
 var ZH = {
   "Worker profiles": "Worker 配置",
+  "Web session · {address}": "网页会话 · {address}",
+  "Client Gateway · {instance}": "客户端网关 · {instance}",
+  "Loopback": "本机回环地址",
+  "Network address": "网络地址",
+  "Local HTTP": "本机 HTTP",
+  "Desktop gateway disabled": "桌面客户端网关未启用",
   "Worker profile": "Worker 配置",
   "Follow the Worker role": "跟随 Worker 角色",
   "Lock model": "锁定模型",
@@ -12475,7 +12481,7 @@ var productEndpoints = new Set(`
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage
-  clients-list client-enroll client-revoke feishu-status feishu-start feishu-stop github-status github-start github-stop
+  clients-list client-gateway-status client-enroll client-revoke feishu-status feishu-start feishu-stop github-status github-start github-stop
   reconcile-delivery source-deliveries
   browser-list browser-read browser-create browser-grant browser-revoke browser-resolve browser-take browser-return
   browser-plugin browser-plugin-save
@@ -55954,6 +55960,7 @@ function applyProduct(ctx) {
   }
   function ClientSettings({ binding: binding2 }) {
     const [clients, setClients] = (0, import_react128.useState)([]);
+    const [gateway, setGateway] = (0, import_react128.useState)(null);
     const [label2, setLabel] = (0, import_react128.useState)("");
     const [readOnly, setReadOnly] = (0, import_react128.useState)(false);
     const [issued, setIssued] = (0, import_react128.useState)(null);
@@ -55962,7 +55969,16 @@ function applyProduct(ctx) {
     const pending = (0, import_react128.useRef)(null);
     const load = async () => setClients(await productCall("clients-list", { instanceId: binding2.instanceId }));
     (0, import_react128.useEffect)(() => {
-      void load().catch((failure) => setError(failure.message));
+      const controller = new AbortController();
+      setGateway(null);
+      const report = (error2) => {
+        if (!controller.signal.aborted) setError(error2.message);
+      };
+      void load().catch(report);
+      void productCall("client-gateway-status", { instanceId: binding2.instanceId }, controller.signal).then((status3) => {
+        if (!controller.signal.aborted && status3?.instanceId === binding2.instanceId) setGateway(status3);
+      }).catch(report);
+      return () => controller.abort();
     }, [binding2.instanceId]);
     const enroll = async (event) => {
       event.preventDefault();
@@ -56015,6 +56031,17 @@ function applyProduct(ctx) {
     return (0, import_react128.createElement)(
       SectionCard,
       { title: t("Authorized clients") },
+      !clientBridge() ? (0, import_react128.createElement)("p", { className: "bt-ps-description" }, t("Web session · {address}", { address: window.location.origin })) : null,
+      gateway ? (0, import_react128.createElement)(
+        "div",
+        { className: "bt-ps-description", role: "status", style: { overflowWrap: "anywhere" } },
+        (0, import_react128.createElement)("strong", null, t("Client Gateway · {instance}", { instance: gateway.instanceId })),
+        (0, import_react128.createElement)("div", null, gateway.enabled ? [
+          t(gateway.addressType === "loopback" ? "Loopback" : "Network address"),
+          gateway.url,
+          gateway.secure ? "TLS" : t("Local HTTP")
+        ].join(" · ") : t("Desktop gateway disabled"))
+      ) : null,
       (0, import_react128.createElement)(
         "form",
         { className: "bt-main-client-form", onSubmit: (event) => {

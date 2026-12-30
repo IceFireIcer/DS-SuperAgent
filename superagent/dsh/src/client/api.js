@@ -24,7 +24,7 @@ const productEndpoints = new Set(`
   workspace-list workspace-save workspace-project-save auxiliary-models auxiliary-model-save auxiliary-model-check
   remote-environment-pair remote-environment-pair-read remote-environment-pair-abandon remote-environment-revoke
   artifact-read attachment-read attachment-upload attachment-revoke product-status product-usage
-  clients-list client-enroll client-revoke feishu-status feishu-start feishu-stop github-status github-start github-stop
+  clients-list client-gateway-status client-enroll client-revoke feishu-status feishu-start feishu-stop github-status github-start github-stop
   reconcile-delivery source-deliveries
   browser-list browser-read browser-create browser-grant browser-revoke browser-resolve browser-take browser-return
   browser-plugin browser-plugin-save

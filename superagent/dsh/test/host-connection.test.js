@@ -13,6 +13,8 @@ test('local Host status offers explicit connection and the existing remote clien
   const { click, document, fill, findButton, key, requests, setWide } = await mountProduct(context, {
     extensions: window => { window.confirm = () => confirmRevoke },
     responses: {
+      'client-gateway-status': () => ({ enabled: true, instanceId: 'fixture', addressType: 'loopback',
+        url: 'http://127.0.0.1:19081', secure: false }),
       'clients-list': () => clientsList,
       'client-enroll': ({ label, capabilities }) => {
         clientsList.push({ id: 'fixture-client', label, grants: [{ capabilities }] })
@@ -59,6 +61,8 @@ test('local Host status offers explicit connection and the existing remote clien
   const clients = document.querySelector('.bt-superagent-settings [data-part="remote-clients"]')
   assert.ok(clients)
   assert.match(clients.textContent, /Authorized clients/u)
+  assert.match(clients.textContent, /Client Gateway · fixture/u)
+  assert.match(clients.textContent, /Loopback · http:\/\/127.0.0.1:19081/u)
   assert.ok(requests.some(request => request.endpoint === 'clients-list' && request.payload.instanceId === 'fixture'))
   const scope = clients.querySelector('#client-scope')
   assert.equal(scope.dataset.value, 'command')
@@ -101,7 +105,7 @@ for (const [access, capabilities] of [['Read and command', ['read', 'command']],
     await key(document.activeElement, 'Escape')
     assert.equal(dialog(document), null)
     assert.ok(document.activeElement === trigger)
-    const local = ['clients-list', 'client-enroll', 'client-revoke', 'settings', 'directory-options']
+    const local = ['clients-list', 'client-gateway-status', 'client-enroll', 'client-revoke', 'settings', 'directory-options']
     assert.equal(requests.some(({ endpoint }) => local.includes(endpoint)), false)
   })
 }

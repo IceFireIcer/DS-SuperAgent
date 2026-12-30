@@ -1756,6 +1756,7 @@ export function applyProduct(ctx) {
 
   function ClientSettings({ binding }) {
     const [clients, setClients] = useState([])
+    const [gateway, setGateway] = useState(null)
     const [label, setLabel] = useState('')
     const [readOnly, setReadOnly] = useState(false)
     const [issued, setIssued] = useState(null)
@@ -1763,7 +1764,16 @@ export function applyProduct(ctx) {
     const [error, setError] = useState(null)
     const pending = useRef(null)
     const load = async () => setClients(await productCall('clients-list', { instanceId: binding.instanceId }))
-    useEffect(() => { void load().catch(failure => setError(failure.message)) }, [binding.instanceId])
+    useEffect(() => {
+      const controller = new AbortController()
+      setGateway(null)
+      const report = error => { if (!controller.signal.aborted) setError(error.message) }
+      void load().catch(report)
+      void productCall('client-gateway-status', { instanceId: binding.instanceId }, controller.signal).then(status => {
+        if (!controller.signal.aborted && status?.instanceId === binding.instanceId) setGateway(status)
+      }).catch(report)
+      return () => controller.abort()
+    }, [binding.instanceId])
     const enroll = async event => {
       event.preventDefault()
       if (!label.trim() || busy) return
@@ -1795,6 +1805,11 @@ export function applyProduct(ctx) {
       finally { setBusy(false) }
     }
     return h(Card, { title: t('Authorized clients') },
+      !clientBridge() ? h('p', { className: 'bt-ps-description' }, t('Web session · {address}', { address: window.location.origin })) : null,
+      gateway ? h('div', { className: 'bt-ps-description', role: 'status', style: { overflowWrap: 'anywhere' } },
+        h('strong', null, t('Client Gateway · {instance}', { instance: gateway.instanceId })),
+        h('div', null, gateway.enabled ? [t(gateway.addressType === 'loopback' ? 'Loopback' : 'Network address'), gateway.url,
+          gateway.secure ? 'TLS' : t('Local HTTP')].join(' · ') : t('Desktop gateway disabled'))) : null,
       h('form', { className: 'bt-main-client-form', onSubmit: event => { void enroll(event) } },
         h('label', { htmlFor: 'client-label' }, t('Client name')),
         h('input', { id: 'client-label', className: 'bt-bs-input', value: label, maxLength: 128, required: true,

@@ -940,7 +940,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
                     : endpoint === 'attachment-read' ? ['instanceId', 'id', 'offset', 'maxBytes']
                       : endpoint === 'attachment-revoke' ? ['instanceId', 'id']
                         : endpoint === 'artifact-read' ? ['instanceId', 'conversationId', 'workItemId', 'path', 'offset', 'maxBytes']
-          : endpoint === 'clients-list' ? ['instanceId']
+          : endpoint === 'clients-list' || endpoint === 'client-gateway-status' ? ['instanceId']
             : endpoint === 'client-enroll' ? ['instanceId', 'commandId', 'label', 'capabilities']
               : endpoint === 'client-revoke' ? ['instanceId', 'commandId', 'clientId', 'reason']
                 : endpoint === 'directory-options' || endpoint === 'directory-pick' ? ['instanceId']
@@ -1110,8 +1110,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && Object.hasOwn(statusFields, endpoint)) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Product status and usage require the local authorized product settings.')
         }
-        if (endpoint === 'clients-list' || endpoint === 'client-enroll' || endpoint === 'client-revoke') {
+        if (endpoint === 'clients-list' || endpoint === 'client-gateway-status' || endpoint === 'client-enroll' || endpoint === 'client-revoke') {
           if (client) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Client administration requires the local authorized product settings.')
+          if (endpoint === 'client-gateway-status') {
+            if (!gateway) return { enabled: false, instanceId }
+            return { enabled: true, instanceId: gateway.instanceId, addressType: gateway.addressType, url: gateway.url, secure: gateway.secure }
+          }
           if (endpoint === 'clients-list') return clients.list()
           if (endpoint === 'client-enroll') return clients.enroll({ commandId: payload.commandId as string,
             label: payload.label as string, grants: [{ instanceId, capabilities: payload.capabilities as ClientCapability[] }] })
