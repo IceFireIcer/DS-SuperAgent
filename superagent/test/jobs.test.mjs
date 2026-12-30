@@ -123,7 +123,7 @@ const longCommand = (timeoutMs = 5000) => ({ argv: [process.execPath, '-e',
 
 test('a long command starts asynchronously, the turn ends at once, and the completion returns to the same Worker', { timeout: 40000 }, async t => {
   const prompts = []
-  const { engine, accept, root } = await fixture(t, {
+  const { engine, accept, root, directory } = await fixture(t, {
     commands: { build: longCommand(), verify: { argv: [process.execPath, '-e', "console.log('ok')"], timeoutMs: 2000 } },
     source: { allowedThreadIds: ['room', 'other'], versionOrder: 'sequence' },
     plan: text => {
@@ -148,9 +148,17 @@ test('a long command starts asynchronously, the turn ends at once, and the compl
   assert.deepEqual((await engine.listSlots()).holding.map(slot => slot.ticketId), [ticketId])
   assert.equal((await engine.conversation(ticketId)).reports.length, 0)
 
-  // A new person's request in another Thread is accepted and completed while the build still runs.
-  const independent = await accept('other', 'other-1', 'Unrelated request.')
+  // An unscoped build reserves its whole working directory. An independent directory can still make progress.
+  const independentRoot = join(directory, 'independent')
+  await mkdir(independentRoot)
+  const other = await core.LocalEnvironment.open({ id: 'other-project', instanceId: 'private', root: independentRoot,
+    allowedActorIds: ['user'], permissions: ['read', 'write', 'command'],
+    commands: { verify: { argv: [process.execPath, '-e', "console.log('ok')"], timeoutMs: 2000 } } })
+  t.after(() => other.close())
+  engine.registerWorkDirectory(other)
+  const independent = await accept('other', 'other-1', 'Unrelated request.', 'other-project')
   await until(async () => (await engine.conversation(independent)).status === 'ready', 'the independent result')
+  assert.equal(await readFile(join(independentRoot, 'independent.txt'), 'utf8'), 'done\n')
   assert.equal((await engine.getJob(ticketId, started.id)).state, 'running')
 
   const { writeFile } = await import('node:fs/promises')

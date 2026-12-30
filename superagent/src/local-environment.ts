@@ -68,7 +68,7 @@ class BoundLocalJob implements LocalJob {
       const stdout = handle.collected.stdout!.readFrom(0)
       const stderr = handle.collected.stderr!.readFrom(0)
       await this.retainSpills(stdout, stderr)
-      return { exitCode: outcome.exitCode, cancelled: deadline.aborted, truncated: stdout.lossy || stderr.lossy, settled }
+      return { exitCode: outcome.exitCode, cancelled: deadline.aborted && settled, truncated: stdout.lossy || stderr.lossy, settled }
     })()
     // Job state is read through its caller's own await; an unobserved rejection must not crash the Host.
     void this.done.catch(() => {})
@@ -124,7 +124,7 @@ class BoundLocalTerminalJob implements LocalJob {
       await output.catch(() => { this.lossy = true; this.spillLost = true })
       const settled = await this.quiet()
       if (!this.spillLost && bytes) await this.retain(jobId, Buffer.concat(chunks)).catch(() => { this.spillLost = true })
-      return { exitCode, cancelled: this.cancelled || deadline.aborted, truncated: this.lossy, settled,
+      return { exitCode, cancelled: settled && (this.cancelled || deadline.aborted), truncated: this.lossy, settled,
         ...(exitCode === null || !settled ? { outcome: 'unknown' as const, reason: 'The terminal exit could not be confirmed.' } : {}) }
     })()
     void this.done.catch(() => {})
@@ -645,6 +645,12 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
     return this.context.fs.processPath(target)
   }
 
+  async resolveWriteTarget(path: string, operation: 'write' | 'command', signal?: AbortSignal) {
+    this.permission(operation)
+    if (operation === 'command') return this.commandWorkdir(path, signal)
+    return this.context.fs.processPath(await this.target(path, signal, 'write'))
+  }
+
   async command(name: string, signal?: AbortSignal, path?: string) {
     this.permission('command')
     const configured = Object.hasOwn(this.owner.config.commands, name) ? this.owner.config.commands[name] : undefined
@@ -689,7 +695,8 @@ export class BoundLocalEnvironment implements PreparedEnvironment {
         ...(spills ? { spills } : {}) }
     } catch (error) {
       handle.terminate()
-      await handle.waitForExit(AbortSignal.timeout(2000)).catch(() => false)
+      const quiet = await handle.waitForExit(AbortSignal.timeout(2000)).catch(() => false)
+      if (!quiet) throw new CoreError('COMMAND_UNKNOWN', 'The local process range did not confirm exit; no retry is authorized.')
       if (error instanceof CoreError) throw error
       throw new CoreError('COMMAND_FAILED', 'The local command could not complete; provider diagnostics are withheld to protect credentials.')
     }

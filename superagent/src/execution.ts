@@ -4,8 +4,10 @@ import { operationBlockedIn, readOperationIn, remoteOperationId, type OperationR
 import { digest } from './operation-approval.js'
 import { hostLeaseKey, type HostLeaseRecord } from './host.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { workerMessageTools } from './worker-messages.js'
 import { recoverWorkCheckpoint } from './checkpoint-recovery.js'
-import { latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
+import { checkpointBasis, latestWorkCheckpoint, recordWorkCheckpoint } from './work-checkpoints.js'
+import { WriteResources, writeIntent, type WriteIntent } from './resource-coordination.js'
 import { recordResultCheck, type OfficeResultCheck } from './result-review.js'
 import { skillDiscoveryTools } from './skill-discovery.js'
 import { workerMcpDiscoveryTools } from './mcp-discovery.js'
@@ -296,6 +298,7 @@ function environmentAction(tool: string, args: Record<string, string>) {
 
 export class Execution {
   private readonly runtimeToken = randomUUID()
+  private readonly writes: WriteResources
   private readonly workerControllers = new Map<string, { assignmentId: string; controller: AbortController }>()
   private readonly handoffLocks = new Map<string, Promise<unknown>>()
   private readonly jobs: Jobs | undefined
@@ -332,6 +335,7 @@ export class Execution {
     this.jobs = jobs
     this.previews = previews
     this.subagents = subagents
+    this.writes = new WriteResources(storage, instanceId, sourceEvents.sourceInstanceId, this.runtimeToken, jobs, subagents)
     if (!deliveries) throw new CoreError('INVALID_CONFIG', 'The native runtime requires the delivery ledger.')
     this.deliveries = deliveries
     if (!context) throw new CoreError('INVALID_CONFIG', 'The native runtime requires the context reader.')
@@ -353,6 +357,7 @@ export class Execution {
 
   /** Terminates managed background processes without writing business facts; the Host owns this shutdown. */
   async shutdown(mode?: 'reset') {
+    this.writes.close()
     await this.subagents?.shutdown()
     if (mode === 'reset') return this.jobs?.shutdownForReset()
     try {
@@ -1483,12 +1488,14 @@ export class Execution {
         && input.delivery.sessionId === assignment.sessionId
       const claimed = input && !retainedClaim
         ? await this.inputs.claimDelivery(transaction, input, { assignmentId: assignment.id, sessionId: assignment.sessionId }) : input
-      return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, subagent, cause, task, budgetContinuation }
+      return { outcome: 'admitted' as const, assignment, trigger, environment, input: claimed, job, subagent, cause, task, budgetContinuation,
+        directionVersion: ticket.directionVersion ?? 1, mandateId: ticket.mandateId }
     })
     if (admitted.outcome === 'stale') return 'skipped' as const
     if (admitted.outcome === 'consumed') return 'skipped' as const
     if (admitted.outcome === 'waiting') return 'waiting' as const
     const { assignment, trigger, environment, input, job, subagent, cause } = admitted
+    const turnId = randomUUID()
     const botProfile = await this.botWorkerProfile(trigger.threadId)
     const worker = activeConfig.roles.worker
     const configuration = botProfile ? { ...activeConfig, roles: { ...activeConfig.roles, worker: {
@@ -1519,13 +1526,16 @@ export class Execution {
       if (new Set(bindings.map(binding => workerMcpName(binding.config))).size !== bindings.length) {
         throw new CoreError('CAPABILITY_TOOL_CONFLICT', 'More than one bound capability exposes the same MCP tool name.')
       }
-      const run = () => this.runTurn({ ticketId, assignment, trigger, environment, input, cause, status, job, subagent, configuration,
+      const run = () => this.runTurn({ ticketId, turnId, directionVersion: admitted.directionVersion, mandateId: admitted.mandateId,
+        assignment, trigger, environment, input, cause, status, job, subagent, configuration,
         profile, bindings, library, workItemId: link?.workItemId, budgetContinuation: admitted.budgetContinuation })
       return await (admitted.task ? this.background!.run(admitted.task, run) : run())
     } catch (error) {
       this.clearWorkerTurn(assignment)
       await this.releaseSlot(ticketId, assignment.id)
       throw error
+    } finally {
+      if (environment) await this.writes.finishTurn(turnId)
     }
   }
 
@@ -1552,8 +1562,9 @@ export class Execution {
     await this.workspaces.assertCurrentIn(tx, trigger.workspace)
   }
 
-  private async runTurn({ ticketId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
+  private async runTurn({ ticketId, turnId, directionVersion, mandateId, assignment: initialAssignment, trigger, environment, input, cause, status, job, subagent, configuration,
     profile, bindings, library, workItemId, budgetContinuation }: {
+    turnId: string; directionVersion: number; mandateId: string
     library: Awaited<ReturnType<CapabilityLibrary['runtime']>> | undefined; workItemId: string | undefined
     budgetContinuation: boolean
     ticketId: string; assignment: Assignment; trigger: Work['trigger']; environment: ExecutionEnvironment | undefined; input: WorkInput | undefined
@@ -1607,6 +1618,57 @@ export class Execution {
     let askedAttention: Attention | undefined
     let handedBack = false
     let bound: PreparedEnvironment | undefined
+    const coordinate = async <T>(intent: WriteIntent, signal: AbortSignal, perform: () => Promise<T>, subagentId?: string) => {
+      const location = assignment.environment
+      if (!location || !environment) throw new CoreError('ENVIRONMENT_DENIED', 'A write needs a bound Environment.')
+      await checkPath(intent.operation, intent.path)
+      const identity = { instanceId: this.instanceId, actorId: trigger.source.actorId }
+      let targetVersion: string | undefined
+      return this.writes.run({ assignment, turnId, intent, ...(bound ? { bound } : {}), ...(subagentId ? { subagentId } : {}),
+        signal: AbortSignal.any([signal, controller.signal]),
+        recheck: async () => {
+          await this.verifyEnvironmentLocation(location, environment, identity.actorId)
+          await checkScope()
+        },
+        validate: async (tx, waited) => {
+          const basis = await checkpointBasis(tx, ticketId)
+          const current = basis?.assignment
+          if (!basis || !current || current.id !== assignment.id || current.state !== 'running'
+            || current.generation !== assignment.generation || current.runtimeToken !== assignment.runtimeToken
+            || !isDeepStrictEqual(current.environment, location) || !this.environments.includes(environment)
+            || !sameEnvironment(location, environment) || !isDeepStrictEqual(trigger.source, basis.trigger.source)) {
+            throw new CoreError('STALE_ASSIGNMENT', 'The write no longer belongs to the current execution.')
+          }
+          if (basis.ticket.state !== 'open' || basis.ticket.constraint || await this.activeStop(tx, ticketId)
+            || !subagentId && (reported || askedAttention || handedBack)) {
+            throw new CoreError('TICKET_BLOCKED', 'This execution is closed for writes.')
+          }
+          if (basis.ticket.mandateId !== mandateId || basis.directionVersion !== directionVersion
+            || targetVersion && targetVersion !== basis.targetVersion) {
+            throw new CoreError('RESOURCE_BASELINE_CHANGED', 'The work direction or authority changed. Review the current request before writing.')
+          }
+          targetVersion = basis.targetVersion
+          const paused = await tx.get<{ paused: boolean }>('processing-state', JSON.stringify(['processing-state', trigger.source.sourceInstanceId]))
+          if (paused?.paused || await isExecutionPaused(tx, { ticketId, inputId: input?.id }) || await operationBlockedIn(tx, ticketId)) {
+            throw new CoreError('EXECUTION_PAUSED', 'Resume the work and verify outstanding operations before writing.')
+          }
+          if (subagentId) {
+            const children = await this.subagents!.reservations(tx, ticketId, assignment.id)
+            if (!children.some(child => child.id === subagentId && child.generation === assignment.generation && child.state === 'running'
+              && child.mandateId === mandateId && child.environmentId === location.id)) {
+              throw new CoreError('SUBAGENT_CANCELLED', 'The delegated write is no longer authorized.')
+            }
+          }
+          await this.assertHostAdmissionIn(tx)
+          await checkWorkspace(tx)
+          environment.authorize(identity)
+          if (waited) await this.requireCurrentAuthorization(tx, ticketId, identity.actorId, 'continue a queued write')
+          if (location.kind === 'local' && isAbsolute(intent.path)) {
+            await assertPathGrantIn(tx, assignment, trigger, intent.operation, intent.path, input?.directionVersion)
+          }
+        },
+      }, perform)
+    }
     if (environment) {
       try {
         if (hasLocationScope) await this.storage.transaction(this.instanceId, checkWorkspace)
@@ -1614,8 +1676,9 @@ export class Execution {
         if (assignment.environment) await this.verifyEnvironmentLocation(assignment.environment, environment, trigger.source.actorId)
         const pathGrants = trigger.pathGrants?.length
           ? await this.storage.transaction(this.instanceId, tx => bindPathGrantsIn(tx, assignment, trigger, input?.directionVersion)) : []
-        bound = await environment.prepare({ instanceId: this.instanceId, actorId: trigger.source.actorId }, controller.signal,
+        const prepare = () => environment.prepare({ instanceId: this.instanceId, actorId: trigger.source.actorId }, controller.signal,
           environment.kind === 'local' && pathGrants.length ? { pathGrants } : undefined)
+        bound = environment.config.setup ? await coordinate({ operation: 'command', path: '.' }, controller.signal, prepare) : await prepare()
         await this.storage.transaction(this.instanceId, async transaction => {
           const setup: SetupState = { assignmentId: assignment.id, state: 'ready' }
           if (!await transaction.replace('setup', ticketId, setup)) await transaction.insert('setup', ticketId, setup)
@@ -1698,6 +1761,9 @@ export class Execution {
         if (!await tx.get('work-command', grantKey(output.id))) await tx.insert('work-command', grantKey(output.id), output)
       })
     }
+    const toolFailure = (code: string) => new CoreError(code, code === 'PATH_DENIED' || code === 'PERMISSION_DENIED'
+      ? 'The path or operation is outside this task\'s grants. Ask Main for the exact user authorization before retrying; no mutation was applied.'
+      : 'The bound Environment operation failed; check the tool fact and authorized directory.')
     const environmentTool = async (name: string, args: Record<string, string>, signal: AbortSignal) => {
       await checkProactive()
       try {
@@ -1705,9 +1771,7 @@ export class Execution {
       } catch (error) {
         const code = error instanceof CoreError ? error.code : 'ENVIRONMENT_TOOL_FAILED'
         toolFacts.push({ tool: name, outcome: 'failed', output: { code } })
-        throw new CoreError(code, code === 'PATH_DENIED' || code === 'PERMISSION_DENIED'
-          ? 'The path or operation is outside this task\'s grants. Ask Main for the exact user authorization before retrying; no mutation was applied.'
-          : 'The bound Environment operation failed; check the tool fact and authorized directory.')
+        throw toolFailure(code)
       }
       if (!bound) throw new CoreError('ENVIRONMENT_DENIED', 'No Environment is bound to this Assignment.')
       if (reported) throw new CoreError('REPORT_SEALED', 'Environment tools are sealed after the ready report; no later mutation is authorized.')
@@ -1724,6 +1788,7 @@ export class Execution {
           await this.storage.transaction(this.instanceId, async transaction => {
             const current = await transaction.get<Assignment>('assignment', ticketId)
             if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The foreground Assignment is no longer current.')
+            await this.writes.bindJobIn(transaction, planned.jobId)
             return this.jobs!.beginRemote(transaction, { ticketId, assignmentId: assignment.id, generation: assignment.generation,
               environmentId: assignment.environment!.id, command: args.name!, jobId: planned.jobId, remote: planned.remote })
           })
@@ -1759,9 +1824,7 @@ export class Execution {
                 recovery: { observedAt: Date.now(), kind: 'unverifiable', processAlive: 'unknown', rangeAlive: 'unknown',
                   rangeEvidence: 'none', reason } }, reason })).catch(() => undefined)
             toolFacts.push({ tool: name, outcome: 'failed', output: { code } })
-            throw new CoreError(code, code === 'PATH_DENIED' || code === 'PERMISSION_DENIED'
-              ? 'The path or operation is outside this task\'s grants. Ask Main for the exact user authorization before retrying; no mutation was applied.'
-              : 'The bound Environment operation failed; check the tool fact and authorized directory.')
+            throw toolFailure(code)
           }
         } finally {
           this.jobs!.releaseExternal(planned.jobId)
@@ -1798,9 +1861,7 @@ export class Execution {
       } catch (error) {
         const code = error instanceof CoreError ? error.code : 'ENVIRONMENT_TOOL_FAILED'
         toolFacts.push({ tool: name, outcome: 'failed', output: { code } })
-        throw new CoreError(code, code === 'PATH_DENIED' || code === 'PERMISSION_DENIED'
-          ? 'The path or operation is outside this task\'s grants. Ask Main for the exact user authorization before retrying; no mutation was applied.'
-          : 'The bound Environment operation failed; check the tool fact and authorized directory.')
+        throw toolFailure(code)
       }
     }
     const writeTool: NativeTool = { name: 'write_file', description: 'Write UTF-8 text inside the bound Environment. An absolute path outside the project needs an explicit write grant for this task.', parameters: { path: { type: 'string', required: true }, text: { type: 'string', required: true } }, execute: (args, signal) => environmentTool('write_file', args, signal) }
@@ -1852,7 +1913,7 @@ export class Execution {
       ...(allowed.has('read') && assets?.skills ? [listSkillsTool] : []),
       ...(commandNames.length ? [commandTool] : []),
     ] : []
-    const authorizedTool = (name: string, execute: NativeTool['execute']): NativeTool['execute'] =>
+    const policyTool = (name: string, execute: NativeTool['execute']): NativeTool['execute'] =>
       async (args, signal, agent) => {
         const perform = () => execute(args, signal, agent)
         if (!this.operations || !environment) return perform()
@@ -1874,6 +1935,28 @@ export class Execution {
           await checkWorkspace(tx)
         })
       }
+    const authorizedTool = (name: string, execute: NativeTool['execute'], subagentId?: string): NativeTool['execute'] => {
+      const authorized = policyTool(name, execute)
+      return async (args, signal, agent) => {
+        const intent = writeIntent(name, args)
+        if (!intent) return authorized(args, signal, agent)
+        // Consume one-shot approvals only after the writer reaches the front of its queue.
+        let admitted = false
+        try {
+          return await coordinate(intent, signal, () => {
+            admitted = true
+            return authorized(args, signal, agent)
+          }, subagentId)
+        } catch (error) {
+          if (!admitted && !subagentId && !name.startsWith('start_') && !reported && !askedAttention && toolFacts.length < 24) {
+            const code = error instanceof CoreError ? error.code : 'ENVIRONMENT_TOOL_FAILED'
+            toolFacts.push({ tool: name, outcome: 'failed', output: { code } })
+            if (code === 'PATH_DENIED' || code === 'PERMISSION_DENIED') throw toolFailure(code)
+          }
+          throw error
+        }
+      }
+    }
     const workScope = (bindings.length || library?.available.length || this.browser || this.computer) && bound && environment?.kind === 'local' && assignment.environment ? async (): Promise<BrowserWork> => {
       if (reported || askedAttention) throw new CoreError('REPORT_SEALED', 'Tools are sealed after the report or a human question.')
       if (controller.signal.aborted) throw new CoreError('TICKET_BLOCKED', 'The Worker turn was stopped.')
@@ -1949,7 +2032,7 @@ export class Execution {
      * tool budget or satisfy the parent's verification rule for `report_ready`.
      */
     const scopedMemoryTools = this.memoryTools(ticketId, assignment)
-    const childTools = (): NativeTool[] => bound ? [...environmentTools.map(tool => ({
+    const childTools = (id: string): NativeTool[] => bound ? [...environmentTools.map(tool => ({
       name: tool.name, description: tool.description, parameters: tool.parameters,
       execute: authorizedTool(tool.name, async (args: Record<string, string>, signal: AbortSignal) => {
         await checkScope()
@@ -1959,7 +2042,7 @@ export class Execution {
         if (tool.name === 'read_asset') await authorizeAssetRead(args)
         if (tool.name === 'save_attachment') await recordSavedAsset(output)
         return JSON.stringify(output)
-      }),
+      }, id),
     })), ...discoverSkills(true), ...buildMcpTools(false), ...discoverMcp(false), ...childBrowserTools, ...scopedMemoryTools] : []
     // Background work outlives the turn: the tool returns a job identity at once, and the completion event
     // arrives as a later turn on this same Session instead of holding the Router or this step open.
@@ -1974,6 +2057,7 @@ export class Execution {
         await this.storage.transaction(this.instanceId, async transaction => {
           const current = await transaction.get<Assignment>('assignment', ticketId)
           if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The starting Assignment is no longer current.')
+          await this.writes.bindJobIn(transaction, jobId)
           await this.jobs!.beginLocal(transaction, { ticketId, assignmentId: assignment.id, generation: assignment.generation,
             environmentId: assignment.environment!.id, environmentKind: environment?.kind ?? 'local', command: name, jobId })
           const checkpoint = await recordWorkCheckpoint(transaction, { ticketId, stage: 'progress', assignmentId: assignment.id,
@@ -2011,6 +2095,7 @@ export class Execution {
             const intent = await this.storage.transaction(this.instanceId, async transaction => {
               const current = await transaction.get<Assignment>('assignment', ticketId)
               if (current?.id !== assignment.id || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The starting Assignment is no longer current.')
+              await this.writes.bindJobIn(transaction, planned.jobId)
               return this.jobs!.beginRemote(transaction, { ticketId, assignmentId: assignment.id, generation: assignment.generation,
                 environmentId: assignment.environment!.id, command: args.name!, jobId: planned.jobId, remote: planned.remote })
             })
@@ -2135,7 +2220,6 @@ export class Execution {
     const subagentTools: NativeTool[] = bound && this.subagents ? (() => {
       // Only the parent's own work tools are inherited. Job tools are Ticket-wide closures: handing them down
       // would let a child see or cancel its parent's jobs, and the reference kills a subagent's jobs with it.
-      const inherited = childTools()
       return [{
         name: 'delegate_subagent',
         description: 'Delegate one bounded subtask to a child Agent that inherits this Assignment\'s working directory, permissions, current task path grants and work tools. It starts at once and its completion arrives as a later event; do not wait in this turn.',
@@ -2146,7 +2230,8 @@ export class Execution {
           const task = args.task?.trim() ?? ''
           if (!task || Buffer.byteLength(task) > 16384) throw new CoreError('INVALID_INPUT', 'A subtask needs bounded nonempty text.')
           // A child never delegates again: only the parent's work tools travel down.
-          const tools = inherited.filter(tool => tool.name !== 'delegate_subagent')
+          const id = randomUUID()
+          const tools = childTools(id)
           // DSH reports the exact calling Agent; the child is registered under that same live parent.
           const parent = caller ?? this.sessions.agentOf(assignment.sessionId)
           if (!parent) throw new CoreError('STALE_ASSIGNMENT', 'The delegating Worker Session is no longer live.')
@@ -2181,7 +2266,6 @@ export class Execution {
               })
             },
           }
-          const id = randomUUID()
           let record: SubagentRecord
           try {
             record = await this.storage.transaction(this.instanceId, transaction => this.subagents!.start(transaction, {
@@ -2353,6 +2437,17 @@ export class Execution {
       ...browserTools,
       ...computerTools,
       ...scopedMemoryTools,
+      ...(!trigger.proactive && trigger.source.sourceInstanceId === 'product-desktop' && trigger.eventId.startsWith('main-work-source:')
+        ? workerMessageTools(this.storage, this.instanceId, { assignment, directionVersion, mandateId,
+          validate: async (tx, source, current) => {
+            if (reported || askedAttention || handedBack || controller.signal.aborted
+              || this.workerControllers.get(ticketId)?.controller !== controller
+              || !this.allowedRequesterIds.includes(source.source.actorId)) {
+              throw new CoreError('WORK_MESSAGE_DENIED', 'This Worker turn is no longer authorized to exchange messages.')
+            }
+            const location = this.environments.find(candidate => candidate.config.id === current.environment?.id)
+            await this.assertWorkerLocationIn(tx, source, current, location)
+          } }) : []),
       ...jobTools,
       ...subagentTools,
       {
@@ -2517,6 +2612,7 @@ export class Execution {
           const current = await transaction.get<Assignment>('assignment', ticketId)
           if (current?.id !== assignment.id || current.generation !== assignment.generation || current.state !== 'running') throw new CoreError('STALE_ASSIGNMENT', 'The reporting Assignment is no longer current.')
           if (await operationBlockedIn(transaction, ticketId)) throw new CoreError('OPERATION_BLOCKED', 'Verify the external result before reporting ready.')
+          if (await this.writes.pendingIn(transaction, ticketId)) throw new CoreError('UNKNOWN_OUTCOME', 'Confirm the write has finished before reporting ready.')
           if (await mcpBlockIn(transaction, ticketId)) throw new CoreError('MCP_OUTCOME_UNKNOWN', 'Reconcile the original MCP request before reporting ready.')
           const existing = await transaction.get<ReadyReport>('report', ticketId)
           if (existing?.assignmentId === assignment.id && !input) return existing.id
@@ -2724,6 +2820,7 @@ export class Execution {
 
   /** Re-open the unread boundary after a restart: pending Inputs either resend or continue with a recovery note. */
   async recoverInputs() {
+    await this.writes.recover()
     await this.recoverPreparedHandoffs()
     await this.recoverRollovers()
     let cursor: string | undefined
@@ -2908,12 +3005,14 @@ export class Execution {
         : await recentBackgroundIn(transaction, ticketId, 'subagent', this.subagents.maxRecords)
       const ticket = await transaction.get<Work['ticket']>('ticket', ticketId)
       const ticketState = ticket?.state ?? 'open'
+      const resources = mode === 'normal' ? await this.writes.viewIn(transaction, ticketId, trigger) : []
       const stage = stop ? stop.state : attention?.status === 'waiting' ? 'waiting-human'
         : intent.state === 'ready' || intent.reason === 'ready-report' ? 'ready'
           : ticketState === 'ended' ? 'ended' : intent.reason === 'worker-idle' ? 'idle'
               : intent.reason === 'worker-running' || intent.reason === 'worker-background' ? 'draft' : 'pending'
       const conversation = { ticketId, request: trigger.text, status: stop?.state ?? (attention?.status === 'waiting' ? 'waiting-human' : mcpUnknown ? 'unknown' : intent.state), reason: stop?.state ?? intent.reason,
         executionLocation: assignment?.environment ?? null,
+        ...(resources.length ? { resources } : {}),
         ...(executionSelection ? { executionSelection } : {}),
         ...(environmentHandoff ? { environmentHandoff } : {}),
         capabilityPlan,
@@ -3017,6 +3116,7 @@ export class Execution {
   }
 
   private async stopCleanupPending(transaction: AsyncTx, ticketId: string) {
+    if (await this.writes.pendingIn(transaction, ticketId)) return true
     if (await this.hasBackgroundWork(transaction, ticketId) || await this.previewCleanupPending(transaction, ticketId)) return true
     if ((await this.browser?.unconfirmed(transaction, ticketId))?.length) return true
     if (!this.jobs) return false
@@ -4153,6 +4253,7 @@ export class Execution {
         await transaction.insert('work-command', commandKey, { fingerprint, blocked: true })
         return { blocked: true }
       }
+      if (await this.writes.pendingIn(transaction, command.ticketId)) throw new CoreError('UNKNOWN_OUTCOME', 'Confirm the previous writer has stopped before retrying.')
       const environment = previous?.environment ? this.environments.find(candidate => candidate.config.id === previous.environment!.id) : undefined
       if (previous?.environment && (!environment || !sameEnvironment(previous.environment, environment))) throw new CoreError('ENVIRONMENT_CHANGED', 'The retained working directory is no longer available.')
       const previousReport = await transaction.get<ReadyReport>('report', command.ticketId)

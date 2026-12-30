@@ -50,6 +50,8 @@ export interface EnvironmentProbe {
 export interface PreparedEnvironment {
   readonly cwd: string
   readonly pathGrants?: readonly PathGrant[]
+  /** Resolve through the same permission, path grant and physical root checks as the eventual tool. */
+  resolveWriteTarget?(path: string, operation: 'write' | 'command', signal?: AbortSignal): Promise<string>
   invoke(name: string, args: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>>
   artifact(path: string, signal?: AbortSignal): Promise<Artifact>
   stageAttachment?(reference: EnvironmentAssetReference, path: string, signal?: AbortSignal): Promise<{ path: string; bytes: number; sha256: string }>
