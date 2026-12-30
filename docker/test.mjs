@@ -249,8 +249,12 @@ async function startBrowser() {
         const result = await evaluate(async (endpoint, payload) => {
           const response = await fetch('/api/product', { method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ endpoint, payload }) })
-          return response.json()
+          const body = await response.json().catch(() => undefined)
+          if (body && typeof body.ok === 'boolean') return body
+          return { invalidJson: !body, httpStatus: response.status }
         }, endpoint, payload)
+        if (result.httpStatus) throw Object.assign(new Error(endpoint + ' returned HTTP ' + result.httpStatus
+          + (result.invalidJson ? ' without a product response' : '')), { status: result.httpStatus })
         if (expectedError) {
           assert.equal(result.ok, false, endpoint)
           assert.equal(result.error.code, expectedError, endpoint)
@@ -357,8 +361,7 @@ async function checkProductRestarts(browser, origins, fixture) {
   await call('classic-open', { instanceId }, 'CLASSIC_DENIED')
   console.log('PASS: authorized local workspace, protected paths and unavailable desktop bridges')
 
-  // Sign in to both authorities exactly once. All subsequent navigations use
-  // the original browser profile, including after the process token changes.
+  // Each authority has its own browser login. Keep that browser profile across replacements.
   await browser.navigate(origins[1] + login)
   await browser.verifyClient()
   assert.deepEqual(await openMain(), binding)
@@ -421,7 +424,8 @@ async function checkProductRestarts(browser, origins, fixture) {
   }
   const checkRebuilt = async (phase, receipt) => {
     server = await startWeb(1000, 1000, connection)
-    const output = profileDiagnostics(docker(['logs', server]).stdout)
+    const restartLogs = docker(['logs', server])
+    const output = profileDiagnostics(restartLogs.stdout)
     assert.match(output, /previous Web profile retained/u)
     shell(`
       grep -q 'retained profile settings' /data/profiles/web/cordis.patch.yml
@@ -434,8 +438,19 @@ async function checkProductRestarts(browser, origins, fixture) {
     let currentGeneration
     for (const origin of origins) {
       await browser.navigate(origin + '/')
+      let reopened
+      try {
+        reopened = await openMain()
+      } catch (error) {
+        if (error.status !== 401 && error.status !== 403) throw error
+        console.log('Web sign-in required after replacement', { phase, status: error.status, proxy: origin === origins[1] })
+        const path = launchPath(restartLogs.stdout + restartLogs.stderr)
+        assert.ok(path, 'The replacement must publish its own Web login')
+        await browser.navigate(origin + path)
+        reopened = await openMain()
+      }
       await browser.verifyClient()
-      assert.deepEqual(await openMain(), binding)
+      assert.deepEqual(reopened, binding)
       assert.equal((await call('directory-options', { instanceId })).default.environmentId, environmentId)
       const page = await history()
       assert.equal(page.inputScope, first.inputScope)

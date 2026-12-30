@@ -267,8 +267,8 @@ on the candidate image across two starts.
 
 The test uses disposable volumes and a private Docker bridge for the Web
 Host and repository mock model. Chrome opens the product directly and via a
-loopback HTTP and WebSocket proxy. The test reuses both browser logins across
-container replacements, checks the client served in the DSH module graph,
+loopback HTTP and WebSocket proxy. The test reconnects from the same browser,
+records any required sign-in after a container replacement, checks the client served in the DSH module graph,
 reads native Main events and checks work, questions and local result attempts
 through `/api/product`. The original Worker generation stays addressable via
 `observe-read`. The suite simulates previous and same-version packages on the
