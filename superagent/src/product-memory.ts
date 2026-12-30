@@ -3,6 +3,7 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import { bindRecall, type RecallScore } from './context-recall.js'
 import {
+  externalMemoryScopeIn, type ExternalMemoryScope,
   memoryFactCurrentIn, memoryFactIn, memoryFactScopeIn, memoryMainIn, memoryMainReaderIn, memoryRouterIn,
   memoryWorkCurrentIn, memoryWorkerIn, memoryWorkIn, ProjectIndex, type MemoryFactReference, type ProjectReader,
 } from './project-index.js'
@@ -406,6 +407,20 @@ export class ProductMemory {
       const matches = await this.searchIn(tx, reader, workItemId, score, MAX_SCAN)
       return matches.map(({ scope, ...match }) => ({ ...match, scope: scope.kind }))
     })
+  }
+
+  async externalAccessIn(tx: AsyncTx, scope: ExternalMemoryScope) {
+    const owner = await externalMemoryScopeIn(tx, scope)
+    const target: MemorySideTarget = scope.workItemId === undefined ? { kind: 'main', conversationId: scope.conversationId }
+      : { kind: 'work', workItemId: scope.workItemId }
+    const { reader, workItemId, version } = await this.sideReader(tx, target)
+    const read = async (id: string, revision: number) => {
+      const entry = await tx.get<MemoryEntry>('product-memory', id)
+      if (!entry || entry.id !== id || entry.revision !== revision || !this.visible(entry, reader, workItemId)
+        || await this.validity(tx, entry, reader) !== 'current') return undefined
+      return entry.text
+    }
+    return { read, scopeKey: digest([tx.instanceId, owner.mainId, scope]), version: digest([owner.version, version]) }
   }
 
   async sideSearch(target: MemorySideTarget, query: string, limit = 10) {

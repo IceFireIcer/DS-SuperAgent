@@ -204,6 +204,25 @@ async function ownerAccess(tx: AsyncTx, input: Payload) {
   return accessIn(tx, ['owner', main.mainId, main.mainSessionId], true, input.workspaceId, input.projectId, undefined, true)
 }
 
+export interface ExternalMemoryScope {
+  conversationId: string
+  workspaceId?: string
+  projectId?: string
+  workItemId?: string
+}
+
+export async function externalMemoryScopeIn(tx: AsyncTx, scope: ExternalMemoryScope) {
+  const { conversationId, workspaceId, projectId, workItemId } = scope
+  const main = await memoryMainIn(tx, conversationId)
+  if ((workspaceId === undefined) !== (projectId === undefined)) throw denied()
+  if (workItemId !== undefined) {
+    const { brief } = await memoryWorkIn(tx, workItemId)
+    if (brief.mainId !== main.mainId || brief.workspace?.workspaceId !== workspaceId || brief.workspace?.projectId !== projectId) throw denied()
+  }
+  const access = await accessIn(tx, [main.mainId, main.mainSessionId, main.generation ?? 0], true, workspaceId, projectId)
+  return { mainId: main.mainId, version: access.version }
+}
+
 async function scopeOf(tx: AsyncTx, value: unknown): Promise<ProjectIndexScope> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CoreError('INVALID_INPUT', 'Choose a memory scope.')
   const scope = value as Payload

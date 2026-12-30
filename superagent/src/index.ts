@@ -7,6 +7,7 @@ export type { SuperagentProfileConfig, SuperagentProfilePaths } from './profile.
 export { apply as applyProductHttp, inject as productHttpInject, productHttpPlugin } from './product-http.js'
 export { MainConversation } from './main-conversation.js'
 export { createProductHost } from './product-host.js'
+export { postgresMemorySchema, type ExternalMemoryService } from './external-memory.js'
 export type { ProductHost, ProductHostConfig } from './product-host.js'
 export { ProductAttachments } from './product-attachments.js'
 export { BrowserResources } from './browser-resources.js'

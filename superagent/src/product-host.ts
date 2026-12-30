@@ -71,6 +71,7 @@ import { assertReferenceShape } from './environment-assets.js'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { markQuestionReadIn, projectQuestionAccess } from './main-questions.js'
 import { decodeMemoryExportBase64 } from './product-memory-import.js'
+import { type ExternalMemoryService } from './external-memory.js'
 import { localDeliveryChannel, type DeliveryChannel } from './deliveries.js'
 import { effectiveMainModel, type RoleConfig, type RoleModel } from './config.js'
 import type { LegacyPresetCopy, PresetRole } from './role-presets.js'
@@ -87,6 +88,7 @@ export interface ProductHostConfig { databasePath?: string; postgres?: PostgresO
   hostId?: string; leaseMs?: number; workspaceRoot?: string; instanceId?: string; actorId?: string;
   main?: RoleModel; router?: RoleModel; worker?: RoleModel; timeoutMs?: number;
   usagePrices?: readonly ProductUsagePrice[]
+  externalMemory?: readonly ExternalMemoryService[]
   contextWindowPolicy?: ContextWindowPolicy
   /** Trusted local Office runtime supplied by the product Host, never a window request. */
   office?: { node: string; cli: string; skillsPath: string };
@@ -169,6 +171,10 @@ const browserFields: Record<string, string[]> = {
   'browser-reconcile-take': ['instanceId', 'resourceId', 'controlId'],
 }
 const memoryFields: Record<string, string[]> = {
+  'memory-external-services': ['instanceId'],
+  'memory-external-authorize': ['instanceId', 'commandId', 'request'],
+  'memory-external-run': ['instanceId', 'grantId', 'request'],
+  'memory-external-revoke': ['instanceId', 'grantId'],
   'memory-list': ['instanceId', 'after', 'limit', 'query'],
   'memory-read': ['instanceId', 'id', 'after', 'maxBytes'],
   'memory-side-query': ['instanceId', 'target', 'query', 'limit'],
@@ -665,6 +671,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         ...(config.leaseMs === undefined ? {} : { leaseMs: config.leaseMs }) }, proactive, attachments)
     await engine.acquireHost({ initializeMain: true })
     const extensionStorage = engine.productExtensionStorage()
+    const externalMemory = engine.configureExternalMemory(config.externalMemory ?? [])
     const recovery = createGatewayRecovery(context, productProviders, extensionStorage, instanceId, () => engine!.getRoleConfig())
     if (recovery) await recovery.status()
     const pauses = new ExecutionPauses(extensionStorage, instanceId)
@@ -1243,6 +1250,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
           if (endpoint === 'browser-reconcile-take') return engine!.reconcileBrowserTake({ instanceId,
             resourceId: payload.resourceId as string, controlId: payload.controlId as string })
         }
+        if (endpoint.startsWith('memory-external-')) return externalMemory.dispatch(endpoint, payload)
         if (endpoint === 'memory-list') return engine!.listProductMemory({ instanceId,
           ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }),

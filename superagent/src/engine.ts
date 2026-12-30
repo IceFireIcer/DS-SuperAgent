@@ -109,6 +109,7 @@ import { ProductSchedules, authorizedScheduleEvent, currentOccurrenceIn, schedul
   type ProductSchedule, type ScheduleCreate, type ScheduleTarget, type ScheduledOccurrence } from './product-schedules.js'
 import type { ProactiveWorkRecord } from './proactive-work.js'
 import { ProductMemory, memoryToolsFor, type MemoryReader, type MemoryScope, type MemorySideTarget } from './product-memory.js'
+import { ExternalMemory, type ExternalMemoryService } from './external-memory.js'
 import { ProductUsage, type ProductUsageReport } from './product-usage.js'
 
 interface StoredPolicy { revision: number; configuration: Omit<IntakePolicy, 'assess'>; origin: 'bootstrap' | 'manual' | 'sync'; sourceRevision?: string; updatedAt: number }
@@ -2518,6 +2519,11 @@ export class Engine {
       || (this.source.kind ?? 'desktop') !== 'desktop' || !this.source.allowedActorIds.includes(this.source.actorId)) {
       throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Memory belongs to another product Instance or actor.')
     }
+  }
+
+  configureExternalMemory(services: readonly ExternalMemoryService[]) {
+    this.requireProductMemory({ instanceId: this.instanceId })
+    return new ExternalMemory(this.productExtensionStorage(), this.instanceId, this.memory, services)
   }
 
   async listProductMemory(request: { instanceId: string; after?: string; limit?: number; query?: string }) {

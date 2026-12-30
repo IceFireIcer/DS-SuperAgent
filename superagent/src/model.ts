@@ -118,7 +118,7 @@ export const recordKinds = [...coreRecordKinds, 'main-state', 'main-message', 'm
   'role-preset', 'role-preset-version', 'role-preset-image', 'role-preset-command', 'role-preset-preview',
   'worker-profile', 'worker-profile-version', 'worker-profile-command', 'worker-profile-selection',
   'role-preset-import', 'role-preset-review', 'role-preset-source', 'role-preset-application', 'supervisor-run', 'supervisor-cursor-key',
-  'product-memory', 'product-memory-command', 'product-memory-access', 'product-memory-proposal',
+  'product-memory', 'product-memory-command', 'product-memory-access', 'product-memory-proposal', 'external-memory-grant',
   'product-memory-import', 'product-memory-import-item', 'product-memory-import-source', 'product-credential-import',
   'product-credential-import-command', 'main-work-direction', 'capability-definition', 'capability-command', 'capability-turn',
   'product-im-account', 'im-main-address', 'product-connectors-state', 'product-connectors-command', 'product-mailbox-reply',
