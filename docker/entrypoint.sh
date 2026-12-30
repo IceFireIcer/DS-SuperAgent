@@ -8,31 +8,9 @@ PGID=${PGID:-1000}
 groupmod -o -g "$PGID" node
 usermod -o -u "$PUID" node
 
-# First start: seed the data volume with the template home built into the image
-# (a web profile with the single ds-superagent package installed).
-if [ ! -d /data/profiles/web ]; then
-  mkdir -p /data
-  cp -a /opt/dsh-template/. /data/
-fi
-PROFILE_PACKAGE=/data/profiles/web/package.json
-if [ -f "$PROFILE_PACKAGE" ] && ! node -e '
-  const p = require(process.argv[1])
-  if (!p.dependencies?.["ds-superagent"]) process.exit(1)
-' "$PROFILE_PACKAGE"; then
-  echo "entrypoint: this /data profile predates the R5 product and has no ds-superagent." >&2
-  echo "entrypoint: archive or choose a new DATA_DIR; the container does not import the old team profile." >&2
-  exit 1
-fi
-# Existing profiles and restored backups can belong to a previous PUID/PGID.
-# Do not follow links into workspace shares or descend into other filesystems.
-find -P /data -xdev \( ! -uid "$PUID" -o ! -gid "$PGID" \) \
-  -exec chown -h node:node -- {} +
-
+export HOME=/home/node DSH_HOME=/data DS_SUPERAGENT_WORKSPACE=/workspace
+mkdir -p /data
 mkdir -p /workspace
-# Only claim an empty /workspace; a populated share keeps its owners.
-if [ -z "$(ls -A /workspace)" ]; then
-  chown node:node /workspace
-fi
 
 # DSH refuses wildcard listens because full-access agents are otherwise exposed
 # to the network. Bind the first concrete interface instead; Docker's publish
@@ -59,6 +37,197 @@ case "$LISTEN_PORT" in
   ''|*[!0-9]*) echo "entrypoint: DSH_LISTEN_PORT must be a port number (got '$LISTEN_PORT')" >&2; exit 1 ;;
 esac
 
+# The Host resolves directory registrations and restored selections to real
+# paths before checking this list. Debian's /bin, /lib etc. alias /usr.
+DS_SUPERAGENT_PROTECTED_PATHS=$(node -e '
+  const fs = require("node:fs")
+  const roots = fs.readdirSync("/", { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name !== "workspace")
+    .map(entry => "/" + entry.name)
+  if (roots.length > 16 || fs.realpathSync("/workspace") !== "/workspace") {
+    console.error("entrypoint: mount projects under /workspace. The Host supports up to 16 protected roots.")
+    process.exit(1)
+  }
+  process.stdout.write(JSON.stringify(roots))
+')
+export DS_SUPERAGENT_PROTECTED_PATHS
+
+# Reject a legacy or interrupted volume before changing its ownership. Read
+# only the documented profile manifest, without loading any persisted code.
+node --input-type=module - <<'PREFLIGHT'
+import { lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+const profile = '/data/profiles/web'
+const product = 'ds-superagent'
+const stat = path => lstatSync(path, { throwIfNoEntry: false })
+const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
+
+function stop(reason) {
+  console.error('entrypoint: ' + reason)
+  console.error('entrypoint: stop the Host and restore the matching profile backup or choose a new DATA_DIR. Keep /data and /workspace together.')
+  process.exit(1)
+}
+
+function checkProfile() {
+  const path = join(profile, 'package.json')
+  if (!stat(path)?.isFile()) stop('Missing or linked Web profile manifest in ' + profile)
+  let pkg
+  try { pkg = readJson(path) } catch { stop('Invalid Web profile manifest in ' + profile) }
+  if (!pkg?.dependencies?.[product]) stop('This profile predates the R5 product or has no ds-superagent dependency.')
+  const bundles = pkg.dsh?.profile?.bundles
+  if (!Array.isArray(bundles) || !bundles.includes(product) || !bundles.includes('@deepseek-ai/dsh-web-app')) {
+    stop('Enable the Web and ds-superagent bundles in the original profile before upgrading.')
+  }
+}
+
+const profiles = dirname(profile)
+if (stat(profiles) && !stat(profiles).isDirectory()) stop('The profiles directory must be local to /data.')
+const existing = stat(profile)
+if (existing && !existing.isDirectory()) stop('The Web profile must be a directory inside /data.')
+if (!existing && readdirSync('/data').some(name => !['cordis.patch.yml', '.env', 'lost+found', '.gitkeep'].includes(name))) {
+  stop('Existing data has no Web profile. Check /data/.ds-superagent-upgrade-*/previous before restarting.')
+}
+if (existing) checkProfile()
+PREFLIGHT
+
+# Existing profiles and restored backups can belong to a previous PUID/PGID.
+# Do not follow links into workspace shares or descend into other filesystems.
+find -P /data -xdev \( ! -uid "$PUID" -o ! -gid "$PGID" \) \
+  -exec chown -h node:node -- {} +
+
+# Only claim an empty /workspace; a populated share keeps its owners.
+if [ -z "$(ls -A /workspace)" ]; then
+  chown node:node /workspace
+fi
+
+# Prepare the image-owned dependencies as the service user. Never run a
+# package manager or a persisted profile's lifecycle scripts as root.
+gosu node node --input-type=module - <<'NODE'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
+import { createRequire } from 'node:module'
+import { dirname, join, relative } from 'node:path'
+
+const template = '/opt/dsh-template/profiles/web'
+const profile = '/data/profiles/web'
+const product = 'ds-superagent'
+const receipt = '.ds-superagent-image.json'
+const stat = path => lstatSync(path, { throwIfNoEntry: false })
+const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
+const sha = data => createHash('sha256').update(data).digest('hex')
+
+function stop(reason) {
+  console.error('entrypoint: ' + reason)
+  console.error('entrypoint: stop the Host and restore the matching profile backup or choose a new DATA_DIR. Keep /data and /workspace together.')
+  process.exit(1)
+}
+
+// npm versions are reused by development builds. Compare the shipped code,
+// including nested Host modules, and the actual public client export.
+function identity(dir) {
+  if (!stat(join(dir, 'node_modules'))?.isDirectory()) throw new Error('Missing local installation')
+  const resolve = createRequire(join(dir, 'package.json')).resolve
+  const root = dirname(realpathSync(resolve('ds-superagent/package.json')))
+  if (!root.startsWith(dir + '/node_modules/')) throw new Error('External product link')
+  const pkg = readJson(join(root, 'package.json'))
+  const client = realpathSync(resolve('ds-superagent/client'))
+  if (pkg.name !== product || typeof pkg.version !== 'string' || !/^[0-9]+[.][0-9]+[.][0-9]+[-+.\w]*$/u.test(pkg.version) ||
+      client !== join(root, 'dsh/client.js') || realpathSync(resolve(product)) !== join(root, 'dist/index.js')) {
+    throw new Error('Invalid product exports')
+  }
+  const hash = createHash('sha256')
+  function add(path) {
+    const file = join(root, path)
+    const info = lstatSync(file)
+    if (info.isDirectory()) {
+      for (const entry of readdirSync(file).sort()) add(join(path, entry))
+    } else if (info.isFile()) {
+      hash.update(path).update('\0').update(sha(readFileSync(file)))
+    } else throw new Error('Unexpected link in product files')
+  }
+  for (const path of ['package.json', 'cordis.patch.yml', 'dist', 'dsh']) add(path)
+  return { version: pkg.version, host: hash.digest('hex'), client: sha(readFileSync(client)),
+    lock: sha(readFileSync(join(dir, 'pnpm-lock.yaml'))) }
+}
+
+function prepare() {
+  const image = readJson(join(template, 'package.json'))
+  if (!image.dependencies?.[product] || !image.dsh?.profile?.bundles?.includes(product)) {
+    stop('The image is missing the product bundle. Rebuild the image before retrying.')
+  }
+  const expected = identity(template)
+  const dsh = execFileSync('dsh', ['--version'], { encoding: 'utf8' }).match(/\d+\.\d+\.\d+[-+.\w]*/u)?.[0]
+  if (!dsh || dsh !== readJson(join(template, 'node_modules/ds-superagent/package.json')).peerDependencies['@deepseek-ai/dsh-agent']) {
+    stop('The image DSH version does not match the product peers.')
+  }
+  console.log('entrypoint: image ' + JSON.stringify({ dsh, ...expected }))
+  const profiles = dirname(profile)
+  const current = stat(profile) && readJson(join(profile, 'package.json'))
+  let prior
+  if (current) {
+    try { prior = identity(profile) } catch { /* A partial install needs the complete image graph. */ }
+    if (isDeepStrictEqual(prior, expected) && current.dependencies[product] === image.dependencies[product]) {
+      return { dsh, ...prior }
+    }
+    console.log('entrypoint: previous product ' + JSON.stringify(prior ?? { version: 'incomplete' }))
+    const extra = ['dependencies', 'devDependencies', 'optionalDependencies'].some(field =>
+      Object.keys(current[field] ?? {}).some(name => !Object.hasOwn(image[field] ?? {}, name)))
+    if (extra) stop('Extra profile dependencies require a manual upgrade. Back up the volume and remove or migrate those plugins first.')
+  }
+
+  const upgrade = mkdtempSync('/data/.ds-superagent-upgrade-')
+  const next = join(upgrade, 'next')
+  const previous = join(upgrade, 'previous')
+  console.log('entrypoint: preparing Web profile in ' + upgrade)
+  let candidate
+  try {
+    if (current) {
+      // Record the old and target identities before copying any large files.
+      writeFileSync(join(upgrade, 'versions.json'), JSON.stringify({ previous: prior ?? null, target: { dsh, ...expected } }) + '\n')
+      const managed = new Set(['node_modules', 'pnpm-lock.yaml', 'package.json', receipt])
+      cpSync(profile, next, { recursive: true, verbatimSymlinks: true,
+        filter: path => !managed.has(relative(profile, path)) })
+      // Keep profile settings and bundle order. Only the dependency reference
+      // and its matching lock and installation come from the CLI-built image.
+      writeFileSync(join(next, 'package.json'), JSON.stringify({ ...current, dependencies: image.dependencies }, null, 2) + '\n', { mode: 0o600 })
+      execFileSync('cp', ['-a', '--no-preserve=ownership', join(template, 'node_modules'), join(template, 'pnpm-lock.yaml'), next])
+    } else {
+      execFileSync('cp', ['-a', '--no-preserve=ownership', template, next])
+      chmodSync(next, 0o700)
+      if (stat(join(next, 'cordis.patch.yml'))?.isFile()) chmodSync(join(next, 'cordis.patch.yml'), 0o600)
+    }
+    chmodSync(join(next, 'package.json'), 0o600)
+    candidate = identity(next)
+    if (!isDeepStrictEqual(candidate, expected)) throw new Error('Staged product verification failed')
+    writeFileSync(join(next, receipt), JSON.stringify({ dsh, ...candidate }) + '\n', { flag: 'wx', mode: 0o600 })
+    mkdirSync(profiles, { recursive: true })
+    if (current) renameSync(profile, previous)
+    try { renameSync(next, profile) } catch (error) {
+      if (current) renameSync(previous, profile)
+      throw error
+    }
+  } catch (error) {
+    // Clean up only this attempt's unpublished copy. Keep versions.json and
+    // any previous profile even if the rollback itself could not finish.
+    rmSync(next, { recursive: true, force: true })
+    throw error
+  }
+  if (current) console.log('entrypoint: previous Web profile retained at ' + previous)
+  else rmdirSync(upgrade)
+  return { dsh, ...candidate }
+}
+
+try {
+  console.log('entrypoint: Web profile ' + JSON.stringify(prepare()))
+} catch (error) {
+  stop('Web profile preparation failed (' + (error.code ?? 'invalid installation') + '). Inspect /data/.ds-superagent-upgrade-* for recovery.')
+}
+NODE
+
 # The webserver row's whole config is replaced by a patch, so its bundle values
 # (compression on this dsh release) are restated literally.
 cat > /tmp/listen.patch.yml <<EOF
@@ -84,6 +253,5 @@ if [ -n "${DSH_TRUSTED_HOST:-}" ]; then
   done
   IFS=$old_ifs
 fi
-export HOME=/home/node
 cd /workspace
 exec gosu node "$@"

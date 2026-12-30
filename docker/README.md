@@ -58,6 +58,15 @@ every Agent command runs without asking. Only mount folders that Main and Worker
 into `/workspace`, and run the container with `PUID`/`PGID` of the share owner
 so file ownership stays right.
 
+The Web service runs as the remapped node user, with its working directory
+and initial local Environment at `/workspace`. At startup the entrypoint supplies
+the other top-level container directories (including `/data`, `/opt` and `/tmp`) to
+the Host's protected-path check. It checks real paths when registering and
+reopening working directories, including symlink targets. Mount project shares
+under `/workspace`. Startup stops if the image layout exceeds the Host limit of
+16 protected roots. This check governs directory selection. Shell commands
+run with the service user's actual access to the mounted files and state.
+
 ## Network
 
 `dsh web` refuses wildcard addresses and requires one concrete IPv4 or IPv6
@@ -154,7 +163,7 @@ An existing `/data/profiles/web` from a pre-R5 image does not contain
 **Backup**: stop the container, then copy both `DATA_DIR` and `WORKSPACE_DIR`.
 Restore by putting both folders back and starting again.
 
-On every start, entries in `/data` with a different owner or group are assigned
+After profile preflight, entries in `/data` with a different owner or group are assigned
 to `PUID`/`PGID`, including existing profiles and restored files. This scans the
 data directory, so large histories can take longer to start. It does not follow
 symbolic links or descend into other filesystems. A populated `/workspace` keeps
@@ -168,19 +177,40 @@ docker compose build   # or: docker build -f docker/Dockerfile -t ds-superagent:
 docker compose up -d
 ```
 
-A rebuild changes the image and the DSH it contains. An existing persisted
-profile is reused, and the entrypoint does not manage plugin upgrades. The
-image defaults to DSH `0.3.0-rc.1` to match the SuperAgent package. If you set
-the `DSH_VERSION` build argument, keep it aligned with that package's DSH peers.
+Stop the old Host and back up both volumes before changing images. The build
+uses `dsh plugin --profile web add` to install the product. The entrypoint
+seeds only the Web profile on first use. A preconfigured home patch or `.env`
+can already exist. Existing business data with a missing Web profile requires
+recovery before startup.
+
+On each start the entrypoint checks `dsh --version` against the product peer
+and compares the resolved package, Host files, client export and lockfile
+with the installation built into the image. The `entrypoint: Web profile`
+log records the DSH and product versions and SHA-256 digests. This identifies
+same-version rebuilds too. The default DSH pin is `0.3.0-rc.1`. Keep the
+`DSH_VERSION` build argument aligned with the package peers.
+
+A changed or incomplete installation is staged offline in
+`/data/.ds-superagent-upgrade-*`. The replacement keeps profile overrides,
+settings and bundle order. The entrypoint verifies the candidate before
+switching and saves the original profile as `previous` alongside
+`versions.json`. Allow space for both installations. A disabled product
+bundle, a damaged profile manifest or additional plugin dependencies that
+would be lost stop the upgrade. Use the previous image to re-enable the
+product or migrate additional plugins before retrying.
+
+If the switch fails, the entrypoint attempts to restore the previous profile.
+If startup was interrupted, stop the Host and inspect the reported upgrade
+directory. If `profiles/web` is absent, move its matching `previous` back into
+place. For a rollback after the new Host has run, restore both volumes from
+the same backup and start the corresponding image. After verifying the new
+Host and backup, the operator can remove obsolete upgrade directories.
 
 ## Prebuilt image
 
-GitHub Actions publishes the image to GHCR after the branch CI succeeds:
-`main` as `latest`, `dev` as `dev`, and every successful push also as
-`sha-<full commit SHA>`. Only the tested linux/amd64 image is published. The
-first publication happens only after this workflow is merged and a push
-succeeds. The maintainer must set the GHCR package visibility to Public once
-before anonymous pulls work.
+The Docker release workflow builds and tests a public release, then publishes
+the image to GHCR under its release tag and `sha-<full commit SHA>`. The newest
+release also receives `latest`.
 
 Save this as `compose.yml` in the directory you want to deploy from. Fill in
 the API key and your NAS host names before starting it. Running these commands
@@ -189,7 +219,7 @@ from the repository root would use the local root Compose file instead.
 ```yaml
 services:
   ds-superagent:
-    image: ghcr.io/icefireicer/ds-superagent:dev
+    image: ghcr.io/icefireicer/ds-superagent:latest
     ports:
       - "13080:3080"
     environment:
@@ -212,8 +242,7 @@ docker compose up -d
 ```
 
 The root `docker-compose.yml` and `docker/compose.yml` still build the local
-image. Choose one setup; do not run both against the same data directory. An
-existing persisted profile is not upgraded automatically.
+image. Use one Host per data directory. The same profile upgrade checks apply.
 
 ## Limits
 
@@ -226,11 +255,21 @@ existing persisted profile is not upgraded automatically.
 
 ## Testing
 
-After building the image, run `node docker/test.mjs ds-superagent:local` from the
-repository root. The test uses isolated, network-disabled containers and
-temporary Docker volumes, with no host directory mounts or model calls. It
-checks entrypoint permissions, first start, UID/GID changes, restored files,
-workspace ownership and web startup. All test containers and volumes are
-removed when it finishes.
-Daily CI builds the image from the Linux checkout and runs this test; `main`
-pushes publish the tested image through the Docker main workflow.
+On a Linux Actions runner with Node 24, Chrome and ChromeDriver on PATH, run
+`node docker/test.mjs ds-superagent:test` after building that image from the
+same checkout. The Docker release workflow invokes this script. Daily CI
+requires a separate Linux validation run for a development candidate.
+
+The test uses disposable volumes and a private Docker bridge for the Web
+Host and repository mock model. Chrome opens the product directly and via a
+loopback HTTP and WebSocket proxy. The test reuses both browser logins across
+container replacements, checks the client served in the DSH module graph,
+reads native Main events and checks work, questions and local result attempts
+through `/api/product`. The original Worker generation stays addressable via
+`observe-read`. The suite simulates previous and same-version packages on the
+populated volume, failed activation, missing installation and legacy data.
+Separate network-disabled boots check ownership and restored files.
+
+Record the image SHA, version lines and reconnect results with the run.
+Historical release volumes, TLS termination and production reverse proxies
+require separate deployment evidence.

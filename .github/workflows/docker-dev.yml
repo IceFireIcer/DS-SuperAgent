@@ -1,0 +1,37 @@
+name: Linux Host volume checks
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/docker-dev.yml
+      - .dockerignore
+      - docker-compose.yml
+      - docker/**
+
+permissions:
+  contents: read
+
+jobs:
+  volumes:
+    name: Empty and upgraded Linux Host volumes
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker compose -f docker-compose.yml config --quiet
+      - run: docker compose -f docker/compose.yml config --quiet
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: ds-superagent:test
+          cache-from: type=gha,scope=dev-host
+          cache-to: type=gha,mode=max,scope=dev-host
+      - name: Boot the Host and verify persistent work and directory access
+        run: node docker/test.mjs ds-superagent:test
