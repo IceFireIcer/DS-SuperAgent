@@ -372,7 +372,9 @@ async function checkProductRestarts(browser, origins, fixture) {
       beta(page)?.control?.assignment?.state === 'running' && page
   }).catch(async error => {
     const page = await history()
-    const tools = docker(['exec', fixture, 'jq', '-r', '.block.name // .block.type', '/tmp/mock.jsonl'], { allowFailure: true })
+    const tools = docker(['exec', fixture, 'jq', '-c',
+      '{reply: (.block.name // .block.type), prompt: (.user | contains("T55:")), delegate: (.tools | index("delegate_work") != null)}',
+      '/tmp/mock.jsonl'], { allowFailure: true })
     console.log('Worker setup', { responses: tools.stdout.trim().split('\n').slice(-20),
       phases: page.works.map(item => [item.receipt?.status, item.control?.assignment?.state, item.control?.attention?.status]) })
     throw error

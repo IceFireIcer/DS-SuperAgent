@@ -22,7 +22,7 @@ const messageText = message => blocksOfMessage(message).filter(block => block.ty
   .map(block => block.text).join('\n').trim()
 const repeatReminder = text => /^(You are repeating the exact same tool call|Repeated tool call detected:)/u.test(text)
 
-function completedTools(body, user) {
+export function completedTools(body, user) {
   const messages = body.messages ?? []
   let prompt = -1
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -96,7 +96,7 @@ async function waitFor(promise, label) {
   clearTimeout(timer)
 }
 
-function routerReply(body, user, id) {
+export function routerReply(body, user, id) {
   const tools = body.tools.filter(tool => routerToolNames.has(baseToolName(tool.name)))
   const completed = completedTools(body, user)
   const tool = tools[completed]

@@ -259,8 +259,11 @@ image. Use one Host per data directory. The same profile upgrade checks apply.
 
 On a Linux Actions runner with Node 24, Chrome and ChromeDriver on PATH, run
 `node docker/test.mjs ds-superagent:test` after building that image from the
-same checkout. The Docker release workflow invokes this script. Daily CI
-requires a separate Linux validation run for a development candidate.
+same checkout. The Docker release workflow invokes this script. To verify
+an upgrade, pass the published image as a second argument, for example
+`ghcr.io/icefireicer/ds-superagent:v1.8.2`. The script boots it with a fresh
+volume, then checks the original conversation and both Session identities
+on the candidate image across two starts.
 
 The test uses disposable volumes and a private Docker bridge for the Web
 Host and repository mock model. Chrome opens the product directly and via a
@@ -273,5 +276,5 @@ populated volume, failed activation, missing installation and legacy data.
 Separate network-disabled boots check ownership and restored files.
 
 Record the image SHA, version lines and reconnect results with the run.
-Historical release volumes, TLS termination and production reverse proxies
-require separate deployment evidence.
+Record the original image tag for upgrade checks. TLS termination and
+production reverse proxies require separate deployment evidence.

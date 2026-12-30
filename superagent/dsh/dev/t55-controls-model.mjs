@@ -1,3 +1,5 @@
+import { completedTools, routerReply } from './preview-acceptance-model.mjs'
+
 export const t55Request = 'T55: verify the alpha and beta notes.'
 export const t55SlowReply = 'T55: prepare a slow reply.'
 export const t55Question = 'Use the approved alpha text?'
@@ -12,27 +14,14 @@ export function t55ControlsReply(body, user, id) {
   const has = name => tools.some(tool => tool.name === name)
   const blocks = body.messages.flatMap(message => typeof message.content === 'string'
     ? [{ type: 'text', text: message.content }] : message.content ?? [])
-  let completed = 0
-  for (let index = blocks.length - 1; index >= 0; index--) {
-    const block = blocks[index]
-    if (block.type === 'text' && block.text === user) break
-    if (block.type === 'tool_result') completed++
-  }
+  const completed = completedTools(body, user)
   const invoke = (name, input) => ({ type: 'tool_use', id, name, input })
-  if (has('delegate_work') && user === t55Request && completed === 0) return invoke('delegate_work', { items: plan })
+  if (has('delegate_work') && user.includes(t55Request) && !user.includes('[Work update]') && completed === 0) {
+    return invoke('delegate_work', { items: plan })
+  }
 
   const router = tools.filter(tool => /^(establish_work_plan|deliver_result|record_work_update|assign_worker)/u.test(tool.name))
-  if (router.length) {
-    const tool = router[completed]
-    if (!tool) return undefined
-    const number = tool.description?.match(/Handle notification (\d+) only\./u)?.[1]
-    const text = number ? user.split(`Notification ${number}:\n`)[1]?.split(/\nNotification \d+:\n/u)[0] : user
-    if (tool.name === 'establish_work_plan') return invoke(tool.name, { items: plan })
-    if (tool.name.startsWith('deliver_result') && text?.startsWith('Ready report:')) {
-      return invoke(tool.name, { reportId: JSON.parse(text.slice('Ready report:'.length)).id })
-    }
-    return invoke(tool.name, {})
-  }
+  if (router.length) return routerReply(body, user, id)
 
   if (!has('report_ready')) return undefined
   const goal = blocks.findLast(block => block.type === 'text' && (block.text.includes(`Goal:\n${alpha}`) || block.text.includes(`Goal:\n${beta}`)))?.text

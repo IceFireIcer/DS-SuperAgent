@@ -80,6 +80,7 @@ const server = createServer(async (request, response) => {
   }
   appendFileSync(logPath, `${JSON.stringify({ at: Date.now(), model: body.model ?? 'mock', user, reply,
     block: block.type === 'tool_use' ? { type: block.type, name: block.name } : { type: block.type, text: block.text.slice(0, 120) },
+    ...(controls ? { tools: (body.tools ?? []).map(tool => tool.name) } : {}),
     ...(previewAcceptance ? { previewMessages: previewMessageSummary(body) } : {}) })}\n`)
   sendMockReply(response, body, id, block)
 })
