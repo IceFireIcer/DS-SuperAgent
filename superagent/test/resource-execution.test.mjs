@@ -95,7 +95,7 @@ async function fixture(t, { main = false } = {}) {
     native = await nativeContext(join(directory, 'sessions'), respond)
     sessions = new NativeSessions(native, { ...(main ? { main: { provider: 'mock', model: 'main' } } : {}),
       router: { provider: 'mock', model: 'router' }, worker: { provider: 'mock', model: 'worker' } })
-    engine = new Engine(storage, home.instanceId, source, { scanIntervalMs: 20, retryDelayMs: 20, operationTimeoutMs: 50000 },
+    engine = new Engine(storage, home.instanceId, source, { scanIntervalMs: 20, retryDelayMs: 20 },
       sessions, environments, { maxSlots: 4 })
     if (main) await engine.openMain(home)
     engine.effects.start()
