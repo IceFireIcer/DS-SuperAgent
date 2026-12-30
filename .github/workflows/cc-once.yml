@@ -33,7 +33,7 @@ jobs:
         with:
           directory: app
       - name: Exercise the Electron main window in an isolated profile
-        run: xvfb-run -a -s "-screen 0 1920x1280x24" node scripts/cc-electron-once.mjs
+        run: xvfb-run -a -s "-screen 0 1920x1280x24" dbus-run-session -- node scripts/cc-electron-once.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

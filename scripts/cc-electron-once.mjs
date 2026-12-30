@@ -84,6 +84,7 @@ async function start() {
     /^(PATH|HOME|DISPLAY|XAUTHORITY|XDG_\w+|LANG|LC_\w+|USER|SHELL|TMPDIR|DBUS_SESSION_BUS_ADDRESS)$/u.test(key)))
   Object.assign(env, {
     DS_SUPERAGENT_HOME: join(folder, 'home'), DS_SUPERAGENT_SHELL_DATA: join(folder, 'shell'),
+    ELECTRON_ENABLE_LOGGING: '1',
     DSH_HOME: join(folder, 'isolated'), DSH_TELEMETRY_DISABLED: '1', DS_SUPERAGENT_WORKSPACE: join(folder, 'workspace'),
     DS_SUPERAGENT_MOCK_MODEL: '1', DEEPSEEK_BASE_URL: 'http://127.0.0.1:' + server.address().port + '/v1', DEEPSEEK_API_KEY: randomUUID(),
   })
@@ -93,6 +94,7 @@ async function start() {
     env, cwd: appRoot, stdio: ['ignore', 'ignore', 'pipe'],
   })
   let devtoolsPort, mainSocket
+  let diagnostics = 0
   child.once('error', ports.reject)
   child.once('exit', (code, signal) => {
     console.log('CC desktop exit', code, signal)
@@ -105,20 +107,30 @@ async function start() {
       else mainSocket = match[2]
       if (devtoolsPort && mainSocket) ports.resolve()
     } else {
-      const code = line.match(/ERR_[A-Z_]+|MODULE_NOT_FOUND|(?:Syntax|Reference|Type)Error|FATAL|No usable sandbox|Permission denied|cannot open shared object file/u)
-      if (code) console.log('CC desktop diagnostic', code[0])
+      const code = line.match(/ERR_[A-Z_]+|MODULE_NOT_FOUND|(?:Syntax|Reference|Type)Error|FATAL|No usable sandbox|Permission denied|cannot open shared object file|ENOENT|EACCES|Uncaught Exception|Cannot find (?:module|package) '[a-zA-Z@.0-9_/-]+'|failed to load|sandbox_linux|Failed to connect to the bus|[Aa]pp threw|[A-Za-z0-9_-]+\.mjs:\d+:\d+|Error in main|ERR_FAILED|[a-zA-Z_-]+\.cc:\d+/gu)
+      if (code && diagnostics++ < 24) console.log('CC desktop diagnostic', code.slice(0, 4).join(' '))
     }
   })
   const timer = setTimeout(() => ports.reject(new Error('Desktop ports timed out')), 30000)
   await ports.promise.finally(() => clearTimeout(timer))
+  record('wait for the product window')
+  let previous
+  await waitFor(async () => {
+    if (child.exitCode !== null || child.signalCode) throw new Error('Desktop exited early')
+    const response = await fetch('http://127.0.0.1:' + devtoolsPort + '/json/list', { signal: AbortSignal.timeout(2500) }).catch(() => null)
+    const targets = response ? await response.json() : []
+    const state = targets.map(target => target.type + ':' + target.url.split(':')[0]).join(',')
+    if (previous !== state) console.log('CC targets', state || 'pending')
+    previous = state
+    return targets.some(target => target.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//u.test(target.url))
+  }, 75000)
   main = new WebSocket(mainSocket)
   await once(main, 'open')
-  record('attach to the product window')
-  browser = await chromium.connectOverCDP('http://127.0.0.1:' + devtoolsPort, { noDefaults: true, timeout: 30000 })
   console.log('CC runtime', await windowState('process.versions.electron'), process.platform,
     'Node', process.version, 'DSH', requireApp('./package.json').dependencies['@deepseek-ai/dsh'])
-  record('wait for the product window')
-  page = await waitFor(() => browser.contexts()[0].pages().find(tab => /^http:\/\/(127\.0\.0\.1|localhost):/u.test(tab.url())), 90000)
+  record('attach to the product window')
+  browser = await chromium.connectOverCDP('http://127.0.0.1:' + devtoolsPort, { timeout: 30000 })
+  page = await waitFor(() => browser.contexts()[0].pages().find(tab => /^http:\/\/(127\.0\.0\.1|localhost):/u.test(tab.url())))
   page.setDefaultTimeout(15000)
   page.on('pageerror', e => console.log('CC renderer exception', e.name))
   await page.bringToFront()
@@ -445,7 +457,7 @@ try {
   if (child && child.exitCode === null && !child.signalCode) {
     const exited = once(child, 'exit')
     await Promise.race([exited, delay(4000, null, { ref: false })])
-    if (child.exitCode === null && !child.signalCode) child.kill()
+    if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL')
     await exited
   }
   server.closeAllConnections()
