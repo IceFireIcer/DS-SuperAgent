@@ -6,9 +6,10 @@ import { reviewSources } from './preparation-review-sources.mjs'
 import { lastUserText, completedToolCount } from './input-support.mjs'
 
 const [{ NativeSessions }, { ContextCompaction }, { ContextEvidence }, { contextEndpoint }, { estimateContextTokens },
-  { mountSessionPersistence }, { OperationPolicy }, { AuxiliaryModels }, { Engine }, { effectiveMainModel }] = await reviewSources(
+  { mountSessionPersistence }, { OperationPolicy }, { AuxiliaryModels }, { Engine }, { effectiveMainModel },
+  { ProductMemory, memoryToolsFor }, { ProductWorkspaces }, { LocalEnvironment }] = await reviewSources(
   'native-sessions', 'context-compaction', 'context-evidence', 'role-context', 'context-window',
-  'session-persistence', 'operation-policy', 'auxiliary-models', 'engine', 'config')
+  'session-persistence', 'operation-policy', 'auxiliary-models', 'engine', 'config', 'product-memory', 'product-workspaces', 'local-environment')
 
 const instanceId = 'model-switch'
 const first = { provider: 'mock', model: 'wide' }
@@ -65,7 +66,7 @@ async function fixture(t, respond = () => textResponse('Recorded.')) {
   const state = { baseURL: 'https://first.invalid/v1', window: 4096 }
   function capture(options) {
     calls.push({ provider: options.provider, model: options.model, maxTokens: options.maxTokens,
-      messages: options.messages, tools: options.tools, endpoint: state.baseURL })
+      messages: options.messages, system: options.system, tools: options.tools, endpoint: state.baseURL })
     return respond(options)
   }
   const native = await nativeContext(undefined, capture, {
@@ -370,4 +371,68 @@ test('a provider switch while waiting for a tool call prevents execution and ano
   await assert.rejects(request, { code: 'CONTEXT_MODEL_CHANGED' })
   assert.equal(uses, 0)
   assert.equal(calls.length, 1)
+})
+
+test('two Mains in one project revoke a shared memory before a changed endpoint can receive its old reference or summary', async t => {
+  let sharedId
+  const { sessions, calls, storage, grant } = await fixture(t, options => {
+    if (sharedId && lastUserText(options).includes('Read the original blue contract') && !completedToolCount(options)) {
+      return toolResponse('read_memory', { id: sharedId, maxBytes: 256 }, 'read-original')
+    }
+    return textResponse('Checked the current scope.')
+  })
+  const environment = await LocalEnvironment.open({ id: 'shared-project', instanceId, root: process.cwd(),
+    allowedActorIds: [source.actorId], permissions: ['read', 'write'], commands: {} })
+  const workspaces = new ProductWorkspaces(storage, instanceId, { environments: [environment] })
+  const engine = new Engine(storage, instanceId, source, {}, sessions, [environment])
+  engine.configureWorkScopes(workspaces, new OperationPolicy(storage, instanceId))
+  t.after(async () => { await engine.shutdown(); await environment.close() })
+  await engine.acquireHost()
+  const firstMain = await engine.openMain(address)
+  const secondMain = await engine.createMainConversation(address)
+  await storage.transaction(instanceId, tx => tx.insert('product-directory', environment.config.id,
+    { id: environment.config.id, root: environment.config.root, version: 1 }))
+  const project = await workspaces.dispatch('workspace-project-save', { instanceId, commandId: 'same-project',
+    expectedRevision: 0, name: 'Shared project', environmentIds: [environment.config.id], sources: [] })
+  const workspace = await workspaces.dispatch('workspace-save', { instanceId, commandId: 'same-workspace',
+    expectedRevision: 0, name: 'Shared workspace', projectIds: [project.id] })
+  const target = { instanceId, workspaceId: workspace.id, projectId: project.id, environmentId: environment.config.id, target: 'local-only' }
+  const memory = new ProductMemory(storage, instanceId)
+  await engine.saveProductMemory({ instanceId, commandId: 'alpha', scope: { kind: 'main' }, text: 'Blue contract PRIVATE ALPHA' })
+  await engine.saveProductMemory({ instanceId, commandId: 'beta', scope: { kind: 'main', conversationId: secondMain.conversationId },
+    text: 'Blue contract PRIVATE BETA' })
+  const shared = await engine.saveProductMemory({ instanceId, commandId: 'common',
+    scope: { kind: 'shared', main: true, conversationIds: [secondMain.conversationId], workItemIds: [] },
+    text: 'Blue contract SHARED ORIGINAL ' + 'shared evidence '.repeat(50) })
+  sharedId = shared.id
+  const send = (commandId, conversationId, text) => engine.sendMainMessage({ ...target, commandId, conversationId, text })
+  await send('first-read', 'main', 'Review the blue contract.')
+  assert.match(JSON.stringify(calls.at(-1)), /PRIVATE ALPHA/u)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /PRIVATE BETA/u)
+  await send('second-read', secondMain.conversationId, 'Read the original blue contract.')
+  const before = JSON.stringify(calls.filter(call => call.model === 'wide').at(-1))
+  assert.match(before, /PRIVATE BETA/u)
+  assert.match(before, /SHARED ORIGINAL/u)
+  assert.doesNotMatch(before, /PRIVATE ALPHA/u)
+  const binding = await engine.openMain({ ...address, conversationId: secondMain.conversationId })
+  const reader = { role: 'main', sessionId: binding.mainSessionId, generation: binding.generation, conversationId: secondMain.conversationId }
+  const oldTool = memoryToolsFor(memory, reader).find(tool => tool.name === 'read_memory')
+  await engine.shareProductMemory({ instanceId, commandId: 'withdraw-share', id: shared.id, expectedRevision: shared.revision,
+    main: false, workItemIds: [] })
+  await assert.rejects(oldTool.execute({ id: shared.id }, new AbortController().signal), { code: 'NOT_FOUND' })
+  const config = await engine.getRoleConfig()
+  await engine.updateRoleConfig({ commandId: 'new-destination', expectedRevision: config.revision,
+    roles: { ...config.roles, main: profile(remote) } })
+  await assert.rejects(send('refuse-old-scope', secondMain.conversationId, 'Check the blue contract again.'), denied)
+  assert.equal(calls.filter(call => call.provider === 'second').length, 0)
+  await grant('*')
+  const offset = calls.length
+  await send('new-scope', secondMain.conversationId, 'Check the blue contract using the current references.')
+  const current = calls.slice(offset).filter(call => call.provider === 'second')
+  assert.equal(current.length, 1)
+  const forwarded = JSON.stringify(current)
+  assert.match(forwarded, /PRIVATE BETA/u)
+  assert.doesNotMatch(forwarded, /SHARED ORIGINAL|shared evidence|PRIVATE ALPHA|read-original/u)
+  assert.ok(!forwarded.includes(shared.id))
+  assert.equal(firstMain.mainId === binding.mainId, false)
 })

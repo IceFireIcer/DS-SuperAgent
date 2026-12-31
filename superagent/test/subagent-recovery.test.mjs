@@ -99,6 +99,42 @@ async function restore(store, record, changes = {}) {
   })
 }
 
+test('a replacement Host settles only the exact Pi attempt and retains the interrupted write without launching it again', async t => {
+  const [{ UsageBudgets }] = await reviewSources('usage-budgets')
+  const { owner, worker, runtime, store, relays } = await fixture(t)
+  const { start } = await worker()
+  const entry = await start('usage-case')
+  const now = () => entry.startedAt + 1
+  const budgets = new UsageBudgets(store, 'test', [], now)
+  await budgets.dispatch('usage-budget-save', { instanceId: 'test', commandId: 'execution-cost', expectedRevision: 0,
+    level: 'purpose', targetId: 'delegation', period: 'lifetime', limits: { calls: 4 } })
+  const { ticketId, sessionId, messageId, provider, model } = entry
+  const request = { ticketId, sessionId, messageId, provider, model, piChildId: entry.id,
+    role: 'subagent', purpose: 'delegation', lane: 'foreground', inputTokens: 40, outputTokens: 100, durationMs: 5000 }
+  for (const requestId of ['first', 'second', 'unobserved']) await budgets.reserve({ ...request, requestId })
+  const usage = { calls: 1, reportedCalls: 1, inputTokens: 7, outputTokens: 3, totalTokens: 10,
+    cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }
+  const call = { callId: 'first', seq: 1, at: now(), elapsedMs: 12, messageId, provider, model, usage }
+  const operations = [{ id: 'request-1', tool: 'write_file', state: 'pending', startedAt: now(), parameterDigest: 'retained' }]
+  await restore(store, entry, { engine: 'pi', operations, usage, usageCalls: [call,
+    { ...call, callId: 'second', seq: 2, provider: 'changed' }] })
+  const restarted = runtime('replacement')
+  const after = new UsageBudgets(store, 'test', [], now)
+  assert.deepEqual(await after.reconcile(), { settled: 1, unresolved: 2 })
+  assert.deepEqual(await after.reconcile(), { settled: 0, unresolved: 2 })
+  const balance = (await after.list()).budgets[0]
+  assert.equal(balance.used.tokens, 10)
+  assert.equal(balance.used.calls, 1)
+  assert.equal(balance.reserved.calls, 2)
+  await restarted.recover()
+  const view = await restarted.view(ticketId, entry.id)
+  assert.equal(view.state, 'unknown')
+  assert.deepEqual(view.operations, [{ id: 'request-1', tool: 'write_file', state: 'pending', startedAt: now() }])
+  assert.equal((await reservations(store, restarted)).length, 1)
+  assert.deepEqual(relays, [])
+  owner.abandon(entry.id)
+})
+
 test('native Session events identify a single child turn, its usage and its original Worker after restart', async t => {
   const { owner, worker, native, store, runtime, relays } = await fixture(t)
   const { scope, start } = await worker()

@@ -1,0 +1,165 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { commandTransaction } from './commands.js'
+import { CoreError } from './model.js'
+import type { AsyncTx, Storage } from './storage.js'
+
+export interface MagpieMemoryService {
+  id: string
+  account: string
+  endpoint: string
+  projectKey: string
+  version: '0.1.8096'
+  method: 'magpie-keyword'
+  billing: 'self-hosted-unmetered'
+  password: () => Promise<string>
+}
+
+export interface KeywordRow { scope_key: string; source: string; revision: number; content: string }
+export type KeywordOperation = 'query' | 'write' | 'read' | 'delete'
+export interface KeywordConnection { run(operation: KeywordOperation, args: (string | number)[]): Promise<KeywordRow[]> }
+interface ExportRecord { source: string; revision: number; content: string; remoteId?: string; state: 'pending' | 'saved' }
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const unavailable = () => new CoreError('UNAVAILABLE', 'The configured Magpie service could not verify its version, scope or keyword memory.')
+const denied = () => new CoreError('MEMORY_DENIED', 'Review the original Magpie memory source and permission.')
+const prefix = 'DS-SA-MEMORY-v1 '
+const kind = 'external-memory-grant'
+
+export function supportedMagpieMemory(service: MagpieMemoryService) {
+  if (service?.method !== 'magpie-keyword' || service.version !== '0.1.8096' || service.billing !== 'self-hosted-unmetered'
+    || typeof service.password !== 'function' || ![service.id, service.account].every(value => /^[a-zA-Z0-9_.-]{1,63}$/u.test(value))
+    || !/^github[.]com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/u.test(service.projectKey)) return false
+  try {
+    const url = new URL(service.endpoint)
+    return (url.protocol === 'https:' || url.protocol === 'http:' && url.hostname === '127.0.0.1')
+      && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/mcp/magpie/memory'
+  } catch { return false }
+}
+
+/** Only the explicitly configured keyword protocol is enabled. The service has no revision cursor or physical delete tool. */
+export class MagpieKeywordMemory implements KeywordConnection {
+  private readonly namespace: string
+  private readonly recordPrefix: string
+  private session?: string
+
+  constructor(private readonly service: MagpieMemoryService, private readonly storage: Storage, private readonly instanceId: string) {
+    this.namespace = 'ds-sa-' + digest([instanceId, service.id, service.account, service.endpoint, service.projectKey]).slice(0, 24)
+    this.recordPrefix = 'magpie-export:' + this.namespace + ':'
+  }
+
+  private async rpc(method: string, params: unknown) {
+    let response: Response
+    const secret = await this.service.password()
+    if (typeof secret !== 'string' || secret.length < 16) throw denied()
+    try {
+      response = await fetch(this.service.endpoint, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(7000),
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+          authorization: 'Bearer ' + secret, 'MCP-Protocol-Version': '2024-11-05',
+          'X-Magpie-Mcp-Client': 'ds-superagent', 'X-Magpie-Memory-Project-Key': this.service.projectKey,
+          ...(this.session ? { 'Mcp-Session-Id': this.session } : {}) },
+        body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }) })
+    } catch { throw unavailable() }
+    if (!response.ok || Number(response.headers.get('content-length') ?? 0) > 256000) throw unavailable()
+    const session = response.headers.get('Mcp-Session-Id')
+    if (session) this.session = session
+    const chunks: Uint8Array[] = []
+    let bytes = 0
+    for await (const chunk of response.body!) {
+      bytes += chunk.byteLength
+      if (bytes > 256000) throw unavailable()
+      chunks.push(chunk)
+    }
+    const body = Buffer.concat(chunks).toString('utf8')
+    let message
+    try {
+      const lines = body.split(/\r?\n/u).filter(line => line.startsWith('data: '))
+      message = JSON.parse(lines.length ? lines.at(-1)!.slice(6) : body)
+    } catch { throw unavailable() }
+    if (message.error || message.result?.isError || !message.result) throw unavailable()
+    return message.result as { serverInfo?: { name?: string; version?: string }; tools?: { name: string }[];
+      structuredContent?: { server?: { name?: string; version?: string }; project?: { key?: string; scope?: string } };
+      content?: { type: string; text?: string }[] }
+  }
+
+  private tool(name: string, args: Record<string, unknown>) {
+    return this.rpc('tools/call', { name, arguments: args })
+  }
+
+  async verify() {
+    const { serverInfo } = await this.rpc('initialize', { protocolVersion: '2024-11-05',
+      capabilities: {}, clientInfo: { name: 'ds-superagent', version: '1' } })
+    if (serverInfo?.name !== 'magpie-memory' || serverInfo.version !== this.service.version) throw unavailable()
+    const listed = await this.rpc('tools/list', {})
+    if (!['memory_search', 'memory_save', 'memory_forget', 'memory_context'].every(name => listed.tools?.some(tool => tool.name === name))) throw unavailable()
+    const current = (await this.tool('memory_context', {})).structuredContent
+    if (current?.server?.version !== this.service.version || current.project?.key !== this.service.projectKey
+      || current.project.scope !== 'project:' + this.service.projectKey) throw unavailable()
+  }
+
+  private async exportsIn(tx: AsyncTx) {
+    const page = await tx.scan<ExportRecord>(kind, { after: this.recordPrefix, limit: 50 })
+    const rows = page.items.filter(row => row.id.startsWith(this.recordPrefix))
+    if (rows.length > 48 || page.cursor?.startsWith(this.recordPrefix)) throw denied()
+    return rows
+  }
+
+  private async list(scope: string) {
+    // Empty query prevents the service from embedding query text. Search the bounded records locally by keyword.
+    const result = await this.tool('memory_search', { scope: 'project', tags: [this.namespace], limit: 50 })
+    const text = result.content?.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n') ?? ''
+    const lines = text.split(/\r?\n/u).filter(line => line.startsWith('['))
+    if (lines.length >= 50) throw denied()
+    const expected = await this.storage.transaction(this.instanceId, tx => this.exportsIn(tx))
+    const rows: KeywordRow[] = []
+    for (const line of lines) {
+      const id = /^\[([a-zA-Z0-9_-]{1,100})\]/u.exec(line)?.[1]
+      const payload = /DS-SA-MEMORY-v1 ([a-zA-Z0-9_-]+)$/u.exec(line)?.[1]
+      if (!id || !payload) continue
+      const known = expected.find(row => row.value.state === 'saved' && row.value.remoteId === id)?.value
+      if (!known || line.slice(line.indexOf(prefix)) !== known.content) continue
+      let record: { source: string; revision: number; content: string }
+      try { record = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) } catch { continue }
+      if (record.source !== known.source || record.revision !== known.revision) continue
+      rows.push({ scope_key: scope, ...record })
+    }
+    return rows
+  }
+
+  async run(operation: KeywordOperation, args: (string | number)[]): Promise<KeywordRow[]> {
+    const scope = String(args[0])
+    if (operation === 'delete') throw denied()
+    if (operation === 'write') {
+      const [, source, revision, content] = args
+      const encoded = prefix + Buffer.from(JSON.stringify({ source, revision, content })).toString('base64url')
+      if (encoded.length > 1900) throw new CoreError('MEMORY_BUDGET', 'This Magpie protocol accepts one short fact per explicit export.')
+      const key = this.recordPrefix + digest([source, revision])
+      const claimed = await commandTransaction(this.storage, this.instanceId, async tx => {
+        const prior = await tx.get<ExportRecord>(kind, key)
+        if (prior) {
+          if (prior.content !== encoded || prior.state !== 'saved') throw denied()
+          return prior
+        }
+        if ((await this.exportsIn(tx)).length >= 48) throw new CoreError('MEMORY_BUDGET', 'The verified Magpie record limit has been reached.')
+        const record: ExportRecord = { source: String(source), revision: Number(revision), content: encoded, state: 'pending' }
+        await tx.insert(kind, key, record)
+      })
+      if (!claimed) {
+        const result = await this.tool('memory_save', { text: encoded, kind: 'fact', scope: 'project', tags: [this.namespace] })
+        const text = result.content?.find(part => part.type === 'text')?.text ?? ''
+        const id = /^(?:Remembered:|Already remembered, merged:) \[([a-zA-Z0-9_-]{1,100})\]/u.exec(text)?.[1]
+        if (!id || !text.includes(encoded)) throw unavailable()
+        await commandTransaction(this.storage, this.instanceId, async tx => {
+          const record = await tx.get<ExportRecord>(kind, key)
+          if (!record || record.state !== 'pending' || record.content !== encoded) throw denied()
+          await tx.replace(kind, key, { ...record, state: 'saved', remoteId: id })
+        })
+      }
+      return (await this.list(scope)).filter(row => row.source === source && row.revision === revision && row.content === content)
+    }
+    const rows = await this.list(scope)
+    if (operation === 'read') return rows.filter(row => row.source === args[1] && row.revision === args[2])
+    const keyword = String(args[1]).toLocaleLowerCase()
+    return rows.filter(row => row.content.toLocaleLowerCase().includes(keyword)
+      && (args[2] === undefined || Buffer.compare(Buffer.from(row.source), Buffer.from(String(args[2]))) > 0))
+      .sort((left, right) => Buffer.compare(Buffer.from(left.source), Buffer.from(right.source))).slice(0, 9)
+  }
+}

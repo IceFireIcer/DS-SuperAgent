@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Client } from 'pg'
+import { MagpieKeywordMemory, supportedMagpieMemory, type MagpieMemoryService, type KeywordOperation } from './magpie-memory.js'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier } from './model.js'
 import type { ProductMemory } from './product-memory.js'
@@ -17,7 +18,8 @@ CREATE TABLE public.ds_keyword_memory (
   PRIMARY KEY (scope_key, source)
 )`
 
-export interface ExternalMemoryService {
+export type ExternalMemoryService = PostgresMemoryService | MagpieMemoryService
+interface PostgresMemoryService {
   id: string
   host: string
   port: number
@@ -65,6 +67,7 @@ const grantKind = 'external-memory-grant'
 const contentDigest = (text: string) => createHash('sha256').update(text).digest('hex')
 
 function supported(service: ExternalMemoryService) {
+  if (service?.method === 'magpie-keyword') return supportedMagpieMemory(service)
   return service?.method === 'postgres-keyword' && service.billing === 'self-hosted-unmetered'
     && typeof service.password === 'function' && Number.isSafeInteger(service.port) && service.port > 0 && service.port <= 65535
     && [service.account, service.database, service.id].every(name => typeof name === 'string' && /^[a-zA-Z0-9_.-]{1,63}$/u.test(name))
@@ -72,8 +75,14 @@ function supported(service: ExternalMemoryService) {
     && (service.ssl === true || service.ssl === false && service.host === '127.0.0.1')
 }
 
-function describe({ id, host, port, database, account, ssl, method, billing }: ExternalMemoryService) {
-  return { id, account, destination: host + ':' + port + '/' + database, ssl, method, billing }
+function describe(service: ExternalMemoryService) {
+  const { id, account, method, billing } = service
+  if (service.method === 'magpie-keyword') {
+    return { id, account, method, billing, destination: service.endpoint, ssl: service.endpoint.startsWith('https:'),
+      version: service.version, projectKey: service.projectKey,
+      limits: { records: 48, encodedCharacters: 1900, physicalDelete: false, semanticSearch: false } }
+  }
+  return { id, account, destination: service.host + ':' + service.port + '/' + service.database, ssl: service.ssl, method, billing }
 }
 
 function validate(value: unknown): Request {
@@ -125,7 +134,13 @@ const write = `INSERT INTO public.ds_keyword_memory AS existing (scope_key, sour
   WHERE existing.revision < excluded.revision OR (existing.revision = excluded.revision AND existing.content = excluded.content)
   RETURNING scope_key, source, revision, content`
 
-async function withAccount<T>(service: ExternalMemoryService, use: (client: Client, operations: Selection['operation'][], deletable: boolean) => Promise<T>) {
+async function withAccount<T>(service: ExternalMemoryService, storage: Storage, instanceId: string,
+  use: (run: (operation: KeywordOperation, args: (string | number)[]) => Promise<Row[]>, operations: Selection['operation'][], deletable: boolean) => Promise<T>) {
+  if (service.method === 'magpie-keyword') {
+    const adapter = new MagpieKeywordMemory(service, storage, instanceId)
+    await adapter.verify()
+    return use((operation, args) => adapter.run(operation, args), ['query', 'write'], false)
+  }
   const client = new Client({ host: service.host, port: service.port, user: service.account, database: service.database,
     ssl: service.ssl, password: service.password, connectionTimeoutMillis: 5000, statement_timeout: 5000, query_timeout: 6000,
     options: '-c search_path=pg_catalog' })
@@ -134,7 +149,12 @@ async function withAccount<T>(service: ExternalMemoryService, use: (client: Clie
     await client.connect()
     const identity = (await client.query(verify)).rows[0]
     if (identity?.account !== service.account || identity.database !== service.database || identity.readable !== true) throw denied()
-    return await use(client, identity.writable === true ? ['query', 'write'] : ['query'], identity.deletable === true)
+    const run = async (operation: KeywordOperation, args: (string | number)[]) => {
+      const statement = operation === 'query' ? args.length > 2 ? nextPage : lookup
+        : operation === 'write' ? write : operation === 'read' ? readReference : deleteReference
+      return (await client.query<Row>(statement, args)).rows
+    }
+    return await use(run, identity.writable === true ? ['query', 'write'] : ['query'], identity.deletable === true)
   } finally {
     await client.end().catch(() => {})
   }
@@ -155,7 +175,7 @@ export class ExternalMemory {
     if (endpoint === 'memory-external-verify') {
       const service = this.select(payload)
       try {
-        return await withAccount(service, async (_, operations, deletable) => ({ ...describe(service), verified: true, operations, deletable }))
+        return await withAccount(service, this.storage, this.instanceId, async (_, operations, deletable) => ({ ...describe(service), verified: true, operations, deletable }))
       } catch (error) {
         throw error instanceof CoreError ? error : unavailable()
       }
@@ -220,6 +240,10 @@ export class ExternalMemory {
         }
       }
       if (request.operation === 'write') {
+        if (service.method === 'magpie-keyword') {
+          const entry = await tx.get<{ scope: { kind: string } }>('product-memory', request.entryId)
+          if (entry?.scope.kind !== 'shared' || scope.workItemId !== undefined) throw denied()
+        }
         const content = await read(request.entryId, request.revision)
         if (!content || credentialLike(content) || Buffer.byteLength(content) > 32768) throw denied()
         args.push('local:' + request.entryId, request.revision, content)
@@ -286,10 +310,10 @@ export class ExternalMemory {
     if (request.operation === 'delete') {
       let remoteDeletion: TransferReceipt['remoteDeletion'] = 'unknown'
       try {
-        remoteDeletion = await withAccount(service, async (client, _, deletable) => {
+        remoteDeletion = await withAccount(service, this.storage, this.instanceId, async (run, _, deletable) => {
           if (!deletable) return 'unsupported' as const
           const args = await reserve()
-          const { rows } = await client.query<Row>(deleteReference, args)
+          const rows = await run('delete', args)
           const [row] = rows
           return rows.length === 1 && row && row.scope_key === args[0] && row.source === args[1] && row.revision === args[2]
             ? 'confirmed' as const : 'unknown' as const
@@ -305,14 +329,13 @@ export class ExternalMemory {
         return { ...describe(service), grantId: id, ...receipt }
       })
     }
-    const statement = request.operation === 'query' ? request.after ? nextPage : lookup : request.operation === 'write' ? write : readReference
     for (let attempts = 1; attempts <= request.maxAttempts; attempts++) {
       await this.storage.transaction(this.instanceId, tx => check(tx))
       try {
-        const { rows, operations, args } = await withAccount(service, async (client, operations) => {
+        const { rows, operations, args } = await withAccount(service, this.storage, this.instanceId, async (run, operations) => {
           if (request.operation === 'write' && !operations.includes('write')) throw denied()
           const args = await reserve()
-          const { rows } = await client.query<Row>(statement, args)
+          const rows = await run(request.operation, args)
           return { rows, operations, args }
         })
         return await this.storage.transaction(this.instanceId, async tx => {
@@ -340,7 +363,9 @@ export class ExternalMemory {
           for (const row of valid.values()) {
             const invalidated = await tx.get<{ revision: number }>(grantKind, invalidationKey(scopeKey, row.source))
             if (conflicts.has(row.source) || invalidated && invalidated.revision >= row.revision
-              || row.source.startsWith('local:') && await read(row.source.slice(6), row.revision) !== row.content) {
+              || row.source.startsWith('local:') && await read(row.source.slice(6), row.revision) !== row.content
+              || service.method === 'magpie-keyword' && (!row.source.startsWith('local:')
+                || (await tx.get<{ scope: { kind: string } }>('product-memory', row.source.slice(6)))?.scope.kind !== 'shared')) {
               partial = true
               continue
             }

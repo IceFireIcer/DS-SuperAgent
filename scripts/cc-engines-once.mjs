@@ -321,6 +321,15 @@ async function boundedDelegation(engine, action, mode = 'normal') {
     assert.equal(!!view.cleanupConfirmedAt, !unreconciled)
     const terminal = { normal: 'completed', cancel: 'cancelled', timeout: 'cancelled', 'lost-receipt': 'unknown' }
     assert.equal(view.state, terminal[mode] ?? 'failed')
+    if (engine === 'pi') {
+      assert.deepEqual(view.operations?.map(row => row.tool) ?? [], touched)
+      for (const operation of view.operations ?? []) {
+        assert.match(operation.id, /^[a-f0-9]{64}$/u)
+        assert.equal(operation.state, unreconciled ? 'pending' : mode === 'read-failure' ? 'failed' : 'completed')
+        assert.equal('parameterDigest' in operation || 'resultDigest' in operation, false)
+        assert.equal(!!operation.endedAt, !unreconciled)
+      }
+    }
     if (mode === 'timeout') assert.equal(view.cancelReason, 'deadline')
     assert.equal(callbackCount, expectedCallbacks)
     assert.ok([...charges.values()].every(value => value !== 'held'))
@@ -426,7 +435,7 @@ async function originalMain(engineId, write) {
     let work
     for (let k = 0; k < 450; k++) {
       work = (await engine.getMainConversation({ instanceId })).works[0]
-      if (work?.outcome) break
+      if (work?.outcome?.status === 'success' || work?.control?.assignment?.state === 'ended' && work?.outcome?.status === 'failed') break
       await delay(25)
     }
     const ticketId = work?.receipt?.ticketId

@@ -86,7 +86,7 @@ export async function runPresetPreview(current: RoleConfigView, draftInput: RunP
   const requested = { calls: draft.calls ?? limits.calls, concurrency: draft.concurrency ?? limits.concurrency }
   const upper = rules.filter(rule => rule.level === 'global' || rule.level === 'foreground'
     || rule.level === 'purpose' && rule.targetId === 'execution')
-  const restrictions = upper.map(({ id, revision, level, limits, remaining }) => ({ id, revision, level, limits, remaining }))
+  const restrictions = upper.map(({ id, revision, level, period, currency, limits, remaining }) => ({ id, revision, level, period, currency, limits, remaining }))
   const cap = (key: 'calls' | 'concurrency') => Math.min(requested[key], ...upper.map(rule => rule.limits[key] ?? Infinity))
   const effective = { calls: cap('calls'), concurrency: Math.min(slots, cap('concurrency')) }
   const targets = []

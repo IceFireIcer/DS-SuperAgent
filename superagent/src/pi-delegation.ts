@@ -9,6 +9,7 @@ import { sessionUsage, type SessionTokenUsage } from './native-sessions.js'
 import type { ProductUsageCall } from './product-usage.js'
 import type { SubagentRecord, SubagentScope } from './subagents.js'
 import type { UsageBudgets } from './usage-budgets.js'
+import { digest } from './operation-approval.js'
 
 // Only the public Agent and stream interfaces are required; the deployment supplies the optional SDK.
 interface PiStream {
@@ -30,6 +31,16 @@ export const piAgentPackage = '@mariozechner/pi-agent-core'
 export const piVersion = '0.73.1'
 export type PiAccess = 'read' | 'read-write'
 
+export interface PiOperation {
+  id: string
+  tool: 'read_file' | 'write_file'
+  parameterDigest: string
+  startedAt: number
+  state: 'pending' | 'completed' | 'failed'
+  endedAt?: number
+  resultDigest?: string
+}
+
 const failed = () => new CoreError('SUBAGENT_FAILED', 'Pi could not finish the delegated subtask.')
 const scopeChanged = () => new CoreError('STALE_ASSIGNMENT', 'The Worker no longer authorizes this Pi subtask.')
 
@@ -41,6 +52,7 @@ export class PiDelegation {
   private readonly seen = new Set<string>()
   private readonly calls: { type: 'assistant/message'; data: { usage?: TokenUsage } }[] = []
   readonly usageCalls: ProductUsageCall[] = []
+  readonly operations: PiOperation[] = []
   private readonly controller = new AbortController()
   private readonly running = new Set<Promise<void>>()
   private readonly system = 'Complete the delegated text task within the supplied file tools. Return evidence to the parent Worker.'
@@ -51,7 +63,8 @@ export class PiDelegation {
   private end = false
 
   constructor(private readonly context: Context, private readonly record: SubagentRecord & { messageId: string; deadlineAt: number },
-    private readonly scope: SubagentScope, private readonly guard: () => Promise<void>, private readonly budgets?: UsageBudgets) {
+    private readonly scope: SubagentScope, private readonly guard: () => Promise<void>, private readonly budgets: UsageBudgets | undefined,
+    private readonly persist: (usageCalls: ProductUsageCall[], operations: PiOperation[], usage: SessionTokenUsage) => Promise<void>) {
     this.messages = [{ id: MessageId(record.messageId), role: 'user', source: { kind: 'user' },
       content: [{ type: 'text', text: record.task }] }]
     this.tools = scope.tools.map(tool => ({ name: tool.name, description: tool.description,
@@ -67,16 +80,24 @@ export class PiDelegation {
 
   private async invoke(name: string, id: string, args: Record<string, unknown>) {
     const selected = this.scope.tools.find(tool => tool.name === name)
-    if (this.unsettled || this.incomplete || !selected || !this.pending.delete(id) || typeof args.path !== 'string'
+    if (this.unsettled || this.incomplete || name !== 'read_file' && name !== 'write_file'
+      || !selected || !this.pending.delete(id) || typeof args.path !== 'string'
       || name === 'write_file' && typeof args.text !== 'string' || Object.keys(args).some(key => key !== 'path' && !(key === 'text' && name === 'write_file'))) {
       this.incomplete = true
       throw failed()
     }
+    await this.check()
+    const operation: PiOperation = { id: digest([this.record.sessionId, id]), tool: name,
+      parameterDigest: digest(args), startedAt: Date.now(), state: 'pending' }
+    this.operations.push(operation)
+    await this.persist(this.usageCalls, this.operations, this.usage)
     try {
       await this.check()
       // A failed write may have reached the workspace before the tool lost its acknowledgement.
       this.unsettled = name === 'write_file'
       const output = await selected.execute(args, this.controller.signal)
+      Object.assign(operation, { state: 'completed', endedAt: Date.now(), resultDigest: digest(output) })
+      await this.persist(this.usageCalls, this.operations, this.usage)
       this.unsettled = false
       await this.check()
       const content = [{ type: 'text' as const, text: output }]
@@ -84,6 +105,10 @@ export class PiDelegation {
       return { content, details: {} }
     } catch (error) {
       this.incomplete = true
+      if (!this.unsettled && operation.state === 'pending') {
+        Object.assign(operation, { state: 'failed', endedAt: Date.now() })
+        await this.persist(this.usageCalls, this.operations, this.usage)
+      }
       throw error
     }
   }
@@ -98,7 +123,7 @@ export class PiDelegation {
     if (prepared.config.provider !== provider || prepared.config.model !== model
       || prepared.inputModalities && !prepared.inputModalities.includes('text')) throw scopeChanged()
     const requestId = randomUUID()
-    const reservation = await this.budgets?.reserve({ requestId, ticketId, messageId, sessionId,
+    const reservation = await this.budgets?.reserve({ requestId, ticketId, messageId, sessionId, piChildId: this.record.id,
       role: 'subagent', purpose: 'delegation', lane: 'foreground', provider, model,
       inputTokens: estimateContextTokens(JSON.stringify([this.system, this.messages, this.tools])),
       outputTokens: prepared.config.maxTokens ?? 4096, durationMs: Math.max(1, deadlineAt - Date.now()) })
@@ -118,8 +143,9 @@ export class PiDelegation {
       this.calls.push(entry)
       const usage = sessionUsage([entry])
       const elapsedMs = Math.max(0, Date.now() - started)
-      this.usageCalls.push({ seq: this.calls.length, at: started, elapsedMs, callId: requestId, provider, model, usage })
+      this.usageCalls.push({ seq: this.calls.length, at: started, elapsedMs, callId: requestId, messageId, provider, model, usage })
       this.unsettled = true
+      await this.persist(this.usageCalls, this.operations, this.usage)
       await this.budgets?.settle(reservation, call.usage ? usage : undefined, elapsedMs)
       this.unsettled = false
     }

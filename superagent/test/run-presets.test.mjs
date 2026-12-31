@@ -21,7 +21,7 @@ async function fixture(t) {
   const observed = []
   const native = await nativeContext(undefined, function* (options) {
     observed.push({ provider: options.provider, model: options.model })
-    yield* textResponse('Checked.')
+    yield* textResponse('Checked.', { inputTokens: 3, outputTokens: 2, totalTokens: 5 })
   }, { persistence: ctx => mountSessionPersistence(ctx, memoryStorage(), 'preset-sessions') })
   native.llm.listProviders = () => [{ id: 'mock' }]
   native.llm.listConfigurableProviders = () => []
@@ -36,7 +36,7 @@ async function fixture(t) {
   await budgets.dispatch('usage-budget-save', { instanceId, commandId: 'review', expectedRevision: 0, id: 'review',
     level: 'project', targetId: 'project-a', period: 'day', limits: { calls: 30, concurrency: 4 } })
   t.after(async () => { await engine.shutdown(); await sessions.close(); await native.fiber.dispose(); await storage.close() })
-  return { budgets, engine, observed, apply: (input, verify) => engine.applyRunPreset(instanceId, input, { verify }),
+  return { budgets, engine, observed, sessions, apply: (input, verify) => engine.applyRunPreset(instanceId, input, { verify }),
     preview: draft => engine.previewRunPreset(instanceId, draft) }
 }
 
@@ -103,4 +103,64 @@ test('obsolete run preset fields use the current role sources and authorization 
   assert.deepEqual(migrated.budget.effective, { calls: 6, concurrency: 2 })
   assert.deepEqual((await engine.getRoleConfig()).roles, base)
   await assert.rejects(preview({ mode: 'autonomous', automation: true }), { code: 'INVALID_PRESET' })
+})
+
+test('the next Main, following Router and independent Worker use the saved routes and execution allowance', async t => {
+  const { apply, engine, observed, sessions, budgets, preview } = await fixture(t)
+  const draft = { mode: 'low-cost', calls: 2, concurrency: 1, targets: { main: { provider: 'mock', model: 'router' } } }
+  const prepared = await preview(draft)
+  assert.deepEqual(prepared.targets.map(row => [row.role, row.model, row.source]), [
+    ['main', 'router', 'custom'], ['router', 'router', 'main'], ['worker', 'worker', 'custom'],
+  ])
+  const saved = await apply({ commandId: 'route-next', draft, expectedRevision: prepared.revision,
+    expectedBudgetRevision: prepared.budget.expectedRevision })
+  await engine.sendMainMessage({ instanceId, commandId: 'next-main', text: 'Check the saved model.' })
+  await sessions.run({ role: 'router', sessionId: 'preset-router', text: 'Route the next accepted request.', tools: [] })
+  const worker = sequence => sessions.run({ role: 'worker', sessionId: 'preset-worker-' + sequence, text: 'Check the file.', tools: [] })
+  await worker(1)
+  await worker(2)
+  await assert.rejects(worker(3), { code: 'USAGE_BUDGET_EXCEEDED' })
+  assert.deepEqual(observed.map(row => row.model), ['router', 'router', 'worker', 'worker'])
+  const rule = (await budgets.list()).budgets.find(row => row.id === saved.budget.id)
+  assert.deepEqual(rule.limits, { calls: 2, concurrency: 1 })
+  assert.equal(rule.used.calls, 2)
+  assert.equal(rule.reserved.concurrency, 0)
+  assert.equal(rule.remaining.calls, 0)
+})
+
+test('two edited preset drafts commit one configuration and keep the rejected draft available for preview', async t => {
+  const { apply, preview, engine, budgets } = await fixture(t)
+  const drafts = [
+    { mode: 'low-cost', calls: 3, concurrency: 1, targets: { main: { provider: 'mock', model: 'router' } } },
+    { mode: 'autonomous', calls: 4, concurrency: 2, targets: { main: { provider: 'mock', model: 'worker' } } },
+  ]
+  const original = structuredClone(drafts)
+  const results = await Promise.allSettled(drafts.map((draft, index) => apply({ draft, commandId: 'race-' + index,
+    expectedRevision: 1, expectedBudgetRevision: 0 })))
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
+  assert.equal(results.filter(result => result.status === 'rejected' && result.reason.code === 'CONFIG_REVISION_CONFLICT').length, 1)
+  assert.deepEqual(drafts, original)
+  const chosen = results.findIndex(result => result.status === 'fulfilled')
+  const config = await engine.getRoleConfig()
+  assert.equal(config.revision, 2)
+  assert.equal(config.roles.main.model.model, drafts[chosen].targets.main.model)
+  assert.equal((await budgets.list()).budgets.filter(row => row.targetId === 'execution').length, 1)
+  const reconsidered = await preview(drafts[1 - chosen])
+  assert.equal(reconsidered.revision, 2)
+  assert.deepEqual(reconsidered.draft, original[1 - chosen])
+  assert.equal(reconsidered.budget.expectedRevision, 1)
+})
+
+test('a cancelled preview preserves current configuration while missing prices and targets stay visible', async t => {
+  const { preview, engine, budgets, observed } = await fixture(t)
+  const before = await budgets.list()
+  const draft = { mode: 'autonomous', targets: { main: { provider: 'mock', model: 'unpriced' },
+    worker: { provider: 'mock', model: 'unavailable' } } }
+  const result = await preview(draft)
+  assert.equal(result.targets.find(row => row.role === 'main').missingPrice, true)
+  assert.equal(result.targets.find(row => row.role === 'main').available, true)
+  assert.equal(result.targets.find(row => row.role === 'worker').available, false)
+  assert.deepEqual((await engine.getRoleConfig()).roles, base)
+  assert.deepEqual((await budgets.list()).budgets, before.budgets)
+  assert.deepEqual(observed, [])
 })

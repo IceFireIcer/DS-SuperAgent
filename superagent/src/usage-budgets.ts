@@ -7,6 +7,8 @@ import { priceCall, productUsagePurposes, productUsageRate, type ProductAuxiliar
   type ProductUsageLane, type ProductUsagePrice, type ProductUsagePurpose, type ProductUsageRole } from './product-usage.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { MainWorkBrief, MainWorkItem } from './work-delegation.js'
+import type { Assignment } from './execution.js'
+import type { SubagentRecord } from './subagents.js'
 
 export const usageBudgetFields = {
   'usage-budget-list': ['instanceId'],
@@ -40,6 +42,8 @@ export interface UsageBudgetScope {
 
 export interface UsageBudgetRequest extends UsageBudgetScope {
   requestId: string
+  /** The original limited Pi child owns this request and its durable per-call receipt. */
+  piChildId?: string
   provider: string
   model: string
   /** Last Session event before this attempt, for adapters that do not persist the local request ID. */
@@ -155,6 +159,12 @@ async function records<T>(tx: AsyncTx, prefix: string) {
 
 function validateRequest(request: UsageBudgetRequest) {
   for (const key of ['requestId', 'provider', 'model'] as const) identifier(request[key], key)
+  if (request.piChildId !== undefined) {
+    identifier(request.piChildId, 'Pi child')
+    if (request.role !== 'subagent' || request.purpose !== 'delegation' || !request.sessionId || !request.ticketId || !request.messageId) {
+      throw invalid('A Pi budget attempt must name its original delegated work.')
+    }
+  }
   for (const key of ['workspaceId', 'projectId', 'workBriefId', 'workItemId', 'ticketId', 'goalId', 'sessionId', 'messageId'] as const) {
     if (request[key] !== undefined) identifier(request[key], key)
   }
@@ -400,6 +410,7 @@ function requestOf(input: UsageBudgetRequest): UsageBudgetRequest {
   const { requestId, provider, model, inputTokens, outputTokens, durationMs, lane, purpose } = input
   const request: UsageBudgetRequest = { requestId, provider, model, inputTokens, outputTokens, durationMs, lane, purpose }
   if (input.role !== undefined) request.role = input.role
+  if (input.piChildId !== undefined) request.piChildId = input.piChildId
   if (input.afterSeq !== undefined) request.afterSeq = input.afterSeq
   for (const key of ['workspaceId', 'projectId', 'workBriefId', 'workItemId', 'ticketId', 'goalId', 'sessionId', 'messageId'] as const) {
     const value = input[key]
@@ -425,6 +436,25 @@ function sessionReceipt(entry: Reservation, calls: ProductUsageCall[], pending: 
   // Never use a response that could belong to a second outstanding attempt on the same input.
   if (pending.some(other => other !== entry && other.request.sessionId === sessionId && (other.request.requestId === call.callId
     || other.request.messageId === messageId && (other.request.afterSeq ?? -1) < call.seq))) return
+  return call
+}
+
+async function piReceipt(tx: AsyncTx, entry: Reservation) {
+  const { requestId, piChildId, ticketId, sessionId, messageId, provider, model } = entry.request
+  if (!piChildId || !ticketId || !sessionId || !messageId) return
+  const child = await tx.get<SubagentRecord>('subagent', JSON.stringify(['subagent', ticketId]) + ':' + piChildId)
+  if (child?.engine !== 'pi' || child.id !== piChildId || child.sessionId !== sessionId || child.ticketId !== ticketId
+    || child.messageId !== messageId || child.provider !== provider || child.model !== model || !child.parentSessionId
+    || !child.usageCalls || child.usageCalls.length > 24) return
+  let parent = await tx.get<Assignment>('assignment', ticketId)
+  if (parent?.id !== child.assignmentId) parent = await tx.get<Assignment>('assignment-history',
+    JSON.stringify(['assignment-history', ticketId]) + ':' + child.assignmentId)
+  if (parent?.id !== child.assignmentId || parent.generation !== child.generation || parent.sessionId !== child.parentSessionId) return
+  const matches = child.usageCalls.filter(call => call.callId === requestId)
+  const call = matches[0]
+  if (matches.length !== 1 || !call || !natural(call.seq) || call.seq < 1 || call.messageId !== messageId
+    || call.provider !== provider || call.model !== model || call.at === undefined || call.at < entry.at
+    || call.at > entry.at + entry.request.durationMs || !natural(call.elapsedMs ?? -1)) return
   return call
 }
 
@@ -626,7 +656,9 @@ export class UsageBudgets {
     for (const entry of pending) {
       const { requestId, sessionId, provider, model } = entry.request
       let call: ProductUsageCall | undefined
-      if (sessionId && sessions) {
+      if (entry.request.piChildId) {
+        call = await this.storage.transaction(this.instanceId, tx => piReceipt(tx, entry))
+      } else if (sessionId && sessions) {
         if (!snapshots.has(sessionId)) {
           const snapshot = await sessions.readUsageSnapshot(sessionId, { calls: true }).catch(() => undefined)
           snapshots.set(sessionId, snapshot?.status === 'available' ? snapshot.calls ?? [] : [])

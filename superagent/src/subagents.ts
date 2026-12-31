@@ -10,12 +10,13 @@ import type { AsyncTx, Storage } from './storage.js'
 import { sessionUsage, type NativeTool, type SessionTokenUsage } from './native-sessions.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import type { ProductUsageCall } from './product-usage.js'
+import { commandTransaction } from './commands.js'
 import { estimateContextTokens } from './context-window.js'
 import { BackgroundWork } from './background.js'
 import type { RoleModel } from './config.js'
 import { installAgentTools } from './native-tool-registry.js'
 import { piSupported, requireNativeDelegation } from './external-delegation.js'
-import { PiDelegation, piVersion, type PiAccess } from './pi-delegation.js'
+import { PiDelegation, piVersion, type PiAccess, type PiOperation } from './pi-delegation.js'
 
 export type SubagentState = 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 export type SubagentPhase = 'registered' | 'starting' | 'running' | 'cleanup' | 'settled'
@@ -40,6 +41,7 @@ interface SubagentEvidence {
   cwd?: string
   tools?: string[]
   usage?: SessionTokenUsage
+  operations?: Omit<PiOperation, 'parameterDigest' | 'resultDigest'>[]
   deadlineAt?: number
   cleanupConfirmedAt?: number
   provider?: string
@@ -51,6 +53,7 @@ interface SubagentEvidence {
 /** One delegated subtask: a child Agent owned by the parent Worker's Assignment generation. */
 export interface SubagentRecord extends SubagentEvidence {
   usageCalls?: ProductUsageCall[]
+  operations?: PiOperation[]
   id: string
   ticketId: string
   assignmentId: string
@@ -506,7 +509,18 @@ export class Subagents {
     try {
       if (!await this.advance(entry, scope, 'starting') || entry.stopping) return
       if (record.engine === 'pi') {
-        entry.pi = new PiDelegation(this.context, record, scope, guard, this.budgets)
+        entry.pi = new PiDelegation(this.context, record, scope, guard, this.budgets, async (usageCalls, operations, usage) => {
+          await commandTransaction(this.storage, this.instanceId, async tx => {
+            const current = await tx.get<SubagentRecord>('subagent', key(ticketId, id))
+            if (!current || !isActive(current.state) || current.engine !== 'pi' || current.sessionId !== sessionId
+              || current.runtimeToken !== record.runtimeToken || current.assignmentId !== record.assignmentId
+              || current.generation !== record.generation || current.parentSessionId !== record.parentSessionId) {
+              throw new CoreError('STALE_ASSIGNMENT', 'The original Pi run cannot record this result.')
+            }
+            await tx.replace('subagent', key(ticketId, id), { ...current,
+              usageCalls: structuredClone(usageCalls), operations: structuredClone(operations), usage })
+          })
+        })
         await guard()
         await scope.recordUse(sessionId)
         if (!await this.advance(entry, scope, 'running') || entry.stopping) return
@@ -827,6 +841,7 @@ export class Subagents {
       ...(record.cwd ? { cwd: record.cwd } : {}), ...(record.tools ? { tools: record.tools } : {}),
       ...(record.parentSessionId ? { parentSessionId: record.parentSessionId } : {}),
       ...(usage ? { usage } : {}), ...(record.outcome ? { outcome: record.outcome } : {}),
+      ...(record.operations ? { operations: record.operations.map(({ parameterDigest: _parameters, resultDigest: _result, ...operation }) => operation) } : {}),
       ...(record.deadlineAt === undefined ? {} : { deadlineAt: record.deadlineAt }),
       ...(record.cleanupConfirmedAt === undefined ? {} : { cleanupConfirmedAt: record.cleanupConfirmedAt }),
       task: record.task, state: record.state,
