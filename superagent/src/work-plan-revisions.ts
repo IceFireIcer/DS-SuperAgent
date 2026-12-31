@@ -9,8 +9,8 @@ import { digest } from './operation-approval.js'
 import { assertUnoccupiedIn } from './resource-coordination.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { MainWorkBrief, MainWorkNotification, MainWorkReceipt, MainWorkSplit } from './work-delegation.js'
-import { affectedItemsIn, currentRouterIn, dependencyState, linkedItemIn, recheckIn, revisePlan,
-  subscriptionState, subscriptionVersion, verifyDependencyFiles, type AttachRevision, type PlanRevision,
+import { affectedItemsIn, currentRouterIn, dependencyState, linkedItemIn, normalizeRevision, recheckIn, revisePlan,
+  subscriptionState, subscriptionVersion, validateRevisionIn, verifyDependencyFiles, type AttachRevision, type PlanRevision,
   type PlanRevisionRequest, type Subscription } from './work-dependencies.js'
 import { safeRelative } from './worktree-files.js'
 
@@ -222,13 +222,18 @@ async function decide(tx: AsyncTx, access: Access, brief: MainWorkBrief, input: 
 async function propose(access: Access, input: Record<string, unknown>) {
   const { sessions, roles } = access
   if (!sessions || !roles) throw new CoreError('DELEGATION_UNAVAILABLE', 'The original Router is unavailable.')
+  const normalized = normalizeRevision(input as unknown as PlanRevisionRequest)
   const { brief, router, prior } = await access.storage.transaction(access.instanceId, async tx => {
-    const { brief, revision } = await ownerIn(tx, access, input)
+    const { brief, split, revision } = await ownerIn(tx, access, input)
     const prior = await tx.get<{ fingerprint: string; value: PlanRevision }>('work-plan-command', digest([brief.authorization, input.commandId]))
-    if (!prior && revision !== input.expectedRevision) throw stale()
+    if (!prior) {
+      if (revision !== normalized.expectedRevision) throw stale()
+      if (await isExecutionPaused(tx, { workBriefId: brief.id })) throw new CoreError('EXECUTION_PAUSED', 'Resume work to change its plan.')
+      await validateRevisionIn(tx, split.itemIds, brief.authorization, normalized)
+    }
     return { brief, router: prior?.value.router ?? await currentRouterIn(tx, brief), prior }
   })
-  const request = { ...input, router } as unknown as PlanRevisionRequest
+  const request = { ...normalized, router }
   const publish = () => revisePlan(access.storage, request, brief.authorization, async tx => {
     await ownerIn(tx, access, input)
   }, access.attach)

@@ -248,6 +248,12 @@ test('Router proposes one revision over a whole dependent chain and preserves un
   environment.config.permissions = ['read', 'write']
   const request = { ...origin, commandId: 'restore-id', expectedRevision: 1, reason: 'Restore the id field.',
     items: [{ workItemId: producer.id, dependencies: [], recheck: true }] }
+  for (const [id, code] of [[producer.id, 'DEPENDENCY_CYCLE'], [find('test').id, 'DEPENDENCY_CYCLE'], ['unavailable', 'SOURCE_NOT_AUTHORIZED']]) {
+    await assert.rejects(engine.planAction('work-plan-propose', { ...request, commandId: 'blocked-' + id,
+      items: [{ workItemId: producer.id, dependencies: [{ workItemId: id, artifact, condition: 'available' }] }] }), { code })
+  }
+  assert.equal(proposals.length, 0)
+  assert.equal((await engine.planAction('work-plan-status', origin)).revision, 1)
   await assert.rejects(engine.reviseMainWorkPlan({ ...request, commandId: 'expired-router',
     router: { ...versions.router, generation: versions.router.generation + 1 } }), { code: 'STALE_ROUTER' })
   const result = await engine.planAction('work-plan-propose', request)

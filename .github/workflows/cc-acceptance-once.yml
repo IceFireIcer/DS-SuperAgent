@@ -8,6 +8,24 @@ on:
 permissions:
   contents: read
 jobs:
+  engines:
+    name: Public SDK and native engine controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: superagent/package-lock.json
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: superagent
+      - working-directory: superagent
+        run: node ../scripts/cc-engines-once.mjs
   product:
     name: ${{ matrix.group }}
     runs-on: ubuntu-24.04
@@ -25,7 +43,7 @@ jobs:
           - group: Paired Linux Worker runtimes
             tests: worker-node-runtime worker-nodes worker-node-device
           - group: Remote device ranges, stop and recovery
-            tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers product-execution
+            tests: remote-device-process remote-recovery remote-stop remote-execution remote-command runtime-health runtime-health-evidence work-blockers product-execution supervision-diagnostics
           - group: Original Main, direction and Job receipts
             tests: same-turn-inputs jobs main-controls main-async-input main-followup input-recovery work-path-grants main-continuity main-session-reader
           - group: Dependencies, Worker messages and independent delivery

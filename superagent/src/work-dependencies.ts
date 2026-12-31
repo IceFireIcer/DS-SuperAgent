@@ -161,6 +161,7 @@ interface ArtifactCheck {
 interface DependencyState {
   blocked?: string
   checks: ArtifactCheck[]
+  final?: boolean
 }
 
 export interface Subscription {
@@ -339,15 +340,24 @@ async function evaluateRequirement(tx: AsyncTx, consumerId: string, row: WorkDep
 }
 
 // Traverse persisted item links, including predecessors outside the selected board page.
-export async function dependencyState(tx: AsyncTx, ticketId: string): Promise<DependencyState> {
+export async function dependencyState(tx: AsyncTx, ticketId: string, final = false): Promise<DependencyState> {
   const checks: ArtifactCheck[] = []
   const link = await tx.get<{ workItemId?: string; workBriefId: string }>('work-ticket', ticketId)
   if (!link?.workItemId) return { checks }
   const item = await tx.get<MainWorkItem>('work-item', link.workItemId)
-  if (!item) return { blocked: 'dependency-unavailable', checks }
   if (await tx.get('work-plan-revision', 'hold:' + ticketId)) return { blocked: 'plan-decision-pending', checks }
+  if (!item) {
+    // Early single-Ticket delegations have a receipt and a link but no split or item record.
+    if (await tx.get('work-split', link.workBriefId) || await tx.get('work-dependency-release', ticketId)
+      || await tx.get('work-plan-revision', 'subscriptions:' + ticketId)) return { blocked: 'dependency-unavailable', checks }
+    return { checks }
+  }
   const subscriptions = await subscriptionState(tx, ticketId)
   if (subscriptions.denied) return { blocked: 'subscription-revoked', checks }
+  if (subscriptions.pending.some(row => row.mode === 'interface')
+    && (final || (await tx.get<Assignment>('assignment', ticketId))?.state === 'ended')) {
+    return { blocked: 'interface-changed', checks }
+  }
   if (!item.dependencies?.length) return { checks }
   const owner = (await tx.get<MainWorkBrief>('work-brief', link.workBriefId))?.authorization
   if (!owner) return { blocked: 'dependency-unavailable', checks }
@@ -358,8 +368,11 @@ export async function dependencyState(tx: AsyncTx, ticketId: string): Promise<De
     if (active.has(id)) return 'dependency-cycle'
     if (visited.has(id)) return
     if (!await authorizedItem(tx, basis, authority)) return 'dependency-unavailable'
-    if (id !== ticketId && (await tx.get('work-plan-revision', 'hold:' + id)
-      || (await subscriptionState(tx, id)).denied)) return 'dependency-unavailable'
+    if (id !== ticketId) {
+      const upstream = await subscriptionState(tx, id)
+      if (await tx.get('work-plan-revision', 'hold:' + id) || upstream.denied
+        || upstream.pending.some(row => row.mode === 'interface')) return 'dependency-unavailable'
+    }
     active.add(id)
     const direct: DependencyProof[] = []
     const pinned = await tx.get<DependencyProof[]>('work-dependency-release', id)
@@ -415,15 +428,15 @@ export async function verifyDependencyFiles(state: DependencyState, environments
 }
 
 export async function measureDependencies(storage: Storage, instanceId: string, environments: readonly ExecutionEnvironment[], ticketId: string) {
-  const observed = await storage.transaction(instanceId, tx => dependencyState(tx, ticketId))
+  const observed = await storage.transaction(instanceId, tx => dependencyState(tx, ticketId, true))
   if (!await verifyDependencyFiles(observed, environments, instanceId)) {
     throw new CoreError('EXECUTION_PAUSED', 'Waiting for upstream evidence. ' + (observed.blocked ?? 'artifact-unavailable'))
   }
-  return observed
+  return { ...observed, final: true }
 }
 
 export async function assertDependencies(tx: AsyncTx, ticketId: string, observed?: DependencyState) {
-  const current = await dependencyState(tx, ticketId)
+  const current = await dependencyState(tx, ticketId, observed?.final)
   if (current.blocked || observed && canonicalJson(current.checks) !== canonicalJson(observed.checks)) {
     throw new CoreError('EXECUTION_PAUSED', 'Recheck the required upstream artifact. ' + (current.blocked ?? 'dependency-changed'))
   }
@@ -437,7 +450,7 @@ export async function pinDependencies(tx: AsyncTx, ticketId: string, observed: D
   return [...new Set(direct.map(row => row.ticketId))]
 }
 
-function normalizeRevision(request: PlanRevisionRequest) {
+export function normalizeRevision(request: PlanRevisionRequest) {
   if (!request || Object.keys(request).some(key => !['instanceId', 'conversationId', 'mainId', 'commandId', 'workBriefId',
     'expectedRevision', 'reason', 'items', 'router'].includes(key))) invalid('Unknown plan revision fields.')
   for (const name of ['mainId', 'commandId', 'workBriefId'] as const) identifier(request[name], name)
@@ -536,6 +549,24 @@ export async function currentRouterIn(tx: AsyncTx, brief: MainWorkBrief, expecte
   return { sessionId: state.sessionId, generation: state.generation }
 }
 
+export async function validateRevisionIn(tx: AsyncTx, itemIds: string[], authority: MainWorkBrief['authorization'], request: PlanRevisionRequest) {
+  const edits = new Map(request.items.map(row => [row.workItemId, row.dependencies]))
+  if (request.items.some(row => !itemIds.includes(row.workItemId))) invalid('The revised item is outside this plan.')
+  const visiting = new Set<string>()
+  const checked = new Set<string>()
+  async function check(itemId: string) {
+    if (visiting.has(itemId)) throw new CoreError('DEPENDENCY_CYCLE', 'These dependencies would create a cycle.')
+    if (checked.has(itemId)) return
+    if (checked.size + visiting.size >= 10_000) throw new CoreError('PLAN_BUDGET', 'The dependency graph exceeds its validation budget.')
+    const { item } = await linkedItemIn(tx, itemId, authority)
+    visiting.add(itemId)
+    for (const row of edits.get(itemId) ?? item.dependencies ?? []) await check(row.workItemId)
+    visiting.delete(itemId)
+    checked.add(itemId)
+  }
+  for (const id of itemIds) await check(id)
+}
+
 export async function revisePlan(storage: Storage, input: PlanRevisionRequest, authority: MainWorkBrief['authorization'],
   authorize: (tx: AsyncTx, request: PlanRevisionRequest) => Promise<void>, attach?: AttachRevision) {
   const request = normalizeRevision(input)
@@ -555,21 +586,7 @@ export async function revisePlan(storage: Storage, input: PlanRevisionRequest, a
     if (!split || split.workBriefId !== brief.id) throw new CoreError('WORK_PLAN_PENDING', 'The plan is still being established.')
     if ((split.revision ?? 1) !== request.expectedRevision) throw new CoreError('PLAN_REVISION_CONFLICT', 'The plan changed. Read the current revision first.')
     const router = await currentRouterIn(tx, brief, request.router)
-    const edits = new Map(request.items.map(row => [row.workItemId, row.dependencies]))
-    if (request.items.some(row => !split.itemIds.includes(row.workItemId))) invalid('The revised item is outside this plan.')
-    const visiting = new Set<string>()
-    const checked = new Set<string>()
-    async function check(itemId: string) {
-      if (visiting.has(itemId)) throw new CoreError('DEPENDENCY_CYCLE', 'These dependencies would create a cycle.')
-      if (checked.has(itemId)) return
-      if (checked.size + visiting.size >= 10_000) throw new CoreError('PLAN_BUDGET', 'The dependency graph exceeds its validation budget.')
-      const { item } = await linkedItemIn(tx, itemId, authority)
-      visiting.add(itemId)
-      for (const row of edits.get(itemId) ?? item.dependencies ?? []) await check(row.workItemId)
-      visiting.delete(itemId)
-      checked.add(itemId)
-    }
-    for (const id of split.itemIds) await check(id)
+    await validateRevisionIn(tx, split.itemIds, authority, request)
     const revision = (split.revision ?? 1) + 1
     const decision: PlanRevision = { id: randomUUID(), mainId: brief.mainId, workBriefId: brief.id, router,
       revision, previousRevision: revision - 1, reason: request.reason, items: request.items, impact: [], createdAt: Date.now() }
