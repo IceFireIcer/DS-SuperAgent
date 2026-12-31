@@ -18,6 +18,7 @@ export interface WorkBoardRequest {
   scope: 'conversation' | 'project' | 'all'
   query?: string
   sort?: 'recent' | 'oldest'
+  workspaceId?: string
   projectId?: string
   originConversationId?: string
   status?: string
@@ -51,7 +52,7 @@ function validate(request: WorkBoardRequest) {
     || request.query !== undefined && (typeof request.query !== 'string' || request.query.length > 256)
     || request.status !== undefined && !states.has(request.status)
     || request.after !== undefined && (typeof request.after !== 'string' || request.after.length > 4096 || request.focusItem !== undefined)) throw invalid()
-  for (const field of ['instanceId', 'conversationId', 'projectId', 'originConversationId', 'source', 'deviceId', 'focusItem'] as const) {
+  for (const field of ['instanceId', 'conversationId', 'workspaceId', 'projectId', 'originConversationId', 'source', 'deviceId', 'focusItem'] as const) {
     if (request[field] !== undefined) identifier(request[field], field)
   }
 }
@@ -97,6 +98,7 @@ async function collect(tx: AsyncTx, request: WorkBoardRequest, options: BoardOpt
   { byMain, current }: Awaited<ReturnType<typeof origins>>) {
   const rows = []
   const seen = new Set<string>()
+  const workspaceNames = new Map<string, string>()
   let after: string | undefined
   do {
     const page = await tx.scan<MainWorkBrief>('work-brief', { limit: 100, ...(after ? { after } : {}) })
@@ -117,11 +119,18 @@ async function collect(tx: AsyncTx, request: WorkBoardRequest, options: BoardOpt
         const project = brief.workspace ?? work.trigger?.workspace
         if (project && project.instanceId !== tx.instanceId || request.scope === 'project'
           && (!current?.projectId || project?.projectId !== current.projectId)) continue
+        const workspaceId = project?.workspaceId
+        if (workspaceId && !workspaceNames.has(workspaceId)) {
+          const current = await tx.get<{ id: string; name: string; projectIds: string[] }>('workspace-registry', workspaceId)
+          const name = current?.id === workspaceId && current.projectIds?.includes(project.projectId) ? current.name : undefined
+          workspaceNames.set(workspaceId, name || project.workspaceName || workspaceId)
+        }
         seen.add(itemId)
         rows.push({ ...await boardFacts(tx, brief, itemId, work, access), workBriefId: id,
           conversationId: origin.conversationId, mainId: origin.mainId, conversationTitle: origin.title,
           goal: redactObservationText(item?.goal ?? brief.goal), createdAt: brief.createdAt ?? item?.createdAt ?? 0,
-          source, projectId: project?.projectId, projectName: project?.projectName, workspaceName: project?.workspaceName })
+          source, projectId: project?.projectId, projectName: project?.projectName, workspaceId,
+          workspaceName: workspaceId ? workspaceNames.get(workspaceId) : project?.workspaceName })
       }
     }
     after = page.cursor
@@ -143,26 +152,28 @@ function readCursor(encoded: string, scope: string) {
 }
 
 function filters(rows: Row[]) {
+  const workspaces = new Map<string, string>()
   const projects = new Map<string, string>()
   const conversations = new Map<string, string>()
   const sources = new Set<string>()
   const devices = new Map<string, string | undefined>()
   for (const row of rows) {
+    if (row.workspaceId) workspaces.set(row.workspaceId, row.workspaceName || row.workspaceId)
     if (row.projectId) projects.set(row.projectId, row.projectName || row.projectId)
     conversations.set(row.conversationId, row.conversationTitle)
     sources.add(row.source)
     if (row.deviceId) devices.set(row.deviceId, row.deviceKind)
   }
-  return { projects: [...projects], conversations: [...conversations], sources: [...sources], devices: [...devices] }
+  return { workspaces: [...workspaces], projects: [...projects], conversations: [...conversations], sources: [...sources], devices: [...devices] }
 }
 
 function pageOf(rows: Row[], request: WorkBoardRequest, identity: string) {
-  const { sort = 'recent', limit = 25, projectId, originConversationId, status, source, deviceId } = request
+  const { sort = 'recent', limit = 25, workspaceId, projectId, originConversationId, status, source, deviceId } = request
   const query = request.query?.trim().toLowerCase() ?? ''
   const scope = createHash('sha256').update(JSON.stringify([identity, request.scope, sort, query, projectId, originConversationId,
-    status, source, deviceId])).digest('hex')
+    status, source, deviceId, ...(workspaceId ? [workspaceId] : [])])).digest('hex')
   const cursor = request.after === undefined ? undefined : readCursor(request.after, scope)
-  const matching = rows.filter(row => (!projectId || row.projectId === projectId)
+  const matching = rows.filter(row => (!workspaceId || row.workspaceId === workspaceId) && (!projectId || row.projectId === projectId)
     && (!originConversationId || row.conversationId === originConversationId) && (!status || row.state === status || row.status === status)
     && (!source || row.source === source) && (!deviceId || row.deviceId === deviceId)
     && (!query || [row.goal, row.evidence, row.projectName, row.workspaceName, row.conversationTitle, row.question?.attention.question,

@@ -9,7 +9,7 @@ import type { Assignment } from './execution.js'
 import type { Jobs } from './jobs.js'
 import { CoreError, type Work } from './model.js'
 import type { AsyncTx, Storage } from './storage.js'
-import type { Subagents } from './subagents.js'
+import type { SubagentRecord, Subagents } from './subagents.js'
 
 export interface WriteIntent { operation: 'write' | 'command'; path: string }
 
@@ -43,6 +43,8 @@ interface Claim extends Target {
   runtimeToken: string
   turnId: string
   subagentId?: string
+  subagentSessionId?: string
+  subagentEnvironmentId?: string
   jobId?: string
   state: 'waiting' | 'writing' | 'held' | 'unknown'
   since: number
@@ -252,11 +254,17 @@ export class WriteResources {
           continue
         }
       } else if (claim.subagentId && claim.state === 'held') {
-        // Only the owning source may reconcile a child against its live DSH handles.
-        if (prior) await this.subagents?.reservations(tx, claim.ticketId, claim.assignmentId)
-        const child = await tx.get<{ state: string; generation: string }>('subagent', JSON.stringify(['subagent', claim.ticketId]) + ':' + claim.subagentId)
-        remove = child?.generation === claim.generation && ['cancelled', 'completed', 'failed'].includes(child.state)
-        unknown = !child || child.generation !== claim.generation || child.state === 'unknown'
+        // A bounded history page may no longer include this child. Reconcile by its exact identity.
+        const child = prior && this.subagents ? await this.subagents.get(tx, claim.ticketId, claim.subagentId)
+          : await tx.get<SubagentRecord>('subagent', JSON.stringify(['subagent', claim.ticketId]) + ':' + claim.subagentId)
+        const identityMatches = !!child && child.id === claim.subagentId && child.ticketId === claim.ticketId
+          && child.assignmentId === claim.assignmentId && child.generation === claim.generation
+          && (!claim.subagentSessionId || child.sessionId === claim.subagentSessionId)
+          && (!claim.subagentEnvironmentId || child.environmentId === claim.subagentEnvironmentId)
+        remove = identityMatches && child.phase === 'settled' && ['cancelled', 'completed', 'failed'].includes(child.state)
+          && child.cleanupConfirmedAt !== undefined && child.cleanupConfirmedAt >= child.startedAt
+          && child.finishedAt !== undefined && child.finishedAt >= child.cleanupConfirmedAt
+        unknown = !identityMatches || child.state !== 'running' && child.state !== 'cancelling' || child.phase === 'cleanup'
       } else if (prior) {
         remove = claim.state === 'waiting' || claim.state === 'held'
         unknown = claim.state === 'writing'
@@ -316,9 +324,15 @@ export class WriteResources {
       const sequence = (await tx.get<number>('work-command', sequenceKey) ?? 0) + 1
       if (!await tx.replace('work-command', sequenceKey, sequence)) await tx.insert('work-command', sequenceKey, sequence)
       const { assignment, turnId, subagentId } = request
+      const child = subagentId ? await tx.get<SubagentRecord>('subagent', JSON.stringify(['subagent', assignment.ticketId]) + ':' + subagentId) : undefined
+      if (subagentId && (child?.id !== subagentId || child.state !== 'running' || !child.sessionId || child.ticketId !== assignment.ticketId
+        || child.assignmentId !== assignment.id || child.generation !== assignment.generation || child.environmentId !== assignment.environment?.id)) {
+        throw new CoreError('SUBAGENT_CANCELLED', 'The delegated writer has no current running child Session.')
+      }
       claim = { ...target, operation: request.intent.operation, id, sequence, turnId, state: 'waiting', since: Date.now(), runtimeToken: this.runtimeToken,
         sourceInstanceId: this.sourceInstanceId, ticketId: assignment.ticketId, assignmentId: assignment.id,
-        generation: assignment.generation, ...(subagentId ? { subagentId } : {}) }
+        generation: assignment.generation, ...(child ? { subagentId: child.id, subagentSessionId: child.sessionId,
+          subagentEnvironmentId: child.environmentId } : {}) }
       await tx.insert('work-command', id, claim)
     }
     if (claim.state === 'writing') return true

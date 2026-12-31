@@ -265,3 +265,37 @@ test('two Main conversations send only their chosen keywords and approved revisi
     parameters(a.scope, 'iris'), parameters(b.scope, 'iris'), parameters(a.scope, keyword),
   ])
 })
+
+test('PostgreSQL pages, rereads and deletes only a separately approved reference at its observed revision', { timeout: 60000 }, async t => {
+  const postgres = await startPostgres('ds-external-continuity-')
+  t.after(() => postgres.close())
+  const { name, client } = await postgres.database()
+  await client.query(postgresMemorySchema)
+  const actual = { ...service, account: postgres.configuration.user, database: name, port: postgres.port, password: async () => postgres.password }
+  const { services, authorize, run, save, product, call } = await setup(t, [actual], postgres.directory)
+  const lookup = requestFor(services[0])
+  const transfer = async request => run(await authorize(request), request)
+  const { keyword: _keyword, ...scope } = lookup
+  const { serviceId, account, destination } = lookup
+  assert.equal((await call('verify', { serviceId, account, destination })).deletable, true)
+  const local = await save('Local fuchsia')
+  const { scope: key } = await transfer(writeRequest(lookup, local))
+  await client.query("INSERT INTO public.ds_keyword_memory SELECT $1, 'a' || n, 1, 'Fuchsia ' || n FROM generate_series(1, 9) n", [key])
+  const first = await transfer(lookup)
+  assert.equal(first.items.length, 8)
+  const next = await transfer({ ...lookup, after: first.cursor })
+  assert.deepEqual(next.items.map(item => item.source), ['a9', 'local:' + local.id])
+  const reference = { ...scope, operation: 'read', fromGrantId: next.grantId, source: 'a9', revision: 1 }
+  const reread = await transfer(reference)
+  assert.equal(reread.items[0].content, 'Fuchsia 9')
+  const receipt = await transfer({ ...reference, operation: 'delete', fromGrantId: reread.grantId })
+  assert.equal(receipt.remoteDeletion, 'confirmed')
+  assert.equal((await call('receipt', { grantId: receipt.grantId })).remoteDeletion, 'confirmed')
+  assert.equal((await client.query("SELECT 1 FROM public.ds_keyword_memory WHERE scope_key = $1 AND source = 'a9'", [key])).rowCount, 0)
+  const page = await transfer(lookup)
+  await client.query("UPDATE public.ds_keyword_memory SET content = 'Fuchsia replacement' WHERE source = 'a1'")
+  const changed = await transfer({ ...scope, operation: 'delete', fromGrantId: page.grantId, source: 'a1', revision: 1 })
+  assert.equal(changed.remoteDeletion, 'unknown')
+  assert.equal((await client.query("SELECT content FROM public.ds_keyword_memory WHERE source = 'a1'")).rows[0].content, 'Fuchsia replacement')
+  assert.equal((await product.dispatch('memory-side-query', { instanceId, target: { kind: 'main' }, query: keyword }))[0].id, local.id)
+})

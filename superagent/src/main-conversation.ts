@@ -10,10 +10,11 @@ import type { AdmittedPromptContentPart, FileAttachmentRef, ImageAttachmentRef }
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import { canonicalJson, commandTransaction } from './commands.js'
 import { CoreError, identifier, type DesktopSource, type RecordKind, type Work } from './model.js'
-import type { NativeSessions, NativeTool } from './native-sessions.js'
+import type { NativeSessions, NativeTool, StepInputs, StepReceipt } from './native-sessions.js'
 import type { AsyncTx, Storage } from './storage.js'
 import type { RoleProfile } from './config.js'
 import type { ContextRef } from './context.js'
+import { planFields, planInstructions, planReferences } from './work-dependencies.js'
 import type { MainWorkCard, MainWorkFollowUpView, MainWorkHandoff, MainWorkIntent, MainWorkNotification, WorkDelegation } from './work-delegation.js'
 import type { MainSourceHandoff, MainSourceView } from './main-source.js'
 import { authorizedScheduleEvent } from './product-schedules.js'
@@ -47,6 +48,7 @@ export interface MainExternalSource {
 }
 export type MainMessageSource = MainExternalSource | { kind: 'client'; clientId: string }
 export interface MainMessage {
+  correction?: MainCorrection
   id: string
   sequence: number
   role: 'user' | 'main' | 'system'
@@ -80,6 +82,12 @@ export interface MainTurnStop {
   confirmedAt?: number
 }
 export interface MainTurnView { messageId: string; status: 'running' | 'stopping' | 'stopped'; stop?: MainTurnStop }
+interface MainCorrection {
+  replyTo: string
+  inputId?: string
+  mode: 'pending' | 'same-turn' | 'followup'
+  firstRequest?: StepReceipt
+}
 interface MainCommand {
   fingerprint: string
   workerProfiles?: WorkerSelections
@@ -97,7 +105,9 @@ interface MainCommand {
   attachmentIds?: string[]
   clientId?: string
   nativeRequestId?: SessionRequestId
-  mode?: 'queue' | 'steer'
+  mode?: 'queue' | 'steer' | 'correct'
+  correction?: MainCorrection
+  correctionKeys?: string[]
   status: MainMessage['status']
   replySequence?: number
   attempts?: number
@@ -167,7 +177,8 @@ export interface MainAddress { instanceId: string; conversationId?: string }
 export interface MainInputAddress extends MainAddress { commandId: string; clientId?: string }
 export interface MainSend extends MainInputAddress { workspaceId?: string; projectId?: string; text: string; environmentId?: string; expectedPairedAt?: number; target?: ExecutionTarget;
   workerProfiles?: WorkerSelections
-  attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: 'queue' | 'steer' }
+  work?: Pick<WorkDirectionCommand, 'workItemId' | 'ticketId' | 'expectedTicketVersion' | 'expectedGeneration'>
+  attachments?: string[]; nativeRequestId?: SessionRequestId; mode?: MainCommand['mode']; replyTo?: string }
 export interface MainWorkDirection extends MainAddress {
   commandId: string
   workItemId: string
@@ -315,6 +326,7 @@ const delegationParameters: NativeTool['parameters'] = {
         constraints: { type: 'string' },
         acceptanceCriteria: { type: 'string' },
         attachmentIds: { type: 'array', items: { type: 'string' } },
+        ...planFields,
       },
     },
   },
@@ -1090,7 +1102,8 @@ export class MainConversation {
     return this.storage.transaction(this.instanceId, async tx => {
       await authorize?.(tx)
       const command = await tx.get<MainCommand>('main-command', key)
-      return command ? { messageId: command.messageId, status: command.status, userSequence: command.userSequence } : null
+      return command ? { messageId: command.messageId, status: command.status, userSequence: command.userSequence,
+        ...(command.correction ? { correction: command.correction } : {}) } : null
     })
   }
 
@@ -1156,8 +1169,21 @@ export class MainConversation {
     if (request.target !== undefined && !['local-only', 'remote-only', 'auto'].includes(request.target)) {
       throw new CoreError('INVALID_INPUT', 'A Main message target is local-only, remote-only or auto.')
     }
-    if (request.mode !== undefined && request.mode !== 'queue' && request.mode !== 'steer') {
-      throw new CoreError('INVALID_INPUT', 'A Main input mode is queue or steer.')
+    if (request.mode === 'correct') {
+      identifier(request.replyTo, 'replyTo')
+      if (request.work !== undefined) {
+        if (!request.work || typeof request.work !== 'object' || Array.isArray(request.work) || Object.keys(request.work)
+          .some(name => !['workItemId', 'ticketId', 'expectedTicketVersion', 'expectedGeneration'].includes(name))) {
+          throw new CoreError('INVALID_INPUT', 'Choose one existing work item and its current version.')
+        }
+        identifier(request.work.workItemId, 'workItemId')
+        identifier(request.work.ticketId, 'ticketId')
+        if (request.work.expectedTicketVersion === undefined) throw new CoreError('INVALID_INPUT', 'Choose the current Ticket version.')
+      }
+      if (request.environmentId || request.attachments || request.workerProfiles || request.target || request.workspaceId
+        || request.projectId || request.nativeRequestId) throw new CoreError('INVALID_INPUT', 'Correct a reply using its message ID and text.')
+    } else if (request.work !== undefined || request.replyTo !== undefined || request.mode !== undefined && !['queue', 'steer'].includes(request.mode)) {
+      throw new CoreError('INVALID_INPUT', 'Choose queue, steer or correct for this Main input.')
     }
     if (typeof request.text !== 'string' || Buffer.byteLength(request.text) > 32768
       || !request.text.trim() && !request.attachments?.length) throw new CoreError('INVALID_INPUT', 'Send text or an authorized attachment within the Main message limit.')
@@ -1175,6 +1201,8 @@ export class MainConversation {
       ...(request.nativeRequestId === undefined ? [] : [request.nativeRequestId]),
       ...(request.workspaceId ? [{ workspaceId: request.workspaceId, projectId: request.projectId ?? null }] : []),
       ...(expectedPairedAt === undefined ? [] : [{ expectedPairedAt }]),
+      ...(request.replyTo ? [{ replyTo: request.replyTo }] : []),
+      ...(request.work ? [{ work: request.work }] : []),
       ...(request.mode === undefined ? [] : [request.mode])])).digest('hex')
     return commandTransaction(this.baseStorage, this.instanceId, async root => {
       const tx = scopedMainTransaction(root, this.conversationId)
@@ -1194,12 +1222,34 @@ export class MainConversation {
         return { binding, key, messageId: prior.messageId, userSequence: prior.userSequence,
           status: retry ? 'queued' as const : prior.status, fresh: retry }
       }
+      let correction: MainCorrection | undefined
+      if (request.replyTo) {
+        const link = await tx.get<{ commandKey: string }>('main-message-command', request.replyTo)
+        const original = link && await tx.get<MainCommand>('main-command', link.commandKey)
+        if (!link || !original || original.messageId !== request.replyTo || original.clientId !== request.clientId
+          || original.status !== 'completed' && (original.status !== 'running' || state.activeCommand !== link.commandKey)) {
+          throw new CoreError('MAIN_TURN_STALE', 'Select a reply in this conversation to correct.')
+        }
+        correction = { replyTo: request.replyTo, mode: original.status === 'running' ? 'pending' : 'followup' }
+        if (correction.mode === 'pending') {
+          const correctionKeys = [...(original.correctionKeys ?? []), key]
+          await tx.replace('main-command', link.commandKey, { ...original, correctionKeys })
+        }
+      }
       if (expectedPairedAt !== undefined) {
         if (!this.assertPairing) throw new CoreError('ENVIRONMENT_DENIED', 'Remote device verification is unavailable.')
         await this.assertPairing(tx, request.environmentId!, expectedPairedAt)
       }
-      const sequence = state.sequence + 1
-      const messageId = `main-input-${randomUUID()}`
+      // A repeated work-card command shares the original Main history position and the same durable Worker input.
+      const direction = request.work ? await this.directionIn(tx, state, { ...request, ...request.work }) : undefined
+      if (direction && correction) {
+        if (!direction.receipt.inputId || direction.receipt.attachment !== 'attached' || !direction.sequence) {
+          throw new CoreError('TICKET_BLOCKED', 'Check the original work receipt before correcting this reply.')
+        }
+        correction.inputId = direction.receipt.inputId
+      }
+      const sequence = direction?.sequence ?? state.sequence + 1
+      const messageId = direction?.receipt.source.id ?? `main-input-${randomUUID()}`
       await record?.(root, messageId, sequence)
       const automation = await this.automationWorkspace(tx, state)
       if (automation && (request.workspaceId && request.workspaceId !== automation.workspaceId
@@ -1222,10 +1272,16 @@ export class MainConversation {
       if (request.attachments?.length && !references) throw new CoreError('UNAVAILABLE', 'Attachments are unavailable in this product Host.')
       const content: AdmittedPromptContentPart[] | undefined = references
         ? [...(request.text ? [{ type: 'text' as const, text: request.text }] : []), ...references.content] : undefined
-      await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '',
+      if (direction) {
+        const message = await tx.get<MainMessageRecord>('main-message', messageKey(sequence))
+        if (!message || message.id !== messageId || !message.directionCommand) throw new CoreError('INCOMPLETE_STATE', 'The original direction is missing.')
+        await tx.replace('main-message', messageKey(sequence), { ...message, status: 'queued', correction })
+      } else await tx.insert<MainMessage>('main-message', messageKey(sequence), { id: messageId, sequence, role: 'user', text: '',
+        ...(correction ? { correction } : {}),
         createdAt: Date.now(), status: 'queued', ...(references ? { attachments: references.views } : {}),
         ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } as const } : {}) })
       const command: MainCommand = { fingerprint, messageId, userSequence: sequence, text: request.text,
+        ...(correction ? { correction } : {}),
         ...(retryFailed ? {} : { asyncAcceptance: true }),
         inputDigest: createHash('sha256').update(request.text.trim()).digest('hex'), status: 'queued', updatedAt: Date.now(),
         environmentId, target, ...(workspace ? { workspace } : {}),
@@ -1235,13 +1291,13 @@ export class MainConversation {
         ...(request.nativeRequestId === undefined ? {} : { nativeRequestId: request.nativeRequestId }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
         ...(request.clientId ? { clientId: request.clientId } : {}) }
-      await recordMainInput(tx, state, request.text, Date.now(), workspace?.projectId)
+      if (!direction) await recordMainInput(tx, state, request.text, Date.now(), workspace?.projectId)
       await tx.insert<MainCommand>('main-command', key, command)
       await tx.insert('main-message-command', messageId, { commandKey: key })
       await this.activeCommand(tx, { ...command, key }, 'queued')
       const health = await this.healthHead(tx)
       await this.saveHealthHead(tx, { ...health, queuedInputs: health.queuedInputs + 1, lastStatus: 'queued', updatedAt: Date.now() })
-      await tx.replace('main-state', 'main', { ...state, sequence })
+      await tx.replace('main-state', 'main', { ...state, sequence: Math.max(sequence, state.sequence) })
       return { binding, key, messageId, userSequence: sequence, status: command.status, fresh: true }
     })
   }
@@ -1255,39 +1311,52 @@ export class MainConversation {
     if (typeof request.text !== 'string' || !request.text.trim() || Buffer.byteLength(request.text) > 32768) {
       throw new CoreError('INVALID_INPUT', 'A work follow-up needs text within the Main message limit.')
     }
+    await this.open(request)
+    return commandTransaction(this.baseStorage, this.instanceId, async root => {
+      const tx = scopedMainTransaction(root, this.conversationId)
+      const state = await this.state(tx)
+      const original = await tx.get<MainCommand>('main-command', this.inputKey(request))
+      if (original?.correction && !original.correction.inputId) {
+        throw new CoreError('IDENTITY_CONFLICT', 'The command was already accepted as a reply-only change.')
+      }
+      return (await this.directionIn(tx, state, request, record && ((_, message, sequence) => record(root, message, sequence)))).receipt
+    })
+  }
+
+  private async directionIn(tx: AsyncTx, state: MainState, request: WorkDirectionCommand, record?: RecordMainInput) {
     const work = this.work?.()
     if (!work) throw new CoreError('DELEGATION_UNAVAILABLE', 'Work follow-up is unavailable in this Host.')
-    await this.open(request)
     const text = request.text.trim()
     const key = createHash('sha256').update(canonicalJson([this.source.actorId, request.clientId ?? null,
       request.commandId])).digest('hex')
     const fingerprint = workDirectionFingerprint(request)
-    return commandTransaction(this.baseStorage, this.instanceId, async root => {
-      const tx = scopedMainTransaction(root, this.conversationId)
-      const prior = await tx.get<{ fingerprint: string; receipt: MainWorkFollowUpView }>('main-work-direction', key)
-      if (prior) {
-        if (request.clientId !== undefined) await navigationScope(tx, this.source.actorId, request.clientId, true)
-        if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This follow-up command already has different input.')
-        return prior.receipt
-      }
-      const state = await this.state(tx)
-      await this.automationWorkspace(tx, state)
-      await assertWorkDirectionIn(tx, request, state.mainId)
-      const sequence = state.sequence + 1
-      const messageId = `main-direction-${randomUUID()}`
-      await record?.(root, messageId, sequence)
-      const message: MainMessageRecord = { id: messageId, sequence, role: 'user', text, directionCommand: key,
-        createdAt: Date.now(), status: 'completed', ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } } : {}) }
-      await tx.insert('main-message', messageKey(sequence), message)
-      const receipt = await work.followUpIn(tx, { commandId: `work-direction:${key}`, mainId: state.mainId,
-        mainSessionId: state.mainSessionId, mainMessageId: messageId, originalUserText: text, workItemId: request.workItemId, text },
-      { sequence, ticketId: request.ticketId })
-      await tx.replace('main-message', messageKey(sequence), { ...message, text: '' })
-      await recordMainActivity(tx, state)
-      await tx.insert('main-work-direction', key, { fingerprint, receipt })
-      await tx.replace('main-state', 'main', { ...state, sequence })
-      return receipt
-    })
+    const prior = await tx.get<{ fingerprint: string; receipt: MainWorkFollowUpView; sequence?: number }>('main-work-direction', key)
+    if (prior) {
+      if (request.clientId !== undefined) await navigationScope(tx, this.source.actorId, request.clientId, true)
+      if (prior.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'This follow-up command already has different input.')
+      return prior
+    }
+    await this.automationWorkspace(tx, state)
+    await assertWorkDirectionIn(tx, request, state.mainId)
+    const sequence = state.sequence + 1
+    const messageId = `main-direction-${randomUUID()}`
+    await record?.(tx, messageId, sequence)
+    const message: MainMessageRecord = { id: messageId, sequence, role: 'user', text, directionCommand: key,
+      createdAt: Date.now(), status: 'completed', ...(request.clientId ? { source: { kind: 'client', clientId: request.clientId } } : {}) }
+    await tx.insert('main-message', messageKey(sequence), message)
+    const receipt = await work.followUpIn(tx, { commandId: `work-direction:${key}`, mainId: state.mainId,
+      mainSessionId: state.mainSessionId, mainMessageId: messageId, originalUserText: text, workItemId: request.workItemId, text },
+    { sequence, ticketId: request.ticketId })
+    if (request.clientId && receipt.inputId) {
+      const input = await tx.get<import('./work-inputs.js').WorkInput>('work-input', receipt.inputId)
+      if (!input) throw new CoreError('INCOMPLETE_STATE', 'The direction input is missing.')
+      await tx.replace('work-input', input.id, { ...input, clientId: request.clientId })
+    }
+    await tx.replace('main-message', messageKey(sequence), { ...message, text: '' })
+    await recordMainActivity(tx, state)
+    await tx.insert('main-work-direction', key, { fingerprint, receipt, sequence })
+    await tx.replace('main-state', 'main', { ...state, sequence })
+    return { fingerprint, receipt, sequence }
   }
 
   async resume(request: MainAddress) {
@@ -1475,6 +1544,7 @@ export class MainConversation {
       ...this.memoryTools(binding, command.messageId),
       ...this.referencedProgress(binding, command, originalUserText),
       { name: 'delegate_work', description: 'Create one durable WorkBrief for one to four independent items on the execution target selected by the user. Give every item a clear goal, strict constraints and observable acceptance criteria. When attachments are present, assign their exact IDs to each item with attachmentIds; an item without attachments uses an empty array. Set capabilities to browser, mcp or office when the request requires one. Use pathGrants only for exact absolute paths and operations the user explicitly authorized for this task; never infer or expand them, and ask before adding access that the user has not granted. The Router cannot expand these grants. The Router decides and establishes the Tickets; this tool does not mean any Worker started or completed.'
+          + planInstructions
           + (command.workerProfiles ? ' Preserve the requested item order. The user selected a Worker Profile for item ' + command.workerProfiles.length + '. If the request has fewer items, ask the user to clarify before delegating.' : '')
           + (command.attachmentIds?.length ? ` Available attachments: ${JSON.stringify(command.attachmentIds.map((id, index) => ({ id, name: command.assets?.[index]?.name ?? '' })))}.` : ''),
         parameters: delegationParameters,
@@ -1489,6 +1559,7 @@ export class MainConversation {
               constraints: value.constraints ?? args.constraints,
               acceptanceCriteria: value.acceptanceCriteria ?? args.acceptanceCriteria,
               ...(value.attachmentIds === undefined ? {} : { attachmentIds: value.attachmentIds }),
+              ...planReferences(value),
             }
           }) as MainWorkIntent[] : undefined
           if (command.assets?.length && items && items.length > 1
@@ -1618,6 +1689,7 @@ export class MainConversation {
               constraints: { type: 'string' },
               acceptanceCriteria: { type: 'string' },
               attachmentIds: { type: 'array', items: { type: 'string' } },
+              ...planFields,
             },
           },
         },
@@ -1632,7 +1704,7 @@ export class MainConversation {
         const items = Array.isArray(args.items) ? args.items.map(item => {
           const value = item && typeof item === 'object' ? item as Record<string, unknown> : {}
           return { goal: value.goal, constraints: value.constraints ?? args.constraints, acceptanceCriteria: value.acceptanceCriteria ?? args.acceptanceCriteria,
-            ...(value.attachmentIds === undefined ? {} : { attachmentIds: value.attachmentIds }) }
+            ...(value.attachmentIds === undefined ? {} : { attachmentIds: value.attachmentIds }), ...planReferences(value) }
         }) as MainWorkIntent[] : undefined
         if (handoff.attachments?.length && items && items.length > 1 && items.some(item => !Array.isArray(item.attachmentIds))) {
           return JSON.stringify({ status: 'rejected', code: 'ATTACHMENT_SCOPE_AMBIGUOUS', ticketCreated: false,
@@ -1868,6 +1940,69 @@ export class MainConversation {
     return turn
   }
 
+  private replyCorrections(key: string, command: MainCommand, binding: MainBinding) {
+    let batch: { key: string; command: MainCommand }[] = []
+    let corrected = !!command.correction
+    let ownReceipt = command.correction?.firstRequest !== undefined
+    const check = async (tx: AsyncTx) => {
+      const state = await this.state(tx)
+      const parent = await tx.get<MainCommand>('main-command', key)
+      if (state.activeCommand !== key || state.generation !== binding.generation || state.mainSessionId !== binding.mainSessionId
+        || parent?.status !== 'running' || parent.messageId !== command.messageId) {
+        throw new CoreError('MAIN_TURN_STALE', 'This reply no longer accepts direction changes.')
+      }
+      if (command.clientId) await navigationScope(tx, binding.mainId, command.clientId, true)
+      return parent
+    }
+    const stepInputs: StepInputs = {
+      collect: async () => {
+        batch = await this.storage.transaction(this.instanceId, async tx => {
+          const parent = await check(tx)
+          const corrections = []
+          for (const correctionKey of parent.correctionKeys ?? []) {
+            const row = await tx.get<MainCommand>('main-command', correctionKey)
+            if (row?.status === 'queued' && row.correction?.replyTo === parent.messageId && row.clientId === parent.clientId
+              && row.correction.mode === 'pending' && row.text) corrections.push({ key: correctionKey, command: row })
+          }
+          return corrections
+        })
+        return batch.map(entry => ({ id: entry.command.messageId, text: entry.command.text! }))
+      },
+      validate: async () => {
+        if (batch.length || corrected) await this.storage.transaction(this.instanceId, check)
+      },
+      requested: async firstRequest => {
+        if (!batch.length && (!command.correction || ownReceipt)) return
+        if (!await this.sessions!.flush(binding.mainSessionId)) throw new CoreError('PERSISTENCE_REQUIRED', 'Persist the reply correction before confirming receipt.')
+        await commandTransaction(this.storage, this.instanceId, async tx => {
+          const parent = await check(tx)
+          if (parent.correction && !parent.correction.firstRequest) {
+            await this.updateCommandIn(tx, key, { ...parent, correction: { ...parent.correction, mode: 'followup', firstRequest } })
+          }
+          for (const entry of batch) {
+            const row = await tx.get<MainCommand>('main-command', entry.key)
+            if (row?.status !== 'queued' || row.messageId !== entry.command.messageId || row.correction?.replyTo !== parent.messageId) {
+              throw new CoreError('MAIN_TURN_STALE', 'The reply correction changed before receipt.')
+            }
+            await this.updateCommandIn(tx, entry.key, { ...row, status: 'completed', updatedAt: firstRequest.at,
+              correction: { ...row.correction, mode: 'same-turn', firstRequest } })
+          }
+        })
+        corrected = true
+        ownReceipt = true
+        batch = []
+      },
+    }
+    const tools = (entries: NativeTool[]) => entries.map(tool => {
+      if (!['delegate_work', 'follow_up_work'].includes(tool.name)) return tool
+      return { ...tool, execute: async (...args: Parameters<NativeTool['execute']>) => {
+        if (corrected) throw new CoreError('REPLY_ONLY', 'This change is for the Main reply. The work already has its own direction.')
+        return tool.execute(...args)
+      } }
+    })
+    return { stepInputs, tools }
+  }
+
   private async run(binding: MainBinding, key: string, text: string) {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The Main conversation is closed.')
     await this.restorePreparedFork()
@@ -1881,6 +2016,13 @@ export class MainConversation {
       return { ...current, messageId: command.messageId, status: 'stopped' as const }
     }
     if (command.status !== 'queued' && command.status !== 'running') return { ...current, messageId: command.messageId, status: command.status }
+    if (command.correction?.mode === 'pending') {
+      const stopped = await this.storage.transaction(this.instanceId, tx => tx.get('main-turn-stop', command.correction!.replyTo))
+      if (stopped) {
+        await this.updateCommand(key, 'stopped')
+        return { ...current, messageId: command.messageId, status: 'stopped' as const }
+      }
+    }
     const controller = new AbortController()
     this.controllers.add(controller)
     try {
@@ -1930,7 +2072,9 @@ export class MainConversation {
       // An adopted Session may still be finishing an ordinary DSH turn that began before this
       // conversation became a product Main. Let it settle so two writers never share the Session.
       await this.sessions!.pendingTurn?.(current.mainSessionId)
+      const corrections = this.replyCorrections(key, command, current)
       const result = await this.sessions!.run({ role: 'main', sessionId: current.mainSessionId, text: turnText,
+        stepInputs: corrections.stepInputs,
         ...(command.workspace ? { usageScope: { workspaceId: command.workspace.workspaceId, projectId: command.workspace.projectId } } : {}),
         evidence: this.mainEvidence(current), phase: 'conversation', requireExisting: !!automation || current.generation > 0,
         ...(automation ? { cwd: automation.directory } : {}),
@@ -1948,7 +2092,7 @@ export class MainConversation {
           await prepared?.revalidate?.()
         } } : {}),
         ...(prepared?.injectedSkills ? { injectedSkills: prepared.injectedSkills } : {}),
-        tools: this.tools(current, command, text, prepared?.revision ?? 1), messageId, signal: controller.signal,
+        tools: corrections.tools(this.tools(current, command, text, prepared?.revision ?? 1)), messageId, signal: controller.signal,
         onForkPrepared: async (sessionId, throughSeq, timing) => {
           const prepared: PreparedMainFork = { key, run: current, sessionId, ...timing,
             ...(throughSeq === undefined ? {} : { throughSeq }) }
@@ -2370,8 +2514,10 @@ export class MainConversation {
     const message = await tx.get<MainMessageRecord>('main-message', messageKey(command.userSequence))
     if (message) {
       const { error: _oldError, errorMessage: _oldErrorMessage, ...current } = message
-      const inputFrom = message.inputFrom ?? (command.run?.messageId === command.messageId ? command.run.sessionId : undefined)
+      const inputFrom = message.inputFrom ?? command.correction?.firstRequest?.sessionId
+        ?? (command.run?.messageId === command.messageId ? command.run.sessionId : undefined)
       await tx.replace('main-message', messageKey(command.userSequence), { ...current, status: command.status,
+        ...(command.correction ? { correction: command.correction } : {}),
         ...(inputFrom ? { inputFrom } : {}),
         ...(error ? { error } : {}), ...(errorMessage ? { errorMessage } : {}) })
     }

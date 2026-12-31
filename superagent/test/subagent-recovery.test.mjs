@@ -4,52 +4,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { join } from 'node:path'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 import { reviewSources } from './preparation-review-sources.mjs'
+import { memoryStorage } from './fixtures/memory-storage.mjs'
 
 const [{ Subagents }, { mountSessionPersistence }, { Engine }, { NativeSessions }] =
   await reviewSources('subagents', 'session-persistence', 'engine', 'native-sessions')
-
-// Independent transaction queues model the product store and the native Session provider.
-function memoryStorage() {
-  let data = new Map()
-  let tail = Promise.resolve()
-  return {
-    transaction(instanceId, operation) {
-      const result = tail.then(async () => {
-        const draft = structuredClone(data)
-        const rows = kind => {
-          const name = JSON.stringify([instanceId, kind])
-          if (!draft.has(name)) draft.set(name, new Map())
-          return draft.get(name)
-        }
-        const value = await operation({
-          instanceId,
-          async get(kind, id) { return structuredClone(rows(kind).get(id)) },
-          async insert(kind, id, record) {
-            assert.equal(rows(kind).has(id), false, id)
-            rows(kind).set(id, structuredClone(record))
-          },
-          async replace(kind, id, record) {
-            if (!rows(kind).has(id)) return false
-            rows(kind).set(id, structuredClone(record))
-            return true
-          },
-          async remove(kind, id) { return rows(kind).delete(id) },
-          async list(kind, limit) { return (await this.scan(kind, { limit })).items.map(entry => entry.value) },
-          async scan(kind, { after, limit }) {
-            const keys = [...rows(kind).keys()].sort().filter(id => after === undefined || id > after)
-            const items = keys.slice(0, limit).map(id => ({ id, value: structuredClone(rows(kind).get(id)) }))
-            return { items, cursor: keys.length > limit ? items.at(-1).id : undefined }
-          },
-        })
-        data = draft
-        return value
-      })
-      tail = result.catch(() => {})
-      return result
-    },
-    async close() {},
-  }
-}
 
 const key = record => JSON.stringify(['subagent', record.ticketId]) + ':' + record.id
 const transaction = (store, operation) => store.transaction('test', operation)
@@ -156,6 +114,9 @@ test('native Session events identify a single child turn, its usage and its orig
   assert.equal(child.parentSessionId, scope.parent.id)
   assert.equal(child.cwd, scope.cwd)
   assert.equal(child.configurationRevision, 7)
+  assert.equal(child.provider, 'mock')
+  assert.equal(child.model, 'worker')
+  assert.equal(child.messageId, record.messageId)
   assert.equal(child.usage.totalTokens, 15)
   assert.equal(child.deadlineAt - child.startedAt, 600000)
   assert.equal(budgets.length, 1)
@@ -411,6 +372,88 @@ test('a registration already past deadline never creates an Agent or dispatches 
   assert.equal((await owner.view('room', record.id)).cancelReason, 'deadline')
   assert.equal(await native.sessionPersistence.stat(record.sessionId), undefined)
   assert.deepEqual(relays, ['expired'])
+})
+
+test('an explicitly enabled second level inherits the deadline and returns only to its direct parent', async t => {
+  let now = 5000
+  const requests = []
+  const charged = []
+  const { worker, native, owner, store, relays } = await fixture(t, {
+    limits: { maxDepth: 2 }, now: () => now,
+    respond: function* (options) {
+      const input = options.messages.find(message => message.role === 'user').content[0].text
+      requests.push({ input, tools: options.tools?.map(tool => tool.name) ?? [], sessionId: options.sessionId })
+      if (input === 'inspect parent' && !options.messages.some(message => message.role === 'tool')) {
+        now += 125
+        yield* toolResponse('delegate_subagent', { task: 'inspect leaf' }, 'branch')
+      } else if (input === 'inspect leaf') yield* textResponse('leaf conclusion', { inputTokens: 8, outputTokens: 3 })
+      else {
+        assert.ok(JSON.stringify(options.messages.at(-1)).includes('leaf conclusion'))
+        yield* textResponse('parent conclusion', { inputTokens: 18, outputTokens: 4 })
+      }
+    },
+  })
+  owner.configureBudgets({ async reserve(request) { return request.requestId }, async settle(id) { charged.push(id) } })
+  const { scope, start } = await worker()
+  const parent = await start('parent')
+  owner.attach(parent, scope)
+  await until(async () => (await owner.view('room', parent.id)).settled)
+  const rows = await owner.list('room')
+  assert.equal(rows.length, 2, JSON.stringify(requests))
+  const [root, leaf] = rows
+  assert.equal(root.depth, 1)
+  assert.equal(leaf.depth, 2)
+  assert.equal(leaf.parentId, parent.id)
+  assert.equal(leaf.parentSessionId, root.sessionId)
+  assert.equal(leaf.deadlineAt, root.deadlineAt)
+  assert.equal(leaf.deadlineAt - leaf.startedAt, 600000 - 125)
+  assert.equal(leaf.environmentId, root.environmentId)
+  assert.equal(leaf.generation, root.generation)
+  assert.equal(leaf.mandateId, root.mandateId)
+  assert.equal(leaf.cwd, root.cwd)
+  assert.equal((await native.sessionPersistence.stat(leaf.sessionId)).header.delegationDepth, 2)
+  assert.ok(requests[0].tools.includes('delegate_subagent'))
+  assert.equal(requests[1].tools.includes('delegate_subagent'), false)
+  assert.equal(leaf.usage.totalTokens, 11)
+  assert.equal(root.result.text, 'parent conclusion')
+  assert.equal(charged.length, 3)
+  assert.equal(new Set(charged).size, 3)
+  assert.deepEqual(relays, [root.id])
+  assert.deepEqual(await reservations(store, owner), [])
+  assert.equal(await transaction(store, async tx => owner.getForWorker(tx, { ...await tx.get('assignment', 'room'), ticketId: 'room' }, leaf.id, true)), undefined)
+})
+
+test('a missing descendant cleanup holds both slots until the child and then its parent reconcile', async t => {
+  const blocked = Promise.withResolvers()
+  const inCleanup = Promise.withResolvers()
+  const { owner, worker, runtime, store, relays } = await fixture(t, {
+    limits: { maxDepth: 2 }, release: blocked.resolve,
+    respond: function* (options) {
+      if (options.messages[0]?.role !== 'tool' && !options.messages.some(message => message.role === 'tool')
+        && options.messages.some(message => message.role === 'user' && message.content[0].text === 'inspect top')) {
+        yield* toolResponse('delegate_subagent', { task: 'leaf' }, 'branch')
+      } else yield* textResponse('conclusion')
+    },
+    wrap(handle) {
+      if (handle.agent.session.header.delegationDepth !== 2) return handle
+      return { agent: handle.agent, async dispose() { inCleanup.resolve(); await blocked.promise; await handle.dispose() } }
+    },
+  })
+  const { scope, start } = await worker()
+  const parent = await start('top')
+  owner.attach(parent, scope)
+  await inCleanup.promise
+  const restarted = runtime('replacement')
+  await transaction(store, tx => owner.requestCancel(tx, { ...parent, reason: 'human' }))
+  const keepAlive = sleep(150)
+  assert.deepEqual(await owner.stopChildren([parent.id]), [])
+  await keepAlive
+  assert.equal((await reservations(store, restarted)).length, 2)
+  await assert.rejects(start('too-early'), { code: 'SUBAGENT_BUDGET' })
+  blocked.resolve()
+  await until(async () => (await reservations(store, restarted)).length === 0)
+  assert.deepEqual((await restarted.list('room')).map(child => child.state), ['cancelled', 'cancelled'])
+  assert.deepEqual(relays, [])
 })
 
 test('Engine delegates to two native Sessions and only the original Workers receive their evidence', { timeout: 15000 }, async t => {

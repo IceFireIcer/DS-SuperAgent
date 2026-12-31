@@ -233,7 +233,7 @@ export function createProductProviders(context: Context) {
     }
   }
 
-  async function providerCatalog() {
+  async function providerCatalog(only?: ReadonlySet<string>) {
     const service = llm()
     const settings = context.get('settings') as unknown as ProviderSettings | undefined
     const credentials = context.get('credentials') as unknown as ProviderCredentials | undefined
@@ -241,6 +241,7 @@ export function createProductProviders(context: Context) {
     const directory = new Map(service.listConfigurableProviders().map(entry => [entry.provider, entry] as const))
     const providers = []
     for (const { id, name } of service.listProviders()) {
+      if (only && !only.has(id)) continue
       if (id === ACCOUNT) {
         const account = await accountCatalog(name)
         if (account) providers.unshift(account)
@@ -255,7 +256,7 @@ export function createProductProviders(context: Context) {
         return []
       })
       providers.push({ id, name: name ?? id,
-        ...(id === OFFICIAL && entry && map ? routeInfo(entry, profileOf(entry, map)) : {}),
+        ...(entry && map && (id === OFFICIAL || only) ? routeInfo(entry, profileOf(entry, map)) : {}),
         models: models.map(model => ({ provider: id, model: model.id, ref: `${id}/${model.id}`, name: model.name ?? model.id })),
         ...(errorCode ? { errorCode } : {}),
         ...(key ? { key } : {}) })

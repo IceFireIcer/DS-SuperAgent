@@ -7,6 +7,8 @@ import { test } from 'node:test'
 import { CoreError, Engine, LocalEnvironment, NativeSessions, WorkDelegation } from '../dist/index.js'
 import { SqliteStorage } from '../dist/storage.js'
 import { completedToolCount, lastUserText } from './input-support.mjs'
+import { memoryStorage } from './fixtures/memory-storage.mjs'
+import { reviewSources } from './preparation-review-sources.mjs'
 import { nativeContext, routerResponse, textResponse, toolResponse } from '../dev/native-mock.mjs'
 
 async function until(check, label) {
@@ -369,10 +371,10 @@ test('B reaches the original Main before A is answered and each result is sent o
   assert.deepEqual(workerStarts.sort(), ['A', 'A', 'B'])
 })
 
-async function planFixture(t, { decide, createTicket } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'main-plan-'))
-  const storage = await SqliteStorage.open(join(directory, 'state.sqlite'))
-  t.after(async () => { await storage.close(); await rm(directory, { recursive: true, force: true }) })
+async function planFixture(t, { decide, createTicket, inMemory } = {}) {
+  const directory = inMemory ? undefined : await mkdtemp(join(tmpdir(), 'main-plan-'))
+  const storage = inMemory ? memoryStorage() : await SqliteStorage.open(join(directory, 'state.sqlite'))
+  t.after(async () => { await storage.close(); if (directory) await rm(directory, { recursive: true, force: true }) })
   const created = []
   const options = { storage, instanceId: 'personal', environmentId: 'product-workspace',
     source: { sourceInstanceId: 'product-desktop', actorId: 'alice', allowedActorIds: ['alice'] },
@@ -397,8 +399,45 @@ async function planFixture(t, { decide, createTicket } = {}) {
   const request = { commandId: 'delegate', mainId: 'main', mainMessageId: 'request', mainSessionId: 'main-session',
     routerSessionId: 'router-session', originalUserText: 'Check the notes.', configurationRevision: 1 }
   const items = ['A', 'B', 'C', 'D'].map(name => ({ goal: 'Check ' + name, constraints: 'Read only.', acceptanceCriteria: 'Verify ' + name }))
-  return { storage, request, items, created, delegation: new WorkDelegation(options), restart: () => new WorkDelegation(options) }
+  const Delegation = inMemory ? (await reviewSources('work-delegation'))[0].WorkDelegation : WorkDelegation
+  return { storage, request, items, created, delegation: new Delegation(options), restart: () => new Delegation(options) }
 }
+
+test('Router resolves explicit plan references before creating any Tickets and preserves them across a partial replay', async t => {
+  let interrupted = false
+  const { delegation, restart, request, items, created } = await planFixture(t, {
+    inMemory: true,
+    async createTicket(_storage, _brief, item) {
+      if (!interrupted && created.length === 2) {
+        interrupted = true
+        throw new CoreError('STORAGE_UNAVAILABLE', 'Interrupted after one Ticket')
+      }
+      return { ticketId: 'ticket-' + item.id }
+    },
+  })
+  const producer = { ...items[1], ref: 'api' }
+  const consumer = { ...items[0], ref: 'client', dependsOn: [{ ref: 'api', artifact: 'api.json', condition: 'verified' }] }
+  const brief = await delegation.create({ ...request, items: [consumer, producer] })
+  const signal = new AbortController().signal
+  await assert.rejects(delegation.route(brief.id, signal), { code: 'STORAGE_UNAVAILABLE' })
+  const before = await delegation.plan(request.mainId, brief.id)
+  assert.equal(before.revision, 1)
+  assert.equal(before.status, 'partial')
+  const upstream = before.items.find(item => item.ref === 'api')
+  assert.deepEqual(before.items.find(item => item.ref === 'client').dependencies,
+    [{ workItemId: upstream.id, artifact: 'api.json', condition: 'verified' }])
+  const next = restart()
+  assert.equal((await next.create({ ...request, items: [producer, consumer] })).id, brief.id)
+  await next.route(brief.id, signal)
+  const after = await next.plan(request.mainId, brief.id)
+  assert.equal(after.status, 'accepted')
+  assert.deepEqual(after.items.map(item => [item.id, item.dependencies]), before.items.map(item => [item.id, item.dependencies]))
+  assert.equal(created.length, 3)
+  for (const invalid of [[consumer], [producer, { ...consumer, ref: 'api' }], [consumer, { ...producer,
+    dependsOn: [{ ref: 'client', artifact: 'output.js', condition: 'available' }] }]]) {
+    await assert.rejects(next.create({ ...request, commandId: 'invalid', items: invalid }), { code: 'INVALID_INPUT' })
+  }
+})
 
 test('one to four items keep their identities across normalized retries and expose conflicting Main and Router requests', async t => {
   let routerConflict

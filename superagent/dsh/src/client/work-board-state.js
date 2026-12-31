@@ -2,13 +2,13 @@ import { t } from './i18n.js'
 import { activityAccessError } from './return-summary.js'
 import { createSource } from './sources.js'
 
-const defaults = { scope: 'conversation', sort: 'recent', filter: '', query: '', projectId: '', originConversationId: '',
+const defaults = { scope: 'conversation', sort: 'recent', filter: '', query: '', workspaceId: '', projectId: '', originConversationId: '',
   source: '', deviceId: '', after: '' }
 
 function requestFor({ instanceId, conversationId }, criteria, focusItem) {
-  const { scope, filter, query, sort, projectId, originConversationId, source, deviceId, after } = criteria
+  const { scope, filter, query, sort, workspaceId, projectId, originConversationId, source, deviceId, after } = criteria
   return { instanceId, conversationId, scope, sort, limit: 25, ...(filter ? { status: filter } : {}),
-    ...(query.trim() ? { query: query.trim() } : {}), ...(projectId ? { projectId } : {}),
+    ...(query.trim() ? { query: query.trim() } : {}), ...(workspaceId ? { workspaceId } : {}), ...(projectId ? { projectId } : {}),
     ...(originConversationId ? { originConversationId } : {}), ...(source ? { source } : {}), ...(deviceId ? { deviceId } : {}),
     ...(focusItem ? { focusItem } : after ? { after } : {}) }
 }

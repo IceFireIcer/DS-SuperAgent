@@ -35,9 +35,24 @@ interface Grant {
   version: string
   expiresAt: number
   state: 'approved' | 'claimed' | 'revoked'
+  binding?: string
+  ancestors?: string[]
+  result?: { references: Reference[]; cursor?: string; keywordDigest?: string }
+  receipt?: TransferReceipt
 }
 
-type Selection = { operation: 'query'; keyword: string } | { operation: 'write'; entryId: string; revision: number }
+interface Reference { source: string; revision: number; contentDigest: string }
+interface TransferReceipt {
+  operation: Selection['operation']
+  attempts: number
+  transferred: number
+  localInvalidated?: boolean
+  remoteDeletion?: 'unsupported' | 'confirmed' | 'unknown'
+  completedAt?: number
+}
+type Selection = { operation: 'query'; keyword: string; after?: string }
+  | { operation: 'write'; entryId: string; revision: number }
+  | { operation: 'read' | 'delete'; fromGrantId: string; source: string; revision: number }
 type Request = Selection & ExternalMemoryScope & {
   serviceId: string; account: string; destination: string; transfer: true; maxBytes: number; maxAttempts: number
 }
@@ -47,6 +62,7 @@ const unavailable = () => new CoreError('UNAVAILABLE', 'The configured keyword s
 const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex')
 const retryable = new Set(['40001', '40P01', 'ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED'])
 const grantKind = 'external-memory-grant'
+const contentDigest = (text: string) => createHash('sha256').update(text).digest('hex')
 
 function supported(service: ExternalMemoryService) {
   return service?.method === 'postgres-keyword' && service.billing === 'self-hosted-unmetered'
@@ -67,12 +83,18 @@ function validate(value: unknown): Request {
     'transfer', 'maxBytes', 'maxAttempts']
   identifier(request.conversationId, 'conversationId')
   if (request.operation === 'query') {
-    fields.push('keyword')
+    fields.push('keyword', 'after')
     identifier(request.keyword, 'keyword')
+    if (request.after !== undefined) identifier(request.after, 'after')
     if (Buffer.byteLength(request.keyword) > 256 || credentialLike(request.keyword)) throw denied()
   } else if (request.operation === 'write') {
     fields.push('entryId', 'revision')
     identifier(request.entryId, 'entryId')
+    if (!Number.isSafeInteger(request.revision) || request.revision < 1) throw denied()
+  } else if (request.operation === 'read' || request.operation === 'delete') {
+    fields.push('source', 'revision', 'fromGrantId')
+    identifier(request.source, 'source')
+    identifier(request.fromGrantId, 'fromGrantId')
     if (!Number.isSafeInteger(request.revision) || request.revision < 1) throw denied()
   } else throw denied()
   if (Object.keys(request).some(key => !fields.includes(key)) || request.transfer !== true
@@ -83,20 +105,27 @@ function validate(value: unknown): Request {
 
 const verify = `SELECT current_user AS account, current_database() AS database,
   has_table_privilege(oid, 'SELECT') AS readable,
+  has_table_privilege(oid, 'DELETE') AS deletable,
   has_table_privilege(oid, 'INSERT') AND has_table_privilege(oid, 'UPDATE') AS writable
   FROM pg_catalog.pg_class WHERE oid = 'public.ds_keyword_memory'::regclass AND relkind = 'r'
   AND NOT relhasrules AND NOT relhastriggers`
 const lookup = `SELECT scope_key, source, revision, content FROM public.ds_keyword_memory
   WHERE scope_key = $1 AND strpos(lower(content), lower($2)) > 0
     AND octet_length(content) <= 32768 AND octet_length(source) <= 512
-  ORDER BY source LIMIT 8`
+  ORDER BY source COLLATE "C" LIMIT 9`
+const nextPage = lookup.replace('ORDER BY', 'AND source COLLATE "C" > $3 ORDER BY')
+const readReference = `SELECT scope_key, source, revision, content FROM public.ds_keyword_memory
+  WHERE scope_key = $1 AND source = $2 AND revision = $3 AND octet_length(content) <= 32768`
+const deleteReference = `DELETE FROM public.ds_keyword_memory
+  WHERE scope_key = $1 AND source = $2 AND revision = $3 AND encode(sha256(convert_to(content, 'UTF8')), 'hex') = $4
+  RETURNING scope_key, source, revision`
 const write = `INSERT INTO public.ds_keyword_memory AS existing (scope_key, source, revision, content)
   VALUES ($1, $2, $3, $4) ON CONFLICT (scope_key, source) DO UPDATE
   SET revision = excluded.revision, content = excluded.content
   WHERE existing.revision < excluded.revision OR (existing.revision = excluded.revision AND existing.content = excluded.content)
   RETURNING scope_key, source, revision, content`
 
-async function withAccount<T>(service: ExternalMemoryService, use: (client: Client, operations: Selection['operation'][]) => Promise<T>) {
+async function withAccount<T>(service: ExternalMemoryService, use: (client: Client, operations: Selection['operation'][], deletable: boolean) => Promise<T>) {
   const client = new Client({ host: service.host, port: service.port, user: service.account, database: service.database,
     ssl: service.ssl, password: service.password, connectionTimeoutMillis: 5000, statement_timeout: 5000, query_timeout: 6000,
     options: '-c search_path=pg_catalog' })
@@ -105,7 +134,7 @@ async function withAccount<T>(service: ExternalMemoryService, use: (client: Clie
     await client.connect()
     const identity = (await client.query(verify)).rows[0]
     if (identity?.account !== service.account || identity.database !== service.database || identity.readable !== true) throw denied()
-    return await use(client, identity.writable === true ? ['query', 'write'] : ['query'])
+    return await use(client, identity.writable === true ? ['query', 'write'] : ['query'], identity.deletable === true)
   } finally {
     await client.end().catch(() => {})
   }
@@ -126,10 +155,19 @@ export class ExternalMemory {
     if (endpoint === 'memory-external-verify') {
       const service = this.select(payload)
       try {
-        return await withAccount(service, async (_, operations) => ({ ...describe(service), verified: true, operations }))
+        return await withAccount(service, async (_, operations, deletable) => ({ ...describe(service), verified: true, operations, deletable }))
       } catch (error) {
         throw error instanceof CoreError ? error : unavailable()
       }
+    }
+    if (endpoint === 'memory-external-receipt') {
+      const id = payload.grantId
+      identifier(id, 'grantId')
+      return this.storage.transaction(this.instanceId, async tx => {
+        const grant = await tx.get<Grant>(grantKind, 'grant:' + id)
+        if (!grant?.receipt) throw denied()
+        return { grantId: id, state: grant.state, ...grant.receipt }
+      })
     }
     if (endpoint === 'memory-external-revoke') {
       const id = payload.grantId
@@ -148,18 +186,51 @@ export class ExternalMemory {
       ...(projectId !== undefined ? { projectId } : {}), ...(workItemId !== undefined ? { workItemId } : {}) }
     const fingerprint = digest([describe(service), request])
     const head = 'target:' + digest([conversationId, workItemId ?? null])
-    const prepare = async (tx: AsyncTx) => {
+    const invalidationKey = (scopeKey: string, source: string) => 'invalid:' + digest([describe(service), scopeKey, source])
+    const prepare = async (tx: AsyncTx, grant?: Grant) => {
       const { scopeKey, version, read } = await this.memory.externalAccessIn(tx, scope)
+      const binding = digest([describe(service), scopeKey, version])
       const args: (string | number)[] = [scopeKey]
+      const parentId = request.operation === 'query' ? request.after : request.operation === 'write' ? undefined : request.fromGrantId
+      const ancestors: string[] = []
+      let reference: Reference | undefined
       if (request.operation === 'query') args.push(request.keyword)
-      else {
+      if (parentId) {
+        const parent = await tx.get<Grant>(grantKind, 'grant:' + parentId)
+        if (!parent?.result || parent.id !== parentId || parent.binding !== binding || parent.state !== 'claimed'
+          || parent.expiresAt <= Date.now() || !grant && await tx.get(grantKind, head) !== parentId) throw denied()
+        ancestors.push(...(parent.ancestors ?? []), parentId)
+        if (ancestors.length > 100) throw denied()
+        for (const ancestor of parent.ancestors ?? []) {
+          const prior = await tx.get<Grant>(grantKind, 'grant:' + ancestor)
+          if (prior?.state !== 'claimed' || prior.binding !== binding || prior.expiresAt <= Date.now()) throw denied()
+        }
+        if (request.operation === 'query') {
+          if (!parent.result.cursor || parent.result.keywordDigest !== digest(request.keyword)) throw denied()
+          args.push(parent.result.cursor)
+        } else if (request.operation !== 'write') {
+          reference = parent.result.references.find(entry => entry.source === request.source && entry.revision === request.revision)
+          if (!reference) throw denied()
+          if (reference.source.startsWith('local:')) {
+            const text = await read(reference.source.slice(6), reference.revision)
+            if (!text || contentDigest(text) !== reference.contentDigest) throw denied()
+          }
+          args.push(reference.source, reference.revision)
+          if (request.operation === 'delete') args.push(reference.contentDigest)
+        }
+      }
+      if (request.operation === 'write') {
         const content = await read(request.entryId, request.revision)
         if (!content || credentialLike(content) || Buffer.byteLength(content) > 32768) throw denied()
         args.push('local:' + request.entryId, request.revision, content)
       }
+      if (request.operation !== 'query') {
+        const invalidated = await tx.get<{ revision: number; grantId: string }>(grantKind, invalidationKey(scopeKey, String(args[1])))
+        if (invalidated && invalidated.revision >= request.revision && invalidated.grantId !== grant?.id) throw denied()
+      }
       const bytes = args.reduce<number>((total, field) => total + Buffer.byteLength(String(field)), 0)
       if (bytes > request.maxBytes) throw denied()
-      return { version: digest([version, args]), scopeKey, read, args, bytes }
+      return { version: digest([version, args]), binding, ancestors, reference, scopeKey, read, args, bytes }
     }
     if (endpoint === 'memory-external-authorize') {
       const commandId = payload.commandId
@@ -172,8 +243,8 @@ export class ExternalMemory {
           if (grant?.fingerprint !== fingerprint) throw new CoreError('IDENTITY_CONFLICT', 'The transfer request changed.')
           return { grantId: grant.id, expiresAt: grant.expiresAt }
         }
-        const { version } = await prepare(tx)
-        const grant: Grant = { id: randomUUID(), fingerprint, version, expiresAt: Date.now() + 300000, state: 'approved' }
+        const { version, binding, ancestors } = await prepare(tx)
+        const grant: Grant = { id: randomUUID(), fingerprint, version, binding, ancestors, expiresAt: Date.now() + 300000, state: 'approved' }
         await tx.insert(grantKind, 'grant:' + grant.id, grant)
         await tx.insert(grantKind, key, grant.id)
         if (!await tx.replace(grantKind, head, grant.id)) await tx.insert(grantKind, head, grant.id)
@@ -187,37 +258,105 @@ export class ExternalMemory {
       const grant = await tx.get<Grant>(grantKind, 'grant:' + id)
       if (!grant || grant.state !== (claim ? 'approved' : 'claimed') || grant.fingerprint !== fingerprint
         || grant.expiresAt <= Date.now() || await tx.get<string>(grantKind, head) !== id) throw denied()
-      const current = await prepare(tx)
+      const current = await prepare(tx, grant)
       if (grant.version !== current.version) throw denied()
-      if (claim) await tx.replace(grantKind, 'grant:' + id, { ...grant, state: 'claimed' })
-      return current
+      if (claim) {
+        const receipt: TransferReceipt = { operation: request.operation, attempts: 0, transferred: 0 }
+        if (request.operation === 'delete') {
+          // Local invalidation and the single dispatch claim must survive an unavailable service or lost reply.
+          const key = invalidationKey(current.scopeKey, request.source)
+          const marker = { grantId: id, revision: request.revision }
+          if (!await tx.replace(grantKind, key, marker)) await tx.insert(grantKind, key, marker)
+          receipt.localInvalidated = true
+          receipt.remoteDeletion = 'unknown'
+        }
+        await tx.replace(grantKind, 'grant:' + id, { ...grant, state: 'claimed', receipt })
+      }
+      return { ...current, grant }
     }
     await this.storage.transaction(this.instanceId, tx => check(tx, true))
-    let transferred = 0
+    const reserve = () => this.storage.transaction(this.instanceId, async tx => {
+      const { grant, args, bytes } = await check(tx)
+      const prior = grant.receipt!
+      const receipt = { ...prior, transferred: prior.transferred + bytes, attempts: prior.attempts + 1 }
+      if (receipt.transferred > request.maxBytes || receipt.attempts > request.maxAttempts) throw denied()
+      await tx.replace(grantKind, 'grant:' + id, { ...grant, receipt })
+      return args
+    })
+    if (request.operation === 'delete') {
+      let remoteDeletion: TransferReceipt['remoteDeletion'] = 'unknown'
+      try {
+        remoteDeletion = await withAccount(service, async (client, _, deletable) => {
+          if (!deletable) return 'unsupported' as const
+          const args = await reserve()
+          const { rows } = await client.query<Row>(deleteReference, args)
+          const [row] = rows
+          return rows.length === 1 && row && row.scope_key === args[0] && row.source === args[1] && row.revision === args[2]
+            ? 'confirmed' as const : 'unknown' as const
+        })
+      } catch (error) {
+        if (error instanceof CoreError) throw error
+        // A lost DELETE response cannot authorize another mutation, even if the network error is retryable.
+      }
+      return this.storage.transaction(this.instanceId, async tx => {
+        const { grant } = await check(tx)
+        const receipt = { ...grant.receipt!, remoteDeletion, completedAt: Date.now() }
+        await tx.replace(grantKind, 'grant:' + id, { ...grant, receipt })
+        return { ...describe(service), grantId: id, ...receipt }
+      })
+    }
+    const statement = request.operation === 'query' ? request.after ? nextPage : lookup : request.operation === 'write' ? write : readReference
     for (let attempts = 1; attempts <= request.maxAttempts; attempts++) {
       await this.storage.transaction(this.instanceId, tx => check(tx))
       try {
         const { rows, operations, args } = await withAccount(service, async (client, operations) => {
-          if (!operations.includes(request.operation)) throw denied()
-          const { args, bytes } = await this.storage.transaction(this.instanceId, tx => check(tx))
-          transferred += bytes
-          if (transferred > request.maxBytes) throw denied()
-          const { rows } = await client.query<Row>(request.operation === 'query' ? lookup : write, args)
+          if (request.operation === 'write' && !operations.includes('write')) throw denied()
+          const args = await reserve()
+          const { rows } = await client.query<Row>(statement, args)
           return { rows, operations, args }
         })
         return await this.storage.transaction(this.instanceId, async tx => {
-          const { scopeKey, read } = await check(tx)
-          if (rows.length > 8 || request.operation === 'write' && rows.length !== 1) throw denied()
-          const items = []
-          for (const row of rows) {
-            if (row.scope_key !== scopeKey || !Number.isSafeInteger(row.revision) || row.revision < 1
-              || typeof row.content !== 'string' || Buffer.byteLength(row.content) > 32768) throw denied()
-            identifier(row.source, 'source')
+          const { scopeKey, read, grant, reference } = await check(tx)
+          if (rows.length > 9 || request.operation !== 'query' && rows.length !== 1) throw denied()
+          const valid = new Map<string, Row>()
+          const conflicts = new Set<string>()
+          let partial = false
+          let foreign = false
+          for (const row of rows.slice(0, 8)) {
+            if (row?.scope_key !== scopeKey) { foreign = true; continue }
+            if (!Number.isSafeInteger(row.revision) || row.revision < 1 || typeof row.content !== 'string'
+              || !row.content.trim() || Buffer.byteLength(row.content) > 32768 || credentialLike(row.content)) { partial = true; continue }
+            try { identifier(row.source, 'source') } catch { partial = true; continue }
+            if (credentialLike(row.source) || row.source === 'local:') { partial = true; continue }
             if (request.operation === 'write' && (row.source !== args[1] || row.revision !== args[2] || row.content !== args[3])) throw denied()
-            if (row.source.startsWith('local:') && await read(row.source.slice(6), row.revision) !== row.content) continue
+            if (request.operation === 'read' && (row.source !== args[1] || row.revision !== args[2]
+              || contentDigest(row.content) !== reference?.contentDigest)) throw denied()
+            if (request.operation === 'query' && request.after && Buffer.compare(Buffer.from(row.source), Buffer.from(String(args[2]))) <= 0) throw denied()
+            const prior = valid.get(row.source)
+            if (prior && (prior.content !== row.content || prior.revision !== row.revision)) conflicts.add(row.source)
+            valid.set(row.source, row)
+          }
+          const items = []
+          for (const row of valid.values()) {
+            const invalidated = await tx.get<{ revision: number }>(grantKind, invalidationKey(scopeKey, row.source))
+            if (conflicts.has(row.source) || invalidated && invalidated.revision >= row.revision
+              || row.source.startsWith('local:') && await read(row.source.slice(6), row.revision) !== row.content) {
+              partial = true
+              continue
+            }
             items.push({ source: row.source, revision: row.revision, content: row.content })
           }
-          return { ...describe(service), verified: true, operations, operation: request.operation, scope: scopeKey, attempts, transferred, items }
+          if (!items.length && (foreign || request.operation !== 'query')) throw denied()
+          const references = items.map(({ source, revision, content }) => ({ source, revision, contentDigest: contentDigest(content) }))
+          // Skip even withheld rows when paging so an entirely stale page cannot hide later live references.
+          const last = [...valid.keys()].at(-1)
+          const next = request.operation === 'query' && rows.length === 9 && last
+            ? { cursor: last, keywordDigest: digest(request.keyword) } : undefined
+          const result = { references, ...next }
+          const receipt = { ...grant.receipt!, completedAt: Date.now() }
+          await tx.replace(grantKind, 'grant:' + id, { ...grant, result, receipt })
+          return { ...describe(service), verified: true, operations, ...receipt, grantId: id, scope: scopeKey, items,
+            ...(partial || foreign ? { partial: true } : {}), ...(next ? { cursor: id } : {}) }
         })
       } catch (error) {
         if (error instanceof CoreError) throw error

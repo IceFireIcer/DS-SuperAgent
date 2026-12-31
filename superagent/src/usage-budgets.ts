@@ -469,6 +469,21 @@ export class UsageBudgets {
     })
   }
 
+  async preview(input: UsageBudgetRequest) {
+    const task = this.background.current
+    const request = requestOf(task ? { ...input, ...backgroundScope(task, input) } : input)
+    return this.storage.transaction(this.instanceId, async tx => {
+      await inheritWork(tx, request)
+      const rules = (await records<UsageBudgetRule>(tx, 'rule:')).filter(rule => matches(rule, request))
+      const at = this.now()
+      const entry = this.reservation(request, rules, at, '')
+      const pressure = await pressureIn(tx, rules, request, at, hold(entry))
+      const cost = priceCall({ seq: 0, at, provider: request.provider, model: request.model,
+        usage: estimate(request), estimated: true }, this.prices)
+      return { cost, pressure }
+    })
+  }
+
   async reserve(input: UsageBudgetRequest, additionalScopes: Partial<UsageBudgetScope>[] = []): Promise<string | undefined> {
     const task = this.background.current
     const original = requestOf(task ? { ...input, ...backgroundScope(task, input) } : input)

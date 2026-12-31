@@ -4,6 +4,7 @@ import { decideOperationIn, operationBlockedIn, operationForQuestionIn, readOper
 import { linkIncidentTicket } from './proactive-incidents.js'
 import { resolveRouterCapabilities } from './router-capabilities.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { dependencyState, revisePlan, type PlanRevisionRequest } from './work-dependencies.js'
 import type { UsageBudgets } from './usage-budgets.js'
 import { readWorkCheckpoints, recordWorkCheckpoint } from './work-checkpoints.js'
 import type { SourceClassificationOptions } from './source-classification.js'
@@ -34,7 +35,7 @@ import type { Previews, PreviewView } from './previews.js'
 import { Subagents, type SubagentsOptions, type SubagentView } from './subagents.js'
 import { Deliveries, type Delivery, type DeliveryOptions, type DeliveryView } from './deliveries.js'
 import { Outbox } from './outbox.js'
-import { HostLease, type HostOptions } from './host.js'
+import { HostLease, type HostAcquisition, type HostOptions } from './host.js'
 import { ClientAccess, type ClientIdentity } from './client-access.js'
 import { checkQuestionIn, type MainAnswerTarget } from './main-questions.js'
 import { feishuQuestionCode } from './feishu-delivery.js'
@@ -60,6 +61,7 @@ import { resolveRoleModels } from './role-models.js'
 import { RolePresetStore, type RolePresetApplication } from './role-preset-store.js'
 import { prepareRolePresetApplication, type LegacyPresetCopy, type PresetRole } from './role-presets.js'
 import { WorkerProfileStore } from './worker-profiles.js'
+import { workerModelCatalog } from './worker-model-pool.js'
 import { draftKey, instructionKey, validateBehaviorChange, type BehaviorChange, type BehaviorInterpreter,
   type BehaviorInstructionRecord, type ConfigDraft } from './config-instructions.js'
 import { DeliveryState, type DeliveryCondition, type DeliveryTarget } from './delivery-state.js'
@@ -179,6 +181,7 @@ export class Engine {
   private readonly outbox: Outbox
   private readonly storage: Storage
   private readonly host: HostLease
+  private hostRecovery: { epoch: number; done: Promise<void> } | undefined
   private readonly context: ContextReader
   private readonly sessions: NativeSessions | undefined
   private readonly roleConfig: RoleConfigStore
@@ -1845,10 +1848,20 @@ export class Engine {
     if (!acquired.previous && !await this.storage.transaction(this.instanceId, transaction => this.hostTakeoverPending(transaction))) {
       return acquired.lease
     }
-    if (!this.execution) {
-      await this.completeTakeoverWithoutRuntime()
-      return acquired.lease
+    // A concurrent renewal can see the pending epoch while its owner is still reconciling jobs.
+    const { epoch } = acquired.lease
+    if (this.hostRecovery?.epoch !== epoch) {
+      const done = this.recoverHost(acquired).finally(() => {
+        if (this.hostRecovery?.epoch === epoch) this.hostRecovery = undefined
+      })
+      this.hostRecovery = { epoch, done }
     }
+    await this.hostRecovery.done
+    return acquired.lease
+  }
+
+  private async recoverHost(acquired: HostAcquisition) {
+    if (!this.execution) return this.completeTakeoverWithoutRuntime()
     await this.execution.takeOverHost({ epoch: acquired.lease.epoch,
       ...(acquired.previous ? { previousHostId: acquired.previous.hostId, previousEpoch: acquired.previous.epoch,
         previousToken: acquired.previous.token } : {}) })
@@ -1858,7 +1871,6 @@ export class Engine {
       try { await this.execution.recoverInputs() }
       catch { /* The next start retries the durable Input scan. */ }
     }
-    return acquired.lease
   }
 
   getHostLease() {
@@ -1932,13 +1944,18 @@ export class Engine {
 
   private configureEffectsGate() {
     this.effects.setGate({
-      hold: async (tx, { payload }) => {
+      hold: async (tx, { payload, stream }) => {
         if (payload.type === 'source-stop') return false
         const update = typeof payload.updateId === 'string'
           ? (await tx.get<import('./work-delegation.js').MainWorkNotification>('work-update', payload.updateId))?.update : undefined
         const source = typeof payload.handoffId === 'string' ? await this.mainSources.get(tx, payload.handoffId) : undefined
         const ticketId = typeof payload.ticketId === 'string' ? payload.ticketId : update?.ticketId
         const workBriefId = typeof payload.workBriefId === 'string' ? payload.workBriefId : update?.workBriefId
+        if (ticketId && (payload.type === 'request-accepted' || payload.type === 'report-ready' || payload.purpose === 'result'
+          || stream === 'relay') && (await dependencyState(tx, ticketId)).blocked) {
+          const ticket = await tx.get<Work['ticket']>('ticket', ticketId)
+          if (ticket?.state === 'open' && !ticket.constraint) return true
+        }
         return isExecutionPaused(tx, { ...(ticketId ? { ticketId } : {}), ...(workBriefId ? { workBriefId } : {}),
           ...(typeof payload.inputId === 'string' ? { inputId: payload.inputId } : {}),
           background: payload.type === 'proactive-work' || !!source?.sourceInstanceId.startsWith('schedule:') })
@@ -3566,6 +3583,24 @@ export class Engine {
     return this.workDelegation.plan(binding.mainId, request.workBriefId)
   }
 
+  async reviseMainWorkPlan(request: PlanRevisionRequest) {
+    if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
+      throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This plan is outside the current authorization.')
+    }
+    return revisePlan(this.storage, request, { kind: 'authorized-main-actor', actorId: this.source.actorId,
+      sourceInstanceId: this.source.sourceInstanceId }, async tx => {
+      await this.assertHostAdmissionIn(tx)
+      const { binding, index } = await this.conversationIndexIn(tx, request.conversationId ?? 'main')
+      if (binding.mainId !== request.mainId || !(await activeConversations(tx,
+        await navigationScope(tx, this.source.actorId), [index])).length) {
+        throw new CoreError('SOURCE_NOT_AUTHORIZED', 'This Main cannot revise that work.')
+      }
+      if (this.processingPaused || await isExecutionPaused(tx, { workBriefId: request.workBriefId })) {
+        throw new CoreError('EXECUTION_PAUSED', 'Resume the work before revising the plan.')
+      }
+    })
+  }
+
   async getMainWorkCard(request: MainAddress & { workItemId: string }): Promise<MainWorkCard> {
     if (!this.workDelegation) throw new CoreError('DELEGATION_UNAVAILABLE', 'No authorized local workspace is configured.')
     if (request.instanceId !== this.instanceId || !this.source.allowedActorIds.includes(this.source.actorId)) {
@@ -3836,6 +3871,12 @@ export class Engine {
     return this.workerProfiles.list()
   }
 
+  workerModelCatalog(instanceId: string) {
+    this.assertPresetAccess(instanceId)
+    if (!this.sessions) throw new CoreError('UNAVAILABLE', 'Connect a model provider before selecting a Worker model.')
+    return workerModelCatalog(this.sessions.context)
+  }
+
   createWorkerProfile(command: { instanceId: string; commandId: string; profile: unknown }) {
     this.assertPresetAccess(command?.instanceId, true)
     identifier(command.commandId, 'commandId')
@@ -3847,6 +3888,12 @@ export class Engine {
     identifier(command.commandId, 'commandId')
     if (!(command.expectedRevision > 0)) throw new CoreError('INVALID_INPUT', 'Choose the saved profile revision.')
     return this.workerProfiles.save(this.commandKey(command.commandId), command.profile, command.expectedRevision)
+  }
+
+  deleteWorkerProfile(command: { instanceId: string; commandId: string; expectedRevision: number; profileId: string }) {
+    this.assertPresetAccess(command?.instanceId, true)
+    identifier(command.commandId, 'commandId')
+    return this.workerProfiles.delete(this.commandKey(command.commandId), command.profileId, command.expectedRevision)
   }
 
   previewRolePreset(command: { instanceId: string; commandId: string; copy: LegacyPresetCopy }) {

@@ -243,6 +243,38 @@ test('an uncertain command blocks the write even after turn cleanup and a restar
   await assert.rejects(blocked, { name: 'AbortError' })
 })
 
+test('a queued writer needs the exact delegated child cleanup even after a Host restart', async t => {
+  const { manager, start, tx, view, waiting } = fixture(t)
+  const owner = { ...request('first', 'src/model.ts'), subagentId: 'child' }
+  const child = { id: 'child', ticketId: 'first', assignmentId: owner.assignment.id, generation: owner.assignment.generation,
+    sessionId: 'child-session', environmentId: local.id, state: 'running', phase: 'running', startedAt: 10 }
+  const childKey = JSON.stringify(['subagent', child.ticketId]) + ':' + child.id
+  await tx(transaction => transaction.insert('subagent', childKey, child))
+  await manager.run(owner, async () => 'written')
+  await manager.finishTurn(owner.turnId)
+  const next = start('host-b')
+  await next.recover()
+  const changes = []
+  const write = next.run({ ...request('second', 'src/model.ts'),
+    async recheck() { changes.push('baseline') },
+    async validate(_tx, waited) { if (waited) changes.push('authorized') },
+  }, async () => changes.push('second'))
+  await waiting('second', next)
+  await next.run(request('independent', 'test/other.mjs'), async () => changes.push('independent'))
+  const settled = { ...child, phase: 'settled', state: 'completed', cleanupConfirmedAt: 20, finishedAt: 20 }
+  const update = value => tx(transaction => transaction.replace('subagent', childKey, value))
+  for (const fields of [{ state: 'unknown' }, { assignmentId: 'another' }, { generation: 'later' }, { sessionId: 'another' },
+    { environmentId: 'other' }, { phase: 'cleanup' }, { cleanupConfirmedAt: undefined }, { cleanupConfirmedAt: 5 }]) {
+    await update({ ...settled, ...fields })
+    assert.equal((await view('first', trigger, next))[0]?.state, 'unknown')
+  }
+  assert.deepEqual(changes, ['independent'])
+  await update(settled)
+  await write
+  assert.deepEqual(changes, ['independent', 'authorized', 'baseline', 'authorized', 'second'])
+  assert.deepEqual(await view('first', trigger, next), [])
+})
+
 test('independent outputs can both upgrade to serial checkout verification', async t => {
   const { manager, waiting } = fixture(t)
   for (const name of ['alpha', 'beta']) await manager.run(request(name, name), async () => true)

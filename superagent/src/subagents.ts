@@ -12,6 +12,7 @@ import type { UsageBudgets } from './usage-budgets.js'
 import { estimateContextTokens } from './context-window.js'
 import { BackgroundWork } from './background.js'
 import type { RoleModel } from './config.js'
+import { installAgentTools } from './native-tool-registry.js'
 
 export type SubagentState = 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'unknown'
 export type SubagentPhase = 'registered' | 'starting' | 'running' | 'cleanup' | 'settled'
@@ -27,12 +28,17 @@ interface SubagentOutcome {
 }
 
 interface SubagentEvidence {
+  /** Worker is depth zero. Older records describe direct children. */
+  depth?: number
+  parentId?: string
   parentSessionId?: string
   cwd?: string
   tools?: string[]
   usage?: SessionTokenUsage
   deadlineAt?: number
   cleanupConfirmedAt?: number
+  provider?: string
+  model?: string
   /** The original turn evidence stays separate while cleanup is pending or cancellation won. */
   outcome?: SubagentOutcome
 }
@@ -69,6 +75,7 @@ export interface SubagentView extends SubagentEvidence {
   environmentId: string
   configurationRevision?: number
   sessionId: string
+  messageId?: string
   phase: SubagentPhase
   task: string
   state: SubagentState
@@ -94,6 +101,10 @@ export interface SubagentReservation {
 export interface SubagentsOptions {
   /** Subagents allowed per Ticket at once. Defaults to 2. */
   maxPerTicket?: number
+  /** Explicitly allow a second native level. The default is one. */
+  maxDepth?: 1 | 2
+  /** Direct children of one parent, within the shared Ticket capacity. Defaults to 2. */
+  maxPerParent?: number
   /** How long one subagent may run before its declared deadline. Defaults to 10 minutes. */
   deadlineMs?: number
   /** Largest result kept from one subagent, in bytes. Defaults to 16384. */
@@ -121,6 +132,8 @@ export interface SubagentScope {
   authorize(tx: AsyncTx): Promise<void>
   /** Re-checks, before every child tool call, that this subtask is still the live one. */
   guard(): Promise<void>
+  /** Rebuild inherited tools for the descendant's own write reservation identity. */
+  childTools?(id: string): NativeTool[]
 }
 
 export interface SubagentStart {
@@ -165,6 +178,8 @@ interface LiveChild {
  */
 export class Subagents {
   readonly maxPerTicket: number
+  readonly maxDepth: 1 | 2
+  readonly maxPerParent: number
   private budgets: UsageBudgets | undefined
   configureBudgets(budgets: UsageBudgets) { this.budgets = budgets }
 
@@ -180,10 +195,15 @@ export class Subagents {
   constructor(private readonly context: Context, private readonly storage: Storage, private readonly instanceId: string,
     private readonly runtimeToken: string, options: SubagentsOptions = {}, private readonly now: () => number = Date.now) {
     this.maxPerTicket = options.maxPerTicket ?? 2
+    this.maxDepth = options.maxDepth ?? 1
+    this.maxPerParent = options.maxPerParent ?? 2
     this.deadlineMs = options.deadlineMs ?? 600000
     this.maxResultBytes = options.maxResultBytes ?? 16384
     this.cleanupMs = options.cleanupMs ?? 5000
     if (!Number.isInteger(this.maxPerTicket) || this.maxPerTicket < 1 || this.maxPerTicket > 8) throw new CoreError('INVALID_CONFIG', 'Invalid subagent budget.')
+    if (![1, 2].includes(this.maxDepth) || !Number.isInteger(this.maxPerParent) || this.maxPerParent < 1 || this.maxPerParent > 8) {
+      throw new CoreError('INVALID_CONFIG', 'Subagents permit depth one or two and at most eight direct children.')
+    }
     if (!Number.isInteger(this.deadlineMs) || this.deadlineMs < 1000 || this.deadlineMs > 3600000) throw new CoreError('INVALID_CONFIG', 'Invalid subagent deadline.')
     if (!Number.isInteger(this.maxResultBytes) || this.maxResultBytes < 256 || this.maxResultBytes > 262144) throw new CoreError('INVALID_CONFIG', 'Invalid subagent result budget.')
     if (!Number.isInteger(this.cleanupMs) || this.cleanupMs < 100 || this.cleanupMs > 30000) throw new CoreError('INVALID_CONFIG', 'Invalid subagent cleanup budget.')
@@ -203,18 +223,33 @@ export class Subagents {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The child Agent runtime is shutting down.')
     if (this.running.has(id)) throw new CoreError('IDENTITY_CONFLICT', 'This child Agent already has an owner.')
     const header = scope.parent.session.header
-    if ((header.delegationDepth ?? 0) > 0 || header.origin === 'subagent' || scope.tools.some(tool => tool.name === 'delegate_subagent')) {
-      throw new CoreError('SUBAGENT_DEPTH', 'Only a Worker may delegate a direct subtask.')
-    }
+    const parentEntry = [...this.running.values()].find(entry => entry.handle?.agent === scope.parent)
+    const parent = parentEntry?.record
+    const depth = parent ? (parent.depth ?? 1) + 1 : 1
+    if (depth > this.maxDepth || parent && header.delegationDepth !== parent.depth
+      || !parent && ((header.delegationDepth ?? 0) > 0 || header.origin === 'subagent')
+      || scope.tools.some(tool => tool.name === 'delegate_subagent')) throw new CoreError('SUBAGENT_DEPTH', 'This subtask exceeds the configured native delegation depth.')
     if (mandateId !== scope.mandateId) throw new CoreError('MANDATE_CHANGED', 'The subtask must inherit the current Mandate.')
-    if ((await this.activeIn(tx, ticketId)).length >= this.maxPerTicket) throw new CoreError('SUBAGENT_BUDGET', 'This Ticket already runs its declared number of subagents.')
+    const active = await this.activeIn(tx, ticketId)
+    if (active.length >= this.maxPerTicket || active.filter(row => row.parentSessionId === scope.parent.id).length >= this.maxPerParent) {
+      throw new CoreError('SUBAGENT_BUDGET', 'This parent or Ticket already runs its declared number of subagents.')
+    }
+    if (parent && (parentEntry?.stopping || parent.ticketId !== ticketId || parent.assignmentId !== assignmentId || parent.generation !== generation
+      || parent.mandateId !== mandateId || parent.cwd !== scope.cwd || parent.environmentId !== scope.environmentId
+      || scope.model.provider !== parentEntry?.scope.model.provider || scope.model.model !== parentEntry?.scope.model.model
+      || scope.configurationRevision !== parent.configurationRevision || this.now() >= parent.deadlineAt
+      || scope.tools.some(tool => !parent.tools?.includes(tool.name)))) throw new CoreError('STALE_ASSIGNMENT', 'The ancestor no longer owns this work.')
     await scope.authorize(tx)
     const startedAt = this.now()
     const record: LiveChild['record'] = {
       id, ticketId, assignmentId, generation, mandateId, environmentId: scope.environmentId,
-      sessionId: 'subagent-' + randomUUID(), messageId: randomUUID(), parentSessionId: scope.parent.id,
-      cwd: scope.cwd, tools: scope.tools.map(tool => tool.name), configurationRevision: scope.configurationRevision,
-      task: request.task, state: 'running', phase: 'registered', startedAt, deadlineAt: startedAt + this.deadlineMs,
+      sessionId: 'subagent-' + randomUUID(), messageId: randomUUID(), parentSessionId: scope.parent.id, depth,
+      ...(parent ? { parentId: parent.id } : {}),
+      cwd: scope.cwd, tools: [...scope.tools.map(tool => tool.name), ...(depth < this.maxDepth ? ['delegate_subagent'] : [])],
+      configurationRevision: scope.configurationRevision,
+      provider: scope.model.provider, model: scope.model.model,
+      task: request.task, state: 'running', phase: 'registered', startedAt,
+      deadlineAt: Math.min(startedAt + this.deadlineMs, parent?.deadlineAt ?? Infinity),
       runtimeToken: this.runtimeToken,
     }
     if (!await this.belongsToWorker(tx, record)) throw new CoreError('STALE_ASSIGNMENT', 'The delegating Worker has changed.')
@@ -253,7 +288,7 @@ export class Subagents {
   /** Status, cancellation and automatic delivery share the same ownership check. */
   async getForWorker(tx: AsyncTx, assignment: Assignment, id: string, delivery = false) {
     const record = await this.get(tx, assignment.ticketId, id)
-    if (!record || record.assignmentId !== assignment.id || record.generation !== assignment.generation
+    if (!record || record.parentId || record.assignmentId !== assignment.id || record.generation !== assignment.generation
       || delivery && !canReturn(record) || !await this.belongsToWorker(tx, record)) return undefined
     return record
   }
@@ -291,6 +326,10 @@ export class Subagents {
     if (!isActive(record.state) || record.cancelReason) return record
     const cancelling: SubagentRecord = { ...record, state: 'cancelling', cancelReason: reason }
     await tx.replace('subagent', key(record.ticketId, record.id), cancelling)
+    if (!record.parentId) for (const entry of await this.index.active(tx, record.ticketId)) {
+      const child = await tx.get<SubagentRecord>('subagent', key(record.ticketId, entry.id))
+      if (child?.parentId === record.id && child.parentSessionId === record.sessionId) await this.cancelIn(tx, child, reason)
+    }
     return cancelling
   }
 
@@ -329,16 +368,18 @@ export class Subagents {
 
   /** The timeout bounds the caller's wait, never the lifetime of the claim or the cleanup operation. */
   async stopChildren(ids: string[]): Promise<string[]> {
+    const requested = new Set(ids)
+    for (const entry of this.running.values()) if (entry.record.parentId && requested.has(entry.record.parentId)) requested.add(entry.record.id)
     const stopped: string[] = []
     const deadline = AbortSignal.timeout(this.cleanupMs)
-    await Promise.all([...new Set(ids)].map(async id => {
+    await Promise.all([...requested].map(async id => {
       const entry = this.running.get(id)
       if (!entry) return
       this.cancel(entry)
       if (entry.run) await withTimeout(entry.run, deadline)
-      if (entry.cleaned) stopped.push(id)
+      if (entry.cleaned && ![...this.running.values()].some(child => child.record.parentId === id && !child.cleaned)) stopped.push(id)
     }))
-    return stopped
+    return stopped.filter(id => ids.includes(id))
   }
 
   async finishStopped(ids: string[]) {
@@ -385,6 +426,43 @@ export class Subagents {
     })
   }
 
+  // The leaf result is a tool response to the direct parent. Only that parent's own outcome wakes the Worker.
+  private nestedTool(entry: LiveChild, guard: () => Promise<void>): NativeTool {
+    return { name: 'delegate_subagent', description: 'Delegate one bounded leaf task and return its checked outcome within this deadline.',
+      parameters: { task: { type: 'string', required: true } },
+      execute: async (args, signal) => {
+        const parent = entry.handle?.agent
+        if (!parent || entry.stopping || signal.aborted) throw new CoreError('SUBAGENT_CANCELLED', 'The parent has stopped.')
+        const { ticketId, assignmentId, generation, mandateId } = entry.record
+        const id = randomUUID()
+        const scope = { ...entry.scope, parent, tools: entry.scope.childTools?.(id) ?? entry.scope.tools }
+        let child: SubagentRecord
+        try {
+          child = await this.storage.transaction(this.instanceId, tx => this.start(tx, { ticketId, id, assignmentId,
+            generation, mandateId, scope, task: typeof args.task === 'string' ? args.task : '' }))
+        } catch (error) {
+          this.abandon(id)
+          throw error
+        }
+        this.attach(child, scope)
+        const leaf = this.running.get(id)
+        const cancel = () => { if (leaf) this.cancel(leaf) }
+        if (signal.aborted) cancel()
+        else signal.addEventListener('abort', cancel, { once: true })
+        try {
+          if (leaf?.run) await withTimeout(leaf.run, AbortSignal.any([signal,
+            AbortSignal.timeout(Math.max(1, entry.record.deadlineAt - this.now()))]))
+          await guard()
+          const result = await this.view(ticketId, id)
+          if (result.sessionId !== child.sessionId || result.parentSessionId !== parent.id || !result.settled) {
+            throw new CoreError('UNKNOWN_OUTCOME', 'The delegated child has not confirmed cleanup.')
+          }
+          return JSON.stringify({ subagentId: id, state: result.state, result: result.result, reason: result.reason })
+        } finally { signal.removeEventListener('abort', cancel) }
+      },
+    }
+  }
+
   private async drive(entry: LiveChild) {
     const { record, scope } = entry
     const { ticketId, id, sessionId } = record
@@ -414,10 +492,10 @@ export class Subagents {
       if (!await this.advance(entry, scope, 'starting') || entry.stopping) return
       entry.handle = await this.context.agents.withInitiator(scope.parent, () => this.context.agents.create({
         sessionId: SessionId(sessionId),
-        meta: { cwd: scope.cwd, origin: 'subagent', delegationDepth: 1, parentSession: scope.parent.id },
-        agentOptions: { provider: scope.model.provider, model: scope.model.model,
+        meta: { cwd: scope.cwd, origin: 'subagent', delegationDepth: record.depth ?? 1, parentSession: scope.parent.id },
+        agentOptions: { provider: scope.model.provider, model: scope.model.model, maxTokens: 4096,
           ...(scope.model.effort ? { reasoningEffort: ReasoningEffortId(scope.model.effort) } : {}) },
-        setup: scoped => {
+        setup: (scoped, agent) => {
           scoped.on('llm/stream', async function* (options, next) {
             if (options.sessionId !== sessionId || options.purpose) return yield* next()
             if (options.provider !== scope.model.provider || options.model !== scope.model.model) {
@@ -428,6 +506,7 @@ export class Subagents {
             yield* next()
           })
           scoped.on('agent/request', async ({ agent }, next) => {
+            if (agent.id !== sessionId) return next()
             await settleBudget()
             await guard()
             if (this.budgets) {
@@ -442,9 +521,10 @@ export class Subagents {
             }
             return next()
           })
-          scoped.tools.restrict({ allow: [] })
-          for (const tool of scope.tools) scoped.tools.register(defineChildTool(tool, guard))
-          scoped.systemPrompt.section({ name: 'superagent-subagent', order: 0, text: 'You are a delegated subtask of one Worker. Do the subtask, report what you did in plain text, and do not deliver results, ask a human or delegate further. Your working directory and tools are the Worker’s own.' })
+          const inheritedTools = [...scope.tools, ...((record.depth ?? 1) < this.maxDepth ? [this.nestedTool(entry, guard)] : [])]
+          installAgentTools(scoped, agent, inheritedTools.map(tool => ({ definition: defineChildTool(tool, guard), when: () => true })))
+          scoped.systemPrompt.section({ name: 'superagent-subagent', order: 0, text: 'You are a delegated subtask of one Worker. Do the subtask and report evidence in plain text. Your working directory, authority and tools belong to the Worker. '
+            + ((record.depth ?? 1) < this.maxDepth ? 'You may delegate one more native level within the shared Ticket limits.' : 'Complete this leaf task within its inherited scope.') })
         },
       }))
       if (entry.stopping) return
@@ -487,6 +567,7 @@ export class Subagents {
         return this.finish(tx, current)
       })
       if (settled && !this.handlers?.settledIn && !this.closed && canReturn(settled)
+        && !settled.parentId
         && await this.storage.transaction(this.instanceId, tx => this.belongsToWorker(tx, settled))) {
         if (settled.cancelReason === 'deadline') this.handlers?.deadline?.(settled)
         else this.handlers?.settled?.(settled)
@@ -503,6 +584,10 @@ export class Subagents {
   }
 
   private async finish(tx: AsyncTx, record: SubagentRecord) {
+    if (!record.parentId) for (const entry of await this.index.active(tx, record.ticketId)) {
+      const child = await tx.get<SubagentRecord>('subagent', key(record.ticketId, entry.id))
+      if (child?.parentId === record.id && isActive(child.state)) return this.unknown(tx, record, 'A descendant still has an unconfirmed result or cleanup.')
+    }
     const now = this.now()
     const final: SubagentRecord = { ...record, phase: 'settled', finishedAt: now, cleanupConfirmedAt: now }
     delete final.reason
@@ -521,14 +606,23 @@ export class Subagents {
     if (history?.activeCount) {
       await tx.replace('background', historyKey(record.ticketId), { ...history, activeCount: history.activeCount - 1 })
     }
-    if (this.handlers?.settledIn && canReturn(final) && await this.belongsToWorker(tx, final)) {
+    if (this.handlers?.settledIn && !final.parentId && canReturn(final) && await this.belongsToWorker(tx, final)) {
       await this.handlers.settledIn(tx, final)
     }
     return final
   }
 
   /** Only the original Worker can consume the result, including when a relay is replayed. */
-  private async belongsToWorker(tx: AsyncTx, record: SubagentRecord) {
+  private async belongsToWorker(tx: AsyncTx, record: SubagentRecord): Promise<boolean> {
+    if (record.parentId) {
+      const parent = await tx.get<SubagentRecord>('subagent', key(record.ticketId, record.parentId))
+      if (!parent || parent.parentId || parent.sessionId !== record.parentSessionId || (parent.depth ?? 1) !== 1 || record.depth !== 2
+        || parent.assignmentId !== record.assignmentId || parent.generation !== record.generation || parent.mandateId !== record.mandateId
+        || parent.environmentId !== record.environmentId || parent.cwd !== record.cwd || !parent.deadlineAt || !record.deadlineAt
+        || parent.deadlineAt < record.deadlineAt
+        || parent.state !== 'running' || parent.cancelReason || !await this.belongsToWorker(tx, parent)) return false
+      return true
+    }
     const current = await tx.get<Assignment>('assignment', record.ticketId)
     const ticket = await tx.get<Work['ticket']>('ticket', record.ticketId)
     return current?.state === 'running' && current.id === record.assignmentId && current.generation === record.generation
@@ -559,6 +653,10 @@ export class Subagents {
       delete live.reason
       if (record.state !== state || record.finishedAt !== undefined) await tx.replace('subagent', key(record.ticketId, record.id), live)
       return live
+    }
+    if (!owner && !record.parentId) for (const entry of await this.index.active(tx, record.ticketId)) {
+      const child = await tx.get<SubagentRecord>('subagent', key(record.ticketId, entry.id))
+      if (child?.parentId === record.id && isActive(child.state)) await this.reconcile(tx, child)
     }
     const evidence = !owner && await this.persistedOutcome(record)
     if (evidence) return this.finish(tx, { ...record, ...evidence })
@@ -679,7 +777,10 @@ export class Subagents {
   private viewOf(record: SubagentRecord): SubagentView {
     const handle = this.running.get(record.id)?.handle
     const usage = record.usage ?? (handle?.agent.id === record.sessionId ? sessionUsage(handle.agent.session.snapshotEvents()) : undefined)
-    return { id: record.id, ticketId: record.ticketId, assignmentId: record.assignmentId, generation: record.generation,
+    return { id: record.id, ticketId: record.ticketId, assignmentId: record.assignmentId, generation: record.generation, depth: record.depth ?? 1,
+      ...(record.parentId ? { parentId: record.parentId } : {}),
+      ...(record.messageId ? { messageId: record.messageId } : {}),
+      ...(record.provider ? { provider: record.provider } : {}), ...(record.model ? { model: record.model } : {}),
       mandateId: record.mandateId, ...(record.configurationRevision === undefined ? {} : { configurationRevision: record.configurationRevision }), sessionId: record.sessionId,
       phase: record.phase ?? (isActive(record.state) ? 'running' : 'settled'), environmentId: record.environmentId,
       ...(record.cwd ? { cwd: record.cwd } : {}), ...(record.tools ? { tools: record.tools } : {}),
@@ -700,7 +801,7 @@ function isActive(state: SubagentState) {
 }
 
 function matchesChild(record: SubagentRecord, header: SessionHeader) {
-  return header.id === record.sessionId && header.origin === 'subagent' && header.delegationDepth === 1 && !!header.parentSession
+  return header.id === record.sessionId && header.origin === 'subagent' && header.delegationDepth === (record.depth ?? 1) && !!header.parentSession
     && (!record.parentSessionId || header.parentSession === record.parentSessionId)
     && (!record.cwd || header.cwd === record.cwd)
 }

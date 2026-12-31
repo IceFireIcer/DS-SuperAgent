@@ -281,7 +281,7 @@ function fileAssertion(text: string) {
   if (office) return { kind: 'office' as const, path: office[1]!, expected: 0 }
 }
 
-function measuredFile(file: Artifact, run: Assignment) {
+export function measuredFile(file: Artifact, run: Assignment) {
   const { reference, path, bytes, sha256 } = file
   const world = run.environment
   if (!world || reference?.kind !== 'artifact' || reference.environmentId !== world.id || reference.environmentKind !== world.kind

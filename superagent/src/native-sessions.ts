@@ -4,6 +4,7 @@ import { installAgentTools } from './native-tool-registry.js'
 import { renderRoleInstructions } from './instruction-history.js'
 import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import { contextEndpoint, RoleContextAccess } from './role-context.js'
+import { WorkerModelRouting, type PoolRequest } from './worker-model-pool.js'
 import { prepareContextRecall } from './context-recall.js'
 import type { CapabilityLifecycle } from './capability-lifecycle.js'
 import type { UsageBudgets, UsageBudgetScope } from './usage-budgets.js'
@@ -42,7 +43,23 @@ declare module '@deepseek-ai/dsh-llm' {
 
 type PublishFork = (childId: string, inheritedThroughSeq: number,
   timing?: { preparedAt: number; checkpointAt: number; successorAt: number }) => Promise<void>
+export interface StepInput {
+  id: string
+  text: string
+}
+export interface StepReceipt {
+  turn: number
+  step: number
+  at: number
+  sessionId: string
+}
+export interface StepInputs {
+  collect(): Promise<StepInput[]>
+  validate(): Promise<void>
+  requested(receipt: StepReceipt): Promise<void>
+}
 export interface NativeSessionRequest {
+  stepInputs?: StepInputs
   configuredCapabilities?: readonly { kind: 'skill' | 'mcp'; name: string }[]
   directionVersion?: number | undefined
   workLinks?: readonly { kind: 'checkpoint' | 'report'; id: string }[]
@@ -54,7 +71,9 @@ export interface NativeSessionRequest {
   evidence?: BoundContextEvidence
   phase?: string
   injections?: readonly string[]
-  sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; revalidate?: () => Promise<void>; onBeforeModel?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
+  modelPool?: PoolRequest
+  onBeforeModel?: (model?: RoleModel) => Promise<void>
+  sessionId: string; requireExisting?: boolean; role: 'main' | 'router' | 'worker'; text: string; content?: AdmittedPromptContentPart[]; tools: NativeTool[]; cwd?: string; signal?: AbortSignal; revalidate?: () => Promise<void>; onDelivered?: () => Promise<void>; coalesce?: boolean; routerScope?: string; messageId?: string; source?: UserMessage['source']; onMessagePersisted?: (seq: number) => Promise<void>; onForkPrepared?: PublishFork; instructions?: string; skills?: string[]; profile?: RoleProfile; stepBudget?: number; timeoutMs?: number }
 export interface NativeSessionsOptions {
   contextWindowPolicy?: ContextWindowPolicy; main?: AgentOptions; mainCwd?: string; router: AgentOptions; worker: AgentOptions; timeoutMs?: number
   followMain?: { router: boolean; worker: boolean }
@@ -609,9 +628,35 @@ export class NativeSessions {
   }
 
   private async execute(request: NativeSessionRequest, queuedEndpoint: string): Promise<NativeSessionResult> {
+    if (!request.modelPool || !request.profile || request.role !== 'worker') return this.executePrepared(request, queuedEndpoint)
+    const { profile, modelPool } = request
+    let current = request
+    let firstSeq: number | undefined
+    let steps = 0
+    for (;;) {
+      request.signal?.throwIfAborted()
+      const history = await this.readSessionEvents(request.sessionId) ?? []
+      const routing = new WorkerModelRouting(this.context, current, modelPool, this.compaction?.roleAccess ?? this.localAccess,
+        this.budgets, queuedEndpoint, history)
+      const model = await routing.select()
+      const result = await this.executePrepared({ ...current, profile: { ...profile, model, modelSource: 'custom' } }, queuedEndpoint, routing)
+      firstSeq ??= result.turnStartSeq
+      steps += result.stepCount
+      if (!routing.failed || result.forkedSessionId) {
+        return { ...result, stepCount: steps, ...(firstSeq === undefined ? {} : { turnStartSeq: firstSeq }) }
+      }
+      if (request.stepBudget && steps >= request.stepBudget) throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
+      // The original input and tool receipts are already in the persisted session. Resume from them once.
+      const { content: _content, messageId: _messageId, onMessagePersisted: _receipt, onDelivered: _delivered, ...continuation } = request
+      current = { ...continuation, requireExisting: true, text: 'Continue from the previous request. Check prior tool results and receipts before acting. Never repeat completed operations.',
+        ...(request.stepBudget ? { stepBudget: request.stepBudget - steps } : {}) }
+    }
+  }
+
+  private async executePrepared(request: NativeSessionRequest, queuedEndpoint: string, routing?: WorkerModelRouting): Promise<NativeSessionResult> {
     // A queued turn has not acquired any model or tool authority yet.
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { return await this.executeTurn(request, queuedEndpoint) }
+      try { return await this.executeTurn(request, queuedEndpoint, routing) }
       catch (error) {
         if (!(error instanceof CoreError) || error.code !== 'CONTEXT_PREPARATION_CHANGED') throw error
       }
@@ -619,7 +664,7 @@ export class NativeSessions {
     throw new CoreError('CONTEXT_MODEL_CHANGED', 'The model changed repeatedly during preparation. Retry on a stable route.')
   }
 
-  private async executeTurn(request: NativeSessionRequest, queuedEndpoint: string) {
+  private async executeTurn(request: NativeSessionRequest, queuedEndpoint: string, routing?: WorkerModelRouting) {
     if (this.closed) throw new CoreError('RUNTIME_CLOSED', 'The native Session adapter is closed.')
     if (!this.context.get('sessionPersistence')) throw new CoreError('PERSISTENCE_REQUIRED', 'A native Session persistence provider is required before execution.')
     if (request.stepBudget !== undefined && (!Number.isInteger(request.stepBudget) || request.stepBudget < 1 || request.stepBudget > 100)) {
@@ -832,6 +877,20 @@ export class NativeSessions {
           if (extra) assembly.sections.push({ name: 'superagent-evidence', order: 1, text: extra, interpolate: false })
           return next()
         })
+        let stepBatch: { turn: number; step: number; messages: StepInput[] } | undefined
+        let additionalTokens = 0
+        const inputs = request.stepInputs
+        if (inputs) scoped.on('agent/pre-step', async ({ turn, step, signal }, next) => {
+          const decision = await next()
+          if (decision.kind !== 'enter' || signal.aborted) return decision
+          const messages = await inputs.collect()
+          stepBatch = { turn, step, messages }
+          if (!messages.length) return decision
+          const additional: UserMessage[] = messages.map(({ id, text }) => ({ id: MessageId(id), role: 'user',
+            source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+          additionalTokens += estimateContextTokens(JSON.stringify(additional))
+          return { ...decision, messages: [...decision.messages, ...additional] }
+        })
         if (switched) scoped.on('agent/pre-step', async ({ step }, next) => {
           const decision = await next()
           return step === 1 && decision.kind === 'enter' ? { ...decision, startsRequestSeries: true } : decision
@@ -850,10 +909,45 @@ export class NativeSessions {
                 ...(options.maxTokens ? { nextOutputTokens: options.maxTokens, outputCap: options.maxTokens } : {}) }))
             }
             await verify(true)
+            if (inputs) {
+              await inputs.validate()
+              for (const entry of stepBatch?.messages ?? []) {
+                if (!options.messages.some(row => row.role === 'user' && row.id === entry.id
+                  && row.content.some(block => block.type === 'text' && block.text === entry.text))) {
+                  throw new CoreError('STALE_INPUT', 'The prepared request lost a direction change.')
+                }
+              }
+            }
+            if (routing) {
+              const events = agent.session.snapshotEvents()
+              await settle(events)
+              const id = await routing.start({ inputTokens: estimateContextTokens(JSON.stringify([
+                options.system, options.messages, options.tools, options.toolHistory,
+              ])), outputTokens: options.maxTokens ?? creation.agentOptions.maxTokens ?? 4096,
+              durationMs: timeoutMs, messageId, afterSeq: Number(events.at(-1)?.seq ?? -1) })
+              try {
+                await request.revalidate?.()
+                await verify(true)
+                await inputs?.validate()
+                assertCurrent()
+              } catch (error) {
+                await budgets?.cancel(id)
+                throw error
+              }
+              if (id) pending = { id, started: Date.now(), offset: events.length }
+            }
             dispatched = true
           } catch (error) { return failAdmission(agent, error) }
-          for await (const chunk of next()) {
+          const stream = next()
+          for await (const chunk of routing ? routing.observe(stream) : stream) {
             try { assertCurrent() } catch (error) { return failAdmission(agent, error) }
+            // Pre-step admission and persistence are not evidence of a model response. Retries share the batch.
+            if (inputs && stepBatch && !(chunk.type === 'finish' && chunk.reason.kind === 'error')) {
+              const { turn, step } = stepBatch
+              try { await inputs.requested({ turn, step, sessionId: request.sessionId, at: Date.now() }) }
+              catch (error) { return failAdmission(agent, error) }
+              stepBatch = undefined
+            }
             yield chunk
           }
         })
@@ -867,7 +961,7 @@ export class NativeSessions {
             throw new CoreError('STEP_BUDGET', 'The Session step budget was exhausted.')
           }
           withdrawStaleSections(agent.session, turn, step, system, extra)
-          if (budgets) {
+          if (budgets && !routing) {
             const events = agent.session.snapshotEvents()
             await settle(events)
             const plan = prepared?.currentPlan()
@@ -877,7 +971,7 @@ export class NativeSessions {
               const id = await budgets.reserve({ lane: 'foreground',
                 purpose: request.role === 'main' ? 'conversation' : request.role === 'router' ? 'planning' : 'execution',
                 ...request.usageScope, role: request.role, sessionId: request.sessionId, messageId, requestId: randomUUID(),
-                afterSeq: Number(events.at(-1)?.seq ?? -1), provider: route.provider, model: route.model, inputTokens: inputTokens + transientTokens,
+                afterSeq: Number(events.at(-1)?.seq ?? -1), provider: route.provider, model: route.model, inputTokens: inputTokens + transientTokens + additionalTokens,
                 outputTokens: creation.agentOptions.maxTokens ?? 4096, durationMs: timeoutMs }, request.additionalScopes)
               if (id) pending = { id, started: Date.now(), offset: events.length }
             } catch (error) {
@@ -955,7 +1049,7 @@ export class NativeSessions {
     try {
       request.signal?.throwIfAborted()
       await verify()
-      await request.onBeforeModel?.()
+      await request.onBeforeModel?.(route)
       assertCurrent()
       if (prepared?.applyCompaction) {
         try {

@@ -27,6 +27,8 @@ const copy = {
   'Current conversation': ['当前对话', '目前對話'],
   'Current project': ['当前项目', '目前專案'],
   'All authorized projects': ['全部已授权项目', '所有已授權專案'],
+  'Workspace filter': ['工作空间', '工作空間'],
+  'All workspaces': ['全部工作空间', '所有工作空間'],
   'All projects': ['全部项目', '所有專案'],
   'All conversations': ['全部对话', '所有對話'],
   'All sources': ['全部来源', '所有來源'],

@@ -141,6 +141,7 @@ test('two native Workers request and answer a contract through the original Main
   const started = new Set()
   const results = new Map()
   const contract = 'The response includes an integer revision.'
+  const notices = ['dependency_ready', 'interface_changed', 'conflict_detected', 'review_request', 'handoff']
   const request = { commandId: 'contract', kind: 'information_request', text: 'Which field identifies the version?' }
   const read = 'read_work_messages'
   const send = 'send_work_message'
@@ -177,6 +178,14 @@ test('two native Workers request and answer a contract through the original Main
         if (step === 2) { results.set('receipt', reply()); yield* toolResponse(send, request, 'retry'); return }
         if (step === 3) {
           assert.deepEqual(reply(), results.get('receipt'))
+        }
+        const notice = notices[step - 3]
+        if (notice) {
+          yield* toolResponse(send, { ...request, kind: notice, commandId: notice, text: contract }, notice)
+          return
+        }
+        if (step === 3 + notices.length) {
+          assert.ok(reply().id)
           sent.resolve()
           await replied.promise
           yield* toolResponse(read, { id: results.get('response').id }, 'read-response')
@@ -191,12 +200,25 @@ test('two native Workers request and answer a contract through the original Main
         if (step === 0) { await sent.promise; yield* toolResponse(read, {}, 'inbox'); return }
         if (step === 1) {
           const { inbox } = reply()
-          assert.equal(inbox.length, 1)
+          assert.deepEqual(inbox.map(row => row.kind), [request.kind, ...notices])
+          assert.equal(new Set(inbox.map(row => row.id)).size, notices.length + 1)
+          results.set('inbox', inbox)
           assert.equal(inbox[0].id, results.get('receipt').id)
-          yield* toolResponse(read, { id: inbox[0].id }, 'detail')
+          yield* toolResponse(read, { id: inbox.at(-1).id }, 'last-first')
           return
         }
-        if (step === 2) {
+        if (step >= 2 && step < notices.length + 2) {
+          const index = notices.length + 1 - step
+          const message = reply()
+          assert.equal(message.kind, notices[index])
+          assert.equal(message.text, contract)
+          assert.ok(message.evidence.revision > 0)
+          assert.equal(message.to.ticketId, request.ticketId)
+          assert.ok(message.receivedAt >= message.createdAt)
+          yield* toolResponse(read, { id: results.get('inbox')[index].id }, 'detail-' + index)
+          return
+        }
+        if (step === notices.length + 2) {
           const message = reply()
           assert.equal(message.text, request.text)
           assert.equal(message.to.ticketId, request.ticketId)

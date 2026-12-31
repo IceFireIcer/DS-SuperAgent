@@ -30,6 +30,8 @@ import type { ExecutionSelectionView } from './execution-target.js'
 import { validateRequiredCapabilities, type CapabilityId } from './capability-locations.js'
 import type { ProductViewAnswer, ProductViewCard } from './product-views.js'
 import { normalizePathGrants } from './path-grants.js'
+import { dependencyState } from './work-dependencies.js'
+import { planFields, planInstructions, planReferences, resolvePlanReferences, validatePlan, type PlanRequirement, type WorkDependency } from './work-dependencies.js'
 
 export async function assertExpectedPairingIn(tx: AsyncTx, workspaces: Pick<ProductWorkspaces, 'assertPairingIn'> | undefined,
   { environmentId, expectedPairedAt, source, authorization }: Pick<MainWorkBrief, 'environmentId' | 'expectedPairedAt'>
@@ -69,6 +71,8 @@ export async function assertExpectedPairingIn(tx: AsyncTx, workspaces: Pick<Prod
 }
 
 export interface MainWorkIntent {
+  ref?: string
+  dependsOn?: PlanRequirement[]
   goal: string
   constraints: string
   acceptanceCriteria: string
@@ -174,6 +178,7 @@ async function isCurrentMainReport(tx: AsyncTx, ticketId: string, reportId: stri
     && assignment?.ticketId === ticketId && report.assignmentId === assignment.id
     && !!assignment.sessionId && report.sessionId === assignment.sessionId
     && intent?.ticketId === ticketId && intent.state === 'ready' && intent.reason === 'ready-report'
+    && !(await dependencyState(tx, ticketId)).blocked
 }
 
 /** Resolve only a completed Main reply for this exact current work result. */
@@ -340,6 +345,7 @@ export interface MainWorkFollowUpView extends MainWorkFollowUp {
 }
 
 export interface MainWorkItem extends MainWorkIntent {
+  dependencies?: WorkDependency[]
   id: string
   version: 1
   workBriefId: string
@@ -349,6 +355,7 @@ export interface MainWorkItem extends MainWorkIntent {
 }
 
 export interface MainWorkSplit {
+  revision?: number
   id: string
   version: 1
   workBriefId: string
@@ -377,6 +384,7 @@ export interface MainWorkPlanItem extends MainWorkItem {
 }
 
 export interface MainWorkPlan {
+  revision: number
   workBriefId: string
   sourceEventId: string
   status: MainWorkReceipt['status'] | 'partial'
@@ -603,8 +611,8 @@ function workIntents(items: unknown, label = 'Each work item', hasAttachments = 
   if (!Array.isArray(items) || items.length < 1 || items.length > 4) throw new CoreError('INVALID_INPUT', 'A work plan needs between one and four independent work items.')
   const normalized = items.map((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)
-      || Object.keys(item).some(key => !['goal', 'constraints', 'acceptanceCriteria', 'attachmentIds'].includes(key))) {
-      throw new CoreError('INVALID_INPUT', `${label} accepts only goals, constraints, acceptance criteria and attachment IDs.`)
+      || Object.keys(item).some(key => !['goal', 'constraints', 'acceptanceCriteria', 'attachmentIds', 'ref', 'dependsOn'].includes(key))) {
+      throw new CoreError('INVALID_INPUT', label + ' contains unsupported fields.')
     }
     const value = item as Record<string, unknown>
     const ids = value.attachmentIds
@@ -616,8 +624,10 @@ function workIntents(items: unknown, label = 'Each work item', hasAttachments = 
       constraints: boundedText(value.constraints, `Work item ${index + 1} constraints`, 4096),
       acceptanceCriteria: boundedText(value.acceptanceCriteria, `Work item ${index + 1} acceptance criteria`, 4096),
       ...(Array.isArray(ids) && (hasAttachments || ids.length) ? { attachmentIds: [...ids].sort() } : {}),
+      ...planReferences(value),
     }
   })
+  validatePlan(normalized)
   const exact = new Set(normalized.map(item => canonicalJson(item)))
   if (exact.size !== normalized.length) throw new CoreError('INVALID_INPUT', 'A work plan cannot contain duplicate work items.')
   // Explicit Worker selections belong to the positions presented by Main.
@@ -908,7 +918,7 @@ export class WorkDelegation {
       `Router context handoff from generation ${metadata.fromGeneration} to ${metadata.generation}.`,
       `Logical Router ${routerSessionId}; predecessor Session ${metadata.fromSessionId}; reason ${metadata.reason}.`,
       `Consumption cursor: turn ${metadata.sourceTurnId}; Session sequence ${metadata.sourceSeq ?? 'not reported'}. Original Session histories and Engine records remain addressable; this is a bounded checkpoint, not copied history.`,
-      'Keep accepted targets, dependencies represented by plan order, authority, constraints, Assignments, questions, stops, failures, evidence and Main delivery state unchanged.',
+      'Keep accepted targets, explicit dependencies, authority, constraints, Assignments, questions, stops, failures, evidence and Main delivery state unchanged. List order is for display only.',
       ...activeEntries.flatMap(entry => entry.lines),
     ]
     let context = ''
@@ -1268,6 +1278,7 @@ export class WorkDelegation {
               constraints: { type: 'string', required: true },
               acceptanceCriteria: { type: 'string', required: true },
               attachmentIds: { type: 'array', items: { type: 'string' } },
+              ...planFields,
             },
           },
         },
@@ -1303,7 +1314,7 @@ export class WorkDelegation {
       const planInstruction = resumePreviousAttempt
         ? 'Continue the existing Router plan for this accepted WorkBrief. The previous Router turn has no durable plan receipt. Keep the original request unchanged and call establish_work_plan once to persist only the missing plan.'
         : brief.attachments?.length ? 'Confirm requestedItems and their attachmentIds verbatim. Changing the grant is rejected.'
-          : 'Decide the independent work items for this versioned Main WorkBrief.'
+          : 'Decide the work items for this versioned Main WorkBrief. Preserve explicit prerequisites.' + planInstructions
       const config = await this.options.routerProfile(brief, 'planning', binding)
       const attempt = await this.startRouterTurn(brief, 'route', config.revision, binding, undefined, undefined, config.roles.router)
       routerBinding = binding
@@ -1373,7 +1384,7 @@ export class WorkDelegation {
       const status = planItems.every(item => item.status === 'accepted') ? 'accepted'
         : planItems.every(item => item.status === 'rejected') ? 'rejected'
           : planItems.every(item => item.status === 'routing') ? 'routing' : 'partial'
-      return { workBriefId, sourceEventId: split.sourceEventId, status, items: planItems, ...(conflict ? { conflict } : {}) }
+      return { workBriefId, sourceEventId: split.sourceEventId, revision: split.revision ?? 1, status, items: planItems, ...(conflict ? { conflict } : {}) }
     })
   }
 
@@ -1548,6 +1559,9 @@ export class WorkDelegation {
 
   private async persistSplit(brief: MainWorkBrief, suggestions: MainWorkIntent[], binding: WorkRouterBinding,
     revalidateIn?: (tx: AsyncTx) => Promise<void>) {
+    if (brief.requestedItems?.some(item => item.dependsOn) && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
+      throw new CoreError('INVALID_INPUT', 'Preserve the explicit prerequisites and work items agreed with Main.')
+    }
     if (brief.workerProfiles && canonicalJson(suggestions) !== canonicalJson(brief.requestedItems)) {
       throw new CoreError('INVALID_INPUT', 'Keep the ordered Main work items with their selected Worker Profiles.')
     }
@@ -1576,7 +1590,8 @@ export class WorkDelegation {
       }
       const items: MainWorkItem[] = suggestions.map((item, position) => ({ id: randomUUID(), version: 1,
         workBriefId: brief.id, sourceEventId: persistedSourceEventId, position, ...item, createdAt: this.now() }))
-      const split: MainWorkSplit = { id: brief.id, version: 1, workBriefId: brief.id, sourceEventId: persistedSourceEventId,
+      resolvePlanReferences(items)
+      const split: MainWorkSplit = { id: brief.id, version: 1, revision: 1, workBriefId: brief.id, sourceEventId: persistedSourceEventId,
         fingerprint, itemIds: items.map(item => item.id), createdAt: this.now() }
       for (const item of items) {
         await tx.insert('work-item', item.id, item)
@@ -2395,7 +2410,7 @@ export class WorkDelegation {
       ...record,
       status,
       persisted: delivery?.persistedAt !== undefined,
-      adopted: completed,
+      adopted: completed && (delivery.outcome === 'ready' || delivery.outcome === 'attention'),
       ...(delivery ? { delivery: structuredClone(delivery) } : {}),
       ...(ownership ? { ownership: structuredClone(ownership) } : {}),
       ...(ownership?.reason || record.blockedReason

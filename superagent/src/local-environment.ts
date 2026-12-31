@@ -290,6 +290,14 @@ export class LocalEnvironment implements ExecutionEnvironment {
     this.rootIdentity = identity
   }
 
+  async inspectArtifact(identity: { instanceId: string; actorId: string }, path: string, signal?: AbortSignal) {
+    this.authorize(identity)
+    await this.verifyRoot(signal)
+    const root = await this.context.fs.resolve(this.config.root)
+    // Checking a predecessor must never repeat its setup command or inherit extra path grants.
+    return new BoundLocalEnvironment(this, this.context, root, identity, []).artifact(path, signal)
+  }
+
   async prepare(identity: { instanceId: string; actorId: string }, signal?: AbortSignal,
     options?: EnvironmentPrepareOptions): Promise<BoundLocalEnvironment> {
     signal?.throwIfAborted()

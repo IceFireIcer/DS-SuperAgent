@@ -5519,6 +5519,8 @@ var copy19 = {
   "Current conversation": ["当前对话", "目前對話"],
   "Current project": ["当前项目", "目前專案"],
   "All authorized projects": ["全部已授权项目", "所有已授權專案"],
+  "Workspace filter": ["工作空间", "工作空間"],
+  "All workspaces": ["全部工作空间", "所有工作空間"],
   "All projects": ["全部项目", "所有專案"],
   "All conversations": ["全部对话", "所有對話"],
   "All sources": ["全部来源", "所有來源"],
@@ -43040,7 +43042,7 @@ function filterSelect(label2, name2, criteria, position, entries, empty3, classN
     disabled,
     options: options2,
     onChange(value) {
-      if (name2 === "scope") position.change({ scope: value, projectId: "", originConversationId: "", source: "", deviceId: "" });
+      if (name2 === "scope") position.change({ scope: value, workspaceId: "", projectId: "", originConversationId: "", source: "", deviceId: "" });
       else position.change({ [name2]: value });
     }
   });
@@ -43066,17 +43068,22 @@ function Search({ position, query, disabled }) {
   });
   return (0, import_react105.createElement)("div", { className: "bt-board-search" }, (0, import_react105.createElement)(SearchIcon), input);
 }
-function hasFilters({ query, filter, source: source2, deviceId, originConversationId, projectId }) {
-  return Boolean(query || filter || source2 || deviceId || originConversationId || projectId);
+function hasFilters({ query, filter, source: source2, deviceId, originConversationId, workspaceId, projectId }) {
+  return Boolean(query || filter || source2 || deviceId || originConversationId || workspaceId || projectId);
+}
+function workspaceOptions(entries = []) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const [, name2] of entries) counts.set(name2, (counts.get(name2) ?? 0) + 1);
+  return entries.map(([id, name2]) => [id, counts.get(name2) > 1 ? `${name2} (${id})` : name2]);
 }
 function BoardControls({ position, criteria, mode, page, select, switchMode, clear, empty: empty3, readOnlyHistory = false }) {
   const { filters: filters2 = {}, legacy } = page;
-  const [more, setMore] = (0, import_react105.useState)(Boolean(criteria.source || criteria.deviceId || criteria.originConversationId || criteria.projectId));
+  const active2 = [criteria.source, criteria.deviceId, criteria.originConversationId, criteria.workspaceId, criteria.projectId].filter(Boolean).length;
+  const [more, setMore] = (0, import_react105.useState)(Boolean(active2));
   const field2 = (label2, name2, values, empty4, className, ref) => filterSelect(label2, name2, criteria, position, values, empty4, className, ref, readOnlyHistory);
   const translated2 = (rows3) => rows3.map(([id, label2]) => [id, t(label2)]);
   const states9 = legacy ? legacyStates : [...boardGroups, ...detailStates];
-  const active2 = [criteria.source, criteria.deviceId, criteria.originConversationId, criteria.projectId].filter(Boolean).length;
-  const showFilters = !legacy && !readOnlyHistory && Boolean(active2 || filters2.projects?.length || filters2.conversations?.length || filters2.sources?.length || filters2.devices?.length);
+  const showFilters = !legacy && !readOnlyHistory && Boolean(active2 || filters2.workspaces?.length || filters2.projects?.length || filters2.conversations?.length || filters2.sources?.length || filters2.devices?.length);
   return (0, import_react105.createElement)(
     "div",
     { className: "bt-work-toolbar" },
@@ -43117,6 +43124,7 @@ function BoardControls({ position, criteria, mode, page, select, switchMode, cle
     showFilters && more ? (0, import_react105.createElement)(
       "div",
       { className: "bt-board-more" },
+      filters2.workspaces?.length || criteria.workspaceId ? field2("Workspace filter", "workspaceId", workspaceOptions(filters2.workspaces), "All workspaces") : null,
       filters2.projects?.length || criteria.projectId ? field2("Project", "projectId", filters2.projects ?? [], "All projects") : null,
       filters2.conversations?.length || criteria.originConversationId ? field2("Conversation", "originConversationId", filters2.conversations ?? [], "All conversations") : null,
       filters2.sources?.length || criteria.source ? field2("Source", "source", (filters2.sources ?? []).map((id) => [id, sourceName2(id)]), "All sources") : null,
@@ -43184,6 +43192,7 @@ var defaults = {
   sort: "recent",
   filter: "",
   query: "",
+  workspaceId: "",
   projectId: "",
   originConversationId: "",
   source: "",
@@ -43191,7 +43200,7 @@ var defaults = {
   after: ""
 };
 function requestFor2({ instanceId, conversationId }, criteria, focusItem) {
-  const { scope: scope2, filter, query, sort, projectId, originConversationId, source: source2, deviceId, after } = criteria;
+  const { scope: scope2, filter, query, sort, workspaceId, projectId, originConversationId, source: source2, deviceId, after } = criteria;
   return {
     instanceId,
     conversationId,
@@ -43200,6 +43209,7 @@ function requestFor2({ instanceId, conversationId }, criteria, focusItem) {
     limit: 25,
     ...filter ? { status: filter } : {},
     ...query.trim() ? { query: query.trim() } : {},
+    ...workspaceId ? { workspaceId } : {},
     ...projectId ? { projectId } : {},
     ...originConversationId ? { originConversationId } : {},
     ...source2 ? { source: source2 } : {},

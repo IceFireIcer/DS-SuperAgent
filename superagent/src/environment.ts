@@ -93,6 +93,7 @@ export interface ExecutionEnvironment {
   probe?(identity: { instanceId: string; actorId: string }, signal?: AbortSignal): Promise<EnvironmentProbe>
   assetCapabilities?(identity: { instanceId: string; actorId: string }): Promise<EnvironmentAssetCapabilities>
   authorize(identity: { instanceId: string; actorId: string }): void
+  inspectArtifact?(identity: { instanceId: string; actorId: string }, path: string, signal?: AbortSignal): Promise<Artifact>
   prepare(identity: { instanceId: string; actorId: string }, signal?: AbortSignal,
     options?: EnvironmentPrepareOptions): Promise<PreparedEnvironment>
   close(): Promise<void>

@@ -16,6 +16,7 @@ import type { FeishuSourceReply } from './feishu-delivery.js'
 import { mainResultReply, type MainWorkBrief } from './work-delegation.js'
 import { operationBlockedIn } from './operation-receipts.js'
 import { isExecutionPaused } from './execution-pauses.js'
+import { dependencyState } from './work-dependencies.js'
 
 interface MainReplyRecord extends FeishuSourceReply {
   handoffId: string
@@ -163,6 +164,7 @@ export class Outbox {
 
   private async dispatchBlocked(tx: AsyncTx, delivery: Delivery, trigger: Work['trigger']) {
     const { ticketId } = delivery
+    if (delivery.purpose === 'result' && (await dependencyState(tx, ticketId)).blocked) return true
     if (await isExecutionPaused(tx, { ticketId }) || await operationBlockedIn(tx, ticketId)) return true
     const sources = new Set([trigger.source.sourceInstanceId, delivery.destination.sourceInstanceId])
     for (const id of sources) {

@@ -149,6 +149,8 @@ async function followUpEntry(tx: AsyncTx, note: MainWorkFollowUp, assignment?: A
     text: redactObservationText(note.text), status, attached: note.attachment === 'attached',
     ...(note.source?.kind === 'main-message' ? { messageId: note.source.id } : {}),
     ...(reason ? { reason: redactObservationText(reason) } : {}),
+    receivedAt: matches ? input.receivedAt : undefined,
+    ...(delivery?.firstRequest ? { firstRequest: delivery.firstRequest } : {}), ...(delivery?.reportId ? { reportId: delivery.reportId } : {}),
     claimedAt: delivery?.claimedAt, sentAt: delivery?.sentAt, persistedAt: delivery?.persistedAt,
     completedAt: delivery?.completedAt, exhaustedAt: delivery?.exhaustedAt }
 }

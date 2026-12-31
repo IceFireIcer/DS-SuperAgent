@@ -44,7 +44,7 @@ function filterSelect(label, name, criteria, position, entries, empty, className
   const select = h(MenuSelect, { className: ['bt-select', className].filter(Boolean).join(' '), 'aria-label': t(label),
     label: t(label), value: criteria[name] ?? '', ref, disabled, options,
     onChange(value) {
-      if (name === 'scope') position.change({ scope: value, projectId: '', originConversationId: '', source: '', deviceId: '' })
+      if (name === 'scope') position.change({ scope: value, workspaceId: '', projectId: '', originConversationId: '', source: '', deviceId: '' })
       else position.change({ [name]: value })
     } })
   return h('div', { className: 'bt-board-select', 'data-field': name }, select)
@@ -64,18 +64,24 @@ function Search({ position, query, disabled }) {
   return h('div', { className: 'bt-board-search' }, h(SearchIcon), input)
 }
 
-export function hasFilters({ query, filter, source, deviceId, originConversationId, projectId }) {
-  return Boolean(query || filter || source || deviceId || originConversationId || projectId)
+export function hasFilters({ query, filter, source, deviceId, originConversationId, workspaceId, projectId }) {
+  return Boolean(query || filter || source || deviceId || originConversationId || workspaceId || projectId)
+}
+
+function workspaceOptions(entries = []) {
+  const counts = new Map()
+  for (const [, name] of entries) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return entries.map(([id, name]) => [id, counts.get(name) > 1 ? `${name} (${id})` : name])
 }
 
 export function BoardControls({ position, criteria, mode, page, select, switchMode, clear, empty, readOnlyHistory = false }) {
   const { filters = {}, legacy } = page
-  const [more, setMore] = useState(Boolean(criteria.source || criteria.deviceId || criteria.originConversationId || criteria.projectId))
+  const active = [criteria.source, criteria.deviceId, criteria.originConversationId, criteria.workspaceId, criteria.projectId].filter(Boolean).length
+  const [more, setMore] = useState(Boolean(active))
   const field = (label, name, values, empty, className, ref) => filterSelect(label, name, criteria, position, values, empty, className, ref, readOnlyHistory)
   const translated = rows => rows.map(([id, label]) => [id, t(label)])
   const states = legacy ? legacyStates : [...boardGroups, ...detailStates]
-  const active = [criteria.source, criteria.deviceId, criteria.originConversationId, criteria.projectId].filter(Boolean).length
-  const showFilters = !legacy && !readOnlyHistory && Boolean(active || filters.projects?.length || filters.conversations?.length
+  const showFilters = !legacy && !readOnlyHistory && Boolean(active || filters.workspaces?.length || filters.projects?.length || filters.conversations?.length
     || filters.sources?.length || filters.devices?.length)
   return h('div', { className: 'bt-work-toolbar' },
     h('div', { className: 'bt-board-heading' }, h('h1', null, t('Work')),
@@ -92,6 +98,8 @@ export function BoardControls({ position, criteria, mode, page, select, switchMo
       !empty && hasFilters(criteria) ? h('button', { type: 'button', className: 'bt-soft bt-board-clear', onClick: clear }, t('Clear filter')) : null) : null,
     legacy && !readOnlyHistory ? h('p', { className: 'bt-board-message' }, t('This Host only supports work in the current conversation.')) : null,
     showFilters && more ? h('div', { className: 'bt-board-more' },
+      filters.workspaces?.length || criteria.workspaceId
+        ? field('Workspace filter', 'workspaceId', workspaceOptions(filters.workspaces), 'All workspaces') : null,
       filters.projects?.length || criteria.projectId ? field('Project', 'projectId', filters.projects ?? [], 'All projects') : null,
       filters.conversations?.length || criteria.originConversationId
         ? field('Conversation', 'originConversationId', filters.conversations ?? [], 'All conversations') : null,

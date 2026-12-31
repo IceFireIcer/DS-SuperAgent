@@ -88,6 +88,8 @@ export interface ProductHostConfig { databasePath?: string; postgres?: PostgresO
   hostId?: string; leaseMs?: number; workspaceRoot?: string; instanceId?: string; actorId?: string;
   main?: RoleModel; router?: RoleModel; worker?: RoleModel; timeoutMs?: number;
   usagePrices?: readonly ProductUsagePrice[]
+  /** Trusted Host configuration. Second-level native delegation requires an explicit maxDepth of two. */
+  subagents?: import('./subagents.js').SubagentsOptions
   externalMemory?: readonly ExternalMemoryService[]
   contextWindowPolicy?: ContextWindowPolicy
   /** Trusted local Office runtime supplied by the product Host, never a window request. */
@@ -175,6 +177,7 @@ const memoryFields: Record<string, string[]> = {
   'memory-external-verify': ['instanceId', 'serviceId', 'account', 'destination'],
   'memory-external-authorize': ['instanceId', 'commandId', 'request'],
   'memory-external-run': ['instanceId', 'grantId', 'request'],
+  'memory-external-receipt': ['instanceId', 'grantId'],
   'memory-external-revoke': ['instanceId', 'grantId'],
   'memory-list': ['instanceId', 'after', 'limit', 'query'],
   'memory-read': ['instanceId', 'id', 'after', 'maxBytes'],
@@ -222,7 +225,7 @@ const workBoardFields: Record<string, readonly string[]> = {
   'runtime-health': ['instanceId', 'conversationId', 'after', 'limit'],
   'collaboration-summary': ['instanceId', 'conversationId', 'scope', 'section', 'after', 'limit'],
   'work-timeline': ['instanceId', 'items', 'limit', 'after', 'focusEvent'],
-  'work-board': ['instanceId', 'conversationId', 'after', 'limit', 'scope', 'query', 'sort', 'projectId',
+  'work-board': ['instanceId', 'conversationId', 'after', 'limit', 'scope', 'query', 'sort', 'workspaceId', 'projectId',
     'originConversationId', 'status', 'source', 'deviceId', 'focusItem'],
   'main-conversation-search': ['instanceId', 'scope', 'query', 'field', 'collection', 'groupId', 'from', 'to', 'after', 'limit', 'locate'],
   'work-detail': [...workAddress, 'directionHistory', 'directionCursor', 'directionCommandId', 'migration', 'migrationCommandId', 'resultReview'],
@@ -230,6 +233,8 @@ const workBoardFields: Record<string, readonly string[]> = {
   'router-observation': ['instanceId', 'conversationId', 'workBriefId'],
   'worker-observation': workerObservationFields,
   'work-follow-up': ['instanceId', 'conversationId', 'commandId', 'workItemId', 'ticketId', 'text', 'expectedTicketVersion', 'expectedGeneration'],
+  'work-plan-read': ['instanceId', 'conversationId', 'workBriefId'],
+  'work-plan-revise': ['instanceId', 'conversationId', 'mainId', 'commandId', 'workBriefId', 'expectedRevision', 'reason', 'items'],
 }
 const scheduledTaskFields: Record<string, readonly string[]> = {
   'scheduled-task-list': ['instanceId'],
@@ -665,7 +670,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
       ...(config.workerMcpTool || remoteSecrets || browserAdapter ? { hostCapabilities: {
         ...(config.workerMcpTool || remoteSecrets ? { mcp: true } : {}), ...(browserAdapter ? { browser: true } : {}),
       } } : {}) }, {}, sessions,
-      environments, {}, {}, {}, { channel },
+      environments, {}, {}, config.subagents ?? {}, { channel },
       { initialWorkDirectoryId: initialWorkDirectory?.config.id ?? null,
         ...(config.usagePrices ? { usagePrices: config.usagePrices } : {}),
         ...(config.hostId === undefined ? {} : { hostId: config.hostId }),
@@ -931,10 +936,11 @@ export async function createProductHost(context: Context, config: ProductHostCon
                   : endpoint === 'main-sessions' ? ['instanceId']
                     : endpoint === 'main-session-read' ? ['instanceId', 'sessionId', 'withTitle']
                       : endpoint === 'main-session-adopt' ? ['instanceId', 'sessionId']
-                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles']
-                : endpoint === 'worker-profile-list' ? ['instanceId']
+                : endpoint === 'send' ? ['instanceId', 'conversationId', 'commandId', 'text', 'environmentId', 'expectedPairedAt', 'target', 'attachments', 'workspaceId', 'projectId', 'waitFor', 'workerProfiles', 'mode', 'replyTo', 'work']
+                : endpoint === 'worker-profile-list' || endpoint === 'worker-profile-models' ? ['instanceId']
                 : endpoint === 'worker-profile-create' ? ['instanceId', 'commandId', 'profile']
                 : endpoint === 'worker-profile-update' ? ['instanceId', 'commandId', 'profile', 'expectedRevision']
+                : endpoint === 'worker-profile-delete' ? ['instanceId', 'commandId', 'profileId', 'expectedRevision']
                   : endpoint === 'session-main-send' ? ['instanceId', 'sessionId', 'commandId', 'text', 'nativeRequestId', 'environmentId', 'attachments', 'mode']
                     : endpoint === 'session-main-stop' ? ['instanceId', 'sessionId']
                   : endpoint === 'execution-options' ? ['instanceId']
@@ -1021,7 +1027,7 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (client && (endpoint === 'proactive-approve' || endpoint === 'proactive-save' || endpoint === 'proactive-pause' || endpoint === 'proactive-artifact' || endpoint === 'proactive-work-artifact')) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Preparation settings and files require the local authorized product window.')
         }
-        if (client && (endpoint.startsWith('preset-') || endpoint.startsWith('worker-profile-'))) {
+        if (client && (endpoint.startsWith('preset-') || endpoint.startsWith('worker-profile-') || endpoint.startsWith('work-plan-'))) {
           throw new CoreError('SOURCE_NOT_AUTHORIZED', 'Role presets require the local authorized product settings.')
         }
         if (client && (endpoint.startsWith('resource-') || endpoint.startsWith('credential-import-') || endpoint.startsWith('mcp-'))) {
@@ -1967,6 +1973,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
           }
           const input = { instanceId,
             ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }), commandId, text: payload.text as string,
+            ...(payload.mode === undefined ? {} : { mode: payload.mode as 'queue' | 'steer' | 'correct' }),
+            ...(payload.replyTo === undefined ? {} : { replyTo: payload.replyTo as string }),
+            ...(payload.work === undefined ? {} : { work: payload.work as NonNullable<import('./main-conversation.js').MainSend['work']> }),
             ...(payload.environmentId === undefined ? {} : { environmentId: payload.environmentId as string }),
             ...(payload.expectedPairedAt === undefined ? {} : { expectedPairedAt: payload.expectedPairedAt as number }),
             ...(payload.workspaceId === undefined ? {} : { workspaceId: payload.workspaceId as string }),
@@ -2090,6 +2099,9 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'worker-observation') return engine!.observeWorker(payload as unknown as WorkerObservationRequest, client?.id)
         if (endpoint === 'work-members') return engine!.mainWorkMembers({ instanceId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }) }, client?.id)
+        if (endpoint === 'work-plan-read') return engine!.getMainWorkPlan({ instanceId,
+          conversationId: payload.conversationId as string, workBriefId: payload.workBriefId as string })
+        if (endpoint === 'work-plan-revise') return engine!.reviseMainWorkPlan({ ...payload, instanceId, commandId } as unknown as import('./work-dependencies.js').PlanRevisionRequest)
         if (endpoint === 'work-follow-up') return engine!.directMainWork({ instanceId, commandId,
           ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId as string }),
           workItemId: payload.workItemId as string, ticketId: payload.ticketId as string, text: payload.text as string,
@@ -2138,9 +2150,12 @@ export async function createProductHost(context: Context, config: ProductHostCon
         if (endpoint === 'settings') return roleSettings(payload.limit === undefined ? 50 : payload.limit as number)
         if (endpoint === 'builtin-plugins') return builtinPlugins(context)
         if (endpoint === 'worker-profile-list') return engine!.listWorkerProfiles(instanceId)
+        if (endpoint === 'worker-profile-models') return engine!.workerModelCatalog(instanceId)
         if (endpoint === 'worker-profile-create') return engine!.createWorkerProfile({ instanceId, commandId: payload.commandId as string, profile: payload.profile })
         if (endpoint === 'worker-profile-update') return engine!.updateWorkerProfile({ instanceId, commandId: payload.commandId as string,
           profile: payload.profile, expectedRevision: payload.expectedRevision as number })
+        if (endpoint === 'worker-profile-delete') return engine!.deleteWorkerProfile({ instanceId, commandId: payload.commandId as string,
+          profileId: payload.profileId as string, expectedRevision: payload.expectedRevision as number })
         if (endpoint === 'preset-list') return engine!.listRolePresets({ instanceId,
           ...(payload.after === undefined ? {} : { after: payload.after as string }),
           ...(payload.limit === undefined ? {} : { limit: payload.limit as number }) })

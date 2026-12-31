@@ -32,7 +32,7 @@ export interface WorkCheckpointRecovery {
 
 type Decision = Omit<WorkCheckpointRecovery, 'ticketId' | 'checkpointId'>
 
-async function blocked(tx: AsyncTx, current: CheckpointBasis) {
+export async function checkpointBlocker(tx: AsyncTx, current: CheckpointBasis) {
   const { ticket, trigger, assignment, intent } = current
   const head = await tx.get<{ stopId: string }>('stop-head', JSON.stringify(['stop-head', ticket.id]))
   if (head) {
@@ -51,7 +51,7 @@ async function blocked(tx: AsyncTx, current: CheckpointBasis) {
     'environment-waiting', 'setup-failed', 'setup-pending'].includes(intent.reason)) return intent.reason
 }
 
-async function targetStatus(tx: AsyncTx, trigger: Work['trigger']): Promise<Decision | undefined> {
+export async function targetStatus(tx: AsyncTx, trigger: Work['trigger']): Promise<Decision | undefined> {
   const origin = trigger.deliveryOrigin ?? trigger
   if (origin.threadId && origin.nativeVersion) {
     const key = JSON.stringify([tx.instanceId, origin.source.kind, origin.source.sourceInstanceId, origin.threadId, origin.eventId])
@@ -73,7 +73,7 @@ async function targetStatus(tx: AsyncTx, trigger: Work['trigger']): Promise<Deci
   }
 }
 
-async function readyReport(tx: AsyncTx, current: CheckpointBasis) {
+export async function readyReport(tx: AsyncTx, current: CheckpointBasis) {
   const { assignment, intent, ticket, directionVersion } = current
   if (!assignment || intent.state !== 'ready' || intent.reason !== 'ready-report') return
   const report = await tx.get<ReadyReport>('report', ticket.id)
@@ -90,7 +90,7 @@ async function dependencies(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Ch
       return { action: 'replan', reason: 'dependency-changed', dependencyId }
     }
     const report = await readyReport(tx, current)
-    if (!report || await blocked(tx, current)) return { action: 'wait', reason: 'dependency-pending', dependencyId }
+    if (!report || await checkpointBlocker(tx, current)) return { action: 'wait', reason: 'dependency-pending', dependencyId }
     const prerequisite = await latestWorkCheckpoint(tx, dependencyId)
     if (prerequisite && (prerequisite.invalidatedBy || changedTarget(prerequisite, current))) {
       return { action: 'replan', reason: 'dependency-changed', dependencyId }
@@ -102,7 +102,7 @@ async function dependencies(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Ch
   }
 }
 
-async function unknownEffect(tx: AsyncTx, ticketId: string, options: CheckpointRecoveryOptions) {
+async function unknownEffect(tx: AsyncTx, ticketId: string, options: Pick<CheckpointRecoveryOptions, 'effects'>) {
   if (options.effects) return options.effects.hasUnknownScopeInTransaction(tx, ticketId)
   let after: string | undefined
   for (let count = 0; count < 10; count++) {
@@ -115,7 +115,8 @@ async function unknownEffect(tx: AsyncTx, ticketId: string, options: CheckpointR
   return true
 }
 
-async function unconfirmedOperation(tx: AsyncTx, ticketId: string, checkpoint: WorkCheckpoint | undefined, options: CheckpointRecoveryOptions) {
+export async function unconfirmedOperation(tx: AsyncTx, ticketId: string, checkpoint: WorkCheckpoint | undefined,
+  options: Pick<CheckpointRecoveryOptions, 'effects'> = {}) {
   if (await unknownEffect(tx, ticketId, options)) return true
   if (await mcpBlockIn(tx, ticketId) || await operationBlockedIn(tx, ticketId)) return true
   for (const operationId of checkpoint?.externalOperationIds ?? []) {
@@ -196,7 +197,7 @@ async function decide(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Checkpoi
   const current = await checkpointBasis(tx, checkpoint.ticketId)
   if (!current) return { action: 'wait', reason: 'missing-evidence' }
   const { ticket, trigger, assignment, intent } = current
-  const control = await blocked(tx, current)
+  const control = await checkpointBlocker(tx, current)
   if (control) return { action: 'wait', reason: control }
   if (await options.authorize(tx, ticket.id, trigger) !== true) return { action: 'wait', reason: 'not-authorized' }
   if (await unconfirmedOperation(tx, ticket.id, checkpoint, options)) return { action: 'wait', reason: 'external-unverified' }
@@ -204,6 +205,8 @@ async function decide(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Checkpoi
   if (invalidatedBy) return { action: 'replan', reason: invalidatedBy }
   const target = await targetStatus(tx, trigger)
   if (target) return target
+  const dependency = await dependencies(tx, checkpoint, options)
+  if (dependency) return dependency
   if (await readyReport(tx, current)) return { action: 'completed', reason: 'ready-report' }
   if (ticket.state !== 'open' || checkpoint.stage === 'completed' || intent.state === 'ready') {
     return { action: 'wait', reason: 'result-unverified' }
@@ -212,8 +215,6 @@ async function decide(tx: AsyncTx, checkpoint: WorkCheckpoint, options: Checkpoi
   if (checkpoint.assignmentId && (assignment?.id !== checkpoint.assignmentId || assignment.generation !== checkpoint.generation)) {
     return { action: 'wait', reason: 'assignment-changed' }
   }
-  const dependency = await dependencies(tx, checkpoint, options)
-  if (dependency) return dependency
   const job = await jobDecision(tx, current, checkpoint, options)
   if (job) return job
   if (assignment?.state === 'ended' || checkpoint.stage === 'failure' || intent.reason === 'worker-failed') {

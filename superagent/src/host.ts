@@ -51,6 +51,7 @@ export class HostLease {
   readonly leaseMs: number
   private readonly now: () => number
   private current: HostLeaseRecord | undefined
+  private released = false
 
   constructor(private readonly storage: Storage, private readonly instanceId: string, options: HostOptions = {}) {
     this.hostId = options.hostId ?? `local:${hostname()}`
@@ -107,11 +108,14 @@ export class HostLease {
         if (!await transaction.replace('host-takeover', takeover.id, takeover)) await transaction.insert('host-takeover', takeover.id, takeover)
       }
       this.current = record
+      this.released = false
       return { lease: this.view(record), ...(previous ? { previous } : {}) }
     })
   }
 
   async assertInTransaction(transaction: AsyncTx): Promise<HostLeaseRecord> {
+    if (transaction.instanceId !== this.instanceId) throw new CoreError('SOURCE_NOT_AUTHORIZED', 'The Host lease belongs to another Instance.')
+    if (this.released) throw new CoreError('HOST_LEASED', 'This Host released its lease. Acquire it explicitly to resume.')
     const existing = await transaction.get<HostLeaseRecord>('host-lease', hostLeaseKey(this.instanceId))
     const now = this.now()
     if (!this.current) {
@@ -147,7 +151,7 @@ export class HostLease {
       this.current = record
       return record
     }
-    if (existing.token !== this.current.token || existing.epoch !== this.current.epoch) {
+    if (existing.releasedAt !== undefined || existing.token !== this.current.token || existing.epoch !== this.current.epoch) {
       throw new CoreError('HOST_LEASED', 'Another Host has replaced this Host lease.')
     }
     const record: HostLeaseRecord = { ...existing, renewedAt: now, expiresAt: now + this.leaseMs }
@@ -163,6 +167,8 @@ export class HostLease {
 
   async release(): Promise<void> {
     await this.storage.transaction(this.instanceId, async transaction => {
+      // Late callbacks from this object may arrive after a new Host has reused the stable name.
+      this.released = true
       const existing = await transaction.get<HostLeaseRecord>('host-lease', hostLeaseKey(this.instanceId))
       if (!existing || existing.hostId !== this.hostId || existing.token !== this.current?.token) return
       const now = this.now()

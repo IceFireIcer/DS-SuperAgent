@@ -112,6 +112,28 @@ test('project and conversation scopes use the original assignment, including unb
   assert.deepEqual(ids(await read()), ['unbound', 'current'])
 })
 
+test('same-name workspaces retain distinct facets, paging and authorized identities through a rename', async () => {
+  const { add, read, put } = fixture()
+  for (const [id, workspaceId] of [['a', 'east'], ['b', 'west'], ['c', 'east'], ['d', 'hidden']]) {
+    const row = add(id, id.charCodeAt(0))
+    Object.assign(row.brief.workspace, { workspaceId, workspaceName: 'Builds' })
+    if (id === 'd') row.trigger.source.actorId = 'other-owner'
+  }
+  const request = { scope: 'all', workspaceId: 'east', projectId: 'one', originConversationId: 'first', status: 'running',
+    source: 'main', deviceId: 'lab-one', limit: 1 }
+  const first = await read(request)
+  assert.equal(first.total, 2)
+  assert.deepEqual(ids(first), ['c'])
+  assert.equal(first.items[0].workspaceId, 'east')
+  assert.deepEqual(first.filters.workspaces, [['east', 'Builds'], ['west', 'Builds']])
+  await assert.rejects(read({ ...request, workspaceId: 'west', after: first.cursor }), { code: 'INVALID_INPUT' })
+  put('workspace-registry', 'east', { id: 'east', name: 'Renamed', projectIds: ['one'] })
+  const second = await read({ ...request, after: first.cursor })
+  assert.deepEqual(ids(second), ['a'])
+  assert.equal(second.items[0].workspaceName, 'Renamed')
+  assert.deepEqual(second.filters.workspaces, [['east', 'Renamed'], ['west', 'Builds']])
+})
+
 test('denied directories, hidden tickets, removed conversations and mismatched links stay out of counts and facets', async () => {
   const { add, read, put, records, client, tx } = fixture()
   add('visible', 1)

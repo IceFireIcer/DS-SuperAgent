@@ -3,13 +3,14 @@ import { canonicalJson, commandTransaction } from './commands.js'
 import type { RoleModel, RoleProfile } from './config.js'
 import { CoreError, identifier } from './model.js'
 import { createRolePreset } from './role-presets.js'
+import { validateWorkerModelPool, type WorkerModelPool } from './worker-model-pool.js'
 import type { AsyncTx, Storage } from './storage.js'
 
 export interface WorkerProfile {
   id: string
   name: string
   engine: 'dsh'
-  model: { mode: 'follow-worker' } | { mode: 'fixed'; route: RoleModel }
+  model: { mode: 'follow-worker' } | { mode: 'fixed'; route: RoleModel } | WorkerModelPool
   instructions: string
   skills: string[]
   mcp: string[]
@@ -53,8 +54,9 @@ function validateProfile(value: unknown): WorkerProfile {
   if (engine !== undefined && engine !== 'dsh') throw new CoreError('UNAVAILABLE', 'Select the native DSH Worker engine.')
   if (!model || typeof model !== 'object' || Array.isArray(model)
     || !(model.mode === 'follow-worker' && Object.keys(model).length === 1
-      || model.mode === 'fixed' && Object.keys(model).every(key => key === 'mode' || key === 'route'))) {
-    throw new CoreError('INVALID_INPUT', 'Choose a fixed model or follow the current Worker role.')
+      || model.mode === 'fixed' && Object.keys(model).every(key => key === 'mode' || key === 'route')
+      || model.mode === 'pool')) {
+    throw new CoreError('INVALID_INPUT', 'Choose a fixed model, a model pool or the current Worker role.')
   }
   // Presets validate instructions and model fields. Capability IDs are resolved at execution time.
   const preset = createRolePreset({ id, name, instructions, skills: [],
@@ -67,7 +69,8 @@ function validateProfile(value: unknown): WorkerProfile {
   return { id, name, engine: 'dsh', instructions, skills: skillIds, mcp: mcpIds,
     ...(pluginIds.length ? { agentPlugins: pluginIds } : {}),
     ...(requiredActions?.length ? { requiredActions: [...requiredActions] } : {}),
-    model: model.mode === 'fixed' ? { mode: 'fixed', route: preset.model } : { mode: 'follow-worker' } }
+    model: model.mode === 'pool' ? validateWorkerModelPool(model)
+      : model.mode === 'fixed' ? { mode: 'fixed', route: preset.model } : { mode: 'follow-worker' } }
 }
 
 export async function validateWorkerSelections(tx: AsyncTx, refs: WorkerSelections) {
@@ -109,7 +112,18 @@ export class WorkerProfileStore {
   async save(commandId: string, raw: unknown, expectedRevision: number) {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw unavailable()
     const profile = validateProfile(raw)
-    const digest = createHash('sha256').update(canonicalJson([expectedRevision, profile])).digest('hex')
+    return this.write(commandId, profile.id, expectedRevision, profile)
+  }
+
+  async delete(commandId: string, profileId: string, expectedRevision: number) {
+    identifier(profileId, 'profileId')
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw unavailable()
+    return this.write(commandId, profileId, expectedRevision)
+  }
+
+  private async write(commandId: string, profileId: string, expectedRevision: number, profile?: WorkerProfile) {
+    const input = profile ? [expectedRevision, profile] : ['delete', profileId, expectedRevision]
+    const digest = createHash('sha256').update(canonicalJson(input)).digest('hex')
     return commandTransaction(this.storage, this.instanceId, async tx => {
       await this.assertHost(tx)
       const prior = await tx.get<Receipt>('worker-profile-command', commandId)
@@ -117,14 +131,15 @@ export class WorkerProfileStore {
         if (prior.digest !== digest) throw new CoreError('IDENTITY_CONFLICT', 'The profile command ID was reused.')
         return versionIn(tx, prior.ref)
       }
-      const current = await tx.get<WorkerProfileEntry>('worker-profile', profile.id)
+      const current = await tx.get<WorkerProfileEntry>('worker-profile', profileId)
       if ((current?.revision ?? 0) !== expectedRevision || current?.status === 'deleted') throw unavailable()
       const now = Date.now()
-      const entry: WorkerProfileEntry = { id: profile.id, instanceId: this.instanceId, profile,
-        revision: expectedRevision + 1, status: 'active', createdAt: current?.createdAt ?? now, updatedAt: now }
-      const ref = { profileId: profile.id, revision: entry.revision }
-      if (current) await tx.replace('worker-profile', profile.id, entry)
-      else await tx.insert('worker-profile', profile.id, entry)
+      // Existing work keeps its immutable selection even after a profile is retired.
+      const entry: WorkerProfileEntry = { id: profileId, instanceId: this.instanceId, profile: profile ?? current!.profile,
+        revision: expectedRevision + 1, status: profile ? 'active' : 'deleted', createdAt: current?.createdAt ?? now, updatedAt: now }
+      const ref = { profileId, revision: entry.revision }
+      if (current) await tx.replace('worker-profile', profileId, entry)
+      else await tx.insert('worker-profile', profileId, entry)
       await tx.insert('worker-profile-version', versionKey(ref), entry)
       await tx.insert('worker-profile-command', commandId, { digest, ref })
       return entry
