@@ -116,6 +116,7 @@ test('Main results require fresh source-backed checks and explicit independent r
           }
           assert.equal(tool, 'run_command')
           calls.push(args.name)
+          if (args.name === 'interrupted') throw new Error('Dispatch acknowledgement lost')
           if (args.name === 'build' && calls.length === 2) {
             started.resolve()
             await resume.promise
@@ -196,10 +197,24 @@ test('Main results require fresh source-backed checks and explicit independent r
   assert.equal(reads, before + 1)
   await policy.dispatch('operation-policy-delete', { instanceId: address.instanceId, commandId: 'clear-review',
     id: 'review-access', expectedRevision: 1 })
+  const sourceCheck = expected => [{ kind: 'source', path: 'contract.md', expected }]
+  const changed = await run('new-criterion', 'query', sourceCheck('# Contract'))
+  assert.equal(changed.reason, 'criteria-changed')
+  assert.equal(changed.replaced, approved.id)
+  assert.equal((await run('reuse-criterion', 'query', sourceCheck('# Contract'))).reusedFrom, changed.id)
+  config.commands.build.argv = ['in-memory', 'other-build']
+  const rebuilt = await run('new-build', 'refactor', checks)
+  assert.equal(rebuilt.reason, 'environment-or-grant-changed')
+  assert.equal(calls.length, 10)
+  config.commands.interrupted = { argv: ['in-memory', 'interrupted'], timeoutMs: 1000 }
+  const interrupted = () => run('lost-receipt', 'code', [{ kind: 'build', command: 'interrupted' }, ...checks.slice(1)])
+  await assert.rejects(interrupted(), /Dispatch acknowledgement lost/u)
+  await assert.rejects(interrupted(), { code: 'OPERATION_OUTCOME_UNKNOWN' })
+  assert.equal(calls.filter(command => command === 'interrupted').length, 1)
   config.permissions = ['command']
   await assert.rejects(run('lost', 'refactor', checks), { code: 'SOURCE_NOT_AUTHORIZED' })
   config.permissions = ['read', 'write', 'command']
   contents = 'later edits'
   await assert.rejects(run('stale', 'refactor', checks), { code: 'VERIFICATION_STALE' })
-  assert.equal(calls.length, 7)
+  assert.equal(calls.length, 11)
 })

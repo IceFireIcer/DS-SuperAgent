@@ -88,8 +88,10 @@ const upstream = createServer(async (request, response) => {
     response.end(JSON.stringify({ error: { type: 'service_unavailable', message: 'Controlled upstream unavailable.' } }))
     return
   }
-  const wantsTool = JSON.stringify(body.messages).includes('CC-TOOL') && !body.messages?.some(row => row.role === 'tool')
-  const delta = wantsTool ? { role: 'assistant', tool_calls: [{ index: 0, id: 'fixture-tool', type: 'function', function: { name: 'query_fixture', arguments: '{}' } }] }
+  const firstTurn = !body.messages?.some(row => row.role === 'tool')
+  const invoice = side === 'first' && firstTurn && JSON.stringify(body.messages).includes('CC-INVOICE')
+  const wantsTool = invoice || firstTurn && JSON.stringify(body.messages).includes('CC-TOOL')
+  const delta = wantsTool ? { role: 'assistant', tool_calls: [{ index: 0, id: 'fixture-tool', type: 'function', function: { name: invoice ? 'post_comment' : 'query_fixture', arguments: '{}' } }] }
     : { role: 'assistant', content: 'CC-MAGPIE-OK' }
   if (body.stream) {
     response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -146,6 +148,8 @@ try {
     await cli('model', 'context', id, '32000')
     await cli('model', 'output', id, '2048')
   }
+  await cli('model', 'price', 'cc-first/fixture-a', '10,10,0,0')
+  await cli('model', 'price', 'cc-second/fixture-b', '2,2,0,0')
   await cli('group', 'add', 'CC fallback', 'id=cc-pool', 'models=cc-first/fixture-a,cc-second/fixture-b', 'routing=order', 'stays=off')
   await withInput(['gateway-key', 'add', 'CC Gateway', '--key', '-'], gatewayKey)
   await withInput(['gateway-key', 'add', 'cc-memory', '--key', '-'], memoryKey)
@@ -263,7 +267,7 @@ try {
   await host.dispatch('open')
   const model = 'cc-first/fixture-a'
   await call('provider-add', { provider: 'magpie-test', custom: true, api: 'openai-completions', baseURL: publicOrigin + '/v1', key: gatewayKey,
-    models: [{ id: model, contextWindow: 32000, maxTokens: 2048 }] })
+    models: [model, 'group/cc-pool'].map(id => ({ id, contextWindow: 32000, maxTokens: 2048 })) })
   await call('provider-check', { provider: 'magpie-test', model, revision })
   const checked = (await call('providers')).providers.find(item => item.id === 'magpie-test')
   assert.ok(checked.checkedSamples.some(item => item.model === model && item.usageReported))
@@ -283,6 +287,17 @@ try {
   assert.ok(upstreamCalls.slice(count).every(row => row.model === 'fixture-a' && row.side === 'first' && row.tools.includes('query_fixture')))
   output('product-gateway', { actualModel: model, protocol: checked.api, measuredUsage: true, customEntry: true, toolCalls, mockCalls })
 
+  stage = 'invoice'
+  try {
+    const { verifyInvoice } = await import('./cc-invoice-once.mjs')
+    await verifyInvoice({ origin: publicOrigin, gateway, gatewayKey, gatewayId, headers, model,
+      upstreamCalls, cli, host, call, checked, native, root, setFailure: value => { upstreamFailure = value } })
+    output('invoice-complete', { independentLedger: true })
+  } catch (error) {
+    console.error(JSON.stringify({ stage: 'invoice', code: /^[A-Z0-9_]{1,80}$/u.test(error.code ?? '') ? error.code : 'CHECK_FAILED',
+      at: /cc-invoice-once[.]mjs:(\d+)/u.exec(error.stack ?? '')?.[1], type: error.constructor.name }))
+    process.exitCode = 1
+  } finally { upstreamFailure = false }
   stage = 'memory'
   const denyMemory = await fetch(service.endpoint, { method: 'POST', headers: headers(gatewayKey),
     body: JSON.stringify({ jsonrpc: '2.0', id: 'no', method: 'tools/list', params: {} }) })

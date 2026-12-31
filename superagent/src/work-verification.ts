@@ -24,6 +24,8 @@ type Category = 'query' | 'document' | 'code' | 'refactor' | 'joint' | 'repair'
 interface FileCheck { kind: 'source' | 'structure' | 'content'; path: string; expected: string; itemId: string }
 interface CommandCheck { kind: 'build' | 'test' | 'static' | 'integration'; command: string; itemId: string }
 type Check = FileCheck | CommandCheck
+interface ReviewSource { kind: 'source'; path: string; itemId: string }
+interface VerificationClaim { owner: string; command: string; state: 'running' | 'unknown' }
 interface Observation {
   itemId: string
   kind: Check['kind']
@@ -115,7 +117,7 @@ function objectEnvironment(access: IntegrationAccess, result: Result, override?:
   return environment
 }
 
-function verificationRequest(brief: MainWorkBrief, result: Result, check: Check, environment: ExecutionEnvironment,
+function verificationRequest(brief: MainWorkBrief, result: Result, check: Check | ReviewSource, environment: ExecutionEnvironment,
   verificationId: string, environmentVersion: string) {
   const { assignment } = result
   return { operationId: digest(['verification', verificationId, check]), capability: 'work-verification',
@@ -185,10 +187,11 @@ async function executeCheck(access: IntegrationAccess, result: Result, check: Ch
     evidence: digest([check.command, exitCode, observed.stdout ?? null, observed.stderr ?? null]) }
 }
 
-async function independentReview(access: IntegrationAccess, brief: MainWorkBrief, results: Result[], observations: Observation[], checks: Check[]) {
+async function independentReview(access: IntegrationAccess, prepared: Awaited<ReturnType<typeof prepareVerification>>,
+  observations: Observation[]) {
+  const { brief, results, checks, roles, sources, operations } = prepared
   const { sessions } = access
-  if (!sessions) throw new CoreError('WORKER_NOT_ENABLED', 'An independent reviewer requires a Router and a separate native Worker session.')
-  const roles = await access.roles()
+  if (!sessions || !roles) throw new CoreError('WORKER_NOT_ENABLED', 'An independent reviewer requires a Router and a separate native Worker session.')
   const routerSessionId = 'router-review-' + randomUUID(), sessionId = 'worker-review-' + randomUUID()
   const scope = results.map(result => ({ version: result.version, itemId: result.item.id, criteria: result.item.acceptanceCriteria,
     sources: result.report.artifacts.map(file => file.path), evidence: result.report.evidence }))
@@ -207,11 +210,19 @@ async function independentReview(access: IntegrationAccess, brief: MainWorkBrief
     tools: [{ name: 'review_file', description: 'Read one exact versioned candidate and its current evidence.',
       parameters: { itemId: { type: 'string', required: true }, path: { type: 'string', required: true } },
       execute: async args => {
-        const result = results.find(row => row.item.id === args.itemId && row.report.artifacts.some(file => file.path === args.path))
-        if (!result) throw denied()
-        const environment = objectEnvironment(access, result)
-        const bound = await environment.prepare({ instanceId: access.instanceId, actorId: access.actor.actorId })
-        const observed = await bound.invoke('read_file', { path: args.path })
+        const source = sources.find(row => row.result.item.id === args.itemId && row.path === args.path)
+        if (!source) throw denied()
+        const { environment, result, request, policyRevision, fingerprint } = source
+        const identity = { instanceId: access.instanceId, actorId: access.actor.actorId }
+        const observed = await operations.enforceConfigured(request, async () => {
+          const bound = await environment.prepare(identity)
+          return bound.invoke('read_file', { path: source.path })
+        }, async (tx, _request, auth) => {
+          await access.authorize(tx, brief)
+          const current = await currentResultIn(tx, brief, result.item.id)
+          if (current?.version !== result.version || auth.policyRevision !== policyRevision
+            || await environmentEvidence(environment, identity) !== fingerprint) throw changed()
+        })
         inspected.add(canonicalJson([args.itemId, args.path]))
         return JSON.stringify(observed)
       } }, { name: 'conclude_review', description: 'Give a version-specific decision and the reason after inspecting all candidate files.',
@@ -307,11 +318,25 @@ async function prepareVerification(access: IntegrationAccess, payload: Record<st
     tasks.push({ result, check, environment, request, fingerprint, policyRevision: auth.policyRevision })
   }
   const roles = category === 'refactor' ? await access.roles() : undefined
+  const sources = []
+  if (roles) {
+    for (const result of results) {
+      const environment = objectEnvironment(access, result)
+      const fingerprint = objects.find(row => row.itemId === result.item.id)!.environment
+      for (const { path } of result.report.artifacts) {
+        const request = verificationRequest(brief, result, { kind: 'source', path, itemId: result.item.id }, environment, id, fingerprint)
+        const auth = await operations.authorize(request)
+        if (auth.configured && auth.decision === 'deny') throw denied()
+        grants.push({ request, configured: auth.configured, policyRevision: auth.policyRevision })
+        sources.push({ result, environment, path, request, policyRevision: auth.policyRevision, fingerprint })
+      }
+    }
+  }
   const evidenceVersion = digest([brief.authorization, category, payload.phase, checks, objects, jointVersion ?? null, roots,
     grants.map(({ request, configured, policyRevision }) => [request.resource, configured, policyRevision]),
     roles ? [roles.revision, roles.roles.router, roles.roles.worker] : null,
     preview?.preview.version ?? null, ...(nodes ? [nodes] : []), ...(repair ? [repair.evidence] : [])])
-  return { id, brief, results, checks, category, jointVersion, preview, roots, objects, evidenceVersion, grants, tasks, operations,
+  return { id, brief, results, checks, category, jointVersion, preview, roots, objects, evidenceVersion, grants, tasks, operations, roles, sources,
     ...(nodes ? { nodes } : {}), ...(repair ? { repair: repair.evidence } : {}) }
 }
 
@@ -332,21 +357,23 @@ function cause(prior: Verification, next: Awaited<ReturnType<typeof prepareVerif
   if (!prior.passed || !prior.observations?.length || !prior.evidenceVersion) return 'evidence-missing-or-failed'
   if (digest(next.checks) !== digest(prior.checks)) return 'criteria-changed'
   if (next.objects.some((row, index) => row.environment !== prior.objects[index]?.environment
-    || row.permissions !== prior.objects[index]?.permissions)) return 'environment-or-grant-changed'
+    || row.permissions !== prior.objects[index]?.permissions)
+    || next.roots.some((root, index) => root.environment !== prior.roots?.[index]?.environment)
+    || next.grants.some((grant, index) => grant.policyRevision !== prior.grants?.[index]?.policyRevision)) return 'environment-or-grant-changed'
   if (digest(next.roots) !== digest(prior.roots)) return 'written-version-changed'
   return 'candidate-or-direction-changed'
 }
 
 async function verify(access: IntegrationAccess, payload: Record<string, unknown>) {
   const prepared = await prepareVerification(access, payload)
-  const { id, brief, category, checks, results, objects, roots, evidenceVersion, jointVersion, preview, nodes, tasks, operations } = prepared
+  const { id, brief, category, results, evidenceVersion, operations } = prepared
   const command = digest(payload)
   const cache = 'latest:' + digest([brief.id, category, payload.phase, results.map(result => result.item.id).sort()])
   const claimKey = 'claim:' + id
   const owner = randomUUID()
   const reservation = await commandTransaction(access.storage, access.instanceId, async tx => {
     const existing = await tx.get<Verification>('work-verification', id)
-    const claim = await tx.get<{ owner: string; command: string }>('work-verification', claimKey)
+    const claim = await tx.get<VerificationClaim>('work-verification', claimKey)
     if (existing && existing.command !== command || claim && claim.command !== command) {
       throw new CoreError('IDENTITY_CONFLICT', 'This verification command is bound to another scope.')
     }
@@ -354,10 +381,11 @@ async function verify(access: IntegrationAccess, payload: Record<string, unknown
       if (existing.evidenceVersion !== evidenceVersion) throw changed()
       return { existing }
     }
+    if (claim?.state === 'unknown') throw new CoreError('OPERATION_OUTCOME_UNKNOWN', 'Confirm the interrupted verification before starting a new check.')
     if (claim && claim.owner !== owner) throw new CoreError('OPERATION_IN_PROGRESS', 'This verification already started. Check its original receipt.')
     let needsApproval = false
     let approved = false
-    for (const { request, policyRevision } of tasks) {
+    for (const { request, policyRevision } of prepared.grants) {
       const auth = await operations.requestIn(tx, request)
       if (auth.policyRevision !== policyRevision) throw changed()
       if (auth.configured && auth.decision === 'deny') throw denied()
@@ -366,12 +394,25 @@ async function verify(access: IntegrationAccess, payload: Record<string, unknown
     }
     if (needsApproval) return { needsApproval }
     const key = await tx.get<string>('work-verification', cache)
-    if (!claim) await tx.insert('work-verification', claimKey, { owner, command })
+    if (!claim) await tx.insert('work-verification', claimKey, { owner, command, state: 'running' } satisfies VerificationClaim)
     return { prior: key && !approved ? await tx.get<Verification>('work-verification', key) : undefined }
   })
   if (reservation.existing) return reservation.existing
   if (reservation.needsApproval) throw new CoreError('OPERATION_APPROVAL_REQUIRED', 'Review the exact checks, then retry the same verification.')
-  const { prior } = reservation
+  try {
+    return await finishVerification(access, payload, prepared, command, cache, reservation.prior)
+  } catch (error) {
+    await commandTransaction(access.storage, access.instanceId, async tx => {
+      const claim = await tx.get<VerificationClaim>('work-verification', claimKey)
+      if (claim?.owner === owner) await tx.replace('work-verification', claimKey, { ...claim, state: 'unknown' })
+    }).catch(() => {})
+    throw error
+  }
+}
+
+async function finishVerification(access: IntegrationAccess, payload: Record<string, unknown>,
+  prepared: Awaited<ReturnType<typeof prepareVerification>>, command: string, cache: string, prior: Verification | undefined) {
+  const { id, brief, category, checks, objects, roots, evidenceVersion, jointVersion, preview, nodes, tasks, operations } = prepared
   const reusable = prior?.passed && prior.evidenceVersion === evidenceVersion && prior.observations?.length === checks.length
     && prior.observations.every(row => row.passed && !!row.evidence)
     && (category !== 'refactor' || prior.reviewer?.accepted && prior.reviewer.sessionId && prior.reviewer.routerSessionId)
@@ -391,7 +432,7 @@ async function verify(access: IntegrationAccess, payload: Record<string, unknown
       })
       observations.push(observed)
     }
-    if (category === 'refactor') reviewer = await independentReview(access, brief, results, observations, checks)
+    if (category === 'refactor') reviewer = await independentReview(access, prepared, observations)
   }
   if ((await prepareVerification(access, payload)).evidenceVersion !== evidenceVersion) throw changed()
   const passed = observations.every(row => row.passed) && (category !== 'refactor' || reviewer?.accepted === true)
@@ -411,7 +452,7 @@ async function verify(access: IntegrationAccess, payload: Record<string, unknown
       return existing
     }
     await tx.insert('work-verification', id, record)
-    await tx.remove('work-verification', claimKey)
+    await tx.remove('work-verification', 'claim:' + id)
     if (preview && prepared.repair) {
       const key = 'repair:' + preview.preview.id
       if (!await tx.replace('work-verification', key, id)) await tx.insert('work-verification', key, id)

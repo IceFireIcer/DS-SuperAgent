@@ -41,10 +41,19 @@ export async function verifyPresets({ page, call, check, mark, presentation, rea
     permissions: ['read'], requiresRestart: true, purpose: 'Review the public provider', candidate: { kind: 'agent-plugin', source: 'npm',
       name: '@deepseek-ai/dsh-subagent-codex', version: '0.3.0-rc.1', dependencies: [] } })
   const card = page.locator('.bt-extension-request').filter({ hasText: request.candidate.name })
-  await openSettingsPart(code => page.evaluate(code), 'capabilities', '[data-extension-requests]')
   const summary = card.locator('summary')
-  await summary.press('Enter')
-  check((await card.innerText()).includes('资源授权') && (await card.innerText()).includes('操作许可'), 'separate permission stages')
+  const showRequest = async labels => {
+    await openSettingsPart(code => page.evaluate(code), 'capabilities', '[data-extension-requests]')
+    await summary.press('Enter')
+    await until('expanded extension request', () => card.evaluate(node => node.open))
+    // The details transition reveals the definitions after the keyboard toggle.
+    await card.locator('dt').last().waitFor({ state: 'visible' })
+    const fields = await card.locator('dt').allInnerTexts()
+    for (const label of labels) {
+      check(fields.includes(label), 'missing permission stage ' + label + ' in ' + fields.slice(-4).join(', '))
+    }
+  }
+  await showRequest(['安装', '启用', '资源授权', '操作许可'])
   const approve = card.locator('[data-extension-action=review]').last()
   await approve.press('Enter')
   await card.locator('[data-extension-action=install]').waitFor()
@@ -70,6 +79,9 @@ export async function verifyPresets({ page, call, check, mark, presentation, rea
   await page.locator('.bt-settings-close').press('Enter')
   await page.locator('.bt-superagent-settings').waitFor({ state: 'hidden' })
   await presentation('en', 1)
+  await showRequest(['Installation', 'Activation', 'Resource grant', 'Action permission'])
+  await card.locator('[data-extension-action=install]').waitFor()
+  check(!await card.locator('[data-extension-action=review]').count(), 'review receipt survives reopening settings')
   await openSettingsPart(code => page.evaluate(code), 'presets', '[data-run-presets]')
   check(await root.getAttribute('aria-label') === 'Run presets', 'English run preset heading')
   await mode('balanced')
